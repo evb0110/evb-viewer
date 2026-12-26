@@ -702,17 +702,18 @@ fn a_batch_of_new_files_still_reports_progress_and_a_late_drive_failure_loses_no
     let folder = batch.store.join("export-recovery/evb-job-abandoned");
     fs::create_dir_all(&folder).unwrap();
     File::create_new(folder.join(scratch::OWNER_FILE)).unwrap();
+    const FINISHED: usize = 24;
     let mut files = Vec::new();
-    for i in 0..=WATCHED {
+    for i in 0..=FINISHED {
         let mut entry = Entry::reserve(batch.select(&format!("{i}.png"))).unwrap();
         entry.write(|out| out.write_all(b"new")).unwrap();
         files.push(entry);
     }
     record(&folder, &files).unwrap();
-    for file in &files[..WATCHED] {
+    for file in &files[..FINISHED] {
         file.install().unwrap();
     }
-    // Recovery starts at the last entry. Even outside the sample its failure keeps the plan.
+    // Recovery starts at the last entry. Its failure keeps the plan for all 25 files.
     let mut last = true;
     testing::on("export-settle", move || {
         if std::mem::take(&mut last) {
@@ -724,17 +725,17 @@ fn a_batch_of_new_files_still_reports_progress_and_a_late_drive_failure_loses_no
     testing::clear();
     assert_eq!(waiting.problems.len(), 1);
     assert!(waiting.stopped.is_empty() && folder.join(PLAN).exists());
-    assert_eq!(fs::read(&files[WATCHED].temp).unwrap(), b"new");
+    assert_eq!(fs::read(&files[FINISHED].temp).unwrap(), b"new");
     let recovered = recover([batch.store.as_path()]);
     assert!(recovered.problems.is_empty());
     assert_eq!(recovered.stopped.len(), 1);
     let text = recovered.stopped[0].notice(&crate::shell::catalog::Strings::default());
     assert!(
-        text.contains(&format!("{WATCHED} of {}", WATCHED + 1)),
+        text.contains(&format!("{FINISHED} of {}", FINISHED + 1)),
         "{text}"
     );
-    assert!(!files[WATCHED].target.exists());
-    for file in &files[..WATCHED] {
+    assert!(!files[FINISHED].target.exists());
+    for file in &files[..FINISHED] {
         assert_eq!(fs::read(&file.target).unwrap(), b"new");
     }
 }
@@ -770,7 +771,6 @@ fn a_drive_that_does_not_answer_keeps_its_record_and_its_place_for_the_next_star
     recovered.told();
 
     drive.answer();
-    std::thread::sleep(std::time::Duration::from_millis(50));
     assert_eq!(fs::read(target).unwrap(), b"first");
     assert!(files[0].backup.exists() && record.exists());
     let sentence = strings.text("errors.export.unsettled");
@@ -966,6 +966,22 @@ fn cleanup_leaves_foreign_files_in_a_record_without_a_plan() {
     fs::write(&other, b"reader").unwrap();
     settled(&batch.store);
     assert_eq!(fs::read(other).unwrap(), b"reader");
+}
+
+#[test]
+fn a_failed_flush_of_the_output_directory_keeps_the_record() {
+    let (batch, files, folder) = abandoned();
+    testing::on("export-directory-sync", || {
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    assert_eq!(recover([batch.store.as_path()]).problems.len(), 1);
+    testing::clear();
+    assert!(folder.join(PLAN).exists());
+    assert!(refusal(&batch, &files[0].target).is_some());
+    assert_original_beside(&batch);
+    settled(&batch.store);
+    assert!(!folder.exists());
+    assert_original_beside(&batch);
 }
 
 /// A child that another thread forks shares the open files until its exec, and with them the lock.
@@ -1978,7 +1994,6 @@ fn an_approved_file_changed_without_a_trace_is_kept_and_named() {
         let chosen = b.select("book.docx");
         let change = || {
             // The system's clock for the last change moves in steps of some milliseconds.
-            std::thread::sleep(std::time::Duration::from_millis(50));
             change_unseen(&path, b"other's!")
         };
         let copy = b.path("book (original).docx");
@@ -2448,7 +2463,6 @@ fn a_chosen_file_changed_without_a_trace_before_the_export_is_kept() {
             testing::on("change-time", || Err(io::Error::other(drill::Forced)));
         }
         let chosen = b.select("book.docx");
-        std::thread::sleep(std::time::Duration::from_millis(50));
         change_unseen(&path, b"other's!").unwrap();
         let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
         testing::clear();

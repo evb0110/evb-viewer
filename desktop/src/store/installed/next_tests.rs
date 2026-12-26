@@ -1264,6 +1264,41 @@ fn a_cut_export_of_next_waits_while_next_can_still_change_its_file() {
     assert_eq!(cut.files(), cut.settled());
 }
 
+/// The drive still serves reads. Only the worker putting files back is stuck.
+#[cfg(unix)]
+#[test]
+fn a_stalled_restore_does_not_hold_next_or_another_export() {
+    use crate::store::{lease, reach};
+    let pair = Pair::filled();
+    let blocked = Cut::new(
+        pair.base.join("stalled"),
+        &pair.next.join("document-store"),
+        "export-installed",
+    );
+    let good = Cut::new(pair.base.join("good"), &pair.next, "export-installed");
+    let target = pair.base.join("stalled/old.tif").canonicalize().unwrap();
+    let before = blocked.files();
+    let drive = reach::drills::Dead::in_copies(&target);
+    let mut exports = Recovered::default();
+    let notice = pair.run_exports(plenty, &mut exports).unwrap();
+    assert!(matches!(notice, Some(Notice::Moved(_))));
+    assert_eq!(exports.problems.len(), 1);
+    assert_eq!(exports.problems[0].error.kind(), io::ErrorKind::TimedOut);
+    assert!(lease::is_left_locked(&target));
+    assert_eq!(blocked.files(), before);
+    assert_eq!(good.files(), good.settled());
+    drive.answer();
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while lease::is_left_locked(&target) {
+        assert!(std::time::Instant::now() < end);
+        std::thread::yield_now();
+    }
+    reach::drills::next_start(&target);
+    assert_eq!(blocked.files(), before);
+    pair.run().unwrap();
+    assert_eq!(blocked.files(), blocked.settled());
+}
+
 /// As a file that another program holds open does.
 #[test]
 fn an_export_that_fails_to_settle_does_not_hold_the_work_back() {

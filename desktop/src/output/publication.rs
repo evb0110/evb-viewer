@@ -311,6 +311,10 @@ impl Destination {
                 stage(entry, i)?;
             }
             record(journal.path(), &files)?;
+            // The plan's own directory was flushed by write_atomic. Make its ancestors durable
+            // as well before the first original can move.
+            fsio::sync_dir(&store.join("export-recovery"))?;
+            fsio::sync_dir(store)?;
             promote(&files, journal.path(), cancel_until, check)
         })();
         let result = finish(&files, journal.path(), result);
@@ -1106,10 +1110,16 @@ impl Recovered {
 /// The records that a dead owner left under some roots.
 #[derive(Default)]
 pub(crate) struct Left {
-    /// Each with the root it is under.
-    records: Vec<(PathBuf, PathBuf)>,
+    records: Vec<Record>,
     /// Why some could not be found.
     problems: Vec<Problem>,
+}
+
+struct Record {
+    store: PathBuf,
+    folder: PathBuf,
+    first: Option<PathBuf>,
+    all_new: bool,
 }
 
 /// Reads only the app's own folders, never the drive of an export. From now on nothing new is written to
@@ -1156,10 +1166,19 @@ impl Left {
             }
             let folder = entry.path();
             // One that cannot be read has no target to keep free. Settling it says why.
-            if let Ok(files) = plan(&folder) {
-                reserve_targets(&folder, &files);
+            let files = plan(&folder).ok();
+            if let Some(files) = &files {
+                reserve_targets(&folder, files);
             }
-            self.records.push((store.to_owned(), folder));
+            self.records.push(Record {
+                store: store.to_owned(),
+                folder,
+                first: files
+                    .as_ref()
+                    .and_then(|files| files.first())
+                    .map(|file| file.target.clone()),
+                all_new: files.as_deref().is_some_and(is_all_new),
+            });
         }
         Ok(())
     }
@@ -1175,47 +1194,43 @@ impl Left {
                 ..Default::default()
             });
         }
-        // All at once, so that they share the time a silent drive costs.
-        let firsts = self.records.iter().filter_map(|(_, folder)| {
-            let files = plan(folder).ok()?;
-            Some(files.first()?.target.clone())
-        });
-        reach::silent(firsts);
-        for (store, folder) in self.records {
-            let recovered = recover_in_time(store, &folder);
-            each(recovered);
+        for record in self.records {
+            each(record.settle());
         }
     }
 }
 
-/// So many files of an export show whether its drive still delivers. They are in one folder. A drive that stops
-/// at a later file only costs time: this start waits longer for it, and the record keeps every file.
-const WATCHED: usize = 24;
-
-/// `recover_record`, as long as the drive of the files answers.
-fn recover_in_time(store: PathBuf, folder: &Path) -> Recovered {
-    let files = plan(folder).unwrap_or_default();
-    let paths = files
-        .iter()
-        .flat_map(|file| [&file.target, &file.temp, &file.backup]);
-    let paths: Vec<_> = paths.take(WATCHED).cloned().collect();
-    // Without a plan that can be read no drive is asked, so this does not wait for one.
-    let asked = paths.first().cloned();
-    let is_silent = asked.as_deref().is_some_and(reach::is_known_silent);
-    let record = folder.to_owned();
-    let settle = move || recover_record(&store, &record, asked.as_deref());
-    let settled = (!is_silent).then(|| reach::work(&paths, settle)).flatten();
-    settled.unwrap_or_else(|| {
-        let error = format!("the drive of {} does not answer", files[0].target.display());
+impl Record {
+    /// Bound the actual work, including rename and flush. Successful reads from a cache say
+    /// nothing about a stuck write. The worker owns both locks until its last call returns.
+    fn settle(self) -> Recovered {
+        let Self {
+            store,
+            folder,
+            first,
+            all_new,
+        } = self;
+        let Some(target) = first else {
+            return recover_record(&store, &folder, None);
+        };
+        let record = folder.clone();
+        let asked = target.clone();
+        let limit = reach::patience().min(reach::BRIEF);
+        if let Some(recovery) = reach::within(&target, limit, move || {
+            recover_record(&store, &record, Some(&asked))
+        }) {
+            return recovery;
+        }
+        let error = format!("the drive of {} does not answer", target.display());
         let problem = Problem {
-            is_told: is_all_new(&files),
+            is_told: all_new,
             ..io::Error::new(io::ErrorKind::TimedOut, error).into()
         };
         Recovered {
-            problems: vec![problem.of(folder)],
+            problems: vec![problem.of(&folder)],
             ..Default::default()
         }
-    })
+    }
 }
 
 /// No file of the reader waits under a hidden name then.
@@ -1361,6 +1376,7 @@ fn settle_record(
     })?;
     #[cfg(test)]
     reach::drills::copy(&files[0].target);
+    reach::still_wanted()?;
     let reached = if is_committed(folder)? {
         Reached::Commit
     } else {
@@ -1397,6 +1413,11 @@ fn settle_record(
         }
     }
     let settled = settled
+        .and_then(|()| {
+            reach::still_wanted()?;
+            drill::point("export-directory-sync")?;
+            fsio::sync_dir(own.as_deref().expect("absolute target"))
+        })
         .map_err(waits)
         .and_then(|()| match volume(&files).map_err(waits)? {
             now if now == Some(proven) => Ok(()),
