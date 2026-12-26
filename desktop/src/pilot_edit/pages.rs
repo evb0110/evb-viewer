@@ -16,7 +16,8 @@
 //! (`deletePagesAndPruneBookmarks`, `extractPages`, `reorderPages`), and its rotation and crop indices zero-based
 //! (`pageRotations`, `pageCrops`, `pageCropRemovals`), as `pageStructure.ts` and `crop.ts` send them.
 use super::{
-    Error, PilotEdit, Removal, Slot, ensure_directory, kinds, modified_at, store_error, write,
+    Error, PilotEdit, Removal, Slot, ensure_directory, kinds, modified_at, protected, store_error,
+    write,
 };
 use crate::{
     engine::{self, Scratch},
@@ -402,6 +403,7 @@ impl PilotEdit {
 
 impl OutputEdits {
     pub fn apply(&self, input: &Path, stop: &Stop) -> Result<(Option<Scratch>, PathBuf), Error> {
+        let stopped = || stop.stopped();
         with_edits(
             &self.document,
             input,
@@ -409,7 +411,7 @@ impl OutputEdits {
             &self.written,
             &self.metadata,
             &self.pages,
-            Some(stop),
+            Some(&stopped),
         )
     }
 }
@@ -423,18 +425,26 @@ fn with_edits(
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
-    stop: Option<&Stop>,
+    stopped: Option<&dyn Fn() -> bool>,
 ) -> Result<(Option<Scratch>, PathBuf), Error> {
     if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
         return Ok((None, input.to_owned()));
     }
-    let (scratch, output, _) = write(input, deletes, written, metadata, pages, Some(slot), stop)?;
+    let (scratch, output, _) = write(
+        input,
+        deletes,
+        written,
+        metadata,
+        pages,
+        Some(slot),
+        stopped,
+    )?;
     Ok((Some(scratch), output))
 }
 
 /// The page boxes of the PDF at `path`, reopened by the engine.
-fn page_boxes(path: &Path) -> Result<Vec<PageBox>, Error> {
-    let sizes = engine::read_page_sizes(path)?;
+fn page_boxes(path: &Path, stopped: &dyn Fn() -> bool) -> Result<Vec<PageBox>, Error> {
+    let sizes = engine::read_page_sizes_cancellable(path, stopped)?;
     Ok(sizes
         .pages
         .iter()
@@ -452,8 +462,8 @@ fn page_boxes(path: &Path) -> Result<Vec<PageBox>, Error> {
 }
 
 /// The page count of the PDF at `path`, reopened by the engine.
-fn page_count(path: &Path) -> Result<u32, Error> {
-    Ok(engine::read_page_sizes(path)?.page_count)
+fn page_count(path: &Path, stopped: &dyn Fn() -> bool) -> Result<u32, Error> {
+    Ok(engine::read_page_sizes_cancellable(path, stopped)?.page_count)
 }
 
 /// The engine jobs of `op` on a `count`-page document, its inputs after the edited one, and its map.
@@ -462,6 +472,7 @@ fn jobs(
     op: &PageOp,
     count: u32,
     insert: Option<&Path>,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<(Vec<Value>, Vec<PathBuf>, PageMap), Error> {
     let structure = |operation: &str, pages: Vec<u32>| json!({"kind": "pdf-operation", "options": {"operation": operation, "pages": pages}});
     let mutation = |payload: Value| {
@@ -540,7 +551,7 @@ fn jobs(
         }
         PageOp::Insert { after, .. } => {
             let source = insert.expect("an insertion has its source PDF");
-            let inserted = page_count(source)?;
+            let inserted = page_count(source, stopped)?;
             let map = PageMap::insert(count, *after, inserted).map_err(map_error)?;
             let job = json!({"kind": "pdf-operation",
                 "options": {"operation": "insertPages", "afterPage": after}});
@@ -583,6 +594,68 @@ fn jobs(
     })
 }
 
+/// Where a page-operation attempt failed, so `corrupt-xref` triggers one repair before
+/// operation failures are wrapped under `op.name()` while prepare/revision errors keep their own code.
+#[derive(Debug, PartialEq)]
+enum AttemptError {
+    Prepare(Error),
+    Operation(Error),
+}
+
+impl AttemptError {
+    fn is_corrupt_xref(&self) -> bool {
+        let error = match self {
+            Self::Prepare(error) | Self::Operation(error) => error,
+        };
+        error.code == "corrupt-xref"
+    }
+
+    fn into_error(self, op: &PageOp) -> Error {
+        match self {
+            Self::Prepare(error) => error,
+            Self::Operation(error) if matches!(error.code.as_str(), "cancelled" | "revision") => {
+                error
+            }
+            Self::Operation(error) => failed(op, error),
+        }
+    }
+}
+
+/// Runs `attempt` on `input`. On `corrupt-xref`, repairs `input` once and retries `attempt` once
+/// on the repaired copy; a second failure is returned without another repair.
+fn run_with_xref_repair<T, R>(
+    input: &Path,
+    stopped: &dyn Fn() -> bool,
+    mut repair: impl FnMut(&Path) -> Result<R, Error>,
+    repaired_path: impl Fn(&R) -> &Path,
+    mut attempt: impl FnMut(&Path, bool) -> Result<T, AttemptError>,
+) -> Result<(T, Option<R>), AttemptError> {
+    match attempt(input, false) {
+        Ok(ran) => Ok((ran, None)),
+        Err(error) if error.is_corrupt_xref() => {
+            if stopped() {
+                return Err(AttemptError::Operation(Error::new(
+                    "cancelled",
+                    "Cancelled",
+                )));
+            }
+            let repaired = repair(input).map_err(|repair_error| match error {
+                AttemptError::Prepare(_) => AttemptError::Prepare(repair_error),
+                AttemptError::Operation(_) => AttemptError::Operation(repair_error),
+            })?;
+            if stopped() {
+                return Err(AttemptError::Operation(Error::new(
+                    "cancelled",
+                    "Cancelled",
+                )));
+            }
+            let ran = attempt(repaired_path(&repaired), true)?;
+            Ok((ran, Some(repaired)))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 impl PageTicket {
     /// Runs the operation and commits its result as the working revision. Runs on a worker, holding
     /// the document's directory.
@@ -616,7 +689,7 @@ impl PageTicket {
     fn commit(
         self,
         cancelled: &AtomicBool,
-        on_progress: impl FnMut(u32, u32),
+        mut on_progress: impl FnMut(u32, u32),
     ) -> Result<(Option<Committed>, Option<EqualizeOutcome>), Error> {
         let Self {
             op,
@@ -631,36 +704,44 @@ impl PageTicket {
             mut kept,
             ..
         } = self;
-        if cancelled.load(Ordering::Relaxed) {
-            return Err(Error::new("cancelled", "Cancelled"));
+        let stopped = || cancelled.load(Ordering::Relaxed);
+        let cancel = || Error::new("cancelled", "Cancelled");
+        if stopped() {
+            return Err(cancel());
         }
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("page-operation");
         let directory = ensure_directory(&mut slot, &document, &source, &revision)?;
         let expected = directory.state().current.map(|current| current.id);
         let input = document.base(directory)?;
-        let (_edited, base) = with_edits(
-            &document,
-            &input.path,
-            &deletes,
-            &written,
-            &metadata,
-            &pages,
-            None,
-        )?;
-        if page_count(&base)? != count {
-            return Err(Error::new(
-                "revision",
-                "The document changed. Nothing was changed.",
-            ));
-        }
+        // Check the page count before preparing insertion inputs, unless a damaged xref refuses
+        // even the page-count read (handled by the single repair below).
+        let input_verified = match page_count(&input.path, &stopped) {
+            Ok(actual) if actual != count => {
+                return Err(Error::new(
+                    "revision",
+                    "The document changed. Nothing was changed.",
+                ));
+            }
+            Ok(_) => true,
+            Err(error) if error.code == "corrupt-xref" => false,
+            Err(error) => return Err(error),
+        };
         // Images and several files become one PDF first, on this worker (`prepareInsertionSourcePdf`).
+        // Keep this outside the `corrupt-xref` retry so a damaged insertion source never repairs
+        // the open document.
         let insertion = match &op {
             PageOp::Insert { sources, .. } => {
+                if stopped() {
+                    return Err(cancel());
+                }
                 Some(super::combine::one_pdf(sources).map_err(|error| failed(&op, error))?)
             }
             _ => None,
         };
+        if stopped() {
+            return Err(cancel());
+        }
         let text_lost = insertion
             .as_ref()
             .map(|(_, _, lost)| lost.clone())
@@ -669,43 +750,76 @@ impl PageTicket {
             &op,
             count,
             insertion.as_ref().map(|(_, path, _)| path.as_path()),
+            &stopped,
         )?;
-        let mut on_progress = on_progress;
-        let stopped = || cancelled.load(Ordering::Relaxed);
         let batch_count = batched_jobs.len() as u64;
-        let mut current = base.clone();
-        let mut step_scratch = None;
-        let mut last_report = Value::Null;
-        for (index, step) in batched_jobs.into_iter().enumerate() {
-            let inputs: Vec<&Path> = std::iter::once(current.as_path())
-                .chain(extra.iter().map(PathBuf::as_path))
-                .collect();
-            let scratch = Scratch::create()?;
-            let result =
-                engine::run_cancellable(&inputs, &scratch, step, &stopped, |done, total| {
-                    if batch_count == 1 || total == 0 {
-                        on_progress(done, total);
-                    } else {
-                        let fraction = 10_000 * u64::from(done.min(total)) / u64::from(total);
-                        let overall = (10_000 * index as u64 + fraction) / batch_count;
-                        on_progress(overall as u32, 10_000);
+        let ((step_scratch, current, last_report), repaired) = run_with_xref_repair(
+            &input.path,
+            &stopped,
+            |path| {
+                input.check()?;
+                protected::repaired_copy(path, Some(count as usize), &stopped)
+            },
+            |repaired| repaired.path.as_path(),
+            |source_pdf, from_repair| {
+                let (edited, base) = with_edits(
+                    &document,
+                    source_pdf,
+                    &deletes,
+                    &written,
+                    &metadata,
+                    &pages,
+                    Some(&stopped),
+                )
+                .map_err(AttemptError::Prepare)?;
+                // `repaired_copy` already validated the repaired copy's page count; when edits were
+                // appended or the original count read hit `corrupt-xref`, verify `base` here.
+                let already_verified = edited.is_none() && (from_repair || input_verified);
+                if !already_verified
+                    && page_count(&base, &stopped).map_err(AttemptError::Prepare)? != count
+                {
+                    return Err(AttemptError::Prepare(Error::new(
+                        "revision",
+                        "The document changed. Nothing was changed.",
+                    )));
+                }
+                let mut current = base;
+                let mut step_scratch = None;
+                let mut last_report = Value::Null;
+                for (index, step) in batched_jobs.iter().enumerate() {
+                    let inputs: Vec<&Path> = std::iter::once(current.as_path())
+                        .chain(extra.iter().map(PathBuf::as_path))
+                        .collect();
+                    let scratch = Scratch::create().map_err(|e| AttemptError::Prepare(e.into()))?;
+                    let result = engine::run_cancellable(
+                        &inputs,
+                        &scratch,
+                        step.clone(),
+                        &stopped,
+                        |done, total| {
+                            if batch_count == 1 || total == 0 {
+                                on_progress(done, total);
+                            } else {
+                                let fraction =
+                                    10_000 * u64::from(done.min(total)) / u64::from(total);
+                                let overall = (10_000 * index as u64 + fraction) / batch_count;
+                                on_progress(overall as u32, 10_000);
+                            }
+                        },
+                    )
+                    .map_err(AttemptError::Operation)?;
+                    if result.output.is_some() || matches!(op, PageOp::EqualizeSizes { .. }) {
+                        last_report = result.report;
                     }
-                })
-                .map_err(|error| {
-                    if error.code == "cancelled" {
-                        error
-                    } else {
-                        failed(&op, error)
+                    if let Some(next_output) = result.output {
+                        current = next_output;
+                        step_scratch = Some(scratch);
                     }
-                })?;
-            if result.output.is_some() || matches!(op, PageOp::EqualizeSizes { .. }) {
-                last_report = result.report;
-            }
-            if let Some(next_output) = result.output {
-                current = next_output;
-                step_scratch = Some(scratch);
-            }
-        }
+                }
+                Ok((step_scratch, current, last_report))
+            },
+        )
+        .map_err(|error| error.into_error(&op))?;
         let equalized = matches!(op, PageOp::EqualizeSizes { .. }).then(|| {
             let data = &last_report["data"];
             let resized = data["modifiedPages"].as_u64().unwrap_or(0) as u32;
@@ -727,16 +841,23 @@ impl PageTicket {
         // The result must reopen with the pages the operation predicts.
         let predicted = map.next_count();
         // One read after the other: each is its own engine process with the whole worker budget.
-        let next_pages = page_boxes(&output)?;
+        let next_pages = page_boxes(&output, &stopped)?;
         if last_report["pageCount"].as_u64() != Some(u64::from(predicted))
             || next_pages.len() as u32 != predicted
         {
             return Err(failed(&op, "The edited PDF did not reopen as expected"));
         }
-        let parsed = kinds::read(&output)?;
-        let read_metadata = super::metadata::read(&output, predicted)?;
+        let parsed = kinds::read_cancellable(&output, &stopped)?;
+        let read_metadata = super::metadata::read_cancellable(&output, predicted, &stopped)?;
         input.check()?;
         drop(input);
+        let destination = directory.state().destination;
+        let protection = match (&repaired, &destination) {
+            (Some(repaired), Some(_)) => {
+                protected::original_protection(&repaired.path, repaired.pages_missing, &stopped)?
+            }
+            _ => protected::OriginalProtection::None,
+        };
         let mutation = Mutation {
             change: Change::Rewrite {
                 source: Source::Path(&output),
@@ -750,8 +871,12 @@ impl PageTicket {
             inherit_text_identity: false,
         };
         // A cancel that arrived after the engine finished still leaves the document as it was.
-        if cancelled.load(Ordering::Relaxed) {
-            return Err(Error::new("cancelled", "Cancelled"));
+        if stopped() {
+            return Err(cancel());
+        }
+        if let Some(destination) = &destination {
+            protected::apply_original_protection(directory, Path::new(destination), protection)
+                .map_err(store_error)?;
         }
         match directory.mutate(expected, mutation).map_err(store_error)? {
             MutationResult::Committed(committed) => {
@@ -881,6 +1006,7 @@ mod tests {
             },
             10_001,
             None,
+            &|| false,
         )
         .unwrap();
         assert_eq!(rotate_jobs.len(), 2);
@@ -912,6 +1038,7 @@ mod tests {
             },
             10_001,
             None,
+            &|| false,
         )
         .unwrap();
         assert_eq!(crop_jobs.len(), 2);
@@ -930,7 +1057,8 @@ mod tests {
             1
         );
 
-        let (remove_jobs, _, _) = jobs(&PageOp::RemoveCrop { pages }, 10_001, None).unwrap();
+        let (remove_jobs, _, _) =
+            jobs(&PageOp::RemoveCrop { pages }, 10_001, None, &|| false).unwrap();
         assert_eq!(remove_jobs.len(), 2);
         assert_eq!(
             remove_jobs[0]["options"]["payload"]["pageCropRemovals"]
@@ -950,12 +1078,162 @@ mod tests {
 
     #[test]
     fn delete_uses_the_editor_bookmark_policy_and_one_based_pages() {
-        let (steps, _, _) = jobs(&PageOp::Delete { pages: vec![1] }, 3, None).unwrap();
+        let (steps, _, _) = jobs(&PageOp::Delete { pages: vec![1] }, 3, None, &|| false).unwrap();
         assert_eq!(steps.len(), 1);
         assert_eq!(
             steps[0]["options"]["operation"],
             "deletePagesAndPruneBookmarks"
         );
         assert_eq!(steps[0]["options"]["pages"], json!([2]));
+    }
+
+    #[test]
+    fn xref_repair_retries_once_reports_second_failure_and_honours_cancel() {
+        let input = Path::new("original.pdf");
+        let repaired = PathBuf::from("repaired.pdf");
+        let op = PageOp::Delete { pages: vec![0] };
+
+        // 1. Corrupt xref repairs once and retries on the repaired copy.
+        let (mut repairs, mut seen) = (0usize, Vec::new());
+        let (value, used) = run_with_xref_repair(
+            input,
+            &|| false,
+            |path| {
+                repairs += 1;
+                assert_eq!(path, input);
+                Ok(repaired.clone())
+            },
+            PathBuf::as_path,
+            |path, from_repair| {
+                seen.push((path.to_owned(), from_repair));
+                if !from_repair {
+                    Err(AttemptError::Operation(Error::new(
+                        "corrupt-xref",
+                        "broken xref",
+                    )))
+                } else {
+                    Ok("done")
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(value, "done");
+        assert_eq!(used.as_deref(), Some(repaired.as_path()));
+        assert_eq!(repairs, 1);
+        assert_eq!(seen, [(input.to_owned(), false), (repaired.clone(), true)]);
+
+        // 2. A second corrupt-xref failure is reported as today without a second repair.
+        let (mut repairs, mut attempts) = (0usize, 0usize);
+        let second = run_with_xref_repair(
+            input,
+            &|| false,
+            |_| {
+                repairs += 1;
+                Ok(repaired.clone())
+            },
+            PathBuf::as_path,
+            |_, _| -> Result<(), AttemptError> {
+                attempts += 1;
+                Err(AttemptError::Operation(Error::new(
+                    "corrupt-xref",
+                    format!("attempt {attempts}"),
+                )))
+            },
+        )
+        .unwrap_err()
+        .into_error(&op);
+        assert_eq!((repairs, attempts), (1, 2));
+        assert_eq!(second.code, "delete");
+        assert_eq!(second.message, "corrupt-xref: attempt 2");
+
+        // 3. A non-corrupt-xref failure never runs repair.
+        let mut repairs = 0usize;
+        let other = run_with_xref_repair(
+            input,
+            &|| false,
+            |_| {
+                repairs += 1;
+                Ok(repaired.clone())
+            },
+            PathBuf::as_path,
+            |_, _| -> Result<(), AttemptError> {
+                Err(AttemptError::Operation(Error::new(
+                    "invalid-request",
+                    "bad inserted pdf",
+                )))
+            },
+        )
+        .unwrap_err()
+        .into_error(&op);
+        assert_eq!(repairs, 0);
+        assert_eq!(other.code, "delete");
+        assert_eq!(other.message, "invalid-request: bad inserted pdf");
+
+        // 4. A repair failure reports without retrying, and preserves `revision` unwrapped.
+        let mut attempts = 0usize;
+        let revised = run_with_xref_repair(
+            input,
+            &|| false,
+            |_| -> Result<PathBuf, Error> { Err(Error::new("revision", "The source changed.")) },
+            PathBuf::as_path,
+            |_, _| -> Result<(), AttemptError> {
+                attempts += 1;
+                Err(AttemptError::Operation(Error::new(
+                    "corrupt-xref",
+                    "broken xref",
+                )))
+            },
+        )
+        .unwrap_err()
+        .into_error(&op);
+        assert_eq!(attempts, 1);
+        assert_eq!(revised.code, "revision");
+
+        // 5. Cancel before or during repair stops without retrying.
+        let stopped = AtomicBool::new(false);
+        let mut repairs = 0usize;
+        let before_repair = run_with_xref_repair(
+            input,
+            &|| stopped.load(Ordering::Relaxed),
+            |_| {
+                repairs += 1;
+                Ok(repaired.clone())
+            },
+            PathBuf::as_path,
+            |_, _| -> Result<(), AttemptError> {
+                stopped.store(true, Ordering::Relaxed);
+                Err(AttemptError::Operation(Error::new(
+                    "corrupt-xref",
+                    "broken xref",
+                )))
+            },
+        )
+        .unwrap_err()
+        .into_error(&op);
+        assert_eq!(repairs, 0);
+        assert_eq!(before_repair.code, "cancelled");
+
+        stopped.store(false, Ordering::Relaxed);
+        let mut attempts = 0usize;
+        let after_repair = run_with_xref_repair(
+            input,
+            &|| stopped.load(Ordering::Relaxed),
+            |_| {
+                stopped.store(true, Ordering::Relaxed);
+                Ok(repaired.clone())
+            },
+            PathBuf::as_path,
+            |_, _| -> Result<(), AttemptError> {
+                attempts += 1;
+                Err(AttemptError::Operation(Error::new(
+                    "corrupt-xref",
+                    "broken xref",
+                )))
+            },
+        )
+        .unwrap_err()
+        .into_error(&op);
+        assert_eq!(attempts, 1);
+        assert_eq!(after_repair.code, "cancelled");
     }
 }

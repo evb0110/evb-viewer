@@ -12,7 +12,6 @@ use crate::{
         annotations::{Binding, Entity, Identity as EntityIdentity, Kind, MAX_KEPT_PICTURES},
         document::{DocumentHistory, PendingSave, Settled},
     },
-    jobs::Stop,
     layout::PageBox,
     store::{
         self, Store, StoreError,
@@ -3844,15 +3843,15 @@ fn publish(
     }
 }
 
-/// Runs one engine job of a write. A copy for output can be stopped, a Save cannot.
+/// Runs one engine job of a write. A copy for output or a page operation can be stopped, a Save cannot.
 fn run_engine(
     inputs: &[&Path],
     scratch: &Scratch,
     job: Value,
-    stop: Option<&Stop>,
+    stopped: Option<&dyn Fn() -> bool>,
 ) -> Result<engine::Outcome, Error> {
-    match stop {
-        Some(stop) => engine::run_cancellable(inputs, scratch, job, &|| stop.stopped(), |_, _| ()),
+    match stopped {
+        Some(stopped) => engine::run_cancellable(inputs, scratch, job, stopped, |_, _| ()),
         None => engine::run(inputs, scratch, job),
     }
 }
@@ -3867,30 +3866,30 @@ fn write(
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
     slot: Option<&Slot>,
-    stop: Option<&Stop>,
+    stopped: Option<&dyn Fn() -> bool>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
-    let stopped = || stop.is_some_and(Stop::stopped);
-    write_all(input, deletes, written, metadata, pages, slot, stop)
+    let is_stopped = || stopped.is_some_and(|stopped| stopped());
+    write_all(input, deletes, written, metadata, pages, slot, stopped)
         .or_else(|error| {
             // A stopped copy says nothing about its pictures.
-            if stopped() {
+            if is_stopped() {
                 return Err(error);
             }
             let error = match with_own_pictures(written) {
                 Some(copies) => {
-                    match write_all(input, deletes, &copies, metadata, pages, slot, stop) {
+                    match write_all(input, deletes, &copies, metadata, pages, slot, stopped) {
                         Ok(saved) => return Ok(saved),
-                        Err(cancelled) if stopped() => return Err(cancelled),
+                        Err(cancelled) if is_stopped() => return Err(cancelled),
                         Err(_) => error,
                     }
                 }
                 None => error,
             };
-            Err(lost_picture(input, written, pages, &error, stop).unwrap_or(error))
+            Err(lost_picture(input, written, pages, &error, stopped).unwrap_or(error))
         })
         .map_err(|error| match slot {
             // The engine writes a whole new copy there first.
-            Some(_) if error.user_reason.is_none() && !stopped() => {
+            Some(_) if error.user_reason.is_none() && !is_stopped() => {
                 let needed = std::fs::metadata(input).map_or(0, |file| file.len());
                 name_full_disk(error, &std::env::temp_dir(), needed)
             }
@@ -3952,12 +3951,12 @@ fn lost_picture(
     written: &[Entity],
     pages: &[PageBox],
     refusal: &Error,
-    stop: Option<&Stop>,
+    stopped: Option<&dyn Fn() -> bool>,
 ) -> Option<Error> {
     let takes = |picture: &Entity| {
         let alone = std::slice::from_ref(picture);
         let metadata = serde_json::Map::new();
-        write_all(input, &[], alone, &metadata, pages, None, stop).is_ok()
+        write_all(input, &[], alone, &metadata, pages, None, stopped).is_ok()
     };
     let lost = written.iter().find(|entity| {
         if !is_restored_picture(entity) || entity.image_data.is_some() || takes(entity) {
@@ -4019,13 +4018,13 @@ fn write_all(
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
     slot: Option<&Slot>,
-    stop: Option<&Stop>,
+    stopped: Option<&dyn Fn() -> bool>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
-    let named = |error: Error, written: &[Entity]| match stop {
-        Some(stop) if stop.stopped() => error,
+    let named = |error: Error, written: &[Entity]| match stopped {
+        Some(stopped) if stopped() => error,
         _ => unwritable_picture(written).unwrap_or(error),
     };
-    let targets = resolve_targets(input, deletes, stop)?;
+    let targets = resolve_targets(input, deletes, stopped)?;
     let mut batches = kinds::batches(written, &targets, metadata).into_iter();
     let first = batches
         .next()
@@ -4035,7 +4034,7 @@ fn write_all(
         map.extend(first.metadata);
     }
     let (mut scratch, mut output, mut bindings) =
-        write_batch(input, first.written, payload, pages, slot, stop)
+        write_batch(input, first.written, payload, pages, slot, stopped)
             .map_err(|error| named(error, first.written))?;
     // Each append reads its predecessor's private PDF. Only the last one reaches
     // the store, after every batch has returned its new object references.
@@ -4044,8 +4043,9 @@ fn write_all(
         if let Value::Object(map) = &mut payload {
             map.extend(batch.metadata);
         }
-        let (next, path, created) = write_batch(&output, batch.written, payload, pages, slot, stop)
-            .map_err(|error| named(error, batch.written))?;
+        let (next, path, created) =
+            write_batch(&output, batch.written, payload, pages, slot, stopped)
+                .map_err(|error| named(error, batch.written))?;
         scratch = next;
         output = path;
         bindings.extend(created);
@@ -4092,7 +4092,7 @@ fn write_batch(
     mut payload: Value,
     pages: &[PageBox],
     slot: Option<&Slot>,
-    stop: Option<&Stop>,
+    stopped: Option<&dyn Fn() -> bool>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let scratch = Scratch::create()?;
     let source = match (
@@ -4114,7 +4114,7 @@ fn write_batch(
     let job = json!({"kind": "pdf-operation", "options": {
         "operation": "saveMutations", "payload": payload
     }});
-    let result = run_engine(&inputs, &scratch, job, stop)?;
+    let result = run_engine(&inputs, &scratch, job, stopped)?;
     let output = result
         .output
         .ok_or_else(|| Error::new("save", "No edited PDF was produced"))?;
@@ -4275,14 +4275,14 @@ pub(crate) fn store_error(error: StoreError) -> Error {
 fn resolve_targets(
     source: &Path,
     removals: &[Removal],
-    stop: Option<&Stop>,
+    stopped: Option<&dyn Fn() -> bool>,
 ) -> Result<Vec<Target>, Error> {
     if removals.is_empty() {
         return Ok(Vec::new());
     }
     let job = json!({"kind": "pdf-operation", "options": {"operation": "annotationNameIndex"}});
     let scratch = Scratch::create()?;
-    let result = run_engine(&[source], &scratch, job, stop)?;
+    let result = run_engine(&[source], &scratch, job, stopped)?;
     let index = result
         .output
         .ok_or_else(|| Error::new("protocol", "Missing annotation index"))?;

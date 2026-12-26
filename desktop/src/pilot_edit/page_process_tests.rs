@@ -5706,3 +5706,542 @@ fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
     assert_eq!(engine::read_page_sizes(&chosen).unwrap().page_count, 1);
     assert_eq!(supervisor.running(), 0);
 }
+
+/// Appends an incremental cross-reference update that points `/Info` at object 1 while leaving the
+/// real `/Info` object intact in the file: `read_page_sizes`, `read_annotations`, and `readCatalog`
+/// open cleanly (none read `/Info`), while page-structure edits (`SourcePdf::open`, which walks
+/// trailer `Root`/`Info`/`Encrypt`/`ID`) fail with `corrupt-xref` and repair completely.
+fn with_broken_info_xref(pdf: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(pdf);
+    let after = |key: &str| text.rsplit(key).next().unwrap().trim_start();
+    let word = |text: &str| -> String { text.chars().take_while(char::is_ascii_digit).collect() };
+    let (previous, root, info, size) = (
+        word(after("startxref")),
+        word(after("/Root")),
+        word(after("/Info")),
+        word(after("/Size")),
+    );
+    assert!(!info.is_empty(), "fixture trailer must contain /Info");
+    let target = pdf
+        .windows(8)
+        .position(|bytes| bytes == b"\n1 0 obj")
+        .unwrap()
+        + 1;
+    let mut damaged = pdf.to_vec();
+    damaged.push(b'\n');
+    let start = damaged.len();
+    damaged.extend(
+        format!(
+            "xref\n{info} 1\n{target:010} 00000 n \ntrailer\n<< /Size {size} /Root {root} 0 R /Info {info} 0 R /Prev {previous} >>\nstartxref\n{start}\n%%EOF\n"
+        )
+        .bytes(),
+    );
+    damaged
+}
+
+/// Moves `startxref` past qpdf's 1054-byte terminal search window (`QPDF_STARTXREF_SEARCH_BYTES`):
+/// `read_page_sizes` and `read_annotations` scan up to 64 KiB–1 MiB so the file opens cleanly,
+/// while append-based edits (`saveMutations`, `saveMutationsReported`, `equalizePageSizes`) fail
+/// with `corrupt-xref`.
+fn with_misplaced_startxref(pdf: &[u8]) -> Vec<u8> {
+    let eof = pdf
+        .windows(5)
+        .rposition(|window| window == b"%%EOF")
+        .expect("fixture must contain %%EOF");
+    let mut damaged = Vec::with_capacity(pdf.len() + 1300);
+    damaged.extend_from_slice(&pdf[..eof]);
+    if !damaged.ends_with(b"\n") {
+        damaged.push(b'\n');
+    }
+    damaged.extend(format!("% {}\n", "p".repeat(1200)).bytes());
+    damaged.extend_from_slice(&pdf[eof..]);
+    damaged
+}
+
+fn qpdf_valid(path: &Path) -> bool {
+    Command::new("qpdf")
+        .arg("--check")
+        .arg(path)
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn page_operations_repair_a_damaged_xref_once_and_keep_one_undo_step() {
+    use super::EqualizePage;
+    use serde_json::json;
+
+    // 1. Broken `/Info` xref entry: opens cleanly, raw deletePages fails with `corrupt-xref`.
+    let mut del = check_pdf("xref-delete", |path| {
+        numbered(path, 3);
+        let bytes = fs::read(path).unwrap();
+        fs::write(path, with_broken_info_xref(&bytes)).unwrap();
+    });
+    assert_eq!(engine::read_page_sizes(&del.source).unwrap().page_count, 3);
+    super::metadata::read(&del.source, 3).unwrap();
+    let raw_delete = engine::run(
+        &[&del.source],
+        &engine::Scratch::create().unwrap(),
+        json!({"kind": "pdf-operation", "options": {"operation": "deletePagesAndPruneBookmarks", "pages": [2]}}),
+    );
+    assert_eq!(raw_delete.err().unwrap().code, "corrupt-xref");
+
+    // Add a pending sticky note so the repair also carries unsaved edits through cleanly.
+    let pages = boxes(&del);
+    let mut note = super::NoteDraft::sticky(0, pages[0], [45., 155.], "#ffc400").unwrap();
+    note.text = "Carry across repair".into();
+    del.edits.accept_sticky(note).unwrap();
+
+    run(&mut del, PageOp::Delete { pages: vec![1] }).unwrap();
+    let after_delete = current(&del);
+    assert_eq!(numbers(&after_delete), ["1", "3"]);
+    assert!(qpdf_valid(&after_delete));
+    assert_eq!(fs::read(&del.source).unwrap(), del.original);
+    assert!(!del.edits.needs_save_as() && !del.edits.projection().pages_missing);
+    let annotations = PilotEdit::read_annotations(&after_delete).unwrap();
+    assert_eq!(annotations.len(), 1);
+    assert_eq!(annotations[0].fields["contents"], "Carry across repair");
+
+    // Undo is one step for the page operation, bringing back page 2 and the unsaved note.
+    assert!(del.edits.undo());
+    assert_eq!(numbers(&current(&del)), ["1", "2", "3"]);
+    assert_eq!(del.edits.live().count(), 1);
+    assert!(del.edits.redo());
+    assert_eq!(numbers(&current(&del)), ["1", "3"]);
+    // Plain Save works on an unsigned, complete repaired copy and writes a valid PDF.
+    let del_pages = boxes(&del);
+    assert_eq!(
+        del.edits.save(None, &del.revision, &del_pages).unwrap(),
+        super::Saved::Done
+    );
+    assert_eq!(numbers(&del.source), ["1", "3"]);
+    assert!(qpdf_valid(&del.source));
+
+    // 2. Insert and Move on the same damaged-xref class.
+    let insert_src = del.source.with_file_name("xref-insert-src.pdf");
+    numbered(&insert_src, 1);
+    let mut ins = check_pdf("xref-insert", |path| {
+        numbered(path, 2);
+        let bytes = fs::read(path).unwrap();
+        fs::write(path, with_broken_info_xref(&bytes)).unwrap();
+    });
+    run(
+        &mut ins,
+        PageOp::Insert {
+            after: 1,
+            sources: vec![insert_src],
+        },
+    )
+    .unwrap();
+    assert_eq!(numbers(&current(&ins)), ["1", "1", "2"]);
+    assert!(qpdf_valid(&current(&ins)));
+    assert_eq!(fs::read(&ins.source).unwrap(), ins.original);
+    assert!(ins.edits.undo());
+    assert_eq!(numbers(&current(&ins)), ["1", "2"]);
+    assert!(
+        !ins.edits.undo(),
+        "insert after repair must be one Undo step"
+    );
+
+    let mut moved = check_pdf("xref-move", |path| {
+        numbered(path, 3);
+        let bytes = fs::read(path).unwrap();
+        fs::write(path, with_broken_info_xref(&bytes)).unwrap();
+    });
+    run(
+        &mut moved,
+        PageOp::Move {
+            pages: vec![2],
+            insert_at: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(numbers(&current(&moved)), ["3", "1", "2"]);
+    assert!(qpdf_valid(&current(&moved)));
+    assert!(moved.edits.undo());
+    assert_eq!(numbers(&current(&moved)), ["1", "2", "3"]);
+    assert!(
+        !moved.edits.undo(),
+        "move after repair must be one Undo step"
+    );
+
+    // 3. Misplaced startxref: opens cleanly, raw append-based Rotate fails with `corrupt-xref`.
+    let mut rot = check_pdf("xref-rotate", |path| {
+        numbered(path, 2);
+        let bytes = fs::read(path).unwrap();
+        fs::write(path, with_misplaced_startxref(&bytes)).unwrap();
+    });
+    assert_eq!(engine::read_page_sizes(&rot.source).unwrap().page_count, 2);
+    let raw_rotate = engine::run(
+        &[&rot.source],
+        &engine::Scratch::create().unwrap(),
+        json!({"kind": "pdf-operation", "options": {
+            "operation": "saveMutationsReported",
+            "afterPage": 0,
+            "payload": {"pageRotations": [{"pageIndex": 0, "angle": 90}], "modifiedAt": "D:20261226000000Z"}
+        }}),
+    );
+    assert_eq!(raw_rotate.err().unwrap().code, "corrupt-xref");
+
+    // Pending note ensures `with_edits` itself hits `corrupt-xref` and recovers via the same path.
+    let rot_pages = boxes(&rot);
+    let mut rot_note = super::NoteDraft::sticky(1, rot_pages[1], [45., 155.], "#ffc400").unwrap();
+    rot_note.text = "Before rotate".into();
+    rot.edits.accept_sticky(rot_note).unwrap();
+    run(
+        &mut rot,
+        PageOp::Rotate {
+            pages: vec![0],
+            angle: 90,
+        },
+    )
+    .unwrap();
+    assert_eq!(rotations(&current(&rot)), [90, 0]);
+    assert!(qpdf_valid(&current(&rot)));
+    assert_eq!(
+        PilotEdit::read_annotations(&current(&rot)).unwrap().len(),
+        1
+    );
+    assert!(rot.edits.undo());
+    assert_eq!(rotations(&current(&rot)), [0, 0]);
+
+    // 4. Crop, RemoveCrop, and EqualizeSizes on misplaced startxref.
+    let mut eq = check_pdf("xref-equalize", |path| {
+        numbered(path, 2);
+        let bytes = fs::read(path).unwrap();
+        fs::write(path, with_misplaced_startxref(&bytes)).unwrap();
+    });
+    let outcome = run(
+        &mut eq,
+        PageOp::EqualizeSizes {
+            pages: vec![0],
+            instructions: vec![EqualizePage {
+                page_index: 0,
+                target_width: 400.,
+                target_height: 300.,
+            }],
+        },
+    )
+    .unwrap();
+    assert!(matches!(outcome, Paged::Equalized { changed: true, .. }));
+    assert!(qpdf_valid(&current(&eq)));
+    assert!(eq.edits.undo());
+    assert!(
+        !eq.edits.undo(),
+        "equalize after repair must be one Undo step"
+    );
+
+    let mut crop = check_pdf("xref-crop", |path| {
+        numbered(path, 2);
+        let bytes = fs::read(path).unwrap();
+        fs::write(path, with_misplaced_startxref(&bytes)).unwrap();
+    });
+    run(
+        &mut crop,
+        PageOp::Crop {
+            pages: vec![0],
+            margins: Margins {
+                top: 10.,
+                bottom: 10.,
+                left: 10.,
+                right: 10.,
+            },
+        },
+    )
+    .unwrap();
+    let cropped_bytes = fs::read(current(&crop)).unwrap();
+    let cropped_size = engine::read_page_sizes(&current(&crop)).unwrap();
+    assert_eq!(
+        (
+            cropped_size.pages[0].width_points,
+            cropped_size.pages[0].height_points
+        ),
+        (280., 180.)
+    );
+    assert!(qpdf_valid(&current(&crop)));
+    assert!(crop.edits.undo());
+    assert!(!crop.edits.undo());
+
+    let mut uncrop = check_pdf("xref-remove-crop", |path| {
+        fs::write(path, with_misplaced_startxref(&cropped_bytes)).unwrap();
+    });
+    let before_uncrop = engine::read_page_sizes(&uncrop.source).unwrap();
+    assert_eq!(
+        (
+            before_uncrop.pages[0].width_points,
+            before_uncrop.pages[0].height_points
+        ),
+        (280., 180.)
+    );
+    run(&mut uncrop, PageOp::RemoveCrop { pages: vec![0] }).unwrap();
+    assert!(qpdf_valid(&current(&uncrop)));
+    let after_uncrop = engine::read_page_sizes(&current(&uncrop)).unwrap();
+    assert_eq!(
+        (
+            after_uncrop.pages[0].width_points,
+            after_uncrop.pages[0].height_points
+        ),
+        (300., 200.)
+    );
+    assert!(uncrop.edits.undo());
+    let undone_uncrop = engine::read_page_sizes(&current(&uncrop)).unwrap();
+    assert_eq!(
+        (
+            undone_uncrop.pages[0].width_points,
+            undone_uncrop.pages[0].height_points
+        ),
+        (280., 180.)
+    );
+    assert!(!uncrop.edits.undo());
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn page_operation_cancel_and_second_failure_on_damaged_xref_leave_document_untouched() {
+    use super::EqualizePage;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // 1. Cancel during post-repair retry leaves the document and original untouched.
+    let mut doc = check_pdf("xref-cancel", |path| {
+        numbered(path, 2);
+        let bytes = fs::read(path).unwrap();
+        fs::write(path, with_misplaced_startxref(&bytes)).unwrap();
+    });
+    let before_rev = revision_id(&doc);
+    let cancelled = AtomicBool::new(false);
+    let saw_progress = AtomicBool::new(false);
+    let ticket = doc
+        .edits
+        .begin_pages(
+            PageOp::EqualizeSizes {
+                pages: vec![0, 1],
+                instructions: vec![
+                    EqualizePage {
+                        page_index: 0,
+                        target_width: 400.,
+                        target_height: 300.,
+                    },
+                    EqualizePage {
+                        page_index: 1,
+                        target_width: 400.,
+                        target_height: 300.,
+                    },
+                ],
+            },
+            &doc.revision,
+            boxes(&doc),
+        )
+        .unwrap();
+    let done = ticket.run_cancellable(&cancelled, |_, _| {
+        saw_progress.store(true, Ordering::Relaxed);
+        cancelled.store(true, Ordering::Relaxed);
+    });
+    let err = doc.edits.finish_pages(done).unwrap_err();
+    assert!(saw_progress.load(Ordering::Relaxed));
+    assert_eq!(err.code, "cancelled");
+    assert!(before_rev.is_none());
+    // `ensure_directory` may import the unmodified baseline as revision 1, never a rewrite revision.
+    assert!(revision_id(&doc).is_none_or(|id| id == 1));
+    assert!(doc.edits.working().is_none());
+    assert_eq!(current(&doc), doc.source);
+    assert_eq!(numbers(&current(&doc)), ["1", "2"]);
+    assert!(!doc.edits.dirty());
+    assert!(!doc.edits.undo());
+    assert!(!doc.edits.needs_save_as());
+    assert_eq!(fs::read(&doc.source).unwrap(), doc.original);
+
+    // 2. Cancel during `repaired_copy` returns `cancelled`, never `validation`.
+    let damaged_copy = doc.source.with_file_name("xref-cancel-check.pdf");
+    numbered(&damaged_copy, 2);
+    let bytes = fs::read(&damaged_copy).unwrap();
+    fs::write(&damaged_copy, with_broken_info_xref(&bytes)).unwrap();
+    let cancelled_now = super::protected::repaired_copy(&damaged_copy, Some(2), &|| true)
+        .err()
+        .unwrap();
+    assert_eq!(cancelled_now.code, "cancelled");
+    let asked = std::cell::Cell::new(0);
+    let cancelled_mid = super::protected::repaired_copy(&damaged_copy, Some(2), &|| {
+        asked.replace(asked.get() + 1) > 0
+    })
+    .err()
+    .unwrap();
+    assert_eq!(cancelled_mid.code, "cancelled");
+
+    // 3. Second failure: open PDF has broken `/Info` xref (repaired once), inserted PDF ALSO has
+    // broken `/Info` xref (fails retry with invalid-request, reported as `insert`, no second
+    // repair, document untouched).
+    let damaged_insert = doc.source.with_file_name("xref-damaged-insert.pdf");
+    numbered(&damaged_insert, 1);
+    let ins_bytes = fs::read(&damaged_insert).unwrap();
+    fs::write(&damaged_insert, with_broken_info_xref(&ins_bytes)).unwrap();
+
+    let mut both = check_pdf("xref-second-failure", |path| {
+        numbered(path, 2);
+        let bytes = fs::read(path).unwrap();
+        fs::write(path, with_broken_info_xref(&bytes)).unwrap();
+    });
+    let err = run(
+        &mut both,
+        PageOp::Insert {
+            after: 1,
+            sources: vec![damaged_insert.clone()],
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "insert");
+    assert!(err.message.contains("invalid-request"), "{err}");
+    assert!(revision_id(&both).is_none_or(|id| id == 1));
+    assert!(both.edits.working().is_none());
+    assert_eq!(numbers(&current(&both)), ["1", "2"]);
+    assert!(!both.edits.dirty());
+    assert_eq!(fs::read(&both.source).unwrap(), both.original);
+
+    // 4. Healthy open PDF + damaged inserted PDF fails cleanly without changing the open PDF.
+    let mut healthy = check("xref-healthy-open", 2);
+    let err = run(
+        &mut healthy,
+        PageOp::Insert {
+            after: 0,
+            sources: vec![damaged_insert],
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "insert");
+    assert!(err.message.contains("invalid-request"), "{err}");
+    assert!(revision_id(&healthy).is_none_or(|id| id == 1));
+    assert!(healthy.edits.working().is_none());
+    assert_eq!(numbers(&current(&healthy)), ["1", "2"]);
+    assert!(!healthy.edits.dirty());
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn page_operation_repair_protects_incomplete_and_signed_damaged_originals() {
+    use serde_json::json;
+
+    // 1. Incomplete repair (`pagesMissing: true`): catalog references `8 0 R`, while xref entry 8
+    // points at an object declaring `99 0 obj` (same pattern as `damaged-recovery/object-identity.pdf`).
+    let mut incomplete = check_pdf("xref-incomplete", |path| {
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R /ViewerPreferences 8 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>".into(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        ];
+        for i in 0..2 {
+            let content = format!("BT /F1 24 Tf 30 100 Td (Page number {}) Tj ET", i + 1);
+            objects.push(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] \
+                 /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+                5 + 2 * i
+            ));
+            objects.push(format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ));
+        }
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend(format!("{} 0 obj\n{body}\nendobj\n", index + 1).bytes());
+        }
+        offsets.push(pdf.len());
+        pdf.extend(b"99 0 obj\n<< /HideToolbar true >>\nendobj\n");
+        let xref = pdf.len();
+        pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).bytes());
+        for offset in &offsets {
+            pdf.extend(format!("{offset:010} 00000 n \n").bytes());
+        }
+        pdf.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                offsets.len() + 1
+            )
+            .bytes(),
+        );
+        fs::write(path, pdf).unwrap();
+    });
+    assert_eq!(
+        engine::read_page_sizes(&incomplete.source)
+            .unwrap()
+            .page_count,
+        2
+    );
+    let raw = engine::run(
+        &[&incomplete.source],
+        &engine::Scratch::create().unwrap(),
+        json!({"kind": "pdf-operation", "options": {"operation": "deletePagesAndPruneBookmarks", "pages": [2]}}),
+    );
+    assert_eq!(raw.err().unwrap().code, "corrupt-xref");
+
+    run(&mut incomplete, PageOp::Delete { pages: vec![1] }).unwrap();
+    assert_eq!(numbers(&current(&incomplete)), ["1"]);
+    assert!(incomplete.edits.projection().pages_missing);
+    assert!(incomplete.edits.needs_save_as());
+    let pages = boxes(&incomplete);
+    let save_err = incomplete
+        .edits
+        .save(None, &incomplete.revision, &pages)
+        .unwrap_err();
+    assert_eq!(save_err.code, "save-as");
+    assert_eq!(fs::read(&incomplete.source).unwrap(), incomplete.original);
+
+    // 2. Signed original with broken `/Info` xref: deleting even page 0 (which holds the signature
+    // widget) still detects the signature on the pre-delete repaired copy and requires Save As.
+    let mut signed = check_pdf("xref-signed", |path| {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [8 0 R] /SigFlags 3 >> >>",
+            "<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R /Annots [8 0 R] >>",
+            "<< /Length 44 >>\nstream\nBT /F1 24 Tf 30 100 Td (Page number 1) Tj ET\nendstream",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>",
+            "<< /Length 44 >>\nstream\nBT /F1 24 Tf 30 100 Td (Page number 2) Tj ET\nendstream",
+            "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig1) /Rect [0 0 0 0] /P 4 0 R /V 9 0 R >>",
+            "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 10 20 30] /Contents <00112233> >>",
+            "<< /Title (Signed fixture) >>",
+        ];
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend(format!("{} 0 obj\n{body}\nendobj\n", index + 1).bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+        for offset in offsets {
+            pdf.extend(format!("{offset:010} 00000 n \n").bytes());
+        }
+        pdf.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R /Info 10 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .bytes(),
+        );
+        fs::write(path, with_broken_info_xref(&pdf)).unwrap();
+    });
+    assert_eq!(
+        engine::read_page_sizes(&signed.source).unwrap().page_count,
+        2
+    );
+    let raw = engine::run(
+        &[&signed.source],
+        &engine::Scratch::create().unwrap(),
+        json!({"kind": "pdf-operation", "options": {"operation": "deletePagesAndPruneBookmarks", "pages": [1]}}),
+    );
+    assert_eq!(raw.err().unwrap().code, "corrupt-xref");
+
+    run(&mut signed, PageOp::Delete { pages: vec![0] }).unwrap();
+    assert_eq!(numbers(&current(&signed)), ["2"]);
+    assert!(!signed.edits.projection().pages_missing);
+    assert!(signed.edits.needs_save_as());
+    let pages = boxes(&signed);
+    let save_err = signed
+        .edits
+        .save(None, &signed.revision, &pages)
+        .unwrap_err();
+    assert_eq!(save_err.code, "save-as");
+    assert_eq!(fs::read(&signed.source).unwrap(), signed.original);
+}
