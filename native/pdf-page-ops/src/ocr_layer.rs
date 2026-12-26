@@ -30,6 +30,10 @@ pub(crate) mod layout;
 #[path = "ocr_layer_visibility.rs"]
 pub(crate) mod visibility;
 
+use visibility::{
+    load_page_annots_array_only, load_page_visibility_objects, resolve_sparse_requested_pages,
+    SparsePageResolution,
+};
 #[cfg(test)]
 pub(crate) use visibility::{ocr_text_visibility_from_source, OcrTextVisibilitySession};
 pub(crate) use visibility::{OcrLayerLine, PageCover};
@@ -2114,14 +2118,349 @@ fn ensure_pdf_15_catalog_version_for_actual_text(
     Ok(())
 }
 
+/// Maximum PDF byte size scanned linearly for pre-existing `GlyphLessFont`
+/// objects before falling back to `SourcePdf::open_append_base`, which skips
+/// binary image stream bodies via `/Length`.
+const MAX_SPARSE_OCR_RAW_SCAN_BYTES: u64 = 32 * 1024 * 1024;
+const SPARSE_OCR_SCAN_CHUNK_BYTES: usize = 256 * 1024;
+const SPARSE_OCR_SCAN_OVERLAP_BYTES: usize = 16 * 1024;
+const MAX_SPARSE_OCR_FONT_CANDIDATES: usize = 256;
+
+fn is_pdf_whitespace(byte: u8) -> bool {
+    matches!(byte, 0x00 | b'\t' | b'\n' | 0x0C | b'\r' | b' ')
+}
+
+fn is_pdf_ws_or_delim(byte: u8) -> bool {
+    is_pdf_whitespace(byte)
+        || matches!(
+            byte,
+            b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+        )
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Returns true if the PDF name token containing a `#XX` hex escape at
+/// `hash_pos` decodes to one of the names that affect shared OCR font
+/// discovery or object-stream detection.
+fn hex_escaped_name_matches_ocr_keyword(buf: &[u8], hash_pos: usize) -> bool {
+    let mut name_start = None;
+    let mut pos = hash_pos;
+    while pos > 0 && hash_pos - pos <= 64 {
+        let prev = buf[pos - 1];
+        if prev == b'/' {
+            name_start = Some(pos);
+            break;
+        }
+        if is_pdf_ws_or_delim(prev) {
+            return false;
+        }
+        pos -= 1;
+    }
+    let Some(mut cursor) = name_start else {
+        return false;
+    };
+    let mut decoded = [0u8; 64];
+    let mut len = 0usize;
+    while cursor < buf.len() && !is_pdf_ws_or_delim(buf[cursor]) {
+        if len >= decoded.len() {
+            return false;
+        }
+        if buf[cursor] == b'#' && cursor + 2 < buf.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(buf[cursor + 1]), hex_nibble(buf[cursor + 2]))
+            {
+                decoded[len] = (hi << 4) | lo;
+                len += 1;
+                cursor += 3;
+                continue;
+            }
+        }
+        decoded[len] = buf[cursor];
+        len += 1;
+        cursor += 1;
+    }
+    matches!(
+        &decoded[..len],
+        b"ObjStm" | b"GlyphLessFont" | b"BaseFont" | b"Type"
+    )
+}
+
+fn parse_obj_header_before(prefix: &[u8], obj_pos: usize, window_start: u64) -> Option<ObjectId> {
+    let mut cursor = obj_pos;
+    while cursor > 0 && is_pdf_whitespace(prefix[cursor - 1]) {
+        cursor -= 1;
+    }
+    if cursor == obj_pos {
+        return None;
+    }
+    let gen_end = cursor;
+    while cursor > 0 && prefix[cursor - 1].is_ascii_digit() {
+        cursor -= 1;
+    }
+    if cursor == gen_end {
+        return None;
+    }
+    let generation = std::str::from_utf8(&prefix[cursor..gen_end])
+        .ok()?
+        .parse::<u16>()
+        .ok()?;
+    let ws_before_gen_end = cursor;
+    while cursor > 0 && is_pdf_whitespace(prefix[cursor - 1]) {
+        cursor -= 1;
+    }
+    if cursor == ws_before_gen_end {
+        return None;
+    }
+    let num_end = cursor;
+    while cursor > 0 && prefix[cursor - 1].is_ascii_digit() {
+        cursor -= 1;
+    }
+    if cursor == num_end {
+        return None;
+    }
+    if cursor > 0 {
+        if !is_pdf_ws_or_delim(prefix[cursor - 1]) {
+            return None;
+        }
+    } else if window_start != 0 {
+        return None;
+    }
+    let number = std::str::from_utf8(&prefix[cursor..num_end])
+        .ok()?
+        .parse::<u32>()
+        .ok()?;
+    (number > 0).then_some((number, generation))
+}
+
+fn find_enclosing_indirect_object_id(prefix: &[u8], window_start: u64) -> Option<ObjectId> {
+    if prefix.len() < 3 {
+        return None;
+    }
+    let mut pos = prefix.len() - 3;
+    loop {
+        if prefix[pos..].starts_with(b"endobj")
+            && (pos == 0 || is_pdf_ws_or_delim(prefix[pos - 1]))
+            && (pos + 6 == prefix.len() || is_pdf_ws_or_delim(prefix[pos + 6]))
+        {
+            return None;
+        }
+        if prefix[pos..].starts_with(b"obj")
+            && (pos + 3 == prefix.len() || is_pdf_ws_or_delim(prefix[pos + 3]))
+        {
+            if let Some(id) = parse_obj_header_before(prefix, pos, window_start) {
+                return Some(id);
+            }
+        }
+        if pos == 0 {
+            return None;
+        }
+        pos -= 1;
+    }
+}
+
+/// Streams raw PDF bytes in fixed chunks to locate candidate indirect object
+/// IDs that may hold pre-existing `GlyphLessFont` Type0 dictionaries for font
+/// deduplication. Returns `None` when the file may hide fonts in compressed
+/// object streams, uses hex-escaped font keywords, or has ambiguous framing,
+/// signaling the caller to fall back to `SourcePdf::open_append_base`.
+fn scan_raw_pdf_for_ocr_fonts<S: ByteSource>(source: &S, len: u64) -> Option<BTreeSet<ObjectId>> {
+    let mut candidates = BTreeSet::new();
+    let mut buf = Vec::with_capacity(SPARSE_OCR_SCAN_OVERLAP_BYTES + SPARSE_OCR_SCAN_CHUNK_BYTES);
+    let mut window_start = 0u64;
+    let mut offset = 0u64;
+    while offset < len {
+        let to_read = (len - offset).min(SPARSE_OCR_SCAN_CHUNK_BYTES as u64) as usize;
+        let prev_len = buf.len();
+        buf.resize(prev_len + to_read, 0);
+        source.read_at(offset, &mut buf[prev_len..]).ok()?;
+        offset += to_read as u64;
+
+        let search_start = prev_len.saturating_sub(64);
+        let mut cursor = search_start;
+        while cursor < buf.len() {
+            match buf[cursor] {
+                b'/' if buf[cursor..].starts_with(b"/ObjStm") => return None,
+                b'G' if buf[cursor..].starts_with(b"GlyphLessFont") => {
+                    let id = find_enclosing_indirect_object_id(&buf[..cursor], window_start)?;
+                    candidates.insert(id);
+                    if candidates.len() > MAX_SPARSE_OCR_FONT_CANDIDATES {
+                        return None;
+                    }
+                    cursor += b"GlyphLessFont".len();
+                    continue;
+                }
+                b'#' if cursor + 2 < buf.len()
+                    && buf[cursor + 1].is_ascii_hexdigit()
+                    && buf[cursor + 2].is_ascii_hexdigit() =>
+                {
+                    if hex_escaped_name_matches_ocr_keyword(&buf, cursor) {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+            cursor += 1;
+        }
+
+        if offset < len {
+            let keep = buf.len().min(SPARSE_OCR_SCAN_OVERLAP_BYTES);
+            let drop_len = buf.len() - keep;
+            buf.drain(..drop_len);
+            window_start += drop_len as u64;
+        }
+    }
+    Some(candidates)
+}
+
+enum OcrPageLookup {
+    Full(PageTreeResolver),
+    Sparse(HashMap<u32, ObjectId>),
+}
+
+impl OcrPageLookup {
+    fn page_id(&self, document: &Document, page_number: u32) -> Result<ObjectId> {
+        match self {
+            Self::Full(resolver) => resolver.page_id(document, page_number),
+            Self::Sparse(pages) => pages.get(&page_number).copied().ok_or_else(|| {
+                format!("Page {page_number} is outside the document page range").into()
+            }),
+        }
+    }
+}
+
+/// Opens the append base for `ocr-text-layer`, loading only the requested page
+/// branches, their `/Contents`/`/Resources`/inherited geometry, their `/Annots`
+/// array container (not individual annotation dictionaries), and any
+/// pre-existing `GlyphLessFont` subgraphs needed for shared-font deduplication.
+/// Falls back to full `SourcePdf::open_append_base` on large files (>32 MiB,
+/// where full indexed open already skips binary stream bodies via `/Length`),
+/// object streams, encrypted PDFs, or any structural ambiguity.
+fn open_ocr_append_base<S: ByteSource>(
+    source: S,
+    len: u64,
+    page_numbers: &[u32],
+) -> Result<(SourcePdf<S>, IncrementalDocument, u32, OcrPageLookup)> {
+    let sparse = if len <= MAX_SPARSE_OCR_RAW_SCAN_BYTES {
+        let cached = crate::pdf_source::RangeCacheSource::new(&source);
+        match crate::pdf_source::open_append_base_index(&cached, len) {
+            Ok((reader, index)) => {
+                let mut target = crate::pdf_source::TargetedLoader::new(&reader, &index);
+                if target.document.is_encrypted() {
+                    None
+                } else {
+                    target.load_trailer_id();
+                    match resolve_sparse_requested_pages(&mut target, page_numbers) {
+                        SparsePageResolution::Resolved { page_count, pages } => {
+                            let mut loaded_pages = HashSet::with_capacity(pages.len());
+                            let mut page_map = HashMap::with_capacity(pages.len());
+                            let mut load_ok = true;
+                            for (page_number, page_id, ancestors) in pages {
+                                if loaded_pages.insert(page_id)
+                                    && (load_page_visibility_objects(
+                                        &mut target,
+                                        page_id,
+                                        &ancestors,
+                                    )
+                                    .is_err()
+                                        || load_page_annots_array_only(&mut target, page_id)
+                                            .is_err())
+                                {
+                                    load_ok = false;
+                                    break;
+                                }
+                                page_map.insert(page_number, page_id);
+                            }
+                            if load_ok {
+                                if let Some(font_candidates) =
+                                    scan_raw_pdf_for_ocr_fonts(&source, len)
+                                {
+                                    for id in font_candidates {
+                                        if !crate::pdf_source::index_has_object(target.index, id) {
+                                            continue;
+                                        }
+                                        if target.ensure_object(id).is_err() {
+                                            load_ok = false;
+                                            break;
+                                        }
+                                        let is_ocr_font = target
+                                            .document
+                                            .objects
+                                            .get(&id)
+                                            .and_then(|obj| obj.as_dict().ok())
+                                            .is_some_and(|dict| {
+                                                font_dict_name(dict, b"Subtype")
+                                                    == Some(b"Type0".as_slice())
+                                                    && font_dict_name(dict, b"BaseFont")
+                                                        == Some(b"GlyphLessFont".as_slice())
+                                            });
+                                        if is_ocr_font
+                                            && target
+                                                .load_subgraph_stopping_at_pages(vec![id])
+                                                .is_err()
+                                        {
+                                            load_ok = false;
+                                            break;
+                                        }
+                                    }
+                                    load_ok.then(|| (target.into_parts(), page_count, page_map))
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        }
+                        SparsePageResolution::OutOfRange(_, _)
+                        | SparsePageResolution::FallbackFull => None,
+                    }
+                }
+            }
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+
+    if let Some((parts, page_count, page_map)) = sparse {
+        let mut pdf = SourcePdf::from_targeted_parts_pub(parts, source, len);
+        let incremental = pdf.take_append_base_unchecked()?;
+        return Ok((
+            pdf,
+            incremental,
+            page_count,
+            OcrPageLookup::Sparse(page_map),
+        ));
+    }
+
+    let mut source = SourcePdf::open_append_base(source, len)
+        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
+    let incremental = source.take_append_base()?;
+    let page_count = u32::try_from(incremental.previous_document.get_pages().len())
+        .map_err(|_| "PDF page count exceeds the response range")?;
+    let resolver = PageTreeResolver::new(&incremental.previous_document)?;
+    Ok((
+        source,
+        incremental,
+        page_count,
+        OcrPageLookup::Full(resolver),
+    ))
+}
+
 /// Writes every instruction's page into the incremental revision using a
-/// pre-built `PageTreeResolver`. `load_layer` returns the structured layer an
+/// pre-built `OcrPageLookup`. `load_layer` returns the structured layer an
 /// instruction names, by path or by index, validated. A layer without words is
 /// not a reading of the page: the page keeps whatever text it has.
-fn apply_ocr_text_layer_with_resolver<S>(
+fn apply_ocr_text_layer_with_lookup<S>(
     incremental: &mut IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
-    resolver: &PageTreeResolver,
+    page_lookup: &OcrPageLookup,
     pages: &[OcrTextLayerPage<S>],
     font_cache: &mut OcrFontCache,
     strip_mode: StripHiddenText,
@@ -2133,7 +2472,7 @@ fn apply_ocr_text_layer_with_resolver<S>(
     )?;
     for page in pages {
         let layer = load_layer(&page.source)?;
-        let page_id = resolver.page_id(&incremental.previous_document, page.page_number)?;
+        let page_id = page_lookup.page_id(&incremental.previous_document, page.page_number)?;
         if !layer.has_words() {
             continue;
         }
@@ -2222,17 +2561,16 @@ pub(crate) fn write_ocr_text_layer_path(
         .next()
         .ok_or("ocr-text-layer requires at least one page")?;
     let mut font_cache = OcrFontCache::default();
+    let page_numbers: Vec<u32> = instructions.pages.iter().map(|p| p.page_number).collect();
     let (file, len) = open_source_file(input_path)?;
-    let mut source_pdf = SourcePdf::open_append_base(file, len)
-        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
+    let (source_pdf, mut incremental, _page_count, page_lookup) =
+        open_ocr_append_base(file, len, &page_numbers)?;
     let mut xref_budget = source_pdf.xref_budget();
-    let mut incremental = source_pdf.take_append_base()?;
     let strip_mode = instructions.strip_hidden_text;
-    let resolver = PageTreeResolver::new(&incremental.previous_document)?;
-    apply_ocr_text_layer_with_resolver(
+    apply_ocr_text_layer_with_lookup(
         &mut incremental,
         Some(&source_pdf as StructuralSource),
-        &resolver,
+        &page_lookup,
         first_batch,
         &mut font_cache,
         strip_mode,
@@ -2272,10 +2610,10 @@ pub(crate) fn write_ocr_text_layer_path(
                 xref_budget = next_budget;
             }
             for batch in batches {
-                apply_ocr_text_layer_with_resolver(
+                apply_ocr_text_layer_with_lookup(
                     &mut incremental,
                     Some(&source_pdf as StructuralSource),
-                    &resolver,
+                    &page_lookup,
                     batch,
                     &mut font_cache,
                     strip_mode,
@@ -2313,16 +2651,13 @@ fn ocr_text_layer_base<S: ByteSource, P>(
     strip_mode: StripHiddenText,
     load_layer: impl FnMut(&P) -> Result<OcrStructuredPageLayer>,
 ) -> Result<(IncrementalDocument, u32)> {
-    let mut source = SourcePdf::open_append_base(source, len)
-        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    let mut incremental = source.take_append_base()?;
-    let page_count = u32::try_from(incremental.previous_document.get_pages().len())
-        .map_err(|_| "PDF page count exceeds the response range")?;
-    let resolver = PageTreeResolver::new(&incremental.previous_document)?;
-    apply_ocr_text_layer_with_resolver(
+    let page_numbers: Vec<u32> = pages.iter().map(|p| p.page_number).collect();
+    let (source, mut incremental, page_count, page_lookup) =
+        open_ocr_append_base(source, len, &page_numbers)?;
+    apply_ocr_text_layer_with_lookup(
         &mut incremental,
         Some(&source as StructuralSource),
-        &resolver,
+        &page_lookup,
         pages,
         font_cache,
         strip_mode,
@@ -2384,20 +2719,17 @@ pub(crate) fn ocr_text_layer_to_source_batched<S: ByteSource>(
     let load_page = |&index: &usize| -> Result<OcrStructuredPageLayer> {
         parse_ocr_page_layer(&page_layer(index)?, &format!("{index}"))
     };
-    let mut source_pdf = SourcePdf::open_append_base(source, len)
-        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
+    let page_numbers: Vec<u32> = instructions.pages.iter().map(|p| p.page_number).collect();
+    let (source_pdf, mut incremental, page_count, page_lookup) =
+        open_ocr_append_base(source, len, &page_numbers)?;
     let mut xref_budget = source_pdf.xref_budget();
-    let mut incremental = source_pdf.take_append_base()?;
-    let resolver = PageTreeResolver::new(&incremental.previous_document)?;
-    let page_count = u32::try_from(incremental.previous_document.get_pages().len())
-        .map_err(|_| "PDF page count exceeds the response range")?;
     let mut current_len = len;
 
     for batch in instructions.pages.chunks(OCR_STREAMING_BATCH_PAGES) {
-        apply_ocr_text_layer_with_resolver(
+        apply_ocr_text_layer_with_lookup(
             &mut incremental,
             Some(&source_pdf as StructuralSource),
-            &resolver,
+            &page_lookup,
             batch,
             &mut font_cache,
             strip_mode,
@@ -4125,6 +4457,7 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             let mut batch_boundaries: Vec<(u64, usize)> = Vec::new();
 
             crate::pdf_source::reset_source_pdf_open_count();
+            crate::pdf_source::reset_source_pdf_loaded_object_count();
             let returned_pages = ocr_text_layer_to_source_batched(
                 base.as_slice(),
                 base.len() as u64,
@@ -4143,10 +4476,15 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             )
             .unwrap();
             assert_eq!(returned_pages as usize, total_pages);
+            let expected_full_opens = usize::from(!expect_classic);
             assert_eq!(
                 crate::pdf_source::source_pdf_open_count(),
-                1,
-                "{label}: batched OCR must open SourcePdf exactly once across all 3 batches"
+                expected_full_opens,
+                "{label}: batched OCR must retain one base across all 3 batches (0 full opens on classic-xref, 1 fallback open on ObjStm xref-stream)"
+            );
+            assert!(
+                crate::pdf_source::source_pdf_loaded_object_count() < total_pages * 4,
+                "{label}: batched OCR must retain the targeted base across all 3 batches without reloading"
             );
             assert_eq!(batch_boundaries.len(), 3, "{label}: expected 3 batches");
 
@@ -6887,5 +7225,258 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             layer.push(op).unwrap();
         }
         assert_eq!(layer.bytes, expected);
+    }
+
+    fn normalize_pdf_ids_for_parity(bytes: &[u8]) -> Vec<u8> {
+        let mut out = bytes.to_vec();
+        let needle = b"/ID";
+        let mut pos = 0;
+        while pos + needle.len() < out.len() {
+            if &out[pos..pos + needle.len()] == needle {
+                if let Some(open_rel) = out[pos..].iter().position(|&b| b == b'[') {
+                    let open = pos + open_rel;
+                    if let Some(close_rel) = out[open..].iter().position(|&b| b == b']') {
+                        for byte in &mut out[open + 1..open + close_rel] {
+                            *byte = b'0';
+                        }
+                        pos = open + close_rel + 1;
+                        continue;
+                    }
+                }
+            }
+            pos += 1;
+        }
+        out
+    }
+
+    fn write_layer_full_reference(
+        base: &[u8],
+        pages: &[(u32, Vec<u8>)],
+        strip_mode: StripHiddenText,
+    ) -> Vec<u8> {
+        let mut source = SourcePdf::open_append_base(base, base.len() as u64).unwrap();
+        let mut incremental = source.take_append_base().unwrap();
+        let resolver = PageTreeResolver::new(&incremental.previous_document).unwrap();
+        let mut font_cache = OcrFontCache::default();
+        let entries: Vec<OcrTextLayerPage<usize>> = pages
+            .iter()
+            .enumerate()
+            .map(|(idx, (page_number, _))| OcrTextLayerPage {
+                page_number: *page_number,
+                source: idx,
+            })
+            .collect();
+        apply_ocr_text_layer_with_lookup(
+            &mut incremental,
+            Some(&source as StructuralSource),
+            &OcrPageLookup::Full(resolver),
+            &entries,
+            &mut font_cache,
+            strip_mode,
+            |&idx| parse_ocr_page_layer(&pages[idx].1, &format!("{idx}")),
+        )
+        .unwrap();
+        let revision = appended_revision_bytes(&mut incremental).unwrap();
+        let mut out = base.to_vec();
+        out.extend_from_slice(&revision);
+        out
+    }
+
+    #[test]
+    fn ocr_text_layer_loads_only_requested_pages_and_matches_full_bytes() {
+        // 300-page PDF where page 1 has an indirect /Annots array of 200 annotations
+        // and other pages have unrelated content/annotations that must stay unloaded.
+        let mut doc = Document::load_mem(&blank_target_pdf(300)).unwrap();
+        let page1_id = doc.get_pages()[&1];
+        let mut annot_refs = Vec::with_capacity(200);
+        for index in 0..200 {
+            let annot_id = doc.add_object(dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Text",
+                "Rect" => vec![10.into(), 10.into(), 30.into(), 30.into()],
+                "Contents" => Object::string_literal(format!("Note {index}")),
+            });
+            annot_refs.push(Object::Reference(annot_id));
+        }
+        let annots_array_id = doc.add_object(Object::Array(annot_refs));
+        doc.get_dictionary_mut(page1_id)
+            .unwrap()
+            .set("Annots", Object::Reference(annots_array_id));
+        let mut base = Vec::new();
+        doc.save_to(&mut base).unwrap();
+
+        let layer_p1 = word_layer("SparsePageOne");
+        let expected =
+            write_layer_full_reference(&base, &[(1, layer_p1.clone())], StripHiddenText::All);
+
+        crate::pdf_source::reset_source_pdf_loaded_object_count();
+        let mut sparse_out = base.clone();
+        let page_count = ocr_text_layer_to_source(
+            base.as_slice(),
+            base.len() as u64,
+            br#"{"pages":[{"pageNumber":1,"source":0}]}"#,
+            |_| Ok(layer_p1.clone()),
+            |rev| {
+                sparse_out.extend_from_slice(rev);
+                Ok(rev.to_vec())
+            },
+        )
+        .unwrap();
+        let loaded_one_shot = crate::pdf_source::source_pdf_loaded_object_count();
+        assert_eq!(page_count, 300);
+        assert!(
+            loaded_one_shot < 40,
+            "sparse ocr_text_layer_to_source loaded {loaded_one_shot} objects for 1 of 300 pages + 200 annots"
+        );
+        assert_eq!(
+            normalize_pdf_ids_for_parity(&sparse_out),
+            normalize_pdf_ids_for_parity(&expected),
+            "sparse ocr_text_layer_to_source must match full load byte-for-byte (mod /ID)"
+        );
+
+        // Batched writer must also stay sparse and byte-equal.
+        crate::pdf_source::reset_source_pdf_loaded_object_count();
+        let mut batched_out = base.clone();
+        let batched_pages = ocr_text_layer_to_source_batched(
+            base.as_slice(),
+            base.len() as u64,
+            br#"{"pages":[{"pageNumber":1,"source":0}]}"#,
+            |_| Ok(layer_p1.clone()),
+            |offset, rev| {
+                assert_eq!(offset as usize, batched_out.len());
+                batched_out.extend_from_slice(rev);
+                Ok(rev.to_vec())
+            },
+        )
+        .unwrap();
+        let loaded_batched = crate::pdf_source::source_pdf_loaded_object_count();
+        assert_eq!(batched_pages, 300);
+        assert!(
+            loaded_batched < 40,
+            "sparse ocr_text_layer_to_source_batched loaded {loaded_batched} objects"
+        );
+        assert_eq!(
+            normalize_pdf_ids_for_parity(&batched_out),
+            normalize_pdf_ids_for_parity(&expected),
+            "sparse ocr_text_layer_to_source_batched must match full load byte-for-byte (mod /ID)"
+        );
+
+        // Second incremental write on page 200 must discover and reuse the
+        // pre-existing BMP font from page 1 while still loading < 60 objects.
+        let layer_p200 = word_layer("SparsePageTwoHundred");
+        let expected_rev2 = write_layer_full_reference(
+            &sparse_out,
+            &[(200, layer_p200.clone())],
+            StripHiddenText::All,
+        );
+        crate::pdf_source::reset_source_pdf_loaded_object_count();
+        let mut rev2_out = sparse_out.clone();
+        ocr_text_layer_to_source(
+            sparse_out.as_slice(),
+            sparse_out.len() as u64,
+            br#"{"pages":[{"pageNumber":200,"source":0}]}"#,
+            |_| Ok(layer_p200.clone()),
+            |rev| {
+                rev2_out.extend_from_slice(rev);
+                Ok(rev.to_vec())
+            },
+        )
+        .unwrap();
+        let loaded_rev2 = crate::pdf_source::source_pdf_loaded_object_count();
+        assert!(
+            loaded_rev2 < 60,
+            "sparse second-chunk OCR loaded {loaded_rev2} objects instead of staying bounded"
+        );
+        assert_eq!(
+            normalize_pdf_ids_for_parity(&rev2_out),
+            normalize_pdf_ids_for_parity(&expected_rev2),
+            "sparse cross-page font reuse must match full load byte-for-byte (mod /ID)"
+        );
+        let rev2_doc = Document::load_mem(&rev2_out).unwrap();
+        assert_eq!(count_font_objects(&rev2_doc), (1, 1, 1));
+
+        // Strip increment on page 200 validates the 300-page tree while
+        // skipping all 200 annotation dicts and untouched page contents.
+        crate::pdf_source::reset_source_pdf_open_count();
+        crate::pdf_source::reset_source_pdf_loaded_object_count();
+        let strip_json = visibility::evb_ocr_strip_increment_json_from_source(
+            rev2_out.as_slice(),
+            rev2_out.len() as u64,
+            &[200],
+            StripHiddenText::All,
+        )
+        .unwrap();
+        let loaded_strip = crate::pdf_source::source_pdf_loaded_object_count();
+        assert_eq!(crate::pdf_source::source_pdf_open_count(), 0);
+        assert!(
+            loaded_strip < 340,
+            "targeted strip-evb-ocr-increment loaded {loaded_strip} objects (should skip all 200 annots)"
+        );
+        let strip_report: serde_json::Value = serde_json::from_slice(&strip_json).unwrap();
+        assert!(
+            strip_report["stripIncrementBase64"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "expected non-empty strip increment for OCR'd page 200"
+        );
+    }
+
+    #[test]
+    fn ocr_sparse_raw_scan_handles_hex_escaped_font_names_and_objstm_fallback() {
+        // Hex-escaped /Glyph#4cessFont must trigger safe fallback and still
+        // reuse the pre-existing font on another page.
+        let rev1 = write_layers(&blank_target_pdf(4), &[(1, word_layer("FirstPage"))]);
+        let needle = b"/GlyphLessFont";
+        let pos = rev1
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .expect("expected /GlyphLessFont in OCR output");
+        let mut fake = Vec::with_capacity(rev1.len() + 2);
+        fake.extend_from_slice(&rev1[..pos]);
+        fake.extend_from_slice(b"/Glyph#4cessFont");
+        fake.extend_from_slice(&rev1[pos + needle.len()..]);
+        assert!(
+            scan_raw_pdf_for_ocr_fonts(&fake.as_slice(), fake.len() as u64).is_none(),
+            "hex-escaped GlyphLessFont must trigger full-load fallback"
+        );
+
+        // Ordinary spaces in font names (/Times#20New#20Roman) must NOT trigger fallback.
+        let plain =
+            b"%PDF-1.5\n1 0 obj\n<< /Type /Font /BaseFont /Times#20New#20Roman >>\nendobj\n";
+        assert_eq!(
+            scan_raw_pdf_for_ocr_fonts(&plain.as_slice(), plain.len() as u64),
+            Some(BTreeSet::new()),
+            "unrelated hex-escaped font name must not trigger fallback"
+        );
+
+        // /ObjStm must trigger safe fallback.
+        let objstm = b"%PDF-1.5\n1 0 obj\n<< /Type /ObjStm /N 1 /First 5 >>\nendobj\n";
+        assert!(
+            scan_raw_pdf_for_ocr_fonts(&objstm.as_slice(), objstm.len() as u64).is_none(),
+            "/ObjStm must trigger full-load fallback"
+        );
+
+        // Xref-stream PDF with cross-page font reuse must match full load byte-for-byte.
+        let xref_base = blank_target_pdf_xref_stream(8);
+        let xref_rev1 = write_layers(&xref_base, &[(1, word_layer("XrefOne"))]);
+        let layer_p5 = word_layer("XrefFive");
+        let expected_xref =
+            write_layer_full_reference(&xref_rev1, &[(5, layer_p5.clone())], StripHiddenText::All);
+        let mut actual_xref = xref_rev1.clone();
+        ocr_text_layer_to_source(
+            xref_rev1.as_slice(),
+            xref_rev1.len() as u64,
+            br#"{"pages":[{"pageNumber":5,"source":0}]}"#,
+            |_| Ok(layer_p5.clone()),
+            |rev| {
+                actual_xref.extend_from_slice(rev);
+                Ok(rev.to_vec())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            normalize_pdf_ids_for_parity(&actual_xref),
+            normalize_pdf_ids_for_parity(&expected_xref)
+        );
     }
 }
