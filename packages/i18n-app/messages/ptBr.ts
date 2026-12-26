@@ -2418,17 +2418,25 @@ export default {
         successorReadyDescription: 'O EVB Viewer abre com todo o seu trabalho e substitui o EVB Viewer Next.',
         successorByHand:
             'Instale o pacote baixado, feche o EVB Viewer Next e depois abra o EVB Viewer. Só quando o EVB Viewer mostrar seus documentos, remova o aplicativo antigo com este comando em um terminal: sudo apt remove evb-viewer-next',
+        successorByHandOnly:
+            'Instale o pacote baixado, feche o EVB Viewer Next e depois abra o EVB Viewer. Só quando o EVB Viewer mostrar seus documentos, remova o EVB Viewer Next.',
         successorConnections:
             'Outros aplicativos de IA, como o Codex, perdem a conexão com o EVB Viewer Next. Depois da mudança, conecte-os de novo nas configurações do EVB Viewer, em “{setting}”.',
         successorOccupiedTitle: 'O EVB Viewer ainda está aberto',
         successorOccupied:
-            'Você tem dois aplicativos: o EVB Viewer, com este ícone, e o EVB Viewer Next, que você está usando agora. O EVB Viewer precisa fechar antes que seu trabalho possa ir para lá. Primeiro ele pergunta sobre as alterações não salvas e depois abre de novo com tudo.',
+            'Você tem dois aplicativos: o EVB Viewer, com este ícone, e o EVB Viewer Next, que você está usando agora. O EVB Viewer precisa fechar antes que seu trabalho possa ir para lá. Se ele perguntar sobre alterações não salvas, responda lá. Depois ele abre de novo com o trabalho dos dois aplicativos.',
+        successorCloseAll:
+            'O EVB Viewer tem várias janelas abertas. Para fechar todas e mantê-las para a próxima inicialização, escolha “{command}” no menu “{menu}” dele. A mudança continua depois sozinha.',
         successorCloseAction: 'Fechar o EVB Viewer e continuar',
         successorClosing: 'Aguardando o EVB Viewer fechar. Se ele perguntar algo, responda lá.',
         successorStillOpen: 'O EVB Viewer não fechou, por isso nada foi transferido. Seu trabalho continua no EVB Viewer Next.',
         movedTitle: 'Seu trabalho agora está no EVB Viewer',
         movedDescription: 'Você não precisa mais do EVB Viewer Next.',
+        movedRemoveSafe: 'Removê-lo não altera seus documentos nem nada no EVB Viewer.',
+        movedAwayTitle: 'Seu trabalho foi para o EVB Viewer',
+        movedMissing: 'Não foi possível encontrar o EVB Viewer neste computador. Baixe e instale para voltar ao seu trabalho.',
         movedOpenAction: 'Abrir o EVB Viewer',
+        movedDownloadAction: 'Baixar o EVB Viewer',
         movedRemoveAction: 'Remover o EVB Viewer Next',
         movedRemoveCommand: 'Para remover o EVB Viewer Next, digite este comando em um terminal:',
         movedCopyAction: 'Copiar comando',

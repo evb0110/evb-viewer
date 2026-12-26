@@ -13,6 +13,19 @@ use std::time::{Duration, Instant};
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(super) const PATIENCE: Duration = Duration::from_secs(60);
 
+/// EVB Viewer keeps a receipt of every profile of Next that it has taken over.
+pub(super) fn has_receipt(target: &Path) -> bool {
+    fs::read_dir(target.join("native-migration")).is_ok_and(|mut entries| {
+        entries.any(|entry| {
+            entry.is_ok_and(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("next-") && name.ends_with(".json")
+            })
+        })
+    })
+}
+
 pub(super) struct Successor {
     pub(super) place: Arc<dyn Place>,
     pub(super) profile: PathBuf,
@@ -214,5 +227,36 @@ impl Installer for Successor {
     /// An EVB Viewer that holds its profile would only bring its own window up.
     fn occupied(&self) -> Result<bool, String> {
         Ok(self.place.occupied()? || (self.claimant().is_some() && self.holds_its_profile()))
+    }
+
+    #[cfg(windows)]
+    fn has_several_windows(&self) -> bool {
+        evb_updater::successor::has_several_windows().unwrap_or(false)
+    }
+
+    #[cfg(windows)]
+    fn ask_to_close(&self) -> Result<(), String> {
+        evb_updater::successor::ask_to_close()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ask_to_close(&self) -> Result<(), String> {
+        use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+        use objc2_foundation::NSString;
+
+        let id = NSString::from_str(Identity::Stable.bundle_id());
+        for app in NSRunningApplication::runningApplicationsWithBundleIdentifier(&id) {
+            // In front, where its questions are seen. Then the same request as its Quit
+            // command, which the app may refuse.
+            app.activateWithOptions(NSApplicationActivationOptions::empty());
+            if !app.terminate() {
+                return Err("macOS did not pass the request to quit on".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn took_over(&self) -> bool {
+        has_receipt(&self.target)
     }
 }

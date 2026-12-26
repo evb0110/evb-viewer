@@ -2415,17 +2415,25 @@ export default {
         successorReadyDescription: 'EVB Viewer opent met al uw werk en vervangt EVB Viewer Next.',
         successorByHand:
             'Installeer het gedownloade pakket, sluit EVB Viewer Next en open daarna EVB Viewer. Pas als EVB Viewer uw documenten toont, verwijdert u de oude app met deze opdracht in een terminal: sudo apt remove evb-viewer-next',
+        successorByHandOnly:
+            'Installeer het gedownloade pakket, sluit EVB Viewer Next en open daarna EVB Viewer. Pas als EVB Viewer uw documenten toont, verwijdert u EVB Viewer Next.',
         successorConnections:
             'Andere AI-apps, zoals Codex, verliezen hun verbinding met EVB Viewer Next. Verbind ze na de overstap opnieuw in de instellingen van EVB Viewer, onder ‘{setting}’.',
         successorOccupiedTitle: 'EVB Viewer is nog geopend',
         successorOccupied:
-            'U hebt twee apps: EVB Viewer, met dit pictogram, en EVB Viewer Next, die u nu gebruikt. EVB Viewer moet sluiten voordat uw werk daarheen kan verhuizen. Eerst vraagt het naar niet-opgeslagen wijzigingen, daarna opent het weer met alles.',
+            'U hebt twee apps: EVB Viewer, met dit pictogram, en EVB Viewer Next, die u nu gebruikt. EVB Viewer moet sluiten voordat uw werk daarheen kan verhuizen. Als het naar niet-opgeslagen wijzigingen vraagt, antwoord dan daar. Daarna opent het weer met het werk van beide apps.',
+        successorCloseAll:
+            'In EVB Viewer zijn meerdere vensters geopend. Om ze allemaal te sluiten en voor de volgende start te bewaren, kiest u daar ‘{command}’ in het menu ‘{menu}’. De verhuizing gaat dan vanzelf verder.',
         successorCloseAction: 'EVB Viewer sluiten en doorgaan',
         successorClosing: 'Wachten tot EVB Viewer is gesloten. Als het u iets vraagt, antwoord dan daar.',
         successorStillOpen: 'EVB Viewer is niet gesloten, dus er is niets verhuisd. Uw werk staat nog in EVB Viewer Next.',
         movedTitle: 'Uw werk staat nu in EVB Viewer',
         movedDescription: 'U hebt EVB Viewer Next niet meer nodig.',
+        movedRemoveSafe: 'Het verwijderen verandert niets aan uw documenten en niets in EVB Viewer.',
+        movedAwayTitle: 'Uw werk is verhuisd naar EVB Viewer',
+        movedMissing: 'EVB Viewer is niet gevonden op deze computer. Download en installeer het om weer bij uw werk te komen.',
         movedOpenAction: 'EVB Viewer openen',
+        movedDownloadAction: 'EVB Viewer downloaden',
         movedRemoveAction: 'EVB Viewer Next verwijderen',
         movedRemoveCommand: 'Voer deze opdracht in een terminal in om EVB Viewer Next te verwijderen:',
         movedCopyAction: 'Opdracht kopiëren',

@@ -178,6 +178,34 @@ impl Codex {
         })
     }
 
+    /// Whether the entry holds only the lines that `codex mcp add` writes. `state` compares their
+    /// values but neither sees every other option nor a comment. In doubt it is the user's.
+    fn is_untouched(&self, name: &str) -> bool {
+        let Ok(config) = std::fs::read_to_string(self.config_path()) else {
+            return false;
+        };
+        let own = format!("[mcp_servers.{name}]");
+        let env = format!("[mcp_servers.{name}.env]");
+        let below = format!("[mcp_servers.{name}.");
+        let mut inside = false;
+        let mut keys = Vec::new();
+        for line in config.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            if line.starts_with('[') {
+                inside = line.starts_with(&own) || line.starts_with(&below);
+            }
+            if inside {
+                keys.push(line.split('=').next().unwrap_or_default().trim());
+                if line.contains('#') {
+                    return false;
+                }
+            }
+        }
+        keys.sort_unstable();
+        let mut written = [&*own, &*env, "EVB_MCP_TOKEN", "EVB_MCP_URL", "args", "command"];
+        written.sort_unstable();
+        keys == written
+    }
+
     fn remove(&self, name: &str, token: &str) -> Result<(), String> {
         let output = self.run(&["mcp", "remove", name])?;
         if output.ok {
@@ -262,6 +290,7 @@ impl Codex {
     /// Removes EVB's entry only while it is exactly EVB's; returns the state left.
     pub fn unregister(&self, name: &str, launch: &Launch, token: &str) -> Result<State, String> {
         match self.state(name, launch, token)? {
+            State::Configured if !self.is_untouched(name) => Ok(State::Mismatched),
             State::Configured => {
                 self.remove(name, token)?;
                 Ok(State::Missing)
@@ -409,6 +438,40 @@ mod tests {
                 .trim(),
             other.trim()
         );
+    }
+
+    /// The Codex command shows none of these the way `state` reads it.
+    #[test]
+    fn an_entry_with_anything_of_the_user_in_it_stays() {
+        let launch = launch(
+            Path::new("/opt/EVB Viewer Next/evb-viewer-next"),
+            "http://127.0.0.1:38673",
+        );
+        let (name, token) = ("evb_viewer_next", "a".repeat(64));
+        for (line, with) in [
+            ("args = ", "startup_timeout_sec = 30\nargs = "),
+            ("args = ", "# needed for my books\nargs = "),
+            ("[\"--mcp-proxy\"]", "[\"--mcp-proxy\"] # mine"),
+            ("EVB_MCP_URL", "MY_OWN = \"1\"\nEVB_MCP_URL"),
+            (
+                "[mcp_servers.evb_viewer_next.env]",
+                "[mcp_servers.evb_viewer_next.tools.evb_render]\napproval_mode = \"approve\"\n\n[mcp_servers.evb_viewer_next.env]",
+            ),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let config = home.path().join("config.toml");
+            let codex = codex(home.path());
+            codex.register(name, &launch, &token).unwrap();
+            let changed = std::fs::read_to_string(&config).unwrap().replacen(line, with, 1);
+            assert!(changed.contains(with));
+            std::fs::write(&config, &changed).unwrap();
+            assert_eq!(
+                codex.unregister(name, &launch, &token).unwrap(),
+                State::Mismatched,
+                "{with}"
+            );
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), changed);
+        }
     }
 
     #[test]

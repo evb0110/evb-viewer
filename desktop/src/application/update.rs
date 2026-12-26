@@ -517,6 +517,7 @@ fn blocked_install(problem: Problem) -> (&'static str, Command) {
         ),
         Problem::NeedsAdministrator => ("updates.installNeedsAdministrator", Command::DownloadPage),
         Problem::ByHand => ("updates.byHandDescription", Command::DownloadPage),
+        Problem::AnotherPackage => ("updates.successorByHand", Command::DownloadPage),
         Problem::Misplaced => ("updates.installMisplaced", Command::DownloadPage),
         Problem::UpdateFolder => ("updates.installUpdateFolder", Command::DownloadPage),
         Problem::StillRunning => ("updates.installStillRunning", Command::Install),
@@ -684,7 +685,9 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
     }
     let initial = startup_toast(&updates);
     let look = updates.look_again();
-    let check_now = updates.startup_report().is_some_and(wants_check) || updates.has_own_copy();
+    let check_now = updates.startup_report().is_some_and(wants_check)
+        || updates.has_own_copy()
+        || updates.has_moved();
     let mut owner = Owner {
         source: Source::Live(updates),
         check_origin: Origin::Auto,
@@ -1115,7 +1118,28 @@ pub(crate) fn ready_title(cx: &App) -> &'static str {
 
 pub(crate) fn ready_description(version: &str, cx: &App) -> String {
     let strings = &cx.global::<Settings>().active.strings;
-    ready_text(way(cx), version, strings)
+    with_connections(ready_text(way(cx), version, strings), version, cx)
+}
+
+/// Whether `version` is the EVB Viewer that ends this EVB Viewer Next.
+fn is_successor(version: &str) -> bool {
+    crate::assistant::consent::is_next()
+        && ReleaseTag::parse_version(version).is_some_and(|tag| tag.channel() == Channel::Stable)
+}
+
+/// Other AI apps start this EVB Viewer Next by its path, and EVB Viewer has a
+/// server of its own. Only the reader can connect them again, so the offer and
+/// the last step before the move say it.
+fn with_connections(text: String, version: &str, cx: &App) -> String {
+    let settings = &cx.global::<Settings>().active;
+    if !settings.agent_mcp || !is_successor(version) {
+        return text;
+    }
+    let notice = settings
+        .strings
+        .text("updates.successorConnections")
+        .replace("{setting}", settings.strings.text("settings.agentMcp"));
+    format!("{text} {notice}")
 }
 
 /// What an offer says that this installation cannot take by itself.
@@ -1145,9 +1169,13 @@ fn blocked_offer(owner: &Owner, state: &StateSummary, strings: &Strings) -> Opti
     if problem == Problem::ByHand {
         return Some(text);
     }
-    let offer = strings
-        .text("updates.offerDescription")
-        .replace("{version}", version);
+    let offer = if problem == Problem::AnotherPackage {
+        strings.text("updates.successorDescription").to_owned()
+    } else {
+        strings
+            .text("updates.offerDescription")
+            .replace("{version}", version)
+    };
     Some(format!("{offer} {text}"))
 }
 
@@ -1194,9 +1222,11 @@ pub(crate) fn offer_description(version: &str, cx: &App) -> String {
     let state = StateSummary::Available {
         version: version.to_owned(),
     };
-    cx.try_global::<Owner>()
+    let text = cx
+        .try_global::<Owner>()
         .and_then(|owner| blocked_offer(owner, &state, strings))
-        .unwrap_or_else(|| offer_text("updates.offerDescription", version, strings))
+        .unwrap_or_else(|| offer_text("updates.offerDescription", version, strings));
+    with_connections(text, version, cx)
 }
 
 pub(crate) fn panel_status(cx: &App) -> Option<PanelStatus> {
@@ -1217,6 +1247,11 @@ pub(crate) fn panel_status(cx: &App) -> Option<PanelStatus> {
     }
     if let Some((_, version)) = other_ready(owner, &summary) {
         status.text = ready_text(owner.way(), version, strings);
+    }
+    if let StateSummary::Available { version } | StateSummary::Ready { version } = &summary
+        && !status.error
+    {
+        status.text = with_connections(status.text, version, cx);
     }
     Some(status)
 }
@@ -1289,6 +1324,11 @@ pub(crate) fn dialog_presentation(cx: &App) -> DialogPresentation {
                 .actions
                 .insert(last, second_item(other, owner, strings));
         }
+    }
+    if let StateSummary::Available { version } | StateSummary::Ready { version } = &summary
+        && !dialog.error
+    {
+        dialog.description = with_connections(dialog.description, version, cx);
     }
     dialog
 }
@@ -2834,8 +2874,23 @@ fn run(job: Job, cx: &mut App) {
                 crate::app_log::warn(&format!("update cannot be installed here: {blocked}"));
             }
             if event == Event::Exit {
-                session::finish_update_restart(cx);
-                super::shutdown::relaunch(cx);
+                // Whoever gets a disk image may still not install it.
+                let ends = *way(cx) != Way::Administrator
+                    && offered_version.as_deref().is_some_and(is_successor);
+                let leave = |cx: &mut App| {
+                    session::finish_update_restart(cx);
+                    super::shutdown::relaunch(cx);
+                };
+                if !ends {
+                    return leave(cx);
+                }
+                // EVB Viewer has its profile and waits for this app to quit.
+                let removed = crate::assistant::runtime::leave_codex(cx);
+                cx.spawn(async move |cx| {
+                    removed.await;
+                    cx.update(leave);
+                })
+                .detach();
                 return;
             }
             if installing {
@@ -3106,6 +3161,7 @@ mod tests {
             Problem::NoPasswordDialog,
             Problem::NeedsAdministrator,
             Problem::ByHand,
+            Problem::AnotherPackage,
             Problem::Misplaced,
             Problem::UpdateFolder,
             Problem::Busy,
@@ -3208,6 +3264,82 @@ mod tests {
             );
             assert_eq!(offer_description("0.1.631", cx), dialog.description);
             assert!(!Command::Download.enabled(cx) && Command::DownloadPage.enabled(cx));
+        });
+    }
+
+    /// Next cannot install another package, so on Linux the offer is the instruction.
+    #[gpui::test]
+    fn next_says_step_by_step_how_another_package_takes_its_place(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            for code in 0..crate::shell::catalog::LANGUAGES.len() {
+                cx.global_mut::<Settings>().active.strings = Strings::new(code).into();
+                let state = StateSummary::Available {
+                    version: "0.2.0".into(),
+                };
+                test_support::install_mock(state, cx);
+                test_support::set_obstacle(Blocked::new(Problem::AnotherPackage, "deb"), cx);
+                let dialog = dialog_presentation(cx);
+                let text = &dialog.description;
+                assert!(!text.contains("purge") && !text.contains('{'), "{text}");
+                let command = ": sudo apt remove evb-viewer-next";
+                let (steps, after) = text.split_once(command).expect(text);
+                assert_eq!(after, "");
+                // Close the old app, open the new one, look at the documents, only then remove.
+                let close = steps.find("EVB Viewer Next").expect(text);
+                assert_eq!(steps[close + 15..].matches("EVB Viewer").count(), 2, "{text}");
+                assert_eq!(&offer_description("0.2.0", cx), text);
+                assert_eq!(panel_status(cx).unwrap().text, *text);
+                assert_eq!(offer(cx), Command::DownloadPage);
+                assert!(!Command::Download.enabled(cx) && Command::DownloadPage.enabled(cx));
+            }
+        });
+    }
+
+    /// The entry of another AI app names the program of Next, and nothing moves that.
+    #[gpui::test]
+    fn next_says_that_other_ai_apps_have_to_be_connected_again(cx: &mut gpui::TestAppContext) {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                crate::assistant::consent::IS_NEXT.set(false);
+            }
+        }
+        let _reset = Reset;
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            let mut texts = |version: &str, cx: &mut App| {
+                let mut texts = vec![offer_description(version, cx), ready_description(version, cx)];
+                let version = version.to_owned();
+                for state in [
+                    StateSummary::Available {
+                        version: version.clone(),
+                    },
+                    StateSummary::Ready { version },
+                ] {
+                    test_support::install_mock(state, cx);
+                    texts.push(dialog_presentation(cx).description);
+                    texts.push(panel_status(cx).unwrap().text);
+                }
+                texts
+            };
+            for code in 0..crate::shell::catalog::LANGUAGES.len() {
+                cx.global_mut::<Settings>().active.strings = Strings::new(code).into();
+                let setting = Strings::new(code).text("settings.agentMcp").to_owned();
+                for (next, external, version, says) in [
+                    (true, true, "0.2.0", true),
+                    (true, false, "0.2.0", false),
+                    (true, true, "0.2.0-nightly.20270101.1", false),
+                    (false, true, "0.2.0", false),
+                ] {
+                    crate::assistant::consent::IS_NEXT.set(next);
+                    cx.global_mut::<Settings>().active.agent_mcp = external;
+                    for text in texts(version, cx) {
+                        assert_eq!(text.matches(&setting).count(), usize::from(says), "{text}");
+                        assert_eq!(text.contains("Codex"), says, "{text}");
+                    }
+                }
+            }
         });
     }
 
@@ -3650,6 +3782,7 @@ mod tests {
                 "updates.successorDescription",
                 "updates.successorReadyDescription",
                 "updates.successorOccupied",
+                "updates.successorByHand",
                 "updates.upToDateDescription",
                 "updates.noNewerVersionDescription",
                 "updates.noNewerVersionWithLatestDescription",

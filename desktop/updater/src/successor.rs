@@ -127,6 +127,27 @@ pub fn remove_next(record: &Path) -> Result<NextApp, String> {
     }
 }
 
+/// Whether the EVB Viewer that runs has more than one window, which it only keeps
+/// together if the reader quits the whole app.
+#[cfg(windows)]
+pub fn has_several_windows() -> Result<bool, String> {
+    crate::windows::successor::has_several_windows().map_err(|error| error.to_string())
+}
+
+/// Asks the EVB Viewer that runs to close. Its own questions stay, and it may refuse.
+#[cfg(windows)]
+pub fn ask_to_close() -> Result<(), String> {
+    crate::windows::successor::ask_to_close().map_err(|error| error.to_string())
+}
+
+/// What removes the running EVB Viewer Next, if this user can do that safely.
+#[cfg(windows)]
+pub fn own_uninstaller() -> Result<Option<PathBuf>, String> {
+    std::env::current_exe()
+        .and_then(|exe| crate::windows::successor::own_uninstaller(&exe))
+        .map_err(|error| error.to_string())
+}
+
 /// Staging directories Next leaves in the user's caches.
 pub const NEXT_CACHES: &[&str] = if cfg!(windows) {
     &["evb-viewer-next-updater", "evb-viewer-next-successor"]
@@ -139,7 +160,7 @@ pub const NEXT_CACHES: &[&str] = if cfg!(windows) {
 };
 
 #[cfg(target_os = "macos")]
-fn own_bundle() -> Result<PathBuf, String> {
+pub fn own_bundle() -> Result<PathBuf, String> {
     let exe = std::env::current_exe()
         .and_then(|path| path.canonicalize())
         .map_err(|error| error.to_string())?;

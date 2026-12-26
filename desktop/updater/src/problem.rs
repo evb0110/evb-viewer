@@ -18,6 +18,9 @@ pub enum Problem {
     NeedsAdministrator,
     /// This copy did not come from a package or setup that could replace it.
     ByHand,
+    /// The new app is another package than this one, so a person installs it and
+    /// removes this one.
+    AnotherPackage,
     /// The app cannot be replaced where it is, such as on a disk image.
     Misplaced,
     /// The folder for downloads is there, but this user may not write to it.
@@ -56,6 +59,7 @@ impl Problem {
             | Self::NoPasswordDialog
             | Self::NeedsAdministrator
             | Self::ByHand
+            | Self::AnotherPackage
             | Self::Misplaced
             | Self::UpdateFolder
             | Self::Busy
