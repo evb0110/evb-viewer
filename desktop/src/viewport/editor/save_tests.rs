@@ -497,7 +497,9 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
     use std::io;
 
     const EDIT: &[u8] = b"\n% edit\n%%EOF\n";
+    // The store takes the real path of a linked folder, as a Mac's temporary folder is one.
     let dir = crate::store::testing::scratch("save-after-failed-save-as");
+    let dir = crate::store::fsio::resolve_destination(&dir).unwrap();
     let original = crate::whiteboard::build_blank_pdf(4);
     let edited = [original.as_slice(), EDIT].concat();
     let root = dir.join("store");
