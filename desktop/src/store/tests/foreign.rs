@@ -153,7 +153,7 @@ fn a_described_version_is_judged_by_its_bytes() {
     let baseline = doc.snapshot().baseline.clone().unwrap();
     assert_eq!(witness::content_fact(&baseline), None);
     let content = witness::content_of_path(&path, ORIGINAL.len() as u64).unwrap();
-    doc.describe_opened(&content, None).unwrap();
+    doc.describe_opened(&content, None, None).unwrap();
     assert_eq!(
         doc.judge_destination().unwrap(),
         Destination::Same(baseline)
@@ -1386,4 +1386,271 @@ fn a_save_names_the_bytes_it_published() {
         matches!(&again, SaveResult::Saved { sha256: Some(second), .. } if *second == first),
         "{again:?}"
     );
+}
+
+/// A start after a crash goes without a read only where the look that approved the file proves that nothing
+/// changed it since. A volume without file ids, a file changed just before that look, and one changed between
+/// it and the commit prove nothing.
+#[test]
+fn a_look_that_proves_nothing_costs_a_start_one_read() {
+    let mut outcomes = Vec::new();
+    for case in [
+        "proven",
+        "no id",
+        "just changed",
+        "changed before the commit",
+    ] {
+        let fixture = Fixture::new("foreign-look");
+        let path = fixture.file("a.pdf", ORIGINAL);
+        let length = ORIGINAL.len() as u64;
+        let content = witness::content_of_path(&path, length).unwrap();
+        if case != "just changed" {
+            hooks::let_time_pass();
+        }
+        if case == "no id" {
+            hooks::no_file_ids();
+        }
+        if case == "changed before the commit" {
+            let path = path.clone();
+            let mut is_done = false;
+            hooks::on("commit", move || {
+                if !std::mem::replace(&mut is_done, true) {
+                    // Into another step of the clock.
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    change_in_place(&path)?;
+                }
+                Ok(())
+            });
+        }
+        let mut doc = fixture.open_from(&path);
+        doc.describe_opened(&content, None, None).unwrap();
+        drop(doc);
+        let doc = fixture.reopen();
+        hooks::take_read();
+        let (found, _) = doc.judge_destination_to_show().unwrap();
+        let read = hooks::take_read();
+        hooks::clear();
+        outcomes.push((case, read / length, matches!(found, Destination::Same(_))));
+    }
+    assert_eq!(
+        outcomes,
+        [
+            ("proven", 0, true),
+            ("no id", 1, true),
+            ("just changed", 1, true),
+            ("changed before the commit", 1, false),
+        ]
+    );
+}
+
+/// What was edited while a Save ran is the drafts of the next start, for the revision it finds and only until
+/// later drafts replace it.
+#[test]
+fn work_written_during_a_save_is_adopted_once() {
+    let fixture = Fixture::new("foreign-meanwhile");
+    let path = fixture.file("a.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&path);
+    let draft = |text: &str| serde_json::json!({"text": text});
+    let set = |doc: &mut DocumentDirectory, text: &str| {
+        let expected = doc.state().current.map(|current| current.id);
+        doc.set_drafts(expected, Some(draft(text)), DraftGuard::default())
+            .unwrap();
+    };
+    set(&mut doc, "before");
+    let (files, earlier) = doc.begin_meanwhile();
+    assert!(earlier.is_none());
+    files.write(1, &draft("typed on")).unwrap();
+    files.write(2, &draft("over the next revision")).unwrap();
+    drop(doc);
+
+    // The Save was cut before its revision.
+    let mut doc = fixture.reopen();
+    assert_eq!(doc.drafts().unwrap(), Some(draft("typed on")));
+    assert_eq!(doc.state().current.map(|current| current.id), None);
+
+    // The adopted file is the drafts now, and stays while later files go.
+    let (files, _) = doc.begin_meanwhile();
+    files.write(1, &draft("typed later")).unwrap();
+    files.remove(None).unwrap();
+    assert_eq!(doc.drafts().unwrap(), Some(draft("typed on")));
+
+    // A Save that ends leaves its files to the next drafts, which end them, also if they cannot be removed.
+    let (files, _) = doc.begin_meanwhile();
+    files.write(1, &draft("older")).unwrap();
+    doc.leave_meanwhile(files.clone());
+    set(&mut doc, "later");
+    files.write(1, &draft("older")).unwrap();
+    drop(doc);
+    let doc = fixture.reopen();
+    assert_eq!(doc.drafts().unwrap(), Some(draft("later")));
+    let left = super::super::fsio::list(&fixture.doc_dir()).unwrap();
+    assert_eq!(left.len(), 2, "the manifest and its drafts: {left:?}");
+}
+
+/// A later version was cut in a Save and the reader went back to this one. The document is refused, and all of
+/// it waits for the later version, unless that one ended the record.
+#[test]
+fn work_that_a_later_version_wrote_during_a_save_stays() {
+    for number in [1, 2] {
+        let fixture = Fixture::new("foreign-later-meanwhile");
+        let path = fixture.file("a.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&path);
+        let set = |doc: &mut DocumentDirectory, text: &str| {
+            let draft = serde_json::json!({"text": text});
+            doc.set_drafts(None, Some(draft), DraftGuard::default())
+                .unwrap();
+        };
+        set(&mut doc, "before");
+        let (files, _) = doc.begin_meanwhile();
+        doc.leave_meanwhile(files);
+        set(&mut doc, "after the first Save");
+        let id = doc.id().to_owned();
+        let name = format!("drafts-meanwhile-{number}.json");
+        fs::write(doc.path(&name), r#"{"1": {"text": "later"}}"#).unwrap();
+        drop(doc);
+        let files = || super::super::fsio::list(&fixture.doc_dir()).unwrap();
+        let before = files();
+        let opened = DocumentDirectory::open(&fixture.store, &id);
+        assert_eq!(opened.is_err(), number == 2);
+        assert_eq!(files() == before, number == 2);
+        assert!(crate::workspace::checkpoint::holds_unsaved_work(
+            fixture.store.root(),
+            &id
+        ));
+    }
+}
+
+/// A Save fails after its writer learned the next revision, and that writer is slow. The reader corrects the
+/// text and saves again, over the same revision number. What the first writer leaves there, late or because it
+/// could not be removed, never replaces the corrected text.
+#[test]
+fn a_late_write_of_a_failed_save_does_not_replace_the_text_of_the_next_one() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Case {
+        /// The first writer goes on after the second Save made its revision.
+        Late,
+        /// Its file is there already and cannot be removed.
+        Stays,
+        /// The reader types on during the second Save, which is newer than its revision.
+        TypedOn,
+        /// The second Save cannot make its revision either.
+        FailsAgain,
+        /// The second Save makes a revision without the unsaved work.
+        Keeps,
+    }
+    for save_as in [false, true] {
+        for case in [
+            Case::Late,
+            Case::Stays,
+            Case::TypedOn,
+            Case::FailsAgain,
+            Case::Keeps,
+        ] {
+            let name = format!("{case:?}, Save As: {save_as}");
+            let fixture = Fixture::new("foreign-late-writer");
+            let path = fixture.file("a.pdf", ORIGINAL);
+            let copy = path.with_file_name("copy.pdf");
+            let mut doc = fixture.open_from(&path);
+            append(&mut doc, EDIT_A);
+            let current = doc.state().current.unwrap().id;
+            let draft = |text: &str| serde_json::json!({"text": text});
+            let save = |doc: &mut DocumentDirectory, drafts: DraftsAfter| {
+                doc.save(SaveOptions {
+                    expected: Some(current),
+                    commit: Some(Mutation {
+                        drafts,
+                        ..Mutation::new(Change::Append(EDIT_A))
+                    }),
+                    save_as: save_as.then_some(&*copy),
+                    ..SaveOptions::default()
+                })
+                .unwrap_err()
+            };
+            let next = doc.snapshot().next;
+            let (first, _) = doc.begin_meanwhile();
+            first.write(current, &draft("older")).unwrap();
+            hooks::on("commit", || Err(io::Error::other(drill::Forced)));
+            save(&mut doc, DraftsAfter::Replace(draft("older")));
+            hooks::clear();
+            doc.leave_meanwhile(first.clone());
+            assert_eq!(
+                doc.snapshot().next,
+                next,
+                "{name}: the number is free again"
+            );
+
+            let (second, earlier) = doc.begin_meanwhile();
+            if case == Case::Stays {
+                first.write(next, &draft("older")).unwrap();
+            } else {
+                earlier.unwrap().remove(None).unwrap();
+            }
+            second.write(current, &draft("corrected")).unwrap();
+            // The Save is cut before the drafts that follow it.
+            let point = if case == Case::FailsAgain {
+                "commit"
+            } else {
+                "s2a-committed"
+            };
+            hooks::on(point, || Err(io::Error::other(drill::Forced)));
+            let drafts = if case == Case::Keeps {
+                DraftsAfter::Keep
+            } else {
+                DraftsAfter::Replace(draft("corrected"))
+            };
+            save(&mut doc, drafts);
+            hooks::clear();
+            first.write(next, &draft("older")).unwrap();
+            if case == Case::TypedOn {
+                second.write(next, &draft("typed on")).unwrap();
+            }
+            drop(doc);
+
+            let doc = fixture.reopen();
+            let revision = doc.state().current.unwrap().id;
+            let is_made = case != Case::FailsAgain;
+            assert_eq!(revision == next, is_made, "{name}");
+            let text = match case {
+                Case::TypedOn => "typed on",
+                // That revision says nothing of the unsaved work, so an earlier file can be its only copy.
+                Case::Keeps => "older",
+                _ => "corrected",
+            };
+            assert_eq!(doc.drafts().unwrap(), Some(draft(text)), "{name}");
+        }
+    }
+}
+
+/// A program that changes the file after its bytes were compared, and before that is written down, is seen by
+/// the next start: what the system tells of the file then belongs to no version the document knows.
+#[test]
+fn a_change_after_the_comparison_is_not_taken_for_the_compared_file() {
+    for has_look in [true, false] {
+        let fixture = Fixture::new("foreign-compared");
+        let path = fixture.file("a.pdf", ORIGINAL);
+        let length = ORIGINAL.len() as u64;
+        let content = witness::content_of_path(&path, length).unwrap();
+        hooks::let_time_pass();
+        let mut doc = fixture.open_from(&path);
+        doc.describe_opened(&content, None, None).unwrap();
+        // Another program marks the file, so its version gets a new name.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(later).unwrap();
+        drop(file);
+        let look = witness::Seen::at_path(&path).unwrap().unwrap();
+        let fact = look.fact().to_owned();
+        let lasting = look.lasting().filter(|_| has_look);
+        // Into another step of the clock.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        change_in_place(&path).unwrap();
+        doc.rebaseline_seen(fact, lasting).unwrap();
+        drop(doc);
+        let doc = fixture.reopen();
+        hooks::take_read();
+        let (found, _) = doc.judge_destination_to_show().unwrap();
+        let read = hooks::take_read();
+        hooks::clear();
+        assert_eq!((found, read), (Destination::Other, length), "{has_look}");
+    }
 }

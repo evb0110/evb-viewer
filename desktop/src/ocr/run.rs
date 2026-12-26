@@ -165,7 +165,7 @@ pub struct Request {
 }
 
 /// A running OCR. Dropping it does not stop the run; `cancel` does.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Handle {
     cancel: Cancel,
     job: jobs::Stop,
@@ -229,6 +229,12 @@ pub fn engine_options(
     json!({"kind": "ocr", "options": options})
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The next run started on this thread waits for its cancel before it does anything.
+    pub static HOLD_UNTIL_CANCELLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Starts the run on its own thread; `events` hears its phases and then exactly one `Finished`.
 pub fn start(
     request: Request,
@@ -241,7 +247,13 @@ pub fn start(
         job: jobs::Stop::default(),
     };
     let run = handle.clone();
+    #[cfg(test)]
+    let held = HOLD_UNTIL_CANCELLED.take();
     thread::spawn(move || {
+        #[cfg(test)]
+        while held && !run.cancelled() {
+            thread::sleep(std::time::Duration::from_millis(1));
+        }
         let finish = recognize(&request, &models, &supervisor, &run, &events);
         let finish = if run.cancelled() {
             Finish::Cancelled

@@ -594,6 +594,64 @@ jobs:
           compression-level: 0
           retention-days: 2
 
+  # One fresh computer per part, so a fault in one part does not hide the others.
+  desktop_package_setup:
+    name: Offload Setup Test (${{ matrix.part }})
+    needs: desktop_package
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref_type == 'branch' && github.ref != 'refs/heads/main' && inputs.lane == 'desktop-package' && (inputs.target == 'default' || inputs.target == 'win-x64') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - update
+          - blocked
+          - redirect
+          - another-folder
+          - failing-uninstaller
+          - second-administrator
+          - one-to-all
+          - repair-again
+          - damaged
+          - last-page
+          - mcp-proxy
+          - second-try
+          - all-cut
+          - all-open-folder
+          - both-scopes
+          - records
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: desktop/scripts/windows
+
+      - name: Download the packages
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: offload-package-win-x64
+          path: ${{ runner.temp }}/offload-packages
+
+      - name: Test the setup with files of a user
+        timeout-minutes: 15
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.filter }}
+          PART: ${{ matrix.part }}
+        run: ./desktop/scripts/windows/setup-test.ps1 -Setup "$env:RUNNER_TEMP/offload-packages/EVB-Viewer-$env:VERSION-x64-setup.exe" -Version $env:VERSION -Part $env:PART
+
+      - name: Upload the pictures of its windows
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: offload-setup-pictures-${{ matrix.part }}
+          path: ${{ runner.temp }}/setup-pictures/
+          if-no-files-found: ignore
+          retention-days: 2
+
   windows_wasm:
     name: Offload Windows WASM Transfer
     if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref_type == 'branch' && github.ref != 'refs/heads/main' && inputs.lane == 'windows-check' }}
@@ -660,6 +718,8 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           install-dependencies: 'false'
           wasm: 'true'
+          # The sealed browser transfer includes the SIMD test oracles.
+          scan-simd-oracle: 'true'
 
       - name: Seal browser WASM transfer
         id: pack

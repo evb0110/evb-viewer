@@ -1039,7 +1039,7 @@ fn range_read_geometry_table_single_page_and_append_admission_skip_stream_payloa
     };
     let len = bytes.len() as u64;
 
-    let table_json = crate::read_page_geometry_table(&guarded, len).unwrap();
+    let table_json = crate::read_page_geometry_table(&guarded, len, false).unwrap();
     let table: serde_json::Value = serde_json::from_slice(&table_json).unwrap();
     assert_eq!(table["pageCount"], 2);
     assert_eq!(table["pages"][0]["pageNumber"], 1);
@@ -1144,7 +1144,7 @@ fn range_read_geometry_resolves_chained_indirect_references() {
 
     crate::pdf_source::validate_page_tree_source(bytes.as_slice(), len).unwrap();
 
-    let table_json = crate::read_page_geometry_table(bytes.as_slice(), len).unwrap();
+    let table_json = crate::read_page_geometry_table(bytes.as_slice(), len, false).unwrap();
     let table: serde_json::Value = serde_json::from_slice(&table_json).unwrap();
     assert_eq!(table["pageCount"], 1);
     assert_eq!(table["pages"][0]["widthPoints"], 480.0);
@@ -1189,7 +1189,7 @@ fn read_page_geometry_table_stops_immediately_on_shared_kids_dag_or_count_mismat
 
     let mut dag_bytes = Vec::new();
     dag_doc.save_to(&mut dag_bytes).unwrap();
-    let error = crate::read_page_geometry_table(dag_bytes.as_slice(), dag_bytes.len() as u64)
+    let error = crate::read_page_geometry_table(dag_bytes.as_slice(), dag_bytes.len() as u64, false)
         .expect_err("shared-subtree DAG exceeding /Count must fail immediately");
     let native_error = error
         .downcast_ref::<NativeError>()
@@ -1234,7 +1234,7 @@ fn read_page_geometry_table_stops_immediately_on_shared_kids_dag_or_count_mismat
     let mut short_bytes = Vec::new();
     short_doc.save_to(&mut short_bytes).unwrap();
     let short_error =
-        crate::read_page_geometry_table(short_bytes.as_slice(), short_bytes.len() as u64)
+        crate::read_page_geometry_table(short_bytes.as_slice(), short_bytes.len() as u64, false)
             .expect_err("under-populated page tree must fail");
     let short_native = short_error
         .downcast_ref::<NativeError>()
@@ -1279,7 +1279,7 @@ fn read_page_geometry_table_stops_immediately_on_shared_kids_dag_or_count_mismat
     let mut empty_dag_bytes = Vec::new();
     empty_dag_doc.save_to(&mut empty_dag_bytes).unwrap();
     let empty_dag_error =
-        crate::read_page_geometry_table(empty_dag_bytes.as_slice(), empty_dag_bytes.len() as u64)
+        crate::read_page_geometry_table(empty_dag_bytes.as_slice(), empty_dag_bytes.len() as u64, false)
             .expect_err("empty-subtree shared /Pages DAG must fail immediately");
     let empty_dag_native = empty_dag_error
         .downcast_ref::<NativeError>()
@@ -1317,7 +1317,7 @@ fn read_page_geometry_table_stops_immediately_on_shared_kids_dag_or_count_mismat
     let mut dup_dag_bytes = Vec::new();
     dup_dag_doc.save_to(&mut dup_dag_bytes).unwrap();
     let dup_dag_error =
-        crate::read_page_geometry_table(dup_dag_bytes.as_slice(), dup_dag_bytes.len() as u64)
+        crate::read_page_geometry_table(dup_dag_bytes.as_slice(), dup_dag_bytes.len() as u64, false)
             .expect_err("consistent-count shared /Kids DAG must be rejected");
     let dup_dag_native = dup_dag_error
         .downcast_ref::<NativeError>()
@@ -1978,7 +1978,7 @@ fn browser_and_incremental_paths_preserve_exact_f64_page_boxes_and_spelling_life
     assert_eq!(geom.media_box.width(), 12345678.26_f64 - 12345678.01_f64);
 
     let table: serde_json::Value =
-        serde_json::from_slice(&read_page_geometry_table(raw.as_slice(), raw.len() as u64).unwrap())
+        serde_json::from_slice(&read_page_geometry_table(raw.as_slice(), raw.len() as u64, false).unwrap())
             .unwrap();
     assert_eq!(table["pages"][0]["xPoints"], 12345678.01_f64);
     assert_eq!(

@@ -53,6 +53,7 @@ fn basis(generation: u64) -> Basis {
     Basis {
         input: PathBuf::from("/scan.pdf"),
         file_revision: None,
+        copy_of: None,
         generation,
     }
 }

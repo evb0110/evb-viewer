@@ -31,6 +31,7 @@ use std::{
     collections::VecDeque,
     ffi::OsString,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -305,6 +306,22 @@ pub fn pending(cx: &App) -> usize {
 
 pub fn pending_file(cx: &App) -> Option<&std::ffi::OsStr> {
     cx.global::<Workspace>().queue.single_file()
+}
+
+/// The files still being read for their first view, which no tab names yet: each with its target and
+/// whether it takes a tab of its own. An image is left out, since it opens as a new document, and a path
+/// that is not Unicode, since no file opens by one.
+pub(crate) fn unpresented(cx: &App) -> Vec<(PathBuf, Option<OpenTarget>, bool)> {
+    let Some(workspace) = cx.try_global::<Workspace>() else {
+        return Vec::new();
+    };
+    let items = workspace.queue.items.iter();
+    items
+        .filter(|item| {
+            item.path.to_str().is_some() && !crate::pilot_edit::combine::is_image(&item.path)
+        })
+        .map(|item| (item.path.clone(), item.target.clone(), item.new_tab))
+        .collect()
 }
 
 pub fn cancel(cx: &mut App) {
@@ -597,6 +614,23 @@ pub fn profile_root() -> std::io::Result<PathBuf> {
     crate::store::fsio::resolve_linked_directory(profile_spelling()?)
 }
 
+/// Where a session keeps state: in the profile it claimed, or, for a diagnostic one, in a private
+/// folder of this process. A later start sweeps that folder with the job scratch.
+pub(crate) fn state_root(profile: Option<&Path>) -> std::io::Result<PathBuf> {
+    static OWN: Mutex<Option<PathBuf>> = Mutex::new(None);
+    if let Some(profile) = profile {
+        return Ok(profile.to_path_buf());
+    }
+    let mut own = OWN.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(path) = &*own {
+        return Ok(path.clone());
+    }
+    let scratch = crate::jobs::scratch::OwnedScratch::create(&crate::jobs::root())?;
+    let path = scratch.path().to_path_buf();
+    scratch.retain();
+    Ok(own.insert(path).clone())
+}
+
 #[cfg(target_os = "macos")]
 fn match_stable_font_smoothing() {
     use objc2_foundation::{
@@ -684,12 +718,12 @@ pub fn run(
     let takes_over_next = crate::version::Identity::THIS_BUILD == crate::version::Identity::Stable;
     let installed_profile = owner.as_ref().and_then(|owner| owner.installed_profile());
     let mut chosen = installed_profile.map(crate::store::installed::Chosen::find);
-    let next_import = match (installed_profile, &mut chosen) {
+    let (next_import, next_exports) = match (installed_profile, &mut chosen) {
         (Some(profile), Some(Ok(chosen))) if takes_over_next => {
             crate::store::installed::next::run(profile, chosen)
         }
         // Without a store the start ends below, and says why.
-        _ => None,
+        _ => Default::default(),
     };
     let stable_import = profile
         .as_deref()
@@ -699,20 +733,22 @@ pub fn run(
     let crash_reports = profile.as_deref().and_then(crate::crash_report::start);
     crate::ledger::resources::set_start_mode(settings.active.performance_mode);
     let failure = |error| startup::Failure(error, settings.active.strings.clone());
-    let recent = crate::workspace::recent::Recent::load(
-        profile.as_deref(),
-        owner
-            .as_ref()
-            .is_some_and(|owner| owner.installed_profile().is_some()),
-    )
-    .map_err(failure)?;
+    let is_installed = installed_profile.is_some();
+    // Before anything else that can end the start: it keeps unsaved work from an older version.
     let chosen = chosen.transpose().map_err(failure)?;
     let store = crate::store::Store::for_session(owner, chosen).map_err(failure)?;
+    let recent = crate::workspace::recent::Recent::load(profile.as_deref(), is_installed)
+        .map_err(failure)?;
     let store_root = store.as_ref().map(|store| store.root().to_owned());
     let updates = match update::start(profile.clone(), &settings) {
         Some(evb_desktop::updates::Launch::YieldToInstaller) => {
             #[cfg(windows)]
             startup::installing_notice(store, &settings.active.strings);
+            return Ok(());
+        }
+        Some(evb_desktop::updates::Launch::StillInstalling) => {
+            #[cfg(target_os = "linux")]
+            startup::still_installing(&settings.active.strings);
             return Ok(());
         }
         Some(evb_desktop::updates::Launch::Run(updates)) => Some(updates),
@@ -751,16 +787,21 @@ pub fn run(
         }
         // M14: windows, tabs, checkpoints and restore. Diagnostic runs keep no session.
         session::install(profile, store, recent, options.clone(), window_size, cx);
+        if diagnostic {
+            session::log_folders(cx);
+        }
         if let Some(import_outcome) = stable_import {
             session::set_stable_import(import_outcome, cx);
         }
         if let Some(notice) = next_import {
             session::set_next_import(notice, cx);
         }
+        session::set_next_exports(next_exports, cx);
         shutdown::install(cx);
         crate::default_app::install(!diagnostic, cx);
         if takes_over_next && let Some((profile, root)) = session::profile(cx).zip(store_root) {
             let retired = cx.background_executor().spawn(async move {
+                crate::store::installed::next::remove_previews(&profile);
                 crate::store::installed::next::take_models(&profile);
                 crate::store::installed::next::retire_app(&profile, &root)
             });
@@ -772,10 +813,23 @@ pub fn run(
             .detach();
         }
         stay_awake_for_jobs(crate::jobs::when_started(), cx);
-        // The first use sweeps what a session that crashed left in job scratch.
+        // The first use sweeps what a session that crashed left in job scratch. The previews of
+        // protected PDFs that older versions stored go too.
         if !diagnostic {
+            let profile = session::profile(cx);
             cx.background_executor()
-                .spawn(async { drop(crate::jobs::app()) })
+                .spawn({
+                    let executor = cx.background_executor().clone();
+                    async move {
+                        let jobs = crate::jobs::app();
+                        if let Ok(root) = crate::preview_cache::cache_root(profile.as_deref()) {
+                            crate::preview_cache::remove_other_versions(&root);
+                        }
+                        if let Ok(jobs) = jobs {
+                            crate::jobs::keep_swept(jobs, executor).await;
+                        }
+                    }
+                })
                 .detach();
         }
         update::observe_session(cx);

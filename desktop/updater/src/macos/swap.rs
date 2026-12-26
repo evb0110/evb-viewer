@@ -20,6 +20,7 @@ unsafe extern "C" {
         options: c_uint,
     ) -> c_int;
     fn access(path: *const c_char, mode: c_int) -> c_int;
+    fn geteuid() -> c_uint;
 }
 
 /// `struct attrlist` of <sys/attr.h>.
@@ -50,15 +51,19 @@ const ATTR_VOL_CAPABILITIES: u32 = 0x0002_0000;
 const VOL_CAPABILITIES_INTERFACES: usize = 1;
 const VOL_CAP_INT_RENAME_SWAP: u32 = 0x0004_0000;
 
+const X_OK: c_int = 1;
 const W_OK: c_int = 1 << 1;
+const R_OK: c_int = 1 << 2;
 
 const RENAME_SWAP: c_uint = 0x0000_0002;
+const RENAME_EXCL: c_uint = 0x0000_0004;
 
 // <sys/errno.h> on Darwin.
 const EPERM: i32 = 1;
 const EACCES: i32 = 13;
 const EXDEV: i32 = 18;
 const EINVAL: i32 = 22;
+const ENOSPC: i32 = 28;
 const EROFS: i32 = 30;
 const ENOTSUP: i32 = 45;
 
@@ -89,33 +94,41 @@ pub fn can_swap(path: &Path) -> bool {
     answered && answer.valid[of] & answer.capabilities[of] & VOL_CAP_INT_RENAME_SWAP != 0
 }
 
+fn rename_with(from: &Path, to: &Path, flags: c_uint) -> io::Result<()> {
+    let to_c = |path: &Path| CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other);
+    let (from, to) = (to_c(from)?, to_c(to)?);
+    // SAFETY: both pointers are NUL-terminated strings that outlive the call.
+    if unsafe { renamex_np(from.as_ptr(), to.as_ptr(), flags) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Fails if anything has the name `to`, even if it only just appeared.
+pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    rename_with(from, to, RENAME_EXCL)
+}
+
 /// Exchanges the directory entries `left` and `right` in one step: either
 /// both moved or neither did, whatever interrupts the process.
 pub(crate) fn exchange(left: &Path, right: &Path) -> Result<(), Error> {
-    let to_c = |path: &Path| {
-        CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| Error::new(Reason::Invalid, "path contains NUL"))
-    };
-    let (from, to) = (to_c(left)?, to_c(right)?);
     if fs::symlink_metadata(right).is_ok() && !can_swap(right) {
         return Err(Error::new(
             Reason::SwapUnsupported,
             format!("the volume of {} cannot swap two names", right.display()),
         ));
     }
-    // SAFETY: both pointers are NUL-terminated strings that outlive the call.
-    if unsafe { renamex_np(from.as_ptr(), to.as_ptr(), RENAME_SWAP) } != 0 {
-        let error = io::Error::last_os_error();
-        return Err(Error::new(
+    rename_with(left, right, RENAME_SWAP).map_err(|error| {
+        Error::new(
             classify(&error),
             format!(
                 "exchanging {} and {}: {error}",
                 left.display(),
                 right.display()
             ),
-        ));
-    }
-    Ok(())
+        )
+    })
 }
 
 /// A failure here is after the swap. Keep the journal and both copies.
@@ -130,9 +143,26 @@ pub(crate) fn sync_exchange(left: &Path, right: &Path) -> Result<(), Error> {
 /// rename, the directory itself for moving it to another parent). Checked
 /// before the app quits; the exchange reports the same errors.
 pub(crate) fn check_writable(path: &Path) -> io::Result<()> {
+    check_access(path, W_OK)
+}
+
+/// Whether this user may list `dir` and make and remove files in it.
+pub(crate) fn check_usable(dir: &Path) -> io::Result<()> {
+    if !fs::metadata(dir)?.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    check_access(dir, R_OK | W_OK | X_OK)
+}
+
+pub(crate) fn this_user() -> u32 {
+    // SAFETY: it has no arguments and cannot fail.
+    unsafe { geteuid() }
+}
+
+fn check_access(path: &Path, mode: c_int) -> io::Result<()> {
     let path = CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
     // SAFETY: a NUL-terminated string that outlives the call.
-    if unsafe { access(path.as_ptr(), W_OK) } == 0 {
+    if unsafe { access(path.as_ptr(), mode) } == 0 {
         Ok(())
     } else {
         Err(io::Error::last_os_error())
@@ -147,6 +177,7 @@ pub(crate) fn classify(error: &io::Error) -> Reason {
         Some(EACCES | EPERM) => Reason::NeedsAuthorization,
         Some(EXDEV) => Reason::CrossVolume,
         Some(ENOTSUP | EINVAL) => Reason::SwapUnsupported,
+        Some(ENOSPC) => Reason::NoSpace,
         _ => Reason::Io,
     }
 }
@@ -218,6 +249,7 @@ mod tests {
         assert_eq!(reason(EPERM), Reason::NeedsAuthorization);
         assert_eq!(reason(EXDEV), Reason::CrossVolume);
         assert_eq!(reason(ENOTSUP), Reason::SwapUnsupported);
+        assert_eq!(reason(ENOSPC), Reason::NoSpace);
         assert_eq!(reason(2), Reason::Io);
     }
 }
