@@ -787,6 +787,9 @@ impl SharedDocument {
             return;
         };
         let Some(own) = self.take_document_write() else {
+            if self.scan.document_dirty && self.scan.on_disk.is_some() {
+                self.scan.settle_prefs_flushes(false);
+            }
             return;
         };
         let (path, file, base) = (own.path.clone(), own.file.clone(), own.base.clone());
@@ -1043,27 +1046,22 @@ impl SharedDocument {
         let Some(profile) = session::profile(cx) else {
             return;
         };
-        // Hashing a large file has no place here: the read under way still brings the document's own
-        // choices if it stays open, and a write puts the edits on the stored ones on its worker.
-        if self.scan.choices_due.is_some() {
-            // An earlier general-only flush already established the comparison base.
-            if self.scan.load_state == LoadState::Failed {
-                self.scan.load_state = LoadState::Loading;
-                self.read_choices(self.total_pages as u32, cx);
-            }
-            return;
-        }
-        let saved =
-            preferences::load(&profile, preferences::now_ms()).map(|saved| Some(saved.preferences));
-        let general = saved.as_ref().ok().cloned().flatten();
-        let saved = saved.map(|saved| saved.map(|general| (general, Gone::new())));
-        if let Some(on_disk) = &mut self.scan.on_disk {
-            on_disk.stored = general.clone();
-        }
         let retry = self.scan.load_state != LoadState::Loading;
-        self.scan.choices_due = general;
+        let saved = preferences::load(&profile, preferences::now_ms()).map(|saved| {
+            // After a failed read, prove the file readable again so this flush can hand the
+            // edit to the worker even on last detach. Keep the first flush's comparison base.
+            if self.scan.choices_due.is_some() {
+                return None;
+            }
+            let general = saved.preferences;
+            if let Some(on_disk) = &mut self.scan.on_disk {
+                on_disk.stored = Some(general.clone());
+            }
+            self.scan.choices_due = Some(general.clone());
+            Some((general, Gone::new()))
+        });
         self.finish_scan_load(saved, cx);
-        if retry && self.scan.choices_due.is_some() {
+        if retry && self.scan.load_state == LoadState::Loaded {
             self.read_choices(self.total_pages as u32, cx);
         }
     }
@@ -1174,21 +1172,15 @@ impl SharedDocument {
     pub fn flush_scan_preferences(&mut self, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
         let (tx, rx) = oneshot::channel();
         self.load_for_flush(cx);
-        self.store_document_choices(cx);
         self.scan.saves += 1;
-        // Unreadable saved choices are left alone, and the edit stays unwritten.
-        if self.scan.load_state == LoadState::Failed
+        if self.scan.load_state != LoadState::Loaded
             && self.scan.prefs_dirty > self.scan.prefs_saved
+            && session::profile(cx).is_some()
         {
             let _ = tx.send(false);
             return rx;
         }
-        if session::profile(cx).is_none()
-            || (!self.scan.has_pending_prefs() && !self.scan.prefs_writing)
-        {
-            let _ = tx.send(true);
-            return rx;
-        }
+        // Register the waiter before handing the document edit to its writer.
         self.scan.prefs_flushes.push(tx);
         self.write_scan_preferences(cx);
         rx
@@ -1822,6 +1814,108 @@ mod tests {
             assert_eq!(saved.binarization, Binarization::Wolf, "sync {sync}");
             cx.run_until_parked();
         }
+    }
+
+    #[gpui::test]
+    fn a_last_detach_after_a_failed_read_writes_the_exclusion(cx: &mut gpui::TestAppContext) {
+        flush_after_an_interrupted_read(false, cx);
+    }
+
+    #[gpui::test]
+    fn a_flush_after_a_failed_read_needs_a_writer_to_report_success(cx: &mut gpui::TestAppContext) {
+        flush_after_an_interrupted_read(true, cx);
+    }
+
+    fn flush_after_an_interrupted_read(asynchronous: bool, cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        write_old_choices(&profile, &pdf);
+        let settings = preferences::path(&profile);
+        let aside = profile.join("aside");
+        let (release, held) = oneshot::channel();
+        let (document, holding) = cx.update(|cx| {
+            install_test_session(profile.clone(), cx);
+            let holding = session::scan_write_started(pdf.clone(), held, cx);
+            let document = opened(&pdf, cx);
+            document.update(cx, |doc, cx| {
+                doc.attach();
+                doc.open_scan(3, cx);
+                doc.edit_scan(3, |options| options.crop = false, cx);
+                doc.flush_scan_preferences_sync(cx);
+            });
+            (document, holding)
+        });
+        cx.run_until_parked();
+        assert!(
+            !preferences::load(&profile, preferences::now_ms())
+                .unwrap()
+                .preferences
+                .crop
+        );
+        // The general flush succeeded, but the document read and its retry both fail.
+        fs::rename(&settings, &aside).unwrap();
+        fs::create_dir(&settings).unwrap();
+        release.send(()).unwrap();
+        cx.update(|cx| session::scan_write_ended(holding, cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                assert_eq!(doc.scan.load_state, LoadState::Failed);
+                doc.open_scan(3, cx);
+                doc.edit_scan(
+                    3,
+                    |options| options.edit_page(3, |page| page.excluded = true),
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(document.read(cx).scan.load_state, LoadState::Failed));
+        if asynchronous {
+            let mut receipt =
+                cx.update(|cx| document.update(cx, |doc, cx| doc.flush_scan_preferences(cx)));
+            cx.run_until_parked();
+            assert_eq!(receipt.try_recv().unwrap(), Some(false));
+        }
+        fs::remove_dir(&settings).unwrap();
+        fs::rename(&aside, &settings).unwrap();
+        // Hold any final read and write until the last owner has gone away.
+        let (release, held) = oneshot::channel();
+        let holding = cx.update(|cx| session::scan_write_started(pdf.clone(), held, cx));
+        let receipt = cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                if asynchronous {
+                    Some(doc.flush_scan_preferences(cx))
+                } else {
+                    doc.detach(false, cx);
+                    None
+                }
+            })
+        });
+        let weak = document.downgrade();
+        drop(document);
+        cx.run_until_parked();
+        assert!(weak.upgrade().is_none());
+        assert_eq!(stored_exclusions(&profile, &pdf), [2]);
+        release.send(()).unwrap();
+        cx.update(|cx| session::scan_write_ended(holding, cx));
+        cx.run_until_parked();
+        assert_eq!(stored_exclusions(&profile, &pdf), [2, 3]);
+        if let Some(mut receipt) = receipt {
+            assert_eq!(receipt.try_recv().unwrap(), Some(true));
+        }
+        let reopened = cx.update(|cx| opened(&pdf, cx));
+        cx.update(|cx| reopened.update(cx, |doc, cx| doc.open_scan(3, cx)));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let options = &reopened.read(cx).scan.options;
+            assert!(options.page(2).excluded && options.page(3).excluded);
+            assert!(!options.crop);
+            assert_eq!(options.layout_mode, LayoutMode::ForceSingle);
+        });
     }
 
     /// A working copy for a document whose unsaved page changes the test makes by hand.
