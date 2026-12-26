@@ -5,10 +5,15 @@ import org.json.JSONObject
 
 internal const val MAX_HANDOFF_FILES = 128
 internal const val MAX_HANDOFF_QUEUE = 16
+private val SAFE_CAPTURE_NAME = Regex("^photo-[0-9a-f-]{1,36}[.]jpg$")
+
+internal fun isSafeCaptureName(name: String?): Boolean =
+    name != null && SAFE_CAPTURE_NAME.matches(name)
 
 internal data class PendingHandoff(
     val kind: String,
     val name: String = "",
+    val captureName: String? = null,
 )
 
 internal data class QueuedIntent(
@@ -25,14 +30,16 @@ internal sealed class HandoffResolution {
     data object Ignore : HandoffResolution()
     data class LiveResult(
         val uris: List<String>,
+        val deleteCaptureName: String? = null,
     ) : HandoffResolution()
     data class Recovered(
         val wake: Boolean,
+        val deleteCaptureName: String? = null,
     ) : HandoffResolution()
 }
 
 // Single owner of document handoff state that must survive WebView renderer kills
-// and Activity recreation (pending picker, queued incoming shares, notices).
+// and Activity recreation (pending picker/camera, queued incoming shares, notices).
 internal class DocumentHandoffState {
     var pending: PendingHandoff? = null
         private set
@@ -41,8 +48,9 @@ internal class DocumentHandoffState {
 
     val hasPendingWork: Boolean get() = intents.isNotEmpty() || notices.isNotEmpty()
 
-    fun start(kind: String, name: String = "") {
-        pending = PendingHandoff(kind, name)
+    fun start(kind: String, name: String = "", captureName: String? = null) {
+        require(captureName == null || isSafeCaptureName(captureName))
+        pending = PendingHandoff(kind, name, captureName)
     }
 
     fun clearPending(): PendingHandoff? = pending.also { pending = null }
@@ -75,10 +83,37 @@ internal class DocumentHandoffState {
         hasData: Boolean,
         resultUris: List<String>,
         singleDataUri: String?,
+        captureReady: (String) -> Boolean = { false },
+        captureUriFor: (String) -> String? = { null },
         displayNameFor: (String) -> String? = { null },
     ): HandoffResolution {
         val current = pending
         pending = null
+        val captureName = current?.captureName?.takeIf(::isSafeCaptureName)
+
+        if (current?.kind == "camera" && captureName != null) {
+            // A camera can echo EXTRA_OUTPUT in data or ClipData, or return no Intent.
+            // Only a different URI is a gallery selection. Never dispose of a written
+            // capture on queue overflow, cancellation or a failed handoff.
+            val ready = captureReady(captureName)
+            val output = captureUriFor(captureName)
+            val unused = captureName.takeUnless { ready }
+            val capture = output?.takeIf { resultOk && ready && (resultUris.isEmpty() || it in resultUris) }
+            if (hasLiveCallback) {
+                val chosen = when {
+                    capture != null -> listOf(capture)
+                    resultOk && resultUris.size <= MAX_HANDOFF_FILES -> resultUris.filter { it != output }
+                    else -> emptyList()
+                }
+                return HandoffResolution.LiveResult(chosen, unused)
+            }
+            val wake = when {
+                !resultOk -> false
+                capture != null && enqueueIntent(listOf(capture), "image/jpeg") -> true
+                else -> enqueueNotice(QueuedNotice("pick-interrupted"))
+            }
+            return HandoffResolution.Recovered(wake, unused)
+        }
         if (hasLiveCallback) return HandoffResolution.LiveResult(if (resultOk) resultUris else emptyList())
         if (current == null || !resultOk) return HandoffResolution.Ignore
         return when (current.kind) {
@@ -113,6 +148,7 @@ internal class DocumentHandoffState {
             put("pending", JSONObject().apply {
                 put("kind", p.kind)
                 put("name", p.name)
+                p.captureName?.let { put("captureName", it) }
             })
         }
         if (intents.isNotEmpty()) {
@@ -143,7 +179,8 @@ internal class DocumentHandoffState {
         root.optJSONObject("pending")?.let { p ->
             val kind = p.optString("kind", "")
             if (kind.isNotEmpty()) {
-                pending = PendingHandoff(kind, p.optString("name", ""))
+                val captureName = p.optString("captureName", "").takeIf(::isSafeCaptureName)
+                pending = PendingHandoff(kind, p.optString("name", ""), captureName)
             }
         }
         root.optJSONArray("intents")?.let { array ->
@@ -173,7 +210,7 @@ internal class DocumentHandoffState {
 
     fun restoreLegacy(kind: String?, name: String?) {
         if (!kind.isNullOrEmpty()) {
-            pending = PendingHandoff(kind, name.orEmpty())
+            pending = PendingHandoff(kind, name.orEmpty(), null)
         }
     }
 }
