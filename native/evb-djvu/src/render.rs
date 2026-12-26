@@ -72,7 +72,7 @@ pub(crate) fn mask_bytes(page: &DjVuPage) -> Option<usize> {
         .or_else(|| page.raw_chunk(b"Smmr"))
         .map(<[u8]>::len)
 }
-fn jpeg_layer(bytes: &[u8]) -> Result<RgbImage> {
+fn validate_jpeg_chunk(bytes: &[u8]) -> Result<(usize, usize)> {
     use zune_jpeg::{zune_core::bytestream::ZCursor, JpegDecoder};
     let mut decoder = JpegDecoder::new(ZCursor::new(bytes));
     decoder
@@ -82,9 +82,19 @@ fn jpeg_layer(bytes: &[u8]) -> Result<RgbImage> {
         .info()
         .ok_or(Error::Invalid("Missing DjVu JPEG dimensions"))?;
     let (w, h) = (info.width as usize, info.height as usize);
-    if w * h > Pixmap::MAX_PIXELS {
+    if w == 0 || h == 0 || w.checked_mul(h).is_none_or(|p| p > Pixmap::MAX_PIXELS) {
         return Err(Error::Invalid("DjVu JPEG dimensions exceed limit"));
     }
+    Ok((w, h))
+}
+fn jpeg_layer(bytes: &[u8]) -> Result<RgbImage> {
+    use zune_jpeg::{
+        zune_core::{bytestream::ZCursor, options::DecoderOptions},
+        JpegDecoder,
+    };
+    let (w, h) = validate_jpeg_chunk(bytes)?;
+    let options = DecoderOptions::default().set_max_width(w).set_max_height(h);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
     let data = decoder
         .decode()
         .map_err(|_| Error::Invalid("Invalid DjVu JPEG layer"))?;
@@ -177,6 +187,19 @@ fn native(page: &DjVuPage, mode: Mode) -> Result<Option<RgbImage>> {
             },
         };
         return Ok(Some(upright_layer(layer, page.rotation())));
+    }
+    if w.checked_mul(h).is_none_or(|p| p > Pixmap::MAX_PIXELS) {
+        return Err(Error::Invalid("DjVu page dimensions exceed limit"));
+    }
+    if page.raw_chunk(b"BG44").is_none() {
+        if let Some(bytes) = page.raw_chunk(b"BGjp") {
+            validate_jpeg_chunk(bytes)?;
+        }
+    }
+    if page.raw_chunk(b"FG44").is_none() {
+        if let Some(bytes) = page.raw_chunk(b"FGjp") {
+            validate_jpeg_chunk(bytes)?;
+        }
     }
     let request = RenderRequest::new(NativeOptions {
         width: page.width().into(),
