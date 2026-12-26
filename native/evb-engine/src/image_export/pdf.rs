@@ -387,6 +387,23 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         && options.page_numbers.as_ref().is_some_and(|p| p.len() == 1);
     let print_dpi = options.print_dpi.unwrap_or(PRINT_DPI);
     let mut print_resolution = (print_dpi, None);
+    // Keep the source page (not its position in the selection) in the error
+    // envelope. Only the desktop knows the original file behind its snapshot.
+    let page_error = |page: u32, error: Box<dyn std::error::Error>| -> Box<dyn std::error::Error> {
+        if print
+            || !matches!(
+                options.format,
+                ExportFormat::Tiff | ExportFormat::MultipageTiff | ExportFormat::Png
+            )
+        {
+            return error;
+        }
+        let error = evb_native_support::NativeErrorEnvelope::from_error(error.as_ref());
+        Box::new(NativeError::new(
+            error.code,
+            format!("[page={page}] {}", error.message),
+        ))
+    };
     let mut geometry = std::collections::HashMap::new();
     let mut total_print_pixels = 0u64;
     let mut page_sizes = print.then(|| Vec::with_capacity(pages.len()));
@@ -500,7 +517,8 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
                 )
             {
                 cancel()?;
-                let plan = plan_exact_scan(&mut session, page, max_pixels)?;
+                let plan = plan_exact_scan(&mut session, page, max_pixels)
+                    .map_err(|e| page_error(page, e))?;
                 session.finish_request();
                 let fits = |grid: &ScanGrid| {
                     grid.width.max(grid.height) <= MAX_EDGE
@@ -523,7 +541,10 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
                         continue;
                     }
                     Some(ScanExport::TooLarge { grid, bits }) => {
-                        return Err(too_large(scan_too_large(page, &grid, bits)));
+                        return Err(page_error(
+                            page,
+                            too_large(scan_too_large(page, &grid, bits)),
+                        ));
                     }
                     Some(ScanExport::Grid(_)) | None => {}
                 }
@@ -559,7 +580,7 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
             .get(page)
             .is_none_or(|plan| plan.reduced_to_eight_bits())
     });
-    let mut report = export_encoded(host, options, &pages, |page| {
+    let mut encode = |page: u32| -> Result<Vec<u8>> {
         if let Some(&plan) = exact_scans.get(&page) {
             let lanes = (host.workers(), exact_budget);
             if plan.by_rows() {
@@ -586,6 +607,9 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
             Some(message) if encoded.is_err() => Err(too_large(message)),
             _ => encoded,
         }
+    };
+    let mut report = export_encoded(host, options, &pages, |page| {
+        encode(page).map_err(|error| page_error(page, error))
     })?;
     report.page_sizes = page_sizes;
     report.dpi_clamped = dpi_clamped;

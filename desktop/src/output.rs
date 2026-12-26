@@ -405,11 +405,11 @@ impl Export {
                 if crate::store::guard::is_whiteboard_refusal(&error) {
                     return publication::Failure::Failed(error).report(strings);
                 }
-                self.failed(error.into(), strings)
+                self.failed(error.into(), strings, source)
             })
     }
 
-    fn failed(&self, error: Error, strings: &Strings) -> OutputNotice {
+    fn failed(&self, mut error: Error, strings: &Strings, source: &Source) -> OutputNotice {
         let title = strings.text(match self.format {
             Format::Pdf => "errors.djvu.convert",
             Format::MultipageTiff => "errors.export.multiPageTiff",
@@ -421,7 +421,22 @@ impl Export {
             _ => title,
         };
         let receipt = format!("{title} · {}", error.message);
-        OutputNotice::diagnostic(line.to_owned(), error).with_receipt(receipt)
+        let mut line = line.to_owned();
+        if let Some((page, detail)) = error
+            .message
+            .strip_prefix("[page=")
+            .and_then(|v| v.split_once("] "))
+            && let Ok(page) = page.parse::<u32>()
+            && self.pages.contains(&page)
+            && let Some(name) = source.destination.file_name()
+        {
+            line = format!(
+                "{line} · {}",
+                strings.file_page(&name.to_string_lossy(), Some(page))
+            );
+            error.message = detail.to_owned();
+        }
+        OutputNotice::diagnostic(line, error).with_receipt(receipt)
     }
 
     pub fn run(
@@ -491,7 +506,7 @@ impl Export {
         let (output, parts, text_lost, dpi_clamped, eight_bit_pages) = match prepared {
             Ok(result) => result,
             Err(error) if stop.stopped() || error.code == "cancelled" => return Outcome::Cancelled,
-            Err(error) => return Outcome::Warning(self.failed(error, strings)),
+            Err(error) => return Outcome::Warning(self.failed(error, strings, source)),
         };
         match destination.publish(source.store.root(), &output.path, &parts, &|| {
             snapshot::check(stop)

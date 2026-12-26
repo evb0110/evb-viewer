@@ -392,3 +392,39 @@ fn damaged_last_jpeg_tile_identifies_the_right_book_and_page_without_output() {
         .join("output")
         .exists()));
 }
+
+#[test]
+fn damaged_scan_export_names_the_source_page_in_a_selection() {
+    let dir = Scratch::new();
+    let cases = [
+        Page::gray((16, 16), 8, gray(16, 16, 1)),
+        Page::gray((16, 16), 8, gray(16, 16, 2)),
+    ];
+    let tiff = save(&dir.0, "source.tif", &book(&cases));
+    let mut pdf = combine(&dir.0, "two-pages", &[tiff], 2);
+    // Break the second image's zlib header without moving any PDF offsets.
+    let image = b"/Subtype /Image";
+    let start = pdf.windows(image.len()).rposition(|b| b == image).unwrap();
+    let stream = b"\nstream\n";
+    let at = start
+        + pdf[start..]
+            .windows(stream.len())
+            .position(|b| b == stream)
+            .unwrap()
+        + stream.len();
+    pdf[at..at + 2].fill(0);
+    let input = save(&dir.0, "damaged.pdf", &pdf);
+    let result = event(
+        &dir.0,
+        "selected",
+        &[input],
+        "image-export",
+        json!({"source":"pdf","format":"multipage-tiff","desktop":true,"pageNumbers":[2]}),
+        2048,
+    );
+    assert_eq!(result["type"], "error", "{result}");
+    assert!(
+        result["message"].as_str().unwrap().starts_with("[page=2] "),
+        "{result}"
+    );
+}
