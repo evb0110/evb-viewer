@@ -173,7 +173,7 @@ struct TestClockState {
     wait_polls: usize,
     wait_polls_while_cancelled: usize,
     recv_polls_while_aborted: usize,
-    body_stall_polls: usize,
+    stalled_bytes: u64,
     body_timeouts: usize,
     last_body_stall_at: Option<Instant>,
     max_wait_bound: Duration,
@@ -228,15 +228,16 @@ impl TestClock {
         self.changed.notify_all();
     }
 
-    fn record_body_stall(&self, checked_at: Instant) {
+    fn record_body_stall(&self, checked_at: Instant, total: u64) {
         let mut state = lock(&self.state);
-        state.body_stall_polls += 1;
+        state.stalled_bytes = total;
         state.last_body_stall_at = Some(checked_at);
         self.changed.notify_all();
     }
 
     fn record_body_timeout(&self) {
         let mut state = lock(&self.state);
+        state.stalled_bytes = 0;
         state.body_timeouts += 1;
         self.changed.notify_all();
     }
@@ -254,13 +255,11 @@ impl TestClock {
         pred(&guard)
     }
 
-    fn snapshot(&self) -> (usize, usize, usize, Option<Instant>, Duration, Duration) {
+    fn snapshot(&self) -> (usize, usize, Duration, Duration) {
         let state = lock(&self.state);
         (
             state.wait_polls_while_cancelled,
             state.recv_polls_while_aborted,
-            state.body_stall_polls,
-            state.last_body_stall_at,
             state.max_wait_bound,
             state.max_recv_bound,
         )
@@ -1068,7 +1067,7 @@ impl Shared {
                     if checked_at.saturating_duration_since(waited) < stall {
                         #[cfg(test)]
                         if let Some(clock) = &self.clock {
-                            clock.record_body_stall(checked_at);
+                            clock.record_body_stall(checked_at, total);
                         }
                     } else {
                         #[cfg(test)]
