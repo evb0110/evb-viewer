@@ -5531,6 +5531,7 @@ impl Render for Viewer {
             .children(page_surface)
             .children(opening_on_modal)
             .children(modal)
+            .children(self.crop_hint(theme, cx))
             .children(conversion)
             .children(self.review_menu_layer(cx))
     }
