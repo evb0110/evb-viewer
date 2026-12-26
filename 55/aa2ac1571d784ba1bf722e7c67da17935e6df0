@@ -1,0 +1,11 @@
+desktop/scripts/windows/setup-test.ps1
+  ai_agent 46-52,115-129,285,542-549,554,579-581
+.github/workflows/sign-in-look.yml
+  ai_agent 1,9,11,15-17,19-31
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "55aa2ac1571d784ba1bf722e7c67da17935e6df0",
+  "prompts": {}
+}
