@@ -62,18 +62,29 @@ pub struct Running {
     pub estimate: Estimate,
     /// Ordered 1-based source pages participating in this cleanup run (PR-S14).
     pub pages: Vec<u32>,
-    /// Analysis has its own counts and does not convert a page.
-    converting: bool,
+    phase: RunPhase,
     /// Edits hide the frozen run's receipts until it next reports a conversion.
     hide_receipts: bool,
     /// Frozen settings snapshot captured when this cleanup run was requested.
     pub options: Options,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunPhase {
+    Copying,
+    Analyzing,
+    Converting,
+}
+
 impl Running {
+    /// During preparation the counts are a percentage, not pages.
+    pub fn copying(&self) -> bool {
+        self.phase == RunPhase::Copying
+    }
+
     /// The counts are pages of the new file, not of the measuring before it.
     pub fn converts(&self) -> bool {
-        self.converting && self.total > 0
+        self.phase == RunPhase::Converting && self.total > 0
     }
 }
 
@@ -1104,7 +1115,11 @@ impl Review {
             total,
             estimate: Default::default(),
             pages,
-            converting: !options.preserve_original_quality,
+            phase: if options.preserve_original_quality {
+                RunPhase::Analyzing
+            } else {
+                RunPhase::Converting
+            },
             hide_receipts: false,
             options,
         })
@@ -1119,14 +1134,21 @@ impl Review {
             return false;
         };
         (run.done, run.total) = (progress.completed, progress.total);
-        let converting = progress.phase.as_deref() == Some("converting");
-        if run.converting != converting {
+        let phase = match progress.phase.as_deref() {
+            Some("copying") => RunPhase::Copying,
+            Some("converting") => RunPhase::Converting,
+            _ => RunPhase::Analyzing,
+        };
+        if run.phase != phase {
             // Measuring and converting a page do not take the same time.
             run.estimate = Default::default();
+            run.phase = phase;
         }
-        run.converting = converting;
+        if run.copying() {
+            return true;
+        }
         run.estimate.observe(run.done, run.total);
-        if run.converting
+        if run.phase == RunPhase::Converting
             && let Some(page) = progress.page
             && run.pages.binary_search(&page).is_ok()
         {
@@ -1172,7 +1194,8 @@ impl Review {
             return PageRunState::Processed;
         }
         if let Some(run) = &self.run {
-            if run.converting && run.pages.get(run.done as usize) == Some(&page) {
+            if run.phase == RunPhase::Converting && run.pages.get(run.done as usize) == Some(&page)
+            {
                 return PageRunState::Processing;
             }
             return PageRunState::Idle;

@@ -1105,7 +1105,7 @@ impl Viewer {
                 let rev = &doc.scan;
                 (
                     rev.detecting.as_ref().map(|d| (d.done, d.total)),
-                    rev.run.as_ref().map(|r| (r.done, r.total)),
+                    rev.run.as_ref().map(|r| (r.done, r.total, r.copying())),
                     rev.has_queued_run(),
                     rev.ended(doc.generation).cloned(),
                     rev.ran.clone(),
@@ -1199,24 +1199,39 @@ impl Viewer {
                 .activity_popover
                 .get_or_insert_with(|| ui::Popover::new(cx))
                 .clone();
-            let (detail_key, count_pair, fraction, active_step) =
-                if let Some((done, total)) = running {
+            let pages = |(done, total)| format!("{done}/{total}");
+            let (detail_key, counter_text, fraction, active_step) =
+                if let Some((done, total, copying)) = running {
                     let frac = (total > 0).then(|| (done as f32 / total as f32).clamp(0.0, 1.0));
-                    (
-                        "scanCleanup.activity.detail.rendering",
-                        Some((done, total)),
-                        frac,
-                        1,
-                    )
+                    if copying {
+                        (
+                            "scanCleanup.activity.detail.normalizing",
+                            Some(strings.format_percent(i64::from(done))),
+                            frac,
+                            1,
+                        )
+                    } else {
+                        (
+                            "scanCleanup.activity.detail.rendering",
+                            Some(pages((done, total))),
+                            frac,
+                            1,
+                        )
+                    }
                 } else if queued {
                     let frac = detecting
                         .and_then(|(d, t)| (t > 0).then(|| (d as f32 / t as f32).clamp(0.0, 1.0)));
-                    ("scanCleanup.activity.cleanupQueued", detecting, frac, 0)
+                    (
+                        "scanCleanup.activity.cleanupQueued",
+                        detecting.map(pages),
+                        frac,
+                        0,
+                    )
                 } else if let Some((done, total)) = detecting {
                     let frac = (total > 0).then(|| (done as f32 / total as f32).clamp(0.0, 1.0));
                     (
                         "scanCleanup.activity.detail.detect",
-                        Some((done, total)),
+                        Some(pages((done, total))),
                         frac,
                         0,
                     )
@@ -1224,7 +1239,6 @@ impl Viewer {
                     ("scanCleanup.activity.detail.queued", None, None, 0)
                 };
             let detail_text = strings.text(detail_key).to_owned();
-            let counter_text = count_pair.map(|(done, total)| format!("{done}/{total}"));
             let status_aria = match &counter_text {
                 Some(cnt) => format!("{detail_text} · {cnt}"),
                 None => detail_text.clone(),
