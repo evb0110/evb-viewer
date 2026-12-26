@@ -29,7 +29,7 @@ const MAX_PLAN_BYTES: u64 = 64 * 1024 * 1024;
 /// called when the chooser closes, so a worker cannot approve what it finds later.
 pub struct Destination {
     path: PathBuf,
-    /// The `witness::choice` of the file the export may replace.
+    /// The approval or content of the file the export may replace.
     before: Option<String>,
 }
 
@@ -193,7 +193,15 @@ impl Destination {
         assert_settled(&path)?;
         check_target(&path, store)?;
         // A file that appears after this look is not approved, so nobody checks it.
-        let before = witness::choice(&path)?;
+        // A second write can still have the same change time as a recent file.
+        // Only a lasting approval lets us postpone reading its bytes until staging.
+        let before = match witness::Seen::at_path(&path)? {
+            None => None,
+            Some(seen) => match seen.lasting() {
+                Some(approval) => Some(approval),
+                None => witness::file_witness(&path, true)?,
+            },
+        };
         drill::point("export-chosen")?;
         let would_replace = |input: &&Path| {
             lease::lookup_key(input) == lease::lookup_key(&path)

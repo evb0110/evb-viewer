@@ -1073,6 +1073,10 @@ fn forget_contents(path: &Path) {
         let file = file.as_object_mut().unwrap();
         assert!(file.remove("exported").is_some());
         assert!(file.remove("approved").is_some());
+        assert_eq!(
+            file.remove("recovery"),
+            Some(serde_json::json!("KeepVisible"))
+        );
         let names: Vec<_> = file.keys().map(String::as_str).collect();
         assert_eq!(
             names.into_iter().collect::<BTreeSet<_>>(),
@@ -2046,10 +2050,7 @@ fn an_approved_file_changed_without_a_trace_is_kept_and_named() {
             testing::on("change-time", || Err(io::Error::other(drill::Forced)));
         }
         let chosen = b.select("book.docx");
-        let change = || {
-            // The system's clock for the last change moves in steps of some milliseconds.
-            change_unseen(&path, b"other's!")
-        };
+        let change = || change_unseen(&path, b"other's!");
         let copy = b.path("book (original).docx");
         if crash {
             // The commit record is written, and the process ends before the cleanup.
@@ -2516,6 +2517,8 @@ fn a_chosen_file_changed_without_a_trace_before_the_export_is_kept() {
         if !has_change_time {
             testing::on("change-time", || Err(io::Error::other(drill::Forced)));
         }
+        // A second write can fall in the very same step of the filesystem clock.
+        testing::stop_clock();
         let chosen = b.select("book.docx");
         change_unseen(&path, b"other's!").unwrap();
         let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
