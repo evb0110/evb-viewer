@@ -3480,7 +3480,7 @@ fn auto_dewarp_skips_only_curved_annotated_pages_with_a_warning() -> Checked<()>
     // Page 3: flat, annotated (must keep annotation with no false flattening warning).
     fs::write(
         &src,
-        curved_and_flat_annotated_pdf(&[(true, ""), (true, note), (false, note)]),
+        curved_and_flat_annotated_pdf(&[(true, ""), (true, note), (false, note), (true, note)]),
     )?;
     let host = Files { dir, src };
     let settings = serde_json::json!({
@@ -3550,7 +3550,11 @@ fn auto_dewarp_skips_only_curved_annotated_pages_with_a_warning() -> Checked<()>
         },
     )?;
     let summary = report.summary.expect("convert summary");
-    assert_eq!(summary.output_pages, 3);
+    assert_eq!(summary.output_pages, 4);
+    assert_eq!(
+        summary.flattening_skipped,
+        Some(serde_json::json!({"count":2,"pages":[2,4]}))
+    );
     assert_eq!(
         report.per_page_stream_sizes[0]["renderGeometry"]["dewarped"],
         serde_json::json!(true),
@@ -3574,11 +3578,12 @@ fn auto_dewarp_skips_only_curved_annotated_pages_with_a_warning() -> Checked<()>
         .iter()
         .filter(|warning| warning.contains("flattening"))
         .collect();
-    assert_eq!(skipped.len(), 1, "warnings: {:?}", summary.warnings);
+    assert_eq!(skipped.len(), 2, "warnings: {:?}", summary.warnings);
+    assert!(skipped[1].starts_with("Page 4:"), "{skipped:?}");
     assert!(skipped[0].starts_with("Page 2:"), "{skipped:?}");
     let output = host.scratch("output")?.unwrap();
     let mut out_src = evb_pdf_page_ops::ScanSource::open(&output)?;
-    let inspected: serde_json::Value = serde_json::from_slice(&out_src.inspect(1, 3)?)?;
+    let inspected: serde_json::Value = serde_json::from_slice(&out_src.inspect(1, 4)?)?;
     assert_eq!(
         inspected["pages"][0]["hasAnnotations"],
         serde_json::json!(false)
@@ -3591,6 +3596,7 @@ fn auto_dewarp_skips_only_curved_annotated_pages_with_a_warning() -> Checked<()>
         inspected["pages"][2]["hasAnnotations"],
         serde_json::json!(true)
     );
+    assert_eq!(inspected["pages"][3]["hasAnnotations"], true);
     fs::remove_dir_all(host.dir)?;
     Ok(())
 }

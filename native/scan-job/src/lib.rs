@@ -106,6 +106,9 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "bindings", ts(optional))]
     pub annotations_outside_crop: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "bindings", ts(optional))]
+    pub flattening_skipped: Option<Value>,
     pub input_pages: u32,
     pub output_pages: u32,
     pub spreads_split: u32,

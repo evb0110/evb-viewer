@@ -178,6 +178,7 @@ fn render_page_for_annotations(
             .iter()
             .any(|output| !output.metadata["dewarpMapping"].is_null())
     {
+        drop((meta, outputs));
         let mut options = page.options.clone();
         options.experimental.auto_dewarp = false;
         let flat = Page {
@@ -187,11 +188,8 @@ fn render_page_for_annotations(
             alternate: page.alternate.clone(),
             document_prior: page.document_prior,
         };
-        let (meta, mut outputs) =
+        let (meta, outputs) =
             job::render(&flat, borrowed(), analysis_dpi, canvas, ink, destination)?;
-        if let Some(first) = outputs.first_mut() {
-            append_warning(&mut first.metadata, ANNOTATED_DEWARP_SKIPPED_WARNING);
-        }
         return Ok((meta, outputs, Some(flat)));
     }
     Ok((meta, outputs, None))
@@ -228,7 +226,7 @@ fn render_and_export_page(
         mask: layers.as_ref().map(|l| l.0.as_slice()),
         background: layers.as_ref().map(|l| l.1.as_slice()),
     };
-    let (page, mut outputs, _) = render_page_for_annotations(
+    let (page, mut outputs, effective_page) = render_page_for_annotations(
         p,
         s.annotated,
         &rasters,
@@ -351,6 +349,10 @@ fn render_and_export_page(
             }
         }
         leaf["warnings"] = m["warnings"].clone();
+        if ordinal == 0 && effective_page.is_some() {
+            leaf["flatteningSkipped"] = json!(true);
+            append_warning(&mut leaf, ANNOTATED_DEWARP_SKIPPED_WARNING);
+        }
         leaf["warningEvents"] = m["warningEvents"].clone();
         if keep {
             let placement = &m["sourcePdfPlacement"];
@@ -465,7 +467,7 @@ impl<H: Host> Conversion<'_, '_, H> {
                     base.metadata["outputMode"] == "bw",
                     s.detected,
                 );
-                if let Some(mut tile) = job::detail(p, base, &input, viewport, dpi, |geometry| {
+                if let Some(tile) = job::detail(p, base, &input, viewport, dpi, |geometry| {
                     let r = &geometry.source_crop;
                     region(
                         &self.source,
@@ -484,17 +486,12 @@ impl<H: Host> Conversion<'_, '_, H> {
                         media && s.media.is_some(),
                     )
                 })? {
-                    if effective_page.is_some()
-                        && base.metadata["warnings"].as_array().is_some_and(|list| {
-                            list.iter()
-                                .any(|item| item.as_str() == Some(ANNOTATED_DEWARP_SKIPPED_WARNING))
-                        })
-                    {
-                        append_warning(&mut tile.metadata, ANNOTATED_DEWARP_SKIPPED_WARNING);
-                    }
                     *base = tile;
                 }
             }
+        }
+        if let Some(first) = outputs.first_mut().filter(|_| effective_page.is_some()) {
+            append_warning(&mut first.metadata, ANNOTATED_DEWARP_SKIPPED_WARNING);
         }
         let raw = decode_image_bytes(&input, ANALYSIS, EDGE as u32)?;
         let mut file = self.host.create("output")?;
