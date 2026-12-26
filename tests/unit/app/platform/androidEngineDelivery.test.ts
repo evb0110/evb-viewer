@@ -319,7 +319,7 @@ describe('Android finished result delivery', () => {
     }
 
     it.each(['missing', 'short', 'unreadable manifest'] as const)(
-        'retains the native PDF when a recovered document has a %s revision',
+        'retains the native PDF when recovery encounters damage (%s)',
         async (damage) => {
             const ref = await interruptedRecovery();
             const dir = 'documents/' + browserDocumentRefId(ref);
@@ -363,7 +363,8 @@ describe('Android finished result delivery', () => {
         second.store.nameSource(ref, ref);
         await second.store.documentOf(ref);
         if (bytes !== PDF) {
-            await second.store.write(ref, new TextEncoder().encode(bytes));
+            const { token } = await second.store.getDocumentRevision(ref);
+            await second.store.write(ref, new TextEncoder().encode(bytes), { expectedDocumentRevisionToken: token });
         }
         const reopened = second.subscribe();
         await vi.waitFor(() => expect(service.acknowledged).toEqual(['orphan']));
