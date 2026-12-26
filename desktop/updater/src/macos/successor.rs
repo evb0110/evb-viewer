@@ -595,9 +595,9 @@ fn remove_next_with(
     if user == 0
         || copies.len() != 1
         || source.path != private
+        || !copies.contains(&private)
         || fs::metadata(&user_apps).map_err(failed)?.dev() != device
         || fs::metadata(&private).map_err(failed)?.dev() != device
-        || !copies.contains(&private)
         || fs::metadata(&user_apps).map_err(failed)?.uid() != user
         || fs::metadata(&private).map_err(failed)?.uid() != user
     {
@@ -1210,6 +1210,29 @@ mod tests {
             assert_eq!(retire(), NextApp::Later);
             assert_eq!(mark(&next), "replacement");
             assert_eq!(mark(&aside), "old");
+        }
+    }
+
+    #[test]
+    fn a_legacy_record_cannot_replay_a_move_outside_the_private_folder() {
+        let case = case();
+        let shared = case.apps.join(".com.evb.viewer.next.removed-1");
+        let next = case.staged.with_file_name(app_name(Identity::Next));
+        app(&shared, Identity::Next.bundle_id(), "shared");
+        app(&next, Identity::Next.bundle_id(), "private");
+        let source = NextInstallation::at(&next).unwrap();
+        let legacy = serde_json::json!({"aside": shared, "folder": Folder::at(&shared).unwrap()});
+        for marker in [legacy.to_string(), String::new(), "{cut".to_owned()] {
+            fs::write(case.record(), &marker).unwrap();
+            for _ in 0..2 {
+                assert_eq!(
+                    remove_app(&source, &case.record(), bundle_idle).unwrap(),
+                    NextApp::Later
+                );
+                assert_eq!(mark(&shared), "shared");
+                assert_eq!(mark(&next), "private");
+                assert_eq!(fs::read_to_string(case.record()).unwrap(), marker);
+            }
         }
     }
 
