@@ -117,7 +117,8 @@ export default {
             toggle: 'Afbeeldings- en vulzones bewerken',
             toggleHint: 'Teken en bewerk afbeeldings- of achtergrondvulzones per pagina.',
             controlsLabel: 'Gereedschap voor handmatige zones',
-            editorLabel: 'Editor voor handmatige zones. Sleep over de pagina om een zone te tekenen.',
+            editorLabel:
+                'Editor voor handmatige zones. Sleep over de pagina om een zone te tekenen, of druk op Enter om er een in het midden toe te voegen.',
             kindLabel: 'Type nieuwe zone',
             picture: 'Afbeelding',
             fill: 'Vulling',
@@ -628,6 +629,10 @@ export default {
         saveInterruptedDescription:
             'Android heeft EVB Viewer gesloten voordat ‘{name}’ werd geschreven, dus dat bestand is mogelijk leeg. Uw document is ongewijzigd.',
         retryFailed: 'Het document kon niet opnieuw worden geopend. Open het via Recente bestanden en kies opnieuw Opslaan als.',
+        resultUnsavedTitle: 'Het voltooide resultaat kon niet worden opgeslagen',
+        resultUnsavedDescription:
+            'Maak ruimte vrij op dit apparaat en probeer het opnieuw. EVB bewaart het resultaat totdat u het opslaat of verwijdert.',
+        discardResult: 'Resultaat verwijderen',
     },
     localPdf: {
         saveCopy: 'Een kopie opslaan',
@@ -678,6 +683,11 @@ export default {
         engineVisibility: 'Verwerking gepauzeerd. Houd EVB Viewer zichtbaar of schakel verwerkingsmeldingen in.',
         engineTimeout: 'Android heeft de verwerking gepauzeerd wegens de tijdslimiet voor achtergrondtaken.',
         engineResume: 'Hervatten',
+        savedPhotos: 'Opgeslagen foto’s',
+        choosePhoto: 'Een foto maken of kiezen',
+        keepPhoto: 'Deze foto blijft in EVB Viewer totdat je hem verwijdert.',
+        usePhoto: 'Foto gebruiken',
+        deletePhoto: 'Foto verwijderen',
         engineDiscard: 'Verwerpen',
         updateReady: 'Update klaar. Tik om te installeren.',
         updateFailed: 'Downloaden van update mislukt',
@@ -2040,7 +2050,11 @@ export default {
             other: '{count} resultaten',
         }),
         forQuery: 'voor ‘{query}’',
-        showingRange: 'Overeenkomsten {start}–{end}. Ga verder met Volgende of Vorige.',
+        showingRange: 'Overeenkomsten {start}–{end}. Ga verder met ‘Volgende overeenkomst’ of ‘Vorige overeenkomst’.',
+        position: '{current} van {total}',
+        positionPartial: '{current} van {total}+',
+        wrappedToFirst: 'Verder vanaf het eerste resultaat',
+        wrappedToLast: 'Verder vanaf het laatste resultaat',
         page: 'Pagina {page}',
         pageWithCount: plural({
             one: 'Pagina {page} ({count} overeenkomst)',
@@ -2099,6 +2113,7 @@ export default {
         citedPage: '(p. {page})',
         citedPages: '(pp. {first}–{last})',
         copySelectionToClipboard: 'Selectie naar klembord kopiëren',
+        searchInDocument: 'Zoeken in document',
         markupSelection: 'Selectie markeren',
         highlight: 'Markeren',
         underline: 'Onderstrepen',
@@ -2223,6 +2238,8 @@ export default {
         unsavedChanges: 'Niet-opgeslagen wijzigingen – klik om op te slaan',
         allSaved: 'Alle wijzigingen opgeslagen',
         saveFailed: 'Laatste keer opslaan mislukt',
+        retryCopy: 'Kopie opnieuw opslaan…',
+        saveOriginal: 'Opslaan in {name}',
         saveChanges: 'Wijzigingen opslaan',
         savingChanges: 'Bezig met opslaan',
         fileSizeUnknown: 'Grootte: -',
@@ -2609,6 +2626,11 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull: 'De schijf waarop EVB Viewer zijn gegevens opslaat is vol. Maak ruimte vrij en probeer het opnieuw.',
+            full: 'Onvoldoende vrije schijfruimte of quotum om deze bewerking te voltooien. Maak ruimte vrij en probeer het opnieuw.',
+            temporaryFull: 'De schijf voor tijdelijke bestanden is vol. Maak ruimte vrij en probeer het opnieuw.',
+        },
         capture: {
             smallerPixels: 'Selecteer een kleiner gebied (maximaal {limit} pixels per zijde).',
             smallerFile: 'Selecteer een kleiner gebied (maximaal {limit} MiB als PNG).',
@@ -2658,6 +2680,8 @@ export default {
                 other: 'U hebt {count} bestanden geselecteerd. Dat is meer dan de limiet van {limit}. Er zijn geen bestanden geopend.',
             }),
             openNotFound: '‘{name}’ kon niet worden geopend. Het bestand is mogelijk verplaatst of verwijderd.',
+            onlineOnly: 'Dit bestand staat alleen online en kon niet worden gedownload. Controleer uw verbinding en probeer het opnieuw.',
+            partDownloadFailed: 'Een deel van dit document kon niet worden gedownload. Controleer uw verbinding en probeer het opnieuw.',
             passwordPromptTitle: 'Wachtwoord vereist',
             passwordPromptDescription: 'Voer het wachtwoord voor ‘{name}’ in om deze PDF te openen.',
             passwordPromptLabel: 'Wachtwoord',

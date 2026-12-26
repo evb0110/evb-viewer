@@ -117,7 +117,8 @@ export default {
             toggle: 'Editar zonas de imagen y relleno',
             toggleHint: 'Dibuja y edita zonas de imagen o de relleno de fondo para cada página.',
             controlsLabel: 'Herramientas de zonas manuales',
-            editorLabel: 'Editor de zonas manuales. Arrastra sobre la página para dibujar una zona.',
+            editorLabel:
+                'Editor de zonas manuales. Arrastra sobre la página para dibujar una zona o pulsa Intro para añadir una en el centro.',
             kindLabel: 'Tipo de zona nueva',
             picture: 'Imagen',
             fill: 'Relleno',
@@ -625,6 +626,10 @@ export default {
         saveInterruptedDescription:
             'Android cerró EVB Viewer antes de escribir «{name}», por lo que ese archivo puede estar vacío. Tu documento no ha cambiado.',
         retryFailed: 'No se pudo volver a abrir el documento. Ábrelo desde Archivos recientes y elige Guardar como de nuevo.',
+        resultUnsavedTitle: 'No se pudo guardar el resultado terminado',
+        resultUnsavedDescription:
+            'Libera espacio en este dispositivo y vuelve a intentarlo. EVB conserva el resultado hasta que lo guardes o lo descartes.',
+        discardResult: 'Descartar resultado',
     },
     localPdf: {
         saveCopy: 'Guardar una copia',
@@ -675,6 +680,11 @@ export default {
         engineVisibility: 'Proceso en pausa. Mantén EVB Viewer visible o activa las notificaciones de procesamiento.',
         engineTimeout: 'Android pausó el proceso al alcanzar el límite de tiempo en segundo plano.',
         engineResume: 'Reanudar',
+        savedPhotos: 'Fotos guardadas',
+        choosePhoto: 'Hacer o elegir una foto',
+        keepPhoto: 'Esta foto se guarda en EVB Viewer hasta que la elimines.',
+        usePhoto: 'Usar foto',
+        deletePhoto: 'Eliminar foto',
         engineDiscard: 'Descartar',
         updateReady: 'Actualización lista. Toca para instalar.',
         updateFailed: 'Error al descargar la actualización',
@@ -2030,7 +2040,11 @@ export default {
             other: '{count} resultados',
         }),
         forQuery: 'para «{query}»',
-        showingRange: 'Coincidencias {start}–{end}. Continúa con Siguiente o Anterior.',
+        showingRange: 'Coincidencias {start}–{end}. Continúa con «Siguiente coincidencia» o «Coincidencia anterior».',
+        position: '{current} de {total}',
+        positionPartial: '{current} de {total}+',
+        wrappedToFirst: 'Continúa desde el primer resultado',
+        wrappedToLast: 'Continúa desde el último resultado',
         page: 'Página {page}',
         pageWithCount: plural({
             one: 'Página {page} ({count} coincidencia)',
@@ -2089,6 +2103,7 @@ export default {
         citedPage: '(p. {page})',
         citedPages: '(pp. {first}–{last})',
         copySelectionToClipboard: 'Copiar selección al portapapeles',
+        searchInDocument: 'Buscar en el documento',
         markupSelection: 'Marcar selección',
         highlight: 'Resaltar',
         underline: 'Subrayar',
@@ -2213,6 +2228,8 @@ export default {
         unsavedChanges: 'Cambios sin guardar: haz clic para guardar',
         allSaved: 'Todos los cambios guardados',
         saveFailed: 'El último guardado falló',
+        retryCopy: 'Volver a guardar una copia…',
+        saveOriginal: 'Guardar en {name}',
         saveChanges: 'Guardar cambios',
         savingChanges: 'Guardando cambios',
         fileSizeUnknown: 'Tamaño: -',
@@ -2600,6 +2617,11 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull: 'El disco donde EVB Viewer guarda sus datos está lleno. Libera espacio e inténtalo de nuevo.',
+            full: 'No hay suficiente espacio libre en el disco ni cuota para completar esta operación. Libera espacio e inténtalo de nuevo.',
+            temporaryFull: 'El disco para archivos temporales está lleno. Libera espacio e inténtalo de nuevo.',
+        },
         capture: {
             smallerPixels: 'Selecciona una zona más pequeña (máximo {limit} píxeles por lado).',
             smallerFile: 'Selecciona una zona más pequeña (máximo {limit} MiB en formato PNG).',
@@ -2648,6 +2670,8 @@ export default {
                 other: 'Has seleccionado {count} archivos y has superado el límite de {limit}. No se ha abierto ningún archivo.',
             }),
             openNotFound: 'No se pudo abrir «{name}». Puede que el archivo se haya movido o eliminado.',
+            onlineOnly: 'Este archivo solo está guardado en línea y no se pudo descargar. Comprueba tu conexión e inténtalo de nuevo.',
+            partDownloadFailed: 'No se pudo descargar una parte de este documento. Comprueba tu conexión e inténtalo de nuevo.',
             passwordPromptTitle: 'Se requiere una contraseña',
             passwordPromptDescription: 'Introduce la contraseña de «{name}» para abrir este PDF.',
             passwordPromptLabel: 'Contraseña',

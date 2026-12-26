@@ -125,7 +125,8 @@ impl Case<'_> {
 
     /// Runs the first UI step of `call` alone: what it began goes on later.
     fn step(&mut self, call: &mut Call) {
-        for _ in 0..1000 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             if let Ok(job) = call.jobs.try_recv() {
                 return TestAppContext::update(self.cx, |cx| job(cx));
             }
@@ -148,7 +149,8 @@ impl Case<'_> {
 
     /// Runs the UI steps of `call` until it answers, or until the question shows.
     fn drive(&mut self, call: &mut Call, stop_at_question: bool) -> Option<Answer> {
-        for _ in 0..1000 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             while let Ok(job) = call.jobs.try_recv() {
                 // Not inside an update of the window: the step updates it itself.
                 TestAppContext::update(self.cx, |cx| job(cx));

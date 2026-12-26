@@ -118,7 +118,8 @@ export default {
             toggle: 'Bild- und Füllbereiche bearbeiten',
             toggleHint: 'Seitenspezifische Bild- oder Hintergrundfüllbereiche zeichnen und bearbeiten.',
             controlsLabel: 'Werkzeuge für manuelle Bereiche',
-            editorLabel: 'Editor für manuelle Bereiche. Ziehen Sie auf der Seite, um einen Bereich zu zeichnen.',
+            editorLabel:
+                'Editor für manuelle Bereiche. Ziehen Sie auf der Seite, um einen Bereich zu zeichnen, oder drücken Sie die Eingabetaste, um einen in der Mitte hinzuzufügen.',
             kindLabel: 'Art des neuen Bereichs',
             picture: 'Bild',
             fill: 'Füllung',
@@ -632,6 +633,10 @@ export default {
             'Android hat EVB Viewer geschlossen, bevor „{name}“ geschrieben wurde. Diese Datei ist möglicherweise leer. Ihr Dokument ist unverändert.',
         retryFailed:
             'Das Dokument konnte nicht erneut geöffnet werden. Öffnen Sie es über „Zuletzt verwendete Dateien“ und wählen Sie erneut „Speichern unter“.',
+        resultUnsavedTitle: 'Das fertige Ergebnis konnte nicht gespeichert werden',
+        resultUnsavedDescription:
+            'Geben Sie auf diesem Gerät Speicherplatz frei und versuchen Sie es erneut. EVB behält das Ergebnis, bis Sie es speichern oder verwerfen.',
+        discardResult: 'Ergebnis verwerfen',
     },
     localPdf: {
         saveCopy: 'Kopie speichern',
@@ -682,6 +687,11 @@ export default {
         engineVisibility: 'Verarbeitung pausiert. Lassen Sie EVB Viewer sichtbar oder aktivieren Sie Benachrichtigungen zur Verarbeitung.',
         engineTimeout: 'Android hat das Zeitlimit für die Hintergrundverarbeitung erreicht.',
         engineResume: 'Fortsetzen',
+        savedPhotos: 'Gespeicherte Fotos',
+        choosePhoto: 'Foto aufnehmen oder auswählen',
+        keepPhoto: 'Dieses Foto bleibt in EVB Viewer, bis Sie es löschen.',
+        usePhoto: 'Foto verwenden',
+        deletePhoto: 'Foto löschen',
         engineDiscard: 'Verwerfen',
         updateReady: 'Update bereit. Zum Installieren tippen.',
         updateFailed: 'Update-Download fehlgeschlagen',
@@ -2053,7 +2063,11 @@ export default {
             other: '{count} Ergebnisse',
         }),
         forQuery: 'für „{query}“',
-        showingRange: 'Treffer {start}–{end}. Mit Weiter oder Zurück fortsetzen.',
+        showingRange: 'Treffer {start}–{end}. Mit „Nächster Treffer“ oder „Vorheriger Treffer“ fortsetzen.',
+        position: '{current} von {total}',
+        positionPartial: '{current} von {total}+',
+        wrappedToFirst: 'Weiter beim ersten Ergebnis',
+        wrappedToLast: 'Weiter beim letzten Ergebnis',
         page: 'Seite {page}',
         pageWithCount: plural({
             one: 'Seite {page} ({count} Treffer)',
@@ -2112,6 +2126,7 @@ export default {
         citedPage: '(S. {page})',
         citedPages: '(S. {first}–{last})',
         copySelectionToClipboard: 'Auswahl in Zwischenablage kopieren',
+        searchInDocument: 'Im Dokument suchen',
         markupSelection: 'Auswahl markieren',
         highlight: 'Hervorheben',
         underline: 'Unterstreichen',
@@ -2236,6 +2251,8 @@ export default {
         unsavedChanges: 'Ungespeicherte Änderungen – zum Speichern klicken',
         allSaved: 'Alle Änderungen gespeichert',
         saveFailed: 'Speichern fehlgeschlagen',
+        retryCopy: 'Kopie erneut speichern…',
+        saveOriginal: 'In {name} speichern',
         saveChanges: 'Änderungen speichern',
         savingChanges: 'Änderungen werden gespeichert',
         fileSizeUnknown: 'Größe: -',
@@ -2626,6 +2643,12 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull:
+                'Der Datenträger, auf dem EVB Viewer seine Daten speichert, ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
+            full: 'Nicht genügend freier Speicherplatz oder Kontingent, um diesen Vorgang abzuschließen. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
+            temporaryFull: 'Der Datenträger für temporäre Dateien ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
+        },
         capture: {
             smallerPixels: 'Wählen Sie einen kleineren Bereich (höchstens {limit} Pixel pro Seite).',
             smallerFile: 'Wählen Sie einen kleineren Bereich (höchstens {limit} MiB als PNG).',
@@ -2678,6 +2701,10 @@ export default {
                 other: 'Sie haben {count} Dateien ausgewählt. Das überschreitet das Limit von {limit} Dateien. Es wurde keine Datei geöffnet.',
             }),
             openNotFound: '„{name}“ konnte nicht geöffnet werden. Die Datei wurde möglicherweise verschoben oder gelöscht.',
+            onlineOnly:
+                'Diese Datei ist nur online gespeichert und konnte nicht heruntergeladen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.',
+            partDownloadFailed:
+                'Ein Teil dieses Dokuments konnte nicht heruntergeladen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.',
             passwordPromptTitle: 'Passwort erforderlich',
             passwordPromptDescription: 'Geben Sie das Passwort für „{name}“ ein, um dieses PDF zu öffnen.',
             passwordPromptLabel: 'Passwort',

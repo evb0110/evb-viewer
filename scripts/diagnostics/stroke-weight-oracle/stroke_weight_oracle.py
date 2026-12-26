@@ -581,7 +581,12 @@ def main() -> int:
         ),
         'offendingPageCount': sum(result['offenderCount'] > 0 for result in measured),
         'corpusMaxP95P50Ratio': rounded(corpus_max),
-        'gatePass': len(measured) == len(results) and offenders == 0,
+        # No measured line anywhere means lost ink, not even strokes.
+        'gatePass': (
+            len(measured) == len(results)
+            and offenders == 0
+            and any(result['measuredLineCount'] > 0 for result in measured)
+        ),
     }
     report = {
         'schemaVersion': 3,
