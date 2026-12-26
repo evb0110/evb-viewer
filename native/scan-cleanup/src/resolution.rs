@@ -118,6 +118,15 @@ pub fn single_leaf_dimensions(width_px: f64, height_px: f64) -> (f64, f64) {
     }
 }
 
+/// Returns whether a sheet's point dimensions are large enough that a ~72 DPI
+/// placeholder placement could plausibly represent a >= 300 DPI scan leaf.
+/// Used by lazy preview callers to skip rasterizing ordinary Letter/A4 sheets.
+pub fn may_infer_placeholder_scan(width_pt: f64, height_pt: f64) -> bool {
+    let (leaf_long_pt, _) = single_leaf_dimensions(width_pt, height_pt);
+    let max_leaf_px = leaf_long_pt * ((PLACEHOLDER_DPI + 0.5) / PLACEHOLDER_DPI);
+    max_leaf_px * 25.4 / CANDIDATE_SCAN_DPIS[0] >= MIN_INFERRED_LEAF_LONG_MM
+}
+
 /// Typographic evidence extracted from aligned text lines on one page.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PageTypographyEvidence {

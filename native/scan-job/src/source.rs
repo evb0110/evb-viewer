@@ -1037,7 +1037,13 @@ impl CanvasAccumulator {
         }
     }
     fn needs_resolution(&self, p: &Page, record: &V) -> bool {
-        classify_page(p, record, self.detection_open).is_some_and(|page| !page.outputs.is_empty())
+        let g = p.geometry;
+        let unit = g.user_unit.unwrap_or(1.);
+        evb_scan_cleanup::resolution::may_infer_placeholder_scan(
+            g.width_points * unit,
+            g.height_points * unit,
+        ) && classify_page(p, record, self.detection_open)
+            .is_some_and(|page| !page.outputs.is_empty())
     }
     pub fn add(&mut self, p: &Page, record: &V) {
         let Some(page) = classify_page(p, record, self.detection_open) else {

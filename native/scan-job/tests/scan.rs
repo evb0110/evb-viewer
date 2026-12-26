@@ -3487,7 +3487,7 @@ fn genuine_72_dpi_posters_keep_true_72_dpi_margins_in_detect_and_convert(
         let preview = convert(
             &host,
             &ConvertOptions {
-                settings,
+                settings: settings.clone(),
                 detection: Some(true),
                 preview: Some(1),
                 preview_stage: Some(PreviewStage::Cleaned),
@@ -3500,6 +3500,26 @@ fn genuine_72_dpi_posters_keep_true_72_dpi_margins_in_detect_and_convert(
         assert!(
             (25..=32).contains(&offset_y),
             "{label}: expected ~28 px top margin at 72 DPI, got {offset_y}"
+        );
+        // Also verify unmatched margins (`matchPageSize: false`, R10.1) stay at 10 mm (72 DPI).
+        let mut unmatched_settings = settings;
+        unmatched_settings["matchPageSize"] = serde_json::json!(false);
+        let unmatched_preview = convert(
+            &host,
+            &ConvertOptions {
+                settings: unmatched_settings,
+                detection: Some(true),
+                preview: Some(1),
+                preview_stage: Some(PreviewStage::Cleaned),
+                preview_dpi: Some(72),
+                ..Default::default()
+            },
+        )?;
+        let unmatched_meta = &unmatched_preview.preview.unwrap()["outputs"][0]["metadata"];
+        let unmatched_offset_y = unmatched_meta["placementOffsetYPx"].as_u64().unwrap();
+        assert!(
+            (25..=32).contains(&unmatched_offset_y),
+            "{label}: expected ~28 px unmatched top margin at 72 DPI, got {unmatched_offset_y}"
         );
         fs::remove_dir_all(dir)?;
     }
