@@ -398,6 +398,13 @@ pub enum Installation {
     Unknown(String),
 }
 
+/// The program that an entry for the next sign-in starts, as setup writes it.
+#[cfg(any(windows, test))]
+fn entry_program(command: &str) -> Option<&Path> {
+    let (program, _) = command.strip_prefix('"')?.split_once('"')?;
+    (!program.is_empty()).then(|| Path::new(program))
+}
+
 /// Whom an installation is for. The setup asks for an administrator only for
 /// [`Scope::AllUsers`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1254,5 +1261,24 @@ impl Launcher<'_> {
             }
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::entry_program;
+
+    #[test]
+    fn an_entry_names_its_program_in_quotes() {
+        let setup = r"C:\Some folder\setup.exe";
+        assert_eq!(
+            entry_program(&format!(r#""{setup}" --updated "/D=C:\App""#)),
+            Some(Path::new(setup))
+        );
+        for unknown in ["", "setup.exe /S", r#""setup.exe"#, r#""" /S"#] {
+            assert_eq!(entry_program(unknown), None, "{unknown}");
+        }
     }
 }

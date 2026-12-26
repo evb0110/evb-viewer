@@ -754,7 +754,23 @@ test('a failed flush never makes a good new version look unfinished', () => {
 test('the record calls an app whole only after the proof, and until the next change', () => {
     for (const macros of setupMacros()) {
         const forget = 'evbForgetWhole SHELL_CONTEXT ""';
-        inOrder(macros.evbSayWhole, ['EVB_REPAIR_KEY}" Whole "${FOLDER}"', 'GetSystemTimeAsFileTime', 'WholeAt "$R4"', 'evbFlushRegistry']);
+        // The proof names the record that it settles, and is there before any answer.
+        inOrder(macros.evbSayWhole, [
+            'ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Since',
+            '${if} $R4 != ""',
+            'EVB_REPAIR_KEY}" Whole "$INSTDIR"',
+            'WholeAt "$R4"',
+            'Call evbSayAnswer',
+            'evbFlushRegistry',
+        ]);
+        for (const part of ['Proof', 'Answer']) {
+            assert.ok(macros.evbForgetWhole.includes(`!insertmacro evbForget${part} "\${ROOT}" "\${PREFIX}"`));
+        }
+        // A setup that changes nothing gives both back.
+        for (const names of ['Whole WholeAt $evbWhole $evbWholeAt', 'Answer AnswerAt $evbAnswer $evbAnswerAt']) {
+            inOrder(macros.customReplace, [`evbKeepSaid ${names}`, forget]);
+            assert.ok(macros.evbEndSetup.includes(`evbSayAgain ${names}`));
+        }
         inOrder(macros.evbAccept, [
             'NewApp\n      !insertmacro evbFlushRegistry',
             '${if} $evbFlushed == "true"\n    !insertmacro evbSayWhole',
@@ -779,6 +795,8 @@ test('the record calls an app whole only after the proof, and until the next cha
         assert.doesNotMatch(macros.evbForgetRepair + macros.evbForgetApp, /Whole/u);
         const writers = Object.values(macros).filter((text) => text.includes('!insertmacro evbSayWhole'));
         assert.deepEqual(writers, [macros.evbAccept, macros.evbAnswerOtherScope]);
+        // The own proof stays as long as the own record.
+        inOrder(macros.customAfterReplace, ['!insertmacro evbForgetRepair\n      !insertmacro evbForgetProof SHELL_CONTEXT ""']);
     }
 });
 
@@ -814,11 +832,16 @@ test('a proven folder settles the record of the other scope for it', () => {
             '!insertmacro evbFlushRegistry',
             'StrCpy $installMode "CurrentUser"\n        SetShellVarContext current',
         ]);
-        inOrder(macros.evbAnswerOtherScope, [
-            '${if} $installMode != "all"',
-            'ReadRegStr $R0 HKLM',
+        inOrder(macros.evbAnswerOtherScope, ['evbForgetAnswer SHELL_CONTEXT ""', '!insertmacro evbSayWhole']);
+        assert.doesNotMatch(macros.evbAnswerOtherScope, /evbForgetWhole|evbForgetProof/u);
+        const answer = macros.customHeader.match(/Function evbSayAnswer\n[\s\S]*?FunctionEnd/u)[0];
+        inOrder(answer, [
+            'evbReadOther Since',
+            'evbReadOther Folder',
             'Call evbSameFolder',
-            'evbSayWhole "$R0"',
+            '${if} $R2 == "true"\n      ${andIf} $R4 != ""',
+            'Answer "$R0"',
+            'AnswerAt "$R4"',
         ]);
     }
 });
@@ -829,11 +852,15 @@ test('no older version takes the place of one that the other scope has proven si
         inOrder(part('evbAskOtherScope'), [
             'StrCpy $evbAnswered "false"',
             '" Since',
-            '" WholeAt',
-            '${if} $R3 != ""\n      ${andIf} $R4 != ""',
+            '${if} $R3 != ""',
+            'evbReadOther AnswerAt',
+            'evbReadOther Answer\n',
             'Call evbSameFolder',
+            // This very record, and not only an earlier one.
+            '${andIf} $R4 S== $R3\n          StrCpy $evbAnswered "true"',
+            'evbReadOther WholeAt',
             'Int64Op $R4 > $R3',
-            'StrCpy $evbAnswered "true"',
+            'StrCpy $evbAnswered "unclear"',
         ]);
         // Two names that lead nowhere are not the same folder.
         inOrder(part('evbSameFolder'), [
@@ -844,11 +871,13 @@ test('no older version takes the place of one that the other scope has proven si
         inOrder(macros.customSectionStart, [
             'Call evbAskOtherScope',
             '${andIf} $evbAnswered == "true"\n    !insertmacro evbForgetRepair\n    !insertmacro quitSuccess',
+            // Without a certain answer a repair changes nothing.
+            '${andIf} $evbAnswered == "unclear"\n    StrCpy $evbLast "true"\n    !insertmacro evbGiveUp\n    SetErrorLevel 2\n    Quit',
             // Nothing is written before that is decided.
             'Tries "$R4"',
             '${andIf} $evbAnswered == "false"',
             'Call evbPutBack',
-            '${andIf} $evbAnswered == "false"\n    StrCpy $evbUnproven "true"',
+            '${andIf} $evbAnswered != "true"\n    StrCpy $evbUnproven "true"',
         ]);
     }
 });

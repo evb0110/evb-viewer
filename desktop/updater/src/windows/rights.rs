@@ -1,5 +1,6 @@
 //! Whether this user can get a setup past the question for an administrator.
 
+use std::cmp::Ordering;
 use std::ffi::c_void;
 use std::fs;
 use std::io;
@@ -69,21 +70,26 @@ fn judge(install_dir: &Path) -> Installation {
         }
         Err(error) => unclear = Some(format!("the engine: {error}")),
     }
-    let record = format!(
+    let key = format!(
         r"Software\{}-setup",
         Identity::THIS_BUILD.windows_setup_key()
     );
     let registered = scope(install_dir);
     let (user, all) = (HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE);
     for (hive, root, other) in [(Scope::ThisUser, user, all), (Scope::AllUsers, all, user)] {
-        match open_record(install_dir, root, other, &record) {
-            Ok(false) => {}
+        match self::record(install_dir, root, other, &key) {
+            Ok(Record::Settled) => {}
+            Ok(Record::Doubtful) => {
+                unclear = Some(format!(
+                    "a later proof does not name the record of setup for {hive:?}"
+                ));
+            }
             // A setup for the other scope has installed here at some time, without a
             // word on which of the two came last.
-            Ok(true) if registered.as_ref().is_ok_and(|scope| *scope != hive) => {
+            Ok(Record::Open) if registered.as_ref().is_ok_and(|scope| *scope != hive) => {
                 unclear = Some(format!("a record of a setup for {hive:?} is left"));
             }
-            Ok(true) => {
+            Ok(Record::Open) => {
                 return Installation::Incomplete(format!(
                     "setup for {hive:?} did not prove the version in place"
                 ));
@@ -94,37 +100,55 @@ fn judge(install_dir: &Path) -> Installation {
     unclear.map_or(Installation::Whole, Installation::Unknown)
 }
 
-/// Whether setup has started on this folder and not proven it whole since. Setup of
-/// either scope writes its proof into its own record, because only an administrator
-/// may change the one for all users. `Since` and `WholeAt` are times of Windows, and
-/// without them there is no proof.
-fn open_record(install_dir: &Path, root: HKEY, other: HKEY, record: &str) -> io::Result<bool> {
-    let Some(folder) = registry_value(root, record, "Folder")? else {
-        return Ok(false);
+/// What the record under `root` says of a setup in `install_dir`.
+enum Record {
+    /// There is none for this folder, or the version there is proven since.
+    Settled,
+    Open,
+    /// Only the clock says that the other scope has proven it later.
+    Doubtful,
+}
+
+/// Every record has its own `Since`, and a proof names the one that it settles:
+/// `WholeAt` in the same record, which setup removes before it begins again, and
+/// `AnswerAt` in the record of the other scope, because only an administrator may
+/// change the one for all users. A `WholeAt` that is later comes from setups up to
+/// 0.2.0, which wrote the time of the proof there.
+fn record(install_dir: &Path, root: HKEY, other: HKEY, key: &str) -> io::Result<Record> {
+    let Some(folder) = registry_value(root, key, "Folder")? else {
+        return Ok(Record::Settled);
     };
     match fs::canonicalize(&folder) {
         Ok(dir) if dir == fs::canonicalize(install_dir)? => {}
-        Ok(_) => return Ok(false),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Ok(_) => return Ok(Record::Settled),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Record::Settled),
         Err(error) => return Err(error),
     }
     let time = |root, name| -> io::Result<Option<u64>> {
-        Ok(registry_value(root, record, name)?.and_then(|time| time.parse().ok()))
+        Ok(registry_value(root, key, name)?.and_then(|time| time.parse().ok()))
     };
     let since = time(root, "Since")?;
-    let proven = |root| -> io::Result<bool> {
-        Ok(
-            registry_value(root, record, "Whole")?.as_deref() == Some(folder.as_str())
-                && time(root, "WholeAt")?
-                    .zip(since)
-                    .is_some_and(|(proof, since)| proof > since),
-        )
+    // How the time of a proof for this folder compares. None without both times.
+    let proven = |root, name, at| -> io::Result<Option<Ordering>> {
+        if registry_value(root, key, name)?.as_deref() != Some(folder.as_str()) {
+            return Ok(None);
+        }
+        Ok(time(root, at)?.zip(since).map(|(at, since)| at.cmp(&since)))
     };
-    // One proof is enough, whatever cannot be read in the other record.
-    match (proven(root), proven(other)) {
-        (Ok(true), _) | (_, Ok(true)) => Ok(false),
-        (own, other) => Ok(!(own? || other?)),
+    // One proof is enough, whatever cannot be read elsewhere.
+    let own = proven(root, "Whole", "WholeAt");
+    let answer = proven(other, "Answer", "AnswerAt");
+    if matches!(own, Ok(Some(Ordering::Equal | Ordering::Greater)))
+        || matches!(answer, Ok(Some(Ordering::Equal)))
+    {
+        return Ok(Record::Settled);
     }
+    own?;
+    answer?;
+    Ok(match proven(other, "Whole", "WholeAt")? {
+        Some(Ordering::Greater) => Record::Doubtful,
+        _ => Record::Open,
+    })
 }
 
 /// Whether a setup of this app runs in this session. It holds a mutex with the

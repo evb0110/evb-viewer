@@ -1648,6 +1648,27 @@ fn read_receipt(dir: &Path) -> Result<Option<Receipt>, Refusal> {
 
 /// Removes only what the selector writes. The lock file stays with its holder.
 fn clear_stage(dir: &Path) -> Result<(), Refusal> {
+    #[cfg(windows)]
+    let awaited = crate::windows::successor::awaited_setups();
+    #[cfg(not(windows))]
+    let awaited = Ok(Vec::new());
+    clear_stage_except(dir, awaited)
+}
+
+/// A setup that was cut off runs again from here at the next sign-in, so its file
+/// stays until then. If nobody can say which one that is, every installer stays.
+fn clear_stage_except(dir: &Path, awaited: io::Result<Vec<PathBuf>>) -> Result<(), Refusal> {
+    // Windows can start it by its short name.
+    let awaited = awaited.map(|setups| {
+        let setups = setups
+            .iter()
+            .filter_map(|setup| fs::canonicalize(setup).ok());
+        setups.collect::<Vec<_>>()
+    });
+    let stays = |path: &Path| match &awaited {
+        Ok(setups) => fs::canonicalize(path).is_ok_and(|path| setups.contains(&path)),
+        Err(_) => path.extension().is_some_and(|extension| extension == "exe"),
+    };
     let entries = match fs::read_dir(dir) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         entries => entries.map_err(storage)?,
@@ -1667,7 +1688,7 @@ fn clear_stage(dir: &Path) -> Result<(), Refusal> {
         // file_type() does not follow symlinks, so a planted link is unlinked, not followed.
         if entry.file_type().map_err(storage)?.is_dir() {
             fs::remove_dir_all(&path).map_err(storage)?;
-        } else {
+        } else if !(name.starts_with(ARTIFACT_PREFIX) && stays(&path)) {
             fs::remove_file(&path).map_err(storage)?;
         }
     }
@@ -1874,5 +1895,37 @@ releaseDate: '2026-12-19T13:32:32.386Z'
         );
         assert_eq!(cohort_from_set_cookie("other=1"), None);
         assert!(!is_cohort("a b"));
+    }
+
+    #[test]
+    fn a_setup_that_runs_again_at_the_next_sign_in_stays_staged() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        let [awaited, newer] = [
+            "EVB-Viewer-0.2.1-x64-setup.exe",
+            "EVB-Viewer-0.2.2-x64-setup.exe",
+        ]
+        .map(|name| dir.join(name));
+        let rest = ["EVB-Viewer-0.2.2-x64-setup.exe.partial", RECEIPT];
+        let fill = || {
+            for path in [&awaited, &newer] {
+                fs::write(path, "setup").unwrap();
+            }
+            for name in rest {
+                fs::write(dir.join(name), "{}").unwrap();
+            }
+        };
+        let gone = || rest.iter().all(|name| !dir.join(name).exists());
+
+        // The next release was asked for and did not arrive.
+        fill();
+        clear_stage_except(dir, Ok(vec![awaited.clone(), dir.join("gone.exe")])).unwrap();
+        assert!(awaited.exists() && !newer.exists() && gone());
+        fill();
+        clear_stage_except(dir, Err(io::Error::other("unreadable"))).unwrap();
+        assert!(awaited.exists() && newer.exists() && gone());
+        // Once nothing starts it any more it goes like any other.
+        clear_stage_except(dir, Ok(Vec::new())).unwrap();
+        assert!(!awaited.exists() && !newer.exists());
     }
 }

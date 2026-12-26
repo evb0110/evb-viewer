@@ -142,10 +142,10 @@ pub fn setup_unfinished() -> bool {
 fn repair_remains(scope: Scope) -> io::Result<bool> {
     let (root, record) = (root(scope), setup_record());
     // A setup that succeeded can leave these. Two name an old version that the next
-    // one removes. The others are its proof, if the record of the other scope was
+    // one removes. The others are proofs, if the record of the other scope was
     // not its to delete.
     let mut harmless = 0;
-    for left in ["User", "Other", "Whole", "WholeAt"] {
+    for left in ["User", "Other", "Whole", "WholeAt", "Answer", "AnswerAt"] {
         harmless += u32::from(registry_value(root, &record, left)?.is_some());
     }
     if registry_values(root, &record)? > harmless {
@@ -158,6 +158,22 @@ fn repair_remains(scope: Scope) -> io::Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// The setups that Windows starts at the next sign-in to finish what a cut has left,
+/// of both apps, because each stages the setup of the other.
+pub(crate) fn awaited_setups() -> io::Result<Vec<PathBuf>> {
+    let mut setups = Vec::new();
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for key in [STABLE_KEY, NEXT_KEY] {
+            for entry in ["setup", "setup-again"] {
+                let command = registry_value(root, RUN_ONCE, &format!("!{key}-{entry}"))?;
+                let program = command.as_deref().and_then(super::entry_program);
+                setups.extend(program.map(Path::to_owned));
+            }
+        }
+    }
+    Ok(setups)
 }
 
 /// The EVB Viewer that the setup recorded for `scope`. `None` only if there is
@@ -579,6 +595,8 @@ mod tests {
         assert!(!setup_unfinished());
         set(HKEY_CURRENT_USER, &record, "Whole", "proven");
         set(HKEY_CURRENT_USER, &record, "WholeAt", "2");
+        set(HKEY_CURRENT_USER, &record, "Answer", "proven");
+        set(HKEY_CURRENT_USER, &record, "AnswerAt", "2");
         assert!(!setup_unfinished());
         set(HKEY_CURRENT_USER, &record, "Folder", "proven");
         assert!(setup_unfinished());
@@ -602,6 +620,25 @@ mod tests {
             set(HKEY_CURRENT_USER, RUN_ONCE, &entry, "run");
             assert!(setup_unfinished(), "{entry}");
             delete(HKEY_CURRENT_USER, RUN_ONCE);
+        }
+
+        // The setup that Windows starts then stays staged, also by its short name.
+        let stage = folder.path().join("a stage");
+        fs::create_dir(&stage).unwrap();
+        let staged = ["EVB-Viewer-1-x64-setup.exe", "EVB-Viewer-2-x64-setup.exe"];
+        let staged = staged.map(|name| stage.join(name));
+        for (key, entry) in [(STABLE_KEY, ""), (NEXT_KEY, "-again")] {
+            for setup in &staged {
+                fs::write(setup, "setup").unwrap();
+            }
+            let entry = format!("!{key}-setup{entry}");
+            let command = format!("\"{}\" --evb-repair --updated /S", staged[0].display());
+            set(HKEY_CURRENT_USER, RUN_ONCE, &entry, &command);
+            crate::Updater::discard(&stage).unwrap();
+            assert_eq!(staged.each_ref().map(|it| it.exists()), [true, false]);
+            delete(HKEY_CURRENT_USER, RUN_ONCE);
+            crate::Updater::discard(&stage).unwrap();
+            assert!(!staged[0].exists());
         }
 
         // The record for all users, and then one that is no text.
@@ -639,6 +676,10 @@ mod tests {
             set(root, &own, "Whole", folder);
             set(root, &own, "WholeAt", at);
         };
+        let answer = |root, folder: &str, at: &str| {
+            set(root, &own, "Answer", folder);
+            set(root, &own, "AnswerAt", at);
+        };
         for (root, second) in [(ROOTS[0], ROOTS[1]), (ROOTS[1], ROOTS[0])] {
             set(root, &own, "Folder", folder);
             assert_eq!(judged(), "incomplete");
@@ -655,7 +696,11 @@ mod tests {
             // As numbers, not as text.
             whole(root, folder, "10");
             assert_eq!(judged(), "whole");
-            for (folder, at) in [(other, "3"), (folder, "2"), (folder, "1"), (folder, "")] {
+            // The own Since is a proof of this record, and setups up to 0.2.0 wrote
+            // the time.
+            whole(root, folder, "2");
+            assert_eq!(judged(), "whole");
+            for (folder, at) in [(other, "2"), (folder, "1"), (folder, "")] {
                 whole(root, folder, at);
                 assert_eq!(judged(), "incomplete", "{folder} {at}");
             }
@@ -669,12 +714,25 @@ mod tests {
             // Cut here once, and a setup for the other scope has installed here since.
             set(root, &own, "Folder", folder);
             whole(root, folder, "1");
-            whole(second, folder, "3");
+            answer(second, folder, "2");
             assert_eq!(judged(), "whole");
             // What cannot be read beside a proof does not matter.
             set_number(root, &own, "Whole");
             assert_eq!(judged(), "whole");
             whole(root, folder, "1");
+            // An answer to another record settles nothing, however late it is.
+            for (folder, at) in [(folder, "1"), (folder, "3"), (folder, ""), (other, "2")] {
+                answer(second, folder, at);
+                assert_eq!(judged(), "incomplete", "{folder} {at}");
+            }
+            // Nor does no answer to a record that has no Since.
+            answer(second, folder, "");
+            set(root, &own, "Since", "");
+            assert_eq!(judged(), "incomplete");
+            set(root, &own, "Since", "2");
+            // A setup up to 0.2.0 names no record, and a clock can be set back.
+            whole(second, folder, "3");
+            assert_eq!(judged(), "unknown");
             // Its proof is older, so nobody can say which of the two is there.
             set(second, &registered, "InstallLocation", folder);
             whole(second, folder, "2");
