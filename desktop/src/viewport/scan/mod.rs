@@ -5229,7 +5229,7 @@ mod tests {
                     click_count: 1,
                     ..Default::default()
                 };
-                let mut drags_on = |page: u32, viewer: &mut Viewer| {
+                let drags_on = |page: u32, viewer: &mut Viewer, cx: &mut Context<Viewer>| {
                     viewer.scan.page = page;
                     viewer.scan.placement_drag = None;
                     viewer.scan_placement_press(Half::Full, &press, cx);
@@ -5237,8 +5237,13 @@ mod tests {
                     let editable = viewer.scan_rotation_matches(&own, cx);
                     (editable, viewer.scan.placement_drag.take().is_some())
                 };
-                assert_eq!(drags_on(1, viewer), (true, true));
-                assert_eq!(drags_on(2, viewer), (false, false));
+                assert_eq!(drags_on(1, viewer, cx), (true, true));
+                assert_eq!(drags_on(2, viewer, cx), (false, false));
+                viewer.shared().unwrap().clone().update(cx, |document, _| {
+                    let scan = &mut document.scan;
+                    scan.begin_run(vec![1], scan.options.clone());
+                });
+                assert_eq!(drags_on(1, viewer, cx), (true, false));
             });
         });
         let _ = std::fs::remove_dir_all(dir);
