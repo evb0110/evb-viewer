@@ -771,6 +771,15 @@ export default {
         copyLogs: 'Copy logs',
         logsCopied: 'Logs copied',
         logsCopyFailed: 'Could not copy the logs',
+        keptTitle: 'The OCR result is ready',
+        keptDiskFull:
+            'EVB Viewer needs about {size} of free space on the disk with its data folder to apply the OCR result. Free up space on that disk, then try again: {path}',
+        keptDiskFullUnknownSize:
+            'EVB Viewer needs free space on the disk with its data folder to apply the OCR result. Free up space on that disk, then try again: {path}',
+        keptUncertain: 'The last store write did not finish cleanly. Retrying checks what is on disk before applying.',
+        keptClosingTitle: 'Discard the OCR result for {name}?',
+        keptClosingDescription: 'Closing discards the finished OCR result.',
+        discardPending: 'Discard the result',
     },
     scanCleanup: {
         button: 'Scan cleanup',

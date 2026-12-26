@@ -1353,6 +1353,16 @@ export default {
         copyLogs: 'Logboeken kopiëren',
         logsCopied: 'Logboeken gekopieerd',
         logsCopyFailed: 'Logboeken kopiëren mislukt',
+        keptTitle: 'Het OCR-resultaat is klaar',
+        keptDiskFull:
+            'EVB Viewer heeft ongeveer {size} vrije ruimte nodig op de schijf met de gegevensmap om het OCR-resultaat toe te passen. Maak ruimte vrij op die schijf en probeer het opnieuw: {path}',
+        keptDiskFullUnknownSize:
+            'EVB Viewer heeft vrije ruimte nodig op de schijf met de gegevensmap om het OCR-resultaat toe te passen. Maak ruimte vrij op die schijf en probeer het opnieuw: {path}',
+        keptUncertain:
+            'De laatste schrijfbewerking naar de opslag is niet volledig afgerond. Opnieuw proberen controleert eerst wat er op schijf staat.',
+        keptClosingTitle: 'OCR-resultaat voor {name} verwijderen?',
+        keptClosingDescription: 'Door te sluiten wordt het voltooide OCR-resultaat verwijderd.',
+        discardPending: 'Resultaat verwijderen',
     },
     djvu: {
         sourceTextOmitted:

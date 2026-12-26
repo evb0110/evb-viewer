@@ -254,6 +254,10 @@ fn ocr_snapshot(
             Value::from("document-changed"),
             strings.text("errors.ocr.incomplete").into(),
         ),
+        Status::Finished(Outcome::Kept { .. }) => (
+            Value::from("kept"),
+            strings.text("ocr.keptTitle").into(),
+        ),
         Status::Finished(Outcome::Failed { code, .. }) => {
             (Value::from("failed"), code.clone().into())
         }
@@ -441,7 +445,7 @@ impl Viewer {
                 json!({"ok": false, "error": error, "ocr": viewer.agent_ocr_snapshot(cx)}),
             ))
         };
-        if shared.read(cx).ocr.active() {
+        if shared.read(cx).ocr.active() || shared.read(cx).ocr.has_kept() {
             return refuse(
                 self,
                 strings(cx).text("errors.ocr.alreadyRunning").to_owned(),

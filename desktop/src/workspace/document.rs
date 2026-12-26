@@ -337,6 +337,7 @@ impl SharedDocument {
             || self.paging
             || self.correcting
             || self.ocr.active()
+            || self.ocr.has_kept()
             || self.scan.detecting.is_some()
             || self.scan.run.is_some()
     }
@@ -350,13 +351,18 @@ impl SharedDocument {
             kind,
             run,
         };
-        let ocr = (self.ocr.active() && !self.ocr.stopping).then(|| {
+        let ocr = if self.ocr.active() && !self.ocr.stopping {
             let pages = match self.ocr.status {
                 Status::Running(Phase::Processing { done, total }) => Some((done, total)),
                 _ => None,
             };
-            (job(JobKind::Ocr, self.ocr.generation), pages)
-        });
+            Some((job(JobKind::Ocr, self.ocr.generation), pages))
+        } else {
+            self.ocr
+                .kept
+                .as_ref()
+                .map(|kept| (job(JobKind::Ocr, kept.job_id), None))
+        };
         let cleanup = match self.scan.run.as_ref().filter(|run| !run.stop.stopped()) {
             Some(run) => Some((
                 job(JobKind::Cleanup, run.serial),

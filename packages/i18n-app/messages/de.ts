@@ -1361,6 +1361,16 @@ export default {
         copyLogs: 'Protokolle kopieren',
         logsCopied: 'Protokolle kopiert',
         logsCopyFailed: 'Protokolle konnten nicht kopiert werden',
+        keptTitle: 'Das OCR-Ergebnis ist fertig',
+        keptDiskFull:
+            'EVB Viewer benötigt etwa {size} freien Speicherplatz auf dem Laufwerk mit seinem Datenordner, um das OCR-Ergebnis anzuwenden. Geben Sie auf diesem Laufwerk Speicherplatz frei und versuchen Sie es erneut: {path}',
+        keptDiskFullUnknownSize:
+            'EVB Viewer benötigt freien Speicherplatz auf dem Laufwerk mit seinem Datenordner, um das OCR-Ergebnis anzuwenden. Geben Sie auf diesem Laufwerk Speicherplatz frei und versuchen Sie es erneut: {path}',
+        keptUncertain:
+            'Der letzte Schreibvorgang im Speicher wurde nicht sauber abgeschlossen. Beim erneuten Versuch wird zuerst der Stand auf dem Laufwerk geprüft.',
+        keptClosingTitle: 'OCR-Ergebnis für {name} verwerfen?',
+        keptClosingDescription: 'Beim Schließen wird das fertige OCR-Ergebnis verworfen.',
+        discardPending: 'Ergebnis verwerfen',
     },
     djvu: {
         sourceTextOmitted:

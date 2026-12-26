@@ -25,10 +25,36 @@ pub enum Outcome {
     },
     /// The bytes the run read are no longer the document's: nothing was applied.
     Changed,
+    /// The validated searchable PDF is kept in job scratch because the app store refused it for a
+    /// storage reason.
+    Kept {
+        folder: PathBuf,
+        size_bytes: Option<u64>,
+        uncertain: bool,
+        outline: Outline,
+    },
     Failed {
         code: String,
         outline: Outline,
     },
+}
+
+/// A finished, validated OCR PDF kept in its existing `Candidate` scratch holder after an
+/// app-store storage refusal.
+pub struct KeptOcr {
+    pub candidate: Arc<super::run::Candidate>,
+    pub basis: Arc<crate::pilot_edit::OcrBasis>,
+    pub outline: Outline,
+    pub revision: String,
+    pub generation: u64,
+    pub bytes_version: u64,
+    pub protected: bool,
+    pub size_bytes: Option<u64>,
+    pub folder: PathBuf,
+    pub uncertain: bool,
+    pub run: Arc<Run>,
+    /// Unique job identity for close confirmation (`workspace::close::Job`), disjoint from `generation`.
+    pub job_id: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -92,11 +118,23 @@ pub struct Session {
     /// Last known model states kept across dialog reopens so installed languages
     /// never flash as needing download while the background refresh runs.
     pub cached_states: Option<HashMap<&'static str, State>>,
+    /// Validated OCR result kept in job scratch when storing into the app data folder was refused.
+    pub kept: Option<KeptOcr>,
+    /// True while a retry of `kept` is actively committing to the store.
+    pub retrying_kept: bool,
 }
 
 impl Session {
     pub fn active(&self) -> bool {
         matches!(self.status, Status::Running(_) | Status::Applying)
+    }
+
+    pub fn has_kept(&self) -> bool {
+        self.kept.is_some()
+    }
+
+    pub fn retrying_kept(&self) -> bool {
+        self.retrying_kept
     }
 
     /// Languages for a file that has none of its own yet: those of the last OCR in any file, else
@@ -122,6 +160,7 @@ impl Session {
     /// Stops a run before its result is committed; a committed result stays and says so.
     pub fn cancel(&mut self) {
         if self.active()
+            && !self.retrying_kept
             && let Some(run) = &self.run
         {
             run.handle.cancel();
@@ -143,6 +182,23 @@ impl Session {
         self.unseen = false;
         self.status = Status::Running(Phase::Preparing);
         self.estimate = Estimate::default();
+    }
+
+    /// Holds a validated OCR result after a store storage refusal without locking `run.outcome`
+    /// yet, so a later successful retry records `Outcome::Applied`.
+    pub fn hold_kept(&mut self, kept: KeptOcr) {
+        let outcome = Outcome::Kept {
+            folder: kept.folder.clone(),
+            size_bytes: kept.size_bytes,
+            uncertain: kept.uncertain,
+            outline: kept.outline.clone(),
+        };
+        self.kept = Some(kept);
+        self.retrying_kept = false;
+        self.unseen = true;
+        self.status = Status::Finished(outcome);
+        self.stopping = false;
+        self.generation += 1;
     }
 
     /// Ends `run` on its receipt, and in the document's status unless a newer run has it.
@@ -337,6 +393,26 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
             true,
             Vec::new(),
         ),
+        Outcome::Kept {
+            folder,
+            size_bytes,
+            uncertain,
+            ..
+        } => {
+            let path = folder.display().to_string();
+            let message = match size_bytes.filter(|&bytes| bytes > 0) {
+                Some(bytes) => fill(
+                    strings.text("ocr.keptDiskFull"),
+                    &[("size", strings.format_bytes(bytes)), ("path", path)],
+                ),
+                None => fill(strings.text("ocr.keptDiskFullUnknownSize"), &[("path", path)]),
+            };
+            let mut lines = vec![message];
+            if *uncertain {
+                lines.push(strings.text("ocr.keptUncertain").to_owned());
+            }
+            (strings.text("ocr.keptTitle").to_owned(), true, lines)
+        }
         Outcome::Failed { code, outline } => {
             let mut lines: Vec<String> = outline.errors.clone();
             lines.extend(outline.warnings(false).filter_map(diagnostic));

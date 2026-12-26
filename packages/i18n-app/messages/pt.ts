@@ -1357,6 +1357,16 @@ export default {
         copyLogs: 'Copiar registos',
         logsCopied: 'Registos copiados',
         logsCopyFailed: 'Falha ao copiar os registos',
+        keptTitle: 'O resultado de OCR está pronto',
+        keptDiskFull:
+            'O EVB Viewer precisa de cerca de {size} de espaço livre no disco com a sua pasta de dados para aplicar o resultado de OCR. Liberte espaço nesse disco e tente novamente: {path}',
+        keptDiskFullUnknownSize:
+            'O EVB Viewer precisa de espaço livre no disco com a sua pasta de dados para aplicar o resultado de OCR. Liberte espaço nesse disco e tente novamente: {path}',
+        keptUncertain:
+            'A última escrita no armazenamento não terminou de forma limpa. Tentar novamente verifica primeiro o estado no disco antes de aplicar.',
+        keptClosingTitle: 'Descartar o resultado de OCR para {name}?',
+        keptClosingDescription: 'Ao fechar, o resultado de OCR concluído é descartado.',
+        discardPending: 'Descartar o resultado',
     },
     djvu: {
         sourceTextOmitted: 'Não foi possível manter parte do texto de origem. Execute OCR para adicionar texto para pesquisa e cópia.',

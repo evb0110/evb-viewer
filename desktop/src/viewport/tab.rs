@@ -726,6 +726,7 @@ impl Viewer {
                     || doc.paging
                     || doc.correcting
                     || doc.ocr.active()
+                    || doc.ocr.has_kept()
                     || doc.scan.detecting.is_some()
                     || doc.scan.run.is_some()
             })

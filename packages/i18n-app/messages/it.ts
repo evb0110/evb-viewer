@@ -1353,6 +1353,16 @@ export default {
         copyLogs: 'Copia log',
         logsCopied: 'Log copiati',
         logsCopyFailed: 'Impossibile copiare i log',
+        keptTitle: 'Il risultato OCR è pronto',
+        keptDiskFull:
+            'EVB Viewer ha bisogno di circa {size} di spazio libero sul disco con la sua cartella dati per applicare il risultato OCR. Libera spazio su quel disco, poi riprova: {path}',
+        keptDiskFullUnknownSize:
+            'EVB Viewer ha bisogno di spazio libero sul disco con la sua cartella dati per applicare il risultato OCR. Libera spazio su quel disco, poi riprova: {path}',
+        keptUncertain:
+            'L’ultima scrittura nell’archivio non è terminata correttamente. Riprovare verifica prima lo stato su disco prima di applicare.',
+        keptClosingTitle: 'Scartare il risultato OCR per {name}?',
+        keptClosingDescription: 'Chiudendo verrà scartato il risultato OCR completato.',
+        discardPending: 'Scarta il risultato',
     },
     djvu: {
         sourceTextOmitted:

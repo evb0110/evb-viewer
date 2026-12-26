@@ -1399,6 +1399,14 @@ impl PilotEdit {
         Self::with_opened(source, store, opened)
     }
 
+    /// Root folder of the session store backing this document, when present.
+    pub fn store_root(&self) -> Option<PathBuf> {
+        self.document
+            .store
+            .as_ref()
+            .map(|store| store.root().to_path_buf())
+    }
+
     fn with_opened(source: PathBuf, store: Option<Store>, opened: Option<File>) -> Self {
         Self {
             source,
