@@ -2119,6 +2119,100 @@ impl Viewer {
     }
 }
 
+fn adopt_combined(
+    store: &crate::store::Store,
+    name: PathBuf,
+    combined: combine::Combined,
+    inputs: Vec<PathBuf>,
+    stop: &Stop,
+) -> Result<CombinedOutcome, Option<Error>> {
+    match PilotEdit::generated_in(store, name.clone(), &combined.output.path) {
+        Ok(edits) => {
+            // A Cancel that came while the result was being kept still wins: nothing opens.
+            if stop.stopped() {
+                let _ = edits.retire(true);
+                return Err(None);
+            }
+            Ok(CombinedOutcome::Opened(Box::new(CombinedResult {
+                edits,
+                name,
+                pages: combined.pages,
+                text_lost: combined.text_lost,
+            })))
+        }
+        Err(error) => {
+            if stop.stopped() {
+                return Err(None);
+            }
+            if crate::pilot_edit::is_storage_refusal(&error) {
+                let size_bytes = std::fs::metadata(&combined.output.path)
+                    .ok()
+                    .map(|meta| meta.len())
+                    .filter(|&len| len > 0);
+                let folder = match error.user_reason {
+                    Some(crate::engine::UserReason::AppDiskFull(folder)) => folder,
+                    _ => store.root().to_path_buf(),
+                };
+                return Ok(CombinedOutcome::Kept(KeptCombined {
+                    combined: Arc::new(combined),
+                    name,
+                    folder,
+                    size_bytes,
+                    inputs,
+                    run: Stop::default().run(),
+                }));
+            }
+            Err(Some(error))
+        }
+    }
+}
+
+fn combine_failure_notice(
+    error: &Error,
+    strings: &crate::shell::catalog::Strings,
+) -> (String, Option<String>, Option<String>) {
+    let detail = format!("[{}] {}", error.code, error.message);
+    if let Some(key) = crate::shell::catalog::disk_full_key(error) {
+        return (strings.text(key).to_owned(), Some(detail), None);
+    }
+    if error.code == "online-only-part" {
+        return (
+            strings.text("errors.file.partDownloadFailed").to_owned(),
+            Some(detail),
+            None,
+        );
+    }
+    if error.code == "online-only" {
+        let file = (!error.message.is_empty()).then(|| error.message.clone());
+        let text = strings.text("errors.file.onlineOnly");
+        let line = match &file {
+            Some(name) => format!("{name}: {text}"),
+            None => text.to_owned(),
+        };
+        return (line, Some(detail), file);
+    }
+    let failed = strings.text("combinePdf.combineFailed");
+    let (file, size) = match error.code.as_str() {
+        "input" => match error.message.split_once('\n') {
+            Some((file, size)) => (Some(file.to_owned()), Some(size)),
+            None => (Some(error.message.clone()), None),
+        },
+        "too-large" => (None, Some(error.message.as_str())),
+        _ => (None, None),
+    };
+    let toast_detail = file.is_none().then_some(detail);
+    let reason = size
+        .map(|size| strings.size_refusal(size, "combinePdf.combineFailed"))
+        .filter(|reason| *reason != failed);
+    let line = match (&file, reason) {
+        (Some(file), Some(reason)) => format!("{failed} {file}: {reason}"),
+        (Some(file), None) => format!("{failed} {file}"),
+        (None, Some(reason)) => format!("{failed} {reason}"),
+        (None, None) => failed.to_owned(),
+    };
+    (line, toast_detail, file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3224,6 +3318,21 @@ mod tests {
     }
 
     #[test]
+    fn indirect_recall_notice_keeps_technical_detail_out_of_the_filename() {
+        let strings = crate::shell::catalog::Strings::default();
+        let diagnostic = "Provider not running (os error 362)";
+        let (line, detail, file) =
+            combine_failure_notice(&Error::new("online-only-part", diagnostic), &strings);
+        assert_eq!(file, None);
+        assert!(detail.as_deref().is_some_and(|d| d.contains(diagnostic)));
+        assert!(!line.contains(diagnostic));
+        assert_eq!(
+            line,
+            "Part of this document could not be downloaded. Check your connection and try again."
+        );
+    }
+
+    #[test]
     fn combine_failure_notice_surfaces_disk_full_and_online_only() {
         let strings = crate::shell::catalog::Strings::default();
         let (line, detail, file) = combine_failure_notice(
@@ -3252,6 +3361,14 @@ mod tests {
         assert!(cloud_line.contains("report.pdf"));
         assert!(cloud_line.contains(strings.text("errors.file.onlineOnly")));
         assert!(cloud_detail.is_some());
+
+        let (neutral_line, neutral_detail, neutral_file) = combine_failure_notice(
+            &Error::new("disk-full", "write failed (os error 28)"),
+            &strings,
+        );
+        assert_eq!(neutral_line, strings.text("errors.disk.full"));
+        assert!(neutral_detail.is_some());
+        assert!(neutral_file.is_none());
     }
 
     fn make_kept_for_test(
@@ -3781,113 +3898,4 @@ mod tests {
         assert!(!live_dir.exists());
         assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
     }
-}
-
-fn adopt_combined(
-    store: &crate::store::Store,
-    name: PathBuf,
-    combined: combine::Combined,
-    inputs: Vec<PathBuf>,
-    stop: &Stop,
-) -> Result<CombinedOutcome, Option<Error>> {
-    match PilotEdit::generated_in(store, name.clone(), &combined.output.path) {
-        Ok(edits) => {
-            // A Cancel that came while the result was being kept still wins: nothing opens.
-            if stop.stopped() {
-                let _ = edits.retire(true);
-                return Err(None);
-            }
-            Ok(CombinedOutcome::Opened(Box::new(CombinedResult {
-                edits,
-                name,
-                pages: combined.pages,
-                text_lost: combined.text_lost,
-            })))
-        }
-        Err(error) => {
-            if stop.stopped() {
-                return Err(None);
-            }
-            if crate::pilot_edit::is_storage_refusal(&error) {
-                let size_bytes = std::fs::metadata(&combined.output.path)
-                    .ok()
-                    .map(|meta| meta.len())
-                    .filter(|&len| len > 0);
-                let folder = match error.user_reason {
-                    Some(crate::engine::UserReason::AppDiskFull(folder)) => folder,
-                    _ => store.root().to_path_buf(),
-                };
-                return Ok(CombinedOutcome::Kept(KeptCombined {
-                    combined: Arc::new(combined),
-                    name,
-                    folder,
-                    size_bytes,
-                    inputs,
-                    run: Stop::default().run(),
-                }));
-            }
-            Err(Some(error))
-        }
-    }
-}
-
-fn combine_failure_notice(
-    error: &Error,
-    strings: &crate::shell::catalog::Strings,
-) -> (String, Option<String>, Option<String>) {
-    let detail = format!("[{}] {}", error.code, error.message);
-    if error.code == "app-disk-full"
-        || matches!(
-            error.user_reason,
-            Some(crate::engine::UserReason::AppDiskFull(_))
-        )
-    {
-        return (
-            strings.text("errors.disk.appFull").to_owned(),
-            Some(detail),
-            None,
-        );
-    }
-    if error.code == "temporary-disk-full"
-        || matches!(
-            error.user_reason,
-            Some(crate::engine::UserReason::TemporaryDiskFull(_))
-        )
-        || crate::pilot_edit::is_full_disk(&error.message)
-    {
-        return (
-            strings.text("errors.disk.temporaryFull").to_owned(),
-            Some(detail),
-            None,
-        );
-    }
-    if error.code == "online-only" {
-        let file = (!error.message.is_empty()).then(|| error.message.clone());
-        let text = strings.text("errors.file.onlineOnly");
-        let line = match &file {
-            Some(name) => format!("{name}: {text}"),
-            None => text.to_owned(),
-        };
-        return (line, Some(detail), file);
-    }
-    let failed = strings.text("combinePdf.combineFailed");
-    let (file, size) = match error.code.as_str() {
-        "input" => match error.message.split_once('\n') {
-            Some((file, size)) => (Some(file.to_owned()), Some(size)),
-            None => (Some(error.message.clone()), None),
-        },
-        "too-large" => (None, Some(error.message.as_str())),
-        _ => (None, None),
-    };
-    let toast_detail = file.is_none().then_some(detail);
-    let reason = size
-        .map(|size| strings.size_refusal(size, "combinePdf.combineFailed"))
-        .filter(|reason| *reason != failed);
-    let line = match (&file, reason) {
-        (Some(file), Some(reason)) => format!("{failed} {file}: {reason}"),
-        (Some(file), None) => format!("{failed} {file}"),
-        (None, Some(reason)) => format!("{failed} {reason}"),
-        (None, None) => failed.to_owned(),
-    };
-    (line, toast_detail, file)
 }

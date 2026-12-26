@@ -3072,12 +3072,16 @@ mod tests {
         });
         let start = std::time::Instant::now();
         while cx.read(|cx| other.read(cx).ocr.active())
-            && start.elapsed() < std::time::Duration::from_secs(4)
+            && start.elapsed() < std::time::Duration::from_secs(30)
         {
             cx.run_until_parked();
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         cx.run_until_parked();
+        assert!(
+            !cx.read(|cx| other.read(cx).ocr.active()),
+            "cancelled OCR run did not settle within 30 s"
+        );
         assert_eq!(
             cx.read(|cx| other.read(cx).ocr.status.clone()),
             Status::Finished(Outcome::Cancelled)

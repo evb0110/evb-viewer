@@ -401,6 +401,8 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
                 "errors.disk.appFull"
             } else if code == "temporary-disk-full" {
                 "errors.disk.temporaryFull"
+            } else if code == "disk-full" {
+                "errors.disk.full"
             } else if code == "start" {
                 "errors.ocr.start"
             } else {
@@ -485,6 +487,15 @@ mod tests {
             &strings,
         );
         assert_eq!(temp, strings.text("errors.disk.temporaryFull"));
+
+        let (neutral, _, _) = outcome(
+            &Outcome::Failed {
+                code: "disk-full".into(),
+                outline: Default::default(),
+            },
+            &strings,
+        );
+        assert_eq!(neutral, strings.text("errors.disk.full"));
 
         let (net, _, net_lines) = outcome(
             &Outcome::Failed {

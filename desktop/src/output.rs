@@ -16,7 +16,10 @@ pub(crate) use publication::tests::{Cut, Interrupted};
 pub(crate) use publication::{Recovered, recover};
 
 use publication::{Destination, Part};
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -25,6 +28,19 @@ pub enum Format {
     Tiff,
     MultipageTiff,
     Pdf,
+}
+
+/// The folder a dialog proposes for something made from `document`: its own one, or the reader's documents while
+/// it has none. The current folder of an app the system started is the top of the disk on macOS.
+pub fn folder(document: &Path) -> PathBuf {
+    folder_or(document, || dirs::document_dir().or_else(dirs::home_dir))
+}
+
+fn folder_or(document: &Path, reader: impl FnOnce() -> Option<PathBuf>) -> PathBuf {
+    let own = document.parent().filter(|own| !own.as_os_str().is_empty());
+    own.map(Path::to_owned)
+        .or_else(reader)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn extension(path: &Path) -> Option<Format> {
@@ -122,7 +138,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 pub use snapshot::Source;
-use std::{fs, path::PathBuf};
+use std::fs;
 
 /// DjVu-to-PDF conversion presets matching Stable (`djvuConvertDialogPresets.ts`, §7):
 /// - Compact presets use `compact-djvu-aware` at subsample 4 (small), 2 (balanced/default), 1 (archival).
@@ -224,6 +240,15 @@ pub struct OutputNotice {
     receipt: Option<String>,
 }
 impl OutputNotice {
+    // Only the chooser identifies the path that could not be accessed.
+    // Later stages may instead have failed in the recovery journal.
+    fn selection_failure(path: &Path, error: io::Error, strings: &Strings) -> Self {
+        if crate::application::online::is_online_only_failure(path, &error) {
+            return Self::diagnostic(strings.text("errors.file.onlineOnly").to_owned(), error);
+        }
+        publication::Failure::Failed(error).report(strings)
+    }
+
     fn plain(line: String) -> Self {
         Self {
             line,
@@ -383,12 +408,7 @@ impl Export {
                 destination,
                 format,
             })
-            .map_err(|error| {
-                if crate::store::guard::is_whiteboard_refusal(&error) {
-                    return publication::Failure::Failed(error).report(strings);
-                }
-                self.failed(error.into(), strings)
-            })
+            .map_err(|error| OutputNotice::selection_failure(path, error, strings))
     }
 
     fn failed(&self, error: Error, strings: &Strings) -> OutputNotice {
@@ -400,11 +420,13 @@ impl Export {
         let line = match error.code.as_str() {
             "pages" => strings.text("export.invalidRange"),
             "revision" => strings.text("errors.export.documentChanged"),
-            "temporary-disk-full" => strings.text("errors.disk.temporaryFull"),
-            _ if crate::pilot_edit::is_full_disk(&error.message) => {
-                strings.text("errors.disk.temporaryFull")
+            "online-only" => strings.text("errors.file.onlineOnly"),
+            _ if crate::application::online::is_cloud_error_message(&error.message) => {
+                strings.text("errors.file.onlineOnly")
             }
-            _ => title,
+            _ => {
+                crate::shell::catalog::disk_full_key(&error).map_or(title, |key| strings.text(key))
+            }
         };
         let receipt = format!("{title} · {}", error.message);
         OutputNotice::diagnostic(line.to_owned(), error).with_receipt(receipt)
@@ -558,31 +580,20 @@ impl publication::Failure {
     }
 }
 
-fn is_busy_error(reason: &io::Error, windows: bool) -> bool {
-    (windows && matches!(reason.raw_os_error(), Some(32 | 33)))
-        || matches!(
-            reason.kind(),
-            io::ErrorKind::ResourceBusy
-                | io::ErrorKind::ExecutableFileBusy
-                | io::ErrorKind::WouldBlock
-        )
-}
-
 fn failure_key(reason: &io::Error) -> &'static str {
     if crate::store::guard::is_whiteboard_refusal(reason) {
         return "errors.export.whiteboardName";
     }
-    if crate::application::online::is_cloud_io_error(reason) {
-        return "errors.file.onlineOnly";
+    if reason.kind() == io::ErrorKind::WouldBlock {
+        return "errors.export.alreadyRunning";
     }
-    if is_busy_error(reason, cfg!(windows)) {
-        return "errors.export.fileBusy";
-    }
-    match reason.kind() {
-        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
-            "errors.export.permissionDenied"
-        }
-        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "errors.export.diskFull",
+    match crate::pilot_edit::write_error_code(reason) {
+        "online-only" => "errors.file.onlineOnly",
+        "file-busy" => "errors.export.fileBusy",
+        "permission-denied" => "errors.export.permissionDenied",
+        "disk-full" if crate::store::fsio::folder_of(reason).is_some() => "errors.disk.appFull",
+        // An untagged refusal can come from either the recovery journal or the destination.
+        "disk-full" => "errors.disk.full",
         _ => "errors.export.writeFailed",
     }
 }
@@ -603,27 +614,31 @@ mod failure_tests {
         );
         assert_eq!(
             failure_key(&io::Error::from(io::ErrorKind::WouldBlock)),
-            "errors.export.fileBusy"
+            "errors.export.alreadyRunning"
         );
         assert_eq!(
             failure_key(&io::Error::from(io::ErrorKind::QuotaExceeded)),
-            "errors.export.diskFull"
+            "errors.disk.full"
         );
         assert_eq!(
             failure_key(&io::Error::from(io::ErrorKind::StorageFull)),
-            "errors.export.diskFull"
+            "errors.disk.full"
         );
         assert_eq!(
             failure_key(&io::Error::from(io::ErrorKind::ReadOnlyFilesystem)),
             "errors.export.permissionDenied"
         );
-        // Windows ERROR_SHARING_VIOLATION (32) and ERROR_LOCK_VIOLATION (33).
-        assert!(is_busy_error(&io::Error::from_raw_os_error(32), true));
-        assert!(is_busy_error(&io::Error::from_raw_os_error(33), true));
+        #[cfg(windows)]
+        for code in [32, 33, 391, 397] {
+            assert_eq!(
+                failure_key(&io::Error::from_raw_os_error(code)),
+                "errors.export.fileBusy"
+            );
+        }
         #[cfg(unix)]
-        assert!(
-            !is_busy_error(&io::Error::from_raw_os_error(32), false),
-            "Unix errno 32 (EPIPE) must not be treated as a Windows sharing lock"
+        assert_ne!(
+            failure_key(&io::Error::from_raw_os_error(32)),
+            "errors.export.fileBusy"
         );
 
         let strings = Strings::default();
@@ -641,6 +656,25 @@ mod failure_tests {
             Error::new("io", format!("write failed: {enospc}")),
             &strings,
         );
-        assert_eq!(notice.line, strings.text("errors.disk.temporaryFull"));
+        assert_eq!(notice.line, strings.text("errors.disk.full"));
+        let temp_notice =
+            export.failed(Error::new("temporary-disk-full", "scratch full"), &strings);
+        assert_eq!(temp_notice.line, strings.text("errors.disk.temporaryFull"));
+        let app_notice = export.failed(Error::new("app-disk-full", "store full"), &strings);
+        assert_eq!(app_notice.line, strings.text("errors.disk.appFull"));
+    }
+
+    #[test]
+    fn export_failure_key_distinguishes_app_store_full_disk_from_destination_disk_full() {
+        let app_full = crate::store::fsio::name_full_disk(
+            std::path::Path::new("/app/store"),
+            io::Error::from(io::ErrorKind::StorageFull),
+        );
+        assert_eq!(failure_key(&app_full), "errors.disk.appFull");
+        let denied = crate::store::fsio::at(
+            std::path::Path::new("/app/store"),
+            io::Error::from(io::ErrorKind::PermissionDenied),
+        );
+        assert_eq!(failure_key(&denied), "errors.export.permissionDenied");
     }
 }

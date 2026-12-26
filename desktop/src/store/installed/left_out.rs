@@ -321,6 +321,7 @@ pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
     };
     // The old app could start as soon as the store is back.
     let documents = store.join(DOCUMENTS_DIR);
+    fsio::assert_no_symlink(&documents)?;
     for id in fsio::list(&documents)? {
         if manifest::is_store_id(&id) {
             mark_returning(&documents.join(id))?;
@@ -372,26 +373,30 @@ pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
 }
 
 /// Puts back what an earlier start could not read. Returns whether anything came back into a folder
-/// of the store: no window record may name it any more. And the folders where a document stays because the
-/// old app would delete it from the store.
+/// of the store: no window record may name it any more. And the folders that cannot be read, or where a
+/// document stays because the old app would delete it from the store.
 pub(super) fn take_back(root: &Path) -> (bool, Vec<PathBuf>) {
     if let Err(error) = take_back_store(root) {
         stderr_line!("evb-viewer-next: a store that was set aside stays there: {error}");
     }
     let mut returned = false;
-    let mut unmarked = Vec::new();
+    let mut still_aside = Vec::new();
     for name in fsio::list(root).unwrap_or_default() {
         let Some((folder, _)) = name.split_once(UNREAD) else {
             continue;
         };
         let aside = root.join(&name);
-        if ![DOCUMENTS_DIR, WORKSPACES_DIR].contains(&folder)
-            || fsio::assert_no_symlink(&aside).is_err()
-        {
+        if ![DOCUMENTS_DIR, WORKSPACES_DIR].contains(&folder) {
             continue;
         }
-        let Ok(entries) = fsio::list(&aside) else {
-            continue;
+        let listed = fsio::assert_no_symlink(&aside).and_then(|()| fsio::list(&aside));
+        let entries = match listed {
+            Ok(entries) => entries,
+            Err(error) => {
+                stderr_line!("evb-viewer-next: {name} cannot be read yet: {error}");
+                still_aside.push(aside);
+                continue;
+            }
         };
         let place = root.join(folder);
         for entry in entries {
@@ -405,8 +410,8 @@ pub(super) fn take_back(root: &Path) -> (bool, Vec<PathBuf>) {
                 && let Err(error) = mark_returning(&source)
             {
                 stderr_line!("evb-viewer-next: document {entry} stays in {name}: {error}");
-                if !unmarked.contains(&aside) {
-                    unmarked.push(aside.clone());
+                if !still_aside.contains(&aside) {
+                    still_aside.push(aside.clone());
                 }
                 continue;
             }
@@ -420,7 +425,7 @@ pub(super) fn take_back(root: &Path) -> (bool, Vec<PathBuf>) {
         // Only an empty folder goes.
         let _ = std::fs::remove_dir(&aside);
     }
-    (returned, unmarked)
+    (returned, still_aside)
 }
 
 /// Keeps the damaged record of `id` as `kept` and protects `original` by a new one. The document is
@@ -495,11 +500,17 @@ fn mark_folder(place: &Path) -> io::Result<()> {
 }
 
 /// `mark_folder` for a directory that is to return to the store. Where it cannot be told whether the old app
-/// would delete it, it has to stay set aside.
+/// would delete it, it has to stay set aside. A link returns as it is: the old app removes only the link.
+/// The caller has made sure that no link leads to `place`.
 fn mark_returning(place: &Path) -> io::Result<()> {
-    if place.symlink_metadata()?.is_dir() {
-        manifest::is_in(place)?;
+    let meta = place.symlink_metadata()?;
+    if meta.is_symlink() {
+        return Ok(());
     }
+    if !meta.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    manifest::is_in(place)?;
     mark_folder(place)
 }
 
@@ -615,7 +626,7 @@ pub(super) fn keep(
         }
     }
     // Told again, also after the reader wanted to hear no more of the folder.
-    for place in checked.unmarked {
+    for place in checked.still_aside {
         left.folders.insert(listed_name(root, &place), Notice::Due);
     }
     let mut folders = Vec::new();

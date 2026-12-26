@@ -53,7 +53,11 @@ impl SharedDocument {
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let handle = run::start(request, models, supervisor, move |event| {
             let _ = tx.unbounded_send(event);
-        });
+        })
+        .map_err(|error| {
+            crate::app_log::error(&format!("cannot start OCR worker: {error}"));
+            "errors.ocr.start"
+        })?;
         self.ocr.own_languages = true;
         crate::shell::settings::Settings::remember_ocr_languages(&self.ocr.settings.languages, cx);
         let run = Run::new(self.ocr.settings.clone(), pages, handle.clone());
@@ -947,18 +951,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn ocr_refusal_at_first_store_manifest(cx: &mut gpui::TestAppContext) {
+        check_ocr_retry(
+            cx,
+            "manifest-temp-written",
+            std::io::ErrorKind::StorageFull,
+            true,
+        );
+    }
+
+    #[gpui::test]
     fn ocr_refusal_at_revision_copy(cx: &mut gpui::TestAppContext) {
-        check_ocr_retry(cx, "revision-copy", std::io::ErrorKind::StorageFull);
+        check_ocr_retry(cx, "revision-copy", std::io::ErrorKind::StorageFull, false);
     }
 
     #[gpui::test]
     fn ocr_refusal_at_file_sync(cx: &mut gpui::TestAppContext) {
-        check_ocr_retry(cx, "revision-file-sync", std::io::ErrorKind::StorageFull);
+        check_ocr_retry(
+            cx,
+            "revision-file-sync",
+            std::io::ErrorKind::StorageFull,
+            false,
+        );
     }
 
     #[gpui::test]
     fn ocr_refusal_at_manifest_write(cx: &mut gpui::TestAppContext) {
-        check_ocr_retry(cx, "manifest-temp-written", std::io::ErrorKind::StorageFull);
+        check_ocr_retry(
+            cx,
+            "manifest-temp-written",
+            std::io::ErrorKind::StorageFull,
+            false,
+        );
     }
 
     #[gpui::test]
@@ -967,18 +991,20 @@ mod tests {
             cx,
             "revision-directory-sync",
             std::io::ErrorKind::StorageFull,
+            false,
         );
     }
 
     #[gpui::test]
     fn ocr_refusal_at_generic_io_error(cx: &mut gpui::TestAppContext) {
-        check_ocr_retry(cx, "revision-file-sync", std::io::ErrorKind::Other);
+        check_ocr_retry(cx, "revision-file-sync", std::io::ErrorKind::Other, false);
     }
 
     fn check_ocr_retry(
         cx: &mut gpui::TestAppContext,
         point: &'static str,
         kind: std::io::ErrorKind,
+        first_manifest: bool,
     ) {
         use crate::history::ledger::Direction;
         use crate::store::drill::testing as hooks;
@@ -993,20 +1019,21 @@ mod tests {
         let candidate_dir = candidate_path.parent().unwrap().to_path_buf();
         let candidate = run::Candidate { output };
 
-        // Materialize the directory before faulting the rewrite's manifest,
-        // rather than the initial creation of the store.
-        cx.read(|cx| {
-            let doc = document.read(cx);
-            let edits = doc.edits.as_ref().unwrap();
-            let basis = edits.ocr_basis().unwrap();
-            assert_eq!(
-                edits
-                    .adopt_ocr(&basis, &doc.revision, &pdf, &Default::default(), &|| true)
-                    .unwrap_err()
-                    .code,
-                "cancelled"
-            );
-        });
+        // Fail either the very first store write or the subsequent rewrite of an existing document.
+        if !first_manifest {
+            cx.read(|cx| {
+                let doc = document.read(cx);
+                let edits = doc.edits.as_ref().unwrap();
+                let basis = edits.ocr_basis().unwrap();
+                assert_eq!(
+                    edits
+                        .adopt_ocr(&basis, &doc.revision, &pdf, &Default::default(), &|| true)
+                        .unwrap_err()
+                        .code,
+                    "cancelled"
+                );
+            });
+        }
         let (run, result) = prepare_ocr(cx, &document, candidate);
 
         hooks::on(point, move || Err(std::io::Error::from(kind)));
@@ -1028,6 +1055,9 @@ mod tests {
                     matches!(doc.ocr.status, Status::Finished(Outcome::Kept { .. })),
                     "OCR status must reflect Kept at {point}"
                 );
+                if first_manifest {
+                    assert!(doc.edits.as_ref().unwrap().projection().directory.is_none());
+                }
                 assert!(
                     run.outcome().is_none(),
                     "kept result must not prematurely finalize run.outcome"

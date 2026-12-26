@@ -1253,6 +1253,18 @@ impl Viewer {
                             let _ = progress.unbounded_send(Ok((d, t)));
                         },
                     )
+                    .map_err(|error| {
+                        error.map(|mut error| {
+                            if crate::application::online::is_online_only_engine_error(
+                                &input,
+                                &error.code,
+                                &error.message,
+                            ) {
+                                error.code = "online-only".into();
+                            }
+                            error
+                        })
+                    })
                 });
             let _ = tx.unbounded_send(Err(Box::new(result)));
         });
@@ -1432,10 +1444,12 @@ impl Viewer {
             Err(Some(error)) => {
                 dialog.notice_detail = Some(error.to_string());
                 crate::app_log::error(&format!("optimization failed: {error}"));
-                let message_key = if error.code == "temporary-disk-full"
-                    || crate::pilot_edit::is_full_disk(&error.message)
+                let message_key = if let Some(key) = crate::shell::catalog::disk_full_key(&error) {
+                    key
+                } else if error.code == "online-only"
+                    || crate::application::online::is_cloud_error_message(&error.message)
                 {
-                    "errors.disk.temporaryFull"
+                    "errors.file.onlineOnly"
                 } else {
                     "optimizePdf.notice.failed"
                 };
@@ -1617,11 +1631,7 @@ impl Viewer {
         }
         dialog.is_saving = true;
         dialog.save_error = None;
-        let directory = source
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
+        let directory = crate::output::folder(&source);
         let name = optimize::copy_name(&source);
         let response = cx.prompt_for_new_path(&directory, Some(&name));
         self.controls.set_picker(true);
@@ -5148,7 +5158,66 @@ fn optimize_failure_uses_the_active_language(cx: &mut gpui::TestAppContext) {
         );
         let full_state = &viewer.optimize_dialog().unwrap().1.state;
         assert!(
-            matches!(full_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.disk.temporaryFull"))
+            matches!(full_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.disk.full"))
+        );
+        viewer.optimize_ran(
+            Err(Some(
+                crate::engine::Error::new("temporary-disk-full", "scratch full").with_reason(
+                    crate::engine::UserReason::TemporaryDiskFull(std::path::PathBuf::from("/tmp")),
+                ),
+            )),
+            Choice::Preset(0),
+            generation,
+            cx,
+        );
+        let temp_state = &viewer.optimize_dialog().unwrap().1.state;
+        assert!(
+            matches!(temp_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.disk.temporaryFull"))
+        );
+    });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn optimize_failure_distinguishes_app_disk_full_and_online_only(cx: &mut gpui::TestAppContext) {
+    use crate::shell::catalog::{Strings, language};
+    crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+        let strings = Strings::new(language("de"));
+        cx.global_mut::<Settings>().active.strings = strings.clone();
+        viewer.optimize_open(window, cx);
+        let generation = viewer.shared().unwrap().read(cx).generation;
+
+        #[cfg(unix)]
+        let enospc = std::io::Error::from_raw_os_error(28);
+        #[cfg(windows)]
+        let enospc = std::io::Error::from_raw_os_error(112);
+        viewer.optimize_ran(
+            Err(Some(
+                crate::engine::Error::new("app-disk-full", format!("store full: {enospc}"))
+                    .with_reason(crate::engine::UserReason::AppDiskFull(
+                        std::path::PathBuf::from("/app/data"),
+                    )),
+            )),
+            Choice::Preset(0),
+            generation,
+            cx,
+        );
+        let app_state = &viewer.optimize_dialog().unwrap().1.state;
+        assert!(
+            matches!(app_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.disk.appFull")),
+            "app-disk-full must not be misreported as temporaryFull"
+        );
+
+        viewer.optimize_ran(
+            Err(Some(crate::engine::Error::new("online-only", "remote.pdf"))),
+            Choice::Preset(0),
+            generation,
+            cx,
+        );
+        let cloud_state = &viewer.optimize_dialog().unwrap().1.state;
+        assert!(
+            matches!(cloud_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.file.onlineOnly")),
+            "online-only must report errors.file.onlineOnly"
         );
     });
 }

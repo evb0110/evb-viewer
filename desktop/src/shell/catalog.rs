@@ -33,6 +33,21 @@ pub struct Strings {
     entries: Arc<HashMap<String, Value>>,
 }
 
+/// Only a known write location identifies the full volume. A child process
+/// can also run out of space while reading an evicted input.
+pub(crate) fn disk_full_key(error: &crate::engine::Error) -> Option<&'static str> {
+    use crate::engine::UserReason;
+    match (&error.user_reason, error.code.as_str()) {
+        (Some(UserReason::AppDiskFull(_)), _) | (_, "app-disk-full") => Some("errors.disk.appFull"),
+        (Some(UserReason::TemporaryDiskFull(_)), _) | (_, "temporary-disk-full") => {
+            Some("errors.disk.temporaryFull")
+        }
+        (_, "disk-full") => Some("errors.disk.full"),
+        _ if crate::pilot_edit::is_full_disk(&error.message) => Some("errors.disk.full"),
+        _ => None,
+    }
+}
+
 /// Only catalogue text with typed values is a user-facing notice. Error details are not one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NoticeText {
@@ -254,7 +269,9 @@ impl Strings {
             ("ru", n) if n % 10 == 1 && n % 100 != 11 => "one",
             ("ru", n) if (2..=4).contains(&(n % 10)) && !(12..=14).contains(&(n % 100)) => "few",
             ("ru", _) => "many",
-            ("fr" | "pt" | "pt-BR", 0) | (_, 1) => "one",
+            // Portuguese uses the plural form for zero ("0 páginas", "0 arquivos"),
+            // matching i18n-core/messageFormat; only French treats 0 as singular.
+            ("fr", 0) | (_, 1) => "one",
             ("fr" | "es" | "it" | "pt" | "pt-BR", n) if n > 0 && n.is_multiple_of(1_000_000) => {
                 "many"
             }
@@ -751,7 +768,9 @@ mod tests {
                 NoticeText::Key("errors.annotation.notePageUnavailable"),
                 NoticeText::Key("errors.annotation.previewFailed"),
                 NoticeText::Key("errors.file.onlineOnly"),
+                NoticeText::Key("errors.file.partDownloadFailed"),
                 NoticeText::Key("errors.disk.appFull"),
+                NoticeText::Key("errors.disk.full"),
                 NoticeText::Key("errors.disk.temporaryFull"),
                 NoticeText::Key("errors.save.signedOriginal"),
                 NoticeText::Key("errors.save.incompleteOriginal"),
@@ -1064,5 +1083,23 @@ mod tests {
         assert_eq!(en.format_fixed(0.095, 2), "0.10");
         // format_bytes inherits half-away-from-zero (12.25 KiB = 12,544 B -> 12.3 KB).
         assert_eq!(en.format_bytes(12_544), "12.3 KB");
+    }
+
+    #[test]
+    fn portuguese_zero_uses_other_unless_explicit_zero_differs() {
+        let pt = Strings::new(language("pt"));
+        assert_eq!(pt.count("combinePdf.fileCount", 0), "0 ficheiros");
+        assert_eq!(pt.count("combinePdf.fileCount", 1), "1 ficheiro");
+        assert_eq!(pt.count("ocr.allPages", 0), "0 páginas");
+
+        let pt_br = Strings::new(language("pt-BR"));
+        assert_eq!(pt_br.count("combinePdf.fileCount", 0), "0 arquivos");
+        assert_eq!(pt_br.count("combinePdf.fileCount", 1), "1 arquivo");
+        assert_eq!(pt_br.count("ocr.allPages", 0), "0 páginas");
+
+        let fr = Strings::new(language("fr"));
+        assert_eq!(fr.count("combinePdf.fileCount", 0), "0 fichier");
+        assert_eq!(fr.count("combinePdf.fileCount", 1), "1 fichier");
+        assert_eq!(fr.count("combinePdf.fileCount", 2), "2 fichiers");
     }
 }
