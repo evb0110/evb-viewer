@@ -1,0 +1,56 @@
+desktop/updater/src/selector.rs
+  s_dd2d4ad2f18bf9::t_26258b0525161e 57-58,348-357,431-432,1168-1170,1185-1215,1318,1324-1326,1394-1395,1412,1465,1881,1901-1914
+tests/e2e/electron/drawing/annotationTextInteraction.e2e.test.ts
+  s_dd52762e0880b9::t_5dcb9f86c04710 37-39,41-47,559
+desktop/updater/src/lib.rs
+  s_dd2d4ad2f18bf9::t_26258b0525161e 301-302,337,358
+desktop/updater/tests/selector.rs
+  s_dd2d4ad2f18bf9::t_26258b0525161e 1660-1678
+docs/release-channels.md
+  s_dd2d4ad2f18bf9::t_6bf714cfd98c47 145-150
+desktop/src/workspace/document.rs
+  s_eb308f48f68db5::t_7dbecacf6eb479 1028-1029
+  s_eb308f48f68db5::t_76ce4aabe8af4b 1172-1173,1181-1195
+desktop/src/assistant/bridge.rs
+  s_1f15482e47b125::t_a9721c8d4c879e 20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "c342f3292572b191426de232f82820e7aad50e6d",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_dd2d4ad2f18bf9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "066dddaf-f30f-4676-9d95-1c0749c2ce76",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_dd52762e0880b9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3ec22214-52c2-4c52-856d-ab847d064a1f",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_eb308f48f68db5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b3850051-ad57-4612-bb2d-ed0d120bbf61",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
