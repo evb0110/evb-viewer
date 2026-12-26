@@ -2673,6 +2673,54 @@ mod tests {
     const VIVID_TINT: [u8; 3] = [230, 120, 92];
 
     #[test]
+    fn auto_keeps_the_colors_of_small_legend_keys_on_a_text_page() {
+        let mut rgb = edge_band_leaf();
+        fill(&mut rgb, 772..784, 300..312, [210, 24, 24]);
+        fill(&mut rgb, 772..784, 400..412, [24, 24, 210]);
+        let options = CleanupOptions {
+            dpi: 200.0,
+            source_dpi: Some(200.0),
+            ..auto_options()
+        };
+        let result = crate::engine::render::clean_page_with_color(
+            &rgb_to_gray(&rgb),
+            Some(&rgb),
+            &options,
+            0,
+        )
+        .unwrap();
+        let pixels = result.outputs[0]
+            .color_image
+            .as_ref()
+            .expect("Auto discarded the legend colors")
+            .data();
+        for (strong, weak) in [(0, 2), (2, 0)] {
+            let count = pixels
+                .chunks_exact(3)
+                .filter(|pixel| pixel[strong].saturating_sub(pixel[weak]) > 80)
+                .count();
+            assert!(
+                count >= 36,
+                "legend channel {strong} has only {count} colored pixels"
+            );
+        }
+    }
+
+    #[test]
+    fn small_scattered_specks_and_pale_patches_do_not_turn_text_color() {
+        let mut rgb = edge_band_leaf();
+        fill(&mut rgb, 772..784, 300..312, WEAK_TINT);
+        for y in (400..496).step_by(8) {
+            fill(&mut rgb, 772..775, y..y + 4, [24, 24, 210]);
+        }
+        let recommendation = classify(&rgb_to_gray(&rgb), Some(&rgb));
+        assert!(
+            !recommendation.diagnostics.significant_color,
+            "{recommendation:?}"
+        );
+    }
+
+    #[test]
     fn weak_tint_inside_the_leaf_edge_band_is_not_page_color() {
         let mut rgb = edge_band_leaf();
         // A fore-edge line that crosses the band by two columns, and a

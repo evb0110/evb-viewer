@@ -60,6 +60,9 @@ pub struct Session {
     /// How many of the next starts the system refuses.
     #[cfg(test)]
     refused_starts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Notified whenever `cancel` is called in unit tests.
+    #[cfg(test)]
+    on_cancel: Option<mpsc::Sender<u64>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -92,6 +95,8 @@ impl Session {
             replies,
             #[cfg(test)]
             refused_starts: Default::default(),
+            #[cfg(test)]
+            on_cancel: None,
         };
         session.start()?;
         Ok(session)
@@ -114,7 +119,13 @@ impl Session {
             sender,
             replies,
             refused_starts: Default::default(),
+            on_cancel: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn on_cancel(&mut self, sender: mpsc::Sender<u64>) {
+        self.on_cancel = Some(sender);
     }
 
     #[cfg(test)]
@@ -295,6 +306,10 @@ impl Session {
 
     /// Cancels queued work at or below `generation` without restarting the process.
     pub fn cancel(&mut self, generation: u64) -> Result<(), Error> {
+        #[cfg(test)]
+        if let Some(sender) = &self.on_cancel {
+            let _ = sender.send(generation);
+        }
         match &mut self.process {
             Some(process) => process.send(&Request::Cancel { generation }),
             None => Ok(()),
@@ -504,6 +519,7 @@ mod tests {
             sender,
             replies,
             refused_starts: Default::default(),
+            on_cancel: None,
         }
     }
 
