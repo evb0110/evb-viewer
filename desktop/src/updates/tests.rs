@@ -328,10 +328,6 @@ impl Installer for Probe {
     fn did_not_start(&self, _: &Path) -> bool {
         self.copy_did_not_start.load(Ordering::SeqCst)
     }
-    fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
-        self.newer_copy()
-            .filter(|copy| copy.version.as_ref().is_some_and(|version| version >= tag))
-    }
     fn start(&self, _: &Path, _: &Attempt) -> Result<Release, Blocked> {
         let releases = self.releases.clone();
         Ok(Box::new(move || {
@@ -417,6 +413,89 @@ fn preserved(app: &mut Updates, ticket: PreservationTicket) -> Job {
     job
 }
 
+fn viewer(probe: &Arc<Probe>, server: &Server, version: &str) -> Box<Updates> {
+    let channel = Channel::Stable;
+    let Launch::Run(app) = Updates::assemble(
+        admit(Some("stable"), ReleaseTag::parse_version(version)),
+        Settings {
+            channel,
+            ..probe.settings()
+        },
+        || {
+            Updater::fixture(FixtureConfig {
+                origin: server.origin.clone(),
+                ca_der: server.ca.clone(),
+                target: Target {
+                    os: Os::Windows,
+                    arch: Arch::X64,
+                },
+                policy: PublisherPolicy::WindowsUnenrolled,
+                channel,
+                native_only: false,
+            })
+        },
+        || Ok(probe.clone()),
+    ) else {
+        panic!("unexpected yield")
+    };
+    app
+}
+
+#[test]
+fn stable_ignores_a_personal_nightly_even_after_a_failed_start() {
+    for stopped in [false, true] {
+        let (probe, server) = (Probe::new(), Server::new());
+        *probe.newer_copy.lock().unwrap() = Some("0.2.1-nightly.20261226.1");
+        probe.copy_did_not_start.store(stopped, Ordering::SeqCst);
+        server.set(
+            "/landing/api/releases/latest",
+            Response::ok(r#"{"release":{"tag":"v0.2.0"}}"#),
+        );
+        let mut app = viewer(&probe, &server, "0.2.0");
+        let check = app.check().unwrap();
+        assert_eq!(
+            app.finish(check.run()),
+            Event::UpToDate(Some(release("0.2.0")))
+        );
+        assert!(app.begin_install().is_none());
+        assert!(app.accepts_mutations());
+    }
+}
+
+#[test]
+fn stable_never_substitutes_a_personal_nightly_for_an_offered_update() {
+    let latest = "/landing/api/releases/latest";
+    for before_download in [true, false] {
+        let (probe, server) = (Probe::new(), Server::new());
+        publish_as(
+            &server,
+            "0.2.1",
+            "v0.2.1",
+            latest,
+            ["latest-win-x64.yml", "EVB-Viewer-0.2.1-x64-setup.exe"],
+            &[],
+        );
+        let mut app = viewer(&probe, &server, "0.2.0");
+        let check = app.check().unwrap();
+        assert_eq!(app.finish(check.run()), Event::Available);
+        let copy = Some("0.2.2-nightly.20261226.1");
+        if before_download {
+            *probe.newer_copy.lock().unwrap() = copy;
+        }
+        let download = app.download(|_| {}).unwrap();
+        assert_eq!(app.finish(download.run()), Event::Ready);
+        assert!(probe.dir.join("EVB-Viewer-0.2.1-x64-setup.exe").exists());
+        *probe.newer_copy.lock().unwrap() = copy;
+        // A withdrawn Stable must leave the app open, even if the copy appeared meanwhile.
+        server.set(latest, none_eligible());
+        let ticket = app.begin_install().unwrap();
+        let job = preserved(&mut app, ticket);
+        assert_eq!(app.finish(job.run()), Event::UpToDate(None));
+        assert!(app.accepts_mutations());
+        probe.uncharged();
+    }
+}
+
 #[test]
 fn native_nightly_installs_in_place_and_has_its_own_release_page() {
     let probe = Probe::new();
@@ -439,33 +518,7 @@ fn native_nightly_installs_in_place_and_has_its_own_release_page() {
         ],
         &[],
     );
-    let channel = Channel::Stable;
-    let Launch::Run(mut app) = Updates::assemble(
-        admit(
-            Some("stable"),
-            ReleaseTag::parse_version("0.1.631-nightly.20261220.1"),
-        ),
-        Settings {
-            channel,
-            ..probe.settings()
-        },
-        || {
-            Updater::fixture(FixtureConfig {
-                origin: server.origin.clone(),
-                ca_der: server.ca.clone(),
-                target: Target {
-                    os: Os::Windows,
-                    arch: Arch::X64,
-                },
-                policy: PublisherPolicy::WindowsUnenrolled,
-                channel,
-                native_only: false,
-            })
-        },
-        || Ok(probe.clone()),
-    ) else {
-        panic!("unexpected yield")
-    };
+    let mut app = viewer(&probe, &server, "0.1.631-nightly.20261220.1");
     ready(&mut app);
     assert_eq!(
         app.release_page(),

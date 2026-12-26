@@ -245,9 +245,11 @@ drill version to test the way back.
 ## Native EVB Viewer Nightly
 
 This installer replaces EVB Viewer and uses its profile. Back up your work
-before testing. Install the first Nightly by hand. A build made before the
-native Nightly updater was included also needs a manual install of its
-successor, even if that successor is Stable.
+before testing. Install the first Nightly by hand. On macOS, replace the
+installed app, since Stable 0.2.0 can mistake a separate Nightly in
+`~/Applications` for a Stable update and get stuck opening it.
+A build made before the native Nightly updater was included also needs
+a manual install of its successor, even if that successor is Stable.
 
 Deploy the landing site separately before publishing the first build with
 this updater. The build and publish commands do not deploy the site.

@@ -396,8 +396,7 @@ trait Installer: Send + Sync {
         policy: &PublisherPolicy,
         attempt: &Attempt,
     ) -> Result<Release, Blocked>;
-    /// An app that is installed already and no older than `tag`, so that nothing
-    /// has to be downloaded.
+    /// An installed successor no older than `tag`, so no download is needed.
     fn ready_made(&self, _: &ReleaseTag) -> Option<Native> {
         None
     }
@@ -431,6 +430,21 @@ impl Engine {
             channel: self.channel,
             cohort: self.cohort.as_deref(),
         }
+    }
+
+    /// The personal copy has the same bundle ID on Stable and native Nightly.
+    /// Apply the running app's policy both at discovery and at restart.
+    fn newer_copy(&self) -> Option<Native> {
+        let copy = self.installer.newer_copy()?;
+        self.request()
+            .accepts(copy.version.as_ref()?)
+            .then_some(copy)
+    }
+
+    fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
+        self.newer_copy()
+            .filter(|copy| copy.version.as_ref().is_some_and(|version| version >= tag))
+            .or_else(|| self.installer.ready_made(tag))
     }
 
     /// Asks the feed. Every good answer of the own one ends its silence.
@@ -1061,7 +1075,7 @@ impl Updates {
                     };
                     settled(previous)?;
                 }
-                let copy = engine.installer.newer_copy();
+                let copy = engine.newer_copy();
                 let copy = copy.and_then(|copy| Some((copy.version?, copy.app)));
                 let stopped =
                     (copy.as_ref()).is_some_and(|(_, app)| engine.installer.did_not_start(app));
@@ -1204,7 +1218,7 @@ impl Updates {
                         return Ok(Done::CopyKept(copy));
                     }
                 }
-                if engine.installer.ready_made(&candidate.tag).is_some() {
+                if engine.ready_made(&candidate.tag).is_some() {
                     return Ok(Done::Staged(candidate));
                 }
                 if engine.installer.setup_runs() {
@@ -1523,7 +1537,7 @@ impl Updates {
                     }
                 }
                 let request = engine.request();
-                if let Some(native) = engine.installer.ready_made(&tag) {
+                if let Some(native) = engine.ready_made(&tag) {
                     let blocked = match engine.installer.start(&native.app, &attempt) {
                         Ok(release) => return Ok(Done::Prepared(Ok(release))),
                         Err(blocked) => blocked,
