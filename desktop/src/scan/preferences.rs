@@ -2775,11 +2775,11 @@ mod tests {
         let changes = vec![
             (
                 PageMap::move_pages(3, &[0], 3).unwrap(),
-                super::review::Carried::default(),
+                crate::scan::review::Carried::default(),
             ),
             (
                 PageMap::delete(3, &[1]).unwrap(),
-                super::review::Carried::default(),
+                crate::scan::review::Carried::default(),
             ),
         ];
         let carried = saved.extract_carried_unreadable(&source, &changes);
@@ -2907,7 +2907,7 @@ mod tests {
         )
         .unwrap();
 
-        let mut review = super::review::Review::default();
+        let mut review = crate::scan::review::Review::default();
         let delete = PageMap::delete(3, &[1]).unwrap();
         let c1 = review.moved(&delete, Some(7));
         let undo = delete.invert();
@@ -2972,7 +2972,7 @@ mod tests {
         dst_options.edit_page(1, |p| p.excluded = true);
         let delete_p2 = vec![(
             PageMap::delete(3, &[1]).unwrap(),
-            super::review::Carried::default(),
+            crate::scan::review::Carried::default(),
         )];
         let outcome = write_document_with(
             &dir,

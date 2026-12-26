@@ -1501,7 +1501,7 @@ impl SharedDocument {
                     };
                     let carry_unreadable = (!read.unreadable.is_empty()
                         && !carry_sources.is_empty())
-                    .then(|| preferences::CarryUnreadableFrom {
+                    .then_some(preferences::CarryUnreadableFrom {
                         sources: carry_sources,
                     });
                     let stored = read.options.filter(|options| {
