@@ -711,7 +711,7 @@ impl SharedDocument {
             if let Some(offer) = &mut self.scan.ocr_offer {
                 offer.revised(revision, map);
             }
-            self.ocr.revised(revision);
+            self.ocr.revised(edits);
         }
     }
 
@@ -749,6 +749,10 @@ impl SharedDocument {
             && let Some(current) = &self.edits
         {
             edits.keep_saves_of(current);
+        }
+        if !changed_bytes {
+            // An annotation or metadata edit can retire an undone OCR command.
+            self.ocr.revised(&edits);
         }
         self.edits = Some(edits);
         if changed_bytes {

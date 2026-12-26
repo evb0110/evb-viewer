@@ -264,7 +264,7 @@ impl SharedDocument {
             }
         }
         self.finish_ocr(run, Outcome::Applied { outline }, cx);
-        self.ocr.applied_revision = revision;
+        self.ocr.applied_command = self.edits.as_ref().and_then(PilotEdit::last_command_key);
     }
 
     /// Low-confidence pages from the last applied OCR run, mapped onto the document's current

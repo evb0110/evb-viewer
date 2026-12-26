@@ -64,7 +64,11 @@ enum Act {
     Acknowledge,
     ExportDocx,
     CopyLogs,
-    JumpPage(u32),
+    JumpPage {
+        page: u32,
+        key: u64,
+        generation: u64,
+    },
 }
 
 /// The rows that pick one of several values.
@@ -109,7 +113,7 @@ impl Act {
             Self::Promote(code) => format!("ocr-promote-{code}").into(),
             Self::Remove(code) => format!("ocr-remove-{code}").into(),
             Self::Toggle(code) => format!("ocr-language-{code}").into(),
-            Self::JumpPage(page) => format!("ocr-low-confidence-page-{page}").into(),
+            Self::JumpPage { page, .. } => format!("ocr-low-confidence-page-{page}").into(),
             other => format!("ocr-{other:?}").to_lowercase().into(),
         }
     }
@@ -535,7 +539,11 @@ impl Viewer {
                     targets.push(Act::CopyLogs);
                 }
                 for item in low_confidence {
-                    targets.push(Act::JumpPage(item.page));
+                    targets.push(Act::JumpPage {
+                        page: item.page,
+                        key: document.key,
+                        generation: document.generation,
+                    });
                 }
             }
             (_, Page::Main) => {
@@ -825,17 +833,26 @@ impl Viewer {
                     cx,
                 );
             }
-            Act::JumpPage(page) => {
+            Act::JumpPage {
+                page,
+                key,
+                generation,
+            } => {
+                let Some(document) = self.ocr_document() else {
+                    return;
+                };
+                let current = document.read(cx);
+                if current.key != key || current.generation != generation {
+                    return;
+                }
                 let target = page as usize;
                 if (1..=self.pages().len()).contains(&target) {
                     self.follow_link(target, cx);
                 }
-                if let Some(document) = self.ocr_document() {
-                    document.update(cx, |document, cx| {
-                        document.ocr.unseen = true;
-                        cx.notify();
-                    });
-                }
+                document.update(cx, |document, cx| {
+                    document.ocr.unseen = true;
+                    cx.notify();
+                });
                 if let Some(dialog) = self.ocr_dialog_mut() {
                     dialog.preserve_results = true;
                 }
@@ -951,13 +968,13 @@ impl Viewer {
                 let current = focused.unwrap_or(state.selected.min(len - 1));
                 let first_jump = targets
                     .iter()
-                    .position(|act| matches!(act, Act::JumpPage(_)));
+                    .position(|act| matches!(act, Act::JumpPage { .. }));
                 let last_jump = targets
                     .iter()
-                    .rposition(|act| matches!(act, Act::JumpPage(_)));
+                    .rposition(|act| matches!(act, Act::JumpPage { .. }));
                 let mut next = if key == "tab" {
                     if let (Some(first), Some(last)) = (first_jump, last_jump) {
-                        if matches!(targets[current], Act::JumpPage(_)) {
+                        if matches!(targets[current], Act::JumpPage { .. }) {
                             if shift {
                                 (first + len - 1) % len
                             } else {
@@ -965,7 +982,7 @@ impl Viewer {
                             }
                         } else {
                             let candidate = step(current);
-                            if shift && matches!(targets[candidate], Act::JumpPage(_)) {
+                            if shift && matches!(targets[candidate], Act::JumpPage { .. }) {
                                 first
                             } else {
                                 candidate
@@ -986,7 +1003,7 @@ impl Viewer {
                     ocr.keyboard_nav = true;
                     ocr.reveal_language.set(page == Page::Languages);
                     if let Some(first) = first_jump
-                        && matches!(targets[next], Act::JumpPage(_))
+                        && matches!(targets[next], Act::JumpPage { .. })
                     {
                         ocr.low_confidence_scroll
                             .scroll_to_item(next - first, ScrollStrategy::Nearest);
@@ -1557,6 +1574,8 @@ impl Viewer {
                     const MAX_VISIBLE_ROWS: usize = 6;
                     let row_h = tokens::CONTROL_HEIGHT_SM * scale;
                     let list_h = (low_confidence.len().min(MAX_VISIBLE_ROWS) as f32) * row_h;
+                    let key = document.key;
+                    let generation = document.generation;
                     let list_items = low_confidence.clone();
                     let list_strings = strings.clone();
                     let list = uniform_list(
@@ -1580,7 +1599,11 @@ impl Viewer {
                             range
                                 .filter_map(|index| list_items.get(index).copied())
                                 .map(|item| {
-                                    let act = Act::JumpPage(item.page);
+                                    let act = Act::JumpPage {
+                                        page: item.page,
+                                        key,
+                                        generation,
+                                    };
                                     let selected = active_target == Some(act);
                                     let page_label = session::fill(
                                         list_strings.text("ocr.result.likelyWrongPage"),
@@ -3572,8 +3595,16 @@ mod tests {
         cx.read(|cx| {
             let targets = view.read(cx).ocr_targets(cx);
             assert_eq!(targets.first(), Some(&Act::Acknowledge));
-            assert!(targets.contains(&Act::JumpPage(2)));
-            assert!(targets.contains(&Act::JumpPage(3)));
+            assert!(
+                targets
+                    .iter()
+                    .any(|act| matches!(act, Act::JumpPage { page: 2, .. }))
+            );
+            assert!(
+                targets
+                    .iter()
+                    .any(|act| matches!(act, Act::JumpPage { page: 3, .. }))
+            );
             assert!(!targets.contains(&Act::Start));
         });
 
@@ -3594,13 +3625,23 @@ mod tests {
         });
         open(&view, cx);
         cx.read(|cx| {
-            assert!(view.read(cx).ocr_targets(cx).contains(&Act::JumpPage(2)));
+            assert!(
+                view.read(cx)
+                    .ocr_targets(cx)
+                    .iter()
+                    .any(|act| matches!(act, Act::JumpPage { page: 2, .. }))
+            );
         });
 
         // Jumping to a doubtful page closes the dialog, moves to that page, and keeps the list reachable.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.ocr_activate(Act::JumpPage(3), window, cx)
+                let jump = viewer
+                    .ocr_targets(cx)
+                    .into_iter()
+                    .find(|act| matches!(act, Act::JumpPage { page: 3, .. }))
+                    .unwrap();
+                viewer.ocr_activate(jump, window, cx)
             });
         });
         cx.run_until_parked();
@@ -3613,7 +3654,12 @@ mod tests {
         // Re-opening shows the list again; pressing Enter closes (Close is first target).
         open(&view, cx);
         cx.read(|cx| {
-            assert!(view.read(cx).ocr_targets(cx).contains(&Act::JumpPage(2)));
+            assert!(
+                view.read(cx)
+                    .ocr_targets(cx)
+                    .iter()
+                    .any(|act| matches!(act, Act::JumpPage { page: 2, .. }))
+            );
         });
         // A linked view finishes its held delete after paint. The same row number
         // now belongs to another doubtful page, so checking membership is insufficient.
@@ -3621,8 +3667,12 @@ mod tests {
             let doc = view.read(cx).ocr_document().unwrap();
             doc.update(cx, |doc, _| doc.paging = true);
             window.draw(cx).clear(cx);
-            let painted = view.read(cx).ocr_targets(cx).into_iter()
-                .find(|act| act.id().as_ref() == "ocr-low-confidence-page-2").unwrap();
+            let painted = view
+                .read(cx)
+                .ocr_targets(cx)
+                .into_iter()
+                .find(|act| act.id().as_ref() == "ocr-low-confidence-page-2")
+                .unwrap();
             let delete = crate::history::pages::PageMap::delete(4, &[0]).unwrap();
             doc.update(cx, |doc, cx| {
                 doc.paging = false;
@@ -3711,9 +3761,13 @@ mod tests {
                 assert!(edits.step(Direction::Redo, false).unwrap());
                 doc.set_edits("tab-1", edits, cx);
             });
-            assert_eq!(doc.read(cx).ocr_low_confidence_pages(), vec![LowConfidencePage {
-                page: 2, confidence: 45,
-            }]);
+            assert_eq!(
+                doc.read(cx).ocr_low_confidence_pages(),
+                vec![LowConfidencePage {
+                    page: 2,
+                    confidence: 45,
+                }]
+            );
             assert!(view.read(cx).ocr_toast(|_, _| {}, cx).is_some());
 
             doc.update(cx, |doc, cx| {
@@ -3876,7 +3930,7 @@ mod tests {
         press("tab", cx);
         assert_eq!(selected_act(cx), Act::ExportDocx);
         press("tab", cx);
-        assert_eq!(selected_act(cx), Act::JumpPage(1));
+        assert!(matches!(selected_act(cx), Act::JumpPage { page: 1, .. }));
         press("tab", cx);
         assert_eq!(
             selected_act(cx),
@@ -3886,7 +3940,7 @@ mod tests {
 
         // Shift-Tab enters the list once and leaves it in one keystroke back to ExportDocx.
         press("shift-tab", cx);
-        assert_eq!(selected_act(cx), Act::JumpPage(1));
+        assert!(matches!(selected_act(cx), Act::JumpPage { page: 1, .. }));
         press("shift-tab", cx);
         assert_eq!(selected_act(cx), Act::ExportDocx);
 
@@ -3894,7 +3948,7 @@ mod tests {
         press("shift-tab", cx);
         assert_eq!(selected_act(cx), Act::Acknowledge);
         press("up", cx);
-        assert_eq!(selected_act(cx), Act::JumpPage(120));
+        assert!(matches!(selected_act(cx), Act::JumpPage { page: 120, .. }));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));

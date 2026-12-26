@@ -190,8 +190,7 @@ impl DocumentHistory {
         &mut self.annotations
     }
 
-    #[cfg(test)]
-    pub fn ledger(&self) -> &Ledger<Command> {
+    pub(crate) fn ledger(&self) -> &Ledger<Command> {
         &self.ledger
     }
 

@@ -2572,6 +2572,10 @@ impl PilotEdit {
         self.history.can_redo()
     }
 
+    pub(crate) fn command_applied(&self, key: u64) -> Option<bool> {
+        self.history.ledger().command_applied(key)
+    }
+
     pub(crate) fn last_command_key(&self) -> Option<u64> {
         self.history.last_command_key()
     }

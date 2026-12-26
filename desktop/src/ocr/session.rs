@@ -100,9 +100,8 @@ pub struct Session {
     pub generation: u64,
     /// Doubtful pages removed by a reversible page operation, keyed by file checkpoint.
     deleted: Vec<(u64, Vec<LowConfidencePage>)>,
-    /// File revision of `Status::Finished(Outcome::Applied { .. })`; stepping back below it
-    /// (Undo of OCR) clears the finished OCR outcome and toast.
-    pub applied_revision: Option<u64>,
+    /// The file command that owns the last OCR receipt, including while undone.
+    pub applied_command: Option<u64>,
     /// Last known model states kept across dialog reopens so installed languages
     /// never flash as needing download while the background refresh runs.
     pub cached_states: Option<HashMap<&'static str, State>>,
@@ -156,7 +155,7 @@ impl Session {
         self.stopping = false;
         self.unseen = false;
         self.deleted.clear();
-        self.applied_revision = None;
+        self.applied_command = None;
         self.status = Status::Running(Phase::Preparing);
         self.estimate = Estimate::default();
     }
@@ -169,7 +168,7 @@ impl Session {
         }
         self.unseen = true;
         self.deleted.clear();
-        self.applied_revision = None;
+        self.applied_command = None;
         self.status = Status::Finished(outcome);
         self.stopping = false;
         self.generation += 1;
@@ -223,18 +222,32 @@ impl Session {
         self.status = Status::Idle;
         self.unseen = false;
         self.deleted.clear();
-        self.applied_revision = None;
+        self.applied_command = None;
     }
 
-    /// Document bytes moved to `revision`: if Undo stepped back before the OCR commit, drop its
-    /// finished outcome so stale OCR toasts and low-confidence pages disappear.
-    pub fn revised(&mut self, revision: u64) {
-        if matches!(self.status, Status::Finished(Outcome::Applied { .. }))
-            && self
-                .applied_revision
-                .is_some_and(|applied| revision < applied)
-        {
-            self.clear_finished();
+    /// Undo hides the review. Redo of that exact command reopens the original receipt.
+    pub fn revised(&mut self, edits: &crate::pilot_edit::PilotEdit) {
+        let Some(key) = self.applied_command else {
+            return;
+        };
+        match edits.command_applied(key) {
+            Some(false) => {
+                self.status = Status::Idle;
+                self.unseen = false;
+                self.deleted.clear();
+            }
+            Some(true) => {
+                if self.status == Status::Idle
+                    && let Some(outcome) = self.run.as_ref().and_then(|run| run.outcome())
+                {
+                    self.status = Status::Finished(outcome.clone());
+                    self.unseen = true;
+                }
+            }
+            None => {
+                self.clear_finished();
+                self.run = None;
+            }
         }
     }
 
