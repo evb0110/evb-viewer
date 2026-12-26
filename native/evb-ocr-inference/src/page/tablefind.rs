@@ -1280,8 +1280,12 @@ impl TableFinder {
                 if pb.overlap_fraction(&table_box) < K_MIN_OVERLAP_WITH_TABLE {
                     continue;
                 }
+                // Vertical text is in bottom-edge order. Sweep a local copy
+                // from left to right without changing recognition order.
+                let mut boxes = ps.boxes(part);
+                boxes.sort_unstable_by_key(|&b| h.bb[b as usize].bx.l);
                 let mut next_position_to_write = bleft_x;
-                for b in ps.boxes(part) {
+                for b in boxes {
                     let bx = h.bb[b as usize].bx;
                     let xstart = bx.l.max(next_position_to_write);
                     let xend = bx.r;
@@ -1489,19 +1493,37 @@ mod tests {
         (tf, h, ps)
     }
 
-    fn grid_table_boxes(tf: &TableFinder) -> Vec<TBox> {
-        let mut out = Vec::new();
-        let mut gs = GridSearch::new();
-        gs.start_full_search(&tf.table_grid);
-        loop {
-            let sv = &tf.segs;
-            let s = gs.next_full_search(&tf.table_grid, &|i| sv[i as usize].bx);
-            if s == NIL {
-                break;
+    #[test]
+    fn mixed_table_projects_vertical_blobs_in_both_reading_directions() {
+        for rtl in [false, true] {
+            // A horizontal header and eight vertical partitions. The bottom
+            // glyph is on the right, so reading order runs against x order.
+            let (mut tf, mut h, mut ps) = build_table_fixture(rtl, 1, &[&[(50, 62), (203, 215)]]);
+            for row in 1..=8 {
+                let part = ps.new_part(RegionType::VertText, ICoord::new(0, 1));
+                ps[part].type_ = PolyType::VerticalText;
+                for (i, x) in (if rtl { [50, 203] } else { [203, 50] })
+                    .into_iter()
+                    .enumerate()
+                {
+                    let b = h.new_bbox(NIL);
+                    let y = 30 + row * 22 + i as i32 * 10;
+                    h.bb[b as usize].bx = reflect_x(
+                        TBox {
+                            l: x,
+                            b: y,
+                            r: x + 12,
+                            t: y + 9,
+                        },
+                        rtl,
+                    );
+                    ps.add_box(&h.bb, part, b);
+                }
+                tf.clean_part_grid.insert(&ps, true, true, part);
             }
-            out.push(tf.segs[s as usize].bx);
+            tf.delete_single_column_tables(&h, &ps);
+            assert_eq!(tf.table_boxes().len(), 1, "rtl={rtl}");
         }
-        out
     }
 
     #[test]
@@ -1514,7 +1536,7 @@ mod tests {
             let (mut tf, h, ps) = build_table_fixture(reflected_rtl, 8, two_cols);
             tf.delete_single_column_tables(&h, &ps);
             assert_eq!(
-                grid_table_boxes(&tf).len(),
+                tf.table_boxes().len(),
                 1,
                 "two-column table should survive (reflected_rtl={reflected_rtl})"
             );
@@ -1526,7 +1548,7 @@ mod tests {
             let (mut tf, h, ps) = build_table_fixture(reflected_rtl, 8, one_col);
             tf.delete_single_column_tables(&h, &ps);
             assert!(
-                grid_table_boxes(&tf).is_empty(),
+                tf.table_boxes().is_empty(),
                 "single-column candidate should be deleted (reflected_rtl={reflected_rtl})"
             );
         }
@@ -1547,7 +1569,7 @@ mod tests {
             let (mut tf, h, ps) = build_table_fixture(reflected_rtl, 2, cols_with_diacritic);
             tf.delete_single_column_tables(&h, &ps);
             assert!(
-                grid_table_boxes(&tf).is_empty(),
+                tf.table_boxes().is_empty(),
                 "2-row candidate must not survive via enclosed-blob double-counting (reflected_rtl={reflected_rtl})"
             );
         }
