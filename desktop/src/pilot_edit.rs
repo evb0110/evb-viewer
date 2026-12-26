@@ -2322,16 +2322,12 @@ impl PilotEdit {
             let mut note = Arc::unwrap_or_clone(draft.base);
             // Finishing a recovered editor writes the text again, also after its box was removed.
             note.deleted = false;
-            let same = crate::history::semantic::same_field;
-            let changed = !same(
-                note.kind,
-                "text",
-                note.fields.get("text"),
-                Some(&Value::String(draft.text.clone())),
-            ) || draft
-                .style
-                .iter()
-                .any(|(key, value)| !same(note.kind, key, note.fields.get(key), Some(value)));
+            let keeps_paint = crate::history::semantic::keeps_label_paint;
+            let changed = !keeps_paint(&note, "text", &Value::String(draft.text.clone()))
+                || draft
+                    .style
+                    .iter()
+                    .any(|(key, value)| !keeps_paint(&note, key, value));
             if changed {
                 note.fields.remove("recoveryData");
             }

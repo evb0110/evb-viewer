@@ -545,6 +545,58 @@ fn a_press_finds_the_topmost_annotation_of_its_page() {
 }
 
 #[test]
+fn moving_imported_text_keeps_its_paint_until_an_edit_or_resize() {
+    for inline in [true, false] {
+        let scratch = Scratch::create().unwrap();
+        let source = scratch.path().join("labels.pdf");
+        std::fs::write(&source, b"%PDF-1.7\nsource").unwrap();
+        let mut imported: Value = serde_json::from_str(include_str!("kinds.parse.json")).unwrap();
+        if inline {
+            imported[1]["recoveryData"] = json!("original-appearance");
+        }
+        let label = kinds::from_parse(&imported[1]).unwrap();
+        let id = label.identity.id.clone();
+        let mut edits = PilotEdit::new(source, None);
+        edits.import(vec![label], "1").unwrap();
+        let request = |edits: &PilotEdit| {
+            let label = edits.get(&id).unwrap();
+            let mut request = kinds::text_box(label, page()).unwrap();
+            let scratch = Scratch::create().unwrap();
+            edits
+                .document
+                .restore_labels(
+                    std::iter::once((&mut request, label)),
+                    |_| Some(page()),
+                    &scratch,
+                )
+                .unwrap();
+            request
+        };
+        let before = request(&edits);
+        assert!(before["originalAppearance"].is_object());
+        assert!(edits.move_by(&id, 0.1, -0.2).unwrap());
+        let moved = request(&edits);
+        assert_ne!(moved["rect"], before["rect"]);
+        assert_eq!(moved["originalAppearance"], before["originalAppearance"]);
+        for change in [
+            json!({"text":"Replacement"}),
+            json!({"fontSize":16}),
+            json!({"color":"#cc0011"}),
+            json!({"rect":{"left":0.2,"top":0.5,"width":0.6,"height":0.2}}),
+        ] {
+            edits
+                .update(&id, change.as_object().unwrap().clone())
+                .unwrap();
+            assert!(request(&edits).get("originalAppearance").is_none());
+            assert!(edits.undo());
+            let restored = request(&edits);
+            assert_eq!(restored["rect"], moved["rect"]);
+            assert_eq!(restored["originalAppearance"], moved["originalAppearance"]);
+        }
+    }
+}
+
+#[test]
 fn undo_restores_imported_freetext_paint_and_redo_uses_the_edit() {
     let mut imported: Value = serde_json::from_str(include_str!("kinds.parse.json")).unwrap();
     let label = &mut imported[1];
