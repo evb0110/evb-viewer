@@ -5193,6 +5193,225 @@ fn a_dismissed_notice_does_not_come_back_for_a_reused_kept_name() {
     }
 }
 
+/// A version that cannot be proven (a crash between move and post-move record with a changed stamp, or a
+/// timestamp change after recording) is never a reason for silence: the notice is still told for the visible copy.
+#[test]
+fn an_unproven_version_at_the_kept_name_is_still_told() {
+    let shift_mtime = |path: &Path, secs: u64| {
+        let later = std::time::SystemTime::now() + Duration::from_secs(secs);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+    };
+
+    // 1. Pre-move entry recorded, move completes without `established`, and the volume changes mtime.
+    {
+        let (fixture, profile) = listing("listed-unproven-moved");
+        let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+        let hidden = publication::displaced_path(&book);
+        let kept = book.with_file_name("Book (original).pdf");
+        fs::write(&hidden, EXTERNAL).unwrap();
+        let before = witness::path_fact(&hidden).unwrap().unwrap();
+        hooks::on("kept-listed", || Err(io::Error::other(drill::Forced)));
+        assert!(
+            publication::keep_original_beside(&hidden, &book, Some(KeptCause::OtherProgram))
+                .is_err()
+        );
+        hooks::clear();
+
+        fs::rename(&hidden, &kept).unwrap();
+        shift_mtime(&kept, 60);
+        let after = witness::path_fact(&kept).unwrap().unwrap();
+        assert!(!witness::is_version(&after, &before));
+
+        let shown = kept_notices::find(&profile, &book);
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(shown[0].kept, kept);
+        assert_eq!(shown[0].cause, KeptCause::OtherProgram);
+        kept_notices::forget(&profile, &shown[0]).unwrap();
+        assert_eq!(told(&profile, &book), []);
+    }
+
+    // 2. Established copy whose timestamp changes later is still told and dismissible.
+    {
+        let (fixture, profile) = listing("listed-unproven-restamped");
+        let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+        let mut doc = fixture.open_from(&book);
+        let kept = save_beside_a_change(&mut doc, &book);
+        hooks::clear();
+        let before = witness::path_fact(&kept).unwrap().unwrap();
+        shift_mtime(&kept, 120);
+        let after = witness::path_fact(&kept).unwrap().unwrap();
+        assert!(!witness::is_version(&after, &before));
+
+        let shown = kept_notices::find(&profile, &book);
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(shown[0].kept, kept);
+        assert_eq!(shown[0].cause, KeptCause::OtherProgram);
+        kept_notices::forget(&profile, &shown[0]).unwrap();
+        assert_eq!(told(&profile, &book), []);
+    }
+}
+
+/// `note` writes name and receipt to the local list without asking any drive; `remember_noted` looks up the
+/// version later under the bounded drive check.
+#[test]
+fn note_asks_no_drive_and_remember_noted_records_version_bounded() {
+    let list_keys = |profile: &Path| -> Vec<String> {
+        let raw = fs::read_to_string(kept_notices::path(profile)).unwrap();
+        let map: serde_json::Map<String, Value> = serde_json::from_str(&raw).unwrap();
+        map.into_iter().map(|(k, _)| k).collect()
+    };
+
+    // 1. Live drive: `note` writes no version fact; `remember_noted` populates it afterwards.
+    {
+        let (fixture, profile) = listing("listed-note-no-drive");
+        let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+        let kept =
+            fsio::resolve_destination(&fixture.file("Book (original).pdf", EXTERNAL)).unwrap();
+        let notice = KeptOriginal::new(&book, kept.clone(), KeptCause::FailedSave);
+
+        let noted = kept_notices::note(&profile, &notice).unwrap();
+        let after_note = list_keys(&profile);
+        assert!(
+            after_note.iter().any(|k| k.contains("Book (original).pdf")),
+            "{after_note:?}"
+        );
+        assert!(
+            !after_note.iter().any(|k| k.contains("\"version\":")),
+            "note must not ask the drive for file metadata: {after_note:?}"
+        );
+
+        kept_notices::remember_noted(&profile, &notice, &noted).unwrap();
+        let after_remember = list_keys(&profile);
+        assert!(
+            after_remember
+                .iter()
+                .any(|k| k.contains("\"version\":\"file-v2:")),
+            "remember_noted should record the version when the drive answers: {after_remember:?}"
+        );
+        assert_eq!(told(&profile, &book), [(kept, KeptCause::FailedSave)]);
+    }
+
+    // 2. Silent drive: `note` writes locally without waiting, and `remember_noted` finishes bounded.
+    {
+        let (fixture, profile) = listing("listed-note-silent-drive");
+        let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+        let kept =
+            fsio::resolve_destination(&fixture.file("Book (original).pdf", EXTERNAL)).unwrap();
+        let notice = KeptOriginal::new(&book, kept.clone(), KeptCause::FailedSave);
+
+        let dead = super::reach::drills::Dead::new(&kept);
+        let noted = kept_notices::note(&profile, &notice).unwrap();
+        let after_note = list_keys(&profile);
+        assert!(
+            !after_note.iter().any(|k| k.contains("\"version\":")),
+            "{after_note:?}"
+        );
+        kept_notices::remember_noted(&profile, &notice, &noted).unwrap();
+        let after_remember = list_keys(&profile);
+        assert!(
+            !after_remember.iter().any(|k| k.contains("\"version\":")),
+            "{after_remember:?}"
+        );
+        drop(dead);
+        super::reach::drills::next_start(&kept);
+
+        assert_eq!(told(&profile, &book), [(kept, KeptCause::FailedSave)]);
+    }
+}
+
+/// A hidden copy whose metadata cannot be read counts as present: neither a newer keep taking the visible name
+/// nor dismissing that newer notice may retire the earlier receipt.
+#[test]
+fn an_unreadable_hidden_copy_is_not_retired_by_a_later_keep_or_dismissal() {
+    // 1. Cross-platform: hidden path does not answer within the bounded drive check.
+    {
+        let (fixture, profile) = listing("listed-hidden-silent");
+        let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+        let staged = book.with_file_name(".0123456789abcdef.tmp");
+        fs::write(&staged, EXTERNAL).unwrap();
+        hooks::on("kept-listed", || Err(io::Error::other(drill::Forced)));
+        assert!(
+            publication::keep_original_beside(&staged, &book, Some(KeptCause::FailedSave)).is_err()
+        );
+        hooks::clear();
+
+        let dead = super::reach::drills::Dead::new(&staged);
+        let mut doc = fixture.open_from(&book);
+        let kept = save_beside_a_change(&mut doc, &book);
+        hooks::clear();
+        let shown = kept_notices::find(&profile, &book);
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(shown[0].kept, kept);
+        assert_eq!(shown[0].cause, KeptCause::OtherProgram);
+        kept_notices::forget(&profile, &shown[0]).unwrap();
+        drop(dead);
+        super::reach::drills::next_start(&staged);
+
+        kept_notices::begin(&profile);
+        assert_eq!(told(&profile, &book), [(staged, KeptCause::FailedSave)]);
+    }
+
+    // 2. Unix: hidden file exists with unreadable permissions (PermissionDenied on open).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct RestoreMode<'a>(&'a Path);
+        impl Drop for RestoreMode<'_> {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o644));
+            }
+        }
+
+        let (fixture, profile) = listing("listed-hidden-unreadable");
+        let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+        let staged = book.with_file_name(".0123456789abcdef.tmp");
+        fs::write(&staged, EXTERNAL).unwrap();
+        hooks::on("kept-listed", || Err(io::Error::other(drill::Forced)));
+        assert!(
+            publication::keep_original_beside(&staged, &book, Some(KeptCause::FailedSave)).is_err()
+        );
+        hooks::clear();
+
+        let _restore = RestoreMode(&staged);
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&staged).is_ok() {
+            // Running as root: permissions do not block open.
+            return;
+        }
+
+        let mut doc = fixture.open_from(&book);
+        let kept = save_beside_a_change(&mut doc, &book);
+        hooks::clear();
+        let shown = kept_notices::find(&profile, &book);
+        assert_eq!(shown.len(), 2, "{shown:?}");
+        assert!(
+            shown
+                .iter()
+                .any(|it| it.kept == staged && it.cause == KeptCause::FailedSave)
+        );
+        let newer = shown
+            .iter()
+            .find(|it| it.kept == kept && it.cause == KeptCause::OtherProgram)
+            .cloned()
+            .unwrap();
+        kept_notices::forget(&profile, &newer).unwrap();
+        assert_eq!(
+            told(&profile, &book),
+            [(staged.clone(), KeptCause::FailedSave)]
+        );
+        drop(_restore);
+
+        kept_notices::begin(&profile);
+        assert_eq!(told(&profile, &book), [(staged, KeptCause::FailedSave)]);
+    }
+}
+
 /// 0.1.637 gives its notices no receipt. One of them is not about what this app keeps under the name later.
 #[test]
 fn a_notice_of_the_old_app_does_not_dismiss_a_newer_copy_of_the_same_name() {
