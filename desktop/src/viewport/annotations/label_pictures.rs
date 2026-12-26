@@ -206,6 +206,13 @@ impl LabelPictures {
             .is_ok()
     }
 
+    /// Release every picture of the closing reader, even if the next file uses the same IDs.
+    pub(in crate::viewport) fn retire(&mut self) -> impl Iterator<Item = Arc<RenderImage>> + '_ {
+        self.labels
+            .drain()
+            .filter_map(|(_, label)| label.shown.map(|picture| picture.pixels))
+    }
+
     pub(in crate::viewport) fn clear(&mut self) {
         self.labels.clear();
     }
@@ -223,7 +230,10 @@ impl Viewer {
                 let mut painted = doc.into_iter().flat_map(|doc| doc.painted_annotations());
                 painted.any(|entity| entity.identity.id == *id)
             };
-            !selected.contains(id) && !painted()
+            let visible = edits.and_then(|edits| edits.get(id)).is_some_and(|label| {
+                doc.is_some_and(|doc| doc.text.placement(label.page_index as usize + 1).is_some())
+            });
+            !(visible && selected.contains(id) || painted())
         });
         let gone = gone.filter_map(|(_, label)| label.shown);
         self.retired_stand_ins
@@ -269,7 +279,7 @@ impl Viewer {
                 opaque: false,
                 slice,
             };
-            let (path, revision) = (doc.path.clone(), doc.revision.to_string());
+            let (reader, path, revision) = (doc.id, doc.path.clone(), doc.revision.to_string());
             let id = id.clone();
             self.label_pictures
                 .labels
@@ -288,16 +298,25 @@ impl Viewer {
                     size: region.size,
                     pixels: Arc::new(pixels),
                 });
-                let _ = this.update(cx, |viewer, cx| viewer.label_read(&id, picture, cx));
+                let _ = this.update(cx, |viewer, cx| viewer.label_read(reader, &id, picture, cx));
             })
             .detach();
             return;
         }
     }
 
-    fn label_read(&mut self, id: &str, read: Result<Picture, Error>, cx: &mut Context<Self>) {
+    fn label_read(
+        &mut self,
+        reader: u64,
+        id: &str,
+        read: Result<Picture, Error>,
+        cx: &mut Context<Self>,
+    ) {
         self.label_pictures.reading = false;
         cx.notify();
+        if self.document.as_ref().is_none_or(|doc| doc.id != reader) {
+            return;
+        }
         let picture = match read {
             Ok(picture) => picture,
             Err(error) => {
@@ -399,9 +418,18 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(hidden(&view, cx), [""; 0], "the page still shows the label");
 
+        // A previous reader can return the very same annotation ID and geometry.
+        let reader = view.read_with(cx, |viewer, _| viewer.document.as_ref().unwrap().id);
         view.update(cx, |viewer, cx| {
-            let picture = picture(viewer);
-            viewer.label_read(ID, Ok(picture), cx);
+            viewer.label_read(reader.wrapping_sub(1), ID, Ok(picture(viewer)), cx);
+        });
+        assert_eq!(
+            hidden(&view, cx),
+            [""; 0],
+            "a stale answer hid the new label"
+        );
+        view.update(cx, |viewer, cx| {
+            viewer.label_read(reader, ID, Ok(picture(viewer)), cx);
         });
         cx.run_until_parked();
         assert_eq!(
