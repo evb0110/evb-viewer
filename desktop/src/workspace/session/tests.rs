@@ -6872,6 +6872,337 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn search_commands_opens_from_shortcut_and_help_menu_and_filters(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("search-commands");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("doc.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        crate::field::install(cx);
+        crate::shell::commands::bind_keys(cx);
+        let options = test_session(cx);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![page; 2]);
+        window::open(
+            options,
+            vec![Seed::blank(), Seed::opened(Ok(opened))],
+            None,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.update(|window, cx| {
+        window.activate_window();
+        window.draw(cx).clear(cx);
+    });
+    view.run_until_parked();
+
+    let (start_tab, doc_tab) = handle
+        .update(&mut view, |workspace, _, _| {
+            let tabs = workspace.agent_tabs().1;
+            (tabs[0].0.clone(), tabs[1].0.clone())
+        })
+        .unwrap();
+
+    let shortcut = if cfg!(target_os = "macos") {
+        "cmd-shift-p"
+    } else {
+        "ctrl-shift-p"
+    };
+
+    // 1. Shortcut opens command search on a PDF tab, focuses search, and runs a filtered command.
+    handle
+        .update(&mut view, |workspace, window, cx| {
+            workspace.activate_tab(&doc_tab, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let before_continuous = handle
+        .update(&mut view, |w, window, cx| {
+            w.active_viewer()
+                .unwrap()
+                .read(cx)
+                .menu_focus(window, cx)
+                .0
+                .continuous
+        })
+        .unwrap();
+    view.simulate_keystrokes(shortcut);
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        handle
+            .update(&mut view, |w, _, cx| {
+                w.active_viewer()
+                    .unwrap()
+                    .read(cx)
+                    .menu_opened_by("menu", cx)
+            })
+            .unwrap(),
+        "{shortcut} must open command search on a PDF tab"
+    );
+    view.simulate_input("Continuous Scroll");
+    view.run_until_parked();
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert_ne!(
+        handle
+            .update(&mut view, |w, window, cx| {
+                w.active_viewer()
+                    .unwrap()
+                    .read(cx)
+                    .menu_focus(window, cx)
+                    .0
+                    .continuous
+            })
+            .unwrap(),
+        before_continuous,
+        "typing and pressing Enter in command search must run the matched command"
+    );
+
+    // 2. Shortcut also works on the Start tab and toggles closed on a second press.
+    handle
+        .update(&mut view, |workspace, window, cx| {
+            workspace.activate_tab(&start_tab, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.simulate_keystrokes(shortcut);
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        handle
+            .update(&mut view, |w, _, cx| {
+                w.active_viewer()
+                    .unwrap()
+                    .read(cx)
+                    .menu_opened_by("menu", cx)
+            })
+            .unwrap(),
+        "{shortcut} must open command search on the Start tab"
+    );
+    view.simulate_keystrokes(shortcut);
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        !handle
+            .update(&mut view, |w, _, cx| {
+                w.active_viewer().unwrap().read(cx).menu_open(cx)
+            })
+            .unwrap(),
+        "pressing {shortcut} again must close command search"
+    );
+
+    // 3. Help > Search Commands… in the app menu opens command search cleanly without re-entrancy.
+    handle
+        .update(&mut view, |workspace, window, cx| {
+            workspace.activate_tab(&doc_tab, window, cx);
+            let viewer = workspace.active_viewer().cloned().unwrap();
+            viewer.update(cx, |v, cx| {
+                v.app_menu_from(gpui::Bounds::default(), window, cx)
+            });
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.simulate_keystrokes("up"); // Help submenu
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.simulate_keystrokes("right"); // enter Help submenu
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let row = view
+        .debug_bounds("menu-row-Search Commands…")
+        .expect("Search Commands… must appear in Help submenu");
+    view.simulate_click(row.center(), gpui::Modifiers::none());
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        handle
+            .update(&mut view, |w, _, cx| {
+                w.active_viewer()
+                    .unwrap()
+                    .read(cx)
+                    .menu_opened_by("menu", cx)
+            })
+            .unwrap(),
+        "clicking Help > Search Commands… must open command search"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn fullscreen_command_search_paints_filters_and_escape_closes_before_exiting_fullscreen(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("fullscreen-search-commands");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("doc.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        crate::shell::commands::bind_keys(cx);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![page; 3]);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.update(|window, cx| {
+        window.activate_window();
+        window.draw(cx).clear(cx);
+    });
+    view.run_until_parked();
+
+    let shortcut = if cfg!(target_os = "macos") {
+        "cmd-shift-p"
+    } else {
+        "ctrl-shift-p"
+    };
+
+    // Enter fullscreen: toolbar hides completely.
+    view.update(|window, _| window.toggle_fullscreen());
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(view.update(|window, _| window.is_fullscreen()));
+    assert!(view.debug_bounds("reader-toolbar").is_none());
+
+    // Open command search in fullscreen: panel paints inside the window while toolbar stays hidden.
+    let before_continuous = handle
+        .update(&mut view, |w, window, cx| {
+            w.active_viewer()
+                .unwrap()
+                .read(cx)
+                .menu_focus(window, cx)
+                .0
+                .continuous
+        })
+        .unwrap();
+    view.simulate_keystrokes(shortcut);
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        view.debug_bounds("reader-toolbar").is_none(),
+        "fullscreen must not paint a toolbar bar when command search opens"
+    );
+    let panel = view
+        .debug_bounds("menu-rich-panel")
+        .expect("command search panel must actually paint in fullscreen");
+    assert!(
+        view.debug_bounds("menu-search-header").is_some(),
+        "command search input must paint in fullscreen"
+    );
+    let viewport = view.update(|window, _| window.viewport_size());
+    assert!(
+        panel.top() >= gpui::px(0.)
+            && panel.left() >= gpui::px(0.)
+            && panel.right() <= viewport.width + gpui::px(1.),
+        "fullscreen command search panel ({panel:?}) must stay within viewport ({viewport:?})"
+    );
+
+    // Filter and run a command from fullscreen command search.
+    view.simulate_input("Continuous Scroll");
+    view.run_until_parked();
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(view.debug_bounds("menu-rich-panel").is_none());
+    assert!(view.update(|window, _| window.is_fullscreen()));
+    assert_ne!(
+        handle
+            .update(&mut view, |w, window, cx| {
+                w.active_viewer()
+                    .unwrap()
+                    .read(cx)
+                    .menu_focus(window, cx)
+                    .0
+                    .continuous
+            })
+            .unwrap(),
+        before_continuous
+    );
+
+    // Re-open command search in fullscreen: first Escape closes the menu without leaving
+    // fullscreen and returns keyboard focus to the reader (not trapped).
+    view.simulate_keystrokes(shortcut);
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(view.debug_bounds("menu-rich-panel").is_some());
+
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        view.debug_bounds("menu-rich-panel").is_none(),
+        "Escape must close fullscreen command search"
+    );
+    assert!(
+        view.update(|window, _| window.is_fullscreen()),
+        "first Escape must close command search before exiting fullscreen"
+    );
+
+    // Reading keys work immediately (keyboard focus is NOT trapped in an unmounted field).
+    let had_prev_before = handle
+        .update(&mut view, |w, window, cx| {
+            w.active_viewer()
+                .unwrap()
+                .read(cx)
+                .menu_focus(window, cx)
+                .0
+                .has_previous_page
+        })
+        .unwrap();
+    assert!(!had_prev_before, "document must start on page 1");
+    view.simulate_keystrokes("pagedown");
+    view.run_until_parked();
+    let has_prev_after = handle
+        .update(&mut view, |w, window, cx| {
+            w.active_viewer()
+                .unwrap()
+                .read(cx)
+                .menu_focus(window, cx)
+                .0
+                .has_previous_page
+        })
+        .unwrap();
+    assert!(
+        has_prev_after,
+        "reader PageDown key must advance past page 1 after closing fullscreen command search"
+    );
+
+    // Second Escape (with menu closed) exits fullscreen as expected.
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert!(
+        !view.update(|window, _| window.is_fullscreen()),
+        "second Escape with no open menu must leave fullscreen"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A menu's Settings, Combine Files and Task Manager open beside the document, never over it.
 #[gpui::test]
 fn a_tool_page_opens_beside_the_document(cx: &mut gpui::TestAppContext) {

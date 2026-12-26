@@ -110,7 +110,11 @@ impl Entity {
     /// The imported FreeText appearance belongs to the values it came
     /// with. Removing it in the command lets Undo restore it with them.
     fn patch(&mut self, fields: Map<String, Value>) {
-        if self.kind == Kind::TextBox && !fields.is_empty() {
+        if self.kind == Kind::TextBox
+            && fields
+                .iter()
+                .any(|(key, value)| !super::semantic::keeps_label_paint(self, key, value))
+        {
             self.fields.remove("recoveryData");
         }
         if fields.contains_key("image") {
@@ -541,7 +545,9 @@ fn merge_reread(current: &Entity, parsed: &Entity, base: Option<&SavedEntry>) ->
         current.image_data.clone()
     };
     merged.detach_image_data();
-    if merged.kind == Kind::TextBox && !super::semantic::same_entity(&merged, parsed) {
+    if merged.kind == Kind::TextBox
+        && !super::semantic::Snapshot::from_entity(parsed).matches_label_paint(&merged, None)
+    {
         merged.fields.remove("recoveryData");
     }
     merged

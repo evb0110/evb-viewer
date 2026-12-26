@@ -547,7 +547,7 @@ fn copy_version(
     room: fn(&Path, u64) -> bool,
     wanted: impl Fn() -> bool,
 ) -> Result<bool, Error> {
-    use std::io::{Read, Write};
+    use std::io::Read;
     /// How much waits for the disk at once: a close and other programs wait no longer than that.
     const SYNC_BYTES: usize = 16 << 20;
     let mut source = File::open(source)?;
@@ -556,9 +556,13 @@ fn copy_version(
             .is_ok_and(|fact| store::witness::is_version(&fact, baseline))
     };
     let folder = target.parent().unwrap_or(target);
-    if !same(&source) || !room(folder, source.metadata()?.len()) {
+    if !same(&source) {
         return Ok(false);
     }
+    let mut left = source.metadata()?.len();
+    let Some(mut space) = store::CopySpace::reserve(folder, left, room) else {
+        return Ok(false);
+    };
     let mut target = File::create_new(target)?;
     let mut buffer = vec![0; 1 << 20];
     let mut unsynced = 0;
@@ -570,15 +574,22 @@ fn copy_version(
         if read == 0 {
             break;
         }
-        target.write_all(&buffer[..read])?;
+        let Some(remaining) = left.checked_sub(read as u64) else {
+            return Ok(false);
+        };
+        left = remaining;
+        space.write(&mut target, &buffer[..read])?;
         unsynced += read;
         if unsynced >= SYNC_BYTES {
             store::fsio::sync_file(&target)?;
+            if !space.fits(folder, room) {
+                return Ok(false);
+            }
             unsynced = 0;
         }
     }
     store::fsio::sync_file(&target)?;
-    Ok(same(&source))
+    Ok(left == 0 && same(&source))
 }
 
 /// A fingerprint of the pages `page` finds: edits fit another version of the file while it is the same.
@@ -2426,16 +2437,12 @@ impl PilotEdit {
             let mut note = Arc::unwrap_or_clone(draft.base);
             // Finishing a recovered editor writes the text again, also after its box was removed.
             note.deleted = false;
-            let same = crate::history::semantic::same_field;
-            let changed = !same(
-                note.kind,
-                "text",
-                note.fields.get("text"),
-                Some(&Value::String(draft.text.clone())),
-            ) || draft
-                .style
-                .iter()
-                .any(|(key, value)| !same(note.kind, key, note.fields.get(key), Some(value)));
+            let keeps_paint = crate::history::semantic::keeps_label_paint;
+            let changed = !keeps_paint(&note, "text", &Value::String(draft.text.clone()))
+                || draft
+                    .style
+                    .iter()
+                    .any(|(key, value)| !keeps_paint(&note, key, value));
             if changed {
                 note.fields.remove("recoveryData");
             }

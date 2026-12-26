@@ -399,7 +399,8 @@ impl SharedDocument {
     ) {
         if let Some(edits) = &mut self.edits {
             edits.ocr_adopted(adopted);
-            self.working = edits.working().map(Arc::new);
+            let projection = edits.projection();
+            self.adopt_projection(projection);
         }
         self.advance_generation(None);
         self.drafts.stored = None;

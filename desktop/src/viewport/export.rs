@@ -319,6 +319,9 @@ impl Viewer {
                         return None;
                     }
                 };
+                if !viewer.targets_current(generation, cx) {
+                    return None;
+                }
                 viewer.export.running = Some((Running::Docx(stop.clone()), 0, selected_count));
                 viewer.export.outcome = None;
                 viewer
@@ -1080,8 +1083,18 @@ impl Viewer {
         if shared.saving
             || shared.paging
             || shared.correcting
+            || shared.ocr.applying()
             || self.reopening()
             || self.shown_generation() != shared.generation
+        {
+            return None;
+        }
+        let (grant, lease) = view.revision_authority();
+        if shared
+            .lease()
+            .as_ref()
+            .map(|working| working.path.as_path())
+            != lease.as_ref().map(|held| held.path.as_path())
         {
             return None;
         }
@@ -1090,9 +1103,9 @@ impl Viewer {
             super::Source::Djvu(djvu) => Some(djvu.components.clone()),
         };
         Some(output::Source {
-            grant: view.grant.clone(),
+            grant,
             destination: shared.destination(),
-            lease: shared.lease(),
+            lease,
             edits: None,
             total: view.pages.len() as u32,
             owner: shared.key,
@@ -1105,8 +1118,8 @@ impl Viewer {
     }
 
     #[cfg(test)]
-    pub(crate) fn has_output_source_for_test(&self, cx: &gpui::App) -> bool {
-        self.output_source(cx).is_some()
+    pub(crate) fn output_source_for_test(&self, cx: &gpui::App) -> Option<output::Source> {
+        self.output_source(cx)
     }
 
     pub(super) fn output_source(&self, cx: &gpui::App) -> Option<output::Source> {
@@ -1166,6 +1179,9 @@ impl Viewer {
                             .shared()
                             .is_some_and(|s| s.read(cx).key == source.owner) =>
                     {
+                        if !viewer.targets_current(generation, cx) {
+                            return;
+                        }
                         // The conversion dialog takes the keys, unless the
                         // reader has moved elsewhere while choosing.
                         if request.format == output::Format::Pdf && window.focused(cx) == previous {
@@ -2219,6 +2235,562 @@ mod tests {
         );
         assert!(suggested.ends_with(".docx"));
         assert!(suggested.starts_with("ט"));
+    }
+
+    struct ResetStoreDisk {
+        no_clone: bool,
+        room: Option<bool>,
+    }
+    impl ResetStoreDisk {
+        fn set(no_clone: bool, room: Option<bool>) -> Self {
+            Self {
+                no_clone: crate::store::fsio::NO_CLONE.replace(no_clone),
+                room: crate::store::ROOM.replace(room),
+            }
+        }
+    }
+    impl Drop for ResetStoreDisk {
+        fn drop(&mut self) {
+            crate::store::fsio::NO_CLONE.set(self.no_clone);
+            crate::store::ROOM.set(self.room);
+        }
+    }
+
+    /// Real `Viewer` + `SharedDocument` + `Store` fixture for snapshot tests, optionally opened
+    /// through a linked folder (symlink).
+    fn open_store_viewer<'a>(
+        root: &Path,
+        open_path: PathBuf,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        gpui::Entity<crate::workspace::document::SharedDocument>,
+        gpui::Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        use crate::pilot_edit::PilotEdit;
+        use crate::viewport::TabSeed;
+        use crate::workspace::document::SharedDocument;
+        use crate::workspace::session::{Session, tests::test_session};
+        use std::sync::Arc;
+
+        let store = crate::store::Store::open(&root.join("store")).unwrap();
+        let revision = crate::engine::file_revision(&open_path).unwrap();
+        let mut edits = PilotEdit::new(open_path.clone(), Some(store.clone()));
+        edits.import(vec![], &revision).unwrap();
+        edits.remember_content(1024 * 1024);
+        let options = cx.update(|cx| {
+            let options = test_session(cx);
+            cx.global_mut::<Session>().store = Some(store);
+            options
+        });
+        let (shared, viewer, cx) = {
+            let mut out_shared = None;
+            let (viewer, cx) = cx.add_window_view(|window, cx| {
+                let shared = cx.new(|cx| {
+                    let mut doc = SharedDocument::new(open_path.clone(), revision, Some(edits), cx);
+                    doc.set_pages(Arc::from([crate::viewport::tab::tests::PAGE]));
+                    doc.enable_draft_persistence_for_test();
+                    doc
+                });
+                let opened = cx
+                    .global::<Session>()
+                    .readers
+                    .inert_pdf(open_path.clone(), crate::viewport::tab::tests::PAGE);
+                let seed = TabSeed {
+                    tab_id: Some("tab-export".into()),
+                    initial: Some(Ok(opened)),
+                    shared: Some(shared.clone()),
+                    ..Default::default()
+                };
+                out_shared = Some(shared);
+                Viewer::tab(options, seed, window, cx)
+            });
+            (out_shared.unwrap(), viewer, cx)
+        };
+        cx.run_until_parked();
+        (shared, viewer, cx)
+    }
+
+    fn review_page() -> crate::ocr::review::Page {
+        crate::ocr::review::Page {
+            number: 1,
+            text: "Helo Wold".into(),
+            incomplete: false,
+            layout: None,
+            word_map: None,
+            digest: "reading".into(),
+        }
+    }
+
+    /// Real output snapshots after the first correction, a byte-changing revision, Undo to the
+    /// original, Save in between, and Undo back to the original after Save: tested with and
+    /// without cloning, and both directly and through a linked folder.
+    #[gpui::test]
+    fn output_snapshot_after_first_correction_undo_and_save(cx: &mut gpui::TestAppContext) {
+        use crate::history::ledger::Direction;
+        use crate::ocr::review::Choice;
+        use crate::pilot_edit::{NoteDrafts, Step};
+        use crate::viewport::TabSeed;
+        use crate::workspace::document::FailedSave;
+        use crate::workspace::session::Session;
+        use std::sync::Arc;
+
+        let link_modes: &[bool] = if cfg!(unix) { &[false, true] } else { &[false] };
+        let page = review_page();
+        let mut original = crate::whiteboard::build_blank_pdf(1);
+        original.extend_from_slice(b"\n% original-v1\n");
+        let mut revised = crate::whiteboard::build_blank_pdf(1);
+        revised.extend_from_slice(b"\n% revised-v2\n");
+
+        for &(no_clone, expect_r1) in &[(false, true), (true, true), (true, false)] {
+            for &linked_folder in link_modes {
+                let _disk = ResetStoreDisk::set(no_clone, Some(expect_r1));
+                let tag = format!("export-matrix-nc{no_clone}-r1{expect_r1}-link{linked_folder}");
+                let base = crate::store::testing::scratch(&tag);
+                let folder = base.join("folder");
+                fs::create_dir(&folder).unwrap();
+                let real_book = folder.join("Book.pdf");
+                fs::write(&real_book, &original).unwrap();
+                let open_path = if linked_folder {
+                    #[cfg(unix)]
+                    {
+                        let link = base.join("link");
+                        std::os::unix::fs::symlink(&folder, &link).unwrap();
+                        link.join("Book.pdf")
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        real_book.clone()
+                    }
+                } else {
+                    real_book.clone()
+                };
+
+                let (shared, viewer, view) = open_store_viewer(&base, open_path, cx);
+
+                // 1. First correction (review draft) creates the store directory (cloned on APFS
+                // or copied by keep_copy when NO_CLONE is set). Both the pane and a split clone
+                // produce real snapshots of the exact bytes on screen.
+                view.update(|_, cx| {
+                    shared.update(cx, |doc, cx| {
+                        doc.edit_review(
+                            &page,
+                            |draft| draft.edit(0, "Help".into(), Choice::Auto),
+                            cx,
+                        );
+                    });
+                });
+                view.run_until_parked();
+                let dir_id = view.update(|_, cx| {
+                    shared
+                        .read(cx)
+                        .directory()
+                        .expect("first correction must persist a store directory")
+                });
+                let r1_on_disk = base
+                    .join("store")
+                    .join("documents")
+                    .join(&dir_id)
+                    .join("r1.pdf");
+                assert_eq!(
+                    r1_on_disk.is_file(),
+                    expect_r1,
+                    "{tag}: unexpected r1.pdf presence after first correction"
+                );
+                view.update(|window, cx| {
+                    let source = viewer
+                        .read(cx)
+                        .output_source_for_test(cx)
+                        .expect("source after first correction");
+                    assert!(source.lease.is_none());
+                    assert_eq!(source.snapshot_bytes_for_test().unwrap(), original, "{tag}");
+
+                    let split_opened = viewer.read(cx).opened_clone().expect("opened clone");
+                    let seed = TabSeed {
+                        initial: Some(Ok(split_opened)),
+                        shared: Some(shared.clone()),
+                        ..Default::default()
+                    };
+                    let split = cx.new(|cx| {
+                        Viewer::tab(
+                            crate::viewport::tab::tests::test_options(),
+                            seed,
+                            window,
+                            cx,
+                        )
+                    });
+                    let split_source = split
+                        .read(cx)
+                        .output_source_for_test(cx)
+                        .expect("split source after first correction");
+                    assert_eq!(
+                        split_source.snapshot_bytes_for_test().unwrap(),
+                        original,
+                        "{tag}"
+                    );
+                });
+
+                // Helper: register an inert reader for the current view_path so reopen completes
+                // without an external evb-engine process, keeping the real grant + lease pairing.
+                // Return the `Opened` handle so the weak entry stays alive until reopen claims it.
+                let register_inert =
+                    |view: &mut gpui::VisualTestContext| -> (PathBuf, crate::viewport::Opened) {
+                        view.update(|_, cx| {
+                            let path = shared.read(cx).view_path();
+                            let held = cx
+                                .global::<Session>()
+                                .readers
+                                .inert_pdf(path.clone(), crate::viewport::tab::tests::PAGE);
+                            (path, held)
+                        })
+                    };
+
+                // 2. Apply a byte-changing revision (r2.pdf). While reopen is paused, print/export
+                // refuses so older bytes are never exported; after reopen it snapshots r2.pdf.
+                let candidate = base.join("revised.pdf");
+                fs::write(&candidate, &revised).unwrap();
+                let gate = view.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+                let (mut edits, revision) = view.update(|_, cx| {
+                    let doc = shared.read(cx);
+                    let rev = viewer
+                        .read(cx)
+                        .document
+                        .as_ref()
+                        .unwrap()
+                        .revision
+                        .to_string();
+                    (doc.edits.clone().unwrap(), rev)
+                });
+                let basis = edits.ocr_basis().unwrap();
+                let adopted = edits
+                    .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
+                    .unwrap();
+                edits.ocr_adopted(adopted);
+                view.update(|_, cx| {
+                    shared.update(cx, |doc, cx| doc.set_edits("tab-export", edits, cx));
+                });
+                let (r2_path, _hold_r2) = register_inert(view);
+                // Reopen is gated in flight: no older bytes may be exported.
+                view.update(|_, cx| {
+                    assert!(
+                        viewer.read(cx).output_source_for_test(cx).is_none(),
+                        "{tag}: must refuse while reopening r2"
+                    );
+                });
+                gate.send(Ok(())).unwrap();
+                view.run_until_parked();
+                drop(_hold_r2);
+                view.update(|_, cx| {
+                    let source = viewer
+                        .read(cx)
+                        .output_source_for_test(cx)
+                        .expect("source on r2");
+                    assert_eq!(source.grant.path, r2_path, "{tag}");
+                    assert_eq!(
+                        source.lease.as_ref().map(|lease| &lease.path),
+                        Some(&r2_path),
+                        "{tag}"
+                    );
+                    assert_eq!(source.snapshot_bytes_for_test().unwrap(), revised, "{tag}");
+                });
+
+                // Helper: run one real Undo or Redo file step and let the viewer reopen it.
+                let run_file_step = |direction: Direction, view: &mut gpui::VisualTestContext| {
+                    let task = view.update(|_, cx| {
+                        shared.update(cx, |doc, cx| {
+                            let step = doc
+                                .edits
+                                .as_mut()
+                                .unwrap()
+                                .begin_step(direction, false)
+                                .unwrap();
+                            let Step::File(ticket) = step else {
+                                panic!("expected file step for {direction:?}");
+                            };
+                            doc.run_step(*ticket, None, cx).unwrap()
+                        })
+                    });
+                    let gate = view.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+                    view.run_until_parked();
+                    assert!(
+                        futures::FutureExt::now_or_never(task)
+                            .expect("step finished")
+                            .is_ok()
+                    );
+                    let (next_path, _hold_next) = register_inert(view);
+                    view.update(|_, cx| {
+                        assert!(
+                            viewer.read(cx).output_source_for_test(cx).is_none(),
+                            "{tag}: must refuse before reopen after {direction:?}"
+                        );
+                    });
+                    gate.send(Ok(())).unwrap();
+                    view.run_until_parked();
+                    drop(_hold_next);
+                    next_path
+                };
+
+                // 3. Undo to the original (before Save): snapshots original bytes with no lease.
+                let undone_path = run_file_step(Direction::Undo, view);
+                view.update(|_, cx| {
+                    let source = viewer
+                        .read(cx)
+                        .output_source_for_test(cx)
+                        .expect("source after undo to original");
+                    assert_eq!(source.grant.path, undone_path, "{tag}");
+                    assert!(source.lease.is_none(), "{tag}");
+                    assert_eq!(source.snapshot_bytes_for_test().unwrap(), original, "{tag}");
+                });
+
+                // 4. Redo to r2.pdf, then Save in between: snapshots saved bytes with no lease.
+                let redone_path = run_file_step(Direction::Redo, view);
+                assert_eq!(redone_path, r2_path);
+                let ticket = view.update(|_, cx| {
+                    let rev = viewer
+                        .read(cx)
+                        .document
+                        .as_ref()
+                        .unwrap()
+                        .revision
+                        .to_string();
+                    shared.update(cx, |doc, cx| {
+                        doc.begin_save(
+                            FailedSave::Save,
+                            &rev,
+                            Arc::from([crate::viewport::tab::tests::PAGE]),
+                            cx,
+                        )
+                        .unwrap()
+                        .unwrap()
+                    })
+                });
+                let done = ticket.run();
+                let gate = view.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+                view.update(|_, cx| {
+                    shared.update(cx, |doc, cx| {
+                        assert_eq!(
+                            doc.finish_save(done, cx).unwrap(),
+                            crate::pilot_edit::Saved::Done
+                        );
+                    });
+                });
+                let (saved_path, _hold_saved) = register_inert(view);
+                gate.send(Ok(())).unwrap();
+                view.run_until_parked();
+                drop(_hold_saved);
+                assert_eq!(fs::read(&real_book).unwrap(), revised, "{tag}");
+                view.update(|_, cx| {
+                    let source = viewer
+                        .read(cx)
+                        .output_source_for_test(cx)
+                        .expect("source after save");
+                    assert_eq!(source.grant.path, saved_path, "{tag}");
+                    assert!(source.lease.is_none(), "{tag}");
+                    assert_eq!(source.snapshot_bytes_for_test().unwrap(), revised, "{tag}");
+                });
+
+                // 5. Undo to the original AFTER Save: destination holds `revised`, so the view
+                // reopens leased `r1.pdf` and snapshots the exact original pre-Save bytes.
+                let r1_after_save = run_file_step(Direction::Undo, view);
+                view.update(|_, cx| {
+                    let source = viewer
+                        .read(cx)
+                        .output_source_for_test(cx)
+                        .expect("source after post-save undo");
+                    assert_eq!(source.grant.path, r1_after_save, "{tag}");
+                    assert_eq!(
+                        source.lease.as_ref().map(|lease| &lease.path),
+                        Some(&r1_after_save),
+                        "{tag}"
+                    );
+                    assert_eq!(source.snapshot_bytes_for_test().unwrap(), original, "{tag}");
+                });
+
+                let _ = fs::remove_dir_all(base);
+            }
+        }
+    }
+
+    /// If the original file moves away before the first correction, the first draft creates a
+    /// leased working copy (`r1.pdf`). The pane reopens `r1.pdf` and snapshots it cleanly instead
+    /// of joining the old reader grant with the new working lease.
+    #[gpui::test]
+    fn first_draft_after_external_move_reopens_working_copy_and_snapshots_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ocr::review::Choice;
+        use crate::workspace::session::Session;
+
+        let link_modes: &[bool] = if cfg!(unix) { &[false, true] } else { &[false] };
+        let page = review_page();
+        let mut original = crate::whiteboard::build_blank_pdf(1);
+        original.extend_from_slice(b"\n% moved-original\n");
+
+        for &linked_folder in link_modes {
+            let tag = format!("first-draft-moved-link{linked_folder}");
+            let base = crate::store::testing::scratch(&tag);
+            let folder = base.join("folder");
+            fs::create_dir(&folder).unwrap();
+            let real_book = folder.join("Book.pdf");
+            fs::write(&real_book, &original).unwrap();
+            let open_path = if linked_folder {
+                #[cfg(unix)]
+                {
+                    let link = base.join("link");
+                    std::os::unix::fs::symlink(&folder, &link).unwrap();
+                    link.join("Book.pdf")
+                }
+                #[cfg(not(unix))]
+                {
+                    real_book.clone()
+                }
+            } else {
+                real_book.clone()
+            };
+
+            let (shared, viewer, view) = open_store_viewer(&base, open_path, cx);
+            // Move the file away before the first correction.
+            fs::rename(&real_book, folder.join("Renamed.pdf")).unwrap();
+
+            // Pause reopen so we can register the inert reader for the newly created r1.pdf.
+            let gate = view.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+            view.update(|_, cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.edit_review(
+                        &page,
+                        |draft| draft.edit(0, "Help".into(), Choice::Auto),
+                        cx,
+                    );
+                });
+            });
+            view.run_until_parked();
+
+            // Before reopen finishes, SharedDocument owns r1.pdf and print/export is refused.
+            let (r1_path, _hold_r1) = view.update(|_, cx| {
+                let doc = shared.read(cx);
+                assert_eq!(doc.generation, 1, "{tag}");
+                let lease = doc.lease().expect("r1 working lease");
+                assert!(
+                    viewer.read(cx).output_source_for_test(cx).is_none(),
+                    "{tag}: must refuse while view still holds the old grant"
+                );
+                let held = cx
+                    .global::<Session>()
+                    .readers
+                    .inert_pdf(lease.path.clone(), crate::viewport::tab::tests::PAGE);
+                (lease.path.clone(), held)
+            });
+
+            gate.send(Ok(())).unwrap();
+            view.run_until_parked();
+            drop(_hold_r1);
+
+            // After reopen, grant and lease come from the reopened reader revision and snapshot ok.
+            view.update(|_, cx| {
+                let source = viewer
+                    .read(cx)
+                    .output_source_for_test(cx)
+                    .expect("source after reopen on r1");
+                assert_eq!(source.grant.path, r1_path, "{tag}");
+                assert_eq!(
+                    source.lease.as_ref().map(|lease| &lease.path),
+                    Some(&r1_path),
+                    "{tag}"
+                );
+                assert_eq!(source.snapshot_bytes_for_test().unwrap(), original, "{tag}");
+            });
+
+            let _ = fs::remove_dir_all(base);
+        }
+    }
+
+    /// Print and export never read older bytes than the reader sees: refused while OCR applies,
+    /// while a reopen failed or lags behind `shared.lease()`, and when newer bytes arrive while
+    /// an export file picker is open.
+    #[gpui::test]
+    fn never_prints_or_exports_older_bytes_than_the_reader_sees(cx: &mut gpui::TestAppContext) {
+        use crate::ocr::session::Status as OcrStatus;
+        use crate::store::directory::{DocumentDirectory, Init, Name, Source as DirSource};
+        use std::sync::Arc;
+
+        let base = crate::store::testing::scratch("never-export-older");
+        let book = base.join("Book.pdf");
+        fs::write(&book, b"%PDF-1.4\n% v1\n").unwrap();
+        let (shared, viewer, view) = open_store_viewer(&base, book, cx);
+
+        // 1. Refused while OCR is applying its committed result.
+        view.update(|_, cx| {
+            shared.update(cx, |doc, _| doc.ocr.status = OcrStatus::Applying);
+            assert!(viewer.read(cx).output_source_for_test(cx).is_none());
+            shared.update(cx, |doc, _| doc.ocr.status = OcrStatus::Idle);
+            assert!(viewer.read(cx).output_source_for_test(cx).is_some());
+        });
+
+        // 2. Refused if shared holds a working lease different from the viewer's own lease,
+        // even if generation matches (never join old view.grant with new shared.lease).
+        let extra_store = crate::store::Store::open(&base.join("extra-store")).unwrap();
+        let extra_dir = DocumentDirectory::create(
+            &extra_store,
+            Name::File("Book.pdf"),
+            None,
+            Init::Source {
+                source: DirSource::Bytes(b"%PDF-1.4\n% newer\n"),
+                imported: false,
+                open_only: false,
+                destination: None,
+            },
+        )
+        .unwrap();
+        let newer_lease = Arc::new(extra_dir.lease_current().unwrap());
+        view.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                doc.set_working_for_test(Some(newer_lease.clone()))
+            });
+            assert!(viewer.read(cx).output_source_for_test(cx).is_none());
+            shared.update(cx, |doc, _| doc.set_working_for_test(None));
+            assert!(viewer.read(cx).output_source_for_test(cx).is_some());
+        });
+
+        // 3. Refused if the document advances generation while choose_output or export_docx_pages
+        // waits on the file picker.
+        for (name, format) in [
+            ("stale.docx", None),
+            ("stale.png", Some(output::Format::Png)),
+        ] {
+            let out_path = base.join(name);
+            view.update(|window, cx| {
+                viewer.update(cx, |viewer, cx| {
+                    let generation = viewer.shown_generation();
+                    match format {
+                        None => viewer.export_docx_pages(vec![1], generation, cx),
+                        Some(format) => {
+                            let request = output::Export {
+                                format,
+                                pages: vec![1],
+                                conversion: Default::default(),
+                                bookmarks: false,
+                            };
+                            viewer.choose_output(request, generation, window, cx);
+                        }
+                    }
+                });
+                // Simulate newer bytes landing while the picker is open.
+                shared.update(cx, |doc, _| doc.generation += 1);
+            });
+            view.simulate_new_path_selection(|_| Some(out_path.clone()));
+            view.run_until_parked();
+            view.update(|_, cx| {
+                let viewer = viewer.read(cx);
+                assert!(!viewer.exporting(), "{name}: stale picker must not start");
+            });
+            assert!(!out_path.exists(), "{name}: must write nothing");
+            view.update(|_, cx| {
+                let generation = shared.read(cx).generation;
+                viewer.update(cx, |viewer, _| viewer.finish_reopen_for_test(generation));
+            });
+        }
+
+        let _ = fs::remove_dir_all(base);
     }
 }
 

@@ -9,8 +9,8 @@ use super::{
     mcp::{DIALOG, PASSIVE, VISUAL},
     scope::Turn,
     workspace::{
-        Command, Failure, Guard, Kind, Outcome, PaneView, SearchWindow, TabView, Workspace,
-        WorkspaceView,
+        Command, Failure, Guard, Kind, Outcome, PageTextRead, PaneView, SearchWindow, TabView,
+        Workspace, WorkspaceView,
     },
 };
 use crate::{
@@ -489,10 +489,27 @@ impl Bridge {
     }
 }
 
-/// The text of one page from the engine's text query, in reading order.
-fn page_text(data: &serde_json::Value) -> String {
+/// The text and completeness status of one page from the engine's text query.
+fn parse_page_text(page: u64, data: Option<&serde_json::Value>) -> PageTextRead {
+    let Some(content) = data
+        .filter(|d| d.get("kind").and_then(Value::as_str) != Some("unsupported"))
+        .and_then(|d| d.get("content"))
+        .and_then(Value::as_object)
+    else {
+        return PageTextRead {
+            page,
+            text: String::new(),
+            text_unavailable: true,
+            incomplete_text: false,
+        };
+    };
     let mut text = String::new();
-    for item in data["content"]["items"].as_array().into_iter().flatten() {
+    for item in content
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         if let Some(s) = item["str"].as_str() {
             text.push_str(s);
         }
@@ -500,7 +517,21 @@ fn page_text(data: &serde_json::Value) -> String {
             text.push('\n');
         }
     }
-    text
+    let has_unmapped = content
+        .get("hasUnmappedText")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let text_unavailable = has_unmapped && text.trim().is_empty();
+    PageTextRead {
+        page,
+        text,
+        text_unavailable,
+        incomplete_text: has_unmapped && !text_unavailable,
+    }
+}
+
+fn has_readable_page_content(data: &serde_json::Value) -> bool {
+    !parse_page_text(0, Some(data)).text_unavailable
 }
 
 impl Workspace for Bridge {
@@ -579,7 +610,7 @@ impl Workspace for Bridge {
         tab: &TabView,
         pages: &[u64],
         cancel: &Cancel,
-    ) -> Result<Vec<(u64, String)>, String> {
+    ) -> Result<Vec<PageTextRead>, String> {
         self.read(tab, cancel, |path, revision| {
             read_pages_from_file(path, revision, pages, cancel)
         })
@@ -698,7 +729,7 @@ fn read_pages_from_file(
     revision: String,
     pages: &[u64],
     cancel: &Cancel,
-) -> Result<Vec<(u64, String)>, String> {
+) -> Result<Vec<PageTextRead>, String> {
     let mut reader = open_reader(path, revision, cancel)?;
     let mut out = Vec::new();
     for (generation, page) in pages.iter().enumerate() {
@@ -706,14 +737,14 @@ fn read_pages_from_file(
             let _ = reader.close();
             return Err("MCP HTTP request was aborted.".into());
         }
-        let text = match page_data(&mut reader, generation as u64 + 1, *page, cancel) {
-            Ok(data) => data.map(|data| page_text(&data)).unwrap_or_default(),
+        let read = match page_data(&mut reader, generation as u64 + 1, *page, cancel) {
+            Ok(data) => parse_page_text(*page, data.as_ref()),
             Err(error) => {
                 let _ = reader.close();
                 return Err(error);
             }
         };
-        out.push((*page, text));
+        out.push(read);
     }
     let _ = reader.close();
     Ok(out)
@@ -728,7 +759,9 @@ fn read_page_data_from_file(
     let mut reader = open_reader(path, revision, cancel)?;
     let data = page_data(&mut reader, 1, page, cancel);
     let _ = reader.close();
-    data?.ok_or_else(|| format!("Page {page} has no readable text."))
+    data?
+        .filter(has_readable_page_content)
+        .ok_or_else(|| format!("Page {page} has no readable text."))
 }
 
 fn run_search(
@@ -749,6 +782,7 @@ fn run_search(
     let mut generation = 0u64;
     let mut total_available = 0;
     let mut search_truncated = false;
+    let mut coverage = None;
     loop {
         generation += 1;
         worker.query(crate::search::Request {
@@ -779,6 +813,9 @@ fn run_search(
                 Err(_) => std::thread::sleep(Duration::from_millis(20)),
             }
         };
+        if window.coverage.is_some() {
+            coverage = window.coverage;
+        }
         let window_len = window.results.len();
         let mut past_scope = false;
         for hit in window.results {
@@ -811,6 +848,7 @@ fn run_search(
         results,
         total_available,
         truncated: search_truncated,
+        coverage,
     })
 }
 
@@ -916,11 +954,76 @@ mod tests {
     use crate::{pilot_edit::Committed, session::Session};
 
     #[test]
-    fn page_text_keeps_engine_order_and_line_ends() {
+    fn parse_page_text_keeps_order_and_flags_unsupported_or_unmapped_pages() {
         let data = serde_json::json!({"content": {"items": [
             {"str": "Ab", "hasEOL": false}, {"str": "laut", "hasEOL": true}, {"type": "beginMarkedContent"},
             {"str": "Zweite", "hasEOL": false}]}});
-        assert_eq!(super::page_text(&data), "Ablaut\nZweite");
+        assert_eq!(
+            super::parse_page_text(1, Some(&data)),
+            PageTextRead {
+                page: 1,
+                text: "Ablaut\nZweite".into(),
+                text_unavailable: false,
+                incomplete_text: false,
+            }
+        );
+
+        let unsupported = serde_json::json!({"kind": "unsupported"});
+        assert_eq!(
+            super::parse_page_text(2, Some(&unsupported)),
+            PageTextRead {
+                page: 2,
+                text: String::new(),
+                text_unavailable: true,
+                incomplete_text: false,
+            }
+        );
+        assert!(!super::has_readable_page_content(&unsupported));
+
+        let unmapped = serde_json::json!({"kind": "text", "content": {
+            "items": [{"str": "Partial", "hasEOL": false}],
+            "hasUnmappedText": true
+        }});
+        assert_eq!(
+            super::parse_page_text(3, Some(&unmapped)),
+            PageTextRead {
+                page: 3,
+                text: "Partial".into(),
+                text_unavailable: false,
+                incomplete_text: true,
+            }
+        );
+        assert!(super::has_readable_page_content(&unmapped));
+
+        let all_unmapped_empty = serde_json::json!({"kind": "text", "content": {
+            "items": [{"str": "  ", "hasEOL": true}],
+            "hasUnmappedText": true
+        }});
+        assert_eq!(
+            super::parse_page_text(4, Some(&all_unmapped_empty)),
+            PageTextRead {
+                page: 4,
+                text: "  \n".into(),
+                text_unavailable: true,
+                incomplete_text: false,
+            }
+        );
+        assert!(!super::has_readable_page_content(&all_unmapped_empty));
+
+        let blank_readable = serde_json::json!({"kind": "text", "content": {
+            "items": [],
+            "hasUnmappedText": false
+        }});
+        assert_eq!(
+            super::parse_page_text(5, Some(&blank_readable)),
+            PageTextRead {
+                page: 5,
+                text: String::new(),
+                text_unavailable: false,
+                incomplete_text: false,
+            }
+        );
+        assert!(super::has_readable_page_content(&blank_readable));
     }
 
     #[test]
@@ -1012,23 +1115,31 @@ mod tests {
         let pages = read_pages_from_file(fixture.clone(), revision.clone(), &[1, 2], &cancel)
             .expect("real engine should read pages 1 and 2");
         assert_eq!(pages.len(), 2);
-        assert_eq!(pages[0].0, 1);
+        assert_eq!(pages[0].page, 1);
+        assert!(!pages[0].text_unavailable);
         assert!(
-            pages[0].1.contains("Packaged smoke searchable text page 1"),
+            pages[0]
+                .text
+                .contains("Packaged smoke searchable text page 1"),
             "first page read must not be blank: {:?}",
-            pages[0].1
+            pages[0].text
         );
-        assert_eq!(pages[1].0, 2);
+        assert_eq!(pages[1].page, 2);
+        assert!(!pages[1].text_unavailable);
         assert!(
-            pages[1].1.contains("Packaged smoke searchable text page 2"),
+            pages[1]
+                .text
+                .contains("Packaged smoke searchable text page 2"),
             "second page read must contain page 2 text: {:?}",
-            pages[1].1
+            pages[1].text
         );
 
         let data = read_page_data_from_file(fixture, revision, 1, &cancel)
             .expect("real engine should read page 1 text layer data");
         assert!(
-            page_text(&data).contains("Packaged smoke searchable text page 1"),
+            parse_page_text(1, Some(&data))
+                .text
+                .contains("Packaged smoke searchable text page 1"),
             "page 1 data must contain page 1 text: {data}"
         );
     }
@@ -1079,6 +1190,125 @@ mod tests {
         )
         .expect("regex search should succeed");
         assert!(!regex_hits.results.is_empty());
+        assert_eq!(
+            regex_hits.coverage.as_ref().map(|c| c.incomplete_text),
+            Some(false)
+        );
+    }
+
+    /// Synthesizes a 2-page PDF whose page 1 uses `font_count` distinct fonts
+    /// (exceeding the engine's 1024-font extraction cap) while page 2 is plain text.
+    fn write_many_font_pdf(path: &std::path::Path, font_count: usize) {
+        use std::fmt::Write as _;
+        let mut objects: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+            String::new(), // placeholder for page 1 (3 0 R)
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F0 6 0 R >> >> /Contents 5 0 R >>".into(),
+            "stream\nBT /F0 12 Tf 72 720 Td (ReadableMarker) Tj ET\nendstream".into(),
+        ];
+        // Fix length of object 5 (page 2 content stream).
+        let p2_stream = "BT /F0 12 Tf 72 720 Td (ReadableMarker) Tj ET\n";
+        objects[4] = format!(
+            "<< /Length {} >>\nstream\n{p2_stream}endstream",
+            p2_stream.len()
+        );
+        let first_font_id = 6;
+        let mut font_res = String::new();
+        let mut p1_stream = String::from("BT\n");
+        for i in 0..font_count {
+            let obj_id = first_font_id + i;
+            objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
+            let _ = write!(font_res, "/F{i} {obj_id} 0 R ");
+            let _ = writeln!(p1_stream, "/F{i} 10 Tf 10 700 Td (Font{i:04}) Tj");
+        }
+        p1_stream.push_str("ET\n");
+        let p1_stream_id = first_font_id + font_count;
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{p1_stream}endstream",
+            p1_stream.len()
+        ));
+        objects[2] = format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << {font_res}>> >> /Contents {p1_stream_id} 0 R >>"
+        );
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut offsets = vec![0usize];
+        for (idx, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            let _ = write!(pdf, "{} 0 obj\n{body}\nendobj\n", idx + 1);
+        }
+        let xref = pdf.len();
+        let _ = writeln!(pdf, "xref\n0 {}", objects.len() + 1);
+        pdf.push_str("0000000000 65535 f \n");
+        for off in &offsets[1..] {
+            let _ = writeln!(pdf, "{off:010} 00000 n ");
+        }
+        let _ = write!(
+            pdf,
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        );
+        std::fs::write(path, pdf).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn real_engine_reports_incomplete_search_and_unavailable_read_past_font_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("many-fonts.pdf");
+        write_many_font_pdf(&pdf, 1025);
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let cancel = Cancel::default();
+
+        // Page 1 exceeds the 1024-font cap; page 2 remains readable.
+        let pages = read_pages_from_file(pdf.clone(), revision.clone(), &[1, 2], &cancel).unwrap();
+        assert!(pages[0].text_unavailable);
+        assert!(!pages[1].text_unavailable);
+        assert!(pages[1].text.contains("ReadableMarker"));
+        assert!(read_page_data_from_file(pdf.clone(), revision.clone(), 1, &cancel).is_err());
+
+        // Search reports incomplete coverage instead of silently returning zero hits.
+        let mut pool = crate::search::Pool::default();
+        let source = crate::search::Source::Pdf {
+            grant: crate::application::grant::Grant::acquire(pdf).unwrap(),
+            pages: 2,
+        };
+        let (worker, events) = pool.subscribe(source.clone(), &revision).unwrap();
+        let miss = run_search(
+            worker,
+            events,
+            crate::search::Query {
+                text: "Font0001".into(),
+                ..Default::default()
+            },
+            None,
+            0..25,
+            &cancel,
+        )
+        .unwrap();
+        assert!(miss.results.is_empty());
+        let cov = miss.coverage.expect("search must carry coverage");
+        assert!(cov.incomplete_text);
+        assert!(!cov.wordless);
+        assert_eq!((cov.pages_scanned, cov.pages_written), (2, 1));
+        assert_eq!(cov.missing_text_page_sample, vec![1]);
+
+        let (worker, events) = pool.subscribe(source, &revision).unwrap();
+        let hit = run_search(
+            worker,
+            events,
+            crate::search::Query {
+                text: "ReadableMarker".into(),
+                ..Default::default()
+            },
+            None,
+            0..25,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(hit.results.len(), 1);
+        assert_eq!(hit.results[0].page_number, 2);
+        assert!(hit.coverage.unwrap().incomplete_text);
     }
 
     fn started(changed: bool, commit: Option<Commit>) -> Started {

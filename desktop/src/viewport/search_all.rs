@@ -780,6 +780,7 @@ impl AllSearch {
         self.entries.iter().any(|entry| {
             entry
                 .coverage
+                .as_ref()
                 .is_some_and(|cov| cov.incomplete_text || cov.truncated)
         })
     }

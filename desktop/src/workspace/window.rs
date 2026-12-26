@@ -261,6 +261,20 @@ fn workspace(root: &ui::Root) -> Entity<WorkspaceWindow> {
     ui::content(root).expect("a workspace window's root wraps its workspace")
 }
 
+/// During key dispatch the window is borrowed, so read its root directly.
+pub(crate) fn has_open_menu_or_dialog(window: &Window, cx: &App) -> bool {
+    let Some(root) = window.root::<ui::Root>().flatten() else {
+        return false;
+    };
+    let workspace = workspace(root.read(cx));
+    let workspace = workspace.read(cx);
+    workspace.split_menu_open(cx)
+        || workspace.active_viewer().is_some_and(|viewer| {
+            let viewer = viewer.read(cx);
+            viewer.menu_open(cx) || viewer.dialog_kind().is_some()
+        })
+}
+
 /// Escape in `window` drops the page number being typed over its pages. Returns whether there was one.
 pub fn drop_page_entry(window: &Window, cx: &mut App) -> bool {
     let Some(root) = window.root::<ui::Root>().flatten() else {
@@ -3502,7 +3516,6 @@ impl WorkspaceWindow {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn split_menu_open(&self, cx: &App) -> bool {
         self.split_menu.read(cx).is_open()
     }
@@ -6020,7 +6033,12 @@ impl Render for WorkspaceWindow {
         let panes = self.node_element(&layout, body, px(0.), window, cx);
         // The bars show the zoom, which follows the size of the active pane.
         let cache_chrome = !window.is_a11y_active() && shown_pane(cx) == old_pane;
-        let shared_toolbar = (!zen).then(|| {
+        let shared_toolbar = if zen {
+            // In fullscreen `SharedToolbar::render` yields only the active viewer's
+            // deferred menu overlay (or `Empty`) with zero layout height, keeping its
+            // viewer subscription live so command search paints immediately.
+            self.chrome.toolbar().clone().into_any_element()
+        } else {
             let cacheable = self
                 .active_viewer()
                 .is_none_or(|viewer| viewer.read(cx).toolbar_cacheable(cx));
@@ -6038,7 +6056,7 @@ impl Render for WorkspaceWindow {
             } else {
                 self.chrome.toolbar().clone().into_any_element()
             }
-        });
+        };
         let shared_status_bar = (!zen).then(|| {
             let status_bar = self.chrome.status_bar().clone();
             if cache_chrome {
@@ -6140,6 +6158,8 @@ impl Render for WorkspaceWindow {
             commands::TaskManager => Action::TaskManager,
             commands::Find => Action::Find,
             commands::PageNavigation => Action::Reader(Command::PageNavigation),
+            commands::FirstPage => Action::FirstPage,
+            commands::LastPage => Action::LastPage,
             commands::PreviousPage => Action::PreviousPage,
             commands::NextPage => Action::NextPage,
             commands::ZoomIn => Action::Reader(Command::Zoom),
@@ -6190,6 +6210,7 @@ impl Render for WorkspaceWindow {
             commands::Ocr => Action::Reader(Command::Ocr),
             commands::ToggleTextReview => Action::Reader(Command::ToggleTextReview),
             commands::AppMenu => Action::Menu,
+            commands::SearchCommands => Action::SearchCommands,
             commands::NavigateBack => Action::Reader(Command::NavigateBack),
             commands::NavigateForward => Action::Reader(Command::NavigateForward),
             commands::ToggleSidebar => Action::Reader(Command::ToggleSidebar),
@@ -6303,7 +6324,7 @@ impl Render for WorkspaceWindow {
         .capture_key_down(|_, window, cx| Settings::follow_display(window, cx))
         .child(display_follower())
         .children(top_strip)
-        .children(shared_toolbar)
+        .child(shared_toolbar)
         .child(
             div()
                 .flex_1()

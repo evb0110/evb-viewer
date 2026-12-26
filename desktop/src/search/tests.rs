@@ -1096,13 +1096,29 @@ fn the_index_answer_carries_what_it_could_not_take() {
     use serde_json::json;
     let window: Window = serde_json::from_value(json!({
         "results": [], "truncated": false, "pageCount": 9,
-        "coverage": {"pageCount": 9, "pagesScanned": 4, "pagesWritten": 4,
-            "truncated": true, "missingTextPageSample": []}
+        "coverage": {"pageCount": 9, "pagesScanned": 4, "pagesWritten": 3,
+            "truncated": true, "incompleteText": true, "missingTextPageSample": [2]}
     }))
     .unwrap();
     let coverage = window.coverage.unwrap();
-    assert!(coverage.truncated && !coverage.incomplete_text);
-    assert_eq!((coverage.pages_scanned, coverage.page_count), (4, 9));
+    assert!(coverage.truncated && coverage.incomplete_text);
+    assert_eq!(
+        (
+            coverage.pages_scanned,
+            coverage.page_count,
+            coverage.pages_written
+        ),
+        (4, 9, 3)
+    );
+    assert_eq!(coverage.missing_text_page_sample, vec![2]);
+
+    let line = serde_json::to_vec(&json!([
+        {"pageNumber": 1, "view": [0, 0, 600, 800]},
+        {"kind": "unsupported"},
+        null
+    ]))
+    .unwrap();
+    assert_eq!(super::pdf_line(&line).unwrap(), (1, PageText::Unavailable));
 }
 
 #[test]
