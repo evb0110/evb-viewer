@@ -16,17 +16,30 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 struct Held {
     /// None for every name.
     slots: Option<Slots>,
     holder: Arc<reach::Waiter>,
+    /// The one that took it, and that does all its changes.
+    thread: ThreadId,
     #[cfg(test)]
     app: BTreeSet<PathBuf>,
 }
 
 impl Held {
+    /// Whether this thread holds all of `slots` with it.
+    fn covers(&self, slots: Option<&Slots>) -> bool {
+        self.thread == thread::current().id()
+            && match (&self.slots, slots) {
+                (None, _) => true,
+                (Some(held), Some(slots)) => slots.is_subset(held),
+                _ => false,
+            }
+    }
+
     fn meets(&self, other: &Self) -> bool {
         #[cfg(test)]
         if self.app.is_disjoint(&other.app) {
@@ -141,16 +154,11 @@ pub(super) fn fresh(base: &Path) -> io::Result<(PathBuf, Option<DestinationLock>
 }
 
 /// The lock of a name beside a document whose lock the caller holds, without waiting, as another writer can wait
-/// for that one. None when the caller has the lock of every name. `AlreadyExists` while another writer has it.
+/// for that one. None when what this thread holds covers the name. `AlreadyExists` while another writer has it.
 pub(super) fn beside(file: &Path) -> io::Result<Option<DestinationLock>> {
-    let every_name = Held {
-        slots: None,
-        holder: Arc::new(reach::waiter()),
-        #[cfg(test)]
-        app: app(&[file]),
-    };
-    // Nobody else can have every name while the caller has one.
-    if (held().iter()).any(|held| held.slots.is_none() && held.meets(&every_name)) {
+    let slots = place::slots(&[file]);
+    let is_covered = held().iter().any(|held| held.covers(slots.as_ref()));
+    if is_covered {
         return Ok(None);
     }
     match lock(&[file], Duration::ZERO, Duration::ZERO) {
@@ -193,6 +201,7 @@ fn hold(files: &[&Path], slots: Option<Slots>, limit: Duration) -> io::Result<De
     let ours = Held {
         slots,
         holder: holder.clone(),
+        thread: thread::current().id(),
         #[cfg(test)]
         app: app(files),
     };
@@ -223,6 +232,7 @@ pub fn is_free(destination: &Path) -> io::Result<()> {
     let ours = Held {
         slots: place::slots(&[destination]),
         holder: Arc::new(reach::waiter()),
+        thread: thread::current().id(),
         #[cfg(test)]
         app: app(&[destination]),
     };

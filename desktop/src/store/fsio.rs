@@ -455,16 +455,15 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
     })
 }
 
-/// `move_to_missing` to a name whose lock the caller does not hold. The last way takes that lock without waiting,
-/// makes an empty file there, which fails when another one has the name, and then replaces only that. A name that
-/// is taken or locked is `AlreadyExists`. An empty file can stay after a crash, and what another program writes
-/// between the last look and the rename is lost.
+/// `move_to_missing` to a name that had no file yet. The last way makes an empty file there, which fails when
+/// another one has the name, also when a server just gave it to a file as its short one, and then replaces only
+/// that. A name that is taken is `AlreadyExists`. An empty file can stay after a crash, and what another program
+/// writes between the last look and the rename is lost.
 ///
-/// Only for a Save, its recovery and an export, which hold the lock of their document: they reach the last way
-/// through `keep_original_beside`. The recovery of an unfinished export must not: it leaves the files in place.
+/// Only for one that holds the lock of `target`: a Save As or an export to a new name, and `keep_original_beside`.
+/// The recovery of an unfinished export must not come to the last way: it leaves the files in place.
 pub fn move_to_new(source: &Path, target: &Path) -> io::Result<()> {
     move_by(source, target, false, |source, target| {
-        let _lock = super::lease::beside(target)?;
         let made = witness::stat(
             &OpenOptions::new()
                 .write(true)

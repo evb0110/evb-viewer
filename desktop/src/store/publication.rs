@@ -91,7 +91,7 @@ pub enum Expected {
     /// answers with a conflict.
     New,
     /// As `New`, for a name that this Save makes up (`lease::fresh`), with its lock if there is one. Nobody else can
-    /// know it, so nothing of an earlier Save is looked for there.
+    /// know it before the file is there, and then its Save can be under way. So this one looks for nothing beside it.
     Fresh(#[allow(dead_code, reason = "held, never read")] Option<lease::DestinationLock>),
     Version(String),
 }
@@ -389,6 +389,10 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let mut limit = MAX_PATH_COMPONENT_BYTES;
     let mut lost = 0;
+    let mut get_lost = |error| {
+        lost += 1;
+        if lost > 8 { Err(error) } else { Ok(()) }
+    };
     for copy in 1u32.. {
         let suffix = if copy == 1 {
             " (original)".to_string()
@@ -402,18 +406,31 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
             kept = target.with_file_name(name_within(limit, &name, &suffix)?);
             found = fsio::entry(&kept);
         }
+        // One that is not proved to be this file, also because it cannot be read, is another file.
+        if found.is_ok() && !fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
+            continue;
+        }
+        // Held until the other name is gone: another Save may take this one as soon as it is there.
+        let _lock = match lease::beside(&kept) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                get_lost(error)?;
+                continue;
+            }
+            lock => lock?,
+        };
         if found.is_err() {
-            // This Save has no lock for the name, so another one can take it until the last moment.
             match fsio::move_to_new(source, &kept) {
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && lost < 8 => lost += 1,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 moved => return moved.map(|()| kept),
             }
         }
-        // One that is not proved to be this file, also because it cannot be read, is another file.
+        // Again, now that no other Save can replace it before the other name is gone.
         if fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
+            drill::point("kept-proved")?;
             fsio::remove_on_drive(source)?;
             return Ok(kept);
         }
+        get_lost(io::ErrorKind::AlreadyExists.into())?;
     }
     unreachable!("the copy counter is unbounded")
 }
@@ -709,7 +726,8 @@ pub fn publish(
         let target = match expected {
             Expected::Any => Target::Any,
             Expected::Missing => Target::Missing,
-            Expected::New | Expected::Fresh(_) => Target::New,
+            Expected::New => Target::New,
+            Expected::Fresh(_) => Target::Fresh,
             Expected::Version(_) => {
                 backup = displaced_path(destination);
                 Target::BackUp(&backup)
@@ -747,14 +765,18 @@ pub fn publish(
             stamp,
             compared: None,
         };
-        let kept_original = settle_displaced(
-            destination,
-            expected.version(),
-            Some(&mut installed),
-            original,
-            kept.as_ref(),
-            Some(&temp),
-        )?;
+        let kept_original = if is_fresh {
+            None
+        } else {
+            settle_displaced(
+                destination,
+                expected.version(),
+                Some(&mut installed),
+                original,
+                kept.as_ref(),
+                Some(&temp),
+            )?
+        };
         Ok(if installed.witness().is_some() {
             Outcome::Published {
                 installed,

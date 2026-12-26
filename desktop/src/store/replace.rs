@@ -552,6 +552,9 @@ pub enum Target<'a> {
     Missing,
     /// As `Missing`, and only on a volume that itself refuses to replace a file.
     New,
+    /// As `New`, for a name that no earlier step can have used. Nothing is recovered there: what stands beside it
+    /// is of one that found the new file.
+    Fresh,
     BackUp(&'a Path),
 }
 
@@ -603,7 +606,7 @@ pub fn atomic_replace(
 ) -> io::Result<Replaced> {
     fsio::assert_no_symlink(temp)?;
     fsio::assert_no_symlink(destination)?;
-    if cfg!(windows) {
+    if cfg!(windows) && !matches!(target, Target::Fresh) {
         recover(destination)?;
     }
     let mut kept = prepare(temp, destination, &target)?;
@@ -624,13 +627,13 @@ pub fn atomic_replace(
         Ok(Replaced { lost_rights, stamp })
     };
     if matches!(target, Target::Missing) {
-        match fsio::move_to_missing(temp, destination, false) {
+        match fsio::move_to_new(temp, destination) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(changed()),
             result => result?,
         }
         return installed(lost_rights);
     }
-    if matches!(target, Target::New) {
+    if matches!(target, Target::New | Target::Fresh) {
         if let Err(error) = fsio::create_from(temp, destination) {
             log::warn!("The volume did not create the file: {error}");
             return Err(changed());

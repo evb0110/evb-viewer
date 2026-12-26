@@ -65,6 +65,37 @@ thread_local! {
     static WANTED: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
 }
 
+/// The threads here that can be in a call to a drive, until they end. Whoever waits for one gives it up after its
+/// limit, but the app can end before that.
+static ASKING: Mutex<Vec<Arc<thread::JoinHandle<()>>>> = Mutex::new(Vec::new());
+
+fn asking() -> std::sync::MutexGuard<'static, Vec<Arc<thread::JoinHandle<()>>>> {
+    ASKING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Starts a thread that asks a drive. None begins once the app has ended.
+fn spawn(
+    thread: thread::Builder,
+    work: impl FnOnce() + Send + 'static,
+) -> io::Result<Arc<thread::JoinHandle<()>>> {
+    let mut asking = asking();
+    if gate::is_closed() {
+        return Err(gate::refusal());
+    }
+    asking.retain(|thread| !thread.is_finished());
+    let thread = Arc::new(thread.spawn(work)?);
+    asking.push(thread.clone());
+    Ok(thread)
+}
+
+/// Gives up what every thread here asks of a drive. The app ends now, and the gate is closed.
+#[cfg(windows)]
+pub(crate) fn let_all_go() {
+    for thread in asking().iter() {
+        let_go(thread);
+    }
+}
+
 /// Who waits for the work of a thread.
 pub(crate) struct Waiter(Option<Arc<AtomicBool>>);
 
@@ -212,9 +243,9 @@ pub(crate) fn within<T: Send + 'static>(
     let file = file.to_owned();
     #[cfg(not(test))]
     let _ = file;
-    let worker = thread::Builder::new()
-        .name("evb-within".into())
-        .spawn(move || {
+    let worker = spawn(
+        thread::Builder::new().name("evb-within".into()),
+        move || {
             WANTED.set(Some(asked));
             #[cfg(test)]
             {
@@ -222,8 +253,9 @@ pub(crate) fn within<T: Send + 'static>(
                 drills::read(&file);
             }
             let _ = tx.send(panic::catch_unwind(AssertUnwindSafe(work)));
-        })
-        .ok()?;
+        },
+    )
+    .ok()?;
     let done = rx.recv_timeout(limit);
     wanted.store(false, Ordering::SeqCst);
     match done {
@@ -277,16 +309,17 @@ fn watched<T: Send + 'static>(
         let (tx, wanted) = (tx.clone(), wanted.clone());
         #[cfg(test)]
         let files = files.to_vec();
-        thread::Builder::new()
-            .name("start-work".into())
-            .spawn(move || {
+        spawn(
+            thread::Builder::new().name("start-work".into()),
+            move || {
                 let _alive = alive;
                 WANTED.set(Some(wanted));
                 #[cfg(test)]
                 files.iter().for_each(|file| drills::read(file));
                 let done = panic::catch_unwind(AssertUnwindSafe(work));
                 let _ = tx.send(News::Done(done));
-            })
+            },
+        )
     };
     let Ok(worker) = worker else {
         // Without a thread nothing could end the wait.
@@ -312,16 +345,12 @@ fn watched<T: Send + 'static>(
                 let (tx, files) = (tx.clone(), files.to_vec());
                 let (wanted, asking) = (wanted.clone(), asking.clone());
                 let unclear = unclear.clone();
-                pulse = Some(
-                    thread::Builder::new()
-                        .name("reach".into())
-                        .stack_size(256 << 10)
-                        .spawn(move || {
-                            feel(&files, &wanted, (&asking, &unclear), &|| {
-                                let _ = tx.send(News::Moved);
-                            });
-                        }),
-                );
+                let thread = thread::Builder::new().name("reach".into());
+                pulse = Some(spawn(thread.stack_size(256 << 10), move || {
+                    feel(&files, &wanted, (&asking, &unclear), &|| {
+                        let _ = tx.send(News::Moved);
+                    });
+                }));
             }
             Err(_) => break,
         }
@@ -424,16 +453,13 @@ fn asked(
     for file in &files {
         let (tx, look, file) = (tx.clone(), look.clone(), file.clone());
         // Without a thread there is no answer, and the file is left out.
-        let thread = thread::Builder::new()
-            .name("reach".into())
-            .stack_size(256 << 10)
-            .spawn(move || {
-                look(&file, &|| {
-                    let _ = tx.send(None);
-                });
-                let _ = tx.send(Some(file));
+        let thread = thread::Builder::new().name("reach".into());
+        threads.extend(spawn(thread.stack_size(256 << 10), move || {
+            look(&file, &|| {
+                let _ = tx.send(None);
             });
-        threads.extend(thread);
+            let _ = tx.send(Some(file));
+        }));
     }
     drop(tx);
     let mut left = files;
@@ -667,6 +693,51 @@ mod tests {
         });
         assert_eq!(left, paths([]));
         assert!(since.elapsed() >= SHORT * 2);
+    }
+
+    /// The one that waits is itself given up at the end, which says nothing to the one that asks.
+    #[test]
+    fn a_question_within_other_work_is_known_to_the_end_of_the_app() {
+        let (begun, begins) = mpsc::channel();
+        let (answer, waits) = mpsc::channel::<()>();
+        let outer = thread::spawn(move || {
+            let _short = drills::Dead::new(Path::new("another drive"));
+            within(Path::new("asked"), Duration::from_secs(60), move || {
+                begun.send(thread::current().id()).unwrap();
+                waits.recv().is_err()
+            })
+        });
+        let id = begins.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(asking().iter().any(|thread| thread.thread().id() == id));
+        drop(answer);
+        assert_eq!(outer.join().unwrap(), Some(true));
+    }
+
+    /// Nothing ever comes through the pipe, as from a share that is gone.
+    #[cfg(windows)]
+    #[test]
+    fn the_end_of_the_app_gives_up_a_read_within_other_work() {
+        use windows_sys::Win32::Foundation::ERROR_OPERATION_ABORTED;
+        let (mut drive, silent) = io::pipe().unwrap();
+        let (begun, begins) = mpsc::channel();
+        let outer = thread::spawn(move || {
+            let _short = drills::Dead::new(Path::new("another drive"));
+            within(Path::new("asked"), Duration::from_secs(60), move || {
+                begun.send(thread::current().id()).unwrap();
+                drive.read(&mut [0]).map_err(|error| error.raw_os_error())
+            })
+        });
+        let id = begins.recv_timeout(Duration::from_secs(30)).unwrap();
+        // The read may not have begun yet. The threads of other tests are left alone.
+        while !outer.is_finished() {
+            for thread in asking().iter().filter(|thread| thread.thread().id() == id) {
+                let_go(thread);
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let given_up = Some(ERROR_OPERATION_ABORTED as i32);
+        assert_eq!(outer.join().unwrap(), Some(Err(given_up)));
+        drop(silent);
     }
 
     #[test]

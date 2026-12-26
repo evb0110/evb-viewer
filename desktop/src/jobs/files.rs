@@ -425,6 +425,8 @@ pub(crate) fn let_go() {
     for thread in APART.lock().unwrap_or_else(PoisonError::into_inner).iter() {
         crate::store::reach::let_go(thread);
     }
+    // What these wait for can be a question on a thread of its own.
+    crate::store::reach::let_all_go();
 }
 
 #[cfg(test)]

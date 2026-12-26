@@ -463,7 +463,7 @@ impl Entry {
             )?;
         } else {
             current()?;
-            fsio::move_to_missing(&self.temp, &self.target, false)?;
+            fsio::move_to_new(&self.temp, &self.target)?;
             fsio::sync_parent(&self.target);
         }
         // A volume that lost the replaced file left no backup. The export is all there is.
