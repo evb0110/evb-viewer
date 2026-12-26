@@ -68,6 +68,8 @@ pub(in crate::viewport) struct LabelPictures {
     labels: HashMap<String, Label>,
     /// One engine process at a time.
     reading: bool,
+    /// Bumped whenever the set of shown label pictures changes.
+    version: u64,
 }
 
 /// The device pixels a label needs, and where they go.
@@ -161,6 +163,10 @@ fn label_pixels(
 }
 
 impl LabelPictures {
+    pub(super) fn version(&self) -> u64 {
+        self.version
+    }
+
     fn find(&self, label: &Entity, placed: &Placed) -> Option<(&Picture, f64)> {
         let shown = self.labels.get(&label.identity.id)?.shown.as_ref()?;
         Some((shown, shown.look.enlarged(&Look::of(label, placed))?))
@@ -224,12 +230,14 @@ impl LabelPictures {
 
     /// Release every picture of the closing reader, even if the next file uses the same IDs.
     pub(in crate::viewport) fn retire(&mut self) -> impl Iterator<Item = Arc<RenderImage>> + '_ {
+        self.version += 1;
         self.labels
             .drain()
             .filter_map(|(_, label)| label.shown.map(|picture| picture.pixels))
     }
 
     pub(in crate::viewport) fn clear(&mut self) {
+        self.version += 1;
         self.labels.clear();
     }
 
@@ -237,6 +245,7 @@ impl LabelPictures {
     pub(super) fn insert_for_test(&mut self, doc: &Document, label: &Entity) {
         let pixels = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]));
         let placed = Placed::of(doc, label).expect("label placed");
+        self.version += 1;
         self.labels.insert(
             label.identity.id.clone(),
             Label {
@@ -272,9 +281,16 @@ impl Viewer {
             });
             !(visible && selected.contains(id) || painted())
         });
-        let gone = gone.filter_map(|(_, label)| label.shown);
-        self.retired_stand_ins
-            .extend(gone.map(|shown| shown.pixels));
+        let mut removed_shown = false;
+        for (_, label) in gone {
+            if let Some(shown) = label.shown {
+                removed_shown = true;
+                self.retired_stand_ins.push(shown.pixels);
+            }
+        }
+        if removed_shown {
+            self.label_pictures.version += 1;
+        }
         let (Some(doc), Some(edits)) = (doc, edits) else {
             return;
         };
@@ -366,6 +382,7 @@ impl Viewer {
             return;
         };
         let before = label.shown.replace(picture);
+        self.label_pictures.version += 1;
         self.retired_stand_ins
             .extend(before.map(|before| before.pixels));
         self.hide_carried();

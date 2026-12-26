@@ -115,6 +115,8 @@ pub(super) struct Rasters {
     pending: HashSet<(u64, String)>,
     /// Pixels nothing paints any more, still in the renderer.
     retired: Vec<Arc<RenderImage>>,
+    /// Bumped whenever the set of held raster keys changes.
+    version: u64,
 }
 
 /// What tells two pictures apart. The digest of a saved one is that of its colours alone: a picture
@@ -207,6 +209,10 @@ impl Rasters {
             || raster_key(&picture.fields["image"]).is_some_and(|key| self.turns.contains_key(&key))
     }
 
+    pub(super) fn version(&self) -> u64 {
+        self.version
+    }
+
     /// Keeps only the pixels of `painted`, and returns the others for the renderer to drop.
     fn retain<'a>(
         &mut self,
@@ -220,9 +226,15 @@ impl Rasters {
         let previews = self.previews.extract_if(|id, _| !ids.contains(id.as_str()));
         self.retired
             .extend(previews.map(|(_, preview)| preview.pixels));
+        let mut removed = false;
         let turns = self.turns.extract_if(|key, _| !keys.contains(key));
-        self.retired
-            .extend(turns.flat_map(|(_, images)| images.into_iter().flatten()));
+        for (_, images) in turns {
+            removed = true;
+            self.retired.extend(images.into_iter().flatten());
+        }
+        if removed {
+            self.version += 1;
+        }
         self.asked.retain(|key| keys.contains(key));
         self.partial.retain(|key| keys.contains(key));
         self.retired.drain(..)
@@ -286,7 +298,11 @@ impl Rasters {
             _ => pixels,
         });
         let decoded = Arc::new(RenderImage::new([frame]));
+        let new_key = !self.turns.contains_key(&key);
         self.turns.entry(key).or_default()[index] = Some(decoded.clone());
+        if new_key {
+            self.version += 1;
+        }
         Some(decoded)
     }
 }
@@ -502,6 +518,7 @@ impl Viewer {
                     pictures.partial.insert(key.clone());
                 }
                 pictures.turns.entry(key).or_default()[0] = Some(Arc::new(image));
+                pictures.version += 1;
                 doc.update_slices();
             }
             Err(error) => log::warn!("saved picture not read: [{}] {}", error.code, error.message),

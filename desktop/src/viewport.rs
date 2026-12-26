@@ -612,8 +612,8 @@ struct Frame {
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)>,
     /// Unsaved highlights, already multiplied into `images`: only bare paper still needs them.
     highlights: Vec<annotations::PageMark>,
-    /// Unsaved highlights that touch a separately painted picture and stay as overlays.
-    overlaid_highlights: std::collections::HashSet<String>,
+    /// Unsaved highlight lines that touch a separately painted picture or vector overlay.
+    overlaid_highlights: annotations::OverlaidHighlights,
     /// `images` show the page before a turn. Everything placed by the new
     /// page's geometry (marks, annotations, notices) waits for its picture.
     /// A held zoom leaves this unset: its marks are placed on the shown picture.

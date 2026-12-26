@@ -34,7 +34,7 @@ mod settling;
 mod strokes;
 pub(super) use eraser::Eraser;
 pub(super) use label_pictures::LabelPictures;
-pub(super) use multiply::{Multiplied, PageMark};
+pub(super) use multiply::{Multiplied, OverlaidHighlights, PageMark};
 #[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::viewport) enum PaintedItem {
@@ -42,7 +42,7 @@ pub(in crate::viewport) enum PaintedItem {
     Picture(String),
     LabelPicture(String),
     Shape(String),
-    HighlightOverlay { id: String, alpha: u8 },
+    HighlightOverlay { id: String, line: usize, alpha: u8 },
 }
 pub(super) use settling::Settling;
 
@@ -1111,7 +1111,7 @@ impl Viewer {
         &self,
         window: &mut Window,
         places: &[Placement],
-        overlaid: &std::collections::HashSet<String>,
+        overlaid: &OverlaidHighlights,
         #[cfg(test)] order: &mut Vec<PaintedItem>,
         cx: &gpui::App,
     ) -> Vec<usize> {
@@ -1166,7 +1166,7 @@ impl Viewer {
     pub(super) fn paint_annotations(
         &self,
         window: &mut Window,
-        overlaid: &std::collections::HashSet<String>,
+        overlaid: &OverlaidHighlights,
         #[cfg(test)] order: &mut Vec<PaintedItem>,
         cx: &gpui::App,
     ) -> Vec<usize> {
@@ -1677,8 +1677,8 @@ fn paint_entity(
     held: Option<&[Placement]>,
     alpha: f32,
     dark: bool,
-    overlaid: &std::collections::HashSet<String>,
-    #[cfg(test)] order: Option<&mut Vec<PaintedItem>>,
+    overlaid: &OverlaidHighlights,
+    #[cfg(test)] mut order: Option<&mut Vec<PaintedItem>>,
     cx: &gpui::App,
 ) -> bool {
     let Some(placed) = Placed::on(doc, entity, held) else {
@@ -1693,9 +1693,9 @@ fn paint_entity(
     window.with_content_mask(Some(ContentMask { bounds }), |window| match entity.kind {
         Kind::TextMarkup => {
             let highlight = multiply::is_highlight(entity);
-            // `multiply_highlights` puts plain-page highlights into the page picture;
-            // erasing highlights and highlights touching an earlier overlay stay here.
-            if highlight && !overlaid.contains(&entity.identity.id) {
+            // `multiply_highlights` puts plain-page highlight lines into the page picture;
+            // only lines touching an earlier overlay stay here.
+            if highlight && !overlaid.contains_any(&entity.identity.id) {
                 return;
             }
             let lines: Vec<Rect> =
@@ -1705,15 +1705,18 @@ fn paint_entity(
                 return;
             };
             if highlight {
-                for line in lines {
-                    fill(window, &placed.corners(line), ink);
-                }
-                #[cfg(test)]
-                if let Some(order) = order {
-                    order.push(PaintedItem::HighlightOverlay {
-                        id: entity.identity.id.clone(),
-                        alpha: (ink.a * 255.0).round() as u8,
-                    });
+                for (index, line) in lines.into_iter().enumerate() {
+                    if overlaid.contains(&entity.identity.id, index) {
+                        fill(window, &placed.corners(line), ink);
+                        #[cfg(test)]
+                        if let Some(order) = order.as_deref_mut() {
+                            order.push(PaintedItem::HighlightOverlay {
+                                id: entity.identity.id.clone(),
+                                line: index,
+                                alpha: (ink.a * 255.0).round() as u8,
+                            });
+                        }
+                    }
                 }
                 return;
             }

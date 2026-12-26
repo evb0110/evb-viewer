@@ -43,7 +43,7 @@ fn touches([a, b]: [Position; 2], c: Position, d: Position, reach: f32) -> bool 
         || point_distance(d, a, b) <= reach
 }
 
-pub(super) fn point_in_polygon(p: Position, vertices: &[Position]) -> bool {
+fn point_in_polygon(p: Position, vertices: &[Position]) -> bool {
     if vertices.len() < 3 {
         return false;
     }

@@ -847,6 +847,8 @@ pub struct PilotEdit {
     /// The exact label state each preview was shaped (or refused) for: a label changed since shows
     /// no stale preview, and an undo back to that state shows it again.
     shaped: HashMap<String, Shaped>,
+    /// Bumped whenever `appearances` or `shaped` changes so view caches invalidate.
+    appearances_version: u64,
     /// Bumped by every change to the history: the drafts a crash checkpoint holds name it.
     generation: u64,
     /// The steps of `generation` that left the content alone: a read of what the file holds, a Save.
@@ -1451,6 +1453,7 @@ impl PilotEdit {
             unpublished: false,
             appearances: HashMap::new(),
             shaped: HashMap::new(),
+            appearances_version: 0,
             generation: 0,
             kept: 0,
             baseline: Baseline::Fresh,
@@ -1899,11 +1902,13 @@ impl PilotEdit {
                 Ok(prepared) => {
                     self.shaped.insert(id.clone(), Shaped::Ready(asked));
                     self.appearances.insert(id, prepared.appearance);
+                    self.appearances_version += 1;
                 }
                 Err(error) if error.code == "too-large" => {
                     // Original paint can fit a save but exceed the display PDF limit.
                     self.appearances.remove(&id);
                     self.shaped.insert(id, Shaped::Refused(asked));
+                    self.appearances_version += 1;
                 }
                 Err(_) => {}
             }
@@ -1949,6 +1954,10 @@ impl PilotEdit {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    pub(crate) fn appearances_version(&self) -> u64 {
+        self.appearances_version
     }
 
     /// Changes only with what the document says: every edit, undo, page operation and OCR moves it, a
@@ -2489,6 +2498,7 @@ impl PilotEdit {
             let shaped = Shaped::Ready(crate::history::semantic::Snapshot::from_entity(entity));
             self.shaped.insert(id.clone(), shaped);
             self.appearances.insert(id, note.appearance);
+            self.appearances_version += 1;
         }
         Ok(next_key)
     }
@@ -2845,11 +2855,13 @@ impl PilotEdit {
             if print.refused_for(entity) && self.preview(entity).is_none() {
                 self.appearances.remove(id);
                 self.shaped.insert(id.clone(), print.clone());
+                self.appearances_version += 1;
             } else if print.ready_for(entity)
                 && let Some(pdf) = shaped.appearances.get(id)
             {
                 self.appearances.insert(id.clone(), pdf.clone());
                 self.shaped.insert(id.clone(), print.clone());
+                self.appearances_version += 1;
             }
         }
     }
@@ -2872,6 +2884,9 @@ impl PilotEdit {
                     Shaped::Refused(crate::history::semantic::Snapshot::from_entity(entity)),
                 );
             }
+        }
+        if !ids.is_empty() {
+            self.appearances_version += 1;
         }
         !ids.is_empty()
     }
