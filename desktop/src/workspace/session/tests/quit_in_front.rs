@@ -236,7 +236,7 @@ fn quit_front_refusal_requests_attention_and_cancels_on_answer_or_activation(
         attention::testing::attention_active
     ));
     assert!(
-        gpui::TestAppContext::update(&mut view, attention::testing::take_events)
+        gpui::TestAppContext::update(&view, attention::testing::take_events)
             .contains(&AttentionEvent::CancelAttention)
     );
 
@@ -269,7 +269,7 @@ fn quit_front_refusal_requests_attention_and_cancels_on_answer_or_activation(
         attention::testing::attention_active
     ));
     assert!(
-        gpui::TestAppContext::update(&mut view2, attention::testing::take_events)
+        gpui::TestAppContext::update(&view2, attention::testing::take_events)
             .contains(&AttentionEvent::CancelAttention)
     );
     assert!(gpui::TestAppContext::read(&view2, workspaces).is_empty());
@@ -663,7 +663,7 @@ fn update_restart_prompt_and_held_bring_window_to_front_and_use_attention_fallba
 
     // 1. Update-restart prompt under front refusal requests attention and focuses ConfirmClose.
     hooks::on("commit", || Err(std::io::ErrorKind::StorageFull.into()));
-    gpui::TestAppContext::update(&mut view, |cx| begin_update_restart(|_, _| {}, cx));
+    gpui::TestAppContext::update(&view, |cx| begin_update_restart(|_, _| {}, cx));
     for _ in 0..10 {
         view.run_until_parked();
         write_queued(&writes, &checkpoints);
@@ -692,7 +692,7 @@ fn update_restart_prompt_and_held_bring_window_to_front_and_use_attention_fallba
     );
 
     // 2. RestartHeld surfaces the front window / requests attention and clears on clear_update_restart.
-    gpui::TestAppContext::update(&mut view, present_restart_held);
+    gpui::TestAppContext::update(&view, present_restart_held);
     view.run_until_parked();
     assert!(view.read(attention::testing::attention_active));
     assert_eq!(
@@ -703,7 +703,7 @@ fn update_restart_prompt_and_held_bring_window_to_front_and_use_attention_fallba
             AttentionEvent::RequestAttention(Some(handle.window_id())),
         ]
     );
-    gpui::TestAppContext::update(&mut view, clear_update_restart);
+    gpui::TestAppContext::update(&view, clear_update_restart);
     view.run_until_parked();
     assert!(!view.read(attention::testing::attention_active));
     assert_eq!(
@@ -712,10 +712,10 @@ fn update_restart_prompt_and_held_bring_window_to_front_and_use_attention_fallba
     );
 
     // 3. Without front refusal, RestartHeld activates the background window directly.
-    gpui::TestAppContext::update(&mut view, |cx| {
+    gpui::TestAppContext::update(&view, |cx| {
         attention::testing::set_refuse_front(false, cx);
     });
-    gpui::TestAppContext::update(&mut view, present_restart_held);
+    gpui::TestAppContext::update(&view, present_restart_held);
     view.run_until_parked();
     assert!(is_active(&mut view));
     assert!(!view.read(attention::testing::attention_active));
