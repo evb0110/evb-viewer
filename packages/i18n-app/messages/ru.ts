@@ -3275,9 +3275,11 @@ export default {
             '{path} ведёт в папку, которой пользуются оба приложения. Ничего не перенесено, ваша работа осталась в EVB Viewer Next. Выделите каждому приложению свою папку и снова запустите EVB Viewer.',
         linkedDescription:
             'Папка данных EVB Viewer Next, {path}, является ссылкой. Ничего не перенесено. Поместите на место ссылки саму папку и снова запустите EVB Viewer.',
-        appKeptTitle: 'EVB Viewer Next всё ещё установлен',
-        appKeptDescription:
-            'В его папке {path} есть и файлы, которые не относятся к приложению, поэтому там ничего не удалено. Переместите свои файлы в другое место, и EVB Viewer удалит старое приложение при одном из следующих запусков.',
+        completeTitle: 'Ваша работа из EVB Viewer Next теперь в EVB Viewer.',
+        completeDescription: 'Можно удалить EVB Viewer Next.',
+        showOldFolder: 'Показать прежнюю папку',
+        showInFinder: 'Показать в Finder',
+        installedApps: 'Установленные приложения',
         unfinishedDescription:
             'Часть вашей работы из EVB Viewer Next не перенесена. В папке {path} есть всё. Если этой папки нет, восстановите её из резервной копии. Затем снова запустите EVB Viewer.',
     },

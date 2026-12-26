@@ -38,8 +38,6 @@ use crate::{
 
 #[cfg(windows)]
 mod rights;
-#[cfg(any(windows, test))]
-mod shipped;
 #[cfg(windows)]
 pub(crate) mod successor;
 #[cfg(windows)]
@@ -720,7 +718,7 @@ fn open_image(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-pub(crate) fn fingerprint(mut file: &File) -> io::Result<[u8; 32]> {
+fn fingerprint(mut file: &File) -> io::Result<[u8; 32]> {
     let mut hash = Sha256::new();
     let mut bytes = [0; 65536];
     loop {

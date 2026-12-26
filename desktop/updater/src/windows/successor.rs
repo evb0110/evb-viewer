@@ -1,28 +1,23 @@
-//! Runs EVB Viewer's setup from EVB Viewer Next, and Next's uninstaller from
-//! EVB Viewer. Both products come from the same per-user NSIS setup, which
+//! Runs EVB Viewer's setup from EVB Viewer Next. Both products come from the same per-user NSIS setup, which
 //! records its folder under a fixed key.
 
 use std::ffi::OsStr;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, RRF_RT_REG_SZ, RegCloseKey,
     RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW,
 };
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-use super::shipped;
 use super::sys::{WindowsPlatform, is_running};
 use super::{
     AuthenticodeVerifier, InstallerExit, LAUNCHER_EXECUTABLE, Platform, Scope, Timeouts, rights,
     setup_problem,
 };
-use crate::successor::{NEXT_CACHES, Native, NextApp, NextInstallation, Open, Place};
+use crate::successor::{Native, Open, Place};
 use crate::{
     Blocked, Identity, Problem, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage,
 };
@@ -305,7 +300,7 @@ impl Successor {
             .filter(|path| path.is_absolute())
             .ok_or("missing local application data directory")?;
         Ok(Self {
-            staging: local.join(NEXT_CACHES[1]),
+            staging: local.join("evb-viewer-next-successor"),
         })
     }
 }
@@ -410,88 +405,16 @@ fn start(app: &Path) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// The uninstaller of every Next release deletes the program folder with all
-/// that is in it. So it runs only if nothing else is there than what our setups
-/// have installed. It also removes the shortcuts and the registry keys, but not
-/// the profile. An installation for all users is not ours to remove without
-/// asking. The uninstaller works on after this returns, so only the next call
-/// sees that its registry key, which goes last, is gone.
-pub(crate) fn remove_next(record: &Path, source: &NextInstallation) -> io::Result<NextApp> {
-    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
-        return Ok(NextApp::Later);
-    };
-    let verified = |image: &Path| {
-        let Some(PublisherPolicy::WindowsAuthenticode { publisher }) = crate::Target::this_build()
-            .and_then(|target| PublisherPolicy::for_this_build(target).ok())
-        else {
-            // An unenrolled build cannot authenticate a loose uninstaller.
-            return false;
-        };
-        WindowsPlatform.verify_publisher(image, publisher).is_ok()
-    };
-    remove_next_in(Path::new(&local), record, source, verified, |uninstaller| {
-        Command::new(uninstaller)
-            .args(["/currentuser", "/S"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map(drop)
-    })
-}
-
-fn remove_next_in(
-    local: &Path,
-    record: &Path,
-    source: &NextInstallation,
-    verified: impl Fn(&Path) -> bool,
-    uninstall: impl FnOnce(&Path) -> io::Result<()>,
-) -> io::Result<NextApp> {
-    // Next can stage Stable's setup, and a cut can leave no InstallLocation at all.
-    if [Identity::Next, Identity::Stable]
-        .into_iter()
-        .any(rights::setup_runs_for)
-        || !matches!(awaited_setups(), Ok(setups) if setups.is_empty())
-    {
-        return Ok(NextApp::Later);
-    }
+/// Only presence matters. Windows owns every choice in Installed apps.
+pub fn installed_next() -> Option<PathBuf> {
     let key = format!(r"Software\{NEXT_KEY}");
-    let location = |root| registry_value(root, &key, "InstallLocation");
-    // Even distinct records mean two possible installations. Never retire
-    // either of them or infer ownership from the order of registry lookups.
-    if !matches!(location(HKEY_LOCAL_MACHINE), Ok(None)) {
-        return Ok(NextApp::Later);
-    }
-    let normal = std::fs::canonicalize(local)?
-        .join("Programs")
-        .join(Identity::Next.package_name());
-    let dir = match location(HKEY_CURRENT_USER) {
-        Ok(None) if !normal.try_exists()? => return Ok(NextApp::Gone),
-        Ok(Some(dir)) if Path::new(&dir).is_absolute() => PathBuf::from(dir),
-        _ => return Ok(NextApp::Later),
-    };
-    let uninstaller = dir.join(shipped::uninstaller(Identity::Next));
-    if !uninstaller.is_file() || !dir.join(Identity::Next.windows_executable()).is_file() {
-        return Ok(NextApp::Later);
-    }
-    let canonical = std::fs::canonicalize(&dir)?;
-    if canonical != normal || canonical != source.path {
-        return Ok(NextApp::Later);
-    }
-    // Hold both executable images against writes and replacement until
-    // CreateProcess has opened the verified uninstaller.
-    let app = dir.join(Identity::Next.windows_executable());
-    let _app = super::open_image(&app)?;
-    let _uninstaller = super::open_image(&uninstaller)?;
-    if shipped::foreign(&dir, Identity::Next)?.is_some()
-        || !verified(&app)
-        || !verified(&uninstaller)
-        || NextInstallation::at(&canonical)? != *source
-        || !WindowsPlatform.processes_inside(&canonical)?.is_empty()
-        || !source.claim(record)?
-    {
-        return Ok(NextApp::Later);
-    }
-    uninstall(&uninstaller)?;
-    Ok(NextApp::Later)
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+        .into_iter()
+        .find_map(|root| {
+            let dir = registry_value(root, &key, "InstallLocation").ok()??;
+            let exe = Path::new(&dir).join(Identity::Next.windows_executable());
+            (exe.is_absolute() && exe.is_file()).then_some(exe)
+        })
 }
 
 #[cfg(test)]
@@ -605,144 +528,6 @@ mod tests {
         app
     }
 
-    // Run under the same process-wide registry override as the other setup tests.
-    fn next_retirement(local: &Path) {
-        let (user, machine) = (HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE);
-        let key = format!(r"Software\{NEXT_KEY}");
-        let private = local.join("Programs/evb-viewer-next");
-        let shared = local.join("shared");
-        fs::create_dir_all(local).unwrap();
-        let claim = local.join("next-app-removed");
-        let absent = NextInstallation::at(&local.canonicalize().unwrap()).unwrap();
-        let deferred = |source: &NextInstallation| {
-            remove_next_in(
-                local,
-                &claim,
-                source,
-                |_| true,
-                |_| panic!("unexpected uninstall"),
-            )
-            .unwrap()
-        };
-        let retire = || deferred(&absent);
-        assert_eq!(retire(), NextApp::Gone);
-
-        // No install location remains. Both caches can hold an awaited repair.
-        for (product, cache) in [(NEXT_KEY, NEXT_CACHES[0]), (STABLE_KEY, NEXT_CACHES[1])] {
-            let installer = local.join(cache).join("repair.exe");
-            let command = format!(r#""{}" --updated /S"#, installer.display());
-            let entry = format!("!{product}-setup");
-            set(user, RUN_ONCE, &entry, &command);
-            assert_eq!(retire(), NextApp::Later);
-            delete(user, RUN_ONCE);
-            let record = format!(r"Software\{product}-setup");
-            set_number(machine, &record, "Folder");
-            assert_eq!(retire(), NextApp::Later);
-            delete(machine, &record);
-            let name = wide(&format!(r"Global\{product}-setup"));
-            // SAFETY: a terminated name and one close for the returned handle.
-            unsafe {
-                let mutex = CreateMutexW(std::ptr::null(), 1, name.as_ptr());
-                assert!(!mutex.is_null());
-                assert_eq!(retire(), NextApp::Later);
-                CloseHandle(mutex);
-            }
-            assert_eq!(retire(), NextApp::Gone);
-        }
-
-        set(machine, &key, "InstallLocation", shared.to_str().unwrap());
-        assert_eq!(retire(), NextApp::Later);
-        set(user, &key, "InstallLocation", private.to_str().unwrap());
-        fs::create_dir_all(&private).unwrap();
-        fs::write(private.join(Identity::Next.windows_executable()), "app").unwrap();
-        let uninstaller = private.join(shipped::uninstaller(Identity::Next));
-        fs::write(&uninstaller, "stand-in").unwrap();
-        let source = NextInstallation::at(&private.canonicalize().unwrap()).unwrap();
-        let retire = || deferred(&source);
-        assert_eq!(retire(), NextApp::Later);
-        set(
-            machine,
-            &key,
-            "InstallLocation",
-            private.join(".").to_str().unwrap(),
-        );
-        assert_eq!(retire(), NextApp::Later);
-        set_number(machine, &key, "InstallLocation");
-        assert_eq!(retire(), NextApp::Later);
-        delete(machine, &key);
-
-        // A setup can also be pending while the program folder still exists.
-        let record = format!(r"Software\{NEXT_KEY}-setup");
-        set(user, &record, "Folder", private.to_str().unwrap());
-        set(user, &record, "Since", "3");
-        set(user, &record, "Repair", "3-a");
-        set(user, &record, "Installer", uninstaller.to_str().unwrap());
-        assert_eq!(retire(), NextApp::Later);
-        delete(user, &record);
-        let mine = private.join("notes.txt");
-        fs::write(&mine, "mine").unwrap();
-        assert_eq!(retire(), NextApp::Later);
-        fs::remove_file(mine).unwrap();
-        fs::write(&uninstaller, "changed").unwrap();
-        assert_eq!(retire(), NextApp::Later);
-        fs::write(&uninstaller, "stand-in").unwrap();
-        let old = local.join("previous");
-        fs::rename(&private, &old).unwrap();
-        fs::create_dir(&private).unwrap();
-        fs::write(private.join(Identity::Next.windows_executable()), "app").unwrap();
-        fs::write(&uninstaller, "stand-in").unwrap();
-        for _ in 0..2 {
-            assert_eq!(retire(), NextApp::Later);
-        }
-        fs::remove_dir_all(&private).unwrap();
-        fs::rename(&old, &private).unwrap();
-        assert_eq!(
-            remove_next_in(
-                local,
-                &claim,
-                &source,
-                |path| path != uninstaller,
-                |_| panic!("unverified uninstaller")
-            )
-            .unwrap(),
-            NextApp::Later
-        );
-        let mut requested = Vec::new();
-        let outcome = remove_next_in(
-            local,
-            &claim,
-            &source,
-            |_| true,
-            |program| {
-                requested.push(program.to_owned());
-                Ok(())
-            },
-        );
-        assert_eq!(outcome.unwrap(), NextApp::Later);
-        assert_eq!(requested, std::slice::from_ref(&uninstaller));
-        // Cut after the request, before either registry or receipt changed.
-        assert_eq!(retire(), NextApp::Later);
-        fs::rename(&private, &old).unwrap();
-        fs::create_dir(&private).unwrap();
-        fs::write(private.join(Identity::Next.windows_executable()), "app").unwrap();
-        fs::write(&uninstaller, "stand-in").unwrap();
-        for _ in 0..2 {
-            assert_eq!(retire(), NextApp::Later);
-        }
-        fs::remove_file(&uninstaller).unwrap();
-        assert_eq!(retire(), NextApp::Later);
-        fs::create_dir_all(&shared).unwrap();
-        fs::write(shared.join(Identity::Next.windows_executable()), "app").unwrap();
-        fs::write(
-            shared.join(shipped::uninstaller(Identity::Next)),
-            "stand-in",
-        )
-        .unwrap();
-        set(user, &key, "InstallLocation", shared.to_str().unwrap());
-        assert_eq!(retire(), NextApp::Later);
-        delete(user, &key);
-    }
-
     /// One test, because the roots belong to the whole process.
     #[test]
     fn only_the_installation_that_this_user_starts_counts() {
@@ -756,7 +541,18 @@ mod tests {
 
         // Only a copy for all users: it is started, or replaced for all users.
         let registry = Registry::new();
-        next_retirement(&folder.path().join("local"));
+        let next = folder.path().join("next");
+        fs::create_dir(&next).unwrap();
+        let exe = next.join(Identity::Next.windows_executable());
+        fs::write(&exe, "Next").unwrap();
+        let key = format!(r"Software\{NEXT_KEY}");
+        for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            assert_eq!(installed_next(), None);
+            set(root, &key, "InstallLocation", next.to_str().unwrap());
+            assert_eq!(installed_next().as_ref(), Some(&exe));
+            assert_eq!(fs::read(&exe).unwrap(), b"Next");
+            delete(root, &key);
+        }
         assert_eq!((scope().unwrap(), found()), (Scope::ThisUser, None));
         assert!(!setup_unfinished());
         let for_all = copy(HKEY_LOCAL_MACHINE, &shared, "0.2.0", true);

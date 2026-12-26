@@ -935,21 +935,22 @@ pub fn run(
         if let Some(import_outcome) = stable_import {
             session::set_stable_import(import_outcome, cx);
         }
-        if let Some(notice) = next_import {
-            session::set_next_import(notice, cx);
-        }
+        let folders_read = next_import.and_then(|notice| session::set_next_import(notice, cx));
         session::set_next_exports(next_exports, cx);
         shutdown::install(cx);
         crate::default_app::install(!diagnostic, cx);
         if takes_over_next && let Some((profile, root)) = session::profile(cx).zip(store_root) {
             update::after_next_import(cx, move |cx| {
-                let retired = cx.background_executor().spawn(async move {
+                let completion = cx.background_executor().spawn(async move {
                     crate::store::installed::next::remove_previews(&profile);
                     crate::store::installed::next::take_models(&profile);
-                    crate::store::installed::next::retire_app(&profile, &root)
+                    if let Some(read) = folders_read {
+                        read.await.ok()?;
+                    }
+                    crate::store::installed::next::completion(&profile, &root)
                 });
                 cx.spawn(async move |cx| {
-                    if let Some(notice) = retired.await {
+                    if let Some(notice) = completion.await {
                         cx.update(|cx| session::tell_about_next_app(notice, cx));
                     }
                 })

@@ -3203,9 +3203,11 @@ export default {
             '{path} porta a una cartella usata da entrambe le app. Nulla è stato trasferito e il tuo lavoro è ancora in EVB Viewer Next. Assegna a ogni app una cartella propria, poi riavvia EVB Viewer.',
         linkedDescription:
             'La cartella dei dati di EVB Viewer Next, {path}, è un collegamento. Nulla è stato trasferito. Metti la cartella vera al posto del collegamento, poi riavvia EVB Viewer.',
-        appKeptTitle: 'EVB Viewer Next è ancora installato',
-        appKeptDescription:
-            'La sua cartella {path} contiene anche file che non fanno parte dell’app, quindi non è stato eliminato nulla. Sposta altrove i tuoi file ed EVB Viewer rimuoverà la vecchia app a un avvio successivo.',
+        completeTitle: 'Il tuo lavoro in EVB Viewer Next è ora in EVB Viewer.',
+        completeDescription: 'Puoi eliminare EVB Viewer Next.',
+        showOldFolder: 'Mostra la vecchia cartella',
+        showInFinder: 'Mostra nel Finder',
+        installedApps: 'App installate',
         unfinishedDescription:
             'Una parte del tuo lavoro in EVB Viewer Next non è arrivata. La cartella {path} contiene tutto. Se la cartella manca, ripristinala da un backup. Poi riavvia EVB Viewer.',
     },

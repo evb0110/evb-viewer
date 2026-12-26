@@ -3194,9 +3194,11 @@ export default {
             '{path} leva a uma pasta usada pelos dois aplicativos. Nada foi transferido e seu trabalho continua no EVB Viewer Next. Dê a cada aplicativo sua própria pasta e inicie o EVB Viewer novamente.',
         linkedDescription:
             'A pasta de dados do EVB Viewer Next, {path}, é um link. Nada foi transferido. Coloque a pasta real no lugar do link e inicie o EVB Viewer novamente.',
-        appKeptTitle: 'O EVB Viewer Next ainda está instalado',
-        appKeptDescription:
-            'A pasta {path} também contém arquivos que não fazem parte do aplicativo, por isso nada foi excluído nela. Mova seus arquivos para outro lugar e o EVB Viewer removerá o aplicativo antigo em uma inicialização posterior.',
+        completeTitle: 'Seu trabalho do EVB Viewer Next agora está no EVB Viewer.',
+        completeDescription: 'Você pode excluir o EVB Viewer Next.',
+        showOldFolder: 'Mostrar pasta anterior',
+        showInFinder: 'Mostrar no Finder',
+        installedApps: 'Aplicativos instalados',
         unfinishedDescription:
             'Parte do seu trabalho do EVB Viewer Next não chegou. A pasta {path} contém tudo. Se a pasta não existir, restaure-a de um backup. Depois inicie o EVB Viewer novamente.',
     },

@@ -150,11 +150,7 @@ fn open_record(install_dir: &Path, root: HKEY, record: &str) -> io::Result<bool>
 /// Whether a setup of this app runs in this session, or a setup or an uninstaller in any.
 /// Each holds a mutex until its process ends. Version 0.2.0 knows only the first one.
 pub fn setup_runs() -> bool {
-    setup_runs_for(Identity::THIS_BUILD)
-}
-
-pub(super) fn setup_runs_for(identity: Identity) -> bool {
-    let key = identity.windows_setup_key();
+    let key = Identity::THIS_BUILD.windows_setup_key();
     [key.to_owned(), format!(r"Global\{key}-setup")]
         .iter()
         .any(|name| {

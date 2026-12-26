@@ -1,7 +1,6 @@
 //! The move from EVB Viewer Next to EVB Viewer. The last Next stages a native
 //! EVB Viewer through [`crate::Updater::for_successor`], puts it in place
-//! while it still runs itself and then starts it. EVB Viewer removes the Next
-//! app later, once it holds all of Next's work.
+//! while it still runs itself and then starts it. Next stays installed.
 //!
 //! Neither side touches a profile here.
 
@@ -16,18 +15,6 @@ pub struct Native {
     pub app: PathBuf,
     /// Its registered version, if it is one of ours.
     pub version: Option<ReleaseTag>,
-}
-
-/// What an attempt to remove the EVB Viewer Next app came to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NextApp {
-    /// This user has no such app.
-    Gone,
-    /// Retirement must wait. Keep the staging folders and retry quietly.
-    Later,
-    /// This folder of the app also holds something that no release installed.
-    /// All of it stays.
-    Kept(PathBuf),
 }
 
 /// Starts the app that was installed. It only asks the system to: the answer
@@ -103,174 +90,42 @@ pub fn beside_next() -> Result<Arc<dyn Place>, String> {
     Ok(Arc::new(place))
 }
 
-/// Only Next can supply this at handover. An import without it never
-/// acquires authority over an installation found on a later start.
-#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct NextInstallation {
-    pub(crate) path: PathBuf,
-    pub(crate) tree: [u8; 32],
-    #[cfg(target_os = "macos")]
-    pub(crate) folder: (u64, u64, std::time::SystemTime),
+/// Read-only discovery for the reader's optional shortcut to system settings.
+#[cfg(windows)]
+pub use crate::windows::successor::installed_next;
+
+#[cfg(target_os = "macos")]
+pub use crate::macos::successor::next_bundle_in;
+
+/// Only suggest the package manager for a Next executable it owns.
+#[cfg(target_os = "linux")]
+pub fn next_package(root: &Path) -> Option<PathBuf> {
+    let exe = "/opt/EVB Viewer Next/evb-viewer-next";
+    let path = root.join(&exe[1..]);
+    let list = root.join("var/lib/dpkg/info/evb-viewer-next.list");
+    (path.is_file()
+        && std::fs::read_to_string(list)
+            .ok()?
+            .lines()
+            .any(|name| name == exe))
+    .then_some(path)
 }
 
-impl NextInstallation {
-    pub fn running() -> Option<Self> {
-        #[cfg(any(windows, target_os = "macos"))]
-        {
-            if crate::Identity::THIS_BUILD != crate::Identity::Next {
-                return None;
-            }
-            #[cfg(target_os = "macos")]
-            let path = own_bundle().ok()?;
-            #[cfg(windows)]
-            let path = std::env::current_exe()
-                .ok()?
-                .canonicalize()
-                .ok()?
-                .parent()?
-                .to_owned();
-            Self::at(&path).ok()
-        }
-        #[cfg(not(any(windows, target_os = "macos")))]
-        None
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn finding_the_next_package_leaves_its_program_in_place() {
+    let root = tempfile::tempdir().unwrap();
+    let exe = root.path().join("opt/EVB Viewer Next/evb-viewer-next");
+    let list = root.path().join("var/lib/dpkg/info/evb-viewer-next.list");
+    for file in [&exe, &list] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     }
+    std::fs::write(&exe, "program").unwrap();
+    assert_eq!(next_package(root.path()), None);
+    std::fs::write(&list, "/opt/EVB Viewer Next/evb-viewer-next\n").unwrap();
+    assert_eq!(next_package(root.path()).as_ref(), Some(&exe));
+    assert_eq!(std::fs::read(exe).unwrap(), b"program");
 }
-
-#[cfg(any(windows, target_os = "macos"))]
-impl NextInstallation {
-    #[cfg(target_os = "macos")]
-    pub(crate) fn folder_at(path: &Path) -> std::io::Result<(u64, u64, std::time::SystemTime)> {
-        use std::os::unix::fs::MetadataExt;
-        let meta = path.symlink_metadata()?;
-        Ok((meta.dev(), meta.ino(), meta.created()?))
-    }
-
-    pub(crate) fn at(path: &Path) -> std::io::Result<Self> {
-        use sha2::{Digest, Sha256};
-        use std::{fs, io};
-        // Include every name, persistent object identity and file digest.
-        // A byte-for-byte reinstall and an in-place edit must both differ.
-        let mut hash = Sha256::new();
-        let mut paths = vec![path.to_owned()];
-        while let Some(entry) = paths.pop() {
-            let meta = entry.symlink_metadata()?;
-            #[cfg(windows)]
-            let file = {
-                use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-                use std::os::windows::io::AsRawHandle;
-                use windows_sys::Win32::Storage::FileSystem::{
-                    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
-                    FILE_FLAG_BACKUP_SEMANTICS, GetFileInformationByHandle,
-                };
-                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                    return Err(io::Error::other("linked installation entry"));
-                }
-                let file = fs::File::options()
-                    .read(true)
-                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-                    .open(&entry)?;
-                let mut info = BY_HANDLE_FILE_INFORMATION::default();
-                // SAFETY: the open handle and writable result live through this call.
-                if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                hash.update(info.dwVolumeSerialNumber.to_le_bytes());
-                hash.update(info.nFileIndexHigh.to_le_bytes());
-                hash.update(info.nFileIndexLow.to_le_bytes());
-                file
-            };
-            #[cfg(target_os = "macos")]
-            {
-                use std::os::unix::fs::MetadataExt;
-                hash.update(meta.dev().to_le_bytes());
-                hash.update(meta.ino().to_le_bytes());
-                hash.update(meta.uid().to_le_bytes());
-            }
-            hash.update(
-                meta.created()?
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_err(io::Error::other)?
-                    .as_nanos()
-                    .to_le_bytes(),
-            );
-            let relative = entry
-                .strip_prefix(path)
-                .expect("descendant")
-                .as_os_str()
-                .as_encoded_bytes();
-            hash.update((relative.len() as u64).to_le_bytes());
-            hash.update(relative);
-            hash.update([u8::from(meta.is_dir())]);
-            if meta.is_dir() {
-                let mut children = fs::read_dir(&entry)?
-                    .map(|child| child.map(|e| e.path()))
-                    .collect::<io::Result<Vec<_>>>()?;
-                children.sort();
-                paths.extend(children);
-            } else if meta.is_file() {
-                #[cfg(target_os = "macos")]
-                let file = fs::File::open(&entry)?;
-                hash.update(crate::windows::fingerprint(&file)?);
-            } else {
-                return Err(io::Error::other("unexpected installation entry"));
-            }
-        }
-        Ok(Self {
-            path: path.to_owned(),
-            tree: hash.finalize().into(),
-            #[cfg(target_os = "macos")]
-            folder: Self::folder_at(path)?,
-        })
-    }
-
-    /// Never replay a request after a cut. Even an empty or legacy record
-    /// means an old removal might still be in progress.
-    pub(crate) fn claim(&self, record: &Path) -> std::io::Result<bool> {
-        use std::io::{self, Write};
-        let mut file = match std::fs::File::create_new(record) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
-            Err(error) => return Err(error),
-        };
-        file.write_all(&serde_json::to_vec(self)?)?;
-        crate::sync_file(&file)?;
-        #[cfg(target_os = "macos")]
-        crate::sync_file(&std::fs::File::open(
-            record.parent().expect("migration directory"),
-        )?)?;
-        Ok(true)
-    }
-}
-
-/// Retires only the recorded private copy. Its profile and update stages
-/// have their own owners and are never part of a removal.
-pub fn remove_next(record: &Path, source: &NextInstallation) -> Result<NextApp, String> {
-    #[cfg(windows)]
-    {
-        crate::windows::successor::remove_next(record, source).map_err(|error| error.to_string())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        crate::macos::successor::remove_next(&own_bundle()?, record, source)
-            .map_err(|error| error.to_string())
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let _ = (record, source);
-        Ok(NextApp::Later)
-    }
-}
-
-/// Staging directories Next leaves in the user's caches.
-pub const NEXT_CACHES: &[&str] = if cfg!(windows) {
-    &["evb-viewer-next-updater", "evb-viewer-next-successor"]
-} else {
-    &[
-        "com.evb.viewer.next.update",
-        "com.evb.viewer.next.successor",
-        "com.evb.viewer.next.image",
-    ]
-};
 
 #[cfg(target_os = "macos")]
 fn own_bundle() -> Result<PathBuf, String> {
@@ -283,15 +138,4 @@ fn own_bundle() -> Result<PathBuf, String> {
         .filter(|bundle| bundle.extension().is_some_and(|ext| ext == "app"))
         .map(Path::to_owned)
         .ok_or_else(|| "not running in an application bundle".to_owned())
-}
-
-/// For Next's farewell window. Check off the UI thread before offering
-/// removal and repeat immediately before moving the returned bundle to
-/// Trash. A previous answer confers no authority. This never moves files.
-#[cfg(target_os = "macos")]
-pub fn removable_next_bundle() -> Option<PathBuf> {
-    if crate::Identity::THIS_BUILD != crate::Identity::Next {
-        return None;
-    }
-    crate::macos::successor::removable_next_bundle(&own_bundle().ok()?)
 }

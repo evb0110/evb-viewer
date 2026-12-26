@@ -369,6 +369,7 @@ pub struct Session {
     /// document's write outlives it.
     scan_writes: Vec<(u64, PathBuf, ScanWrite)>,
     next_import: Option<crate::store::installed::next::Notice>,
+    next_folders_read: Option<oneshot::Sender<()>>,
     /// What the start did with the exports that Next did not finish.
     next_exports: crate::output::Recovered,
     pub options: Options,
@@ -440,6 +441,7 @@ pub fn install(
         stable_import: None,
         scan_writes: Vec::new(),
         next_import: None,
+        next_folders_read: None,
         next_exports: Default::default(),
         options,
         size,
@@ -479,8 +481,40 @@ pub fn set_stable_import(outcome: crate::stable_import::SyncOutcome, cx: &mut Ap
     cx.global_mut::<Session>().stable_import = Some(outcome);
 }
 
-pub fn set_next_import(notice: crate::store::installed::next::Notice, cx: &mut App) {
-    cx.global_mut::<Session>().next_import = Some(notice);
+pub fn set_next_import(
+    notice: crate::store::installed::next::Notice,
+    cx: &mut App,
+) -> Option<oneshot::Receiver<()>> {
+    let session = cx.global_mut::<Session>();
+    let wait = if let crate::store::installed::next::Notice::Moved(left) = &notice {
+        // A clean move has only the completion note, after a usable start.
+        if left.is_empty() {
+            return None;
+        }
+        let (read, wait) = oneshot::channel();
+        session.next_folders_read = Some(read);
+        Some(wait)
+    } else {
+        None
+    };
+    session.next_import = Some(notice);
+    wait
+}
+
+/// Only an explicit dismissal or a successful reveal counts. Closing the window does neither.
+pub(super) fn acknowledge_next_folders(folders: Vec<PathBuf>, cx: &mut App) {
+    let Some(read) = cx.global_mut::<Session>().next_folders_read.take() else {
+        return;
+    };
+    let profile = profile(cx);
+    cx.background_executor()
+        .spawn(async move {
+            if let Some(profile) = profile {
+                crate::store::installed::next::acknowledge(&profile, &folders);
+            }
+            let _ = read.send(());
+        })
+        .detach();
 }
 
 pub fn set_next_exports(exports: crate::output::Recovered, cx: &mut App) {
@@ -2912,31 +2946,10 @@ pub fn tell_about_next_app(notice: crate::store::installed::next::Notice, cx: &m
 }
 
 fn tell_about_next(notice: crate::store::installed::next::Notice, cx: &mut App) {
-    use crate::store::installed::next::{self, Notice};
-    let told = notice.clone();
-    let shown = front(cx)
-        .or_else(|| workspaces(cx).into_iter().next())
-        .is_some_and(|handle| {
-            handle
-                .update(cx, |workspace, _, cx| {
-                    workspace.show_next_import_notice(notice, cx);
-                })
-                .is_ok()
+    if let Some(handle) = front(cx).or_else(|| workspaces(cx).into_iter().next()) {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.show_next_import_notice(notice, cx);
         });
-    if shown && let Some(profile) = profile(cx) {
-        cx.background_executor()
-            .spawn(async move {
-                match told {
-                    Notice::Moved(_) => next::acknowledge(&profile),
-                    Notice::AppKept(folder) => next::acknowledge_kept_app(&profile, &folder),
-                    Notice::Later
-                    | Notice::Full
-                    | Notice::Shared(_)
-                    | Notice::Linked(_)
-                    | Notice::Unfinished(_) => {}
-                }
-            })
-            .detach();
     }
 }
 
