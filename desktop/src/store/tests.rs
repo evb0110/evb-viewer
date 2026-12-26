@@ -1108,6 +1108,38 @@ fn a_staging_name_a_link_leads_to_stays() {
     assert_eq!(fixture.beside(), ["Scan (original).pdf", "Scan.pdf"]);
 }
 
+/// A file at the visible name counts as the kept one only when both are proved the same.
+#[test]
+fn a_kept_original_takes_the_next_name_beside_an_unproved_file() {
+    let fixture = Fixture::new("kept-unproved");
+    let target = fixture.files.join("Scan.pdf");
+    let first = fixture.files.join("Scan (original).pdf");
+    let second = fixture.files.join("Scan (original 2).pdf");
+    let source = fixture.file("source", ORIGINAL);
+    fs::write(&first, EXTERNAL).unwrap();
+    hooks::no_file_ids();
+    let kept = publication::keep_original_beside(&source, &target);
+    hooks::clear();
+    assert_eq!(kept.unwrap(), second);
+    assert_eq!(fs::read(&first).unwrap(), EXTERNAL);
+    // The name can be a link to the only copy of the bytes.
+    fs::rename(&second, &source).unwrap();
+    fs::remove_file(&first).unwrap();
+    if make_link(&source, &first) {
+        let kept = publication::keep_original_beside(&source, &target).unwrap();
+        assert_eq!(kept, second);
+        assert_eq!(fs::read(&second).unwrap(), ORIGINAL);
+        fs::rename(&second, &source).unwrap();
+        fs::remove_file(&first).unwrap();
+    }
+    // A move a crash cut short after its link goes on.
+    if fs::hard_link(&source, &first).is_ok() {
+        let kept = publication::keep_original_beside(&source, &target).unwrap();
+        assert_eq!(kept, first);
+        assert_eq!(fixture.beside(), ["Scan (original).pdf"]);
+    }
+}
+
 /// 0.1.637 writes `rawPath` as the tab has it, and in `lookupPath` the folder as the disk spells it, without
 /// `\\?\`. It folds the file name only where another file showed that the folder ignores case.
 #[cfg(windows)]

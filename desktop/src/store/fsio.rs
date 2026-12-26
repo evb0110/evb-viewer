@@ -278,13 +278,12 @@ pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
             Err(error) => return Err(error),
         }
     }
-    let stat = super::witness::path_stat;
-    Ok(match (stat(left)?, stat(right)?) {
-        (Some(left), Some(right)) => {
-            left.ino != 0 && (left.dev, left.ino) == (right.dev, right.ino)
-        }
-        _ => false,
-    })
+    let id = |path| -> io::Result<_> {
+        let fact = super::witness::path_fact(path)?;
+        Ok(fact.as_deref().and_then(super::witness::file_id))
+    };
+    let left = id(left)?;
+    Ok(left.is_some() && left == id(right)?)
 }
 
 /// Whether two paths name one file (`isSameFile`), as a hard link or a move a crash cut short leaves them.

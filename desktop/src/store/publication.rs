@@ -381,7 +381,8 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
             found = fsio::entry(&kept);
         }
         let taken = found.is_ok();
-        if !taken || fsio::same_file(&kept, source) {
+        // One that is not proved to be this file, also because it cannot be read, is another file.
+        if !taken || fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
             if taken {
                 fsio::remove(source)?;
             } else {
