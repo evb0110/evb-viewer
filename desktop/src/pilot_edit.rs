@@ -4795,10 +4795,7 @@ mod save_as_optimize_tests {
         );
         // Uncertain publication outcome stays uncertain even for an online-only target.
         let uncertain = StoreError::publication(
-            StoreError::Io(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                "interrupted",
-            )),
+            StoreError::Io(std::io::Error::other("interrupted")),
             None,
             None,
         );

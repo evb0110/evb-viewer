@@ -1651,6 +1651,52 @@ impl Viewer {
     }
 }
 
+fn combine_failure_notice(
+    error: &Error,
+    strings: &crate::shell::catalog::Strings,
+) -> (String, Option<String>, Option<String>) {
+    let detail = format!("[{}] {}", error.code, error.message);
+    if let Some(key) = crate::shell::catalog::disk_full_key(error) {
+        return (strings.text(key).to_owned(), Some(detail), None);
+    }
+    if error.code == "online-only-part" {
+        return (
+            strings.text("errors.file.partDownloadFailed").to_owned(),
+            Some(detail),
+            None,
+        );
+    }
+    if error.code == "online-only" {
+        let file = (!error.message.is_empty()).then(|| error.message.clone());
+        let text = strings.text("errors.file.onlineOnly");
+        let line = match &file {
+            Some(name) => format!("{name}: {text}"),
+            None => text.to_owned(),
+        };
+        return (line, Some(detail), file);
+    }
+    let failed = strings.text("combinePdf.combineFailed");
+    let (file, size) = match error.code.as_str() {
+        "input" => match error.message.split_once('\n') {
+            Some((file, size)) => (Some(file.to_owned()), Some(size)),
+            None => (Some(error.message.clone()), None),
+        },
+        "too-large" => (None, Some(error.message.as_str())),
+        _ => (None, None),
+    };
+    let toast_detail = file.is_none().then_some(detail);
+    let reason = size
+        .map(|size| strings.size_refusal(size, "combinePdf.combineFailed"))
+        .filter(|reason| *reason != failed);
+    let line = match (&file, reason) {
+        (Some(file), Some(reason)) => format!("{failed} {file}: {reason}"),
+        (Some(file), None) => format!("{failed} {file}"),
+        (None, Some(reason)) => format!("{failed} {reason}"),
+        (None, None) => failed.to_owned(),
+    };
+    (line, toast_detail, file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2803,50 +2849,4 @@ mod tests {
         assert!(neutral_detail.is_some());
         assert!(neutral_file.is_none());
     }
-}
-
-fn combine_failure_notice(
-    error: &Error,
-    strings: &crate::shell::catalog::Strings,
-) -> (String, Option<String>, Option<String>) {
-    let detail = format!("[{}] {}", error.code, error.message);
-    if let Some(key) = crate::shell::catalog::disk_full_key(error) {
-        return (strings.text(key).to_owned(), Some(detail), None);
-    }
-    if error.code == "online-only-part" {
-        return (
-            strings.text("errors.file.partDownloadFailed").to_owned(),
-            Some(detail),
-            None,
-        );
-    }
-    if error.code == "online-only" {
-        let file = (!error.message.is_empty()).then(|| error.message.clone());
-        let text = strings.text("errors.file.onlineOnly");
-        let line = match &file {
-            Some(name) => format!("{name}: {text}"),
-            None => text.to_owned(),
-        };
-        return (line, Some(detail), file);
-    }
-    let failed = strings.text("combinePdf.combineFailed");
-    let (file, size) = match error.code.as_str() {
-        "input" => match error.message.split_once('\n') {
-            Some((file, size)) => (Some(file.to_owned()), Some(size)),
-            None => (Some(error.message.clone()), None),
-        },
-        "too-large" => (None, Some(error.message.as_str())),
-        _ => (None, None),
-    };
-    let toast_detail = file.is_none().then_some(detail);
-    let reason = size
-        .map(|size| strings.size_refusal(size, "combinePdf.combineFailed"))
-        .filter(|reason| *reason != failed);
-    let line = match (&file, reason) {
-        (Some(file), Some(reason)) => format!("{failed} {file}: {reason}"),
-        (Some(file), None) => format!("{failed} {file}"),
-        (None, Some(reason)) => format!("{failed} {reason}"),
-        (None, None) => failed.to_owned(),
-    };
-    (line, toast_detail, file)
 }

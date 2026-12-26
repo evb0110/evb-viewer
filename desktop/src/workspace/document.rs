@@ -44,8 +44,16 @@ mod scan;
 /// one is read after its first edit.
 const CONTENT_AT_OPEN_BYTES: u64 = 64 << 20;
 
-/// What a save command writes, kept when it failed. The next Save repeats only a failed repair: after a failed
-/// Save As the document still belongs to its own file.
+/// A failure remembers the command, never a destination or a replacement approval.
+/// Save As can fail before the picker even returns a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveKind {
+    Save,
+    SaveAs,
+    Repair,
+}
+
+/// The target and approval belong only to the publication currently being requested.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FailedSave {
     Save,
@@ -55,6 +63,16 @@ pub enum FailedSave {
         fact: Option<String>,
     },
     Repair,
+}
+
+impl FailedSave {
+    pub fn kind(&self) -> SaveKind {
+        match self {
+            Self::Save => SaveKind::Save,
+            Self::SaveAs { .. } => SaveKind::SaveAs,
+            Self::Repair => SaveKind::Repair,
+        }
+    }
 }
 
 pub struct SharedDocument {
@@ -78,7 +96,7 @@ pub struct SharedDocument {
     /// The version of the destination's file the edits were made on.
     version: Option<String>,
     pub saving: bool,
-    saving_intent: Option<FailedSave>,
+    saving_intent: Option<SaveKind>,
     /// Where edits and notes go meanwhile.
     during_save: Option<DuringSave>,
     /// The last Save could not write recovered metadata that waits for a read of the PDF, and the reader
@@ -88,7 +106,7 @@ pub struct SharedDocument {
     /// the document still counts as unsaved.
     partial_saves: u64,
     /// Set while the most recent save attempt on this document failed (C5).
-    pub failed_save: Option<FailedSave>,
+    pub failed_save: Option<SaveKind>,
     pub requires_save_as: bool,
     /// The document is a repaired copy that may lack pages of its damaged file.
     pub pages_missing: bool,
@@ -1280,7 +1298,7 @@ impl SharedDocument {
         );
         self.saving = ticket.is_ok();
         if self.saving {
-            self.saving_intent = Some(intent);
+            self.saving_intent = Some(intent.kind());
             self.failed_save = None;
             let stored = self.drafts.stored.take();
             self.drafts.reset();
@@ -1313,7 +1331,7 @@ impl SharedDocument {
             during.end();
         }
         let intent = self.saving_intent.take();
-        let save_as = matches!(intent, Some(FailedSave::SaveAs { .. }));
+        let save_as = intent == Some(SaveKind::SaveAs);
         let kept_originals = std::mem::take(&mut done.kept_originals);
         let receipt = done.take_receipt();
         let left_out = done.left_out.take();
@@ -1322,7 +1340,7 @@ impl SharedDocument {
         self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
         self.partial_saves += u64::from(self.saved_without_waiting);
         self.failed_save = if result.is_err() {
-            intent.or(Some(FailedSave::Save))
+            intent.or(Some(SaveKind::Save))
         } else {
             None
         };

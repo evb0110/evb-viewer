@@ -16,7 +16,10 @@ use crate::{
         theme::Theme,
     },
     store::witness::{self, file_witness, is_approved},
-    workspace::{close::Job, document::FailedSave},
+    workspace::{
+        close::Job,
+        document::{FailedSave, SaveKind},
+    },
 };
 use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
 use label::Label;
@@ -1734,7 +1737,7 @@ impl Viewer {
             let shared = shared.read(cx);
             let edits = shared.edits.as_ref();
             (
-                shared.failed_save == Some(FailedSave::Repair),
+                shared.failed_save == Some(SaveKind::Repair),
                 edits.is_some_and(PilotEdit::unplaced),
             )
         });
@@ -1758,10 +1761,10 @@ impl Viewer {
 
     #[cfg(test)]
     fn save_refused(&mut self, error: Error, cx: &mut Context<Self>) {
-        self.save_refused_intent(error, FailedSave::Save, cx);
+        self.save_refused_intent(error, SaveKind::Save, cx);
     }
 
-    fn save_refused_intent(&mut self, error: Error, intent: FailedSave, cx: &mut Context<Self>) {
+    fn save_refused_intent(&mut self, error: Error, intent: SaveKind, cx: &mut Context<Self>) {
         self.settle_close(false, cx);
         self.record(json!({"event":"save-refused","code":error.code}));
         if !matches!(error.code.as_str(), "unprotected" | "busy" | "unchanged")
@@ -1832,6 +1835,18 @@ impl Viewer {
         self.pick_save_as(None, receipt, cx);
     }
 
+    fn save_as_choice_failed(
+        &mut self,
+        error: Error,
+        receipt: Option<SaveAsReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(receipt) = receipt {
+            receipt.finish(Err(error.to_string()));
+        }
+        self.save_refused_intent(error, SaveKind::SaveAs, cx);
+    }
+
     /// `changed`: a file that was no longer the approved one. If the reader picks it again, its content is the
     /// approved version: on some volumes the time of the last change moves by itself, and would ask for ever.
     fn pick_save_as(
@@ -1895,16 +1910,11 @@ impl Viewer {
                             receipt.take(),
                             cx,
                         ),
-                        Err(error) => {
-                            if let Some(receipt) = receipt.take() {
-                                receipt.finish(Err(error.to_string()));
-                            }
-                            viewer.save_refused_intent(
-                                classify_save_as_choice_error(&path, error),
-                                FailedSave::SaveAs { path, fact: None },
-                                cx,
-                            )
-                        }
+                        Err(error) => viewer.save_as_choice_failed(
+                            classify_save_as_choice_error(&path, error),
+                            receipt.take(),
+                            cx,
+                        ),
                     },
                     Ok(None) => {
                         if let Some(receipt) = receipt.take() {
@@ -1914,12 +1924,7 @@ impl Viewer {
                         viewer.editor.feedback_key("");
                         viewer.record(json!({"event":"save-cancelled"}));
                     }
-                    Err(error) => {
-                        if let Some(receipt) = receipt.take() {
-                            receipt.finish(Err(error.to_string()));
-                        }
-                        viewer.save_refused_intent(error, FailedSave::Save, cx);
-                    }
+                    Err(error) => viewer.save_as_choice_failed(error, receipt.take(), cx),
                 }
                 cx.notify();
             });
@@ -2005,7 +2010,7 @@ impl Viewer {
                 if let Some(receipt) = receipt.take() {
                     receipt.finish(Err(error.to_string()));
                 }
-                self.save_refused_intent(error, intent, cx);
+                self.save_refused_intent(error, intent.kind(), cx);
                 cx.notify();
                 return;
             }
@@ -2095,7 +2100,7 @@ impl Viewer {
                             && is_approved(path, fact.as_deref()).is_ok_and(|same| !same) =>
                     {
                         let changed = path.clone();
-                        viewer.save_refused_intent(error, FailedSave::Save, cx);
+                        viewer.save_refused_intent(error, intent.kind(), cx);
                         viewer.pick_save_as(Some(changed), receipt.take(), cx);
                     }
                     Err(error) if error.code == "save-as" && !save_as => {
@@ -2110,7 +2115,7 @@ impl Viewer {
                         if let Some(receipt) = receipt.take() {
                             receipt.finish(Err(error.to_string()));
                         }
-                        viewer.save_refused_intent(error, intent, cx);
+                        viewer.save_refused_intent(error, intent.kind(), cx);
                     }
                 }
                 cx.notify();
