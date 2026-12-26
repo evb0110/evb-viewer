@@ -261,17 +261,6 @@ pub fn remove_next(record: &Path, source: &NextInstallation) -> Result<NextApp, 
     }
 }
 
-/// For Next's farewell window. Check off the UI thread before offering
-/// removal and repeat immediately before moving the returned bundle to
-/// Trash. A previous answer confers no authority. This never moves files.
-#[cfg(target_os = "macos")]
-pub fn removable_next_bundle() -> Option<PathBuf> {
-    if crate::Identity::THIS_BUILD != crate::Identity::Next {
-        return None;
-    }
-    crate::macos::successor::removable_next_bundle(&own_bundle().ok()?)
-}
-
 /// Staging directories Next leaves in the user's caches.
 pub const NEXT_CACHES: &[&str] = if cfg!(windows) {
     &["evb-viewer-next-updater", "evb-viewer-next-successor"]
@@ -294,4 +283,15 @@ fn own_bundle() -> Result<PathBuf, String> {
         .filter(|bundle| bundle.extension().is_some_and(|ext| ext == "app"))
         .map(Path::to_owned)
         .ok_or_else(|| "not running in an application bundle".to_owned())
+}
+
+/// For Next's farewell window. Check off the UI thread before offering
+/// removal and repeat immediately before moving the returned bundle to
+/// Trash. A previous answer confers no authority. This never moves files.
+#[cfg(target_os = "macos")]
+pub fn removable_next_bundle() -> Option<PathBuf> {
+    if crate::Identity::THIS_BUILD != crate::Identity::Next {
+        return None;
+    }
+    crate::macos::successor::removable_next_bundle(&own_bundle().ok()?)
 }

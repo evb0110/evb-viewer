@@ -345,8 +345,6 @@ impl Source {
     }
 }
 
-type NextCleanup = Box<dyn FnOnce(&mut App)>;
-
 struct Owner {
     source: Source,
     check_origin: Origin,
@@ -451,6 +449,8 @@ impl Owner {
         self.toast = None;
     }
 }
+
+type NextCleanup = Box<dyn FnOnce(&mut App)>;
 
 impl Global for Owner {}
 
