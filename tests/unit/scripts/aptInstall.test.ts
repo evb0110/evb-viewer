@@ -52,9 +52,22 @@ function createFakeAptHarness(root: string) {
     };
 
     writeShim('id', 'if [ "${1:-}" = "-u" ]; then echo 1000; else /usr/bin/id "$@"; fi');
-    writeShim('dpkg', 'if [ "${1:-}" = "--print-architecture" ]; then echo amd64; else exit 1; fi');
+    writeShim('dpkg', 'if [ "${1:-}" = "--print-architecture" ]; then echo "${FAKE_APT_ARCH:-amd64}"; else exit 1; fi');
     writeShim('sleep', 'exit 0');
-    writeShim('timeout', ['shift', 'if [[ "${1:-}" == "/usr/lib/apt/apt-helper" ]]; then exit 1; fi', 'exec "$@"'].join('\n'));
+    // FAKE_APT_SLOW_MIRROR answers a small file first, but a large file does not
+    // finish within the limit. The other mirrors answer later and finish both.
+    writeShim(
+        'timeout',
+        [
+            'shift',
+            'if [[ "${1:-}" == "/usr/lib/apt/apt-helper" ]]; then',
+            '  if [ -z "${FAKE_APT_SLOW_MIRROR:-}" ]; then exit 1; fi',
+            '  if [[ "$3" != "$FAKE_APT_SLOW_MIRROR"* ]]; then exec /bin/sleep 0.3; fi',
+            '  if [[ "$3" == */InRelease ]]; then exit 0; else exit 124; fi',
+            'fi',
+            'exec "$@"',
+        ].join('\n'),
+    );
     writeShim(
         'sudo',
         [
@@ -128,6 +141,9 @@ function createFakeAptHarness(root: string) {
             'printf "%s\\n" "ACTION=${action} DOWNLOAD_ONLY=${download_only} NO_DOWNLOAD=${no_download} NO_UPGRADE=${no_upgrade} UNSAFE_IO=${unsafe_io} SKIP_PRE=${skip_pre_install} SKIP_POST=${skip_post_invoke} NEEDRESTART_SUSPEND=${NEEDRESTART_SUSPEND:-} NEEDRESTART_MODE=${NEEDRESTART_MODE:-} SOURCELIST=${sourcelist} SOURCEPARTS=${sourceparts} SOURCE_URI=${source_uri} ARCHIVE=${archive_dir}" >> "$FAKE_APT_LOG"',
             'case "$action" in',
             '  update)',
+            '    first_mirror=$(head -n 1 "$EVB_APT_ETC_DIR/apt-mirrors.txt" 2>/dev/null | cut -f 1 || true)',
+            '    printf "UPDATE_FIRST_MIRROR=%s\\n" "$first_mirror" >> "$FAKE_APT_LOG"',
+            '    if [ -n "$first_mirror" ] && [ "$first_mirror" = "${FAKE_APT_FAIL_UPDATE_ON:-}" ]; then exit 124; fi',
             '    exit 0',
             '    ;;',
             '  autoclean)',
@@ -317,6 +333,37 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
                     expect(canonicalGroupSet.has(group), `ci-nightly.yml group ${group} missing from canonical manifest`).toBe(true);
                 }
             }
+        }
+    });
+
+    it.each([
+        {
+            name: 'does not start on a mirror that answers fast but loads slowly',
+            env: { FAKE_APT_SLOW_MIRROR: 'http://mirrors.mit.edu/ubuntu-ports/' },
+            failingMirror: 'http://mirrors.mit.edu/ubuntu-ports/',
+            updates: [expect.not.stringContaining('mirrors.mit.edu')],
+        },
+        {
+            name: 'starts the second attempt on another mirror than the one that failed',
+            env: {},
+            failingMirror: 'http://ports.ubuntu.com/ubuntu-ports/',
+            updates: ['http://ports.ubuntu.com/ubuntu-ports/', 'http://mirrors.mit.edu/ubuntu-ports/'],
+        },
+    ])('$name', ({ env, failingMirror, updates }) => {
+        const root = mkdtempSync(join(tmpdir(), 'evb-apt-mirrors-'));
+        try {
+            const harness = createFakeAptHarness(root);
+            const result = runAptInstall(['qpdf'], {
+                ...harness.env,
+                ...env,
+                FAKE_APT_ARCH: 'arm64',
+                FAKE_APT_FAIL_UPDATE_ON: failingMirror,
+            });
+            expect(result.status, result.stderr).toBe(0);
+            const started = [...readFileSync(harness.logFile, 'utf8').matchAll(/^UPDATE_FIRST_MIRROR=(.*)$/gmu)].map((match) => match[1]);
+            expect(started).toEqual(updates);
+        } finally {
+            removeTemporaryDirectorySync(root);
         }
     });
 

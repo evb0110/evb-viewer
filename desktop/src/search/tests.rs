@@ -955,6 +955,28 @@ fn an_oversized_pdf_page_writes_a_missing_text_record_before_later_text() {
 }
 
 #[test]
+fn only_pages_read_and_empty_make_a_document_wordless() {
+    let wordless = |pages: Vec<PageText>| {
+        let mut records = super::Records {
+            file: std::io::BufWriter::new(tempfile::tempfile().unwrap()),
+            wordless: true,
+        };
+        for (page, text) in (1..).zip(&pages) {
+            records.write(page, text).unwrap();
+        }
+        records.wordless
+    };
+    let page = |text: &str, incomplete| PageText::Text {
+        text: text.into(),
+        incomplete,
+    };
+    assert!(wordless(vec![page("", false), page(" \n", false)]));
+    assert!(!wordless(vec![page("", false), page("word", false)]));
+    assert!(!wordless(vec![page("", true)]), "glyphs without letters");
+    assert!(!wordless(vec![page("", false), PageText::Unavailable]));
+}
+
+#[test]
 fn the_index_answer_carries_what_it_could_not_take() {
     use super::Window;
     use serde_json::json;

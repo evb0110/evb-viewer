@@ -181,8 +181,15 @@ fn scan_cleanup_names_its_controls_and_tab_reaches_its_commands(cx: &mut TestApp
             }
         });
     }
-    for command in ["common.back", "scanCleanup.cleanUp"] {
-        let label = cx.read(|cx| text(cx, command));
+    let labels = cx.read(|cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        let pages = view.read(cx).pages().len();
+        [
+            strings.text("common.back").to_owned(),
+            strings.count("scanCleanup.cleanUpAll", pages),
+        ]
+    });
+    for label in labels {
         assert!(reached.contains(&label), "Tab reaches only {reached:?}");
     }
     let _ = std::fs::remove_dir_all(dir);

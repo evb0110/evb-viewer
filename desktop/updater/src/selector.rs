@@ -52,9 +52,22 @@ pub struct CheckRequest<'a> {
     pub cohort: Option<&'a str>,
 }
 
+impl CheckRequest<'_> {
+    /// EVB Viewer with a dated version keeps its own identity, distinct from Next.
+    fn follows_native_nightly(&self) -> bool {
+        self.channel == Channel::Stable && self.running.channel() == Channel::Nightly
+    }
+
+    /// A Stable offered to Next belongs to its successor, a different install.
+    pub fn accepts(&self, tag: &ReleaseTag) -> bool {
+        self.channel == tag.channel() || self.follows_native_nightly()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selection {
-    /// Nothing newer is eligible. `latest` is the selected tag, if any.
+    /// Nothing newer is eligible, or it does not run on this system. `latest`
+    /// is the selected tag, if any and if it runs here.
     UpToDate {
         latest: Option<ReleaseTag>,
         cohort: Option<String>,
@@ -301,7 +314,7 @@ impl Updater {
 
     /// The release file that is staged for `tag`.
     fn artifact_name(&self, tag: &ReleaseTag) -> Result<String, Refusal> {
-        let update = self.target.feed(tag)?.artifact;
+        let update = self.target.feed(tag, self.channel)?.artifact;
         if self.disk_image {
             disk_image_of(&update)
                 .ok_or(Refusal::UnsupportedTarget("this system has no disk image"))
@@ -313,6 +326,10 @@ impl Updater {
     /// Ends every request of this updater. It cannot be used afterwards.
     pub fn close(&self) {
         self.transport.close();
+    }
+
+    pub(crate) fn channel(&self) -> Channel {
+        self.channel
     }
 
     pub fn target(&self) -> Target {
@@ -344,7 +361,16 @@ impl Updater {
                 });
             }
         };
-        let artifact = self.authenticate(&selected)?;
+        let artifact = match self.authenticate(&selected) {
+            // Nothing newer runs here, which is no failure.
+            Err(Refusal::SystemTooOld(_)) => {
+                return Ok(Selection::UpToDate {
+                    latest: None,
+                    cohort,
+                });
+            }
+            artifact => artifact?,
+        };
         let tag = selected.tag;
         match artifact {
             None => Ok(Selection::NoFeed { tag, cohort }),
@@ -373,7 +399,7 @@ impl Updater {
                 "release is outside the private rehearsal series".into(),
             ));
         }
-        let feed = self.target.feed(tag)?;
+        let feed = self.target.feed(tag, self.channel)?;
         let record = match self.release_record(tag) {
             // Never after an answer that GitHub gave and this updater refused.
             // Landing relays only the update files, so it cannot say whether
@@ -418,8 +444,8 @@ impl Updater {
             metadata,
             &feed.artifact,
         )?;
-        if !entry.runs_on(windows_version()) {
-            return Ok(None);
+        if !entry.runs_on(system_version()) {
+            return Err(Refusal::SystemTooOld(tag.clone()));
         }
         if entry.size != artifact.size {
             return Err(Refusal::Metadata(format!(
@@ -575,6 +601,9 @@ impl Updater {
         dir: &Path,
         verifier: &dyn PublisherVerifier,
     ) -> Result<Sealed, Refusal> {
+        if !request.accepts(tag) {
+            return Err(Refusal::UnsupportedTarget("another product's package"));
+        }
         if tag <= request.running {
             return Err(Refusal::NotNewer {
                 candidate: tag.clone(),
@@ -641,14 +670,51 @@ impl Updater {
                 "this build follows another release channel",
             ));
         }
-        let selected = self.query_landing(&mut cohort)?;
+        let mut selected = self.query_landing(self.channel, &mut cohort)?;
+        // The app and its helpers supply the installed version. Next's successor
+        // check always starts at 0.0.0 and can only select Stable.
+        if request.follows_native_nightly() {
+            // Only Stable participates in rollout. Never replace its cohort with
+            // a cookie from the independent prerelease endpoint.
+            let stable_is_newer = selected
+                .as_ref()
+                .is_some_and(|stable| stable.tag > *request.running);
+            let nightly = match self.query_landing(Channel::Nightly, &mut None) {
+                Ok(nightly) => nightly,
+                // A missing Nightly route must not strand a build below Stable.
+                // Otherwise keep the outage retryable, including at handoff.
+                Err(Refusal::Unavailable(_)) if stable_is_newer => None,
+                Err(error) => return Err(error),
+            };
+            selected = selected
+                .into_iter()
+                .chain(nightly)
+                .max_by(|a, b| a.tag.cmp(&b.tag));
+        }
         Ok((selected, cohort))
     }
 
-    fn query_landing(&self, cohort: &mut Option<String>) -> Result<Option<Selected>, Refusal> {
-        let url = match self.channel {
-            Channel::Stable => &self.endpoints.landing_latest,
-            Channel::Nightly => &self.endpoints.landing_next,
+    fn query_landing(
+        &self,
+        channel: Channel,
+        cohort: &mut Option<String>,
+    ) -> Result<Option<Selected>, Refusal> {
+        let native_url;
+        let (url, prefix) = match (self.channel, channel) {
+            (_, Channel::Stable) => (&self.endpoints.landing_latest, ""),
+            (Channel::Nightly, Channel::Nightly) => (&self.endpoints.landing_next, "next-"),
+            (Channel::Stable, Channel::Nightly) => {
+                let platform = if self.target.os == crate::Os::MacOs {
+                    "mac"
+                } else {
+                    "all"
+                };
+                native_url = format!(
+                    "{}?platform={platform}",
+                    self.endpoints.landing_native_nightly
+                );
+                (&native_url, "native-")
+            }
         };
         let cookie = cohort
             .as_ref()
@@ -691,12 +757,15 @@ impl Updater {
         }
         let body: Body = serde_json::from_slice(&fetched.body)
             .map_err(|error| Refusal::Unavailable(format!("{url}: {error}")))?;
-        let (tag, relayed) = match self.channel {
-            Channel::Stable => (Some(body.release.tag.as_str()), body.update_files),
-            Channel::Nightly => (body.release.tag.strip_prefix("next-"), Vec::new()),
+        let relayed = match channel {
+            Channel::Stable => body.update_files,
+            Channel::Nightly => Vec::new(),
         };
-        tag.and_then(ReleaseTag::parse_tag)
-            .filter(|tag| tag.channel() == self.channel)
+        body.release
+            .tag
+            .strip_prefix(prefix)
+            .and_then(ReleaseTag::parse_tag)
+            .filter(|tag| tag.channel() == channel)
             .map(|tag| Some(Selected { tag, relayed }))
             .ok_or_else(|| {
                 Refusal::Unavailable(format!("{url} selected a release of another product line"))
@@ -704,7 +773,7 @@ impl Updater {
     }
 
     fn release_record(&self, tag: &ReleaseTag) -> Result<ReleaseRecord, Refusal> {
-        let expected = github_tag(tag);
+        let expected = tag.github_tag(self.channel);
         let url = format!("{}{expected}", self.endpoints.github_release_by_tag);
         let headers = [
             ("accept", "application/vnd.github+json"),
@@ -762,7 +831,7 @@ impl Updater {
             url: format!(
                 "{}{}/{name}",
                 self.endpoints.github_download,
-                github_tag(tag)
+                tag.github_tag(self.channel)
             ),
             origins: self.endpoints.github_asset_origins.clone(),
         }];
@@ -1147,16 +1216,9 @@ fn first_reachable<T>(
     Err(Refusal::Unavailable(failures.join("; ")))
 }
 
-/// Next releases carry a prefix on GitHub, so they never look like Stable ones.
-fn github_tag(tag: &ReleaseTag) -> String {
-    match tag.channel() {
-        Channel::Stable => tag.to_string(),
-        Channel::Nightly => format!("next-{tag}"),
-    }
-}
-
-/// `major.minor.build` of the running Windows, as electron-updater compares it.
-fn windows_version() -> Option<[u64; 3]> {
+/// `major.minor.build` of the running Windows or the Darwin version of the
+/// running macOS, as electron-updater compares them (`os.release()`).
+fn system_version() -> Option<[u64; 3]> {
     #[cfg(windows)]
     {
         use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
@@ -1171,7 +1233,37 @@ fn windows_version() -> Option<[u64; 3]> {
             [info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber].map(u64::from),
         )
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{c_char, c_int, c_void};
+        unsafe extern "C" {
+            // <sys/sysctl.h>
+            fn sysctlbyname(
+                name: *const c_char,
+                old: *mut c_void,
+                old_size: *mut usize,
+                new: *mut c_void,
+                new_size: usize,
+            ) -> c_int;
+        }
+        let mut text = [0u8; 64];
+        let mut size = text.len();
+        // SAFETY: the name is NUL-terminated, and `text` holds `size` bytes.
+        let status = unsafe {
+            sysctlbyname(
+                c"kern.osrelease".as_ptr(),
+                text.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        let release = std::ffi::CStr::from_bytes_until_nul(&text).ok()?;
+        (status == 0)
+            .then(|| parse_system_version(release.to_str().ok()?))
+            .flatten()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         None
     }
@@ -1179,8 +1271,11 @@ fn windows_version() -> Option<[u64; 3]> {
 
 impl Target {
     pub(crate) fn supported(self) -> Result<(), Refusal> {
-        self.feed(&ReleaseTag::parse_tag("v0.0.1").expect("static tag"))
-            .map(drop)
+        self.feed(
+            &ReleaseTag::parse_tag("v0.0.1").expect("static tag"),
+            Channel::Stable,
+        )
+        .map(drop)
     }
 }
 
@@ -1209,7 +1304,7 @@ struct AuthenticAsset {
 impl ReleaseRecord {
     /// The record as Landing relays it, held to the same checks as GitHub's own.
     fn relayed(selected: &Selected, endpoints: &Endpoints) -> Self {
-        let tag_name = github_tag(&selected.tag);
+        let tag_name = selected.tag.to_string();
         let assets = selected
             .relayed
             .iter()
@@ -1274,15 +1369,15 @@ struct FeedEntry {
     sha512: [u8; 64],
     /// Size and SHA-512 of the disk image, if the feed lists it.
     disk_image: Option<(u64, [u8; 64])>,
-    minimum_windows: Option<[u64; 3]>,
+    minimum_system: Option<[u64; 3]>,
 }
 
 impl FeedEntry {
     /// An unknown system version does not hold an update back. The installer
     /// checks the system itself.
-    fn runs_on(&self, windows: Option<[u64; 3]>) -> bool {
-        match (self.minimum_windows, windows) {
-            (Some(minimum), Some(windows)) => windows >= minimum,
+    fn runs_on(&self, system: Option<[u64; 3]>) -> bool {
+        match (self.minimum_system, system) {
+            (Some(minimum), Some(system)) => system >= minimum,
             _ => true,
         }
     }
@@ -1350,9 +1445,10 @@ fn parse_feed(
             "path" => set_once(&mut path, value),
             "sha512" => set_once(&mut sha512, value),
             "releaseDate" => set_once(&mut release_date, value),
-            // electron-updater compares it with the Darwin version on macOS, so
-            // only the Windows feeds of Stable may carry it.
-            "minimumSystemVersion" if metadata.starts_with("latest-win-") => {
+            // EVB Viewer uses the Darwin version on Mac and the Windows build on PC.
+            "minimumSystemVersion"
+                if metadata.starts_with("latest-") || metadata.starts_with("native-nightly-") =>
+            {
                 set_once(&mut minimum, value)
             }
             "files" if value.is_empty() && !saw_files => {
@@ -1369,7 +1465,7 @@ fn parse_feed(
     if path.as_deref() != Some(artifact) {
         return Err(refuse(format!("path is not {artifact}")));
     }
-    let minimum_windows = minimum
+    let minimum_system = minimum
         .map(|value| {
             parse_system_version(&value)
                 .ok_or_else(|| refuse(format!("invalid minimumSystemVersion {value}")))
@@ -1422,7 +1518,7 @@ fn parse_feed(
         size,
         sha512: digest,
         disk_image,
-        minimum_windows,
+        minimum_system,
     })
 }
 
@@ -1838,7 +1934,7 @@ releaseDate: '2026-12-19T13:32:32.386Z'
     }
 
     #[test]
-    fn minimum_windows_version_is_read_from_the_stable_windows_feeds_only() {
+    fn the_oldest_system_is_read_from_viewer_feeds_only() {
         let tag = ReleaseTag::parse_tag("v0.1.638").unwrap();
         let digest = base64::engine::general_purpose::STANDARD.encode([7_u8; 64]);
         let name = "EVB-Viewer-0.1.638-x64-setup.exe";
@@ -1857,8 +1953,22 @@ releaseDate: '2026-12-19T13:32:32.386Z'
         for invalid in ["10.0", "10.0.17134.1", "10.0.x", "''"] {
             assert!(parse("latest-win-x64.yml", invalid).is_err(), "{invalid}");
         }
+        assert!(parse("native-nightly-win-x64.yml", "10.0.17134").is_ok());
         assert!(parse("next-win-x64.yml", "10.0.17134").is_err());
-        assert!(parse("latest-mac.yml", "10.0.17134").is_err());
+        assert!(parse("next-mac.yml", "23.0.0").is_err());
+        // macOS 14 is Darwin 23.
+        let entry = parse("latest-mac.yml", "23.0.0").unwrap();
+        assert!(entry.runs_on(Some([23, 0, 0])));
+        assert!(entry.runs_on(Some([25, 1, 0])));
+        assert!(!entry.runs_on(Some([22, 6, 0])));
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn the_running_system_has_a_version() {
+        // Windows 10 or macOS 11.
+        let oldest = if cfg!(windows) { 10 } else { 20 };
+        assert!(system_version().unwrap()[0] >= oldest);
     }
 
     #[test]

@@ -963,6 +963,7 @@ pub(super) mod tests {
                                 pages_scanned: 1,
                                 truncated: false,
                                 incomplete_text: true,
+                                wordless: false,
                             }),
                         },
                     },
@@ -2391,6 +2392,7 @@ impl Viewer {
     pub(super) fn results_element(
         &mut self,
         ring: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let sidebar = self.tab.sidebar.as_ref()?;
@@ -2557,7 +2559,7 @@ impl Viewer {
         let body = if in_all {
             self.all_search_results(ring, cx)
         } else {
-            self.search_results(ring, cx)
+            self.search_results(ring, window, cx)
         };
         Some(
             div()

@@ -102,7 +102,7 @@ pub(crate) fn instance_badge(instance: &Instance, instances: &[Instance]) -> Str
 /// An accent colour and the black or white that reads better on it
 /// (`assistantAccentForegroundColor`).
 pub(crate) fn accent_colors(accent: &str) -> Option<(Hsla, Hsla)> {
-    let value = u32::from_str_radix(accent.strip_prefix('#')?, 16).ok()?;
+    let value = crate::shell::settings::parse_hex_rgb(accent)?;
     let linear = |shift: u32| {
         let channel = ((value >> shift) & 0xff) as f32 / 255.0;
         if channel <= 0.04045 {
@@ -171,4 +171,26 @@ pub(crate) fn render_provider_icon(
             )
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accent_colors_reject_malformed_hex_and_expand_shorthand() {
+        assert_eq!(accent_colors("#fff"), accent_colors("#ffffff"));
+        assert_eq!(accent_colors(" #0aF "), accent_colors("#00aaff"));
+        for invalid in [
+            "#+12345",
+            "#12345",
+            "#12345678",
+            "#1",
+            "#zzzzzz",
+            "ffffff",
+            "",
+        ] {
+            assert_eq!(accent_colors(invalid), None, "{invalid:?}");
+        }
+    }
 }
