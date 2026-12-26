@@ -286,7 +286,7 @@ pub(super) fn repaired_copy(
         stopped,
         |_, _| {},
     );
-    let read = engine::read_page_sizes(&path).map(|sizes| sizes.pages.len());
+    let read = engine::read_page_sizes_cancellable(&path, stopped).map(|sizes| sizes.pages.len());
     match (checked, read) {
         (Ok(_), Ok(count)) if count > 0 && pages.is_none_or(|pages| pages == count) => {
             Ok(Repaired {
@@ -294,6 +294,14 @@ pub(super) fn repaired_copy(
                 path,
                 pages_missing,
             })
+        }
+        (Err(error), _) | (_, Err(error))
+            if stopped()
+                || error.code == "cancelled"
+                || error.user_reason.is_some()
+                || super::is_full_disk(&error.message) =>
+        {
+            Err(error)
         }
         _ => Err(Error::new(
             "validation",

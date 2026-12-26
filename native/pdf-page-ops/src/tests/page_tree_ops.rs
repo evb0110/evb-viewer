@@ -2371,13 +2371,13 @@ fn page_structure_edits_keep_compressed_and_inherited_reals_as_spelled() {
 }
 
 #[test]
-fn page_structure_edits_read_the_first_of_duplicate_keys() {
+fn page_structure_edits_read_the_last_of_duplicate_keys() {
     let input = include_bytes!("../../tests/fixtures/page-engine/duplicate-info-dates.pdf");
     let output = Document::load_mem(&extract_browser_pdf_pages(input, &[1]).unwrap().data).unwrap();
     let info = output.trailer.get(b"Info").unwrap().as_reference().unwrap();
     assert_eq!(
         output.get_dictionary(info).unwrap().get(b"CreationDate").unwrap().as_str().unwrap(),
-        b"D:20000101"
+        b"D:20200101"
     );
 }
 
@@ -3109,6 +3109,172 @@ fn repair_never_blanks_a_page_by_reverting_an_indexed_content_stream() {
     execute(&Operation::ConformanceRepair, &[&pdf], &mut output).unwrap();
     let copy = Document::load_mem(&output).unwrap();
     assert_eq!(page_content_strings(&copy)[0].trim(), "q Q");
+}
+
+#[test]
+fn automatic_repair_never_resurrects_a_freed_annotation_still_named_in_annots() {
+    use crate::structure::{execute, Operation};
+
+    let build_base = |include_physical_annot: bool| {
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut objects: Vec<(u32, String)> = vec![
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents 4 0 R /Annots [8 0 R] >>".into(),
+            ),
+            // Wrong /Length so incremental append refuses and Save would try ConformanceRepair.
+            (
+                4,
+                "<< /Length 9999 >>\nstream\n0 0 50 50 re f\nendstream".into(),
+            ),
+            (9, "<< /Extra true >>".into()),
+        ];
+        if include_physical_annot {
+            objects.push((
+                8,
+                "<< /Type /Annot /Subtype /Highlight /Rect [10 10 80 30] /QuadPoints [10 30 80 30 10 10 80 10] /Contents (Freed secret) >>".into(),
+            ));
+        }
+        let offsets = write_objects(&mut pdf, &objects);
+        let entries = offsets
+            .iter()
+            .map(|(n, at)| (*n, *at, true))
+            .collect::<Vec<_>>();
+        let first = write_classic_xref(&mut pdf, &entries, None);
+        let bad_offset = offsets[0].1 + 5;
+        (pdf, first, bad_offset)
+    };
+
+    let append_xref_stream = |pdf: &mut Vec<u8>,
+                              prev: usize,
+                              free_obj: u32,
+                              bad_obj: Option<(u32, usize)>| {
+        let xref_offset = pdf.len();
+        let mut index_arr = format!("[{free_obj} 1");
+        let mut data = Vec::new();
+        // Type 0 free entry for `free_obj` (next free = 0, gen = 1).
+        data.push(0u8);
+        data.extend_from_slice(&0u32.to_be_bytes());
+        data.push(1u8);
+        if let Some((num, off)) = bad_obj {
+            index_arr.push_str(&format!(" {num} 1"));
+            data.push(1u8);
+            data.extend_from_slice(&(off as u32).to_be_bytes());
+            data.push(0u8);
+        }
+        // XRef stream's own entry (object 10).
+        index_arr.push_str(" 10 1]");
+        data.push(1u8);
+        data.extend_from_slice(&(xref_offset as u32).to_be_bytes());
+        data.push(0u8);
+
+        pdf.extend_from_slice(
+            format!(
+                "10 0 obj\n<< /Type /XRef /Size 11 /W [1 4 1] /Index {index_arr} /Root 1 0 R /Prev {prev} /Length {} >>\nstream\n",
+                data.len()
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(&data);
+        pdf.extend_from_slice(
+            format!("\nendstream\nendobj\nstartxref\n{xref_offset}\n%%EOF\n").as_bytes(),
+        );
+    };
+
+    let highlight = read_native_mutations_bytes(
+        br##"{"markup":{"hints":[{
+            "source":"editor","subtype":"Highlight","pageIndex":0,
+            "appAnnotationId":"mark-freed-annot","color":"#ffe066","opacity":0.5,
+            "markerRect":{"left":0.1,"top":0.7,"width":0.3,"height":0.05},
+            "markupGeometry":[{"left":0.1,"top":0.7,"width":0.3,"height":0.05}]
+        }]}}"##,
+    )
+    .unwrap();
+
+    // 1. Classic xref revision freeing object 8 + unreadable object 9 + wrong stream length:
+    //    incremental append refuses, and ConformanceRepair refuses rather than resurrecting 8.
+    let (mut classic_damaged, first, bad_offset) = build_base(true);
+    write_classic_xref(
+        &mut classic_damaged,
+        &[(8, 0, false), (9, bad_offset, true)],
+        Some(first),
+    );
+    let Err(append_err) =
+        append_native_mutations_to_bytes(&classic_damaged, &highlight, "D:20261226000000Z")
+    else {
+        panic!("incremental append must refuse wrong stream length");
+    };
+    assert_eq!(refusal_code(append_err), NativeErrorCode::CorruptXref);
+    let mut output = Vec::new();
+    let repair_err = execute(
+        &Operation::ConformanceRepair,
+        &[&classic_damaged],
+        &mut output,
+    )
+    .unwrap_err();
+    assert_eq!(refusal_code(repair_err), NativeErrorCode::CorruptXref);
+    assert!(output.is_empty());
+
+    // 2. Same scenario where revision 2 uses a cross-reference stream (Type 0 free entry):
+    //    ConformanceRepair must also refuse rather than resurrecting annotation 8.
+    let (mut stream_damaged, first, bad_offset) = build_base(true);
+    append_xref_stream(&mut stream_damaged, first, 8, Some((9, bad_offset)));
+    let mut output = Vec::new();
+    let repair_err = execute(
+        &Operation::ConformanceRepair,
+        &[&stream_damaged],
+        &mut output,
+    )
+    .unwrap_err();
+    assert_eq!(refusal_code(repair_err), NativeErrorCode::CorruptXref);
+    assert!(output.is_empty());
+
+    // 3. Positive control: without the unreadable object 9, ConformanceRepair fixes the wrong
+    //    stream /Length without rebuilding the xref and keeps annotation 8 absent/freed.
+    let (mut repairable_no_missing, first, _) = build_base(true);
+    write_classic_xref(&mut repairable_no_missing, &[(8, 0, false)], Some(first));
+    let mut output = Vec::new();
+    execute(
+        &Operation::ConformanceRepair,
+        &[&repairable_no_missing],
+        &mut output,
+    )
+    .unwrap();
+    let repaired = Document::load_mem(&output).unwrap();
+    assert!(
+        !repaired.objects.keys().any(|&(id, _)| id == 8),
+        "freed annotation 8 must remain absent after repair"
+    );
+    assert!(
+        !repaired.objects.values().any(|obj| {
+            obj.as_dict()
+                .ok()
+                .and_then(|d| d.get(b"Subtype").ok())
+                .and_then(|v| v.as_name().ok())
+                == Some(b"Highlight")
+        }),
+        "freed highlight must not appear in repaired output"
+    );
+
+    // 4. Positive control: when object 8 is a free slot with NO physical `8 0 obj` in the body,
+    //    rebuilding around unreadable object 9 preserves the free slot and succeeds.
+    let (mut free_without_body, first, bad_offset) = build_base(false);
+    write_classic_xref(
+        &mut free_without_body,
+        &[(8, 0, false), (9, bad_offset, true)],
+        Some(first),
+    );
+    let mut output = Vec::new();
+    execute(
+        &Operation::ConformanceRepair,
+        &[&free_without_body],
+        &mut output,
+    )
+    .unwrap();
+    let repaired = Document::load_mem(&output).unwrap();
+    assert!(!repaired.objects.keys().any(|&(id, _)| id == 8));
 }
 
 /// Revision 1 holds stream 4, whose /Length (object 6) runs through stream

@@ -581,8 +581,12 @@ fn page_index_reads_a_flat_tree_by_position() {
         reads.push(host.reads.get());
     }
     // The xref, the page, its parent and the catalog, never its preceding
-    // siblings: the last page costs what the second does.
-    assert!(reads[4] <= reads[1], "reads by page: {reads:?}");
+    // siblings. Pages 1 and 2 sit right after the 30 KB /Pages node so they can
+    // hit its widened 32 KB read buffer; later pages all cost the same O(1)
+    // read count, at most one read more than page 2.
+    assert_eq!(reads[3], reads[2], "reads by page: {reads:?}");
+    assert_eq!(reads[4], reads[2], "reads by page: {reads:?}");
+    assert!(reads[4] <= reads[1] + 1, "reads by page: {reads:?}");
 }
 
 /// On a tree whose /Count equals its /Kids length while one child is an

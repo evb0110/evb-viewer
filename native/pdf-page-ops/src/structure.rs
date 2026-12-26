@@ -834,11 +834,14 @@ fn missing_objects(doc: &Document) -> bool {
 }
 
 // One unreadable entry can force a rebuild of the entire index. A later
-// revision can select an earlier definition, so scanning in file order must
-// not replace an object the original index successfully read.
+// revision can select an earlier definition or free an older object, so
+// scanning in file order must not replace an object the original index
+// successfully read or resurrect an object the original index freed.
 fn check_rebuilt_index(index: lopdf::xref::Xref, rebuilt: &Document) -> Result<()> {
-    use XrefEntry::{Compressed, Normal};
+    use XrefEntry::{Compressed, Free, Normal, UnusableFree};
 
+    let rebuilt_live: std::collections::HashSet<u32> =
+        rebuilt.objects.keys().map(|&(id, _)| id).collect();
     for (number, entry) in index.entries {
         let same = match (entry, rebuilt.reference_table.get(number)) {
             (
@@ -859,6 +862,9 @@ fn check_rebuilt_index(index: lopdf::xref::Xref, rebuilt: &Document) -> Result<(
                     index: slot,
                 }),
             ) => container == *id && index == *slot && rebuilt.objects.contains_key(&(number, 0)),
+            (Free | UnusableFree, None | Some(Free | UnusableFree)) => {
+                !rebuilt_live.contains(&number)
+            }
             _ => false,
         };
         if !same {
@@ -944,12 +950,18 @@ fn load_document(
         Ok(doc) if !damaged => doc,
         Err(error) if !damaged => return Err(error),
         loaded => {
-            // Keep only the locations of objects we could read, never two
-            // parsed copies of a large file.
+            // Keep the locations of objects we could read and known free
+            // entries (excluding hybrid placeholders whose object was still
+            // read from an object stream), never two parsed copies of a large
+            // file.
             let first = loaded.map(|mut doc| {
+                let live_numbers: std::collections::HashSet<u32> =
+                    doc.objects.keys().map(|&(number, _)| number).collect();
                 doc.reference_table.entries.retain(|&number, entry| {
                     generation_of(entry)
                         .is_some_and(|generation| doc.objects.contains_key(&(number, generation)))
+                        || (matches!(entry, XrefEntry::Free | XrefEntry::UnusableFree)
+                            && !live_numbers.contains(&number))
                 });
                 doc.reference_table
             });
@@ -1822,5 +1834,372 @@ fn optimize_keeps_empty_streams_and_drops_unused_decode_parameters() {
         assert!(!stream.dict.has(b"DecodeParms"), "{name}");
         assert!(stream.dict.has(b"Filter"), "{name}");
         assert_eq!(stream.decompressed_content().unwrap(), content, "{name}");
+    }
+}
+
+#[test]
+fn conformance_repair_preserves_pages_attachments_forms_layers_and_bookmarks_on_wrong_length() {
+    use lopdf::dictionary;
+
+    // Build a 2-page PDF containing:
+    // - 2 pages (page 2 uses a FlateDecode content stream)
+    // - /Names /EmbeddedFiles and /AF attachment
+    // - /AcroForm text field + widget annotation
+    // - /OCProperties optional content group (layer)
+    // - /Outlines bookmark pointing to page 2
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let page1_id = doc.new_object_id();
+    let page2_id = doc.new_object_id();
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+
+    let p1_raw = b"BT /F1 12 Tf 72 720 Td (Page One Original) Tj ET\n".to_vec();
+    let p1_content = doc.add_object(Stream::new(dictionary! {}, p1_raw.clone()));
+
+    let p2_raw =
+        b"BT /F1 12 Tf 72 720 Td (Page Two Original Flate Payload 1234567890) Tj ET\n".to_vec();
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&p2_raw).unwrap();
+    let p2_compressed = enc.finish().unwrap();
+    let p2_content = doc.add_object(Stream::new(
+        dictionary! { "Filter" => "FlateDecode" },
+        p2_compressed,
+    ));
+
+    // Attachment (/Names /EmbeddedFiles + /AF)
+    let attachment_bytes = b"attached-payload-42".to_vec();
+    let ef_stream = doc.add_object(Stream::new(
+        dictionary! { "Type" => "EmbeddedFile" },
+        attachment_bytes.clone(),
+    ));
+    let filespec = doc.add_object(dictionary! {
+        "Type" => "Filespec",
+        "F" => Object::string_literal("hello-attachment.txt"),
+        "UF" => Object::string_literal("hello-attachment.txt"),
+        "EF" => dictionary! { "F" => ef_stream, "UF" => ef_stream },
+    });
+    let embedded_names = doc.add_object(dictionary! {
+        "Names" => vec![Object::string_literal("hello-attachment.txt"), filespec.into()],
+    });
+    let names_dict = doc.add_object(dictionary! { "EmbeddedFiles" => embedded_names });
+
+    // Form field (/AcroForm) + Widget annotation on page 1
+    let widget_id = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "FT" => "Tx",
+        "T" => Object::string_literal("CustomerName"),
+        "V" => Object::string_literal("Alice"),
+        "Rect" => vec![72.into(), 650.into(), 220.into(), 675.into()],
+        "P" => page1_id,
+    });
+    let acroform = dictionary! {
+        "Fields" => vec![widget_id.into()],
+        "NeedAppearances" => true,
+    };
+
+    // Layer (/OCProperties)
+    let ocg_id = doc.add_object(dictionary! {
+        "Type" => "OCG",
+        "Name" => Object::string_literal("DraftLayer"),
+    });
+    let oc_props = dictionary! {
+        "OCGs" => vec![ocg_id.into()],
+        "D" => dictionary! {
+            "Name" => Object::string_literal("Default"),
+            "ON" => vec![ocg_id.into()],
+        },
+    };
+
+    // Bookmark (/Outlines) pointing to page 2
+    let outlines_id = doc.new_object_id();
+    let item_id = doc.add_object(dictionary! {
+        "Title" => Object::string_literal("Chapter 2"),
+        "Parent" => outlines_id,
+        "Dest" => vec![page2_id.into(), Object::Name(b"Fit".to_vec())],
+    });
+    doc.set_object(
+        outlines_id,
+        dictionary! {
+            "Type" => "Outlines",
+            "First" => item_id,
+            "Last" => item_id,
+            "Count" => 1,
+        },
+    );
+
+    doc.set_object(
+        page1_id,
+        dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+            "Contents" => p1_content,
+            "Annots" => vec![widget_id.into()],
+        },
+    );
+    doc.set_object(
+        page2_id,
+        dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+            "Contents" => p2_content,
+        },
+    );
+    doc.set_object(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page1_id.into(), page2_id.into()],
+            "Count" => 2,
+        },
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+        "Names" => names_dict,
+        "AF" => vec![filespec.into()],
+        "AcroForm" => acroform,
+        "OCProperties" => oc_props,
+        "Outlines" => outlines_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+
+    let mut clean = Vec::new();
+    doc.save_to(&mut clean).unwrap();
+
+    // Locate page 2's FlateDecode stream header and synthesize 4 wrong-/Length variants while
+    // preserving every xref offset (same-width integer replacement or full xref rebuild).
+    let p2_marker = format!("{} 0 obj", p2_content.0).into_bytes();
+    let obj_pos = clean
+        .windows(p2_marker.len())
+        .position(|w| w == p2_marker.as_slice())
+        .expect("page 2 stream object");
+    let len_marker = b"/Length ";
+    let len_rel = clean[obj_pos..]
+        .windows(len_marker.len())
+        .position(|w| w == len_marker)
+        .expect("page 2 /Length");
+    let num_start = obj_pos + len_rel + len_marker.len();
+    let mut num_end = num_start;
+    while num_end < clean.len() && clean[num_end].is_ascii_digit() {
+        num_end += 1;
+    }
+    let orig_len_str = std::str::from_utf8(&clean[num_start..num_end]).unwrap();
+    let orig_len: usize = orig_len_str.parse().unwrap();
+    let width = num_end - num_start;
+    let short_str = format!("{:0width$}", orig_len.saturating_sub(5).max(1));
+    let long_str = format!(
+        "{:0width$}",
+        (orig_len + 10).min(10usize.pow(width as u32) - 1)
+    );
+
+    let make_same_size = |replacement: &str| {
+        let mut mutated = clean.clone();
+        mutated[num_start..num_end].copy_from_slice(replacement.as_bytes());
+        mutated
+    };
+
+    // For contradicting duplicate /Length variants, shift bytes and rebuild xref offsets.
+    let make_dup_length = |replacement: &str| {
+        let mut mutated = Vec::with_capacity(clean.len() + 32);
+        mutated.extend_from_slice(&clean[..num_start]);
+        mutated.extend_from_slice(replacement.as_bytes());
+        mutated.extend_from_slice(&clean[num_end..]);
+        let delta = replacement.len() as isize - (num_end - num_start) as isize;
+        let xref_pos = mutated
+            .windows(5)
+            .rposition(|w| w == b"xref\n")
+            .expect("classic xref");
+        let xref_text = std::str::from_utf8(&mutated[xref_pos..])
+            .unwrap()
+            .to_owned();
+        let mut rebuilt = String::new();
+        for line in xref_text.lines() {
+            if line.len() == 19 && line.ends_with(" n")
+                || (line.len() == 20 && line.ends_with(" n "))
+            {
+                let off: usize = line[..10].parse().unwrap();
+                let new_off = if off > obj_pos {
+                    (off as isize + delta) as usize
+                } else {
+                    off
+                };
+                rebuilt.push_str(&format!("{new_off:010}{}\n", &line[10..]));
+            } else if line.chars().all(|c| c.is_ascii_digit()) && !line.is_empty() {
+                rebuilt.push_str(&format!("{xref_pos}\n"));
+            } else {
+                rebuilt.push_str(line);
+                rebuilt.push('\n');
+            }
+        }
+        mutated.truncate(xref_pos);
+        mutated.extend_from_slice(rebuilt.as_bytes());
+        mutated
+    };
+
+    let variants = [
+        ("short-length", make_same_size(&short_str)),
+        ("long-length", make_same_size(&long_str)),
+        (
+            "dup-bad-then-good",
+            make_dup_length(&format!("5000 /Length {orig_len}")),
+        ),
+        (
+            "dup-good-then-bad",
+            make_dup_length(&format!("{orig_len} /Length 5000")),
+        ),
+    ];
+
+    for (label, input) in variants {
+        let append_err = SourcePdf::open_append_base(input.as_slice(), input.len() as u64)
+            .err()
+            .unwrap_or_else(|| panic!("{label}: wrong /Length must block append before repair"));
+        assert_eq!(
+            append_err.downcast_ref::<NativeError>().unwrap().code,
+            NativeErrorCode::CorruptXref,
+            "{label}"
+        );
+
+        let mut repaired = Vec::new();
+        let report = execute(
+            &Operation::ConformanceRepair,
+            &[input.as_slice()],
+            &mut repaired,
+        )
+        .unwrap_or_else(|e| panic!("{label}: ConformanceRepair failed: {e}"));
+        assert_eq!(report.page_count, 2, "{label}");
+        assert!(!report.pages_missing, "{label}");
+
+        // Repaired PDF passes structural check, strict verify, and append admission.
+        let mut sink = io::sink();
+        execute(&Operation::Check, &[repaired.as_slice()], &mut sink)
+            .unwrap_or_else(|e| panic!("{label}: Check failed: {e}"));
+        SourcePdf::open_append_base(repaired.as_slice(), repaired.len() as u64)
+            .unwrap_or_else(|e| panic!("{label}: open_append_base failed after repair: {e}"));
+        SourcePdf::open_strict_verify(repaired.as_slice(), repaired.len() as u64)
+            .unwrap_or_else(|e| panic!("{label}: open_strict_verify failed after repair: {e}"));
+
+        // Verify ZERO dropped pages, attachments, forms, layers, or bookmarks.
+        let out_doc = Document::load_mem(&repaired).unwrap();
+        let pages = out_doc.get_pages();
+        assert_eq!(pages.len(), 2, "{label}: pages preserved");
+        assert_eq!(
+            out_doc.get_page_content(pages[&1]).trim_ascii_end(),
+            p1_raw.trim_ascii_end(),
+            "{label}: page 1 content"
+        );
+        assert_eq!(
+            out_doc.get_page_content(pages[&2]).trim_ascii_end(),
+            p2_raw.trim_ascii_end(),
+            "{label}: page 2 flate content"
+        );
+
+        let catalog = out_doc.catalog().unwrap();
+        // Attachment via /Names /EmbeddedFiles and /AF
+        let names = out_doc
+            .dereference(catalog.get(b"Names").unwrap())
+            .unwrap()
+            .1
+            .as_dict()
+            .unwrap();
+        let ef_tree = out_doc
+            .dereference(names.get(b"EmbeddedFiles").unwrap())
+            .unwrap()
+            .1
+            .as_dict()
+            .unwrap();
+        let ef_arr = ef_tree.get(b"Names").unwrap().as_array().unwrap();
+        assert_eq!(ef_arr.len(), 2, "{label}: embedded file entry preserved");
+        let af_arr = catalog.get(b"AF").unwrap().as_array().unwrap();
+        assert_eq!(af_arr.len(), 1, "{label}: /AF entry preserved");
+        let fs_dict = out_doc
+            .dereference(&af_arr[0])
+            .unwrap()
+            .1
+            .as_dict()
+            .unwrap();
+        let ef_dict = fs_dict.get(b"EF").unwrap().as_dict().unwrap();
+        let ef_stream_obj = out_doc
+            .dereference(ef_dict.get(b"F").unwrap())
+            .unwrap()
+            .1
+            .as_stream()
+            .unwrap();
+        assert_eq!(
+            ef_stream_obj
+                .decompressed_content()
+                .unwrap_or_else(|_| ef_stream_obj.content.clone()),
+            attachment_bytes,
+            "{label}: attachment payload preserved"
+        );
+
+        // AcroForm field + value
+        let form = out_doc
+            .dereference(catalog.get(b"AcroForm").unwrap())
+            .unwrap()
+            .1
+            .as_dict()
+            .unwrap();
+        let fields = form.get(b"Fields").unwrap().as_array().unwrap();
+        assert_eq!(fields.len(), 1, "{label}: form field preserved");
+        let field = out_doc
+            .dereference(&fields[0])
+            .unwrap()
+            .1
+            .as_dict()
+            .unwrap();
+        assert_eq!(
+            field.get(b"T").unwrap().as_str().unwrap(),
+            b"CustomerName",
+            "{label}"
+        );
+        assert_eq!(
+            field.get(b"V").unwrap().as_str().unwrap(),
+            b"Alice",
+            "{label}"
+        );
+
+        // Optional content layers (/OCProperties)
+        let ocp = out_doc
+            .dereference(catalog.get(b"OCProperties").unwrap())
+            .unwrap()
+            .1
+            .as_dict()
+            .unwrap();
+        let ocgs = ocp.get(b"OCGs").unwrap().as_array().unwrap();
+        assert_eq!(ocgs.len(), 1, "{label}: layer OCG preserved");
+        let ocg = out_doc.dereference(&ocgs[0]).unwrap().1.as_dict().unwrap();
+        assert_eq!(
+            ocg.get(b"Name").unwrap().as_str().unwrap(),
+            b"DraftLayer",
+            "{label}"
+        );
+
+        // Bookmarks (/Outlines)
+        let outlines = out_doc
+            .dereference(catalog.get(b"Outlines").unwrap())
+            .unwrap()
+            .1
+            .as_dict()
+            .unwrap();
+        let first = out_doc
+            .dereference(outlines.get(b"First").unwrap())
+            .unwrap()
+            .1
+            .as_dict()
+            .unwrap();
+        assert_eq!(
+            first.get(b"Title").unwrap().as_str().unwrap(),
+            b"Chapter 2",
+            "{label}"
+        );
     }
 }

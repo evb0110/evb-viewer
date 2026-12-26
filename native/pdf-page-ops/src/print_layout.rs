@@ -974,12 +974,32 @@ pub(crate) fn print_layout_to_source<S: ByteSource, W: Write>(
     if pages.is_empty()
         && (parsed_view, parsed_orientation) == (PrintViewMode::Single, PrintOrientation::Auto)
     {
-        let (pages_out, changed) = write_print_appearances_to_source(source, len, append_revision)?;
-        return Ok((
-            pages_out,
-            changed,
-            serde_json::to_vec(&PrintLayoutReport::default())?,
-        ));
+        let mut appended = false;
+        let mut append_opt = Some(append_revision);
+        match write_print_appearances_to_source(&source, len, |revision| {
+            appended = true;
+            let append = append_opt
+                .take()
+                .expect("write_print_appearances_to_source appends at most once");
+            append(revision)
+        }) {
+            Ok((pages_out, changed)) => {
+                return Ok((
+                    pages_out,
+                    changed,
+                    serde_json::to_vec(&PrintLayoutReport::default())?,
+                ));
+            }
+            // A readable PDF whose base cannot take an incremental append (e.g. a
+            // stream with a wrong declared /Length) falls back to composing a clean
+            // print PDF instead of failing Print.
+            Err(error)
+                if !appended
+                    && error
+                        .downcast_ref::<NativeError>()
+                        .is_some_and(|native| native.code == NativeErrorCode::CorruptXref) => {}
+            Err(error) => return Err(error),
+        }
     }
     let (pages_out, report) = write_composed_print_layout_to_source(
         source,
@@ -2205,5 +2225,54 @@ mod tests {
         .unwrap();
         assert_eq!(pdf20.effective_pdf_version(), Some((2, 0)));
         assert_eq!(pdf20.version, "2.0");
+    }
+
+    #[test]
+    fn print_layout_single_auto_falls_back_on_wrong_stream_length() {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (id, body) in [
+            (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+            ),
+            (4, "<< /Length 5000 >>\nstream\n0 0 m\nendstream"),
+        ] {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{id} 0 obj\n{body}\nendobj\n").as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+        for off in offsets {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+
+        let mut sink = Vec::new();
+        let mut append_called = false;
+        let (pages_out, wrote, _report) = print_layout_to_source(
+            out.as_slice(),
+            out.len() as u64,
+            &[],
+            b"single auto",
+            |rev| {
+                append_called = true;
+                Ok(rev.to_vec())
+            },
+            &mut sink,
+        )
+        .unwrap();
+        assert!(
+            !append_called,
+            "fallback must not append onto wrong-/Length base"
+        );
+        assert_eq!(pages_out, 1);
+        assert!(wrote);
+        let printed = Document::load_mem(&sink).unwrap();
+        assert_eq!(printed.get_pages().len(), 1);
     }
 }

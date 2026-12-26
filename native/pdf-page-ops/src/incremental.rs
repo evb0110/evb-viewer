@@ -3194,6 +3194,265 @@ mod targeted_incremental_tests {
     }
 
     #[test]
+    fn a_bad_stream_length_on_another_page_stops_a_highlight_before_the_first_write() {
+        let mut doc = Document::with_version("1.5");
+        let pages = doc.new_object_id();
+        let mut body = b"0 0 10 10 re f".to_vec();
+        body.resize(1000, b' ');
+        let stream = doc.add_object(Stream::new(dictionary! {}, body));
+        let first = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages });
+        let second = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages, "Contents" => stream,
+        });
+        doc.set_object(
+            pages,
+            dictionary! {
+                "Type" => "Pages", "Kids" => vec![first.into(), second.into()], "Count" => 2,
+                "MediaBox" => vec![0.into(),0.into(),200.into(),200.into()],
+            },
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let highlight = read_native_mutations_bytes(
+            br##"{"markup":{"hints":[{
+                "source":"editor","subtype":"Highlight","pageIndex":0,
+                "appAnnotationId":"mark","color":"#ffff00",
+                "markerRect":{"left":0.1,"top":0.7,"width":0.3,"height":0.05},
+                "markupGeometry":[{"left":0.1,"top":0.7,"width":0.3,"height":0.05}]
+            }]}}"##,
+        )
+        .unwrap();
+        let date = "D:20261226000000Z";
+        let saved = append_native_mutations_to_bytes(&bytes, &highlight, date).unwrap();
+        assert!(saved.data.len() > bytes.len());
+
+        // Keep all object offsets intact. A reader following this length
+        // would paint the new appearance as part of the second page.
+        let marker = b"/Length 1000";
+        let at = bytes
+            .windows(marker.len())
+            .position(|w| w == marker)
+            .unwrap();
+        bytes[at + marker.len() - 4] = b'5';
+        let result = append_native_mutations_to_source(
+            bytes.as_slice(),
+            bytes.len() as u64,
+            &highlight,
+            date,
+            |_| panic!("the damaged base must be refused before writing a revision"),
+        );
+        let error = result.err().expect("append must fail");
+        let error = error.downcast_ref::<NativeError>().unwrap();
+        assert_eq!(error.code, NativeErrorCode::CorruptXref);
+        assert!(
+            matches!(
+                crate::terminal_xref::append_admission_of_bytes(&bytes).unwrap(),
+                crate::terminal_xref::AppendAdmission::Repairable {
+                    kind: crate::terminal_xref::AppendRepairKind::Xref,
+                    ..
+                }
+            ),
+            "append admission must classify bad stream length as xref-repairable"
+        );
+
+        // Looking up the text layer or catalog does not extend the original PDF.
+        let report = crate::ocr_layer::visibility::evb_ocr_text_only_json_from_source(
+            bytes.as_slice(),
+            bytes.len() as u64,
+            &[2],
+        )
+        .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&report).unwrap();
+        assert_eq!(report["pages"], serde_json::json!([]));
+        SourcePdf::open_catalog_projection(bytes.as_slice(), bytes.len() as u64, true).unwrap();
+
+        // Repairing the base fixes the bad length so the page-1 highlight appends cleanly.
+        let mut repaired = Vec::new();
+        let repair_report = crate::structure::execute(
+            &crate::structure::Operation::ConformanceRepair,
+            &[bytes.as_slice()],
+            &mut repaired,
+        )
+        .unwrap();
+        assert_eq!(repair_report.page_count, 2);
+        assert!(!repair_report.pages_missing);
+        assert_eq!(
+            crate::terminal_xref::append_admission_of_bytes(&repaired).unwrap(),
+            crate::terminal_xref::AppendAdmission::Appendable
+        );
+        let after_repair = append_native_mutations_to_bytes(&repaired, &highlight, date).unwrap();
+        SourcePdf::open_strict_verify(after_repair.data.as_slice(), after_repair.data.len() as u64)
+            .unwrap();
+        let parsed =
+            collect_parsed_annotations(&Document::load_mem(&after_repair.data).unwrap(), date)
+                .unwrap();
+        assert!(
+            parsed.iter().any(|entry| matches!(
+                entry,
+                PdfAnnotationParseEntry::Highlight(h) if h.page_index == 0
+            )),
+            "expected page-1 highlight after repair + append"
+        );
+    }
+
+    #[test]
+    fn bad_form_xobject_and_duplicate_stream_length_on_page_two_require_repair_before_page_one_highlight(
+    ) {
+        let highlight = read_native_mutations_bytes(
+            br##"{"markup":{"hints":[{
+                "source":"editor","subtype":"Highlight","pageIndex":0,
+                "appAnnotationId":"mark-gap","color":"#ffff00",
+                "markerRect":{"left":0.1,"top":0.7,"width":0.3,"height":0.05},
+                "markupGeometry":[{"left":0.1,"top":0.7,"width":0.3,"height":0.05}]
+            }]}}"##,
+        )
+        .unwrap();
+        let date = "D:20261226000000Z";
+
+        // Case 1: Untouched Form XObject on page 2 with declared /Length far past endstream.
+        let bad_form_bytes = {
+            let mut doc = Document::with_version("1.5");
+            let pages = doc.new_object_id();
+            let mut form_body = b"0 0 10 10 re f".to_vec();
+            form_body.resize(1000, b' ');
+            let form = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+                },
+                form_body,
+            ));
+            let p1_content = doc.add_object(Stream::new(dictionary! {}, b"0 0 5 5 re f".to_vec()));
+            let p2_content = doc.add_object(Stream::new(dictionary! {}, b"/F1 Do".to_vec()));
+            let first = doc.add_object(dictionary! {
+                "Type" => "Page", "Parent" => pages, "Contents" => p1_content,
+            });
+            let second = doc.add_object(dictionary! {
+                "Type" => "Page", "Parent" => pages, "Contents" => p2_content,
+                "Resources" => dictionary! { "XObject" => dictionary! { "F1" => form } },
+            });
+            doc.set_object(
+                pages,
+                dictionary! {
+                    "Type" => "Pages", "Kids" => vec![first.into(), second.into()], "Count" => 2,
+                    "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+                },
+            );
+            let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+            doc.trailer.set("Root", catalog);
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            let marker = b"/Length 1000";
+            let at = bytes
+                .windows(marker.len())
+                .position(|w| w == marker)
+                .unwrap();
+            bytes[at + marker.len() - 4] = b'5';
+            bytes
+        };
+
+        // Case 2: Page 2 content stream with contradicting duplicate /Length (/Length 5000 /Length 14).
+        let dup_length_bytes = {
+            use std::fmt::Write as _;
+            let mut out = String::from("%PDF-1.5\n");
+            let objects = [
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+                "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+                "<< /Length 12 >>\nstream\n0 0 5 5 re f\nendstream",
+                "<< /Length 5000 /Length 14 >>\nstream\n0 0 10 10 re f\nendstream",
+            ];
+            let mut table = String::from("0000000000 65535 f \n");
+            for (idx, obj) in objects.iter().enumerate() {
+                writeln!(table, "{:010} 00000 n ", out.len()).unwrap();
+                writeln!(out, "{} 0 obj\n{obj}\nendobj", idx + 1).unwrap();
+            }
+            let start = out.len();
+            write!(
+                out,
+                "xref\n0 {}\n{table}trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n",
+                objects.len() + 1,
+                objects.len() + 1
+            )
+            .unwrap();
+            out.into_bytes()
+        };
+
+        for (label, bytes) in [
+            ("untouched-form-xobject", bad_form_bytes),
+            ("duplicate-stream-length", dup_length_bytes),
+        ] {
+            let err = append_native_mutations_to_source(
+                bytes.as_slice(),
+                bytes.len() as u64,
+                &highlight,
+                date,
+                |_| panic!("{label}: must refuse append before writing"),
+            )
+            .err()
+            .unwrap_or_else(|| panic!("{label}: append must fail"));
+            assert_eq!(
+                err.downcast_ref::<NativeError>().map(|e| e.code),
+                Some(NativeErrorCode::CorruptXref),
+                "{label}: {err}"
+            );
+            assert!(
+                matches!(
+                    crate::terminal_xref::append_admission_of_bytes(&bytes).unwrap(),
+                    crate::terminal_xref::AppendAdmission::Repairable {
+                        kind: crate::terminal_xref::AppendRepairKind::Xref,
+                        ..
+                    }
+                ),
+                "{label}: admission must report xref-repairable"
+            );
+            // Read-only paths still succeed.
+            crate::ocr_layer::visibility::evb_ocr_text_only_json_from_source(
+                bytes.as_slice(),
+                bytes.len() as u64,
+                &[2],
+            )
+            .unwrap_or_else(|e| panic!("{label}: ocr visibility failed: {e}"));
+            SourcePdf::open_catalog_projection(bytes.as_slice(), bytes.len() as u64, true)
+                .unwrap_or_else(|e| panic!("{label}: catalog projection failed: {e}"));
+
+            // Repair + append writes the page-1 highlight cleanly.
+            let mut repaired = Vec::new();
+            let report = crate::structure::execute(
+                &crate::structure::Operation::ConformanceRepair,
+                &[bytes.as_slice()],
+                &mut repaired,
+            )
+            .unwrap_or_else(|e| panic!("{label}: repair failed: {e}"));
+            assert_eq!(report.page_count, 2, "{label}");
+            assert!(!report.pages_missing, "{label}");
+            assert_eq!(
+                crate::terminal_xref::append_admission_of_bytes(&repaired).unwrap(),
+                crate::terminal_xref::AppendAdmission::Appendable,
+                "{label}"
+            );
+            let saved = append_native_mutations_to_bytes(&repaired, &highlight, date)
+                .unwrap_or_else(|e| panic!("{label}: post-repair append failed: {e}"));
+            SourcePdf::open_strict_verify(saved.data.as_slice(), saved.data.len() as u64)
+                .unwrap_or_else(|e| panic!("{label}: strict verify failed: {e}"));
+            let parsed =
+                collect_parsed_annotations(&Document::load_mem(&saved.data).unwrap(), date)
+                    .unwrap();
+            assert!(
+                parsed.iter().any(|entry| matches!(
+                    entry,
+                    PdfAnnotationParseEntry::Highlight(h) if h.page_index == 0
+                )),
+                "{label}: expected page-1 highlight"
+            );
+        }
+    }
+
+    #[test]
     fn targeted_incremental_refuses_corrupt_xref_and_wrong_type_pages_without_touching_destination()
     {
         let nonce = SystemTime::now()
@@ -4381,5 +4640,167 @@ mod targeted_incremental_tests {
         let ap_targeted =
             append_native_mutations_to_bytes(&ap_bytes, &note_page1, "D:20261127230000Z").unwrap();
         assert_pdf_eq(&ap_targeted.data, &ap_full);
+    }
+
+    #[test]
+    fn healthy_stream_with_long_comment_before_endobj_works_for_show_print_save_and_page_change() {
+        let long_comment = format!("% {}\n", "c".repeat(400));
+        let p1_stream = b"0 0 100 100 re f";
+        let p2_stream = b"10 10 80 80 re S";
+        let objects: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << >> /Contents 5 0 R /Annots [7 0 R] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 600] /Resources << >> /Contents 6 0 R >>".into(),
+            format!(
+                "<< /Length {} >>\nstream\n{}\nendstream\n{long_comment}",
+                p1_stream.len(),
+                std::str::from_utf8(p1_stream).unwrap(),
+            ),
+            format!(
+                "<< /Length {} >>\nstream\n{}\nendstream{long_comment}",
+                p2_stream.len(),
+                std::str::from_utf8(p2_stream).unwrap(),
+            ),
+            "<< /Type /Annot /Subtype /Square /F 4 /Rect [10 10 80 30] /C [1 0 0] >>".into(),
+        ];
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            let sep = if body.ends_with('\n') { "" } else { "\n" };
+            bytes.extend_from_slice(format!("{} 0 obj\n{body}{sep}endobj\n", i + 1).as_bytes());
+        }
+        let xref = bytes.len();
+        bytes.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes(),
+        );
+        for off in offsets {
+            bytes.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        let len = bytes.len() as u64;
+
+        // 1. Show: viewer page slice and plaintext open succeed with intact stream payloads.
+        for page in [1u32, 2u32] {
+            let sliced =
+                crate::viewer::slice::read_viewer_page_slice(bytes.as_slice(), len, page, 1 << 20)
+                    .unwrap_or_else(|e| panic!("show page {page}: {e}"));
+            let doc = Document::load_mem(&sliced).unwrap();
+            assert_eq!(doc.get_pages().len(), 1);
+        }
+        SourcePdf::open_plaintext(bytes.as_slice(), len).unwrap();
+
+        // 2. Print: single/auto stays on the incremental appearance-append path (no eager compose).
+        let mut print_appended = false;
+        let mut composed_sink = Vec::new();
+        let (print_pages, print_changed, _) = crate::print_layout::print_layout_to_source(
+            bytes.as_slice(),
+            len,
+            &[],
+            b"single auto",
+            |revision| {
+                print_appended = true;
+                let mut combined = bytes.clone();
+                combined.extend_from_slice(revision);
+                SourcePdf::open_strict_verify(combined.as_slice(), combined.len() as u64)?;
+                Ok(revision.to_vec())
+            },
+            &mut composed_sink,
+        )
+        .unwrap();
+        assert_eq!(print_pages, 2);
+        assert!(print_changed);
+        assert!(
+            print_appended,
+            "healthy long-comment PDF must append on Print"
+        );
+        assert!(
+            composed_sink.is_empty(),
+            "healthy long-comment PDF must not fall back to composed Print"
+        );
+
+        // 3. Save: append admission is Appendable and incremental Save succeeds without repair.
+        assert_eq!(
+            crate::terminal_xref::append_admission_of_bytes(&bytes).unwrap(),
+            crate::terminal_xref::AppendAdmission::Appendable
+        );
+        let highlight = read_native_mutations_bytes(
+            br##"{"markup":{"hints":[{
+                "source":"editor","subtype":"Highlight","pageIndex":0,
+                "appAnnotationId":"mark-long-comment","color":"#ffe066","opacity":0.5,
+                "markerRect":{"left":0.1,"top":0.7,"width":0.3,"height":0.05},
+                "markupGeometry":[{"left":0.1,"top":0.7,"width":0.3,"height":0.05}]
+            }]}}"##,
+        )
+        .unwrap();
+        let mut save_appended = false;
+        let mut saved_bytes = Vec::new();
+        append_native_mutations_to_source(
+            bytes.as_slice(),
+            len,
+            &highlight,
+            "D:20261226000000Z",
+            |revision| {
+                save_appended = true;
+                saved_bytes = bytes.clone();
+                saved_bytes.extend_from_slice(revision);
+                Ok(revision.to_vec())
+            },
+        )
+        .unwrap();
+        assert!(
+            save_appended,
+            "healthy long-comment PDF must append on Save"
+        );
+        SourcePdf::open_strict_verify(saved_bytes.as_slice(), saved_bytes.len() as u64).unwrap();
+
+        // 4. Page change: Rotate and incremental EqualizePageSizes both succeed cleanly.
+        let mut rotated = Vec::new();
+        let rot_report = crate::structure::execute(
+            &crate::structure::Operation::Rotate {
+                rotations: vec![crate::structure::Rotation {
+                    degrees: 90,
+                    range: "1".into(),
+                }],
+            },
+            &[bytes.as_slice()],
+            &mut rotated,
+        )
+        .unwrap();
+        assert_eq!(rot_report.page_count, 2);
+        assert!(rot_report.warnings.is_empty());
+        SourcePdf::open_strict_verify(rotated.as_slice(), rotated.len() as u64).unwrap();
+
+        let eq_payload = br#"{"pages":[{"pageIndex":1,"targetWidth":200,"targetHeight":300}]}"#;
+        let mut eq_appended = false;
+        let mut eq_bytes = Vec::new();
+        let (eq_pages, eq_report_bytes) = crate::equalize_sizes::equalize_page_sizes_to_source(
+            bytes.as_slice(),
+            len,
+            eq_payload,
+            |_, _| Ok(()),
+            |revision| {
+                eq_appended = true;
+                eq_bytes = bytes.clone();
+                eq_bytes.extend_from_slice(revision);
+                Ok(revision.to_vec())
+            },
+        )
+        .unwrap();
+        assert_eq!(eq_pages, 2);
+        assert!(
+            eq_appended,
+            "healthy long-comment PDF must append on equalize"
+        );
+        let eq_report: serde_json::Value = serde_json::from_slice(&eq_report_bytes).unwrap();
+        assert_eq!(eq_report["modifiedPages"], serde_json::json!(1));
+        SourcePdf::open_strict_verify(eq_bytes.as_slice(), eq_bytes.len() as u64).unwrap();
     }
 }

@@ -173,10 +173,11 @@ fn load_catalog_extras_shallow<S: ByteSource>(target: &mut TargetedLoader<'_, '_
 fn open_targeted_append_base<S: ByteSource, T>(
     bytes: S,
     len: u64,
-    load: impl FnOnce(&mut TargetedLoader<'_, '_, S>) -> Result<T>,
+    load: impl FnOnce(&mut TargetedLoader<'_, '_, RangeCacheSource<&S>>) -> Result<T>,
 ) -> Result<(SourcePdf<S>, IncrementalDocument, T)> {
     let (parts, extra) = {
-        let (reader, index) = open_append_base_index(&bytes, len)?;
+        let cached = RangeCacheSource::new(&bytes);
+        let (reader, index) = open_append_base_index(&cached, len)?;
         let mut target = TargetedLoader::new(&reader, &index);
         target.load_trailer_id();
         let extra = load(&mut target)?;
@@ -423,7 +424,9 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
 
     fn open_catalog_projection(bytes: S, len: u64, include_bookmarks: bool) -> Result<Self> {
         let parts = {
-            let (reader, index) = open_append_base_index(&bytes, len)?;
+            // A report, never the base of an edit: it also reads a file that
+            // nothing can be appended to.
+            let (reader, index) = evb_pdf_reader::pdf_source::open_report_index(&bytes, len)?;
             let mut target = TargetedLoader::new(&reader, &index);
             target.load_page_tree_all(true)?;
             check_indexed_page_count(&target.document)?;
@@ -533,10 +536,9 @@ fn load_for_mutations<S: ByteSource + ?Sized>(
     target: &mut TargetedLoader<'_, '_, S>,
     mutations: &NativeMutationsFile,
 ) -> Result<Option<LocatedPages>> {
-    // 1. Load catalog, full page tree, and inherited geometry keys without
-    //    touching page /Contents, /Resources, /Annots, /StructTreeRoot, or
-    //    /Outlines. Loading every page-tree node also ensures corrupt leaf
-    //    page objects are refused before writing and gives exact leaf counts.
+    // 1. Load the catalog, full page tree and inherited geometry. The reader
+    //    checks painting stream boundaries on every page before an append,
+    //    without retaining those streams in the sparse document.
     target.load_page_tree_all(true)?;
 
     let plan = MutationLoadPlan::from_mutations(mutations);

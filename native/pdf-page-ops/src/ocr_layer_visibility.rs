@@ -10,6 +10,7 @@ use crate::ocr_layer_contents::{
 };
 use crate::split_pages::PdfMatrix;
 use base64::Engine as _;
+use evb_pdf_reader::pdf_source::open_report_index;
 
 pub(crate) const OCR_TEXT_VISIBILITY_FORMAT: &str = "evb-pdf-ocr-text-visibility";
 pub(crate) const OCR_TEXT_VISIBILITY_SCHEMA_VERSION: u32 = 5;
@@ -1813,7 +1814,7 @@ pub(crate) fn evb_ocr_text_only_json_from_source<S: ByteSource>(
     len: u64,
     page_numbers: &[u32],
 ) -> Result<Vec<u8>> {
-    let sparse: Option<Result<_>> = match crate::pdf_source::open_append_base_index(&source, len) {
+    let sparse: Option<Result<_>> = match open_report_index(&source, len) {
         Ok((reader, index)) => {
             let mut target = crate::pdf_source::TargetedLoader::new(&reader, &index);
             if target.document.is_encrypted() {
@@ -1986,7 +1987,7 @@ pub(crate) fn ocr_text_visibility_from_source<S: ByteSource>(
     page_numbers: &[u32],
     with_evb_ocr_text: bool,
 ) -> Result<Vec<u8>> {
-    let opened = crate::pdf_source::open_append_base_index(&source, len).ok();
+    let opened = open_report_index(&source, len).ok();
     ocr_text_visibility_from_index(
         &source,
         len,

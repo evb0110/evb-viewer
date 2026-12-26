@@ -193,14 +193,15 @@ struct EqualizeAppendBase<S: ByteSource> {
 
 /// Targeted append-base open: loads only page-tree geometry, touched pages'
 /// metadata/annotations/patterns, navigation roots, and bounded struct nodes.
-/// Untouched pages' images, fonts, and content streams stay unread on disk.
+/// Untouched pages need content boundary checks but no image, font or page body decoding.
 fn open_equalize_sizes_append_base<S: ByteSource>(
     bytes: S,
     len: u64,
     instructions: &[EqualizePageInstruction],
 ) -> Result<EqualizeAppendBase<S>> {
     let (parts, (all_page_ids, plans)) = {
-        let (reader, index) = open_append_base_index(&bytes, len)?;
+        let cached = RangeCacheSource::new(&bytes);
+        let (reader, index) = open_append_base_index(&cached, len)?;
         let mut target = TargetedLoader::new(&reader, &index);
         target.load_trailer_id();
         target.load_page_tree_all(true)?;

@@ -713,7 +713,9 @@ impl Viewer {
         let copy = self.shared().is_some_and(|shared| {
             let shared = shared.read(cx);
             let copies = |intent: &FailedSave| match intent {
-                FailedSave::SaveAs { path, fact } => !shared.is_own_file(path, fact.as_deref()),
+                FailedSave::SaveAs { path, fact } | FailedSave::RepairAs { path, fact } => {
+                    !shared.is_own_file(path, fact.as_deref())
+                }
                 FailedSave::NewCopy(_) => true,
                 FailedSave::Save | FailedSave::Repair => false,
             };

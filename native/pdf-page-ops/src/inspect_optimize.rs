@@ -133,7 +133,7 @@ pub(crate) fn inspect_pdf_optimize_from_source<S: ByteSource>(
     len: u64,
 ) -> Result<Vec<u8>> {
     let classify = |error| classify_pdf_load_error(error, "Failed to parse PDF structure");
-    let mut pdf = SourcePdf::open_append_base(source, len).map_err(classify)?;
+    let mut pdf = SourcePdf::open_plaintext(source, len).map_err(classify)?;
     let mut incremental = pdf.take_append_base().map_err(classify)?;
     let report = inspect_pdf_optimize_in(&mut incremental, &pdf, len, MAX_INSPECT_PAGES)?;
     Ok(serde_json::to_vec(&report)?)
@@ -700,6 +700,45 @@ mod tests {
     #[test]
     fn malformed_input_fails_instead_of_reporting() {
         assert!(inspect_pdf_optimize_from_source(&b"not a pdf"[..], 9).is_err());
+    }
+
+    #[test]
+    fn inspect_pdf_optimize_stays_tolerant_of_wrong_declared_stream_length() {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (id, body) in [
+            (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+            ),
+            (4, "<< /Length 5000 >>\nstream\n0 0 m\nendstream"),
+        ] {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{id} 0 obj\n{body}\nendobj\n").as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+        for off in offsets {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+
+        let err = SourcePdf::open_append_base(out.as_slice(), out.len() as u64)
+            .err()
+            .expect("wrong /Length blocks append");
+        assert_eq!(
+            err.downcast_ref::<NativeError>().unwrap().code,
+            NativeErrorCode::CorruptXref
+        );
+        let report: serde_json::Value = serde_json::from_slice(
+            &inspect_pdf_optimize_from_source(out.as_slice(), out.len() as u64).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(report["pageCount"], 1);
     }
 
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]

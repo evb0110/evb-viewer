@@ -2164,7 +2164,7 @@ impl Viewer {
         receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
-        self.pick_save_as(None, receipt, cx);
+        self.pick_save_as(None, false, receipt, cx);
     }
 
     pub(super) fn disarm_save_retry(&self, cx: &mut Context<Self>) {
@@ -2193,13 +2193,14 @@ impl Viewer {
     fn save_as_choice_failed(
         &mut self,
         error: Error,
+        kind: SaveKind,
         receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
         if let Some(receipt) = receipt {
             receipt.finish(Err(error.to_string()));
         }
-        self.save_refused_intent(error, SaveKind::SaveAs, cx);
+        self.save_refused_intent(error, kind, cx);
     }
 
     /// `changed`: a file that was no longer the approved one. If the reader picks it again, its content is the
@@ -2207,6 +2208,7 @@ impl Viewer {
     fn pick_save_as(
         &mut self,
         changed: Option<std::path::PathBuf>,
+        repair: bool,
         mut receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
@@ -2226,6 +2228,11 @@ impl Viewer {
         self.editor.busy = Some(BusyKind::Picker);
         self.editor.feedback_key("");
         self.sync_loading_delays(cx);
+        let kind = if repair {
+            SaveKind::Repair
+        } else {
+            SaveKind::SaveAs
+        };
         cx.spawn(async move |this, cx| {
             let choice = destination
                 .await
@@ -2242,7 +2249,11 @@ impl Viewer {
                         // Asks the drive once more, so not on the window thread.
                         let fact =
                             version.map_err(|error| classify_save_as_choice_error(&path, error))?;
-                        Ok(Some(FailedSave::SaveAs { path, fact }))
+                        Ok(Some(if repair {
+                            FailedSave::RepairAs { path, fact }
+                        } else {
+                            FailedSave::SaveAs { path, fact }
+                        }))
                     })
                     .await
                 }
@@ -2255,7 +2266,7 @@ impl Viewer {
             {
                 if let Err(error) = choice {
                     let receipt = receipt.take();
-                    Self::detached_choice_error(&shared, SaveKind::SaveAs, &error, receipt, cx);
+                    Self::detached_choice_error(&shared, kind, &error, receipt, cx);
                 }
                 return;
             }
@@ -2272,7 +2283,7 @@ impl Viewer {
                         viewer.editor.feedback_key("");
                         viewer.record(json!({"event":"save-cancelled"}));
                     }
-                    Err(error) => viewer.save_as_choice_failed(error, receipt.take(), cx),
+                    Err(error) => viewer.save_as_choice_failed(error, kind, receipt.take(), cx),
                 }
                 cx.notify();
             });
@@ -2382,7 +2393,7 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         };
-        let repair = matches!(intent, FailedSave::Repair);
+        let repair = matches!(intent, FailedSave::Repair | FailedSave::RepairAs { .. });
         let save_as = intent.chosen().is_some();
         if !repair && !save_as && !shared.read(cx).dirty() {
             if shared.read(cx).save_failed() {
@@ -2482,7 +2493,8 @@ impl Viewer {
                                     .map(|doc| (view.entity_id(), doc.id));
                             }
                             if error.code == "conflict"
-                                && let FailedSave::SaveAs { path, fact } = &intent
+                                && let FailedSave::SaveAs { path, fact }
+                                | FailedSave::RepairAs { path, fact } = &intent
                             {
                                 changed = Some((path.clone(), fact.clone()));
                             } else if error.code == "save-as" && !save_as {
@@ -2520,7 +2532,7 @@ impl Viewer {
                     json!({})
                 };
                 let place = match &intent {
-                    FailedSave::SaveAs { path, .. } => path,
+                    FailedSave::SaveAs { path, .. } | FailedSave::RepairAs { path, .. } => path,
                     FailedSave::Save | FailedSave::Repair | FailedSave::NewCopy(_) => &own,
                 };
                 let place = json!({"savedPath": place.to_string_lossy()});
@@ -2588,12 +2600,12 @@ impl Viewer {
                     Err(error) => {
                         let failed = shared.read(cx).failed_save;
                         if repick {
-                            viewer.pick_save_as(None, receipt.take(), cx);
+                            viewer.pick_save_as(None, repair, receipt.take(), cx);
                         } else {
                             viewer.show_save_failure(&error, failed, cx);
                         }
                         if let Some((path, fact)) = changed {
-                            viewer.ask_name_if_taken(path, fact, error, receipt.take(), cx);
+                            viewer.ask_name_if_taken(path, fact, repair, error, receipt.take(), cx);
                         }
                     }
                 }
@@ -2612,6 +2624,7 @@ impl Viewer {
         &mut self,
         path: std::path::PathBuf,
         fact: Option<String>,
+        repair: bool,
         error: Error,
         receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
@@ -2632,7 +2645,7 @@ impl Viewer {
                     && viewer.told_failure() == told
                     && shared.read(cx).failed_save == told.1;
                 if is_taken && is_last && !viewer.editor.busy() {
-                    viewer.pick_save_as(Some(path), receipt.take(), cx);
+                    viewer.pick_save_as(Some(path), repair, receipt.take(), cx);
                 }
             });
             if let Some(receipt) = receipt {

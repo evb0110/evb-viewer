@@ -968,9 +968,17 @@ fn rejects_unsupported_unreadable_cyclic_and_oversized_payloads() {
         assert!(
             read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 3, 64 * 1024).is_err()
         );
-        assert!(
-            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 64 * 1024).is_err()
-        );
+        // Contents that contain themselves are left out, and the page says so.
+        let cyclic =
+            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 64 * 1024).unwrap();
+        let cyclic = Document::load_mem(&cyclic).unwrap();
+        let page = cyclic
+            .get_dictionary(cyclic.page_iter().next().unwrap())
+            .unwrap();
+        assert!(page.has(b"EVBPartial"));
+        assert!(cyclic
+            .get_page_contents(cyclic.page_iter().next().unwrap())
+            .is_empty());
 
         // Stream admission rejects before reading oversized stream body past the 4 KiB header window!
         let marker_pos = find_subslice(&bytes, b"OVERSIZED_STREAM_BODY_MARKER_").unwrap() as u64;
@@ -2082,6 +2090,25 @@ fn shared_scans_charge_and_read_only_the_painted_image_and_its_dependencies() {
 }
 
 #[test]
+fn shared_scans_omit_both_inherited_images_when_the_page_draws_only_a_rectangle() {
+    let SharedScans { mut doc, page, .. } = shared_scans();
+    let paint = b"0 0 100 100 re f";
+    let stream = doc.add_object(Stream::new(Dictionary::new(), paint.to_vec()));
+    doc.get_dictionary_mut(page)
+        .unwrap()
+        .set("Contents", stream);
+    let data = save_pdf(&mut doc);
+    let source = RecordingSource::new(&data);
+    let result = read_viewer_page_slice(&source, data.len() as u64, 1, 64 * 1024).unwrap();
+    assert!(find_subslice(&result, paint).is_some());
+    for tag in [b"FrontFront".as_slice(), b"BackBack"] {
+        let image = find_subslice(&data, tag).unwrap() as u64;
+        assert!(!source.overlaps(image + 8192, image + 64 * 1024));
+        assert!(find_subslice(&result, tag).is_none());
+    }
+}
+
+#[test]
 fn shared_scans_keep_every_resource_if_direct_image_use_is_uncertain() {
     let keep = |doc: &mut Document| {
         let data = save_pdf(doc);
@@ -2112,12 +2139,10 @@ fn shared_scans_keep_every_resource_if_direct_image_use_is_uncertain() {
         "/Front Do 42",
         "/Fr#ZZ Do /Front Do",
         "(unterminated /Front Do",
-        "/G gs /Front Do",
         "/S sh /Front Do",
         "10 0 d0 /Front Do",
         "/Pattern cs /Front Do",
         "/P scn /Front Do",
-        "0 0 100 100 re f",
         "/Front Do /Back Do",
         "/Missing Do",
     ] {
@@ -2127,6 +2152,26 @@ fn shared_scans_keep_every_resource_if_direct_image_use_is_uncertain() {
             .set("Contents", stream);
         keep(&mut doc);
     }
+    // A simple graphics state cannot draw another picture. A soft mask can.
+    let mut doc = original.clone();
+    let stream = doc.add_object(Stream::new(Dictionary::new(), b"/G gs /Front Do".to_vec()));
+    doc.get_dictionary_mut(page)
+        .unwrap()
+        .set("Contents", stream);
+    doc.get_dictionary_mut(resources).unwrap().set(
+        "ExtGState",
+        dictionary! { "G" => dictionary! { "ca" => 0.5, "SMask" => "None" } },
+    );
+    let data = save_pdf(&mut doc);
+    let result = read_viewer_page_slice(data.as_slice(), data.len() as u64, 1, 150 * 1024).unwrap();
+    assert!(find_subslice(&result, b"FrontFront").is_some());
+    assert!(find_subslice(&result, b"BackBack").is_none());
+    doc.get_dictionary_mut(resources).unwrap().set(
+        "ExtGState",
+        dictionary! { "G" => dictionary! { "SMask" => dictionary! { "S" => "Alpha" } } },
+    );
+    keep(&mut doc);
+
     let mut doc = original.clone();
     let a = doc.add_object(Stream::new(Dictionary::new(), b"q 612 0 0 792 0".to_vec()));
     let b = doc.add_object(Stream::new(Dictionary::new(), b"0 cm /Front Do Q".to_vec()));
@@ -2264,17 +2309,20 @@ fn shared_scans_keep_resources_for_selected_appearances_and_live_edits() {
         .set("Annots", vec![annot.into()]);
     let bytes = save_pdf(&mut doc);
     let id = format!("{}R", annot.0);
-    for (options, expected) in [
-        (serde_json::json!({ "intent": "display" }), true),
+    // Only page content draws Front. Only the stamp draws Back.
+    for (options, keep_page, keep_stamp) in [
+        (serde_json::json!({ "intent": "display" }), true, true),
         (
             serde_json::json!({ "intent": "display", "annotationId": id }),
+            false,
             true,
         ),
         (
             serde_json::json!({ "intent": "display", "edits": {"documents": [], "entries": [{"action": "delete", "id": id}] }}),
             true,
+            false,
         ),
-        (serde_json::json!({ "intent": "none" }), false),
+        (serde_json::json!({ "intent": "none" }), true, false),
     ] {
         let out = read_viewer_slice(
             bytes.as_slice(),
@@ -2284,8 +2332,13 @@ fn shared_scans_keep_resources_for_selected_appearances_and_live_edits() {
         )
         .unwrap();
         assert_eq!(
+            find_subslice(&out, b"FrontFront").is_some(),
+            keep_page,
+            "{options}"
+        );
+        assert_eq!(
             find_subslice(&out, b"BackBack").is_some(),
-            expected,
+            keep_stamp,
             "{options}"
         );
     }
@@ -2730,4 +2783,123 @@ fn flatten_viewer_appearances_isolates_unbalanced_page_graphics_state() {
             "{label}: expected blue page rect at (110, 90), got {page_rect_center:?}"
         );
     }
+}
+
+#[test]
+fn short_length_with_marker_like_bytes_never_renders_missing_drawing() {
+    use evb_pdf_tile::{SinglePageSlice, TileBackground};
+
+    let build_raw_pdf = |declared_len: usize, content: &[u8], trailer: &[u8]| -> Vec<u8> {
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        let prefix_objs: &[&[u8]] = &[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Contents 4 0 R >>",
+        ];
+        for (i, body) in prefix_objs.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            format!("4 0 obj\n<< /Length {declared_len} >>\nstream\n").as_bytes(),
+        );
+        pdf.extend_from_slice(content);
+        pdf.extend_from_slice(trailer);
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes(),
+        );
+        for off in &offsets {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                offsets.len() + 1
+            )
+            .as_bytes(),
+        );
+        pdf
+    };
+
+    let render_center_pixels = |pdf: &[u8]| -> Result<([u8; 3], [u8; 3])> {
+        let slice =
+            appearances::read_viewer_slice(pdf, pdf.len() as u64, 1, br#"{"intent":"display"}"#)?;
+        let mut page = SinglePageSlice::open(slice)?;
+        let rgba = page
+            .render_tile(
+                200,
+                200,
+                TileBackground::OpaqueWhite,
+                [1.0, 0.0, 0.0, -1.0, 0.0, 200.0],
+            )
+            .and_then(evb_pdf_tile::Rendered::complete)?;
+        let px = |x: usize, y: usize| -> [u8; 3] {
+            let i = (y * 200 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2]]
+        };
+        // Blue rect [10..90, 10..90] -> center (50, 150); Red rect [110..190, 110..190] -> center (150, 50).
+        Ok((px(50, 150), px(150, 50)))
+    };
+
+    let blue_prefix = b"0 0 1 rg 10 10 80 80 re f\n";
+    let red_suffix = b"1 0 0 rg 110 110 80 80 re f\n";
+
+    // 1. Short /Length landing right before bare embedded `endstream` inside a string literal
+    //    (no `endobj` / boundary): viewer must NOT truncate before the red rectangle; it recovers
+    //    the full stream and draws both.
+    let mut bare_marker = Vec::new();
+    bare_marker.extend_from_slice(blue_prefix);
+    let marker_prefix = b"/P << /Note (";
+    bare_marker.extend_from_slice(marker_prefix);
+    bare_marker.extend_from_slice(b"\nendstream\n) >> BDC EMC\n");
+    bare_marker.extend_from_slice(red_suffix);
+    let short_to_bare = blue_prefix.len() + marker_prefix.len();
+    let bare_pdf = build_raw_pdf(short_to_bare, &bare_marker, b"\nendstream\nendobj\n");
+    let (blue, red) = render_center_pixels(&bare_pdf).unwrap();
+    assert!(
+        blue[2] > 220 && blue[0] < 30,
+        "expected blue rect, got {blue:?}"
+    );
+    assert!(
+        red[0] > 220 && red[2] < 30,
+        "viewer must not drop later red drawing after embedded endstream, got {red:?}"
+    );
+
+    // 2. Short /Length landing right before embedded `endstream\nendobj\n` followed by red drawing:
+    //    ambiguous/non-boundary end must be refused, NEVER rendered with the red rect silently missing.
+    let mut fake_endobj = Vec::new();
+    fake_endobj.extend_from_slice(blue_prefix);
+    fake_endobj.extend_from_slice(marker_prefix);
+    fake_endobj.extend_from_slice(b"\nendstream\nendobj\n) >> BDC EMC\n");
+    fake_endobj.extend_from_slice(red_suffix);
+    let fake_endobj_pdf = build_raw_pdf(short_to_bare, &fake_endobj, b"\nendstream\nendobj\n");
+    assert!(
+        render_center_pixels(&fake_endobj_pdf).is_err(),
+        "short /Length with embedded endstream+endobj before later drawing must be refused"
+    );
+
+    // 3. Healthy stream with >256-byte comment between `endstream` and `endobj` renders both rects.
+    let mut healthy_content = Vec::new();
+    healthy_content.extend_from_slice(blue_prefix);
+    healthy_content.extend_from_slice(red_suffix);
+    let long_trailer = format!("\nendstream\n% {}\nendobj\n", "c".repeat(400));
+    let healthy_pdf = build_raw_pdf(
+        healthy_content.len(),
+        &healthy_content,
+        long_trailer.as_bytes(),
+    );
+    let (blue, red) = render_center_pixels(&healthy_pdf).unwrap();
+    assert!(
+        blue[2] > 220 && blue[0] < 30,
+        "expected blue rect, got {blue:?}"
+    );
+    assert!(
+        red[0] > 220 && red[2] < 30,
+        "expected red rect, got {red:?}"
+    );
 }

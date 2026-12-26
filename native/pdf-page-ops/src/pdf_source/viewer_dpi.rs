@@ -8,13 +8,14 @@
 
 use super::{PageRead, ViewerSourceSession};
 use crate::page_sizes::FULL_PAGE_EDGE_FRACTION;
-use crate::pdf_source::{open_append_base_index, ByteSource, Reader, XrefIndex};
+use crate::pdf_source::{ByteSource, Reader, XrefIndex};
 use crate::scan_cleanup_pdf::{
     inspect_page_for_source_dpi, placement_bounds, SourceDpiPageInspection, SourceDpiRasterUse,
 };
 use crate::types::Result;
 use crate::PdfRect;
 use evb_native_support::{NativeError, NativeErrorCode};
+use evb_pdf_reader::pdf_source::open_report_index;
 use serde_json::{json, Value};
 use std::cell::OnceCell;
 
@@ -359,7 +360,7 @@ impl<'a, S: ByteSource> ClippedPageCoverage<'a, S> {
     pub fn is_mixed(&self, page: u32) -> Result<bool> {
         let index = self
             .index
-            .get_or_init(|| open_append_base_index(self.source, self.len).ok());
+            .get_or_init(|| open_report_index(self.source, self.len).ok());
         let bytes = crate::ocr_layer::visibility::ocr_text_visibility_from_index(
             self.source,
             self.len,

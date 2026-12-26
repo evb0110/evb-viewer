@@ -516,6 +516,7 @@ fn status_click_cannot_switch_to_another_panes_save(cx: &mut gpui::TestAppContex
             view.update(cx, |viewer, cx| {
                 viewer.save_as_choice_failed(
                     crate::engine::Error::new("dialog", "failed"),
+                    SaveKind::SaveAs,
                     None,
                     cx,
                 );
@@ -565,6 +566,7 @@ fn failed_save_as_dialog_or_probe_asks_again_without_writing(cx: &mut gpui::Test
                 view.update(cx, |viewer, cx| {
                     viewer.save_as_choice_failed(
                         crate::engine::Error::new("dialog", "picker unavailable"),
+                        SaveKind::SaveAs,
                         None,
                         cx,
                     );
@@ -3729,7 +3731,12 @@ fn superseded_retry(ocr: bool, cx: &mut gpui::TestAppContext) {
     cx.update(|window, cx| {
         assert!(view.read(cx).dialog_kind().is_some());
         other.update(cx, |viewer, cx| {
-            viewer.save_as_choice_failed(crate::engine::Error::new("dialog", "failed"), None, cx);
+            viewer.save_as_choice_failed(
+                crate::engine::Error::new("dialog", "failed"),
+                SaveKind::SaveAs,
+                None,
+                cx,
+            );
         });
         view.update(cx, |viewer, cx| {
             viewer.activate_row(if ocr { 1 } else { 3 }, 1, window, cx);
@@ -3777,7 +3784,7 @@ fn a_superseded_copy_asks_for_no_folder_after_protection(cx: &mut gpui::TestAppC
         if is_superseded {
             other.update(cx, |viewer, cx| {
                 let error = crate::engine::Error::new("dialog", "failed");
-                viewer.save_as_choice_failed(error, None, cx);
+                viewer.save_as_choice_failed(error, SaveKind::SaveAs, None, cx);
             });
         }
         view.update_in(cx, |viewer, window, cx| {
@@ -3904,7 +3911,12 @@ fn close_after_a_failed_copy_asks_for_a_new_destination(cx: &mut gpui::TestAppCo
     cx.simulate_accessibility_activation();
     view.update_in(cx, |viewer, window, cx| {
         leave_open_edit(viewer, cx);
-        viewer.save_as_choice_failed(crate::engine::Error::new("dialog", "failed"), None, cx);
+        viewer.save_as_choice_failed(
+            crate::engine::Error::new("dialog", "failed"),
+            SaveKind::SaveAs,
+            None,
+            cx,
+        );
         assert_eq!(
             viewer.may_close(Scope::Tab, false, &Confirmations::default(), window, cx),
             Decision::Prompted
@@ -3972,6 +3984,7 @@ fn a_superseded_retry_cannot_write_after_shaping_a_label(cx: &mut gpui::TestAppC
                 other.update(cx, |viewer, cx| {
                     viewer.save_as_choice_failed(
                         crate::engine::Error::new("dialog", "failed"),
+                        SaveKind::SaveAs,
                         None,
                         cx,
                     );

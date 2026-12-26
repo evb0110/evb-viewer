@@ -359,6 +359,40 @@ fn a_repair_that_may_lose_pages_protects_a_document_that_opened_whole() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// A Save or Repair whose rewrite would invalidate a signature writes nothing and protects the file
+/// from then on.
+#[test]
+fn a_repair_of_a_signed_original_protects_a_document_that_opened_whole() {
+    let root = crate::store::testing::scratch("save-signed");
+    let store = Store::open(&root.join("store")).unwrap();
+    let source = root.join("book.pdf");
+    fs::write(&source, b"%PDF-1.7 source").unwrap();
+    let edits = document(&store, &source, false, None);
+    let copy = root.join("copy.pdf");
+    {
+        let mut slot = edits.document.directory.lock().unwrap();
+        let doc = slot.as_mut().unwrap();
+        let same = super::keep_signed_original(doc, Some(&source), &source);
+        assert_eq!(same.unwrap_err().code, "signed-original");
+        super::keep_signed_original(doc, Some(&copy), &source).unwrap();
+        let expected = doc.state().current.map(|current| current.id);
+        assert!(matches!(
+            doc.save(SaveOptions {
+                expected,
+                save_as: Some(&source),
+                ..SaveOptions::default()
+            }),
+            Err(StoreError::SignedOriginal)
+        ));
+        let refused = super::keep_signed_original(doc, None, &source);
+        assert_eq!(refused.unwrap_err().code, "save-as");
+    }
+    assert!(edits.needs_save_as() && !edits.projection().pages_missing);
+    assert_eq!(fs::read(&source).unwrap(), b"%PDF-1.7 source");
+    edits.retire(true).unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn recovery_keeps_the_decryption_warning_until_publication_is_confirmed() {
     for interrupted in [false, true] {
