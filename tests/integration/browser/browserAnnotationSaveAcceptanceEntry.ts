@@ -110,8 +110,8 @@ async function runSaveFlow(fileName: string, paddingBytes = 0) {
         const openedRevision = await browserDocumentStore.getDocumentRevision(workingPath);
         const parsedBefore = await capability.parsePdfAnnotations(workingPath, { expectedDocumentRevisionToken: openedRevision.token });
         const note = parsedBefore.entities.find((entity) => entity.kind === 'note');
-        if (!note) {
-            throw new Error('Browser annotation acceptance fixture did not open with a note');
+        if (!note || !('objectNumber' in note)) {
+            throw new Error('Browser annotation acceptance fixture did not open with an indirect note');
         }
 
         const applied = await capability.applyPdfNativeMutationsToWorkingCopy!(
