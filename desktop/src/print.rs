@@ -33,7 +33,7 @@ struct Request {
     dialog_parent: Option<DialogParent>,
     #[cfg(windows)]
     expected_sheets: Option<u32>,
-    #[cfg(windows)]
+    #[cfg(any(target_os = "linux", windows))]
     stop: crate::jobs::Stop,
 }
 
@@ -92,7 +92,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Request> {
         dialog_parent: None,
         #[cfg(windows)]
         expected_sheets: None,
-        #[cfg(windows)]
+        #[cfg(any(target_os = "linux", windows))]
         stop: crate::jobs::Stop::default(),
     };
     while let Some(flag) = args.next() {
@@ -154,7 +154,7 @@ pub(crate) fn deliver_prepared(
     title: PathBuf,
     printer: Option<Destination>,
     #[cfg(windows)] sheets: u32,
-    #[cfg(windows)] stop: crate::jobs::Stop,
+    #[cfg(any(target_os = "linux", windows))] stop: crate::jobs::Stop,
     #[cfg(any(target_os = "linux", windows))] parent: DialogParent,
 ) -> Result<serde_json::Value, Error> {
     let request = Request {
@@ -165,7 +165,7 @@ pub(crate) fn deliver_prepared(
         dialog_parent: Some(parent),
         #[cfg(windows)]
         expected_sheets: Some(sheets),
-        #[cfg(windows)]
+        #[cfg(any(target_os = "linux", windows))]
         stop,
     };
     handoff(path, &request)
@@ -239,67 +239,136 @@ mod platform {
 #[cfg(target_os = "linux")]
 mod platform {
     use super::{Destination, Queue, Request};
-    use crate::engine::Error;
-    use futures_lite::{StreamExt, future::block_on};
+    use crate::{engine::Error, jobs::Stop};
+    use futures_lite::{StreamExt, future};
     use serde_json::{Value, json};
-    use std::{collections::HashMap, fs::File, os::fd::AsFd, path::Path, process::Command};
-    use zbus::{
-        Connection, MatchRule, MessageStream, Proxy, message,
-        zvariant::{self, Fd, OwnedValue},
+    use std::{
+        collections::HashMap,
+        fs::{self, File},
+        num::NonZeroUsize,
+        os::fd::AsFd,
+        path::Path,
+        process::{Child, Command, ExitStatus, Stdio},
+        time::{Duration, Instant},
     };
+    use zbus::{
+        Connection, DynamicType, Fd, MatchRule, MessageStream, OwnedVariant, Proxy, Variant,
+        message,
+    };
+
+    const PORTAL: &str = "org.freedesktop.portal.Desktop";
+    const POLL: Duration = Duration::from_millis(20);
+    /// `lp` only hands the file to the queue, but the queue can be on another computer.
+    const LP_LIMIT: Duration = Duration::from_secs(120);
+
+    fn cancelled() -> Error {
+        Error::new("cancelled", "the print job was cancelled")
+    }
+
+    async fn until_stopped(stop: &Stop) {
+        while !stop.stopped() {
+            async_io::Timer::after(POLL).await;
+        }
+    }
+
+    /// `work`, which sends nothing to a printer, until it ends or is stopped. A
+    /// stop asked for before it began always wins.
+    async fn unless_stopped<T>(
+        stop: &Stop,
+        work: impl Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error> {
+        future::or(
+            async {
+                until_stopped(stop).await;
+                Err(cancelled())
+            },
+            work,
+        )
+        .await
+    }
 
     /// The print portal shows the dialog and spools. Without a portal the
     /// job goes to the default CUPS queue. `--printer` names a CUPS queue
     /// and skips the dialog.
+    ///
+    /// The dialog is the user's, so nothing limits how long it may take. Stop
+    /// ends every wait. `confirmed` is false when the job may have reached the
+    /// queue: it is never sent again from here.
     pub fn deliver(path: &Path, title: &str, request: &Request) -> Result<Value, Error> {
+        let session = Connection::session();
+        deliver_through(path, title, request, session, Command::new("lp"))
+    }
+
+    fn deliver_through(
+        path: &Path,
+        title: &str,
+        request: &Request,
+        session: impl Future<Output = zbus::Result<Connection>>,
+        lp: Command,
+    ) -> Result<Value, Error> {
         if request.save_to.is_some() {
             return Err(Error::new("usage", "--save-to is not used on Linux"));
         }
+        let stop = &request.stop;
         if let Some(queue) = &request.printer {
-            return cups(Command::new("lp"), path, title, Some(queue));
+            return cups(
+                lp,
+                Command::new("ipptool"),
+                path,
+                title,
+                Some(queue),
+                stop,
+                LP_LIMIT,
+            );
         }
         // Only a portal that cannot be reached falls back to CUPS. Once its
         // dialog has been shown, every outcome is the user's or the portal's.
-        let Some((connection, portal)) = block_on(available_portal())? else {
+        let portal = future::block_on(unless_stopped(stop, available_portal(session)))?;
+        let Some((connection, portal)) = portal else {
             if request.dialog_parent.is_some() {
                 return Err(Error::new(
                     "no-service",
                     "The print service is no longer available",
                 ));
             }
-            let mut delivered = cups(Command::new("lp"), path, title, None)?;
+            let mut delivered = cups(
+                lp,
+                Command::new("ipptool"),
+                path,
+                title,
+                None,
+                stop,
+                LP_LIMIT,
+            )?;
             delivered["portal"] = "unavailable".into();
             return Ok(delivered);
         };
         let parent = request.dialog_parent.as_deref().unwrap_or_default();
-        let confirmed = block_on(print(&connection, &portal, path, title, parent))?;
+        let confirmed = future::block_on(print(&connection, &portal, path, title, parent, stop))?;
         Ok(json!({ "route": "portal", "confirmed": confirmed }))
     }
 
+    const DISCOVERY_LIMIT: Duration = Duration::from_secs(15);
+
     pub(super) async fn queues(
-        stop: &crate::jobs::Stop,
+        stop: &Stop,
         executor: &gpui::BackgroundExecutor,
     ) -> Result<Vec<Queue>, Error> {
-        let portal = futures_lite::future::race(available_portal(), async {
-            while !stop.stopped() {
-                executor.timer(std::time::Duration::from_millis(20)).await;
-            }
-            Err(Error::new("cancelled", "the print job was cancelled"))
-        })
+        let deadline = Instant::now() + DISCOVERY_LIMIT;
+        let portal = future::race(
+            unless_stopped(stop, available_portal(Connection::session())),
+            async {
+                executor.timer(DISCOVERY_LIMIT).await;
+                Err(Error::new("no-service", "printer discovery timed out"))
+            },
+        )
         .await?;
-        if stop.stopped() {
-            return Err(Error::new("cancelled", "the print job was cancelled"));
-        }
         if portal.is_some() {
             return Ok(Vec::new());
         }
         let mut command = Command::new("lpstat");
         command.env("LC_ALL", "C").arg("-a");
-        let (status, stdout) = queue_listing(
-            command,
-            stop,
-            std::time::Instant::now() + std::time::Duration::from_secs(15),
-        )?;
+        let (status, stdout) = queue_listing(command, stop, deadline)?;
         let queues: Vec<_> = String::from_utf8_lossy(&stdout)
             .lines()
             .filter_map(|line| {
@@ -316,78 +385,128 @@ mod platform {
         }
         // Discovery runs off the UI thread. A slow or PPD-less queue must
         // not prevent printing with its defaults, even on a large network.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
         let mut found = Vec::with_capacity(queues.len());
         for name in queues {
-            if stop.stopped() {
-                return Err(Error::new("cancelled", "the print job was cancelled"));
-            }
             let mut options = Command::new("lpoptions");
-            options.env("LC_ALL", "C").args(["-p", &name, "-l"]);
-            let listing = if std::time::Instant::now() < deadline {
-                queue_listing(options, stop, deadline)
+            options.env("LC_ALL", "C").args(["-p", &name]);
+            let ipp = output_before(options, stop, deadline)
+                .and_then(|description| super::queue::printer_uri(&description))
+                .and_then(|uri| {
+                    ipp_request(
+                        Command::new("ipptool"),
+                        &uri,
+                        super::queue::ATTRIBUTES,
+                        stop,
+                        deadline,
+                    )
                     .ok()
-                    .filter(|(status, _)| status.success())
-                    .map(|(_, bytes)| bytes)
-                    .unwrap_or_default()
+                    .map(|listing| (uri, listing))
+                });
+            let queue = if let Some((uri, listing)) = ipp {
+                Queue::from_ipp(name, uri, &listing)
             } else {
-                Vec::new()
+                // Older systems without ipptool may still offer PPD controls.
+                // The PPD alone cannot tell us the scheduler's copy limits.
+                let mut command = Command::new("lpoptions");
+                command.env("LC_ALL", "C").args(["-p", &name, "-l"]);
+                let listing = output_before(command, stop, deadline).unwrap_or_default();
+                Queue::from_listing(name, &listing)
             };
-            found.push(Queue::from_listing(
-                name,
-                &String::from_utf8_lossy(&listing),
-            ));
-        }
-        if stop.stopped() {
-            return Err(Error::new("cancelled", "the print job was cancelled"));
+            if stop.stopped() {
+                return Err(cancelled());
+            }
+            found.push(queue);
         }
         Ok(found)
     }
 
+    fn output_before(command: Command, stop: &Stop, deadline: Instant) -> Option<String> {
+        let (status, bytes) = queue_listing(command, stop, deadline).ok()?;
+        status
+            .success()
+            .then(|| String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn ipp_request(
+        mut command: Command,
+        uri: &str,
+        operation: &str,
+        stop: &Stop,
+        deadline: Instant,
+    ) -> Result<String, Error> {
+        let scratch = super::Scratch::create()?;
+        let test = scratch.path().join("queue.test");
+        fs::write(&test, operation)?;
+        command.env("LC_ALL", "C").args(["-tv", uri]).arg(test);
+        let (status, bytes) = queue_listing(command, stop, deadline)?;
+        if !status.success() {
+            return Err(Error::new(
+                "cups",
+                "The printer did not accept these settings",
+            ));
+        }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     fn queue_listing(
         mut command: Command,
-        stop: &crate::jobs::Stop,
-        deadline: std::time::Instant,
-    ) -> Result<(std::process::ExitStatus, Vec<u8>), Error> {
-        use std::{fs, process::Stdio, time::Duration};
-        let cancelled = || Error::new("cancelled", "the print job was cancelled");
+        stop: &Stop,
+        deadline: Instant,
+    ) -> Result<(ExitStatus, Vec<u8>), Error> {
         if stop.stopped() {
             return Err(cancelled());
+        }
+        let timeout = || Error::new("no-service", "printer discovery timed out");
+        if Instant::now() >= deadline {
+            return Err(timeout());
         }
         // A file, rather than a pipe, lets a cancelled listing be reaped
         // immediately even if the process does not read its standard streams.
         let scratch = super::Scratch::create()?;
         let listing = scratch.path().join("queues.txt");
         let mut child = command
+            .stdin(Stdio::null())
             .stdout(Stdio::from(File::create(&listing)?))
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| Error::new("no-service", e))?;
-        let status = loop {
-            if stop.stopped() {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(cancelled());
-            }
+        let ended =
+            wait_for(&mut child, stop, deadline).map_err(|e| Error::new("no-service", e))?;
+        match ended {
+            _ if stop.stopped() => Err(cancelled()),
+            Some(status) => Ok((status, fs::read(listing)?)),
+            None => Err(timeout()),
+        }
+    }
+
+    /// The status `child` ended with by itself. `None` when a stop or the limit ended it.
+    fn wait_for(
+        child: &mut Child,
+        stop: &Stop,
+        deadline: Instant,
+    ) -> std::io::Result<Option<ExitStatus>> {
+        while !stop.stopped() && Instant::now() < deadline {
             match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if std::time::Instant::now() >= deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Error::new("no-service", "printer discovery timed out"));
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Ok(None) => std::thread::sleep(POLL),
+                Ok(status) => return Ok(status),
                 Err(error) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(Error::new("no-service", error));
+                    return Err(error);
                 }
             }
-        };
-        if stop.stopped() {
-            return Err(cancelled());
         }
-        Ok((status, fs::read(listing)?))
+        let _ = child.kill();
+        // It may have ended just before.
+        Ok(child.wait().ok().filter(|status| status.code().is_some()))
+    }
+
+    #[test]
+    fn discovery_deadline_is_not_a_user_cancellation() {
+        let error =
+            queue_listing(Command::new("/bin/true"), &Stop::default(), Instant::now()).unwrap_err();
+        assert_eq!(error.code, "no-service");
+        assert!(error.message.contains("timed out"));
     }
 
     #[test]
@@ -460,13 +579,46 @@ mod platform {
         );
     }
 
+    #[test]
+    fn portal_errors_keep_refusals_separate_from_other_failures() {
+        let reply = |name: &str| -> zbus::Error {
+            zbus::Message::error_for_serial(":1.1", std::num::NonZeroU32::new(1).unwrap(), name)
+                .build(&"refused")
+                .unwrap()
+                .into()
+        };
+
+        // zbus 6 converts org.freedesktop.DBus.Error.AccessDenied replies into Error::FDO.
+        let access_denied = reply("org.freedesktop.DBus.Error.AccessDenied");
+        assert!(matches!(
+            &access_denied,
+            zbus::Error::FDO(inner) if matches!(inner.as_ref(), zbus::fdo::Error::AccessDenied(_))
+        ));
+        assert!(is_refusal(&access_denied));
+        assert!(!is_refusal(&reply("org.freedesktop.DBus.Error.NoReply")));
+        assert_eq!(portal_error(access_denied).code, "denied");
+
+        // Portal-specific NotAllowed remains a MethodError.
+        let not_allowed = reply("org.freedesktop.portal.Error.NotAllowed");
+        assert!(matches!(&not_allowed, zbus::Error::MethodError(..)));
+        assert_eq!(portal_error(not_allowed).code, "denied");
+
+        // Other FDO and portal failures do not report as denied so CUPS fallback still works.
+        assert_eq!(
+            portal_error(reply("org.freedesktop.DBus.Error.ServiceUnknown")).code,
+            "portal"
+        );
+        assert_eq!(
+            portal_error(reply("org.freedesktop.portal.Error.Failed")).code,
+            "portal"
+        );
+    }
+
     fn portal_error(error: zbus::Error) -> Error {
         let denied = match &error {
-            zbus::Error::MethodError(name, ..) => matches!(
-                name.as_str(),
-                "org.freedesktop.DBus.Error.AccessDenied"
-                    | "org.freedesktop.portal.Error.NotAllowed"
-            ),
+            zbus::Error::MethodError(name, ..) => {
+                name.as_str() == "org.freedesktop.portal.Error.NotAllowed"
+            }
             zbus::Error::FDO(inner) => matches!(inner.as_ref(), zbus::fdo::Error::AccessDenied(_)),
             _ => false,
         };
@@ -474,19 +626,23 @@ mod platform {
     }
 
     // A refusal must never turn into a submission through a different route.
-    async fn available_portal() -> Result<Option<(Connection, Proxy<'static>)>, Error> {
-        match reach().await.map_err(portal_error) {
+    async fn available_portal(
+        session: impl Future<Output = zbus::Result<Connection>>,
+    ) -> Result<Option<(Connection, Proxy<'static>)>, Error> {
+        match reach(session).await.map_err(portal_error) {
             Ok(portal) => Ok(Some(portal)),
             Err(error) if error.code == "denied" => Err(error),
             Err(_) => Ok(None),
         }
     }
 
-    async fn reach() -> zbus::Result<(Connection, Proxy<'static>)> {
-        let connection = Connection::session().await?;
+    async fn reach(
+        session: impl Future<Output = zbus::Result<Connection>>,
+    ) -> zbus::Result<(Connection, Proxy<'static>)> {
+        let connection = session.await?;
         let portal = Proxy::new(
             &connection,
-            "org.freedesktop.portal.Desktop",
+            PORTAL,
             "/org/freedesktop/portal/desktop",
             "org.freedesktop.portal.Print",
         )
@@ -514,6 +670,9 @@ mod platform {
         backends.next() == Some("gtk") && backends.next().is_none()
     }
 
+    /// Whether the portal confirmed the job. Once the file is offered with
+    /// `Print`, only an answer tells whether it was printed.
+    ///
     /// Only the token is read: ashpd's typed reply needs every optional
     /// setting to be present, which no backend sends.
     async fn print(
@@ -522,30 +681,34 @@ mod platform {
         path: &Path,
         title: &str,
         parent: &str,
+        stop: &Stop,
     ) -> Result<bool, Error> {
         let file = File::open(path)?;
         let options = |handle: &'static str| {
-            HashMap::<&str, zvariant::Value>::from([
+            HashMap::<&str, Variant>::from([
                 ("handle_token", handle.into()),
                 ("modal", true.into()),
                 ("supported_output_file_formats", vec!["pdf"].into()),
             ])
         };
         let mut print_options = options("evb_print");
-        let single = gtk_dialog(connection).await;
+        let single = unless_stopped(stop, async { Ok(gtk_dialog(connection).await) }).await?;
         if !single {
-            let empty = HashMap::<&str, zvariant::Value>::new();
+            let empty = HashMap::<&str, Variant>::new();
             let (code, prepared) = call(
                 connection,
                 portal,
                 "PreparePrint",
                 "evb_prepare_print",
                 &(parent, title, &empty, &empty, options("evb_prepare_print")),
+                stop,
             )
-            .await?;
+            .await
+            .map_err(|unanswered| unanswered.error)?;
             match code {
                 0 => {}
-                1 => return Err(Error::new("cancelled", "the print dialog was dismissed")),
+                // GNOME returns "other" on Escape or close. No file has been sent yet.
+                1 | 2 => return Err(Error::new("cancelled", "the print dialog was dismissed")),
                 _ => return Err(Error::new("portal", "the print dialog failed")),
             }
             let token = prepared
@@ -555,14 +718,20 @@ mod platform {
             print_options.insert("token", token.into());
         }
         let fd = Fd::from(file.as_fd());
-        let (code, _) = call(
+        let answer = call(
             connection,
             portal,
             "Print",
             "evb_print",
             &(parent, title, fd, print_options),
+            stop,
         )
-        .await?;
+        .await;
+        let code = match answer {
+            Ok((code, _)) => code,
+            Err(unanswered) if unanswered.was_sent => return Ok(false),
+            Err(unanswered) => return Err(unanswered.error),
+        };
         match code {
             0 => Ok(true),
             1 => Err(Error::new("cancelled", "the print job was cancelled")),
@@ -573,8 +742,40 @@ mod platform {
         }
     }
 
+    /// A portal request that ended without a response.
+    struct Unanswered {
+        error: Error,
+        /// The portal may have acted on it.
+        was_sent: bool,
+    }
+
+    impl From<zbus::Error> for Unanswered {
+        fn from(error: zbus::Error) -> Self {
+            Self {
+                error: portal_error(error),
+                was_sent: false,
+            }
+        }
+    }
+
+    /// Whether the error is the portal's or the bus's own answer, so that nothing was done.
+    fn is_refusal(error: &zbus::Error) -> bool {
+        use zbus::fdo::Error as BusError;
+        match error {
+            zbus::Error::MethodError(..) => true,
+            zbus::Error::FDO(error) => !matches!(
+                error.as_ref(),
+                BusError::NoReply(_)
+                    | BusError::Disconnected(_)
+                    | BusError::Timeout(_)
+                    | BusError::TimedOut(_)
+            ),
+            _ => false,
+        }
+    }
+
     /// One portal request and its response code (0 done, 1 cancelled, 2
-    /// other). The reply arrives as a Response signal on a request object
+    /// other), until it is stopped or the portal leaves the bus. The reply arrives as a Response signal on a request object
     /// named after this connection and the handle token, so the subscription
     /// comes first.
     async fn call(
@@ -582,58 +783,173 @@ mod platform {
         portal: &Proxy<'_>,
         method: &str,
         handle: &str,
-        body: &(impl serde::Serialize + zvariant::DynamicType),
-    ) -> Result<(u32, HashMap<String, OwnedValue>), Error> {
+        body: &(impl serde::Serialize + DynamicType),
+        stop: &Stop,
+    ) -> Result<(u32, HashMap<String, OwnedVariant>), Unanswered> {
         let sender = connection
             .unique_name()
-            .ok_or_else(|| Error::new("portal", "no bus name"))?
+            .ok_or_else(|| zbus::Error::Failure("no bus name".into()))?
             .trim_start_matches(':')
             .replace('.', "_");
         let request = format!("/org/freedesktop/portal/desktop/request/{sender}/{handle}");
         let rule = MatchRule::builder()
             .msg_type(message::Type::Signal)
             .interface("org.freedesktop.portal.Request")
-            .and_then(|rule| rule.member("Response"))
-            .and_then(|rule| rule.path(request))
-            .map_err(portal_error)?
-            .build();
-        let mut responses = MessageStream::for_match_rule(rule, connection, Some(1))
-            .await
-            .map_err(portal_error)?;
-        portal
-            .call_method(method, body)
-            .await
-            .map_err(portal_error)?;
-        let response = responses
-            .next()
-            .await
-            .ok_or_else(|| Error::new("portal", "the portal closed the request"))?
-            .map_err(portal_error)?;
-        response.body().deserialize().map_err(portal_error)
+            .member("Response")
+            .path(request.as_str())
+            .build()?;
+        let subscribe = async {
+            let responses =
+                MessageStream::for_match_rule(rule, connection, NonZeroUsize::new(1)).await?;
+            let owners = zbus::fdo::DBusProxy::new(connection)
+                .await?
+                .receive_name_owner_changed_with_args(&[(0, PORTAL)])
+                .await?;
+            Ok::<_, zbus::Error>((responses, owners))
+        };
+        let subscribe = async { subscribe.await.map_err(portal_error) };
+        let (mut responses, mut owners) =
+            unless_stopped(stop, subscribe)
+                .await
+                .map_err(|error| Unanswered {
+                    error,
+                    was_sent: false,
+                })?;
+
+        let answered = async {
+            if let Err(error) = portal.call_method(method, body).await {
+                return Err(Unanswered {
+                    was_sent: !is_refusal(&error),
+                    error: portal_error(error),
+                });
+            }
+            responses
+                .next()
+                .await
+                .unwrap_or_else(|| {
+                    Err(zbus::Error::InputOutput(std::sync::Arc::new(
+                        std::io::ErrorKind::UnexpectedEof.into(),
+                    )))
+                })
+                .map_err(|error| Unanswered {
+                    error: portal_error(error),
+                    was_sent: true,
+                })
+        };
+        let stopped = async {
+            until_stopped(stop).await;
+            Err(Unanswered {
+                error: cancelled(),
+                was_sent: true,
+            })
+        };
+        let gone = async {
+            // The first owner may only start with the request.
+            while let Some(change) = owners.next().await {
+                if change.args().is_ok_and(|args| args.old_owner().is_some()) {
+                    break;
+                }
+            }
+            Err(Unanswered {
+                error: Error::new("no-service", "the print service went away"),
+                was_sent: true,
+            })
+        };
+        let ended = future::or(answered, future::or(stopped, gone)).await;
+        let ended = match ended {
+            // The answer can arrive together with what ended the wait.
+            Err(unanswered) if unanswered.was_sent => {
+                match future::poll_once(responses.next()).await {
+                    Some(Some(Ok(response))) => Ok(response),
+                    _ => {
+                        close(connection, &request).await;
+                        Err(unanswered)
+                    }
+                }
+            }
+            ended => ended,
+        };
+        ended?.body().deserialize().map_err(|error| Unanswered {
+            error: portal_error(error),
+            was_sent: true,
+        })
     }
 
+    /// Asks the portal to take its dialog away. Nothing waits for the answer
+    /// of a service that may not answer, and leaving the bus ends the request too.
+    async fn close(connection: &Connection, request: &str) {
+        let asked = async {
+            let request = Proxy::new(
+                connection,
+                PORTAL,
+                request,
+                "org.freedesktop.portal.Request",
+            )
+            .await?;
+            request.call_noreply("Close", &()).await
+        };
+        let _ = future::or(asked, async {
+            async_io::Timer::after(Duration::from_secs(1)).await;
+            Ok(())
+        })
+        .await;
+    }
+
+    /// `lp` is ended by Stop and after `limit`. Without its answer nobody knows
+    /// whether the queue has the job.
     fn cups(
         mut lp: Command,
+        ipptool: Command,
         path: &Path,
         title: &str,
         queue: Option<&Destination>,
+        stop: &Stop,
+        limit: Duration,
     ) -> Result<Value, Error> {
+        if stop.stopped() {
+            return Err(cancelled());
+        }
         if let Some(queue) = queue {
+            if let Some(uri) = &queue.ipp_uri
+                && let Some(validation) = queue.validation()
+            {
+                ipp_request(
+                    ipptool,
+                    uri,
+                    &validation,
+                    stop,
+                    Instant::now() + DISCOVERY_LIMIT,
+                )?;
+                if stop.stopped() {
+                    return Err(cancelled());
+                }
+            }
             queue.apply(&mut lp);
         }
-        let output = lp
+        // Files, rather than pipes, so that nothing waits for what `lp` may have started.
+        let scratch = super::Scratch::create()?;
+        let (answer, complaint) = (scratch.path().join("out"), scratch.path().join("err"));
+        let mut child = lp
             .args(["-t", title, "--"])
             .arg(path)
-            .output()
+            .stdin(Stdio::null())
+            .stdout(File::create(&answer)?)
+            .stderr(File::create(&complaint)?)
+            .spawn()
             .map_err(|e| Error::new("no-service", e))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::new("cups", stderr.trim()));
+        let status = wait_for(&mut child, stop, Instant::now() + limit)
+            .ok()
+            .flatten();
+        let read = |path| String::from_utf8_lossy(&fs::read(path).unwrap_or_default()).into_owned();
+        if status.is_some_and(|status| !status.success()) {
+            return Err(Error::new("cups", read(&complaint).trim()));
         }
         // "request id is QUEUE-12 (1 file(s))"
-        let job = stdout.split_whitespace().nth(3).unwrap_or_default();
-        Ok(json!({ "route": "cups", "job": job }))
+        let answer = read(&answer);
+        match answer.split_whitespace().nth(3) {
+            None if status.is_none() => Ok(json!({ "route": "cups", "confirmed": false })),
+            job => Ok(json!({ "route": "cups", "job": job.unwrap_or_default() })),
+        }
     }
 
     #[test]
@@ -648,6 +964,7 @@ mod platform {
             command.current_dir(root.path()).args([
                 "-ec",
                 r#"
+                echo job >> submissions
                 while [ "$1" != "--" ]; do
                     printf '%s=%s\n' "$1" "$2"
                     shift 2
@@ -657,20 +974,34 @@ mod platform {
             "#,
                 "lp",
             ]);
-            let receipt = cups(command, &source, "Test job", Some(&queue)).unwrap();
+            let receipt = cups(
+                command,
+                Command::new("/bin/false"),
+                &source,
+                "Test job",
+                Some(&queue),
+                &Stop::default(),
+                LP_LIMIT,
+            )
+            .unwrap();
             assert_eq!(receipt["job"], "file-7");
             assert_eq!(std::fs::read(root.path().join("spool.pdf")).unwrap(), pdf);
             std::fs::read_to_string(root.path().join("ticket")).unwrap()
         };
         let ticket = submit(Destination {
-            name: "file".into(),
+            name: "-file".into(),
             copies: Some(3),
             paper: Some("Letter".into()),
             sides: Some("two-sided-short-edge".into()),
+            ..Destination::default()
         });
         assert_eq!(
+            std::fs::read_to_string(root.path().join("submissions")).unwrap(),
+            "job\n"
+        );
+        assert_eq!(
             ticket,
-            "-d=file\n-n=3\n-o=media=Letter\n-o=sides=two-sided-short-edge\n-t=Test job\n"
+            "-d=-file\n-n=3\n-o=media=Letter\n-o=sides=two-sided-short-edge\n-t=Test job\n"
         );
         assert_eq!(
             submit(Destination {
@@ -680,6 +1011,9 @@ mod platform {
             "-d=file\n-t=Test job\n"
         );
     }
+
+    #[cfg(test)]
+    mod tests;
 }
 
 #[cfg(windows)]

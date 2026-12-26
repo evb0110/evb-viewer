@@ -9,7 +9,7 @@ type Picker = Entity<ui::Select<String>>;
 pub(super) struct PrintOptions {
     paper: Option<Picker>,
     sides: Option<Picker>,
-    copies: Entity<ui::NumberField>,
+    copies: Option<Entity<ui::NumberField>>,
 }
 
 impl PrintOptions {
@@ -44,16 +44,18 @@ impl PrintOptions {
         Self {
             paper: picker(paper, cx),
             sides: picker(sides, cx),
-            copies: ui::NumberField::new(
-                ui::NumberFieldConfig::range(1., 999., 1.),
-                Some(1.),
-                text(cx, "print.copies"),
-                cx,
-            ),
+            copies: queue.copies.map(|(min, max, initial)| {
+                ui::NumberField::new(
+                    ui::NumberFieldConfig::range(min.into(), max.into(), 1.),
+                    Some(initial.into()),
+                    text(cx, "print.copies"),
+                    cx,
+                )
+            }),
         }
     }
 
-    pub(super) fn destination(&self, name: String, cx: &mut App) -> Destination {
+    pub(super) fn destination(&self, queue: &Queue, cx: &mut App) -> Destination {
         let selected = |picker: &Option<Picker>| {
             picker
                 .as_ref()?
@@ -64,12 +66,16 @@ impl PrintOptions {
         };
         let paper = selected(&self.paper);
         let sides = selected(&self.sides);
-        let copies = self.copies.update(cx, |number, cx| {
-            let _ = number.commit_value(cx);
-            number.value().map(|v| v as u32)
+        let copies = self.copies.as_ref().and_then(|field| {
+            field.update(cx, |number, cx| {
+                let _ = number.commit_value(cx);
+                number.value().map(|v| v as u32)
+            })
         });
         Destination {
-            name,
+            name: queue.name.clone(),
+            #[cfg(target_os = "linux")]
+            ipp_uri: queue.ipp_uri.clone(),
             paper,
             sides,
             copies,
@@ -81,7 +87,7 @@ impl PrintOptions {
             .iter()
             .chain(&self.sides)
             .map(|p| p.focus_handle(cx))
-            .chain([self.copies.focus_handle(cx)])
+            .chain(self.copies.iter().map(|field| field.focus_handle(cx)))
             .collect()
     }
 
@@ -113,11 +119,14 @@ impl PrintOptions {
                 ));
             }
         }
+        let Some(copies) = &self.copies else {
+            return rows.into_any_element();
+        };
         let label = text(cx, "print.copies");
         rows.child(row(
             label.clone(),
             ui::number_field(
-                &self.copies,
+                copies,
                 "print-copies",
                 label,
                 text(cx, "common.decrement"),
