@@ -117,15 +117,17 @@ export const androidSafPublication: IPublicationPort = {
             throw new Error('Choose Save a copy to export this document');
         }
         const witness = contentOf(source.witness) ?? (await source.file.witness(source.length));
-        await sendDocument(
-            'save',
-            name,
-            'application/pdf',
-            source.length,
-            sourceChunks(source),
-            undefined,
-            () => stage(witness),
-            (file) => reportSavedPdf({ ...(file?.name ? { name: file.name } : {}) }),
+        await withPendingSave(name, undefined, () =>
+            sendDocument(
+                'save',
+                name,
+                'application/pdf',
+                source.length,
+                sourceChunks(source),
+                undefined,
+                () => stage(witness),
+                (file) => reportSavedPdf({ ...(file?.name ? { name: file.name } : {}) }),
+            ),
         );
         return { status: 'published', witness };
     },
@@ -195,8 +197,9 @@ function openPdf(ref: TDocumentRef) {
 // which document was being saved so that process can explain it and offer Save As again.
 const PENDING_SAVE_KEY = 'evb-viewer:android:pending-save-as';
 const PENDING_SAVE_SCHEMA = v.object({ name: v.pipe(v.string(), v.nonEmpty()), source: v.optional(v.string()) });
+let savingAs = false;
 
-function takePendingSave() {
+function consumePendingSave() {
     const stored = readLocalStorageItem(PENDING_SAVE_KEY);
     safeRemoveLocalStorageItem(PENDING_SAVE_KEY);
     if (stored.status !== 'present') {
@@ -210,17 +213,29 @@ function takePendingSave() {
     }
 }
 
-async function exportPdf(name: string, blob: Blob, signal?: AbortSignal, source?: TDocumentRef) {
-    let actualName: string | undefined;
+async function withPendingSave<T>(name: string, source: TDocumentRef | undefined, run: () => Promise<T>): Promise<T> {
+    // Android owns one picker. A second request must not replace the first request's Retry source.
+    if (savingAs) {
+        throw new Error('A document destination picker is already open');
+    }
+    savingAs = true;
     safeSetLocalStorageItem(PENDING_SAVE_KEY, JSON.stringify({ name, ...(source ? { source } : {}) }));
     try {
-        await sendDocument('save', name, 'application/pdf', blob.size, blobChunks(blob), signal, undefined, (file) => {
-            actualName = file?.name;
-            reportSavedPdf({ ...(file?.name ? { name: file.name } : {}) });
-        });
+        return await run();
     } finally {
+        savingAs = false;
         safeRemoveLocalStorageItem(PENDING_SAVE_KEY);
     }
+}
+
+async function exportPdf(name: string, blob: Blob, signal?: AbortSignal, source?: TDocumentRef) {
+    let actualName: string | undefined;
+    await withPendingSave(name, source, () =>
+        sendDocument('save', name, 'application/pdf', blob.size, blobChunks(blob), signal, undefined, (file) => {
+            actualName = file?.name;
+            reportSavedPdf({ ...(file?.name ? { name: file.name } : {}) });
+        }),
+    );
     return actualName;
 }
 
@@ -247,15 +262,20 @@ async function retrySaveAs(source: TDocumentRef) {
     }
 }
 
-async function drainNotices(pendingSave: ReturnType<typeof takePendingSave>) {
+async function drainPendingNotices() {
     try {
         for (;;) {
-            const { notice } = await evbShell.takeDocumentNotice();
+            const response = await evbShell.takeDocumentNotice();
+            const notice = response?.notice;
             if (!notice) {
+                if (!savingAs) {
+                    safeRemoveLocalStorageItem(PENDING_SAVE_KEY);
+                }
                 return;
             }
             if (notice.kind === 'save-interrupted') {
                 // Never write to, replace or remove the uncertain destination.
+                const pendingSave = savingAs ? null : consumePendingSave();
                 const source = pendingSave?.source ? parseDocumentRef(pendingSave.source) : null;
                 reportDocumentNotice({
                     kind: 'save-interrupted',
@@ -348,11 +368,19 @@ function subscribe(receive: (refs: TDocumentRef[]) => void) {
                     if (supported.length < files.length) {
                         // One unreadable format must not cancel the share silently. Name what cannot
                         // open and let the reader open the rest, in the order they were shared.
+                        let openingSupported: Promise<void> | undefined;
                         reportDocumentNotice({
                             kind: 'unsupported',
                             names: files.filter((file) => !supported.includes(file)).map((file) => file.name),
                             supportedCount: supported.length,
-                            ...(supported.length ? { openSupported: () => importAndOpen(supported, 'intent') } : {}),
+                            ...(supported.length
+                                ? {
+                                      openSupported: () => {
+                                          openingSupported ??= importAndOpen(supported, 'intent');
+                                          return openingSupported;
+                                      },
+                                  }
+                                : {}),
                         });
                         continue;
                     }
@@ -374,11 +402,26 @@ function subscribe(receive: (refs: TDocumentRef[]) => void) {
             await Promise.all(refs.map((ref) => browserDocumentStore.remove(ref)));
         }
     }
-    // Read once per page: a save still pending at load was interrupted by the previous process.
-    const pendingSave = takePendingSave();
+    let drainingNotices = false;
+    let pendingNotices = false;
+    async function drainNotices() {
+        pendingNotices = true;
+        if (drainingNotices) {
+            return;
+        }
+        drainingNotices = true;
+        try {
+            while (active && pendingNotices) {
+                pendingNotices = false;
+                await drainPendingNotices();
+            }
+        } finally {
+            drainingNotices = false;
+        }
+    }
     const wake = () => {
         void drain();
-        void drainNotices(pendingSave);
+        void drainNotices();
     };
     window.addEventListener('evb-document-intent', wake);
     wake();
@@ -420,7 +463,7 @@ export function installAndroidDocuments() {
         },
         async exportPdf(ref) {
             try {
-                await readManagedPdf(ref, (blob) => exportPdf(getBrowserDocumentFileName(ref), blob));
+                await readManagedPdf(ref, (blob) => exportPdf(getBrowserDocumentFileName(ref), blob, undefined, ref));
             } catch (error) {
                 if (!isAbortError(error)) {
                     throw error;
