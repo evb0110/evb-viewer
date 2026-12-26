@@ -46,17 +46,19 @@ impl Track {
         }
         for y in self.first..=self.last {
             let f = (y - self.first) as f64 / (span - 1) as f64;
-            let x = (self.left as f64 + f * (end as f64 - self.left as f64)).round() as usize;
-            // Endpoints rounded to pixels can put the interpolated edge
-            // one pixel off. Follow the actual narrow run when visible.
+            let edge = self.left as f64 + f * (end as f64 - self.left as f64);
+            // Each endpoint is rounded by at most half a pixel. The printed
+            // edge must therefore be one of the two pixels bracketing the
+            // estimate. Searching both sides of a rounded estimate instead
+            // could pick the adjacent stroke of a double rule.
             let row = &dark[y * width..][..width];
-            let x = (x.saturating_sub(1)..=(x + 1).min(width - pen))
+            let x = (edge.floor() as usize..=edge.ceil() as usize)
                 .find(|&i| {
                     (i == 0 || !row[i - 1])
                         && (i + pen == width || !row[i + pen])
                         && row[i..i + pen].iter().all(|p| *p)
                 })
-                .unwrap_or(x);
+                .unwrap_or_else(|| edge.round() as usize);
             labels[y * width + x..][..pen].fill(RULE);
         }
     }
