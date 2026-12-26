@@ -545,6 +545,20 @@ fn a_version_that_runs_counts_as_installed_once_dpkg_has_finished() {
     assert_eq!(cut_off(|| Some(true)), None);
 }
 
+#[test]
+fn a_manual_package_install_is_not_interrupted_while_apt_or_dpkg_holds_its_lock() {
+    let desk = Desk::new();
+    let report = || says(desk.start(VERSION, || Work::Ended, || Some(false)));
+    for name in ["lock", "lock-frontend"] {
+        let path = desk.probe.root.path().join(name);
+        let lock = File::create(&path).unwrap();
+        lock.try_lock().unwrap();
+        assert_eq!(report(), None, "{name} is held");
+        drop(lock);
+        assert_eq!(report(), Some(Problem::Incomplete), "{name} is idle");
+    }
+}
+
 /// A power cut during a manual `.deb` installation leaves no native handoff
 /// record or traces, yet a positively identified packaged copy still warns.
 #[test]

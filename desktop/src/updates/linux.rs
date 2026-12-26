@@ -343,6 +343,30 @@ fn confirm(
 }
 
 impl Linux {
+    /// A manual apt or dpkg transaction has no handoff. The database locks
+    /// persist between transactions and may be readable only by root. Match
+    /// their device and inode against the kernel's list of held locks.
+    fn package_manager_idle(&self) -> io::Result<bool> {
+        let locks = fs::read_to_string("/proc/locks")?;
+        for name in ["lock", "lock-frontend"] {
+            let file = match fs::metadata(self.steps.with_file_name(name)) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            let id = format!(
+                "{:02x}:{:02x}:{}",
+                libc::major(file.dev()),
+                libc::minor(file.dev()),
+                file.ino()
+            );
+            if locks.lines().any(|line| line.split_ascii_whitespace().nth(5) == Some(id.as_str())) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Whether neither the waiter nor dpkg has done anything for a long time.
     /// Also after a change of the clock, which can make a time lie ahead.
     fn stalled(&self) -> bool {
@@ -397,7 +421,10 @@ impl Installer for Linux {
             detail: detail.into(),
         };
         if !waits && !traces {
-            if self.packaged && (self.complete)() == Some(false) {
+            if self.packaged
+                && (self.complete)() == Some(false)
+                && matches!(self.package_manager_idle(), Ok(true))
+            {
                 return Ok(Some((
                     PreviousHandoff::Linux(refused(
                         Problem::Incomplete,
