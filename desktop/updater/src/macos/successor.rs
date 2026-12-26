@@ -591,7 +591,6 @@ fn is_next_scratch(path: &Path, home: &Path) -> bool {
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
-#[link(name = "CoreServices", kind = "framework")]
 unsafe extern "C" {
     fn CFStringCreateWithBytes(
         alloc: *const c_void,
@@ -610,6 +609,10 @@ unsafe extern "C" {
     ) -> u8;
     fn CFErrorGetCode(error: *const c_void) -> isize;
     fn CFRelease(cf: *const c_void);
+}
+
+#[link(name = "CoreServices", kind = "framework")]
+unsafe extern "C" {
     fn LSCopyApplicationURLsForBundleIdentifier(
         bundle_identifier: *const c_void,
         out_error: *mut *const c_void,
