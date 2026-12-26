@@ -203,6 +203,9 @@ fn queue_if_checking(
     window: &Window,
     cx: &mut App,
 ) -> Option<Outgoing> {
+    if !update::accepting(cx) {
+        return None;
+    }
     let is_checking = matches!(
         cx.global::<Assistant>().catalogs.get(instance_id),
         Some(Catalog::Checking)
