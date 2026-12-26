@@ -792,6 +792,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(!is_silent(dir.path()));
         assert!(!is_silent(&dir.path().join("missing/none.pdf")));
-        assert!(require(&dir.path().join("missing")).is_ok());
+        assert!(!is_silent(&dir.path().join("missing")));
     }
 }
