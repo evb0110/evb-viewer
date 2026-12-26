@@ -19,13 +19,8 @@ fn failed(error: Error) -> Error {
 }
 
 impl Source {
-    /// Approves `path` with the file that is there now. Call it when the chooser closes.
-    pub fn choose_copy(&self, path: PathBuf, strings: &Strings) -> Result<PdfCopy, Error> {
-        PdfCopy::select(path, &self.protected(), self.store.root(), strings).map_err(failed)
-    }
-
-    /// As `choose_copy`, for a worker that begins after the chooser `closed`.
-    pub fn choose_copy_since(
+    /// Approves `path` with the file that is there now, but none that came after the chooser `closed`.
+    pub fn choose_copy(
         &self,
         closed: SystemTime,
         path: PathBuf,

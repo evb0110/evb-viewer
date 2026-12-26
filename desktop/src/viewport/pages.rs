@@ -964,7 +964,7 @@ impl Viewer {
                 Ok(Ok(Some(path))) => {
                     // The drive can take its time to tell what is there.
                     let chosen = files::run(path.clone(), cx.background_executor(), move || {
-                        (source.choose_copy_since(closed, path, &strings), source)
+                        (source.choose_copy(closed, path, &strings), source)
                     });
                     let (copy, source) = chosen.await;
                     (Ok(Some(copy)), source)
@@ -1181,7 +1181,11 @@ mod tests {
             cx.global_mut::<crate::workspace::session::Session>().store = Some(store);
             let source = viewer.output_source(cx).expect("a source");
             let copy = source
-                .choose_copy(dir.join("pages.pdf"), &Default::default())
+                .choose_copy(
+                    std::time::SystemTime::now(),
+                    dir.join("pages.pdf"),
+                    &Default::default(),
+                )
                 .unwrap();
             let shared = viewer.shared().unwrap().clone();
             shared.update(cx, |shared, cx| {
