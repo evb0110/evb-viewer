@@ -102,16 +102,13 @@ impl<'a> Cache<'a> {
             basis: basis.clone(),
             detection: header.detection,
             calibration: header.calibration,
-            matched_size_signature: header.matched_size,
             summary: header.report["placementAnchorSummary"].clone(),
-            matched_size_review: super::MatchedSizeReview::from_value(
-                &header.report["matchedSizeReview"],
-            ),
+            matched_size: Records::size_from_report(&header.report, header.matched_size),
             pages,
         })
     }
 
-    pub fn keep(&self, records: &Records, report: Value) -> Option<()> {
+    pub fn keep(&self, records: &Records, report: Value, size_signature: String) -> Option<()> {
         if records.pages.len() != self.count as usize || !self.unchanged(&records.basis) {
             return None;
         }
@@ -125,7 +122,7 @@ impl<'a> Cache<'a> {
             engine: self.engine.clone(),
             detection: records.detection.clone(),
             calibration: records.calibration.clone(),
-            matched_size: records.matched_size_signature.clone(),
+            matched_size: size_signature,
             report,
         })
         .ok()?;
@@ -181,7 +178,14 @@ mod tests {
             file: FileId::of(&basis.input).unwrap(),
             sha256: None,
         };
-        let options = Options::default();
+        let options = Options {
+            match_page_size: true,
+            ..Options::default()
+        };
+        let gray = Options {
+            output_mode: job::OutputMode::Grayscale,
+            ..options.clone()
+        };
         let record = br#"{"pageNumber":1,"classification":"two-page-spread","confidence":0.9}"#;
         let mut bytes = 16_u64.to_le_bytes().to_vec();
         bytes.extend((16 + record.len() as u64).to_le_bytes());
@@ -199,13 +203,26 @@ mod tests {
             fs::write(records.path(), &bytes).unwrap();
             records.pages = read_records(records.path(), 1).unwrap();
             records.calibration = options.calibration_signature();
-            records.matched_size_signature = job::matched_size_signature(&options);
-            cache
-                .keep(
-                    &records,
-                    json!({"pageCount":1,"placementAnchorSummary":{"test":1}}),
-                )
-                .unwrap();
+            let save = |report| {
+                cache
+                    .keep(&records, report, job::matched_size_signature(&options))
+                    .unwrap();
+            };
+            // A missing or provisional measurement still leaves reusable page records.
+            let mut report = json!({"pageCount":1,"placementAnchorSummary":{"test":1}});
+            save(report.clone());
+            let without = cache.restore(&first, &basis, &options).unwrap();
+            assert_eq!(without.pages.len(), 1);
+            assert!(without.matched_size().is_none());
+            report["matchedSizeReview"] = json!({
+                "settled":false, "targetWidthPoints":400., "targetHeightPoints":600.,
+                "croppedMarginScale":2.5
+            });
+            save(report.clone());
+            let provisional = cache.restore(&first, &basis, &options).unwrap();
+            assert!(provisional.matched_size().is_none());
+            report["matchedSizeReview"]["settled"] = json!(true);
+            save(report);
         }
         basis.generation += 1;
         let next = supervisor();
@@ -214,7 +231,7 @@ mod tests {
             &next,
             1,
             basis.clone(),
-            &options,
+            &gray,
             &jobs::Stop::default(),
             Some(source(&basis, 1)),
             &mut |_, _| {},
@@ -223,7 +240,12 @@ mod tests {
         assert_eq!(restored.pages[0].layout, job::Layout::Spread);
         assert_eq!(fs::read(restored.path()).unwrap(), bytes);
         assert_eq!(restored.summary["test"], 1);
-        assert!(restored.fits(&basis, &options));
+        assert!(restored.fits(&basis, &gray));
+        assert!(restored.review(&gray)["matchedPageSize"].is_null());
+        assert_eq!(
+            restored.review(&options)["matchedPageSize"],
+            json!({"widthPoints":400., "heightPoints":600., "croppedMarginScale":2.5})
+        );
         let miss = |basis: &Basis, options: &Options, count| {
             let file = source(basis, count);
             let cache = Cache::open(&file, basis, &next).unwrap();

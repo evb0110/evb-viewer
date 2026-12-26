@@ -421,6 +421,17 @@ impl Records {
         }
     }
 
+    fn size_from_report(
+        report: &Value,
+        signature: String,
+    ) -> Mutex<Option<(String, MatchedSizeReview)>> {
+        Mutex::new(
+            MatchedSizeReview::from_value(&report["matchedSizeReview"])
+                .filter(|review| review.settled)
+                .map(|review| (signature, review)),
+        )
+    }
+
     /// The settled matched-size review of these records and its signature.
     pub fn matched_size(&self) -> Option<(String, MatchedSizeReview)> {
         self.matched_size.lock().unwrap().clone()
@@ -543,21 +554,20 @@ pub fn detect(
     if stop.stopped() {
         return Err(None);
     }
+    // The report belongs to detection's settings. A later preview can replace
+    // the live size, but the saved report must keep its original signature.
+    let size_signature = matched_size_signature(options);
     let records = Records {
         output,
         basis,
         detection: options.detection_signature(),
         calibration: options.calibration_signature(),
         summary: report["placementAnchorSummary"].clone(),
-        matched_size: Mutex::new(
-            MatchedSizeReview::from_value(&report["matchedSizeReview"])
-                .filter(|review| review.settled)
-                .map(|review| (matched_size_signature(options), review)),
-        ),
+        matched_size: Records::size_from_report(&report, size_signature.clone()),
         pages,
     };
     if let Some(cache) = cache {
-        cache.keep(&records, report);
+        cache.keep(&records, report, size_signature);
     }
     if stop.stopped() {
         Err(None)
