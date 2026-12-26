@@ -903,10 +903,12 @@ impl Updates {
         self.engine.as_ref()?.cohort.as_deref()
     }
 
+    /// A held restart waits for the user to save, and starts over with what is
+    /// there then.
     pub fn accepts_mutations(&self) -> bool {
         !matches!(
             self.state,
-            State::Preserving(_) | State::Held { .. } | State::Rechecking(_) | State::Exiting(_)
+            State::Preserving(_) | State::Rechecking(_) | State::Exiting(_)
         )
     }
 
@@ -1348,19 +1350,11 @@ impl Updates {
 
     /// Stop new mutations and provider effects before taking any snapshots.
     pub fn begin_install(&mut self) -> Option<PreservationTicket> {
-        let State::Ready(tag) = &self.state else {
+        let (State::Ready(tag) | State::Held { tag, .. }) = &self.state else {
             return None;
         };
         self.state = State::Preserving(tag.clone());
         Some(PreservationTicket(self.new_attempt()))
-    }
-
-    pub fn retry_preservation(&mut self) -> Option<PreservationTicket> {
-        let State::Held { tag, .. } = &self.state else {
-            return None;
-        };
-        self.state = State::Ready(tag.clone());
-        self.begin_install()
     }
 
     /// Whether an install that has begun can still be cancelled.

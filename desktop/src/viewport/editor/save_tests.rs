@@ -893,6 +893,34 @@ fn draft_commands_use_the_owning_tabs_dot_and_submit_one_shared_edit(
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// The notice of a postponed restart asks for exactly that.
+#[gpui::test]
+fn save_works_while_a_restart_is_postponed_and_the_restart_goes_on(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{self, StateSummary, test_support};
+    let version = String::from("0.1.638");
+    let (dir, view, cx) = editable_tab("save-while-held", cx);
+    cx.update(|window, cx| {
+        let held = StateSummary::Held {
+            version: version.clone(),
+            refusal: false,
+        };
+        test_support::install_mock(held, cx);
+        view.update(cx, |viewer, cx| {
+            viewer.edit_draft(sticky("Save me first"), window, cx);
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+            assert_eq!(viewer.editor.last_publish_target, Some(None));
+        });
+        assert!(update::held(cx), "saving does not give the restart up");
+        update::perform(update::Command::Install, cx);
+        assert_eq!(
+            test_support::summary(cx),
+            StateSummary::Preserving { version }
+        );
+        assert!(!update::accepting(cx));
+    });
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn draft_commands_keep_a_refused_comment_and_do_not_publish(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("draft-comment-refused", cx);

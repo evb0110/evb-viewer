@@ -1010,7 +1010,8 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
         InstallStep::Held
     ));
     assert!(matches!(app.state(), State::Held { reason, .. } if reason == "active note"));
-    assert!(!app.accepts_mutations());
+    // The user can save now, and that belongs to the next try.
+    assert!(app.accepts_mutations());
     assert!(app.cancel_install());
     assert!(app.accepts_mutations());
     assert!(matches!(
@@ -1023,7 +1024,8 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
         app.preservation_finished(retry.clone(), Err("busy".into())),
         InstallStep::Held
     ));
-    let fresh = app.retry_preservation().unwrap();
+    let fresh = app.begin_install().unwrap();
+    assert!(!app.accepts_mutations());
     assert!(matches!(
         app.preservation_finished(retry, Ok(())),
         InstallStep::Stale
