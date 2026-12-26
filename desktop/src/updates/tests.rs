@@ -2807,6 +2807,11 @@ fn a_windows_result_says_why_and_counts_only_against_a_version_that_ran() {
             false,
         ),
         (
+            r#"{"outcome":"installer-failed","version":"0.1.631-nightly.20261220.2","code":1245,"problem":"needs-sign-in"}"#,
+            Some(Problem::NeedsSignIn),
+            false,
+        ),
+        (
             r#"{"outcome":"deferred","version":"0.1.631-nightly.20261220.2","problem":"still-running"}"#,
             Some(Problem::StillRunning),
             false,

@@ -526,6 +526,7 @@ fn blocked_install(problem: Problem) -> (&'static str, Command) {
         Problem::Interrupted => ("updates.installInterrupted", Command::Check),
         Problem::RestartComputer => ("updates.installRestartComputer", Command::Check),
         Problem::Incomplete => ("updates.installIncomplete", Command::Check),
+        Problem::NeedsSignIn => ("updates.installSignInWindows", Command::Install),
         Problem::NotAuthorized => ("updates.installNotAuthorized", Command::Install),
         Problem::NoPasswordDialog => ("updates.noPasswordDialog", Command::DownloadPage),
         Problem::NotOpened => ("updates.imageNotOpened", Command::Install),
@@ -3103,6 +3104,7 @@ mod tests {
         let mut keys = vec!["updates.installFailed"];
         for problem in [
             Problem::NotAuthorized,
+            Problem::NeedsSignIn,
             Problem::NoPasswordDialog,
             Problem::NeedsAdministrator,
             Problem::ByHand,
@@ -3679,6 +3681,7 @@ mod tests {
                 "updates.openAgainAction",
                 "updates.installMisplaced",
                 "updates.installUpdateFolder",
+                "updates.installSignInWindows",
                 "updates.installStillRunning",
                 "updates.installUnverified",
                 "updates.installChanged",

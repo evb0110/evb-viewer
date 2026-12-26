@@ -1122,9 +1122,21 @@ fn an_update_that_leaves_the_app_closed_says_so() {
             with_exit(InstallerExit::UntrackedCode(32)),
             Some("The setup of the update has not finished yet."),
         ),
-        // Without the rights of an administrator it has started nothing.
+        // Setup refused before it could start changing the installation.
         (with_exit(InstallerExit::UntrackedCode(1223)), None),
+        (with_exit(InstallerExit::UntrackedCode(1245)), None),
         (with_exit(InstallerExit::UntrackedCode(1260)), None),
+        (
+            with_exit(InstallerExit::TreeUnconfirmed(1245)),
+            Some("The setup of the update has not finished yet."),
+        ),
+        (
+            FakePlatform {
+                fail_launch: true,
+                ..with_exit(InstallerExit::Code(1245))
+            },
+            Some("Sign in to Windows and try again."),
+        ),
         (
             with_exit(InstallerExit::Code(3010)),
             Some("The update is only complete after a restart."),
@@ -1273,6 +1285,7 @@ fn the_result_names_what_was_in_the_way() {
         (32, "still-running"),
         (112, "no-space"),
         (1223, "not-authorized"),
+        (1245, "needs-sign-in"),
         (1260, "needs-administrator"),
         (2, "other"),
     ] {

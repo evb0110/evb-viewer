@@ -343,6 +343,12 @@ impl Outcome {
             Self::InstalledUnverified { .. } => Some(format!(
                 "The update was installed, but the new version did not start. {SAFE} Open the app again.\n\nIf it does not open: {FRESH}"
             )),
+            Self::InstallerFailed {
+                code,
+                relaunched: false,
+            } if setup_problem(*code) == Problem::NeedsSignIn => {
+                Some(format!("Sign in to Windows and try again. {SAFE}"))
+            }
             Self::Deferred { relaunched, .. }
             | Self::Replaced { relaunched, .. }
             | Self::Rejected { relaunched, .. }
@@ -370,16 +376,18 @@ impl Outcome {
 
 /// Our setup ends with the system's error when it cannot get the rights of an
 /// administrator (patches/app-builder-lib@*.patch), when the folder of the app is
-/// in use, or when the disk is full (build/installer.nsh).
+/// in use, the disk is full or there is no signed-in user to notify (build/installer.nsh).
 pub(crate) fn setup_problem(code: i64) -> Problem {
     const ERROR_SHARING_VIOLATION: i64 = 32;
     const ERROR_DISK_FULL: i64 = 112;
     const ERROR_CANCELLED: i64 = 1223;
+    const ERROR_NOT_LOGGED_ON: i64 = 1245;
     const ERROR_ACCESS_DISABLED_BY_POLICY: i64 = 1260;
     match code {
         ERROR_SHARING_VIOLATION => Problem::StillRunning,
         ERROR_DISK_FULL => Problem::NoSpace,
         ERROR_CANCELLED => Problem::NotAuthorized,
+        ERROR_NOT_LOGGED_ON => Problem::NeedsSignIn,
         ERROR_ACCESS_DISABLED_BY_POLICY => Problem::NeedsAdministrator,
         _ => Problem::Other,
     }
@@ -1107,13 +1115,13 @@ impl Launcher<'_> {
             }
         };
         if fs::symlink_metadata(&app).is_ok() {
-            // Setup or a child of it may still replace files. Only a setup that did
-            // not get the rights of an administrator has surely started nothing.
+            // Setup or a child of it may still replace files unless setup refused
+            // before recovery for lack of rights or a signed-in user.
             let unconfirmed = match exit {
                 Ok(InstallerExit::TreeUnconfirmed(_)) => true,
                 Ok(InstallerExit::UntrackedCode(code)) => !matches!(
                     setup_problem(code),
-                    Problem::NotAuthorized | Problem::NeedsAdministrator
+                    Problem::NotAuthorized | Problem::NeedsAdministrator | Problem::NeedsSignIn
                 ),
                 _ => false,
             };
