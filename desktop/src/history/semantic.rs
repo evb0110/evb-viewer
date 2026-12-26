@@ -1,5 +1,5 @@
 //! The semantic identity and comparison of one annotation: a whitelist per kind, colours as
-//! `#rrggbb`, text without editor placeholders, and exact numeric comparison in memory. Identity,
+//! `#rrggbb`, exact authored text, and exact numeric comparison in memory. Identity,
 //! revisions, timestamps and derived values (replies, selected text, recovery graphs, a label's
 //! frame) are not read. Stored values keep authored precision.
 //!
@@ -145,19 +145,8 @@ pub fn color(value: Option<&Value>) -> Value {
     }
 }
 
-fn strip_placeholders(raw: &str) -> Cow<'_, str> {
-    if raw.contains(['\u{200B}', '\u{FEFF}']) {
-        Cow::Owned(raw.replace(['\u{200B}', '\u{FEFF}'], ""))
-    } else {
-        Cow::Borrowed(raw)
-    }
-}
-
-fn normalize_author(author: Option<&str>) -> Option<Cow<'_, str>> {
-    author
-        .map(str::trim)
-        .filter(|author| !author.is_empty())
-        .map(strip_placeholders)
+fn normalize_author(author: Option<&str>) -> Option<&str> {
+    author.map(str::trim).filter(|author| !author.is_empty())
 }
 
 fn parse_rect(value: &Value) -> Option<[f64; 4]> {
@@ -408,7 +397,7 @@ fn read_value<'a>(kind: Kind, key: &str, value: Option<&'a Value>) -> Val<'a> {
     match (kind, key) {
         (Kind::TextBox, "text") | (Kind::Note | Kind::TextMarkup, "contents") => value
             .and_then(Value::as_str)
-            .map(strip_placeholders)
+            .map(Cow::Borrowed)
             .map_or(Val::Absent, Val::Text),
         (Kind::TextBox | Kind::PlacedImage | Kind::Shape, "rect") | (Kind::Note, "position") => {
             value.and_then(parse_rect).map_or(Val::Absent, Val::Rect)
@@ -608,7 +597,7 @@ impl Snapshot {
             kind: entity.kind,
             page_index: entity.page_index,
             deleted: entity.deleted,
-            author: normalize_author(entity.author.as_deref()).map(Cow::into_owned),
+            author: normalize_author(entity.author.as_deref()).map(str::to_owned),
             values: authored_names(entity.kind)
                 .iter()
                 .map(|&key| read(entity.kind, key, &entity.fields).into_owned())
@@ -647,7 +636,7 @@ impl Snapshot {
         self.kind == entity.kind
             && self.page_index == entity.page_index
             && self.deleted == entity.deleted
-            && self.author.as_deref() == normalize_author(entity.author.as_deref()).as_deref()
+            && self.author.as_deref() == normalize_author(entity.author.as_deref())
             && authored_names(entity.kind)
                 .iter()
                 .zip(&self.values)
@@ -679,7 +668,7 @@ impl Snapshot {
             kind: parsed.kind,
             page_index: parsed.page_index,
             deleted: parsed.deleted,
-            author: normalize_author(parsed.author.as_deref()).map(Cow::into_owned),
+            author: normalize_author(parsed.author.as_deref()).map(str::to_owned),
             values: authored_names(parsed.kind)
                 .iter()
                 .zip(&self.values)
@@ -707,7 +696,7 @@ impl Snapshot {
         if self.deleted != entity.deleted {
             changed.push("deleted".to_owned());
         }
-        if self.author.as_deref() != normalize_author(entity.author.as_deref()).as_deref() {
+        if self.author.as_deref() != normalize_author(entity.author.as_deref()) {
             changed.push("author".to_owned());
         }
         if self.kind != entity.kind {
@@ -761,7 +750,7 @@ pub fn reconcile_key(entity: &Entity) -> ReconcileKey {
     ReconcileKey {
         kind: entity.kind,
         page_index: entity.page_index,
-        author: normalize_author(entity.author.as_deref()).map(Cow::into_owned),
+        author: normalize_author(entity.author.as_deref()).map(str::to_owned),
         values: authored_names(entity.kind)
             .iter()
             .map(|&key| read(entity.kind, key, &entity.fields).key_val())
@@ -807,7 +796,7 @@ mod tests {
         let rounding = Some(PageRounding::for_page(letter));
         let authored = entity(
             Kind::TextMarkup,
-            json!({"subtype": "Underline", "contents": "a\u{200B}", "opacity": 0.8,
+            json!({"subtype": "Underline", "contents": "a", "opacity": 0.8,
                 "color": "#AA0000", "quadPoints": [{"left": 0.1, "top": 0.5, "width": 0.3, "height": 0.05}]}),
         );
         let read = entity(
@@ -834,6 +823,46 @@ mod tests {
         // Border 2 adopts the file's numbers; after that, exact comparison matches the file.
         let adopted = adopt_file_fields(&authored, &read, rounding);
         assert!(same_entity(&adopted, &read));
+    }
+
+    #[test]
+    fn authored_text_and_author_preserve_zero_width_space_and_inner_bom() {
+        let letter = page([0.0, 0.0, 612.0, 792.0], 0, 1.0);
+        let rounding = Some(PageRounding::for_page(letter));
+        for (kind, field) in [
+            (Kind::TextBox, "text"),
+            (Kind::Note, "contents"),
+            (Kind::TextMarkup, "contents"),
+        ] {
+            let plain = entity(kind, json!({ field: "ab" }));
+            for variant in ["a\u{200B}b", "ab\u{200B}", "a\u{FEFF}b", "\u{FEFF}ab"] {
+                let with_sign = entity(kind, json!({ field: variant }));
+                assert!(!same_entity(&plain, &with_sign), "{kind:?} {variant:?}");
+                assert!(
+                    !same_entity_within(&plain, &with_sign, rounding),
+                    "{kind:?} {variant:?}"
+                );
+                assert!(!same_field(
+                    kind,
+                    field,
+                    plain.fields.get(field),
+                    with_sign.fields.get(field)
+                ));
+                assert_ne!(reconcile_key(&plain), reconcile_key(&with_sign));
+                // Identical text with trailing U+200B or inner U+FEFF still matches itself.
+                let same_again = entity(kind, json!({ field: variant }));
+                assert!(same_entity(&with_sign, &same_again));
+                assert!(Snapshot::from_entity(&with_sign).matches_entity(&same_again));
+            }
+        }
+        let mut a = entity(Kind::Note, json!({"contents": "x"}));
+        let mut b = a.clone();
+        a.author = Some("Ada".into());
+        b.author = Some("A\u{200B}da".into());
+        assert!(!same_entity(&a, &b));
+        assert!(!same_entity_within(&a, &b, rounding));
+        b.author = Some("A\u{FEFF}da".into());
+        assert!(!same_entity(&a, &b));
     }
 
     #[test]

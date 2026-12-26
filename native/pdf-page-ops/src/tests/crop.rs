@@ -138,23 +138,41 @@ fn page_boxes_still_reject_zero_area_and_nonfinite_corners() {
 }
 
 #[test]
-fn annotation_rectangles_keep_strict_corner_validation() {
+fn annotation_rectangles_accept_all_four_corner_orders_and_reject_degenerate() {
+    let document = Document::with_version("1.7");
     let ascending = Object::Array([20.0_f32, 10.0, 180.0, 90.0].map(Object::Real).to_vec());
     let rect = parse_rect(&ascending).unwrap();
     assert_eq!(
         [rect.x1, rect.y1, rect.x2, rect.y2],
         [20.0, 10.0, 180.0, 90.0]
     );
+    // Strict `parse_rect` stays ordered for newly written rectangles.
     for corners in [
         [180.0_f32, 90.0, 20.0, 10.0],
         [180.0, 10.0, 20.0, 90.0],
         [20.0, 90.0, 180.0, 10.0],
-        [20.0, 10.0, 20.0, 90.0],
+    ] {
+        let array = Object::Array(corners.map(Object::Real).to_vec());
+        assert!(parse_rect(&array).is_err());
+        let dict = dictionary! { "Rect" => array };
+        let normalized = read_annotation_rect(&document, &dict).unwrap();
+        assert_eq!(
+            [normalized.x1, normalized.y1, normalized.x2, normalized.y2],
+            [20.0, 10.0, 180.0, 90.0]
+        );
+    }
+    // Zero area and non-finite coordinates are refused everywhere.
+    for corners in [
+        [20.0_f32, 10.0, 20.0, 90.0],
         [20.0, 10.0, 180.0, 10.0],
         [f32::NAN, 10.0, 180.0, 90.0],
         [20.0, 10.0, f32::INFINITY, 90.0],
+        [20.0, f32::NEG_INFINITY, 180.0, 90.0],
     ] {
-        assert!(parse_rect(&Object::Array(corners.map(Object::Real).to_vec())).is_err());
+        let array = Object::Array(corners.map(Object::Real).to_vec());
+        assert!(parse_rect(&array).is_err());
+        let dict = dictionary! { "Rect" => array };
+        assert!(read_annotation_rect(&document, &dict).is_err());
     }
 }
 

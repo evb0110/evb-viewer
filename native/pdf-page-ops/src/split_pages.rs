@@ -218,8 +218,7 @@ fn transform_annotation_geometry_inner(
     preserve_invalid_ap: bool,
 ) -> Result<()> {
     let source = AppendedRevision::from_documents(base.unwrap_or(document), document);
-    let old_rect = annotation_array(&source, annotation, b"Rect")
-        .and_then(|rect| parse_rect(&Object::Array(rect)).ok());
+    let old_rect = read_annotation_rect(&source, annotation).ok();
     let matrix = if let Some(rect) = old_rect {
         let matrix = crate::text_box_font::transform_editor_geometry(
             &source,
