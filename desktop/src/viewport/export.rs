@@ -1465,6 +1465,8 @@ impl Viewer {
         );
         let strings = &cx.global::<Settings>().active.strings;
         let message = match error.code.as_str() {
+            "paper-changed" => strings.text("print.paperChanged").to_owned(),
+            "actual-size" => strings.text("print.actualSizeTooLarge").to_owned(),
             "no-service" => strings.text("print.noService").to_owned(),
             "denied" => strings.text("print.denied").to_owned(),
             _ => strings.text("print.failed").to_owned(),

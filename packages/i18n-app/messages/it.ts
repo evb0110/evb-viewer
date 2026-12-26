@@ -1474,9 +1474,21 @@ export default {
         orientationAuto: 'Auto',
         orientationPortrait: 'Verticale',
         orientationLandscape: 'Orizzontale',
+        scalingLabel: 'Scala',
+        scalingShrinkToFit: 'Riduci pagine troppo grandi',
+        scalingFit: 'Adatta alla pagina',
+        scalingActualSize: 'Dimensioni effettive',
         summary: plural({
             one: 'Stampa di {count} pagina con layout {layout} e orientamento {orientation}.',
             other: 'Stampa di {count} pagine con layout {layout} e orientamento {orientation}.',
+        }),
+        actualSizeHint:
+            'A dimensioni effettive le pagine sono centrate nell’area stampabile. Se vengono tagliate, la stampa si interrompe.',
+        actualSizeTooLarge: 'La pagina verrebbe tagliata. Scegli carta più grande o riduci le pagine troppo grandi.',
+        paperChanged: 'La stampante ha cambiato le impostazioni della carta. Controlla la carta e riprova.',
+        summaryWithScaling: plural({
+            one: 'Stampa di {count} pagina con layout {layout}, orientamento {orientation} e {scaling}.',
+            other: 'Stampa di {count} pagine con layout {layout}, orientamento {orientation} e {scaling}.',
         }),
         systemDialogHint: 'Stampante, formato carta, copie, fronte-retro, margini e destinazione si impostano nella finestra di sistema.',
         preparing: 'Preparazione della stampa...',

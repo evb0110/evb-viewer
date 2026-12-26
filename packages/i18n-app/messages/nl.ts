@@ -1475,9 +1475,21 @@ export default {
         orientationAuto: 'Auto',
         orientationPortrait: 'Staand',
         orientationLandscape: 'Liggend',
+        scalingLabel: 'Schaal',
+        scalingShrinkToFit: 'Te grote pagina’s verkleinen',
+        scalingFit: 'Passend op pagina',
+        scalingActualSize: 'Werkelijke grootte',
         summary: plural({
             one: '{count} pagina afdrukken met {layout} en oriëntatie {orientation}.',
             other: '{count} pagina’s afdrukken met {layout} en oriëntatie {orientation}.',
+        }),
+        actualSizeHint:
+            'Op werkelijke grootte worden pagina’s in het afdrukbare gebied gecentreerd. Als ze niet passen, stopt het afdrukken.',
+        actualSizeTooLarge: 'De pagina zou worden afgesneden. Kies groter papier of verklein grote pagina’s.',
+        paperChanged: 'De printer heeft de papierinstellingen gewijzigd. Controleer het papier en druk opnieuw af.',
+        summaryWithScaling: plural({
+            one: '{count} pagina afdrukken met {layout}, oriëntatie {orientation} en {scaling}.',
+            other: '{count} pagina’s afdrukken met {layout}, oriëntatie {orientation} en {scaling}.',
         }),
         systemDialogHint: 'Printer, papierformaat, aantal exemplaren, dubbelzijdig, marges en bestemming volgen in het systeemvenster.',
         preparing: 'Afdruk voorbereiden...',

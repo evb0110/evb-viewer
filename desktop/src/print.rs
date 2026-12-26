@@ -24,6 +24,8 @@ struct Request {
     file: PathBuf,
     printer: Option<String>,
     save_to: Option<PathBuf>,
+    #[cfg(any(target_os = "macos", windows))]
+    options: crate::output::Print,
     #[cfg(any(target_os = "linux", windows))]
     // None only for --print, which has no window. Its documented fallback on
     // Linux is the default queue.
@@ -85,6 +87,8 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Request> {
         file: args.next()?.into(),
         printer: None,
         save_to: None,
+        #[cfg(any(target_os = "macos", windows))]
+        options: crate::output::Print::default(),
         #[cfg(any(target_os = "linux", windows))]
         dialog_parent: None,
         #[cfg(windows)]
@@ -107,6 +111,7 @@ fn print(request: &Request) -> Result<serde_json::Value, Error> {
     print_using(request, engine::run, handoff)
 }
 
+#[allow(clippy::print_stderr)]
 fn print_using(
     request: &Request,
     prepare: impl FnOnce(&[&Path], &Scratch, serde_json::Value) -> Result<engine::Outcome, Error>,
@@ -127,8 +132,16 @@ fn print_using(
     // than resolving the original pathname a second time.
     let generated = prepared.output.is_some();
     let path = prepared.output.unwrap_or(input);
+    let data = &prepared.report["data"];
+    let omitted = data["omittedAnnotationCount"].as_u64().unwrap_or_default();
+    let warnings = data["warnings"].as_array().cloned().unwrap_or_default();
+    if omitted > 0 || !warnings.is_empty() {
+        eprintln!("Print warning: {omitted} omitted annotations. {warnings:?}");
+    }
     let delivered = deliver(&path, request)?;
-    Ok(json!({ "prepared": generated, "delivered": delivered }))
+    Ok(
+        json!({ "prepared": generated, "delivered": delivered, "omittedAnnotationCount": omitted, "warnings": warnings }),
+    )
 }
 
 fn handoff(path: &Path, request: &Request) -> Result<serde_json::Value, Error> {
@@ -145,6 +158,7 @@ pub(crate) fn deliver_prepared(
     path: &Path,
     title: PathBuf,
     printer: Option<String>,
+    #[cfg(any(target_os = "macos", windows))] options: crate::output::Print,
     #[cfg(windows)] sheets: u32,
     #[cfg(any(target_os = "linux", windows))] stop: crate::jobs::Stop,
     #[cfg(any(target_os = "linux", windows))] parent: DialogParent,
@@ -153,6 +167,8 @@ pub(crate) fn deliver_prepared(
         file: title,
         printer,
         save_to: None,
+        #[cfg(any(target_os = "macos", windows))]
+        options,
         #[cfg(any(target_os = "linux", windows))]
         dialog_parent: Some(parent),
         #[cfg(windows)]
@@ -202,29 +218,90 @@ pub(crate) async fn queues(
     Ok(Vec::new())
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn macos_helper_args(
+    path: &Path,
+    title: &str,
+    orientation: crate::output::Orientation,
+    scaling: crate::output::Scaling,
+    save_to: Option<&Path>,
+) -> Vec<OsString> {
+    let mut args = Vec::new();
+    if let Some(output) = save_to {
+        args.push("--save-to".into());
+        args.push(output.as_os_str().to_owned());
+    }
+    if !title.is_empty() {
+        args.push("--title".into());
+        args.push(title.into());
+    }
+    args.push("--scaling".into());
+    args.push(scaling.wire_name().into());
+    args.push("--orientation".into());
+    args.push(orientation.wire_name().into());
+    args.push("--".into());
+    args.push(path.as_os_str().to_owned());
+    args
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_helper_outcome(
+    code: Option<i32>,
+    status_label: &str,
+    stderr: &[u8],
+    save_to: Option<&Path>,
+) -> Result<serde_json::Value, Error> {
+    match code {
+        Some(0) => Ok(json!({ "route": "macos-helper", "saved": save_to })),
+        Some(3) => Err(Error::new(
+            "actual-size",
+            "Actual size exceeds the printable area",
+        )),
+        Some(2) if save_to.is_none() => {
+            Err(Error::new("cancelled", "the print panel was dismissed"))
+        }
+        _ => {
+            let detail = String::from_utf8_lossy(stderr).trim().to_owned();
+            let message = if detail.is_empty() {
+                status_label.to_owned()
+            } else {
+                format!("{status_label}: {detail}")
+            };
+            Err(Error::new("helper", message))
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::Request;
+    use super::{Request, macos_helper_args, macos_helper_outcome};
     use crate::engine::Error;
-    use serde_json::{Value, json};
+    use serde_json::Value;
     use std::{env, path::Path, process::Command};
 
     /// The existing helper prints with PDFKit. With `--save-to` it writes the
     /// print job to that file instead of showing the panel.
-    pub fn deliver(path: &Path, _title: &str, request: &Request) -> Result<Value, Error> {
+    pub fn deliver(path: &Path, title: &str, request: &Request) -> Result<Value, Error> {
         if request.printer.is_some() {
             return Err(Error::new("usage", "--printer is not used on macOS"));
         }
-        let mut helper = Command::new(env::current_exe()?.with_file_name("pdf-print-dialog"));
-        if let Some(output) = request.new_output()? {
-            helper.arg("--save-to").arg(output);
-        }
-        let status = helper.arg(path).status()?;
-        match status.code() {
-            Some(0) => Ok(json!({ "route": "macos-helper", "saved": request.save_to })),
-            Some(2) => Err(Error::new("cancelled", "the print panel was dismissed")),
-            _ => Err(Error::new("helper", status)),
-        }
+        let save_to = request.new_output()?;
+        let args = macos_helper_args(
+            path,
+            title,
+            request.options.orientation,
+            request.options.scaling,
+            save_to,
+        );
+        let output = Command::new(env::current_exe()?.with_file_name("pdf-print-dialog"))
+            .args(args)
+            .output()?;
+        macos_helper_outcome(
+            output.status.code(),
+            &output.status.to_string(),
+            &output.stderr,
+            save_to,
+        )
     }
 }
 
@@ -832,7 +909,7 @@ mod platform {
         },
         Storage::Xps::{AbortDoc, DOCINFOW, EndDoc, EndPage, StartDocW, StartPage},
         UI::Controls::Dialogs::{
-            CommDlgExtendedError, PD_NOPAGENUMS, PD_NOSELECTION, PD_RETURNDC,
+            CommDlgExtendedError, PD_HIDEPRINTTOFILE, PD_NOPAGENUMS, PD_NOSELECTION, PD_RETURNDC,
             PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGW, PrintDlgW,
         },
     };
@@ -840,15 +917,36 @@ mod platform {
     /// Open the dialog before spending time on rasters. The prepared PDF
     /// already has the user's page selection and imposition applied.
     pub fn deliver(path: &Path, title: &str, request: &Request) -> Result<Value, Error> {
+        raster::check(&request.stop)?;
         let printer = Printer::open(request.printer.as_deref(), request.dialog_parent)?;
         raster::check(&request.stop)?;
-        let sheets = engine::read_page_sizes(path)?.page_count;
+        let sizes = engine::read_page_sizes_cancellable(path, &|| request.stop.stopped())?;
+        let sheets = sizes.page_count;
         if sheets == 0
             || request
                 .expected_sheets
                 .is_some_and(|expected| expected != sheets)
         {
             return Err(Error::new("protocol", "print sheet count disagrees"));
+        }
+        let paper = printer.paper();
+        if request.options.scaling == crate::output::Scaling::ActualSize {
+            for page in &sizes.pages {
+                let (w, h) = if page.rotation.rem_euclid(180) == 0 {
+                    (page.width_points, page.height_points)
+                } else {
+                    (page.height_points, page.width_points)
+                };
+                raster::placement(
+                    &raster::PageSize {
+                        width_pts: w * page.user_unit,
+                        height_pts: h * page.user_unit,
+                    },
+                    &paper,
+                    request.options.orientation,
+                    request.options.scaling,
+                )?;
+            }
         }
         let device = printer.device();
         let name = wide(title);
@@ -860,20 +958,43 @@ mod platform {
             lpszDatatype: ptr::null(),
             fwType: 0,
         };
+        raster::check(&request.stop)?;
         if unsafe { StartDocW(printer.0, &info) } <= 0 {
-            return Err(Error::new("printer", std::io::Error::last_os_error()));
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_CANCELLED as i32)
+            {
+                return Err(Error::new("cancelled", error));
+            }
+            return Err(Error::new("printer", error));
         }
-        raster::draw(
-            sheets,
-            raster::resolution(&printer.paper()),
-            &request.stop,
-            |scratch, job| engine::run(&[path], scratch, job),
-            |png, size, dpi| printer.page(png, size, dpi),
-        )
-        .and_then(|()| printer.finish())
-        .inspect_err(|_| unsafe {
-            AbortDoc(printer.0);
-        })?;
+        paper
+            .verify(&printer.paper())
+            .and_then(|()| {
+                raster::draw(
+                    sheets,
+                    raster::resolution(&paper),
+                    &request.stop,
+                    |scratch, job| {
+                        engine::run_cancellable(
+                            &[path],
+                            scratch,
+                            job,
+                            &|| request.stop.stopped(),
+                            |_, _| {},
+                        )
+                    },
+                    |png, size, dpi| printer.page(png, size, dpi, &paper, request),
+                )
+            })
+            .and_then(|()| printer.finish())
+            .inspect_err(|_| {
+                if unsafe { AbortDoc(printer.0) } <= 0 {
+                    crate::app_log::error(&format!(
+                        "Failed to abort print job: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+            })?;
         Ok(json!({ "route": "gdi", "pages": sheets, "device": device }))
     }
 
@@ -933,8 +1054,21 @@ mod platform {
         }
 
         /// Prints one page, or answers `false` if it would fill the print queue at this resolution.
-        fn page(&self, png: &[u8], size: &raster::PageSize, dpi: u32) -> Result<bool, Error> {
-            let place = raster::place(size, &self.paper());
+        fn page(
+            &self,
+            png: &[u8],
+            size: &raster::PageSize,
+            dpi: u32,
+            paper: &raster::Paper,
+            request: &Request,
+        ) -> Result<bool, Error> {
+            raster::check(&request.stop)?;
+            let place = raster::placement(
+                size,
+                paper,
+                request.options.orientation,
+                request.options.scaling,
+            )?;
             let page = raster::bitmap(png, place.turned)?;
             let areas = page.areas(&place);
             if dpi > raster::LEAST_DPI && raster::Bitmap::queued(&areas) > raster::QUEUE {
@@ -957,12 +1091,17 @@ mod platform {
                 }),
             };
             unsafe {
+                raster::check(&request.stop)?;
                 if StartPage(self.0) <= 0 {
                     return Err(Error::new("printer", std::io::Error::last_os_error()));
                 }
-                SetStretchBltMode(self.0, HALFTONE);
-                SetBrushOrgEx(self.0, 0, 0, ptr::null_mut());
+                if SetStretchBltMode(self.0, HALFTONE) == 0
+                    || SetBrushOrgEx(self.0, 0, 0, ptr::null_mut()) == 0
+                {
+                    return Err(Error::new("printer", std::io::Error::last_os_error()));
+                }
                 for area in &areas {
+                    raster::check(&request.stop)?;
                     let (across, count) = (area.columns.len() as i32, area.rows.len() as i32);
                     let bytes = page.cut(area);
                     bitmap.header.biBitCount = if area.grey { 8 } else { 24 };
@@ -988,6 +1127,7 @@ mod platform {
                         return Err(Error::new("printer", std::io::Error::last_os_error()));
                     }
                 }
+                raster::check(&request.stop)?;
                 if EndPage(self.0) <= 0 {
                     return Err(Error::new("printer", std::io::Error::last_os_error()));
                 }
@@ -1007,7 +1147,11 @@ mod platform {
         let mut dialog = PRINTDLGW {
             lStructSize: size_of::<PRINTDLGW>() as u32,
             hwndOwner: parent as HWND,
-            Flags: PD_RETURNDC | PD_NOSELECTION | PD_NOPAGENUMS | PD_USEDEVMODECOPIESANDCOLLATE,
+            Flags: PD_HIDEPRINTTOFILE
+                | PD_RETURNDC
+                | PD_NOSELECTION
+                | PD_NOPAGENUMS
+                | PD_USEDEVMODECOPIESANDCOLLATE,
             ..unsafe { std::mem::zeroed() }
         };
         let accepted = unsafe { PrintDlgW(&mut dialog) } != 0;
@@ -1042,13 +1186,14 @@ mod tests {
         let request = parse([source.clone().into_os_string()].into_iter()).unwrap();
         let receipt = super::print_using(
             &request,
-            |inputs, _, _| {
+            |inputs, _, job| {
+                assert_eq!(job["options"]["payload"], "single auto");
                 assert_eq!(fs::read(inputs[0]).unwrap(), original);
                 fs::remove_file(&source).unwrap();
                 fs::write(&source, &later).unwrap();
                 Ok(super::engine::Outcome {
                     output: None,
-                    report: serde_json::json!({}),
+                    report: serde_json::json!({"data":{"omittedAnnotationCount":1,"warnings":[{"pageNumber":1}]}}),
                 })
             },
             |path, request| {
@@ -1058,6 +1203,8 @@ mod tests {
             },
         )
         .unwrap();
+        assert_eq!(receipt["omittedAnnotationCount"], 1);
+        assert_eq!(receipt["warnings"][0]["pageNumber"], 1);
         assert_eq!(receipt["prepared"], false);
         assert_eq!(fs::read(&source).unwrap(), later);
     }
@@ -1128,5 +1275,54 @@ mod tests {
         assert_eq!(fs::read(&source).unwrap(), b"original");
         assert_eq!(fs::read(&copy).unwrap(), b"other");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn macos_helper_args_and_outcomes_pass_title_scaling_orientation_and_distinguish_failures() {
+        let args = super::macos_helper_args(
+            std::path::Path::new("/tmp/-leading-dash.pdf"),
+            "Quarterly Report.pdf",
+            crate::output::Orientation::Landscape,
+            crate::output::Scaling::ActualSize,
+            None,
+        );
+        let strings: Vec<_> = args.into_iter().map(|a| a.into_string().unwrap()).collect();
+        assert_eq!(
+            strings,
+            vec![
+                "--title",
+                "Quarterly Report.pdf",
+                "--scaling",
+                "actual-size",
+                "--orientation",
+                "landscape",
+                "--",
+                "/tmp/-leading-dash.pdf",
+            ]
+        );
+
+        assert_eq!(
+            super::macos_helper_outcome(Some(3), "exit status: 3", b"", None)
+                .unwrap_err()
+                .code,
+            "actual-size"
+        );
+        let cancel = super::macos_helper_outcome(Some(2), "exit status: 2", b"", None).unwrap_err();
+        assert_eq!(cancel.code, "cancelled");
+
+        let fail = super::macos_helper_outcome(Some(1), "exit status: 1", b"print failed\n", None)
+            .unwrap_err();
+        assert_eq!(fail.code, "helper");
+        assert!(fail.message.contains("print failed"), "{}", fail.message);
+
+        // Even exit 2 is treated as a failure when running headless --save-to.
+        let save_fail = super::macos_helper_outcome(
+            Some(2),
+            "exit status: 2",
+            b"",
+            Some(std::path::Path::new("/tmp/out.pdf")),
+        )
+        .unwrap_err();
+        assert_eq!(save_fail.code, "helper");
     }
 }

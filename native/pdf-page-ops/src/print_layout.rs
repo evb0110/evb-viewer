@@ -26,9 +26,146 @@ use print_annotations::*;
 pub(crate) use viewer_flatten::flatten_viewer_appearances;
 
 pub(crate) use crate::print_sheet::{
-    multiply_affine, plan_sheets, PrintDirection, PrintOrientation, PrintScaling, PrintViewMode,
-    SlotPlacement, TargetPaper,
+    multiply_affine, plan_sheets, PrintDirection, PrintOrientation, PrintPaper, PrintScaling,
+    PrintViewMode, SheetRect, SlotPlacement, TargetPaper,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PrintLayoutOptions {
+    pub(crate) view_mode: PrintViewMode,
+    pub(crate) orientation: PrintOrientation,
+    pub(crate) scaling: PrintScaling,
+    pub(crate) direction: PrintDirection,
+    pub(crate) target: TargetPaper,
+}
+
+impl PrintLayoutOptions {
+    fn legacy(view_mode: PrintViewMode, orientation: PrintOrientation) -> Self {
+        Self {
+            view_mode,
+            orientation,
+            scaling: PrintScaling::Fit,
+            direction: PrintDirection::Ltr,
+            target: TargetPaper::LegacyA4,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WirePrintPaper {
+    width: f64,
+    height: f64,
+    #[serde(default)]
+    margin_left: f64,
+    #[serde(default)]
+    margin_right: f64,
+    #[serde(default)]
+    margin_top: f64,
+    #[serde(default)]
+    margin_bottom: f64,
+}
+
+impl WirePrintPaper {
+    fn into_print_paper(self) -> Result<PrintPaper> {
+        if !self.width.is_finite()
+            || self.width <= 0.0
+            || !self.height.is_finite()
+            || self.height <= 0.0
+        {
+            return Err("Print paper width and height must be positive finite numbers".into());
+        }
+        for margin in [
+            self.margin_left,
+            self.margin_right,
+            self.margin_top,
+            self.margin_bottom,
+        ] {
+            if !margin.is_finite() || margin < 0.0 {
+                return Err("Print paper margins must be non-negative finite numbers".into());
+            }
+        }
+        if self.margin_left + self.margin_right >= self.width
+            || self.margin_top + self.margin_bottom >= self.height
+        {
+            return Err("Print margins leave no printable area".into());
+        }
+        Ok(PrintPaper {
+            width: self.width,
+            height: self.height,
+            margin_left: self.margin_left,
+            margin_right: self.margin_right,
+            margin_top: self.margin_top,
+            margin_bottom: self.margin_bottom,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum WireTargetPaper {
+    Natural,
+    FixedSheet { paper: WirePrintPaper },
+    FixedFeed { paper: WirePrintPaper },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WirePrintLayoutOptions {
+    view_mode: String,
+    orientation: String,
+    scaling: Option<String>,
+    direction: Option<String>,
+    target: Option<WireTargetPaper>,
+}
+
+fn parse_print_layout_options(tail: &[u8]) -> Result<(PrintLayoutOptions, bool)> {
+    let text = std::str::from_utf8(tail).map_err(|_| "Print layout options must be UTF-8 text")?;
+    let trimmed = text.trim();
+    if trimmed.starts_with('{') {
+        let wire: WirePrintLayoutOptions = serde_json::from_str(trimmed)
+            .map_err(|error| format!("Invalid print layout JSON options: {error}"))?;
+        let view_mode = PrintViewMode::parse(&wire.view_mode)?;
+        let orientation = PrintOrientation::parse(&wire.orientation)?;
+        let scaling = match wire.scaling.as_deref() {
+            Some(value) => PrintScaling::parse(value)?,
+            None => PrintScaling::ShrinkToFit,
+        };
+        let direction = match wire.direction.as_deref() {
+            Some(value) => PrintDirection::parse(value)?,
+            None => PrintDirection::Ltr,
+        };
+        let target = match wire.target {
+            None | Some(WireTargetPaper::Natural) => TargetPaper::Natural,
+            Some(WireTargetPaper::FixedSheet { paper }) => {
+                TargetPaper::FixedSheet(paper.into_print_paper()?)
+            }
+            Some(WireTargetPaper::FixedFeed { paper }) => {
+                TargetPaper::FixedFeed(paper.into_print_paper()?)
+            }
+        };
+        return Ok((
+            PrintLayoutOptions {
+                view_mode,
+                orientation,
+                scaling,
+                direction,
+                target,
+            },
+            false,
+        ));
+    }
+    let (view_mode, orientation) = text
+        .split_once(' ')
+        .ok_or("Print layout options need a view mode and an orientation")?;
+    Ok((
+        PrintLayoutOptions::legacy(
+            PrintViewMode::parse(view_mode)?,
+            PrintOrientation::parse(orientation)?,
+        ),
+        true,
+    ))
+}
 
 pub(crate) const MAX_PRINT_LAYOUT_WARNING_SAMPLES: usize = 32;
 
@@ -851,8 +988,7 @@ pub(crate) fn write_print_layout_path(
         source_reals,
         &mut output_reals,
         None,
-        view_mode,
-        orientation,
+        PrintLayoutOptions::legacy(view_mode, orientation),
     )?;
     let mut output = AtomicOutput::create(output_path)?;
     let mut writer = write_composed_print_document(
@@ -871,8 +1007,7 @@ fn write_composed_print_layout_to_source<S: ByteSource, W: Write>(
     source: S,
     len: u64,
     pages: &[u32],
-    parsed_view: PrintViewMode,
-    parsed_orientation: PrintOrientation,
+    options: PrintLayoutOptions,
     sink: W,
 ) -> Result<(u32, Vec<u8>)> {
     if len > PRINT_LAYOUT_LOAD_POLICY.max_encoded_bytes() as u64 {
@@ -902,8 +1037,7 @@ fn write_composed_print_layout_to_source<S: ByteSource, W: Write>(
         source_reals,
         &mut output_reals,
         selected,
-        parsed_view,
-        parsed_orientation,
+        options,
     )?;
     let pages_out = page_count(&document);
     let writer = write_composed_print_document(
@@ -930,16 +1064,15 @@ pub(crate) fn print_layout_to_source<S: ByteSource, W: Write>(
     append_revision: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
     sink: W,
 ) -> Result<(u32, bool, Vec<u8>)> {
-    let options =
-        std::str::from_utf8(tail).map_err(|_| "Print layout options must be UTF-8 text")?;
-    let (view_mode, orientation) = options
-        .split_once(' ')
-        .ok_or("Print layout options need a view mode and an orientation")?;
-    let parsed_view = PrintViewMode::parse(view_mode)?;
-    let parsed_orientation = PrintOrientation::parse(orientation)?;
-    if pages.is_empty()
-        && (parsed_view, parsed_orientation) == (PrintViewMode::Single, PrintOrientation::Auto)
-    {
+    let (options, is_legacy) = parse_print_layout_options(tail)?;
+    let appearance_only = pages.is_empty()
+        && options.view_mode == PrintViewMode::Single
+        && if is_legacy {
+            options.orientation == PrintOrientation::Auto
+        } else {
+            options.target == TargetPaper::Natural
+        };
+    if appearance_only {
         let (pages_out, changed) = write_print_appearances_to_source(source, len, append_revision)?;
         return Ok((
             pages_out,
@@ -947,14 +1080,8 @@ pub(crate) fn print_layout_to_source<S: ByteSource, W: Write>(
             serde_json::to_vec(&PrintLayoutReport::default())?,
         ));
     }
-    let (pages_out, report) = write_composed_print_layout_to_source(
-        source,
-        len,
-        pages,
-        parsed_view,
-        parsed_orientation,
-        sink,
-    )?;
+    let (pages_out, report) =
+        write_composed_print_layout_to_source(source, len, pages, options, sink)?;
     Ok((pages_out, true, report))
 }
 
@@ -974,8 +1101,7 @@ pub(crate) fn print_layout_bytes(
         source_reals,
         &mut output_reals,
         pages,
-        view_mode,
-        orientation,
+        PrintLayoutOptions::legacy(view_mode, orientation),
     )?;
     let page_count = page_count(&document);
     let ((), bytes) = write_bounded_pdf_bytes(|writer| {
@@ -1004,8 +1130,7 @@ pub(crate) fn build_print_layout(
         None,
         &mut output_reals,
         pages,
-        view_mode,
-        orientation,
+        PrintLayoutOptions::legacy(view_mode, orientation),
     )
 }
 
@@ -1014,8 +1139,7 @@ fn build_print_layout_with_spellings(
     source_reals: Option<&HashMap<ObjectId, RealSpellings>>,
     output_reals: &mut HashMap<ObjectId, RealSpellings>,
     pages: Option<&[u32]>,
-    view_mode: PrintViewMode,
-    orientation: PrintOrientation,
+    options: PrintLayoutOptions,
 ) -> Result<PrintLayoutReport> {
     assert_plaintext_base(document, "Encrypted PDFs cannot be laid out for printing")?;
     let effective_version = effective_composed_pdf_version(document);
@@ -1056,17 +1180,30 @@ fn build_print_layout_with_spellings(
     let pages_id = document.new_object_id();
     let mut sheet_ids = Vec::new();
     let page_sizes: Vec<(f64, f64)> = placed.iter().map(PlacedPage::display_size).collect();
+    let clip_mode = match options.target {
+        TargetPaper::LegacyA4 | TargetPaper::Natural => SheetClipMode::None,
+        TargetPaper::FixedSheet(_) => SheetClipMode::ContentStream,
+        TargetPaper::FixedFeed(_) => SheetClipMode::CropBox,
+    };
     for plan in plan_sheets(
         &page_sizes,
-        view_mode,
-        PrintDirection::Ltr,
-        orientation,
-        PrintScaling::Fit,
-        TargetPaper::LegacyA4,
+        options.view_mode,
+        options.direction,
+        options.orientation,
+        options.scaling,
+        options.target,
     ) {
+        if options.scaling == PrintScaling::ActualSize
+            && (plan.content.width > plan.printable.width
+                || plan.content.height > plan.printable.height)
+        {
+            return Err("Actual size exceeds the printable area".into());
+        }
         let sheet = Sheet {
             width: plan.width,
             height: plan.height,
+            printable: plan.printable,
+            clip_mode,
             draws: plan
                 .slots
                 .iter()
@@ -1130,10 +1267,30 @@ fn normalize_print_page_numbers(pages: Option<&[u32]>, total_pages: usize) -> Ve
     numbers
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SheetClipMode {
+    None,
+    /// Clip drawing inside the content stream while keeping `/MediaBox` full size.
+    ContentStream,
+    /// Emit `/CropBox` for the printable rect so downstream rasterization renders
+    /// exactly the printable area without shifting physical sheet coordinates.
+    CropBox,
+}
+
 struct Sheet {
     width: f64,
     height: f64,
+    printable: SheetRect,
+    clip_mode: SheetClipMode,
     draws: Vec<(usize, [f64; 6])>,
+}
+
+fn is_inset_printable(width: f64, height: f64, printable: SheetRect) -> bool {
+    const EPS: f64 = 1e-3;
+    printable.x > EPS
+        || printable.y > EPS
+        || (width - (printable.x + printable.width)).abs() > EPS
+        || (height - (printable.y + printable.height)).abs() > EPS
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1147,7 +1304,22 @@ fn add_sheet(
     omitted_in_pass1: &HashSet<(u32, u32)>,
     no_rotate_anchor_rects: &HashMap<(u32, u32), PdfRect>,
 ) -> Result<ObjectId> {
+    let inset = is_inset_printable(sheet.width, sheet.height, sheet.printable);
     let mut content = Vec::new();
+    if inset && sheet.clip_mode == SheetClipMode::ContentStream {
+        content.extend(
+            format!(
+                "q {} re W n\n",
+                format_operands(&[
+                    sheet.printable.x,
+                    sheet.printable.y,
+                    sheet.printable.width,
+                    sheet.printable.height,
+                ])
+            )
+            .into_bytes(),
+        );
+    }
     let mut xobjects = Dictionary::new();
     let mut graphics_states = Dictionary::new();
     for (index, (page_index, placement)) in sheet.draws.into_iter().enumerate() {
@@ -1176,6 +1348,9 @@ fn add_sheet(
             no_rotate_anchor_rects,
         )?;
     }
+    if inset && sheet.clip_mode == SheetClipMode::ContentStream {
+        content.extend_from_slice(b"Q\n");
+    }
     let mut resources = Dictionary::from_iter([("XObject", Object::Dictionary(xobjects))]);
     if !graphics_states.is_empty() {
         resources.set("ExtGState", Object::Dictionary(graphics_states));
@@ -1183,7 +1358,7 @@ fn add_sheet(
     let mut contents = Stream::new(Dictionary::new(), content);
     let _ = contents.compress();
     let contents_id = document.add_object(contents);
-    Ok(document.add_object(Dictionary::from_iter([
+    let mut page = Dictionary::from_iter([
         ("Type", Object::Name(b"Page".to_vec())),
         ("Parent", Object::Reference(pages_id)),
         (
@@ -1197,7 +1372,19 @@ fn add_sheet(
         ),
         ("Resources", Object::Dictionary(resources)),
         ("Contents", Object::Reference(contents_id)),
-    ])))
+    ]);
+    if inset && sheet.clip_mode == SheetClipMode::CropBox {
+        page.set(
+            "CropBox",
+            Object::Array(vec![
+                number_object(sheet.printable.x),
+                number_object(sheet.printable.y),
+                number_object(sheet.printable.x + sheet.printable.width),
+                number_object(sheet.printable.y + sheet.printable.height),
+            ]),
+        );
+    }
+    Ok(document.add_object(page))
 }
 
 pub(crate) fn format_operands(values: &[f64]) -> String {
@@ -2020,8 +2207,7 @@ mod tests {
             raw.as_slice(),
             u64::try_from(raw.len()).unwrap(),
             &[],
-            PrintViewMode::Facing,
-            PrintOrientation::Auto,
+            PrintLayoutOptions::legacy(PrintViewMode::Facing, PrintOrientation::Auto),
             &mut host_sink,
         )
         .unwrap();
@@ -2090,5 +2276,254 @@ mod tests {
         .unwrap();
         assert_eq!(pdf20.effective_pdf_version(), Some((2, 0)));
         assert_eq!(pdf20.version, "2.0");
+    }
+
+    #[test]
+    fn fitted_bottom_rule_survives_asymmetric_letter_crop() {
+        let mut raw = Vec::new();
+        page_document(&[(
+            PdfRect {
+                x2: 700.,
+                y2: 1070.,
+                ..letter()
+            },
+            0,
+        )])
+        .save_to(&mut raw)
+        .unwrap();
+        for scaling in ["fit", "shrink-to-fit"] {
+            let options = serde_json::to_vec(&serde_json::json!({
+                "viewMode":"single","orientation":"auto","scaling":scaling,
+                "target":{"kind":"fixed-feed","paper":{"width":612,"height":792,"marginLeft":18,"marginRight":18,"marginTop":18,"marginBottom":36}}
+            })).unwrap();
+            let mut result = Vec::new();
+            print_layout_to_source(
+                raw.as_slice(),
+                raw.len() as u64,
+                &[],
+                &options,
+                |_| Ok(Vec::new()),
+                &mut result,
+            )
+            .unwrap();
+            let doc = Document::load_mem(&result).unwrap();
+            let id = doc.get_pages()[&1];
+            let crop = read_box(&doc, doc.get_dictionary(id).unwrap(), b"CropBox")
+                .unwrap()
+                .unwrap();
+            let stream = String::from_utf8(doc.get_page_content(id)).unwrap();
+            assert_eq!(crop.y1, 36.);
+            assert!(stream.contains(" 36 cm /P0 Do"), "{stream}");
+            // Render the printable rectangle at 72 dpi. The blue ten-point mark
+            // at the source origin completely disappears with the old 9 pt shift.
+            let slice = crate::pdf_source::viewer::read_viewer_slice(
+                result.as_slice(),
+                result.len() as u64,
+                1,
+                br#"{"intent":"display"}"#,
+            )
+            .unwrap();
+            let rgba = evb_pdf_tile::SinglePageSlice::open(slice)
+                .unwrap()
+                .render_tile(
+                    576,
+                    738,
+                    evb_pdf_tile::TileBackground::OpaqueWhite,
+                    [1., 0., 0., -1., -18., 774.],
+                )
+                .and_then(evb_pdf_tile::Rendered::complete)
+                .unwrap();
+            assert!(rgba[735 * 576 * 4..]
+                .chunks_exact(4)
+                .any(|pixel| pixel[0] < 50 && pixel[2] > 200));
+        }
+    }
+
+    #[test]
+    fn json_payload_supports_natural_fixed_sheet_and_fixed_feed_targets() {
+        let mut two_letter = page_document(&[(letter(), 0), (letter(), 0)]);
+        let mut raw = Vec::new();
+        two_letter.save_to(&mut raw).unwrap();
+
+        // Natural 2-up spread of two US Letter pages produces one Tabloid landscape sheet (1224 x 792).
+        let mut natural_sink = Vec::new();
+        let natural_payload = serde_json::to_vec(&serde_json::json!({
+            "viewMode": "facing",
+            "orientation": "auto",
+            "scaling": "shrink-to-fit",
+            "target": { "kind": "natural" }
+        }))
+        .unwrap();
+        let (pages_out, wrote, _) = print_layout_to_source(
+            raw.as_slice(),
+            u64::try_from(raw.len()).unwrap(),
+            &[],
+            &natural_payload,
+            |_| Ok(Vec::new()),
+            &mut natural_sink,
+        )
+        .unwrap();
+        assert_eq!(pages_out, 1);
+        assert!(wrote);
+        let natural_doc = Document::load_mem(&natural_sink).unwrap();
+        let sheet_id = *natural_doc.get_pages().get(&1).unwrap();
+        let sheet = natural_doc.get_dictionary(sheet_id).unwrap();
+        let read_box = |dict: &Dictionary, key: &[u8]| -> Vec<f64> {
+            dict.get(key)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|o| {
+                    o.as_float()
+                        .map(f64::from)
+                        .or_else(|_| o.as_i64().map(|v| v as f64))
+                        .unwrap()
+                })
+                .collect()
+        };
+        let media = read_box(sheet, b"MediaBox");
+        assert_eq!(media[2].round(), 1224.0);
+        assert_eq!(media[3].round(), 792.0);
+        assert!(sheet.get(b"CropBox").is_err());
+
+        // FixedFeed with asymmetric hardware margins emits MediaBox = paper and CropBox = printable.
+        let mut feed_sink = Vec::new();
+        let feed_payload = serde_json::to_vec(&serde_json::json!({
+            "viewMode": "single",
+            "orientation": "landscape",
+            "scaling": "actual-size",
+            "target": {
+                "kind": "fixed-feed",
+                "paper": {
+                    "width": 595.2,
+                    "height": 841.92,
+                    "marginLeft": 12.0,
+                    "marginRight": 12.0,
+                    "marginTop": 12.0,
+                    "marginBottom": 36.0
+                }
+            }
+        }))
+        .unwrap();
+        assert!(print_layout_to_source(
+            raw.as_slice(),
+            raw.len() as u64,
+            &[1],
+            &feed_payload,
+            |_| Ok(Vec::new()),
+            &mut feed_sink
+        )
+        .unwrap_err()
+        .contains("printable area"));
+        assert!(feed_sink.is_empty());
+        let mut small = Vec::new();
+        page_document(&[(
+            PdfRect {
+                x2: 500.,
+                y2: 550.,
+                ..letter()
+            },
+            0,
+        )])
+        .save_to(&mut small)
+        .unwrap();
+        let (feed_pages, wrote_feed, _) = print_layout_to_source(
+            small.as_slice(),
+            small.len() as u64,
+            &[1],
+            &feed_payload,
+            |_| Ok(Vec::new()),
+            &mut feed_sink,
+        )
+        .unwrap();
+        assert_eq!(feed_pages, 1);
+        assert!(wrote_feed);
+        let feed_doc = Document::load_mem(&feed_sink).unwrap();
+        let feed_id = *feed_doc.get_pages().get(&1).unwrap();
+        let feed_dict = feed_doc.get_dictionary(feed_id).unwrap();
+        let feed_media = read_box(feed_dict, b"MediaBox");
+        let feed_crop = read_box(feed_dict, b"CropBox");
+        assert!((feed_media[2] - 595.2).abs() < 0.05);
+        assert!((feed_media[3] - 841.92).abs() < 0.05);
+        assert!((feed_crop[0] - 12.0).abs() < 0.05);
+        assert!((feed_crop[1] - 36.0).abs() < 0.05);
+        assert!((feed_crop[2] - 583.2).abs() < 0.05);
+        assert!((feed_crop[3] - 829.92).abs() < 0.05);
+        let feed_stream = String::from_utf8_lossy(&feed_doc.get_page_content(feed_id)).into_owned();
+        // Explicit landscape on portrait-fed paper rotates 90 degrees CCW (0 1 -1 0 ... cm).
+        assert!(
+            feed_stream.contains("0 1 -1 0 572.6 182.96 cm"),
+            "{feed_stream}"
+        );
+
+        // FixedSheet with margins keeps full MediaBox without CropBox and clips the content stream.
+        let mut sheet_sink = Vec::new();
+        let fixed_sheet_payload = serde_json::to_vec(&serde_json::json!({
+            "viewMode": "facing",
+            "orientation": "auto",
+            "scaling": "shrink-to-fit",
+            "target": {
+                "kind": "fixed-sheet",
+                "paper": {
+                    "width": 841.89,
+                    "height": 1190.55,
+                    "marginLeft": 10.0,
+                    "marginRight": 10.0,
+                    "marginTop": 10.0,
+                    "marginBottom": 20.0
+                }
+            }
+        }))
+        .unwrap();
+        let (sheet_pages, _, _) = print_layout_to_source(
+            raw.as_slice(),
+            u64::try_from(raw.len()).unwrap(),
+            &[],
+            &fixed_sheet_payload,
+            |_| Ok(Vec::new()),
+            &mut sheet_sink,
+        )
+        .unwrap();
+        assert_eq!(sheet_pages, 1);
+        let fixed_doc = Document::load_mem(&sheet_sink).unwrap();
+        let fixed_id = *fixed_doc.get_pages().get(&1).unwrap();
+        let fixed_dict = fixed_doc.get_dictionary(fixed_id).unwrap();
+        assert!(fixed_dict.get(b"CropBox").is_err());
+        let fixed_stream =
+            String::from_utf8_lossy(&fixed_doc.get_page_content(fixed_id)).into_owned();
+        assert!(fixed_stream.contains(" re W n\n"), "{fixed_stream}");
+    }
+
+    #[test]
+    fn print_layout_options_parser_validates_legacy_and_json_payloads() {
+        let (legacy, is_legacy) = parse_print_layout_options(b"facing auto").unwrap();
+        assert!(is_legacy);
+        assert_eq!(legacy.view_mode, PrintViewMode::Facing);
+        assert_eq!(legacy.orientation, PrintOrientation::Auto);
+        assert_eq!(legacy.scaling, PrintScaling::Fit);
+        assert_eq!(legacy.target, TargetPaper::LegacyA4);
+
+        let (defaults, is_legacy) =
+            parse_print_layout_options(br#"{"viewMode":"single","orientation":"portrait"}"#)
+                .unwrap();
+        assert!(!is_legacy);
+        assert_eq!(defaults.scaling, PrintScaling::ShrinkToFit);
+        assert_eq!(defaults.direction, PrintDirection::Ltr);
+        assert_eq!(defaults.target, TargetPaper::Natural);
+
+        for invalid in [
+            br#"{"viewMode":"single","orientation":"auto","target":{"kind":"fixed-feed","paper":{"width":612,"height":792,"marginLeft":600,"marginRight":12}}}"#.as_slice(),
+            br#"{"viewMode":"single","orientation":"auto","unknown":true}"#.as_slice(),
+            br#"{"viewMode":"single","orientation":"auto","scaling":"bogus"}"#.as_slice(),
+            br#"{"viewMode":"single","orientation":"auto","target":{"kind":"fixed-feed","paper":{"width":0,"height":792}}}"#.as_slice(),
+            br#"{"viewMode":"single","orientation":"auto","target":{"kind":"fixed-feed","paper":{"width":612,"height":792,"marginLeft":-1}}}"#.as_slice(),
+        ] {
+            assert!(
+                parse_print_layout_options(invalid).is_err(),
+                "expected invalid payload: {}",
+                String::from_utf8_lossy(invalid)
+            );
+        }
     }
 }
