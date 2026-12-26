@@ -862,6 +862,190 @@ fn a_quit_beside_a_hanging_save_takes_the_last_words_along(cx: &mut TestAppConte
     }
 }
 
+/// After 10 seconds a long Save starts with neutral wording and only advises quitting and
+/// restarting once the complete current state (no failed write, no partial draft) is stored
+/// beside the Save.
+#[gpui::test]
+fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut TestAppContext) {
+    use crate::{
+        history::annotations::{Entity, Identity, Kind},
+        workspace::document::FailedSave,
+    };
+    cx.executor().allow_parking();
+    let root = crate::store::testing::scratch("long-save-honest-notice");
+    let disk = Disk::open(&root, cx);
+    let file = root.join("Book.pdf");
+    std::fs::write(&file, crate::whiteboard::build_blank_pdf(2)).unwrap();
+    let shared = cx.update(|cx| {
+        let seed = disk.seed("Book.pdf", Some(written("Before the Save")), cx);
+        let shared = seed.tab.shared.clone().unwrap();
+        register(&shared, cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+        shared
+    });
+    disk.settle(cx);
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    // Begin Save, then type a newer note before the Save worker acquires the directory, so
+    // `DuringSave` has no place or receipt yet when the 10-second notice appears.
+    let intent = FailedSave::SaveAs {
+        path: root.join("Copy.pdf"),
+        fact: None,
+    };
+    let revision = crate::engine::file_revision(&file).unwrap();
+    let pages = std::sync::Arc::from([PAGE, PAGE]);
+    let ticket = cx.update(|cx| {
+        let ticket = shared
+            .update(cx, |shared, cx| {
+                shared.begin_save(intent, &revision, pages, cx).unwrap()
+            })
+            .unwrap();
+        viewer.update(cx, |viewer, cx| {
+            viewer.type_note_for_test(written("Unsaved note"), cx);
+        });
+        ticket
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        shared.update(cx, |shared, cx| {
+            shared.age_save_for_test();
+            cx.notify();
+        });
+    });
+
+    let long_save_title = |cx: &mut TestAppContext| -> String {
+        cx.update(|cx| {
+            let notice = viewer
+                .update(cx, |viewer, cx| viewer.notice(cx))
+                .expect("long-save toast must be present");
+            assert_eq!(notice.id.as_ref(), "viewer-long-save-test");
+            notice.title.to_string()
+        })
+    };
+
+    // 1. Before DuringSave has written a receipt, the notice must NOT promise recovery or advise quitting.
+    assert!(!cx.read(|cx| shared.read(cx).is_kept_beside_save()));
+    let before_kept = long_save_title(cx);
+    assert!(
+        before_kept.starts_with("Saving Book.pdf takes longer than expected."),
+        "must start with neutral wording: {before_kept}"
+    );
+    assert!(
+        before_kept.contains("not protected") && !before_kept.contains("quit"),
+        "must not promise recovery or advise quitting before drafts are kept: {before_kept}"
+    );
+
+    // 2. Run the Save worker until publication stalls (after `during.begin` + `during.write`).
+    let (hangs, hung) = mpsc::channel();
+    let (answer, answered) = mpsc::channel::<()>();
+    let save = std::thread::spawn(move || {
+        drill::on("s3-copied", move || {
+            hangs.send(()).unwrap();
+            let _ = answered.recv();
+            std::panic::resume_unwind(Box::new(crate::store::drill::Forced))
+        });
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
+    });
+    hung.recv_timeout(Duration::from_secs(60)).unwrap();
+    cx.run_until_parked();
+
+    assert!(cx.read(|cx| shared.read(cx).is_kept_beside_save()));
+    let kept_notice = long_save_title(cx);
+    assert!(
+        kept_notice.starts_with("Saving Book.pdf takes longer than expected."),
+        "must keep neutral opening: {kept_notice}"
+    );
+    assert!(
+        kept_notice.contains("stored on this computer") && kept_notice.contains("quit"),
+        "must offer quit-and-restart advice once complete state is kept: {kept_notice}"
+    );
+
+    // 3. Place an unprotectable picture so `with_drafts` produces a partial draft (`partial == true`).
+    let lease = cx.update(|cx| {
+        shared.update(cx, |shared, cx| {
+            let generation = shared.generation;
+            let lease = shared.reserve_picture(generation, cx).unwrap();
+            shared.set_picture(
+                &lease,
+                Some(Entity {
+                    kind: Kind::PlacedImage,
+                    identity: Identity {
+                        id: "unprotectable-picture".into(),
+                        pdf_ref: None,
+                    },
+                    page_index: 0,
+                    revision: 1,
+                    persisted_revision: -1,
+                    deleted: false,
+                    author: None,
+                    materialized: false,
+                    image_data: None,
+                    fields: Default::default(),
+                }),
+                cx,
+            );
+            lease
+        })
+    });
+    cx.run_until_parked();
+    let mut partial_flush = cx.update(|cx| shared.update(cx, |shared, cx| shared.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        partial_flush.try_recv().unwrap(),
+        Some(false),
+        "flush_drafts must not claim a partial draft beside a hanging Save is complete"
+    );
+    assert!(
+        !cx.read(|cx| shared.read(cx).is_kept_beside_save()),
+        "partial draft must not satisfy is_kept_beside_save"
+    );
+    let partial_notice = long_save_title(cx);
+    assert!(
+        partial_notice.contains("not protected") && !partial_notice.contains("quit"),
+        "partial draft must not promise recovery or advise quitting: {partial_notice}"
+    );
+
+    // 4. Clearing the unprotectable picture restores complete protection.
+    cx.update(|cx| {
+        shared.update(cx, |shared, cx| shared.set_picture(&lease, None, cx));
+    });
+    drop(lease);
+    cx.run_until_parked();
+    let mut complete_flush =
+        cx.update(|cx| shared.update(cx, |shared, cx| shared.flush_drafts(cx)));
+    cx.run_until_parked();
+    assert_eq!(complete_flush.try_recv().unwrap(), Some(true));
+    assert!(cx.read(|cx| shared.read(cx).is_kept_beside_save()));
+    let recovered_notice = long_save_title(cx);
+    assert!(
+        recovered_notice.contains("stored on this computer") && recovered_notice.contains("quit"),
+        "complete state must restore quit-and-restart advice: {recovered_notice}"
+    );
+
+    // 5. Typing while the local disk refuses side writes immediately withdraws the promise.
+    drill::on("meanwhile", || Err(io::Error::other("full")));
+    cx.update(|cx| {
+        viewer.update(cx, |viewer, cx| {
+            viewer.type_note_for_test(written("After disk full"), cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| shared.read(cx).is_kept_beside_save()));
+    let failed_notice = long_save_title(cx);
+    assert!(
+        failed_notice.contains("not protected") && !failed_notice.contains("quit"),
+        "failed side write must withdraw recovery promise: {failed_notice}"
+    );
+
+    drill::clear();
+    drop(answer);
+    save.join().unwrap();
+    drop((shared, viewer));
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// The disk of the profile does not take the note about a kept version. A quit says so and stays, and the next
 /// one tries again.
 #[gpui::test]

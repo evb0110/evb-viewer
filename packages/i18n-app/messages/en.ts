@@ -2850,7 +2850,9 @@ export default {
             fileReadOnly:
                 "This PDF is read-only or locked, so EVB Viewer could not save it. Clear the file's read-only or locked setting and save again, or choose Save As to save your changes as a new file.",
             takesLong:
-                'Saving {fileName} takes long. Its drive may not answer. Until it does, this tab cannot save, not even under another name. To go on, quit and start the app again: your changes are stored on this computer and come back.',
+                'Saving {fileName} takes longer than expected. Your changes are not protected on this computer yet, and the app keeps trying.',
+            takesLongKept:
+                'Saving {fileName} takes longer than expected. Until this finishes, this tab cannot save, not even under another name. Your changes are stored on this computer, so you can quit and start the app again and they will come back.',
             driveSilent:
                 'The drive of this file does not answer, so nothing was written. Your edits are still open. Try again when it answers, or use Save As on another disk.',
             fileBusy:

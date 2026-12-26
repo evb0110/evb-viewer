@@ -2889,7 +2889,9 @@ export default {
             fileReadOnly:
                 'Este PDF é somente leitura ou está bloqueado, por isso o EVB Viewer não conseguiu salvá-lo. Desative a opção somente leitura ou o bloqueio do arquivo e salve novamente, ou escolha “Salvar como” para salvar as alterações em um novo arquivo.',
             takesLong:
-                'Salvar {fileName} está demorando. A unidade pode não estar respondendo. Até lá, esta aba não pode salvar, nem com outro nome. Para continuar, saia do aplicativo e inicie-o novamente: suas alterações estão guardadas neste computador e voltarão.',
+                'Salvar {fileName} está demorando mais do que o esperado. Suas alterações ainda não estão protegidas neste computador e o aplicativo continua tentando.',
+            takesLongKept:
+                'Salvar {fileName} está demorando mais do que o esperado. Até terminar, esta aba não pode salvar, nem com outro nome. Suas alterações estão guardadas neste computador, então você pode sair do aplicativo e iniciá-lo novamente que elas voltarão.',
             driveSilent:
                 'A unidade deste arquivo não responde, por isso nada foi gravado. Suas alterações continuam abertas. Tente novamente quando ela responder ou use “Salvar como” em outro disco.',
             fileBusy:
