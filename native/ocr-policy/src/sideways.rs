@@ -18,12 +18,13 @@ pub struct Doubtful {
 fn holds_clear_line(block: &Block) -> bool {
     block.paragraphs.iter().any(|paragraph| {
         paragraph.lines.iter().any(|line| {
-            // Readability scores letters only. Even a single weak letter
-            // would beat a clearly read scale or page number.
+            // Readability only scores letters. It cannot compare a numeric
+            // scale with a turned caption, even when the digits are uncertain.
+            let numeric = !line.words.iter().any(|w| w.text.contains(letter));
             if line
                 .words
                 .iter()
-                .any(|w| w.confidence >= 82. && w.text.contains(number))
+                .any(|w| (numeric || w.confidence >= 82.) && w.text.contains(number))
             {
                 return true;
             }
@@ -200,34 +201,36 @@ mod tests {
 
     #[test]
     fn a_turned_letter_cannot_replace_a_clear_numeric_scale() {
-        for angle in [90., 270.] {
-            let mut pages = [page("10", CAPTION, 96., Some(angle))];
-            let words = &mut pages[0].blocks[0].paragraphs[0].lines[0].words;
-            let top = [300., 100., 320., 140.];
-            let bottom = [300., 220., 320., 260.];
-            let (first, second) = if angle == 90. {
-                (bottom, top)
-            } else {
-                (top, bottom)
-            };
-            words[0].bbox = first;
-            words.push(Word {
-                text: "11".into(),
-                bbox: second,
-                confidence: 96.,
-                ..Word::default()
-            });
-            for block in doubtful(&pages) {
-                reread(&block, &mut pages, "I", 20.);
+        for confidence in [96., 80., 15.] {
+            for angle in [90., 270.] {
+                let mut pages = [page("10", CAPTION, confidence, Some(angle))];
+                let words = &mut pages[0].blocks[0].paragraphs[0].lines[0].words;
+                let top = [300., 100., 320., 140.];
+                let bottom = [300., 220., 320., 260.];
+                let (first, second) = if angle == 90. {
+                    (bottom, top)
+                } else {
+                    (top, bottom)
+                };
+                words[0].bbox = first;
+                words.push(Word {
+                    text: "11".into(),
+                    bbox: second,
+                    confidence,
+                    ..Word::default()
+                });
+                for block in doubtful(&pages) {
+                    reread(&block, &mut pages, "I", 20.);
+                }
+                assert_eq!(
+                    pages[0]
+                        .words()
+                        .map(|w| (w.text.as_str(), w.bbox))
+                        .collect::<Vec<_>>(),
+                    [("10", first), ("11", second)],
+                    "angle {angle}, confidence {confidence}",
+                );
             }
-            assert_eq!(
-                pages[0]
-                    .words()
-                    .map(|w| (w.text.as_str(), w.bbox))
-                    .collect::<Vec<_>>(),
-                [("10", first), ("11", second)],
-                "angle {angle}",
-            );
         }
     }
 
