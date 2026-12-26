@@ -1354,10 +1354,6 @@ export default {
         logsCopied: 'Logboeken gekopieerd',
         logsCopyFailed: 'Logboeken kopiëren mislukt',
         keptTitle: 'Het OCR-resultaat is klaar',
-        keptDiskFull:
-            'EVB Viewer heeft ongeveer {size} vrije ruimte nodig op de schijf met de gegevensmap om het OCR-resultaat toe te passen. Maak ruimte vrij op die schijf en probeer het opnieuw: {path}',
-        keptDiskFullUnknownSize:
-            'EVB Viewer heeft vrije ruimte nodig op de schijf met de gegevensmap om het OCR-resultaat toe te passen. Maak ruimte vrij op die schijf en probeer het opnieuw: {path}',
         keptUncertain:
             'De laatste schrijfbewerking naar de opslag is niet volledig afgerond. Opnieuw proberen controleert eerst wat er op schijf staat.',
         keptClosingTitle: 'OCR-resultaat voor {name} verwijderen?',
@@ -1930,10 +1926,6 @@ export default {
         }),
         discardPending: 'Resultaat verwijderen',
         keptTitle: 'De samengevoegde PDF is klaar',
-        keptDiskFull:
-            'EVB Viewer heeft ongeveer {size} vrije ruimte nodig op de schijf met de gegevensmap om de samengevoegde PDF te openen. Maak ruimte vrij op die schijf en probeer het opnieuw: {path}',
-        keptDiskFullUnknownSize:
-            'EVB Viewer heeft vrije ruimte nodig op de schijf met de gegevensmap om de samengevoegde PDF te openen. Maak ruimte vrij op die schijf en probeer het opnieuw: {path}',
         keptClosingTitle: 'Samengevoegde PDF verwijderen?',
         keptClosingDescription: 'Door te sluiten wordt de voltooide samengevoegde PDF verwijderd.',
         leaveWhileRunning: 'Annuleer het samenvoegen of wacht tot het klaar is.',
@@ -2560,6 +2552,10 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdf:
+                'De voltooide pdf is {size} groot. Maak ruimte vrij op de schijf waar EVB Viewer gegevens opslaat ({path}) en probeer het opnieuw.',
+            finishedPdfWrite:
+                'EVB Viewer kon de voltooide pdf niet opslaan. Controleer de vrije ruimte en de schrijfrechten voor {path} en probeer het opnieuw.',
             appFull: 'De schijf waarop EVB Viewer zijn gegevens opslaat is vol. Maak ruimte vrij en probeer het opnieuw.',
             temporaryFull: 'De schijf voor tijdelijke bestanden is vol. Maak ruimte vrij en probeer het opnieuw.',
         },

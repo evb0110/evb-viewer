@@ -1357,10 +1357,6 @@ export default {
         logsCopied: 'Logs copiados',
         logsCopyFailed: 'Falha ao copiar os logs',
         keptTitle: 'O resultado de OCR está pronto',
-        keptDiskFull:
-            'O EVB Viewer precisa de cerca de {size} de espaço livre no disco com sua pasta de dados para aplicar o resultado de OCR. Libere espaço nesse disco e tente novamente: {path}',
-        keptDiskFullUnknownSize:
-            'O EVB Viewer precisa de espaço livre no disco com sua pasta de dados para aplicar o resultado de OCR. Libere espaço nesse disco e tente novamente: {path}',
         keptUncertain:
             'A última gravação no armazenamento não terminou de forma limpa. Tentar novamente verifica o que está no disco antes de aplicar.',
         keptClosingTitle: 'Descartar o resultado de OCR para {name}?',
@@ -1926,10 +1922,6 @@ export default {
         }),
         discardPending: 'Descartar o resultado',
         keptTitle: 'O PDF combinado está pronto',
-        keptDiskFull:
-            'O EVB Viewer precisa de cerca de {size} de espaço livre no disco com sua pasta de dados para abrir o PDF combinado. Libere espaço nesse disco e tente novamente: {path}',
-        keptDiskFullUnknownSize:
-            'O EVB Viewer precisa de espaço livre no disco com sua pasta de dados para abrir o PDF combinado. Libere espaço nesse disco e tente novamente: {path}',
         keptClosingTitle: 'Descartar o PDF combinado?',
         keptClosingDescription: 'Ao fechar, o PDF combinado concluído é descartado.',
         leaveWhileRunning: 'Cancele a combinação ou aguarde até que ela termine.',
@@ -2563,6 +2555,10 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdf:
+                'O PDF concluído ocupa {size}. Libere espaço no disco onde o EVB Viewer armazena os dados ({path}) e tente novamente.',
+            finishedPdfWrite:
+                'O EVB Viewer não conseguiu salvar o PDF concluído. Verifique o espaço livre e as permissões de gravação em {path} e tente novamente.',
             appFull: 'O disco onde o EVB Viewer armazena seus dados está cheio. Libere espaço e tente novamente.',
             temporaryFull: 'O disco para arquivos temporários está cheio. Libere espaço e tente novamente.',
         },

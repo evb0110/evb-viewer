@@ -87,12 +87,6 @@ impl StoreError {
             pending_publish,
         }))
     }
-
-    /// Whether this refusal is a store storage failure (full disk, I/O error, or uncertain
-    /// manifest) where a finished validated PDF should stay with its feature owner for retry.
-    pub fn is_storage_refusal(&self) -> bool {
-        matches!(self, Self::Io(_) | Self::Uncertain(_))
-    }
 }
 
 impl fmt::Display for StoreError {

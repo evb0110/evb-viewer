@@ -512,15 +512,13 @@ impl Viewer {
             (Status::Applying, _) => {
                 targets.push(Act::Hide);
             }
-            (Status::Finished(Outcome::Kept { .. }), _) => {
+            (Status::Finished(outcome), _) if session.has_kept() => {
                 targets.push(Act::Hide);
-                if !document.saving
-                    && !document.paging
-                    && !document.correcting
-                    && !session.retrying_kept()
-                {
+                if !document.saving && !document.paging && !document.correcting {
                     targets.push(Act::DiscardKept);
-                    targets.push(Act::RetryKept);
+                    if !matches!(outcome, Outcome::Changed) {
+                        targets.push(Act::RetryKept);
+                    }
                 }
             }
             (
@@ -1371,10 +1369,13 @@ impl Viewer {
                     );
                 }
             }
-            (
-                Status::Finished(outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. })),
-                _,
-            ) => {
+            (Status::Finished(outcome), _)
+                if session.has_kept()
+                    || matches!(
+                        outcome,
+                        Outcome::Applied { .. } | Outcome::NothingToDo { .. }
+                    ) =>
+            {
                 show_document_subtitle = true;
                 let (headline, warn, lines) = session::outcome(outcome, &strings);
                 let voice = match (ocr.announce_result, warn) {
@@ -1441,15 +1442,17 @@ impl Viewer {
                                     .whitespace_normal()
                                     .child(details),
                             )
-                            .child(self.copy_logs_button(
-                                ocr.logs_copied,
-                                active_target == Some(Act::CopyLogs),
-                                theme,
-                                scale,
-                                cx,
-                            )),
+                            .when(!session.has_kept(), |row| {
+                                row.child(self.copy_logs_button(
+                                    ocr.logs_copied,
+                                    active_target == Some(Act::CopyLogs),
+                                    theme,
+                                    scale,
+                                    cx,
+                                ))
+                            }),
                     );
-                } else if warn {
+                } else if warn && !session.has_kept() {
                     panel = panel.child(self.copy_logs_button(
                         ocr.logs_copied,
                         active_target == Some(Act::CopyLogs),
@@ -1468,84 +1471,48 @@ impl Viewer {
                     );
                 }
                 body = body.child(panel);
-                footer_buttons.push(FooterAction::new(
-                    Act::Acknowledge,
-                    ButtonKind::Ghost,
-                    t("common.close"),
-                ));
-                footer_buttons.push(
-                    FooterAction::new(Act::ExportDocx, ButtonKind::Primary, t("ocr.exportDocx"))
-                        .icon("ph:file-text")
-                        .enabled(!self.exporting()),
-                );
-            }
-            (Status::Finished(outcome @ Outcome::Kept { .. }), _) => {
-                show_document_subtitle = true;
-                let (headline, _, lines) = session::outcome(outcome, &strings);
-                let details = lines.join("\n");
-                let spoken = format!("{headline}. {details}");
-                let busy = document.saving
-                    || document.paging
-                    || document.correcting
-                    || session.retrying_kept();
-                let panel = div()
-                    .id("ocr-kept-panel")
-                    .debug_selector(|| "ocr-kept-panel".into())
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .w_full()
-                    .py(pad(tokens::SPACE_6XL))
-                    .gap(pad(tokens::SPACE_9XL))
-                    .child(
-                        svg()
-                            .path("ph:warning-circle")
-                            .size(pad(tokens::SPACE_18XL))
-                            .text_color(theme.warning),
-                    )
-                    .child(
-                        div()
-                            .id("ocr-kept-title")
-                            .text_size(pad(tokens::TEXT_SIZE_BODY))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.strong)
-                            .text_center()
-                            .whitespace_normal()
-                            .child(headline),
-                    )
-                    .child(
-                        div()
-                            .id("ocr-kept-message")
-                            .debug_selector(|| "ocr-kept-message".into())
-                            .message(Voice::Alert, spoken)
-                            .w_full()
-                            .px(pad(tokens::SPACE_6XL))
-                            .py(pad(tokens::SPACE_3XL))
-                            .rounded(pad(tokens::RADIUS_MD))
-                            .border_1()
-                            .border_color(theme.warning.opacity(0.35))
-                            .bg(theme.warning.opacity(0.08))
-                            .text_size(pad(tokens::TEXT_SIZE_KICKER))
-                            .line_height(relative(tokens::LINE_HEIGHT_BODY))
-                            .text_color(theme.text)
-                            .whitespace_normal()
-                            .child(details),
-                    );
-                body = body.child(panel);
-                footer_buttons.push(
-                    FooterAction::new(Act::DiscardKept, ButtonKind::DangerGhost, t("ocr.discardPending"))
+                if session.has_kept() {
+                    let busy = document.saving || document.paging || document.correcting;
+                    footer_buttons.push(
+                        FooterAction::new(
+                            Act::DiscardKept,
+                            ButtonKind::DangerGhost,
+                            t("ocr.discardPending"),
+                        )
                         .leading()
                         .enabled(!busy),
-                );
-                footer_buttons.push(FooterAction::new(
-                    Act::Hide,
-                    ButtonKind::Ghost,
-                    t("common.close"),
-                ));
-                footer_buttons.push(
-                    FooterAction::new(Act::RetryKept, ButtonKind::Primary, t("common.retry"))
-                        .enabled(!busy),
-                );
+                    );
+                    footer_buttons.push(FooterAction::new(
+                        Act::Hide,
+                        ButtonKind::Ghost,
+                        t("common.close"),
+                    ));
+                    if !matches!(outcome, Outcome::Changed) {
+                        footer_buttons.push(
+                            FooterAction::new(
+                                Act::RetryKept,
+                                ButtonKind::Primary,
+                                t("common.retry"),
+                            )
+                            .enabled(!busy),
+                        );
+                    }
+                } else {
+                    footer_buttons.push(FooterAction::new(
+                        Act::Acknowledge,
+                        ButtonKind::Ghost,
+                        t("common.close"),
+                    ));
+                    footer_buttons.push(
+                        FooterAction::new(
+                            Act::ExportDocx,
+                            ButtonKind::Primary,
+                            t("ocr.exportDocx"),
+                        )
+                        .icon("ph:file-text")
+                        .enabled(!self.exporting()),
+                    );
+                }
             }
             (_, Page::Main) => {
                 show_document_subtitle = true;
@@ -2189,6 +2156,7 @@ impl Viewer {
         let on_dismiss = entity.clone();
         let editor_open = ocr.page != Page::Main
             && !session.active()
+            && !session.has_kept()
             && !matches!(
                 session.status,
                 Status::Finished(
@@ -2320,7 +2288,7 @@ impl Viewer {
                 if warn {
                     toast = toast.action(details);
                 }
-                if matches!(outcome, Outcome::Kept { .. }) {
+                if session.has_kept() {
                     toast = toast.lifetime(ToastLifetime::Persistent);
                 }
                 let generation = session.generation;
@@ -3260,8 +3228,8 @@ mod tests {
             let strings = crate::shell::catalog::Strings::new(index);
             for key in [
                 "ocr.keptTitle",
-                "ocr.keptDiskFull",
-                "ocr.keptDiskFullUnknownSize",
+                "errors.disk.finishedPdf",
+                "errors.disk.finishedPdfWrite",
                 "ocr.keptUncertain",
                 "ocr.keptClosingTitle",
                 "ocr.keptClosingDescription",
@@ -3322,22 +3290,28 @@ mod tests {
             shared.update(cx, |doc, cx| {
                 let edits = doc.edits.as_ref().unwrap();
                 let basis = std::sync::Arc::new(edits.ocr_basis().unwrap());
+                let bytes_version = edits.bytes();
                 let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
                 let kept = KeptOcr {
-                    candidate: std::sync::Arc::new(run::Candidate { output }),
+                    candidate: run::Candidate { output },
                     basis,
                     outline: Default::default(),
                     revision: doc.revision.clone(),
                     generation: doc.generation,
-                    bytes_version: edits.bytes(),
+                    bytes_version,
                     protected: doc.protected,
-                    size_bytes: Some(pdf_bytes.len() as u64),
-                    folder: dir.join("store"),
-                    uncertain: false,
                     run,
                     job_id: (1u64 << 63) | crate::jobs::Stop::default().run(),
                 };
-                doc.ocr.hold_kept(kept);
+                doc.ocr.hold_kept(
+                    std::sync::Arc::new(kept),
+                    Outcome::Kept {
+                        size_bytes: Some(pdf_bytes.len() as u64),
+                        folder: dir.join("store"),
+                        uncertain: false,
+                        outline: Default::default(),
+                    },
+                );
                 cx.notify();
             });
 
@@ -3363,7 +3337,6 @@ mod tests {
 
                 // While retry is actively applying, planned update restart and close wait.
                 shared.update(cx, |doc, _| {
-                    doc.ocr.retrying_kept = true;
                     doc.ocr.status = Status::Applying;
                 });
                 assert_eq!(viewer.restart_state(cx), RestartState::Busy);
@@ -3372,7 +3345,6 @@ mod tests {
                     Decision::Blocked
                 );
                 shared.update(cx, |doc, _| {
-                    doc.ocr.retrying_kept = false;
                     doc.ocr.status = Status::Finished(Outcome::Kept {
                         folder: dir.join("store"),
                         size_bytes: Some(pdf_bytes.len() as u64),

@@ -772,10 +772,6 @@ export default {
         logsCopied: 'Logs copied',
         logsCopyFailed: 'Could not copy the logs',
         keptTitle: 'The OCR result is ready',
-        keptDiskFull:
-            'EVB Viewer needs about {size} of free space on the disk with its data folder to apply the OCR result. Free up space on that disk, then try again: {path}',
-        keptDiskFullUnknownSize:
-            'EVB Viewer needs free space on the disk with its data folder to apply the OCR result. Free up space on that disk, then try again: {path}',
         keptUncertain: 'The last store write did not finish cleanly. Retrying checks what is on disk before applying.',
         keptClosingTitle: 'Discard the OCR result for {name}?',
         keptClosingDescription: 'Closing discards the finished OCR result.',
@@ -1903,10 +1899,6 @@ export default {
         }),
         discardPending: 'Discard the result',
         keptTitle: 'The combined PDF is ready',
-        keptDiskFull:
-            'EVB Viewer needs about {size} of free space on the disk with its data folder to open the combined PDF. Free up space on that disk, then try again: {path}',
-        keptDiskFullUnknownSize:
-            'EVB Viewer needs free space on the disk with its data folder to open the combined PDF. Free up space on that disk, then try again: {path}',
         keptClosingTitle: 'Discard the combined PDF?',
         keptClosingDescription: 'Closing discards the finished combined PDF.',
         leaveWhileRunning: 'Cancel combining or wait for it to finish first.',
@@ -2522,6 +2514,8 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdf: 'The finished PDF is {size}. Free up space on the disk where EVB Viewer stores its data ({path}), then try again.',
+            finishedPdfWrite: 'EVB Viewer could not save the finished PDF. Check free space and write access to {path}, then try again.',
             appFull: 'The disk where EVB Viewer stores its data is full. Free up space and try again.',
             temporaryFull: 'The disk for temporary files is full. Free up space and try again.',
         },

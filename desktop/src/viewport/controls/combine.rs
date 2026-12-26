@@ -85,6 +85,7 @@ enum CombinedOutcome {
 }
 
 enum KeptAction {
+    Picking,
     Retrying,
     SavingCopy,
 }
@@ -801,16 +802,14 @@ impl Viewer {
         page.notice = None;
         self.record(json!({"event": "combine-kept-retry-started"}));
         let task = cx.background_executor().spawn(async move {
-            let store_root = store.root().to_path_buf();
-            match PilotEdit::generated_in(&store, name.clone(), &combined.output.path) {
-                Ok(edits) => Ok(CombinedResult {
+            PilotEdit::generated_in(&store, name.clone(), &combined.output.path).map(|edits| {
+                CombinedResult {
                     edits,
                     name,
                     pages: combined.pages,
                     text_lost: combined.text_lost.clone(),
-                }),
-                Err(error) => Err((error, store_root)),
-            }
+                }
+            })
         });
         cx.spawn(async move |this, cx| {
             let mut outcome = Some(task.await);
@@ -833,26 +832,12 @@ impl Viewer {
                         }
                         viewer.open_combined_result(opened, cx);
                     }
-                    Err((error, store_root)) => {
+                    Err(error) => {
                         let detail = format!("[{}] {}", error.code, error.message);
                         crate::app_log::error(&format!("combine retry failed: {detail}"));
                         let strings = &cx.global::<Settings>().active.strings;
                         let (line, toast_detail, _) = combine_failure_notice(&error, strings);
                         if let Some(page) = viewer.controls.combine_page.as_mut() {
-                            if let Some(kept) = page.kept.as_mut() {
-                                if let Some(folder) =
-                                    app_disk_full_folder_with_root(&error, &store_root)
-                                {
-                                    kept.folder = folder;
-                                } else if crate::pilot_edit::is_storage_refusal(&error) {
-                                    kept.folder = store_root;
-                                }
-                                kept.size_bytes = std::fs::metadata(&kept.combined.output.path)
-                                    .ok()
-                                    .map(|meta| meta.len())
-                                    .filter(|&len| len > 0)
-                                    .or(kept.size_bytes);
-                            }
                             page.set_notice_with_detail(line, toast_detail, true);
                         }
                         viewer.record(json!({
@@ -895,7 +880,7 @@ impl Viewer {
             .name
             .file_name()
             .map(|name| name.to_string_lossy().into_owned());
-        page.kept_action = Some(KeptAction::SavingCopy);
+        page.kept_action = Some(KeptAction::Picking);
         page.notice = None;
         let response = cx.prompt_for_new_path(&directory, file_name.as_deref());
         self.controls.set_picker(true);
@@ -948,11 +933,15 @@ impl Viewer {
 
     /// Writes the kept finished combined PDF directly to `destination` via `PdfCopy`, guarding all
     /// original inputs and keeping the scratch output intact if writing fails.
-    pub(in crate::viewport) fn combine_write_kept(
-        &mut self,
-        destination: PathBuf,
-        cx: &mut Context<Self>,
-    ) {
+    fn combine_write_kept(&mut self, destination: PathBuf, cx: &mut Context<Self>) {
+        if self.controls.combine_page.as_ref().is_none_or(|page| {
+            matches!(
+                page.kept_action,
+                Some(KeptAction::Retrying | KeptAction::SavingCopy)
+            )
+        }) {
+            return;
+        }
         if !update::accepting(cx) {
             if let Some(page) = self.controls.combine_page.as_mut() {
                 page.kept_action = None;
@@ -978,43 +967,30 @@ impl Viewer {
             return;
         };
         let pages = combined.pages;
-        let protected: Vec<&Path> = inputs.iter().map(PathBuf::as_path).collect();
-        let copy = match store {
-            Some(store) => {
-                crate::output::pdf_copy::PdfCopy::select(destination, &protected, &store, &strings)
-            }
-            None => Err(Error::new(
-                "destination",
-                strings.text("errors.export.writeFailed"),
-            )),
-        };
-        let copy = match copy {
-            Ok(copy) => copy,
-            Err(error) => {
-                self.record(json!({"event": "combine-kept-save-failed", "code": error.code}));
-                if let Some(page) = self.controls.combine_page.as_mut() {
-                    page.kept_action = None;
-                    page.set_notice(error.message, true);
-                }
-                cx.notify();
-                return;
-            }
-        };
         if let Some(page) = self.controls.combine_page.as_mut() {
             page.kept_action = Some(KeptAction::SavingCopy);
             page.notice = None;
         }
-        let task = cx
-            .background_executor()
-            .spawn(async move { copy.write(&combined.output.path, &strings) });
+        let task = cx.background_executor().spawn(async move {
+            let store = store.ok_or_else(|| {
+                Error::new("destination", strings.text("errors.export.writeFailed"))
+            })?;
+            let protected: Vec<&Path> = inputs.iter().map(PathBuf::as_path).collect();
+            let copy = crate::output::pdf_copy::PdfCopy::select(
+                destination,
+                &protected,
+                &store,
+                &strings,
+            )?;
+            copy.write(&combined.output.path, &strings)
+        });
         cx.spawn(async move |this, cx| {
             let written = task.await;
             let _ = this.update(cx, |viewer, cx| {
-                let matching = viewer
-                    .controls
-                    .combine_page
-                    .as_ref()
-                    .is_some_and(|page| matches!(page.kept_action, Some(KeptAction::SavingCopy)));
+                let matching =
+                    viewer.controls.combine_page.as_ref().is_some_and(|page| {
+                        matches!(page.kept_action, Some(KeptAction::SavingCopy))
+                    });
                 if !matching {
                     return;
                 }
@@ -1781,13 +1757,7 @@ impl Viewer {
             let kept_el = page.kept.as_ref().map(|kept| {
                 let busy = page.kept_action.is_some();
                 let title = t("combinePdf.keptTitle");
-                let message = match kept.size_bytes.filter(|&bytes| bytes > 0) {
-                    Some(bytes) => t("combinePdf.keptDiskFull")
-                        .replace("{size}", &strings.format_bytes(bytes))
-                        .replace("{path}", &kept.folder.display().to_string()),
-                    None => t("combinePdf.keptDiskFullUnknownSize")
-                        .replace("{path}", &kept.folder.display().to_string()),
-                };
+                let message = strings.finished_pdf(&kept.folder, kept.size_bytes);
                 let retry_label = t("common.retry");
                 let save_as_label = t("toolbar.saveAs");
                 let discard_label = t("combinePdf.discardPending");
@@ -3224,8 +3194,8 @@ mod tests {
                 "combinePdf.outputHint",
                 "combinePdf.discardPending",
                 "combinePdf.keptTitle",
-                "combinePdf.keptDiskFull",
-                "combinePdf.keptDiskFullUnknownSize",
+                "errors.disk.finishedPdf",
+                "errors.disk.finishedPdfWrite",
                 "combinePdf.keptClosingTitle",
                 "combinePdf.keptClosingDescription",
                 "combinePdf.leaveWhileRunning",
@@ -3311,11 +3281,32 @@ mod tests {
         }
     }
 
-    /// Proves storage refusal at revision copy, file sync, and manifest write keeps the existing
-    /// `Combined` scratch holder intact instead of dropping it, leaves no partial store directory,
-    /// and succeeds cleanly on retry once the refusal clears.
     #[test]
-    fn combine_refusal_at_copy_sync_and_manifest_write_keeps_combined_result() {
+    fn combine_refusal_at_revision_copy() {
+        check_combine_retry("revision-copy", std::io::ErrorKind::StorageFull);
+    }
+
+    #[test]
+    fn combine_refusal_at_file_sync() {
+        check_combine_retry("revision-file-sync", std::io::ErrorKind::StorageFull);
+    }
+
+    #[test]
+    fn combine_refusal_at_manifest_write() {
+        check_combine_retry("manifest-temp-written", std::io::ErrorKind::StorageFull);
+    }
+
+    #[test]
+    fn combine_refusal_at_directory_sync() {
+        check_combine_retry("revision-directory-sync", std::io::ErrorKind::StorageFull);
+    }
+
+    #[test]
+    fn combine_refusal_at_generic_io_error() {
+        check_combine_retry("revision-file-sync", std::io::ErrorKind::Other);
+    }
+
+    fn check_combine_retry(point: &'static str, kind: std::io::ErrorKind) {
         use crate::store::drill::testing as hooks;
         let root = crate::store::testing::scratch("combine-refusal-points");
         let store = crate::store::Store::open(&root.join("store")).unwrap();
@@ -3323,61 +3314,110 @@ mod tests {
         let scratch_root = root.join("job-scratch");
         let missing_input = root.join("missing-input.pdf");
 
-        for (point, kind) in [
-            ("revision-copy", std::io::ErrorKind::StorageFull),
-            ("revision-file-sync", std::io::ErrorKind::StorageFull),
-            ("manifest-temp-written", std::io::ErrorKind::StorageFull),
-            ("revision-file-sync", std::io::ErrorKind::Other),
-        ] {
-            let output = crate::jobs::Output::for_test(&scratch_root);
-            std::fs::write(&output.path, &pdf_bytes).unwrap();
-            let path = output.path.clone();
-            let combined = combine::Combined {
+        let output = crate::jobs::Output::for_test(&scratch_root);
+        std::fs::write(&output.path, &pdf_bytes).unwrap();
+        let path = output.path.clone();
+        let combined = combine::Combined {
+            output,
+            pages: 1,
+            text_lost: Vec::new(),
+        };
+        hooks::on(point, move || Err(std::io::Error::from(kind)));
+        let outcome = adopt_combined(
+            &store,
+            root.join("Combined.pdf"),
+            combined,
+            vec![missing_input.clone()],
+            &Stop::default(),
+        );
+        hooks::clear();
+
+        let Ok(CombinedOutcome::Kept(kept)) = outcome else {
+            panic!("expected Kept on {point} ({kind:?})");
+        };
+        assert!(
+            path.exists(),
+            "scratch must stay intact after refusal at {point}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), pdf_bytes);
+        assert_eq!(kept.size_bytes, Some(pdf_bytes.len() as u64));
+        assert_eq!(kept.folder, store.root());
+        let documents = store.root().join("documents");
+        assert_eq!(
+            std::fs::read_dir(&documents).unwrap().count(),
+            0,
+            "failed store creation at {point} must not leave partial store dir"
+        );
+
+        // Retry using the kept `Combined` succeeds without re-running the engine.
+        let edits =
+            PilotEdit::generated_in(&store, kept.name.clone(), &kept.combined.output.path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), pdf_bytes);
+        let _ = edits.retire(true);
+        drop(kept);
+        assert!(
+            !path.exists(),
+            "dropping the last Combined holder removes scratch"
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // The job and the store can be on different devices. Limit the store alone to a small
+    // private image so the copy really runs out of room, then retry with the same output.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn combine_on_a_full_second_volume_keeps_the_only_copy_for_retry() {
+        use std::{fs, os::unix::fs::MetadataExt};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let volume = root.join("volume");
+        fs::create_dir(&volume).unwrap();
+        let mounted = crate::store::testing::MountedDiskImage::create_and_attach(
+            &root.join("store.dmg"),
+            &volume,
+            "FAT32",
+        );
+        assert_ne!(
+            fs::metadata(root).unwrap().dev(),
+            fs::metadata(&volume).unwrap().dev()
+        );
+        let store = crate::store::Store::open(&volume.join("store")).unwrap();
+        let input = root.join("input.pdf");
+        let original = crate::whiteboard::build_blank_pdf(1);
+        fs::write(&input, &original).unwrap();
+        let output = jobs::Output::for_test(&root.join("scratch"));
+        let mut pdf = original.clone();
+        let tail = pdf.split_off(pdf.windows(9).position(|s| s == b"startxref").unwrap());
+        pdf.resize(2 * 1024 * 1024, b' ');
+        pdf.extend_from_slice(&tail);
+        fs::write(&output.path, &pdf).unwrap();
+        let free = crate::store::installed::available_space(&volume).unwrap();
+        assert!((3..=40).contains(&(free / (1024 * 1024))));
+        let filler = volume.join("filler");
+        fs::write(&filler, vec![1; free as usize - 1024 * 1024]).unwrap();
+        let result = adopt_combined(
+            &store,
+            root.join("Combined.pdf"),
+            combine::Combined {
                 output,
                 pages: 1,
                 text_lost: Vec::new(),
-            };
-            hooks::on(point, move || Err(std::io::Error::from(kind)));
-            let outcome = adopt_combined(
-                &store,
-                root.join("Combined.pdf"),
-                combined,
-                vec![missing_input.clone()],
-                &Stop::default(),
-            );
-            hooks::clear();
-
-            let Ok(CombinedOutcome::Kept(kept)) = outcome else {
-                panic!("expected Kept on {point} ({kind:?})");
-            };
-            assert!(
-                path.exists(),
-                "scratch must stay intact after refusal at {point}"
-            );
-            assert_eq!(std::fs::read(&path).unwrap(), pdf_bytes);
-            assert_eq!(kept.size_bytes, Some(pdf_bytes.len() as u64));
-            assert_eq!(kept.folder, store.root());
-            let documents = store.root().join("documents");
-            assert_eq!(
-                std::fs::read_dir(&documents).unwrap().count(),
-                0,
-                "failed store creation at {point} must not leave partial store dir"
-            );
-
-            // Retry using the kept `Combined` succeeds without re-running the engine.
-            let edits =
-                PilotEdit::generated_in(&store, kept.name.clone(), &kept.combined.output.path)
-                    .unwrap();
-            assert_eq!(std::fs::read(&path).unwrap(), pdf_bytes);
-            let _ = edits.retire(true);
-            drop(kept);
-            assert!(
-                !path.exists(),
-                "dropping the last Combined holder removes scratch"
-            );
-        }
-
-        let _ = std::fs::remove_dir_all(root);
+            },
+            vec![input.clone()],
+            &Stop::default(),
+        );
+        let Ok(CombinedOutcome::Kept(kept)) = result else {
+            panic!("running out of space on another device must return the finished PDF");
+        };
+        assert_eq!(fs::read(&kept.combined.output.path).unwrap(), pdf);
+        assert_eq!(fs::read(&input).unwrap(), original);
+        fs::remove_file(filler).unwrap();
+        let edits = PilotEdit::generated_in(&store, kept.name, &kept.combined.output.path).unwrap();
+        assert_eq!(fs::read(&edits.working().unwrap().path).unwrap(), pdf);
+        assert_eq!(fs::read(&input).unwrap(), original);
+        let _ = edits.retire(true);
+        mounted.detach();
     }
 
     /// Proves kept Combine results survive refusal at revision copy, file sync, and manifest write,
@@ -3397,13 +3437,9 @@ mod tests {
 
         let (kept_path, kept_scratch_dir, store_root) = cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                let store_root = cx
-                    .global::<session::Session>()
-                    .store
-                    .as_ref()
-                    .unwrap()
-                    .root()
-                    .to_path_buf();
+                let store_root = dir.join("store");
+                cx.global_mut::<session::Session>().store =
+                    Some(crate::store::Store::open(&store_root).unwrap());
                 viewer.document = None;
                 viewer.status = crate::viewport::Status::Empty;
                 viewer.open_combine_page(window, cx);
@@ -3443,14 +3479,26 @@ mod tests {
             })
         });
 
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, _| {
+            assert!(viewer.combine_has_kept());
+            assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
+        });
         // Retry fails at each store refusal stage and keeps the finished PDF intact.
-        for point in ["revision-copy", "revision-file-sync", "manifest-temp-written"] {
+        for point in [
+            "revision-copy",
+            "revision-file-sync",
+            "manifest-temp-written",
+        ] {
             hooks::on(point, || {
                 Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
             });
             cx.update(|_, cx| {
                 view.update(cx, |viewer, cx| {
                     viewer.combine_retry_kept(cx);
+                    viewer.combine_discard_kept(cx);
+                    viewer.combine_retry_kept(cx);
+                    assert!(viewer.combine_has_kept());
                 });
             });
             cx.run_until_parked();
@@ -3608,7 +3656,13 @@ mod tests {
                     viewer.may_close(Scope::Quit, false, &Confirmations::default(), window, cx);
                 assert_eq!(quit_decision, Decision::Prompted);
 
-                // Confirmed discard closes cleanly; dropping the Combine page deletes scratch.
+                viewer.activate_row(0, 1, window, cx);
+                assert!(viewer.combine_has_kept());
+                assert!(kept_path.exists());
+                assert_eq!(
+                    viewer.may_close(Scope::Quit, false, &Confirmations::default(), window, cx),
+                    Decision::Prompted
+                );
                 viewer.activate_row(1, 1, window, cx);
                 viewer.controls.combine_page = None;
                 (kept_path, scratch_dir)
@@ -3702,8 +3756,7 @@ mod tests {
             viewer.controls.combine_page.as_mut().unwrap().kept = Some(kept1);
             // Busy kept Combine page cannot be moved to another window, and moved() never clones kept.
             assert!(viewer.combine_busy());
-            let moved = viewer.controls.combine_page.as_ref().unwrap().moved();
-            assert!(!moved.has_kept());
+            assert!(viewer.snapshot(cx).is_none());
         })
         .unwrap();
         win2.update(cx, |viewer, window, cx| {
@@ -3763,8 +3816,10 @@ fn adopt_combined(
                     .ok()
                     .map(|meta| meta.len())
                     .filter(|&len| len > 0);
-                let folder = app_disk_full_folder(&error, store)
-                    .unwrap_or_else(|| store.root().to_path_buf());
+                let folder = match error.user_reason {
+                    Some(crate::engine::UserReason::AppDiskFull(folder)) => folder,
+                    _ => store.root().to_path_buf(),
+                };
                 return Ok(CombinedOutcome::Kept(KeptCombined {
                     combined: Arc::new(combined),
                     name,
@@ -3777,17 +3832,6 @@ fn adopt_combined(
             Err(Some(error))
         }
     }
-}
-
-fn app_disk_full_folder(error: &Error, store: &crate::store::Store) -> Option<PathBuf> {
-    app_disk_full_folder_with_root(error, store.root())
-}
-
-fn app_disk_full_folder_with_root(error: &Error, store_root: &Path) -> Option<PathBuf> {
-    if let Some(crate::engine::UserReason::AppDiskFull(folder)) = &error.user_reason {
-        return Some(folder.clone());
-    }
-    (error.code == "app-disk-full").then(|| store_root.to_path_buf())
 }
 
 fn combine_failure_notice(

@@ -1354,10 +1354,6 @@ export default {
         logsCopied: 'Log copiati',
         logsCopyFailed: 'Impossibile copiare i log',
         keptTitle: 'Il risultato OCR è pronto',
-        keptDiskFull:
-            'EVB Viewer ha bisogno di circa {size} di spazio libero sul disco con la sua cartella dati per applicare il risultato OCR. Libera spazio su quel disco, poi riprova: {path}',
-        keptDiskFullUnknownSize:
-            'EVB Viewer ha bisogno di spazio libero sul disco con la sua cartella dati per applicare il risultato OCR. Libera spazio su quel disco, poi riprova: {path}',
         keptUncertain:
             'L’ultima scrittura nell’archivio non è terminata correttamente. Riprovare verifica prima lo stato su disco prima di applicare.',
         keptClosingTitle: 'Scartare il risultato OCR per {name}?',
@@ -1929,10 +1925,6 @@ export default {
         }),
         discardPending: 'Scarta il risultato',
         keptTitle: 'Il PDF unito è pronto',
-        keptDiskFull:
-            'EVB Viewer ha bisogno di circa {size} di spazio libero sul disco con la sua cartella dati per aprire il PDF unito. Libera spazio su quel disco, poi riprova: {path}',
-        keptDiskFullUnknownSize:
-            'EVB Viewer ha bisogno di spazio libero sul disco con la sua cartella dati per aprire il PDF unito. Libera spazio su quel disco, poi riprova: {path}',
         keptClosingTitle: 'Scartare il PDF unito?',
         keptClosingDescription: 'Chiudendo verrà scartato il PDF unito completato.',
         leaveWhileRunning: 'Annulla l’unione o attendi che termini.',
@@ -2555,6 +2547,9 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdf: 'Il PDF completato occupa {size}. Libera spazio sul disco in cui EVB Viewer salva i dati ({path}), poi riprova.',
+            finishedPdfWrite:
+                'EVB Viewer non ha potuto salvare il PDF completato. Controlla lo spazio libero e i permessi di scrittura in {path}, poi riprova.',
             appFull: 'Il disco in cui EVB Viewer salva i propri dati è pieno. Libera spazio e riprova.',
             temporaryFull: 'Il disco per i file temporanei è pieno. Libera spazio e riprova.',
         },

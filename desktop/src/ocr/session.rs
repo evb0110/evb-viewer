@@ -42,16 +42,13 @@ pub enum Outcome {
 /// A finished, validated OCR PDF kept in its existing `Candidate` scratch holder after an
 /// app-store storage refusal.
 pub struct KeptOcr {
-    pub candidate: Arc<super::run::Candidate>,
+    pub candidate: super::run::Candidate,
     pub basis: Arc<crate::pilot_edit::OcrBasis>,
     pub outline: Outline,
     pub revision: String,
     pub generation: u64,
     pub bytes_version: u64,
     pub protected: bool,
-    pub size_bytes: Option<u64>,
-    pub folder: PathBuf,
-    pub uncertain: bool,
     pub run: Arc<Run>,
     /// Unique job identity for close confirmation (`workspace::close::Job`), disjoint from `generation`.
     pub job_id: u64,
@@ -119,9 +116,7 @@ pub struct Session {
     /// never flash as needing download while the background refresh runs.
     pub cached_states: Option<HashMap<&'static str, State>>,
     /// Validated OCR result kept in job scratch when storing into the app data folder was refused.
-    pub kept: Option<KeptOcr>,
-    /// True while a retry of `kept` is actively committing to the store.
-    pub retrying_kept: bool,
+    pub kept: Option<Arc<KeptOcr>>,
 }
 
 impl Session {
@@ -131,10 +126,6 @@ impl Session {
 
     pub fn has_kept(&self) -> bool {
         self.kept.is_some()
-    }
-
-    pub fn retrying_kept(&self) -> bool {
-        self.retrying_kept
     }
 
     /// Languages for a file that has none of its own yet: those of the last OCR in any file, else
@@ -160,7 +151,7 @@ impl Session {
     /// Stops a run before its result is committed; a committed result stays and says so.
     pub fn cancel(&mut self) {
         if self.active()
-            && !self.retrying_kept
+            && !self.has_kept()
             && let Some(run) = &self.run
         {
             run.handle.cancel();
@@ -172,7 +163,7 @@ impl Session {
     /// for, or else whichever goes on.
     pub fn assistant_may_cancel(&self) -> bool {
         let ended = |run: Arc<Arc<Run>>| run.outcome().is_some();
-        self.active() && !self.awaited.upgrade().is_some_and(ended)
+        self.active() && !self.has_kept() && !self.awaited.upgrade().is_some_and(ended)
     }
 
     /// Admits a run and shows it from its first phase.
@@ -184,17 +175,10 @@ impl Session {
         self.estimate = Estimate::default();
     }
 
-    /// Holds a validated OCR result after a store storage refusal without locking `run.outcome`
-    /// yet, so a later successful retry records `Outcome::Applied`.
-    pub fn hold_kept(&mut self, kept: KeptOcr) {
-        let outcome = Outcome::Kept {
-            folder: kept.folder.clone(),
-            size_bytes: kept.size_bytes,
-            uncertain: kept.uncertain,
-            outline: kept.outline.clone(),
-        };
+    /// Keep the one validated output until adoption or explicit discard. Its run's
+    /// final receipt stays open until then.
+    pub fn hold_kept(&mut self, kept: Arc<KeptOcr>, outcome: Outcome) {
         self.kept = Some(kept);
-        self.retrying_kept = false;
         self.unseen = true;
         self.status = Status::Finished(outcome);
         self.stopping = false;
@@ -399,15 +383,7 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
             uncertain,
             ..
         } => {
-            let path = folder.display().to_string();
-            let message = match size_bytes.filter(|&bytes| bytes > 0) {
-                Some(bytes) => fill(
-                    strings.text("ocr.keptDiskFull"),
-                    &[("size", strings.format_bytes(bytes)), ("path", path)],
-                ),
-                None => fill(strings.text("ocr.keptDiskFullUnknownSize"), &[("path", path)]),
-            };
-            let mut lines = vec![message];
+            let mut lines = vec![strings.finished_pdf(folder, *size_bytes)];
             if *uncertain {
                 lines.push(strings.text("ocr.keptUncertain").to_owned());
             }

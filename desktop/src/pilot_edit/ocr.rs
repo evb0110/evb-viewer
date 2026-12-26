@@ -31,8 +31,8 @@ pub struct OcrBasis {
     pub input: PathBuf,
     /// The working revision read, or none when the run read the file as opened.
     pub expected: Option<u64>,
-    /// The store's `byte_revision` when the run started, if a directory existed.
-    pub byte_revision: Option<u64>,
+    /// A new store directory starts at zero, before any change of the bytes.
+    pub byte_revision: u64,
     /// Whether the store directory had a protected original when the run started.
     pub protected_original: bool,
     /// The file's revision when the run read it as opened.
@@ -62,7 +62,7 @@ impl PilotEdit {
                 return Ok(OcrBasis {
                     input: lease.path.clone(),
                     expected: Some(current.id),
-                    byte_revision: Some(state.byte_revision),
+                    byte_revision: state.byte_revision,
                     protected_original: state.protected_original.is_some(),
                     file_revision: None,
                     lease: Some(lease),
@@ -75,7 +75,7 @@ impl PilotEdit {
                 file_revision: Some(engine::file_revision(&input)?),
                 input,
                 expected: None,
-                byte_revision: Some(state.byte_revision),
+                byte_revision: state.byte_revision,
                 protected_original: state.protected_original.is_some(),
                 lease: None,
             });
@@ -85,7 +85,7 @@ impl PilotEdit {
             file_revision: Some(engine::file_revision(&input)?),
             input,
             expected: None,
-            byte_revision: None,
+            byte_revision: 0,
             protected_original: false,
             lease: None,
         })
@@ -97,9 +97,8 @@ impl PilotEdit {
         let slot = self.document.directory.lock().unwrap();
         if let Some(document) = slot.as_ref() {
             let state = document.state();
-            if let Some(read_byte_revision) = basis.byte_revision
-                && (state.byte_revision != read_byte_revision
-                    || state.protected_original.is_some() != basis.protected_original)
+            if state.byte_revision != basis.byte_revision
+                || state.protected_original.is_some() != basis.protected_original
             {
                 return false;
             }
@@ -127,27 +126,20 @@ impl PilotEdit {
         let changed = || Error::new("revision", "The document changed while OCR ran.");
         let mut slot = self.document.directory.lock().unwrap();
         let document = ensure_directory(&mut slot, &self.document, &self.source, revision)?;
-        if document.uncertain() {
-            match document.reconcile_uncertain().map_err(store_error)? {
-                Reconciled::Applied(Some(rev)) => {
-                    if rev.id > basis.revision() && self.history.revision() == basis.revision() {
-                        let mut kept = self.history.file_revisions();
-                        kept.extend([basis.revision(), rev.id]);
-                        self.document.keep_revisions(document, kept);
-                        return Ok(Adopted { after: rev.id });
-                    }
-                    return Err(changed());
-                }
-                Reconciled::Applied(None) => return Err(changed()),
-                Reconciled::NotApplied => {}
-            }
-        }
         let state = document.state();
-        if let Some(read_byte_revision) = basis.byte_revision
-            && (state.byte_revision != read_byte_revision
-                || state.protected_original.is_some() != basis.protected_original)
+        if state.byte_revision != basis.byte_revision
+            || state.protected_original.is_some() != basis.protected_original
         {
             return Err(changed());
+        }
+        if let Reconciled::Applied(after) = document
+            .reconcile_uncertain(candidate)
+            .map_err(store_error)?
+        {
+            let mut kept = self.history.file_revisions();
+            kept.extend([basis.revision(), after]);
+            self.document.keep_revisions(document, kept);
+            return Ok(Adopted { after });
         }
         // The run can have read the destination before its private copy became revision 1.
         let expected = state.current.as_ref().map(|current| current.id);

@@ -1362,10 +1362,6 @@ export default {
         logsCopied: 'Protokolle kopiert',
         logsCopyFailed: 'Protokolle konnten nicht kopiert werden',
         keptTitle: 'Das OCR-Ergebnis ist fertig',
-        keptDiskFull:
-            'EVB Viewer benötigt etwa {size} freien Speicherplatz auf dem Laufwerk mit seinem Datenordner, um das OCR-Ergebnis anzuwenden. Geben Sie auf diesem Laufwerk Speicherplatz frei und versuchen Sie es erneut: {path}',
-        keptDiskFullUnknownSize:
-            'EVB Viewer benötigt freien Speicherplatz auf dem Laufwerk mit seinem Datenordner, um das OCR-Ergebnis anzuwenden. Geben Sie auf diesem Laufwerk Speicherplatz frei und versuchen Sie es erneut: {path}',
         keptUncertain:
             'Der letzte Schreibvorgang im Speicher wurde nicht sauber abgeschlossen. Beim erneuten Versuch wird zuerst der Stand auf dem Laufwerk geprüft.',
         keptClosingTitle: 'OCR-Ergebnis für {name} verwerfen?',
@@ -1944,10 +1940,6 @@ export default {
         }),
         discardPending: 'Ergebnis verwerfen',
         keptTitle: 'Das zusammengeführte PDF ist fertig',
-        keptDiskFull:
-            'EVB Viewer benötigt etwa {size} freien Speicherplatz auf dem Laufwerk mit seinem Datenordner, um das zusammengeführte PDF zu öffnen. Geben Sie auf diesem Laufwerk Speicherplatz frei und versuchen Sie es erneut: {path}',
-        keptDiskFullUnknownSize:
-            'EVB Viewer benötigt freien Speicherplatz auf dem Laufwerk mit seinem Datenordner, um das zusammengeführte PDF zu öffnen. Geben Sie auf diesem Laufwerk Speicherplatz frei und versuchen Sie es erneut: {path}',
         keptClosingTitle: 'Zusammengeführtes PDF verwerfen?',
         keptClosingDescription: 'Beim Schließen wird das fertige zusammengeführte PDF verworfen.',
         leaveWhileRunning: 'Brechen Sie das Zusammenführen ab oder warten Sie, bis es abgeschlossen ist.',
@@ -2579,6 +2571,10 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdf:
+                'Die fertige PDF ist {size} groß. Geben Sie auf dem Laufwerk mit den Daten von EVB Viewer ({path}) Speicherplatz frei und versuchen Sie es erneut.',
+            finishedPdfWrite:
+                'EVB Viewer konnte die fertige PDF nicht speichern. Prüfen Sie den freien Speicherplatz und die Schreibrechte für {path} und versuchen Sie es erneut.',
             appFull:
                 'Der Datenträger, auf dem EVB Viewer seine Daten speichert, ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
             temporaryFull: 'Der Datenträger für temporäre Dateien ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',

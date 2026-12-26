@@ -1350,10 +1350,6 @@ export default {
         logsCopied: 'Registros copiados',
         logsCopyFailed: 'No se pudieron copiar los registros',
         keptTitle: 'El resultado del OCR está listo',
-        keptDiskFull:
-            'EVB Viewer necesita aproximadamente {size} de espacio libre en el disco donde se encuentra su carpeta de datos para aplicar el resultado del OCR. Libera espacio en ese disco e inténtalo de nuevo: {path}',
-        keptDiskFullUnknownSize:
-            'EVB Viewer necesita espacio libre en el disco donde se encuentra su carpeta de datos para aplicar el resultado del OCR. Libera espacio en ese disco e inténtalo de nuevo: {path}',
         keptUncertain:
             'La última escritura en el almacenamiento no terminó correctamente. Al reintentar se comprobará el estado en disco antes de aplicar.',
         keptClosingTitle: '¿Descartar el resultado del OCR para {name}?',
@@ -1921,10 +1917,6 @@ export default {
         }),
         discardPending: 'Descartar el resultado',
         keptTitle: 'El PDF combinado está listo',
-        keptDiskFull:
-            'EVB Viewer necesita aproximadamente {size} de espacio libre en el disco donde se encuentra su carpeta de datos para abrir el PDF combinado. Libera espacio en ese disco e inténtalo de nuevo: {path}',
-        keptDiskFullUnknownSize:
-            'EVB Viewer necesita espacio libre en el disco donde se encuentra su carpeta de datos para abrir el PDF combinado. Libera espacio en ese disco e inténtalo de nuevo: {path}',
         keptClosingTitle: '¿Descartar el PDF combinado?',
         keptClosingDescription: 'Al cerrar se descartará el PDF combinado terminado.',
         leaveWhileRunning: 'Cancela la combinación o espera a que termine.',
@@ -2550,6 +2542,10 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdf:
+                'El PDF terminado ocupa {size}. Libere espacio en el disco donde EVB Viewer guarda sus datos ({path}) y vuelva a intentarlo.',
+            finishedPdfWrite:
+                'EVB Viewer no pudo guardar el PDF terminado. Compruebe el espacio libre y los permisos de escritura en {path} y vuelva a intentarlo.',
             appFull: 'El disco donde EVB Viewer guarda sus datos está lleno. Libera espacio e inténtalo de nuevo.',
             temporaryFull: 'El disco para archivos temporales está lleno. Libera espacio e inténtalo de nuevo.',
         },

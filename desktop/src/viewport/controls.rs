@@ -1048,7 +1048,6 @@ impl Viewer {
                 || self.controls.picker
                 || self.converting()
                 || self.dialog_holds_close(cx)
-                || self.combine_kept_action_active()
                 || self.review_applying()
                 || cx.global::<Settings>().saving
                 || self.shared().is_some_and(|shared| {
@@ -1137,6 +1136,9 @@ impl Viewer {
     /// Whether the open dialog keeps its view open: it has work running, or it is itself the
     /// question of another close. Any other dialog closes with its view.
     fn dialog_holds_close(&self, cx: &App) -> bool {
+        if self.combine_kept_action_active() {
+            return true;
+        }
         let Some(dialog) = &self.controls.dialog else {
             return false;
         };
@@ -2881,7 +2883,14 @@ impl Viewer {
                 let close = if changes.only_jobs() { 1 } else { 2 };
                 if index == 1 && close != 1 && current {
                     // Save, then close: commit any open note draft first, then save before closing.
-                    let (scope, changes) = (*scope, changes.clone());
+                    let (scope, mut changes) = (*scope, changes.clone());
+                    // Saving the current edits does not save a held PDF. Ask about
+                    // that result separately once the Save has completed.
+                    changes.jobs.retain(|job| match job.kind {
+                        crate::workspace::close::JobKind::Ocr => !self.ocr_has_kept(cx),
+                        crate::workspace::close::JobKind::Combine => !self.combine_has_kept(),
+                        _ => true,
+                    });
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);
                     }

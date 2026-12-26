@@ -285,6 +285,17 @@ impl Strings {
         self.number_format().decimal
     }
 
+    /// Report the size of the finished PDF, not a guarantee of the space needed for adoption.
+    pub(crate) fn finished_pdf(&self, folder: &std::path::Path, bytes: Option<u64>) -> String {
+        let message = match bytes.filter(|&len| len > 0) {
+            Some(len) => self
+                .text("errors.disk.finishedPdf")
+                .replace("{size}", &self.format_bytes(len)),
+            None => self.text("errors.disk.finishedPdfWrite").to_owned(),
+        };
+        message.replace("{path}", &folder.display().to_string())
+    }
+
     /// What to do when the latest edits of `file` have no recovery copy.
     pub(crate) fn unprotected_edits(&self, error: &crate::engine::Error, file: String) -> String {
         let hint = NoticeText::FileName("errors.workspace.recoveryProtectionHint", file);
