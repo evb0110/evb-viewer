@@ -211,7 +211,7 @@ impl OutputDialog {
             Target::Print(_) => rows.extend([Row::Layout, Row::Orientation]),
             Target::File(Format::Png | Format::Jpeg | Format::Tiff) => rows.push(Row::Format),
         }
-        rows.extend([Row::Apply, Row::Cancel]);
+        rows.extend([Row::Cancel, Row::Apply]);
         rows
     }
 
@@ -657,6 +657,15 @@ impl Viewer {
         };
         self.rested = false;
         self.show_panel(Panel::Output(Box::new(dialog)), window, cx);
+        if let Some(Dialog {
+            panel: Panel::Output(dialog),
+            selected,
+            ..
+        }) = &mut self.controls.dialog
+            && let Some(index) = dialog.rows().iter().position(|row| *row == dialog.scope)
+        {
+            *selected = index;
+        }
         if is_djvu {
             self.start_djvu_info_load(cx);
         }
@@ -1741,14 +1750,10 @@ impl Viewer {
         // The footer cursor follows the existing output keyboard order.
         let cancel_label = d.caption(Row::Cancel, &s);
         let apply_label = d.caption(Row::Apply, &s);
-        let cancel_row_idx = rows.iter().position(|r| *r == Row::Cancel);
-        let apply_row_idx = rows.iter().position(|r| *r == Row::Apply);
-        let footer_selected = if cancel_row_idx == Some(dialog.selected) {
-            Some(0)
-        } else if apply_row_idx == Some(dialog.selected) {
-            Some(1)
-        } else {
-            None
+        let footer_selected = match active_row {
+            Some(Row::Cancel) => Some(0),
+            Some(Row::Apply) => Some(1),
+            _ => None,
         };
         let target_width = if print {
             tokens::PRINT_DIALOG_MAX_WIDTH
@@ -2223,7 +2228,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn print_opened_by_keyboard_enter_on_close_cue_dismisses_and_preserves_selection(
+    fn print_opened_by_keyboard_preserves_selection_and_keeps_close_reachable(
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("print-keyboard-close", cx);
@@ -2247,39 +2252,28 @@ mod tests {
                     panic!("print dialog should be open");
                 };
                 assert_eq!(dialog.scope, Row::Selected);
-                assert_eq!(*selected, 0);
+                assert_eq!(dialog.rows().get(*selected).copied(), Some(Row::Selected));
             });
         });
         cx.run_until_parked();
 
-        // Focus cue is on header Close at initial index 0: Enter must dismiss, not switch to All.
+        // Initial cursor starts on the active Selected scope: Enter keeps Selected, not All.
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         cx.read(|cx| {
-            assert!(
-                view.read(cx).controls.dialog.is_none(),
-                "Enter on the initial Close focus cue must dismiss Print"
-            );
+            let Some(Dialog {
+                panel: Panel::Output(dialog),
+                ..
+            }) = &view.read(cx).controls.dialog
+            else {
+                panic!("Print should stay open on Selected scope");
+            };
+            assert_eq!(dialog.scope, Row::Selected);
+            assert_eq!(dialog.selection, vec![2, 4]);
         });
 
-        // Reopening still offers the two selected pages; Tab moves to All and Enter selects All.
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.open_output(Action::Reader(Command::Print), window, cx);
-                let Some(Dialog {
-                    panel: Panel::Output(dialog),
-                    ..
-                }) = &viewer.controls.dialog
-                else {
-                    panic!("print dialog should reopen");
-                };
-                assert_eq!(dialog.scope, Row::Selected);
-                assert_eq!(dialog.selection, vec![2, 4]);
-            });
-        });
-        cx.run_until_parked();
-        cx.simulate_keystrokes("tab");
-        cx.simulate_keystrokes("enter");
+        // Stepping back twice lands on All and Enter selects All.
+        cx.simulate_keystrokes("shift-tab shift-tab enter");
         cx.run_until_parked();
         cx.read(|cx| {
             let Some(Dialog {
@@ -2291,6 +2285,97 @@ mod tests {
             };
             assert_eq!(dialog.scope, Row::All);
         });
+
+        // Shift+Tab from All reaches Close and Enter dismisses the dialog.
+        cx.simulate_keystrokes("shift-tab enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(
+                view.read(cx).controls.dialog.is_none(),
+                "Enter on Close must dismiss Print"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn print_dialog_opens_without_close_button_focus_ring(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("print-no-close-ring", cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        // Simulate keyboard input so `window.last_input_was_keyboard()` is true
+        // (matching opening Print via Ctrl+P / Cmd+P).
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_output(Action::Reader(Command::Print), window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let close = cx
+            .debug_bounds("dialog-close")
+            .expect("dialog close button");
+        cx.update(|window, cx| {
+            let dialog = view
+                .read(cx)
+                .controls
+                .dialog
+                .as_ref()
+                .expect("Print dialog must open");
+            let Panel::Output(output) = &dialog.panel else {
+                panic!("expected Print output dialog");
+            };
+            let rows = output.rows();
+            assert_ne!(
+                rows.get(dialog.selected).copied(),
+                Some(Row::Close),
+                "Print dialog must not start with focus on the Close (X) button"
+            );
+            let scale = window.scale_factor();
+            let close_scaled = close.scale(scale);
+            assert!(
+                !window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.bounds == close_scaled),
+                "Print dialog Close button must not draw a focus border on open"
+            );
+        });
+
+        // Close remains keyboard-reachable via Shift+Tab and activates on Enter.
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| {
+            let dialog = view
+                .read(cx)
+                .controls
+                .dialog
+                .as_ref()
+                .expect("Print dialog still open");
+            let Panel::Output(output) = &dialog.panel else {
+                panic!("expected Print output dialog");
+            };
+            assert_eq!(
+                output.rows().get(dialog.selected).copied(),
+                Some(Row::Close)
+            );
+            let scale = window.scale_factor();
+            let close_scaled = close.scale(scale);
+            assert!(
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.bounds == close_scaled),
+                "Close button must show a focus border once moved to by keyboard"
+            );
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| assert!(view.read(cx).controls.dialog.is_none()));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2743,6 +2828,138 @@ mod tests {
             frames[0].iter().all(|&seen| seen) && frames.last().unwrap().iter().all(|&seen| seen),
             "expected DjVu Convert metadata and bookmark controls present across every frame: {frames:?}"
         );
+        *TEST_DJVU_HOOKS.lock().unwrap() = None;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn output_dialog_tab_order_accessibility_and_djvu_initial_focus(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("output-a11y-order-djvu", cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+
+        // Open Print WITHOUT prior keyboard input (`last_input_was_keyboard() == false`).
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_output(Action::Reader(Command::Print), window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let dialog = view
+                .read(cx)
+                .controls
+                .dialog
+                .as_ref()
+                .expect("Print dialog open");
+            let Panel::Output(output) = &dialog.panel else {
+                panic!("expected Print output dialog");
+            };
+            let rows = output.rows();
+            assert_eq!(
+                rows.first().copied(),
+                Some(Row::Close),
+                "DOM/Tab order must start with Row::Close: {rows:?}"
+            );
+            assert_eq!(
+                &rows[rows.len() - 2..],
+                &[Row::Cancel, Row::Apply],
+                "Footer Tab order must match DOM order [Cancel, Apply]: {rows:?}"
+            );
+            assert_eq!(
+                rows.get(dialog.selected).copied(),
+                Some(Row::All),
+                "Print dialog must start on active scope Row::All"
+            );
+            // Semantic aria_active_descendant must still be reported on non-keyboard open.
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let active_id = tree["active_descendant_focus"]
+                .as_str()
+                .expect("non-keyboard open must still report active_descendant_focus");
+            let active_node = &tree["nodes"][active_id];
+            assert_eq!(
+                active_node["aria"]["role"], "RadioButton",
+                "initial active descendant should be the All pages radio: {active_node}"
+            );
+        });
+
+        // Shift+Tab from All lands on Close and exposes aria_active_descendant on dialog-close.
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let active_id = tree["active_descendant_focus"]
+                .as_str()
+                .expect("dialog-close must report active_descendant_focus when active");
+            let active_node = &tree["nodes"][active_id];
+            assert_eq!(active_node["aria"]["role"], "Button");
+            assert_eq!(active_node["aria"]["label"], "Close");
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // DjVu Convert must start on Row::All (not invisible Row::Conversion) and Enter must not
+        // silently cycle conversion presets.
+        let _djvu_guard = TEST_DJVU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        *TEST_DJVU_HOOKS.lock().unwrap() = Some(TestDjvuHooks {
+            info_loader: Some(Box::new(|| {
+                Ok(DjvuConvertInfo {
+                    page_count: 10,
+                    source_dpi: 300,
+                    has_bookmarks: true,
+                    page_sizes: None,
+                })
+            })),
+            estimate_loader: None,
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_output(Action::ConvertDjvu, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let dialog = view
+                .read(cx)
+                .controls
+                .dialog
+                .as_ref()
+                .expect("DjVu Convert dialog open");
+            let Panel::Output(output) = &dialog.panel else {
+                panic!("expected DjVu Convert dialog");
+            };
+            assert_eq!(
+                output.rows().get(dialog.selected).copied(),
+                Some(Row::All),
+                "DjVu Convert must start on Row::All, not invisible Row::Conversion"
+            );
+            assert_eq!(output.conversion, Conversion::CompactBalanced);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let dialog = view
+                .read(cx)
+                .controls
+                .dialog
+                .as_ref()
+                .expect("DjVu Convert stays open on Row::All Enter");
+            let Panel::Output(output) = &dialog.panel else {
+                panic!("expected DjVu Convert dialog");
+            };
+            assert_eq!(
+                output.conversion,
+                Conversion::CompactBalanced,
+                "pressing Enter immediately after opening DjVu Convert must not mutate conversion preset"
+            );
+        });
         *TEST_DJVU_HOOKS.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(dir);
     }

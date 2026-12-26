@@ -229,6 +229,9 @@ pub(crate) enum PdfAnnotationParseEntry {
 pub(crate) struct AnnotationParseScan {
     pub(crate) page_count: u64,
     pub(crate) entry_count: u64,
+    /// `N G R` references of parsed non-foreign parent annotations whose reply
+    /// thread contains a locked reply or a reply with unreadable `/F` flags.
+    pub(crate) locked_reply_parents: Vec<String>,
     pub(crate) unreadable_pages: Vec<u64>,
 }
 
@@ -245,6 +248,17 @@ pub(crate) enum TolerantPageSlot {
 pub(crate) fn for_each_tolerant_page(
     document: &impl PdfObjectSource,
     mut visit: impl FnMut(u64, TolerantPageSlot) -> Result<()>,
+) -> Result<u64> {
+    for_each_tolerant_page_with_state(document, |page_index, slot, _| visit(page_index, slot))
+}
+
+fn for_each_tolerant_page_with_state(
+    document: &impl PdfObjectSource,
+    mut visit: impl FnMut(
+        u64,
+        TolerantPageSlot,
+        Option<crate::page_geometry::PageTreeInheritedState>,
+    ) -> Result<()>,
 ) -> Result<u64> {
     let catalog = document.dictionary(document.root_id()?)?;
     let root_pages_id = catalog
@@ -269,29 +283,41 @@ pub(crate) fn for_each_tolerant_page(
 
     let mut uncertain = false;
     let mut visited = HashSet::from([root_pages_id]);
-    let mut stack: Vec<(&[Object], usize)> = vec![(root_kids.as_slice(), 0)];
+    let root_state = crate::page_geometry::PageTreeInheritedState::root(document, root_pages_id);
+    let mut stack: Vec<(
+        ObjectId,
+        &[Object],
+        usize,
+        crate::page_geometry::PageTreeInheritedState,
+    )> = vec![(root_pages_id, root_kids.as_slice(), 0, root_state)];
     let mut page_index = 0_u64;
 
     let emit_unreadable_span = |count: u64,
                                 page_index: &mut u64,
-                                visit: &mut dyn FnMut(u64, TolerantPageSlot) -> Result<()>|
+                                visit: &mut dyn FnMut(
+        u64,
+        TolerantPageSlot,
+        Option<crate::page_geometry::PageTreeInheritedState>,
+    ) -> Result<()>|
      -> Result<()> {
         for _ in 0..count {
             let next_total = page_index
                 .checked_add(1)
                 .ok_or("PDF annotation parse page index overflow")?;
             check_page_count_ceiling(usize::try_from(next_total).unwrap_or(usize::MAX))?;
-            visit(*page_index, TolerantPageSlot::Unreadable)?;
+            visit(*page_index, TolerantPageSlot::Unreadable, None)?;
             *page_index = next_total;
         }
         Ok(())
     };
 
-    while let Some((kids, next)) = stack.last_mut() {
+    while let Some((parent_id, kids, next, parent_state)) = stack.last_mut() {
         if *next >= kids.len() {
             stack.pop();
             continue;
         }
+        let parent_id = *parent_id;
+        let parent_state = *parent_state;
         let kid = &kids[*next];
         *next += 1;
         let Ok(kid_id) = kid.as_reference() else {
@@ -320,7 +346,12 @@ pub(crate) fn for_each_tolerant_page(
                     .checked_add(1)
                     .ok_or("PDF annotation parse page index overflow")?;
                 check_page_count_ceiling(usize::try_from(next_total).unwrap_or(usize::MAX))?;
-                visit(page_index, TolerantPageSlot::Readable(kid_id))?;
+                let page_state = parent_state.advance(document, Some(parent_id), kid_id, None);
+                visit(
+                    page_index,
+                    TolerantPageSlot::Readable(kid_id),
+                    Some(page_state),
+                )?;
                 page_index = next_total;
             }
             Some(b"Pages") => {
@@ -339,7 +370,8 @@ pub(crate) fn for_each_tolerant_page(
                     })
                     .flatten();
                 if let Some(child_kids) = kids_array {
-                    stack.push((child_kids.as_slice(), 0));
+                    let child_state = parent_state.advance(document, Some(parent_id), kid_id, None);
+                    stack.push((kid_id, child_kids.as_slice(), 0, child_state));
                 } else {
                     uncertain = true;
                     emit_unreadable_span(
@@ -412,15 +444,31 @@ fn prepare_annotation_parse_scan(
     };
     let mut unreadable_annotations = HashSet::new();
     let mut relationship_count = 0usize;
+    let mut geometry_cache = crate::page_geometry::PageGeometryCache::default();
 
-    let mut visit_page = |page_index: u64, slot: TolerantPageSlot| -> Result<()> {
+    let mut visit_page = |page_index: u64,
+                          slot: TolerantPageSlot,
+                          state: Option<crate::page_geometry::PageTreeInheritedState>|
+     -> Result<()> {
         let TolerantPageSlot::Readable(page_id) = slot else {
             unreadable_pages.insert(page_index);
             return Ok(());
         };
+        let (page_view_res, page_rotation_res) = match state {
+            Some(state) => (
+                geometry_cache
+                    .resolve_page_boxes(document, page_id, state)
+                    .map(|(_, _, view)| view),
+                geometry_cache.resolve_rotation(document, page_id, state, false),
+            ),
+            None => (
+                resolve_page_view(document, page_id),
+                resolve_page_rotation(document, page_id),
+            ),
+        };
         let (Ok(page_view), Ok(page_rotation), Ok(annots)) = (
-            resolve_page_view(document, page_id),
-            resolve_page_rotation(document, page_id),
+            page_view_res,
+            page_rotation_res,
             document
                 .dictionary(page_id)
                 .and_then(|page| page_annotation_array(document, page)),
@@ -503,11 +551,15 @@ fn prepare_annotation_parse_scan(
     let page_count = match scope {
         Some(located) => {
             for (&page_index, &page_id) in &located.ids {
-                visit_page(u64::from(page_index), TolerantPageSlot::Readable(page_id))?;
+                visit_page(
+                    u64::from(page_index),
+                    TolerantPageSlot::Readable(page_id),
+                    None,
+                )?;
             }
             u64::from(located.count)
         }
-        None => for_each_tolerant_page(document, visit_page)?,
+        None => for_each_tolerant_page_with_state(document, visit_page)?,
     };
 
     // The header precedes the streamed entries. Verify indexed replies before
@@ -542,6 +594,7 @@ where
         mut unreadable_pages,
     } = prepared;
     let mut entry_count = 0_u64;
+    let mut locked_reply_parents = Vec::new();
     let mut existing_names = HashSet::new();
     // One document scan shares the existing raw graph cap (hex output is twice that size).
     let mut remaining_recovery_bytes = MAX_RECOVERY_BYTES;
@@ -565,6 +618,7 @@ where
             page,
             &mut emit,
             &mut entry_count,
+            &mut locked_reply_parents,
             &mut existing_names,
             &relationship_index,
             &unreadable_annotations,
@@ -583,6 +637,7 @@ where
     Ok(AnnotationParseScan {
         page_count,
         entry_count,
+        locked_reply_parents,
         unreadable_pages: unreadable_pages.into_iter().collect(),
     })
 }
@@ -780,7 +835,7 @@ pub(crate) fn write_annotation_parse_from_source<S: ByteSource>(
     modified_at: &str,
     pages: Option<&[u32]>,
     mut write_chunk: impl FnMut(&[u8]) -> Result<()>,
-) -> Result<u32> {
+) -> Result<(u32, Vec<String>)> {
     let indexes = pages.map(|pages| {
         pages
             .iter()
@@ -811,8 +866,9 @@ pub(crate) fn write_annotation_parse_from_source<S: ByteSource>(
             Ok(())
         },
     )?;
-    u32::try_from(scan.page_count)
-        .map_err(|_| "PDF page count exceeds the WASM response range".into())
+    let page_count = u32::try_from(scan.page_count)
+        .map_err(|_| "PDF page count exceeds the WASM response range")?;
+    Ok((page_count, scan.locked_reply_parents))
 }
 
 #[cfg(test)]
@@ -908,6 +964,7 @@ fn scan_page_annotations<F>(
     page: &ReadablePage,
     on_entry: &mut F,
     entry_count: &mut u64,
+    locked_reply_parents: &mut Vec<String>,
     existing_names: &mut HashSet<String>,
     relationship_index: &ParsedRelationshipIndex,
     unreadable_annotations: &HashSet<ObjectId>,
@@ -1100,6 +1157,7 @@ where
         let mut reply_refs = BTreeMap::new();
         let mut reply_canonical_ids = Vec::new();
         let mut unreadable_replies = Vec::new();
+        let mut has_locked_reply = false;
         let replies = if entry.is_ok() {
             parse_replies(
                 document,
@@ -1108,6 +1166,7 @@ where
                 &mut reply_refs,
                 &mut reply_canonical_ids,
                 &mut unreadable_replies,
+                &mut has_locked_reply,
                 unreadable_pages,
             )?
         } else {
@@ -1135,6 +1194,10 @@ where
         });
         match entry {
             Ok(parsed_entry) => {
+                if has_locked_reply && !matches!(parsed_entry, PdfAnnotationParseEntry::Foreign(_))
+                {
+                    locked_reply_parents.push(format!("{} {} R", object_id.0, object_id.1));
+                }
                 // Only after the parent succeeds (parse, reply cap, and recovery),
                 // emit individual unreadable replies and mark the thread visited.
                 for (reply_id, reply_page_index, reason) in unreadable_replies {
@@ -2083,6 +2146,17 @@ fn annotation_is_hidden(
     Ok(read_optional(document, dict, b"F", Object::as_i64)?.unwrap_or(0) & (2 | 32) != 0)
 }
 
+pub(crate) fn annotation_is_locked(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+) -> std::result::Result<bool, String> {
+    let flags = read_optional(document, dict, b"F", Object::as_i64)?.unwrap_or(0);
+    if flags < 0 {
+        return Err("Annotation /F flags must be non-negative".to_string());
+    }
+    Ok(flags & (64 | 128 | 512) != 0)
+}
+
 pub(crate) fn annotation_is_restricted(
     document: &impl PdfObjectSource,
     dict: &Dictionary,
@@ -2199,6 +2273,7 @@ pub(crate) fn parsed_annotation_subtype(subtype: &str) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_replies(
     document: &impl PdfObjectSource,
     parent_canonical_id: ObjectId,
@@ -2206,6 +2281,7 @@ fn parse_replies(
     reply_refs: &mut BTreeMap<ObjectId, u64>,
     reply_canonical_ids: &mut Vec<ObjectId>,
     unreadable_replies: &mut Vec<(ObjectId, u64, String)>,
+    has_locked_reply: &mut bool,
     unreadable_pages: &mut BTreeSet<u64>,
 ) -> Result<std::result::Result<Vec<PdfAnnotationParseReply>, String>> {
     let mut replies = Vec::new();
@@ -2240,7 +2316,12 @@ fn parse_replies(
                 "Annotation reply chain exceeds the admission ceiling".to_string()
             ));
         }
+        let locked = annotation_is_locked(document, dict);
+        if !matches!(locked, Ok(false)) {
+            *has_locked_reply = true;
+        }
         let reply: std::result::Result<_, String> = (|| {
+            let _ = locked?;
             Ok(PdfAnnotationParseReply {
                 object_number: u64::from(reply_id.0),
                 generation_number: u64::from(reply_id.1),
@@ -2255,7 +2336,9 @@ fn parse_replies(
         })();
         match reply {
             Ok(reply) => replies.push(reply),
-            Err(reason) => unreadable_replies.push((reply_id, page_index, reason)),
+            Err(reason) => {
+                unreadable_replies.push((reply_id, page_index, reason));
+            }
         }
         if let Some(children) = relationship_index.reply_children.get(&canonical_reply_id) {
             pending.extend(children.iter().copied());

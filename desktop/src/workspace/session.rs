@@ -1209,7 +1209,7 @@ pub(crate) fn save_log_for_period(
     });
 }
 
-pub(super) fn activate_if_inactive(window: &gpui::Window) {
+pub(crate) fn activate_if_inactive(window: &gpui::Window) {
     if !window.is_window_active() {
         window.activate_window();
     }
@@ -1640,16 +1640,17 @@ pub(crate) fn open_prepared_in(
 /// An image opened as a document (M18): the engine makes a PDF of it, which opens as a new unsaved
 /// document that Save offers to write as `<stem>.pdf` beside the image, as BASE opens one.
 pub fn open_image(path: PathBuf, cx: &mut App) {
-    open_image_in(path, None, cx);
+    open_image_in(path, None, false, cx);
 }
 
 pub(crate) fn open_image_in(
     path: PathBuf,
     target: Option<crate::application::OpenTarget>,
+    external: bool,
     cx: &mut App,
 ) {
     let Some(store) = cx.global::<Session>().store.clone() else {
-        show_error_in("errors.file.open", Some(path), target, cx);
+        show_error_with_reason("errors.file.open", Some(path), None, target, external, cx);
         return;
     };
     let (reporter, events) = combine_progress::reports(cx.background_executor().clone());
@@ -1672,7 +1673,7 @@ pub(crate) fn open_image_in(
             reporter.done(made);
         })
         .detach();
-    follow_image(path, target, stop, events, cx);
+    follow_image(path, target, external, stop, events, cx);
 }
 
 /// An image that is still being read after this long says so.
@@ -1684,6 +1685,7 @@ type ImageRan = Ran<Result<(PilotEdit, PathBuf), Option<Error>>>;
 fn follow_image(
     path: PathBuf,
     mut target: Option<crate::application::OpenTarget>,
+    external: bool,
     stop: Stop,
     events: impl Stream<Item = ImageRan> + Unpin + 'static,
     cx: &mut App,
@@ -1778,7 +1780,9 @@ fn follow_image(
                     ));
                     log(json!({"event": "open-failed", "error": error.code}), cx);
                     let key = crate::application::open_error_key(&error.code, Some(&path));
-                    show_error_with_reason(key, Some(path), Some(error), target, cx);
+                    with_front_window(cx, move |cx| {
+                        show_error_with_reason(key, Some(path), Some(error), target, external, cx)
+                    });
                 }
             }
         });
@@ -1862,7 +1866,7 @@ pub(crate) fn show_error_in(
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
-    show_error_with_reason(key, path, None, target, cx);
+    show_error_with_reason(key, path, None, target, false, cx);
 }
 
 pub(crate) fn show_error_with_reason(
@@ -1870,14 +1874,25 @@ pub(crate) fn show_error_with_reason(
     path: Option<PathBuf>,
     reason: Option<Error>,
     target: Option<crate::application::OpenTarget>,
+    external: bool,
     cx: &mut App,
 ) {
     // macOS runs on without windows, and a file can fail to open then.
     with_front_window(cx, move |cx| {
         let (handle, target_pane) = target_window(target.as_ref(), cx);
         if let Some(handle) = handle {
-            let _ = handle.update(cx, |workspace, _, cx| {
-                workspace.open_error_with_reason(key, path, reason, target_pane.as_deref(), cx)
+            let _ = handle.update(cx, |workspace, window, cx| {
+                if external {
+                    activate_if_inactive(window);
+                }
+                workspace.open_error_with_reason(
+                    key,
+                    path,
+                    reason,
+                    target_pane.as_deref(),
+                    external,
+                    cx,
+                )
             });
         }
     });
@@ -1903,6 +1918,20 @@ fn offer_recent_restore(can: bool, cx: &mut App) {
 /// Adds a user-visible notice to the front workspace window, if one is open.
 pub fn add_notice(notice: String, cx: &mut App) {
     add_error_notice(notice, None, cx);
+}
+
+/// Adds a user-visible notice for an external activation to the front workspace window,
+/// bringing it forward and pausing its countdown while the window remains inactive.
+pub(crate) fn add_external_notice(notice: String, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    if let Some(handle) = front(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            activate_if_inactive(window);
+            workspace.add_external_notice(notice, cx);
+        });
+    }
 }
 
 /// Adds a notice that stays in the front workspace window until it is dismissed.

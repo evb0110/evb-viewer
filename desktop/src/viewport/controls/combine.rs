@@ -166,6 +166,9 @@ pub(in crate::viewport) struct CombinePage {
     next_id: u64,
     /// Process-unique page/queue generation so closed or cleared pages never affect new rows.
     generation: u64,
+    /// Unknown endings need a header read. Keep batches in drop order; dropping
+    /// the page or clearing the list cancels delivery of the whole chain.
+    probing: Option<(usize, gpui::Task<()>)>,
     match_widths: bool,
     /// The active run, where it is, and its supervisor owner id (for Task Manager).
     running: Option<(Stop, Progress, jobs::OwnerId)>,
@@ -269,6 +272,29 @@ fn probe_error_key(path: &Path, code: &str) -> &'static str {
     }
 }
 
+fn prepare(paths: Vec<PathBuf>) -> Vec<Option<CombineFile>> {
+    paths
+        .into_iter()
+        .map(|path| {
+            let meta = std::fs::metadata(&path).ok()?;
+            let size = meta.len();
+            if !meta.is_file() || size == 0 {
+                return None;
+            }
+            let format = crate::application::format(&path)?;
+            Some(CombineFile {
+                id: 0,
+                is_image: combine::image_format(format),
+                name: path.file_name()?.to_string_lossy().into_owned(),
+                path,
+                size: Some(size),
+                probe: ProbeState::Reading,
+                sent: false,
+            })
+        })
+        .collect()
+}
+
 impl CombinePage {
     #[cfg(test)]
     pub(super) fn list_overflow(&self) -> gpui::Pixels {
@@ -280,6 +306,7 @@ impl CombinePage {
             files: Vec::new(),
             next_id: 1,
             generation: next_combine_generation(),
+            probing: None,
             match_widths: true,
             running: None,
             probe_reply: None,
@@ -476,7 +503,7 @@ impl CombinePage {
         });
     }
 
-    /// Adds supported files to the queue without touching the filesystem on the UI thread.
+    /// Adds files with known endings to the queue without touching the filesystem on the UI thread.
     /// File size and page counts are read off-thread by the shared Combine background reader.
     pub(super) fn add_paths(&mut self, paths: Vec<PathBuf>, strings: &Strings) -> usize {
         if self.is_busy() {
@@ -484,11 +511,31 @@ impl CombinePage {
         }
         let mut skipped = 0usize;
         for path in paths {
-            if !combine::combinable(&path) {
+            if crate::application::ending(&path).is_none() {
                 skipped += 1;
                 continue;
             }
             self.append(path, None);
+        }
+        self.skipped = skipped;
+        if skipped > 0 {
+            self.set_notice(strings.count("combinePdf.unsupportedFiles", skipped), false);
+        }
+        skipped
+    }
+
+    /// Adds files whose format and size were already read off the UI thread.
+    fn add_prepared(&mut self, paths: Vec<Option<CombineFile>>, strings: &Strings) -> usize {
+        if self.is_busy() {
+            return 0;
+        }
+        self.reordered &= !self.files.is_empty();
+        let skipped = paths.iter().filter(|file| file.is_none()).count();
+        for mut file in paths.into_iter().flatten() {
+            file.id = self.next_id;
+            self.next_id += 1;
+            self.files.push(file);
+            self.selected.get_or_insert(0);
         }
         self.skipped = skipped;
         if skipped > 0 {
@@ -526,6 +573,13 @@ impl CombinePage {
         let additions = self.add_paths(paths, strings);
         self.sort_sent(before);
         additions
+    }
+
+    fn add_sent_prepared(&mut self, paths: Vec<Option<CombineFile>>, strings: &Strings) -> usize {
+        let before = self.files.len();
+        let skipped = self.add_prepared(paths, strings);
+        self.sort_sent(before);
+        skipped
     }
 
     fn sort_sent(&mut self, before: usize) {
@@ -570,6 +624,7 @@ impl CombinePage {
         if self.is_busy() {
             return false;
         }
+        self.probing = None;
         self.stop_probes();
         self.files.clear();
         self.selected = None;
@@ -650,7 +705,7 @@ impl Viewer {
         self.controls
             .combine_page
             .as_ref()
-            .is_some_and(CombinePage::is_busy)
+            .is_some_and(|page| page.is_busy() || page.probing.is_some())
     }
 
     /// The combining (or finished result kept on full disk) that ends with this view.
@@ -756,7 +811,12 @@ impl Viewer {
     }
 
     pub(super) fn close_combine_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.combine_busy() {
+        if self
+            .controls
+            .combine_page
+            .as_ref()
+            .is_some_and(CombinePage::is_busy)
+        {
             return;
         }
         if self.controls.combine_page.take().is_some() {
@@ -770,7 +830,7 @@ impl Viewer {
         paths: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        self.combine_add(paths, CombinePage::add_paths, cx);
+        self.combine_add(paths, false, cx);
     }
 
     pub(crate) fn combine_file_size(path: &Path) -> Option<u64> {
@@ -801,37 +861,84 @@ impl Viewer {
 
     /// Files from outside the app: `CombinePage::add_sent`.
     pub(crate) fn combine_add_sent(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.combine_add(paths, CombinePage::add_sent, cx);
+        self.combine_add(paths, true, cx);
     }
 
-    fn combine_add(
-        &mut self,
-        paths: Vec<PathBuf>,
-        add: fn(&mut CombinePage, Vec<PathBuf>, &Strings) -> usize,
-        cx: &mut Context<Self>,
-    ) {
-        let strings = cx.global::<Settings>().active.strings.clone();
-        let (skipped, to_probe) = match self.controls.combine_page.as_mut() {
-            Some(page) => {
-                let first_new_id = page.next_id;
-                let skipped = add(page, paths, &strings);
-                let to_probe: Vec<(u64, PathBuf)> = page
-                    .files
-                    .iter()
-                    .filter(|file| {
-                        file.id >= first_new_id && matches!(file.probe, ProbeState::Reading)
-                    })
-                    .map(|file| (file.id, file.path.clone()))
-                    .collect();
-                (skipped, to_probe)
-            }
-            None => (0, Vec::new()),
+    fn combine_add(&mut self, paths: Vec<PathBuf>, sent: bool, cx: &mut Context<Self>) {
+        let Some(page) = self.controls.combine_page.as_mut() else {
+            return;
         };
-        if !to_probe.is_empty() {
-            self.enqueue_combine_probes(to_probe, cx);
+        if page.is_busy() {
+            return;
         }
-        self.record(json!({"event": "combine-files", "skipped": skipped}));
-        cx.notify();
+        if page.probing.is_none()
+            && paths
+                .iter()
+                .all(|path| crate::application::ending(path).is_some())
+        {
+            let strings = cx.global::<Settings>().active.strings.clone();
+            let first_new_id = page.next_id;
+            let skipped = if sent {
+                page.add_sent(paths, &strings)
+            } else {
+                page.add_paths(paths, &strings)
+            };
+            let to_probe: Vec<(u64, PathBuf)> = page
+                .files
+                .iter()
+                .filter(|file| file.id >= first_new_id && matches!(file.probe, ProbeState::Reading))
+                .map(|file| (file.id, file.path.clone()))
+                .collect();
+            if !to_probe.is_empty() {
+                self.enqueue_combine_probes(to_probe, cx);
+            }
+            self.record(json!({"event": "combine-files", "skipped": skipped}));
+            cx.notify();
+        } else {
+            let previous = page.probing.take();
+            let batch = previous.as_ref().map_or(1, |(id, _)| id + 1);
+            let work = cx
+                .background_executor()
+                .spawn(async move { prepare(paths) });
+            page.probing = Some((
+                batch,
+                cx.spawn(async move |this, cx| {
+                    if let Some((_, task)) = previous {
+                        task.await;
+                    }
+                    let files = work.await;
+                    let _ = this.update(cx, |viewer, cx| {
+                        let Some(page) = viewer.controls.combine_page.as_mut() else {
+                            return;
+                        };
+                        if page.probing.as_ref().is_some_and(|(id, _)| *id == batch) {
+                            page.probing = None;
+                        }
+                        let strings = cx.global::<Settings>().active.strings.clone();
+                        let first_new_id = page.next_id;
+                        let skipped = if sent {
+                            page.add_sent_prepared(files, &strings)
+                        } else {
+                            page.add_prepared(files, &strings)
+                        };
+                        let to_probe: Vec<(u64, PathBuf)> = page
+                            .files
+                            .iter()
+                            .filter(|file| {
+                                file.id >= first_new_id && matches!(file.probe, ProbeState::Reading)
+                            })
+                            .map(|file| (file.id, file.path.clone()))
+                            .collect();
+                        if !to_probe.is_empty() {
+                            viewer.enqueue_combine_probes(to_probe, cx);
+                        }
+                        viewer.record(json!({"event": "combine-files", "skipped": skipped}));
+                        cx.notify();
+                    });
+                }),
+            ));
+            cx.notify();
+        }
     }
 
     fn resume_combine_probes(&mut self, cx: &mut Context<Self>) {
@@ -969,6 +1076,13 @@ impl Viewer {
         Some(item)
     }
 
+    /// Ends a held row drag; the files keep their order.
+    pub(in crate::viewport) fn cancel_combine_drag(&mut self) {
+        if let Some(page) = self.controls.combine_page.as_mut() {
+            page.drag_from = None;
+        }
+    }
+
     pub(super) fn combine_key(
         &mut self,
         event: &KeyDownEvent,
@@ -1082,7 +1196,11 @@ impl Viewer {
             return;
         }
         if let Some(page) = self.controls.combine_page.as_mut() {
-            if page.is_busy() || page.files.is_empty() || page.has_failed_files() {
+            if page.is_busy()
+                || page.probing.is_some()
+                || page.files.is_empty()
+                || page.has_failed_files()
+            {
                 return;
             }
         } else {
@@ -2649,7 +2767,7 @@ impl Viewer {
                 // `combine-progress` owns the single combining progress mark; keep the disabled button static.
                 .children(icon_svg("ph:stack-plus", 15.0 * scale, primary_fg))
                 .child(primary_label);
-            if locked || has_failed {
+            if locked || has_failed || page.probing.is_some() {
                 primary_btn = primary_btn
                     .opacity(tokens::OPACITY_DISABLED)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
@@ -2957,11 +3075,11 @@ mod tests {
         std::fs::write(&second, b"synthetic PDF").unwrap();
         let strings = Strings::default();
         let mut page = CombinePage::new();
-        page.add_paths(vec![first.clone(), second], &strings);
+        page.add_prepared(prepare(vec![first.clone(), second]), &strings);
         let stop = Stop::default();
         page.running = Some((stop.clone(), Progress::new(2), 0));
         assert!(page.is_busy());
-        page.add_paths(vec![first], &strings);
+        page.add_prepared(prepare(vec![first]), &strings);
         assert!(!page.move_file(0, 1, &strings));
         assert!(!page.clear_files());
         assert!(!page.remove_file(0));
@@ -2985,12 +3103,12 @@ mod tests {
         };
         let strings = Strings::default();
         let mut page = CombinePage::new();
-        page.add_sent(file("scan 10.png"), &strings);
-        page.add_paths(file("cover.pdf"), &strings);
-        page.add_sent(file("scan 2.png"), &strings);
+        page.add_sent_prepared(prepare(file("scan 10.png")), &strings);
+        page.add_prepared(prepare(file("cover.pdf")), &strings);
+        page.add_sent_prepared(prepare(file("scan 2.png")), &strings);
         page.drag_from = Some(0);
-        page.add_sent(file("Scan 1.png"), &strings);
-        page.add_sent(file("scan.png"), &strings);
+        page.add_sent_prepared(prepare(file("Scan 1.png")), &strings);
+        page.add_sent_prepared(prepare(file("scan.png")), &strings);
         assert_eq!(
             page.file_names(),
             [
@@ -3006,13 +3124,13 @@ mod tests {
         assert_eq!(page.drag_from, Some(3), "the same file is dragged");
 
         assert!(page.move_file(4, 0, &strings));
-        page.add_sent(file("scan 3.png"), &strings);
+        page.add_sent_prepared(prepare(file("scan 3.png")), &strings);
         assert_eq!(page.files[0].name, "scan 10.png");
         assert_eq!(page.files[5].name, "scan 3.png");
 
         assert!(page.clear_files());
-        page.add_sent(file("b.png"), &strings);
-        page.add_sent(file("a.png"), &strings);
+        page.add_sent_prepared(prepare(file("b.png")), &strings);
+        page.add_sent_prepared(prepare(file("a.png")), &strings);
         assert_eq!(page.file_names(), ["a.png", "b.png"]);
     }
 
@@ -3026,11 +3144,11 @@ mod tests {
         };
         let strings = Strings::default();
         let mut page = CombinePage::new();
-        page.add_sent(file("a.png"), &strings);
-        page.add_sent(file("b.png"), &strings);
+        page.add_sent_prepared(prepare(file("a.png")), &strings);
+        page.add_sent_prepared(prepare(file("b.png")), &strings);
         assert!(page.move_file(1, 0, &strings));
         let mut moved = page.moved();
-        moved.add_sent(file("c.png"), &strings);
+        moved.add_sent_prepared(prepare(file("c.png")), &strings);
         assert_eq!(moved.file_names(), ["b.png", "a.png", "c.png"]);
     }
 
@@ -3256,6 +3374,31 @@ mod tests {
             let notice = page.notice.as_ref().unwrap();
             assert!(notice.error_id.is_some() && notice.detail.is_some());
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn unnamed_files_keep_drop_order_and_clear_cancels_pending_additions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-unnamed", cx);
+        let photo = dir.join("photo");
+        let document = dir.join("next.pdf");
+        std::fs::write(&photo, b"\xff\xd8\xff\xe0").unwrap();
+        std::fs::write(&document, b"%PDF-1.7").unwrap();
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.open_combine_page(window, cx);
+            viewer.combine_add_paths(vec![photo.clone()], cx);
+            viewer.combine_add_paths(vec![document], cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |viewer, cx| {
+            assert_eq!(viewer.combine_names_for_test(), ["photo", "next.pdf"]);
+            viewer.combine_add_paths(vec![photo], cx);
+            assert!(viewer.controls.combine_page.as_mut().unwrap().clear_files());
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |viewer, _| viewer.combine_names_for_test().is_empty()));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3672,6 +3815,19 @@ mod tests {
             let page = view.read(cx).controls.combine_page.as_ref().unwrap();
             assert_eq!(page.file_names(), vec!["a.pdf", "b.pdf", "c.pdf"]);
             assert_eq!(page.selected, Some(2));
+        });
+
+        // Nor after a drag that the window's deactivation ended.
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_mouse_down(drag0, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(row2, MouseButton::Left, gpui::Modifiers::none());
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_click(row2, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let page = view.read(cx).controls.combine_page.as_ref().unwrap();
+            assert_eq!(page.file_names(), vec!["a.pdf", "b.pdf", "c.pdf"]);
         });
 
         // Normal drag-and-drop inside the list still reorders row 0 -> 2.
@@ -5707,7 +5863,7 @@ mod tests {
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while view.read_with(cx, |viewer, _| viewer.combine_running()) {
-            cx.background_executor()
+            cx.executor()
                 .advance_clock(std::time::Duration::from_millis(100));
             cx.run_until_parked();
             assert!(
@@ -5766,7 +5922,7 @@ mod tests {
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while view.read_with(cx, |viewer, _| viewer.combine_running()) {
-            cx.background_executor()
+            cx.executor()
                 .advance_clock(std::time::Duration::from_millis(100));
             cx.run_until_parked();
             assert!(

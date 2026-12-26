@@ -1611,7 +1611,7 @@ impl PilotEdit {
     /// Reads the annotations the bytes at `path` hold; runs the engine, so call it on a worker.
     #[allow(dead_code)]
     pub fn read_annotations(path: &Path) -> Result<Vec<Entity>, Error> {
-        kinds::read(path, &Stop::default())
+        kinds::read_with_inventory(path, 0, &Stop::default()).map(|(entities, _, _)| entities)
     }
 
     pub(crate) fn inventory(&self) -> Option<&AnnotationInventory> {
@@ -1671,6 +1671,23 @@ impl PilotEdit {
     #[cfg(test)]
     pub fn import(&mut self, entities: Vec<Entity>, revision: &str) -> Result<(), Error> {
         self.import_with_pages(entities, revision, &[])
+    }
+
+    /// Records the PDF object references of parent annotations whose reply thread
+    /// contains a locked reply or unreadable reply `/F` flags.
+    pub fn set_locked_reply_refs(&mut self, refs: BTreeSet<String>) {
+        Arc::make_mut(&mut self.history).set_locked_reply_refs(refs);
+    }
+
+    /// Whether `entity` carries a locked reply in the source PDF.
+    pub(crate) fn has_locked_reply(&self, entity: &Entity) -> bool {
+        self.history.annotations().has_locked_reply(entity)
+    }
+
+    /// Whether the live annotation `id` carries a locked reply in the source PDF.
+    pub(crate) fn has_locked_reply_id(&self, id: &str) -> bool {
+        self.get(id)
+            .is_some_and(|entity| self.has_locked_reply(entity))
     }
 
     /// As `import`, using `pages` for PDF-rounding reconciliation at the file border (Borders 1 & 2).
@@ -2264,6 +2281,13 @@ impl PilotEdit {
     }
 
     fn check_thread_delete(&self, entity: &Entity) -> Result<(), Error> {
+        if self.has_locked_reply(entity) {
+            return Err(Error::new(
+                "read-only",
+                "This comment has a locked reply in the file, so it cannot be deleted.",
+            )
+            .with_reason(crate::engine::UserReason::LockedReply));
+        }
         if entity.identity.pdf_ref.is_some() && self.inventory().is_some_and(|read| !read.complete)
         {
             return Err(Error::new(
