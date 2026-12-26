@@ -9,7 +9,6 @@ use evb_native_support::allocator::{
     return_freed_buffers, EngineAllocator, MACOS_LARGE_MMAP_THRESHOLD,
 };
 use std::alloc::{alloc, alloc_zeroed, dealloc, realloc, Layout};
-use std::slice;
 use std::sync::{Arc, Barrier};
 use std::thread;
 
@@ -38,31 +37,36 @@ fn pattern(tag: u8, i: usize) -> u8 {
     tag.wrapping_add(((i.wrapping_mul(31)) ^ (i >> 11)) as u8)
 }
 
-fn fill_samples(buf: &mut [u8], tag: u8) {
-    let len = buf.len();
+/// Writes deterministic sample bytes via raw pointers without constructing a
+/// `&mut [u8]` over uninitialized allocator memory.
+unsafe fn fill_samples_raw(ptr: *mut u8, len: usize, tag: u8) {
     for i in (0..len).step_by(4096) {
-        buf[i] = pattern(tag, i);
+        ptr.add(i).write(pattern(tag, i));
     }
     let t = MACOS_LARGE_MMAP_THRESHOLD;
     for i in [t - 1, t, t + 1] {
         if i < len {
-            buf[i] = pattern(tag, i);
+            ptr.add(i).write(pattern(tag, i));
         }
     }
     if len > 0 {
-        buf[len - 1] = pattern(tag, len - 1);
+        ptr.add(len - 1).write(pattern(tag, len - 1));
     }
 }
 
-fn check_samples(buf: &[u8], checked_len: usize, tag: u8, ctx: &str) {
-    let len = checked_len.min(buf.len());
-    for i in (0..len).step_by(4096) {
-        assert_eq!(buf[i], pattern(tag, i), "{ctx}: mismatch at {i}");
+/// Reads only indices previously written by [`fill_samples_raw`] within `0..checked_len`.
+unsafe fn check_samples_raw(ptr: *const u8, checked_len: usize, tag: u8, ctx: &str) {
+    for i in (0..checked_len).step_by(4096) {
+        assert_eq!(ptr.add(i).read(), pattern(tag, i), "{ctx}: mismatch at {i}");
     }
     let t = MACOS_LARGE_MMAP_THRESHOLD;
     for i in [t - 1, t, t + 1] {
-        if i < len {
-            assert_eq!(buf[i], pattern(tag, i), "{ctx}: boundary mismatch at {i}");
+        if i < checked_len {
+            assert_eq!(
+                ptr.add(i).read(),
+                pattern(tag, i),
+                "{ctx}: boundary mismatch at {i}"
+            );
         }
     }
 }
@@ -121,15 +125,14 @@ fn pre_latch_blocks_and_concurrent_latch_race_never_mix_allocators() {
             assert!(!ptr.is_null());
             assert_eq!((ptr as usize) % align, 0);
             assert!(!is_mmap_ptr(ptr), "sub-threshold pre-block must use System");
-            let buf = slice::from_raw_parts_mut(ptr, size);
             if zeroed {
                 for i in (0..size).step_by(4096) {
-                    assert_eq!(buf[i], 0);
+                    assert_eq!(ptr.add(i).read(), 0);
                 }
-                assert_eq!(buf[size - 1], 0);
+                assert_eq!(ptr.add(size - 1).read(), 0);
             }
             let tag = 0x10u8.wrapping_add(idx as u8);
-            fill_samples(buf, tag);
+            fill_samples_raw(ptr, size, tag);
             pre_blocks.push(PreBlock {
                 ptr,
                 size,
@@ -177,7 +180,7 @@ fn pre_latch_blocks_and_concurrent_latch_race_never_mix_allocators() {
                     let seed_ptr = alloc(seed_layout);
                     assert!(!seed_ptr.is_null());
                     let seed_tag = ((tid + 1) * 11) as u8;
-                    fill_samples(slice::from_raw_parts_mut(seed_ptr, seed_size), seed_tag);
+                    fill_samples_raw(seed_ptr, seed_size, seed_tag);
                     slots.push(Slot {
                         ptr: seed_ptr,
                         size: seed_size,
@@ -223,13 +226,12 @@ fn pre_latch_blocks_and_concurrent_latch_race_never_mix_allocators() {
                             } else {
                                 assert!(!is_mmap_ptr(p));
                             }
-                            let buf = slice::from_raw_parts_mut(p, sz);
                             if zeroed {
-                                assert_eq!(buf[0], 0);
-                                assert_eq!(buf[sz - 1], 0);
+                                assert_eq!(p.read(), 0);
+                                assert_eq!(p.add(sz - 1).read(), 0);
                             }
                             let tag = ((tid * 37 + step * 13 + 5) & 0xff) as u8;
-                            fill_samples(buf, tag);
+                            fill_samples_raw(p, sz, tag);
                             slots.push(Slot {
                                 ptr: p,
                                 size: sz,
@@ -239,12 +241,7 @@ fn pre_latch_blocks_and_concurrent_latch_race_never_mix_allocators() {
                         } else if op < 8 {
                             let idx = rng.next_usize(slots.len());
                             let slot = &mut slots[idx];
-                            check_samples(
-                                slice::from_raw_parts(slot.ptr, slot.size),
-                                slot.size,
-                                slot.tag,
-                                "race before realloc",
-                            );
+                            check_samples_raw(slot.ptr, slot.size, slot.tag, "race before realloc");
                             let next_sz = if step == 0 {
                                 t + (1 << 20)
                             } else {
@@ -264,26 +261,21 @@ fn pre_latch_blocks_and_concurrent_latch_race_never_mix_allocators() {
                             } else {
                                 assert!(!is_mmap_ptr(np));
                             }
-                            check_samples(
-                                slice::from_raw_parts(np, next_sz),
+                            check_samples_raw(
+                                np,
                                 slot.size.min(next_sz),
                                 slot.tag,
                                 "race after realloc",
                             );
                             let next_tag = slot.tag.wrapping_add(17);
-                            fill_samples(slice::from_raw_parts_mut(np, next_sz), next_tag);
+                            fill_samples_raw(np, next_sz, next_tag);
                             slot.ptr = np;
                             slot.size = next_sz;
                             slot.tag = next_tag;
                         } else {
                             let idx = rng.next_usize(slots.len());
                             let slot = slots.swap_remove(idx);
-                            check_samples(
-                                slice::from_raw_parts(slot.ptr, slot.size),
-                                slot.size,
-                                slot.tag,
-                                "race before dealloc",
-                            );
+                            check_samples_raw(slot.ptr, slot.size, slot.tag, "race before dealloc");
                             dealloc(
                                 slot.ptr,
                                 Layout::from_size_align(slot.size, slot.align).unwrap(),
@@ -292,12 +284,7 @@ fn pre_latch_blocks_and_concurrent_latch_race_never_mix_allocators() {
                     }
 
                     for slot in slots {
-                        check_samples(
-                            slice::from_raw_parts(slot.ptr, slot.size),
-                            slot.size,
-                            slot.tag,
-                            "race cleanup",
-                        );
+                        check_samples_raw(slot.ptr, slot.size, slot.tag, "race cleanup");
                         dealloc(
                             slot.ptr,
                             Layout::from_size_align(slot.size, slot.align).unwrap(),
@@ -325,12 +312,7 @@ fn pre_latch_blocks_and_concurrent_latch_race_never_mix_allocators() {
     // SAFETY: Each `PreBlock` is still valid and exclusively owned here.
     unsafe {
         for (idx, block) in pre_blocks.into_iter().enumerate() {
-            check_samples(
-                slice::from_raw_parts(block.ptr, block.size),
-                block.size,
-                block.tag,
-                "pre-block after latch",
-            );
+            check_samples_raw(block.ptr, block.size, block.tag, "pre-block after latch");
             if idx.is_multiple_of(2) {
                 // Free directly after latch.
                 assert!(!is_mmap_ptr(block.ptr));
@@ -350,13 +332,8 @@ fn pre_latch_blocks_and_concurrent_latch_race_never_mix_allocators() {
                 assert_eq!((p1 as usize) % block.align, 0);
                 let expect_mmap = winning_domain && block.align <= page;
                 assert_eq!(is_mmap_ptr(p1), expect_mmap);
-                check_samples(
-                    slice::from_raw_parts(p1, grown),
-                    block.size,
-                    block.tag,
-                    "pre-block grown across 8 MiB",
-                );
-                fill_samples(slice::from_raw_parts_mut(p1, grown), block.tag ^ 0x33);
+                check_samples_raw(p1, block.size, block.tag, "pre-block grown across 8 MiB");
+                fill_samples_raw(p1, grown, block.tag ^ 0x33);
 
                 let shrunk = t - 1;
                 let p2 = realloc(
@@ -367,12 +344,7 @@ fn pre_latch_blocks_and_concurrent_latch_race_never_mix_allocators() {
                 assert!(!p2.is_null());
                 assert_eq!((p2 as usize) % block.align, 0);
                 assert!(!is_mmap_ptr(p2));
-                check_samples(
-                    slice::from_raw_parts(p2, shrunk),
-                    shrunk,
-                    block.tag ^ 0x33,
-                    "pre-block shrunk below 8 MiB",
-                );
+                check_samples_raw(p2, shrunk, block.tag ^ 0x33, "pre-block shrunk below 8 MiB");
                 dealloc(p2, Layout::from_size_align(shrunk, block.align).unwrap());
             }
         }

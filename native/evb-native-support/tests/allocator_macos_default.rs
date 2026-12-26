@@ -11,7 +11,6 @@ use evb_native_support::allocator::{
     return_freed_buffers, EngineAllocator, MACOS_LARGE_MMAP_THRESHOLD,
 };
 use std::alloc::{alloc, alloc_zeroed, dealloc, realloc, Layout};
-use std::slice;
 
 #[global_allocator]
 static ALLOCATOR: EngineAllocator = EngineAllocator;
@@ -50,31 +49,36 @@ fn byte_at(tag: u8, i: usize) -> u8 {
     tag.wrapping_add(((i.wrapping_mul(31)) ^ (i >> 11)) as u8)
 }
 
-fn fill_edges(buf: &mut [u8], tag: u8) {
-    let len = buf.len();
+/// Writes deterministic sample bytes via raw pointers without constructing a
+/// `&mut [u8]` over uninitialized allocator memory.
+unsafe fn fill_edges_raw(ptr: *mut u8, len: usize, tag: u8) {
     for i in (0..len).step_by(4096) {
-        buf[i] = byte_at(tag, i);
+        ptr.add(i).write(byte_at(tag, i));
     }
     let t = MACOS_LARGE_MMAP_THRESHOLD;
     for i in [t - 1, t, t + 1] {
         if i < len {
-            buf[i] = byte_at(tag, i);
+            ptr.add(i).write(byte_at(tag, i));
         }
     }
     if len > 0 {
-        buf[len - 1] = byte_at(tag, len - 1);
+        ptr.add(len - 1).write(byte_at(tag, len - 1));
     }
 }
 
-fn check_edges(buf: &[u8], checked_len: usize, tag: u8) {
-    let len = checked_len.min(buf.len());
-    for i in (0..len).step_by(4096) {
-        assert_eq!(buf[i], byte_at(tag, i), "mismatch at {i}");
+/// Reads only indices previously written by [`fill_edges_raw`] within `0..checked_len`.
+unsafe fn check_edges_raw(ptr: *const u8, checked_len: usize, tag: u8) {
+    for i in (0..checked_len).step_by(4096) {
+        assert_eq!(ptr.add(i).read(), byte_at(tag, i), "mismatch at {i}");
     }
     let t = MACOS_LARGE_MMAP_THRESHOLD;
     for i in [t - 1, t, t + 1] {
-        if i < len {
-            assert_eq!(buf[i], byte_at(tag, i), "boundary mismatch at {i}");
+        if i < checked_len {
+            assert_eq!(
+                ptr.add(i).read(),
+                byte_at(tag, i),
+                "boundary mismatch at {i}"
+            );
         }
     }
 }
@@ -90,9 +94,9 @@ fn default_mode_stays_on_system_and_late_enable_is_safe_noop() {
         let mut ptr = alloc_zeroed(Layout::from_size_align(size, 1).unwrap());
         assert!(!ptr.is_null());
         assert_system_owned(ptr, size, "initial large alloc_zeroed");
-        assert_eq!(*ptr, 0);
-        assert_eq!(*ptr.add(size - 1), 0);
-        fill_edges(slice::from_raw_parts_mut(ptr, size), 0x42);
+        assert_eq!(ptr.read(), 0);
+        assert_eq!(ptr.add(size - 1).read(), 0);
+        fill_edges_raw(ptr, size, 0x42);
 
         // Calling return_freed_buffers() AFTER a >= 8 MiB allocation must be a
         // safe no-op; otherwise realloc/dealloc of `ptr` would pass a System
@@ -104,8 +108,8 @@ fn default_mode_stays_on_system_and_late_enable_is_safe_noop() {
             assert!(!next_ptr.is_null());
             assert_system_owned(next_ptr, next_size, "after late return_freed_buffers");
             let preserved = size.min(next_size);
-            check_edges(slice::from_raw_parts(next_ptr, next_size), preserved, 0x42);
-            fill_edges(slice::from_raw_parts_mut(next_ptr, next_size), 0x42);
+            check_edges_raw(next_ptr, preserved, 0x42);
+            fill_edges_raw(next_ptr, next_size, 0x42);
             ptr = next_ptr;
             size = next_size;
         }
@@ -153,15 +157,14 @@ fn default_mode_stays_on_system_and_late_enable_is_safe_noop() {
                 assert!(!p.is_null());
                 assert_eq!((p as usize) % al, 0);
                 assert_system_owned(p, sz, "default model alloc");
-                let s = slice::from_raw_parts_mut(p, sz);
                 if zeroed {
                     for i in (0..sz).step_by(4096) {
-                        assert_eq!(s[i], 0);
+                        assert_eq!(p.add(i).read(), 0);
                     }
-                    assert_eq!(s[sz - 1], 0);
+                    assert_eq!(p.add(sz - 1).read(), 0);
                 }
                 let tag = ((step * 19 + 3) & 0xff) as u8;
-                fill_edges(s, tag);
+                fill_edges_raw(p, sz, tag);
                 slots.push(Slot {
                     ptr: p,
                     size: sz,
@@ -171,35 +174,23 @@ fn default_mode_stays_on_system_and_late_enable_is_safe_noop() {
             } else if op < 8 {
                 let idx = rng.next_usize(slots.len());
                 let slot = &mut slots[idx];
-                check_edges(
-                    slice::from_raw_parts(slot.ptr, slot.size),
-                    slot.size,
-                    slot.tag,
-                );
+                check_edges_raw(slot.ptr, slot.size, slot.tag);
                 let next_sz = sizes[rng.next_usize(sizes.len())];
                 let old_l = Layout::from_size_align(slot.size, slot.align).unwrap();
                 let np = realloc(slot.ptr, old_l, next_sz);
                 assert!(!np.is_null());
                 assert_eq!((np as usize) % slot.align, 0);
                 assert_system_owned(np, next_sz, "default model realloc");
-                check_edges(
-                    slice::from_raw_parts(np, next_sz),
-                    slot.size.min(next_sz),
-                    slot.tag,
-                );
+                check_edges_raw(np, slot.size.min(next_sz), slot.tag);
                 let next_tag = slot.tag.wrapping_add(7);
-                fill_edges(slice::from_raw_parts_mut(np, next_sz), next_tag);
+                fill_edges_raw(np, next_sz, next_tag);
                 slot.ptr = np;
                 slot.size = next_sz;
                 slot.tag = next_tag;
             } else {
                 let idx = rng.next_usize(slots.len());
                 let slot = slots.swap_remove(idx);
-                check_edges(
-                    slice::from_raw_parts(slot.ptr, slot.size),
-                    slot.size,
-                    slot.tag,
-                );
+                check_edges_raw(slot.ptr, slot.size, slot.tag);
                 assert_system_owned(slot.ptr, slot.size, "default model dealloc");
                 dealloc(
                     slot.ptr,
@@ -208,11 +199,7 @@ fn default_mode_stays_on_system_and_late_enable_is_safe_noop() {
             }
         }
         for slot in slots {
-            check_edges(
-                slice::from_raw_parts(slot.ptr, slot.size),
-                slot.size,
-                slot.tag,
-            );
+            check_edges_raw(slot.ptr, slot.size, slot.tag);
             assert_system_owned(slot.ptr, slot.size, "default model cleanup");
             dealloc(
                 slot.ptr,

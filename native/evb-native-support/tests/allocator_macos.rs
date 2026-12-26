@@ -9,7 +9,7 @@ use evb_native_support::allocator::{EngineAllocator, MACOS_LARGE_MMAP_THRESHOLD}
 use std::alloc::{alloc, dealloc, realloc, Layout};
 use std::hint::black_box;
 use std::mem::zeroed;
-use std::slice;
+use std::ptr;
 
 #[global_allocator]
 static ALLOCATOR: EngineAllocator = EngineAllocator;
@@ -45,7 +45,7 @@ fn repeated_large_doubling_decodes_leave_no_resident_growth() {
         let pre_grow = alloc(pre_grow_layout);
         assert!(!pre_grow.is_null());
         assert!(malloc_size(pre_grow.cast()) >= (64 << 10));
-        slice::from_raw_parts_mut(pre_grow, 64 << 10).fill(0x5E);
+        ptr::write_bytes(pre_grow, 0x5E, 64 << 10);
 
         evb_native_support::allocator::return_freed_buffers();
 
@@ -60,9 +60,8 @@ fn repeated_large_doubling_decodes_leave_no_resident_growth() {
             0,
             "pre-latch sub-threshold block must migrate to mmap when grown >= 8 MiB after return_freed_buffers()"
         );
-        let grown_bytes = slice::from_raw_parts(grown, grown_size);
-        assert_eq!(grown_bytes[0], 0x5E);
-        assert_eq!(grown_bytes[(64 << 10) - 1], 0x5E);
+        assert_eq!(grown.read(), 0x5E);
+        assert_eq!(grown.add((64 << 10) - 1).read(), 0x5E);
         dealloc(grown, Layout::from_size_align(grown_size, 16).unwrap());
     }
 

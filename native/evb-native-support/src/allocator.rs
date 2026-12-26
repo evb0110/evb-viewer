@@ -220,14 +220,14 @@ mod macos {
             (Some(old_len), Some(new_len)) if old_len == new_len => ptr,
             (Some(old_len), Some(new_len)) if new_len < old_len => {
                 if libc::munmap(ptr.add(new_len).cast::<libc::c_void>(), old_len - new_len) == 0 {
-                    return ptr;
+                    ptr
+                } else {
+                    // On XNU, `munmap` of contiguous private anonymous pages is
+                    // noninterruptible; a non-zero return means the original
+                    // extent cannot be guaranteed intact, so fail closed rather
+                    // than unmapping `[ptr, ptr + old_len)` a second time.
+                    std::process::abort()
                 }
-                let new_ptr = mmap_anon(new_len);
-                if !new_ptr.is_null() {
-                    ptr::copy_nonoverlapping(ptr, new_ptr, new_size);
-                    let _ = libc::munmap(ptr.cast::<libc::c_void>(), old_len);
-                }
-                new_ptr
             }
             (Some(old_len), Some(new_len)) => {
                 // Mirror libmalloc's in-place large growth first so small-step

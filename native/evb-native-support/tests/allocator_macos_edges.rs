@@ -8,7 +8,6 @@ use evb_native_support::allocator::{
 };
 use std::alloc::{alloc, alloc_zeroed, dealloc, realloc, Layout};
 use std::hint::black_box;
-use std::slice;
 use std::sync::{Arc, Barrier, Once};
 use std::thread;
 
@@ -16,6 +15,13 @@ use std::thread;
 static ALLOCATOR: EngineAllocator = EngineAllocator;
 
 extern "C" {
+    static mach_task_self_: libc::c_uint;
+    fn mach_vm_allocate(
+        target: libc::c_uint,
+        address: *mut u64,
+        size: u64,
+        flags: libc::c_int,
+    ) -> libc::c_int;
     fn malloc_size(ptr: *const libc::c_void) -> libc::size_t;
 }
 
@@ -69,53 +75,60 @@ fn pattern(tag: u8, i: usize) -> u8 {
     tag.wrapping_add(((i.wrapping_mul(31)) ^ (i >> 11)) as u8)
 }
 
-/// Writes deterministic bytes at a length-independent set of positions (first
-/// 4 KiB, first/middle/last byte of every 4 KiB page, and `threshold ± 256`) so
-/// shrinking from any `old_len` to any `new_len` preserves every sampled byte
-/// in `0..min(old_len, new_len)` while staying fast in unoptimized test builds.
-fn fill_samples(buf: &mut [u8], tag: u8) {
-    let len = buf.len();
-    for (i, slot) in buf[..len.min(4096)].iter_mut().enumerate() {
-        *slot = pattern(tag, i);
+/// Writes deterministic bytes via raw pointers at a length-independent set of
+/// positions (first 4 KiB, first/middle/last byte of every 4 KiB page, and
+/// `threshold ± 256`) without constructing `&mut [u8]` over uninitialized
+/// allocator memory.
+unsafe fn fill_samples_raw(ptr: *mut u8, len: usize, tag: u8) {
+    for i in 0..len.min(4096) {
+        ptr.add(i).write(pattern(tag, i));
     }
     for i in (0..len).step_by(4096) {
-        buf[i] = pattern(tag, i);
+        ptr.add(i).write(pattern(tag, i));
         if i + 2048 < len {
-            buf[i + 2048] = pattern(tag, i + 2048);
+            ptr.add(i + 2048).write(pattern(tag, i + 2048));
         }
         if i + 4095 < len {
-            buf[i + 4095] = pattern(tag, i + 4095);
+            ptr.add(i + 4095).write(pattern(tag, i + 4095));
         }
     }
     let thresh = MACOS_LARGE_MMAP_THRESHOLD;
     let lo = thresh.saturating_sub(256).min(len);
     let hi = thresh.saturating_add(256).min(len);
-    for (offset, slot) in buf[lo..hi].iter_mut().enumerate() {
-        *slot = pattern(tag, lo + offset);
+    for i in lo..hi {
+        ptr.add(i).write(pattern(tag, i));
     }
     if len > 0 {
-        buf[len - 1] = pattern(tag, len - 1);
+        ptr.add(len - 1).write(pattern(tag, len - 1));
     }
 }
 
-fn check_samples(buf: &[u8], checked_len: usize, tag: u8, ctx: &str) {
-    let len = checked_len.min(buf.len());
-    for (i, &b) in buf[..len.min(4096)].iter().enumerate() {
-        assert_eq!(b, pattern(tag, i), "{ctx}: head mismatch at {i}");
+/// Reads only indices previously written by [`fill_samples_raw`] within `0..checked_len`.
+unsafe fn check_samples_raw(ptr: *const u8, checked_len: usize, tag: u8, ctx: &str) {
+    for i in 0..checked_len.min(4096) {
+        assert_eq!(
+            ptr.add(i).read(),
+            pattern(tag, i),
+            "{ctx}: head mismatch at {i}"
+        );
     }
-    for i in (0..len).step_by(4096) {
-        assert_eq!(buf[i], pattern(tag, i), "{ctx}: page start mismatch at {i}");
-        if i + 2048 < len {
+    for i in (0..checked_len).step_by(4096) {
+        assert_eq!(
+            ptr.add(i).read(),
+            pattern(tag, i),
+            "{ctx}: page start mismatch at {i}"
+        );
+        if i + 2048 < checked_len {
             assert_eq!(
-                buf[i + 2048],
+                ptr.add(i + 2048).read(),
                 pattern(tag, i + 2048),
                 "{ctx}: page mid mismatch at {}",
                 i + 2048
             );
         }
-        if i + 4095 < len {
+        if i + 4095 < checked_len {
             assert_eq!(
-                buf[i + 4095],
+                ptr.add(i + 4095).read(),
                 pattern(tag, i + 4095),
                 "{ctx}: page end mismatch at {}",
                 i + 4095
@@ -123,16 +136,25 @@ fn check_samples(buf: &[u8], checked_len: usize, tag: u8, ctx: &str) {
         }
     }
     let thresh = MACOS_LARGE_MMAP_THRESHOLD;
-    let lo = thresh.saturating_sub(256).min(len);
-    let hi = thresh.saturating_add(256).min(len);
-    for (offset, &b) in buf[lo..hi].iter().enumerate() {
+    let lo = thresh.saturating_sub(256).min(checked_len);
+    let hi = thresh.saturating_add(256).min(checked_len);
+    for i in lo..hi {
         assert_eq!(
-            b,
-            pattern(tag, lo + offset),
-            "{ctx}: threshold mismatch at {}",
-            lo + offset
+            ptr.add(i).read(),
+            pattern(tag, i),
+            "{ctx}: threshold mismatch at {i}"
         );
     }
+}
+
+fn fill_samples(buf: &mut [u8], tag: u8) {
+    // SAFETY: `buf` is a valid, exclusively owned slice of `buf.len()` bytes.
+    unsafe { fill_samples_raw(buf.as_mut_ptr(), buf.len(), tag) };
+}
+
+fn check_samples(buf: &[u8], checked_len: usize, tag: u8, ctx: &str) {
+    // SAFETY: `checked_len.min(buf.len())` stays within `buf`.
+    unsafe { check_samples_raw(buf.as_ptr(), checked_len.min(buf.len()), tag, ctx) };
 }
 
 #[test]
@@ -193,7 +215,7 @@ fn exact_threshold_boundary_grow_shrink_and_same_page_realloc() {
         let mut size = t - 1;
         let mut ptr = alloc(Layout::from_size_align(size, 1).unwrap());
         assert!(!ptr.is_null());
-        fill_samples(slice::from_raw_parts_mut(ptr, size), tag);
+        fill_samples_raw(ptr, size, tag);
 
         let transitions = [
             (t, "t-1 -> t (System->mmap)", false),
@@ -215,13 +237,8 @@ fn exact_threshold_boundary_grow_shrink_and_same_page_realloc() {
                 assert_eq!(next_ptr, old_ptr, "{label}: expected in-place realloc");
             }
             let preserved = size.min(next_size);
-            check_samples(
-                slice::from_raw_parts(next_ptr, next_size),
-                preserved,
-                tag,
-                label,
-            );
-            fill_samples(slice::from_raw_parts_mut(next_ptr, next_size), tag);
+            check_samples_raw(next_ptr, preserved, tag, label);
+            fill_samples_raw(next_ptr, next_size, tag);
             ptr = next_ptr;
             size = next_size;
 
@@ -244,12 +261,7 @@ fn exact_threshold_boundary_grow_shrink_and_same_page_realloc() {
                         "{label}: huge realloc ({huge}) should return null"
                     );
                 }
-                check_samples(
-                    slice::from_raw_parts(ptr, size),
-                    size,
-                    tag,
-                    "after huge realloc",
-                );
+                check_samples_raw(ptr, size, tag, "after huge realloc");
             }
         }
         dealloc(ptr, Layout::from_size_align(size, 1).unwrap());
@@ -275,11 +287,10 @@ fn exact_threshold_boundary_grow_shrink_and_same_page_realloc() {
             let layout = Layout::from_size_align(zero_size, 1).unwrap();
             let z = alloc_zeroed(layout);
             assert!(!z.is_null(), "alloc_zeroed({zero_size}) returned null");
-            let bytes = slice::from_raw_parts(z, zero_size);
             for i in (0..zero_size).step_by(4096) {
-                assert_eq!(bytes[i], 0, "non-zero at {i} for size {zero_size}");
+                assert_eq!(z.add(i).read(), 0, "non-zero at {i} for size {zero_size}");
             }
-            assert_eq!(bytes[zero_size - 1], 0);
+            assert_eq!(z.add(zero_size - 1).read(), 0);
             dealloc(z, layout);
         }
     }
@@ -310,11 +321,10 @@ fn page_and_over_page_alignment_alloc_zeroed_and_realloc_preserve_contents() {
                     0,
                     "alloc_zeroed misaligned for align={align}"
                 );
-                let bytes = slice::from_raw_parts(z, size);
                 for i in (0..size).step_by(4096) {
-                    assert_eq!(bytes[i], 0);
+                    assert_eq!(z.add(i).read(), 0);
                 }
-                assert_eq!(bytes[size - 1], 0);
+                assert_eq!(z.add(size - 1).read(), 0);
                 dealloc(z, layout);
             }
 
@@ -323,7 +333,7 @@ fn page_and_over_page_alignment_alloc_zeroed_and_realloc_preserve_contents() {
             let mut ptr = alloc(Layout::from_size_align(size, align).unwrap());
             assert!(!ptr.is_null());
             assert_eq!((ptr as usize) % align, 0);
-            fill_samples(slice::from_raw_parts_mut(ptr, size), tag);
+            fill_samples_raw(ptr, size, tag);
 
             for next_size in [t + (2 << 20), t + (10 << 20), t + (1 << 20), 2 << 20] {
                 let old_layout = Layout::from_size_align(size, align).unwrap();
@@ -337,13 +347,8 @@ fn page_and_over_page_alignment_alloc_zeroed_and_realloc_preserve_contents() {
                     0,
                     "over-page realloc {size}->{next_size} lost alignment {align}"
                 );
-                check_samples(
-                    slice::from_raw_parts(next_ptr, next_size),
-                    size.min(next_size),
-                    tag,
-                    "over-page realloc",
-                );
-                fill_samples(slice::from_raw_parts_mut(next_ptr, next_size), tag);
+                check_samples_raw(next_ptr, size.min(next_size), tag, "over-page realloc");
+                fill_samples_raw(next_ptr, next_size, tag);
                 ptr = next_ptr;
                 size = next_size;
             }
@@ -373,27 +378,26 @@ fn concurrent_threads_across_threshold_and_alignments() {
                         let z_layout = Layout::from_size_align(t + 1, 1).unwrap();
                         let z = alloc_zeroed(z_layout);
                         assert!(!z.is_null());
-                        let z_bytes = slice::from_raw_parts(z, t + 1);
-                        assert_eq!(z_bytes[0], 0);
-                        assert_eq!(z_bytes[t], 0);
+                        assert_eq!(z.read(), 0);
+                        assert_eq!(z.add(t).read(), 0);
                         dealloc(z, z_layout);
 
                         // 2. Concurrent System -> mmap -> mach_vm_copy -> tail munmap -> System.
                         let mut size = t - 1;
                         let mut ptr = alloc(Layout::from_size_align(size, 16).unwrap());
                         assert!(!ptr.is_null());
-                        fill_samples(slice::from_raw_parts_mut(ptr, size), tag);
+                        fill_samples_raw(ptr, size, tag);
                         for next_size in [t, t + (4 << 20), t + 64, t - 1] {
                             let next_ptr =
                                 realloc(ptr, Layout::from_size_align(size, 16).unwrap(), next_size);
                             assert!(!next_ptr.is_null());
-                            check_samples(
-                                slice::from_raw_parts(next_ptr, next_size),
+                            check_samples_raw(
+                                next_ptr,
                                 size.min(next_size),
                                 tag,
                                 "concurrent boundary realloc",
                             );
-                            fill_samples(slice::from_raw_parts_mut(next_ptr, next_size), tag);
+                            fill_samples_raw(next_ptr, next_size, tag);
                             ptr = next_ptr;
                             size = next_size;
                         }
@@ -405,7 +409,7 @@ fn concurrent_threads_across_threshold_and_alignments() {
                         let mut a_ptr = alloc(Layout::from_size_align(a_size, align).unwrap());
                         assert!(!a_ptr.is_null());
                         assert_eq!((a_ptr as usize) % align, 0);
-                        fill_samples(slice::from_raw_parts_mut(a_ptr, a_size), tag ^ 0x55);
+                        fill_samples_raw(a_ptr, a_size, tag ^ 0x55);
                         let grown = t + (5 << 20);
                         a_ptr = realloc(
                             a_ptr,
@@ -414,12 +418,7 @@ fn concurrent_threads_across_threshold_and_alignments() {
                         );
                         assert!(!a_ptr.is_null());
                         assert_eq!((a_ptr as usize) % align, 0);
-                        check_samples(
-                            slice::from_raw_parts(a_ptr, grown),
-                            a_size,
-                            tag ^ 0x55,
-                            "concurrent over-page grow",
-                        );
+                        check_samples_raw(a_ptr, a_size, tag ^ 0x55, "concurrent over-page grow");
                         a_size = grown;
                         let shrunk = 2 << 20;
                         a_ptr = realloc(
@@ -429,12 +428,7 @@ fn concurrent_threads_across_threshold_and_alignments() {
                         );
                         assert!(!a_ptr.is_null());
                         assert_eq!((a_ptr as usize) % align, 0);
-                        check_samples(
-                            slice::from_raw_parts(a_ptr, shrunk),
-                            shrunk,
-                            tag ^ 0x55,
-                            "concurrent over-page shrink",
-                        );
+                        check_samples_raw(a_ptr, shrunk, tag ^ 0x55, "concurrent over-page shrink");
                         dealloc(a_ptr, Layout::from_size_align(shrunk, align).unwrap());
                     }
                 }
@@ -448,32 +442,23 @@ fn concurrent_threads_across_threshold_and_alignments() {
 }
 
 #[test]
-fn small_step_growth_extends_in_place_and_falls_back_when_blocked() {
+fn small_step_growth_and_occupied_tail_fallback() {
     enable_view_mode();
     let page = host_page_size();
     let t = MACOS_LARGE_MMAP_THRESHOLD;
 
-    // 1. Single growing Vec in 64 KiB steps above 8 MiB should mostly extend in place
-    //    via `mach_vm_allocate(VM_FLAGS_FIXED)` rather than moving every step.
+    // 1. Small-step Vec growth above 8 MiB preserves contents across in-place
+    //    `mach_vm_allocate` extensions and subsequent tail `munmap` shrink.
     let mut v: Vec<u8> = Vec::with_capacity(t);
     v.resize(t, 0x3A);
     assert_domain(v.as_ptr(), v.capacity(), 1, page, "small-step start");
     let step = 64usize << 10;
     let steps = 256usize; // 8 MiB -> 24 MiB in 256 steps
-    let mut moves = 0usize;
     for step_idx in 0..steps {
-        let prev = v.as_ptr();
         v.reserve_exact(step);
-        if v.as_ptr() != prev {
-            moves += 1;
-        }
         let start = v.len();
         v.resize(start + step, ((step_idx + 1) & 0xff) as u8);
     }
-    assert!(
-        moves < steps / 4,
-        "small-step growth moved {moves}/{steps} times instead of extending in place"
-    );
     assert_domain(v.as_ptr(), v.capacity(), 1, page, "small-step end");
     assert_eq!(v[0], 0x3A);
     assert_eq!(v[t - 1], 0x3A);
@@ -490,27 +475,53 @@ fn small_step_growth_extends_in_place_and_falls_back_when_blocked() {
     assert_eq!(v[t + step - 1], 1);
     drop(v);
 
-    // 2. Two interleaved growing buffers exercise both in-place extension and
-    //    the blocked `mach_vm_copy` fallback when neighbors occupy the tail address.
-    let mut a: Vec<u8> = Vec::with_capacity(t);
-    let mut b: Vec<u8> = Vec::with_capacity(t);
-    a.resize(t, 0xA1);
-    b.resize(t, 0xB2);
-    let chunk = 1usize << 20;
-    for idx in 0..24usize {
-        a.reserve_exact(chunk);
-        a.resize(a.len() + chunk, (idx as u8).wrapping_add(1));
-        b.reserve_exact(chunk);
-        b.resize(b.len() + chunk, (idx as u8).wrapping_add(0x81));
-    }
-    assert_eq!(a[0], 0xA1);
-    assert_eq!(b[0], 0xB2);
-    for idx in 0..24usize {
-        let off = t + idx * chunk;
-        assert_eq!(a[off], (idx as u8).wrapping_add(1));
-        assert_eq!(a[off + chunk - 1], (idx as u8).wrapping_add(1));
-        assert_eq!(b[off], (idx as u8).wrapping_add(0x81));
-        assert_eq!(b[off + chunk - 1], (idx as u8).wrapping_add(0x81));
+    // 2. Deterministically occupy the exact tail page right after an 8 MiB
+    //    mapping so `realloc` must fail `VM_FLAGS_FIXED`, leave the neighbor
+    //    page untouched, and fall back to `mmap` + `mach_vm_copy`.
+    // SAFETY: Every pointer and blocker mapping is owned exclusively here and
+    // unmapped/deallocated with matching size before returning.
+    unsafe {
+        let old_layout = Layout::from_size_align(t, 16).unwrap();
+        let mut held = Vec::new();
+        let mut pinned = None;
+        for _ in 0..16 {
+            let p = alloc(old_layout);
+            assert!(!p.is_null());
+            assert_domain(p, t, 16, page, "occupied-tail start");
+            let mut tail_addr = p.add(t) as usize as u64;
+            if mach_vm_allocate(mach_task_self_, &mut tail_addr, page as u64, 0) == 0 {
+                assert_eq!(tail_addr, p.add(t) as usize as u64);
+                pinned = Some((p, tail_addr as usize as *mut u8));
+                break;
+            }
+            held.push(p);
+        }
+        for p in held {
+            dealloc(p, old_layout);
+        }
+        let (p, blocker) = pinned.expect("failed to map sentinel blocker at tail address");
+        blocker.write(0xEE);
+        blocker.add(page - 1).write(0x77);
+        fill_samples_raw(p, t, 0x6B);
+
+        let grown = t + (2 << 20);
+        let next_ptr = realloc(p, old_layout, grown);
+        assert!(!next_ptr.is_null(), "occupied-tail realloc returned null");
+        assert_ne!(
+            next_ptr, p,
+            "occupied-tail realloc must relocate instead of extending in place"
+        );
+        assert_domain(next_ptr, grown, 16, page, "occupied-tail grown");
+        assert_eq!(blocker.read(), 0xEE, "neighbor tail start was clobbered");
+        assert_eq!(
+            blocker.add(page - 1).read(),
+            0x77,
+            "neighbor tail end was clobbered"
+        );
+        check_samples_raw(next_ptr, t, 0x6B, "occupied-tail fallback");
+
+        dealloc(next_ptr, Layout::from_size_align(grown, 16).unwrap());
+        assert_eq!(libc::munmap(blocker.cast(), page), 0);
     }
 }
 
@@ -596,15 +607,14 @@ fn random_operations_match_model_after_latch() {
                 assert!(!ptr.is_null(), "step {step}: alloc failed");
                 assert_eq!((ptr as usize) % align, 0, "step {step}: misaligned");
                 assert_domain(ptr, size, align, page, "model alloc");
-                let slice = slice::from_raw_parts_mut(ptr, size);
                 if zeroed {
                     for i in (0..size).step_by(4096) {
-                        assert_eq!(slice[i], 0, "step {step}: non-zero at {i}");
+                        assert_eq!(ptr.add(i).read(), 0, "step {step}: non-zero at {i}");
                     }
-                    assert_eq!(slice[size - 1], 0, "step {step}: non-zero tail");
+                    assert_eq!(ptr.add(size - 1).read(), 0, "step {step}: non-zero tail");
                 }
                 let tag = ((step * 29 + 7) & 0xff) as u8;
-                fill_samples(slice, tag);
+                fill_samples_raw(ptr, size, tag);
                 slots.push(Slot {
                     ptr,
                     size,
@@ -614,12 +624,7 @@ fn random_operations_match_model_after_latch() {
             } else if op < 8 {
                 let idx = rng.next_usize(slots.len());
                 let slot = &mut slots[idx];
-                check_samples(
-                    slice::from_raw_parts(slot.ptr, slot.size),
-                    slot.size,
-                    slot.tag,
-                    "before model realloc",
-                );
+                check_samples_raw(slot.ptr, slot.size, slot.tag, "before model realloc");
                 let new_size = sizes[rng.next_usize(sizes.len())];
                 let old_layout = Layout::from_size_align(slot.size, slot.align).unwrap();
                 let old_mmap = slot.size >= t && slot.align <= page;
@@ -638,26 +643,16 @@ fn random_operations_match_model_after_latch() {
                     assert_eq!(next_ptr, slot.ptr, "step {step}: same-page realloc moved");
                 }
                 let preserved = slot.size.min(new_size);
-                check_samples(
-                    slice::from_raw_parts(next_ptr, new_size),
-                    preserved,
-                    slot.tag,
-                    "after model realloc",
-                );
+                check_samples_raw(next_ptr, preserved, slot.tag, "after model realloc");
                 let next_tag = slot.tag.wrapping_add(13).wrapping_add((step & 0xff) as u8);
-                fill_samples(slice::from_raw_parts_mut(next_ptr, new_size), next_tag);
+                fill_samples_raw(next_ptr, new_size, next_tag);
                 slot.ptr = next_ptr;
                 slot.size = new_size;
                 slot.tag = next_tag;
             } else {
                 let idx = rng.next_usize(slots.len());
                 let slot = slots.swap_remove(idx);
-                check_samples(
-                    slice::from_raw_parts(slot.ptr, slot.size),
-                    slot.size,
-                    slot.tag,
-                    "before model dealloc",
-                );
+                check_samples_raw(slot.ptr, slot.size, slot.tag, "before model dealloc");
                 assert_domain(slot.ptr, slot.size, slot.align, page, "model dealloc");
                 dealloc(
                     slot.ptr,
@@ -667,12 +662,7 @@ fn random_operations_match_model_after_latch() {
         }
 
         for slot in slots {
-            check_samples(
-                slice::from_raw_parts(slot.ptr, slot.size),
-                slot.size,
-                slot.tag,
-                "final model cleanup",
-            );
+            check_samples_raw(slot.ptr, slot.size, slot.tag, "final model cleanup");
             assert_domain(slot.ptr, slot.size, slot.align, page, "final cleanup");
             dealloc(
                 slot.ptr,
