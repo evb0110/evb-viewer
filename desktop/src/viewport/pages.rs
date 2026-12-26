@@ -403,10 +403,10 @@ impl Viewer {
     ) {
         match result {
             // The selection follows its pages when this view reads the new bytes.
-            Ok(Paged::Done { text_lost, .. }) => {
+            Ok(Paged::Done { losses, .. }) => {
                 self.editor.feedback_key("");
-                if !text_lost.is_empty() {
-                    cx.emit(super::TabEvent::DjvuTextLost(text_lost));
+                if !losses.is_empty() {
+                    cx.emit(super::TabEvent::InsertLost(losses));
                 }
                 self.record(json!({"event": "page-operation-done", "operation": name}));
             }
@@ -1594,7 +1594,7 @@ mod tests {
         let seen = emitted.clone();
         cx.update(|_, cx| {
             cx.subscribe(&view, move |_, event, _| {
-                if matches!(event, super::super::TabEvent::DjvuTextLost(_)) {
+                if matches!(event, super::super::TabEvent::InsertLost(_)) {
                     seen.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -1607,7 +1607,7 @@ mod tests {
                 viewer.finish_page_op(
                     "insert",
                     Ok(Paged::Done {
-                        text_lost: Vec::new(),
+                        losses: Vec::new(),
                         change: crate::pilot_edit::Committed {
                             before: 0,
                             after: 1,
@@ -1634,9 +1634,9 @@ mod tests {
                 viewer.finish_page_op(
                     "insert",
                     Ok(Paged::Done {
-                        text_lost: vec![crate::pilot_edit::combine::LostText {
+                        losses: vec![crate::pilot_edit::combine::FileLoss {
                             file: "book.djvu".into(),
-                            pages: vec![1],
+                            lost: crate::pilot_edit::combine::Lost::Text(vec![1]),
                         }],
                         change: crate::pilot_edit::Committed {
                             before: 1,

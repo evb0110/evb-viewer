@@ -1629,7 +1629,8 @@ fn form_fields(document: &Document) -> Vec<(String, String, String)> {
     let form = document.dereference(form).unwrap().1.as_dict().unwrap();
     let fields = form.get(b"Fields").unwrap();
     let text = |field: &Dictionary, key: &[u8]| {
-        lopdf::decode_text_string(field.get(key).or_else(|_| form.get(key)).unwrap()).unwrap()
+        let value = field.get(key).or_else(|_| form.get(key)).unwrap();
+        lopdf::decode_text_string(document.dereference(value).unwrap().1).unwrap()
     };
     fields
         .as_array()
@@ -1661,8 +1662,84 @@ fn catalog_names(document: &Document, tree: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// A one-page document with text fields and form fonts of the given names.
+fn named_form_document(names: &[&str], fonts: &[&str]) -> Vec<u8> {
+    let (mut document, page) = create_test_document();
+    let mut fields = Vec::new();
+    for name in names {
+        fields.push(Object::Reference(document.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => "Tx", "P" => page,
+            "T" => Object::string_literal(*name),
+            "Rect" => vec![10.into(), 10.into(), 150.into(), 40.into()],
+        })));
+    }
+    let mut form_fonts = Dictionary::new();
+    for font in fonts {
+        let id = document.add_object(
+            dictionary! {"Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica"},
+        );
+        form_fonts.set(*font, id);
+    }
+    document
+        .get_dictionary_mut(page)
+        .unwrap()
+        .set("Annots", fields.clone());
+    document.catalog_mut().unwrap().set(
+        "AcroForm",
+        dictionary! {"Fields" => fields, "DR" => dictionary! {"Font" => form_fonts}},
+    );
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+/// The names of a form's top-level fields and of its fonts, in order.
+fn form_names(document: &Document) -> (Vec<String>, Vec<String>) {
+    let entry = |dictionary: &Dictionary, key: &[u8]| {
+        document
+            .dereference(dictionary.get(key).unwrap())
+            .unwrap()
+            .1
+            .clone()
+    };
+    let form = entry(document.catalog().unwrap(), b"AcroForm");
+    let form = form.as_dict().unwrap();
+    let fields = entry(form, b"Fields");
+    let fields = fields.as_array().unwrap().iter().map(|field| {
+        let field = document
+            .get_dictionary(field.as_reference().unwrap())
+            .unwrap();
+        lopdf::decode_text_string(field.get(b"T").unwrap()).unwrap()
+    });
+    let fonts = entry(entry(form, b"DR").as_dict().unwrap(), b"Font");
+    let fonts = fonts.as_dict().unwrap().iter();
+    let fonts = fonts.map(|(name, _)| String::from_utf8(name.clone()).unwrap());
+    (fields.collect(), fonts.collect())
+}
+
 #[test]
-fn insertion_brings_pages_with_their_fields_and_leaves_document_features_behind() {
+fn merged_forms_take_the_first_free_suffix_for_each_equal_name() {
+    let inputs = [
+        named_form_document(&["a", "a+1"], &["F", "F_2"]),
+        named_form_document(&["a"], &["F"]),
+        named_form_document(&["a", "a+3"], &["F", "F_1"]),
+        named_form_document(&["a", "b", "a+3"], &["F", "G", "F_1"]),
+    ];
+    let inputs = inputs.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let merged = page_structure_bytes(PageStructureEdit::Merge, &inputs).unwrap();
+    let (fields, fonts) = form_names(&Document::load_mem(&merged.data).unwrap());
+    assert_eq!(
+        fields,
+        ["a", "a+1", "a+2", "a+3", "a+3+1", "a+4", "b", "a+3+2"]
+    );
+    assert_eq!(
+        fonts,
+        ["F", "F_2", "F_1", "F_3", "F_1_1", "F_4", "G", "F_1_2"]
+    );
+}
+
+#[test]
+fn insertion_brings_pages_with_their_fields_and_files_and_leaves_scripts_behind() {
     let target = form_document("target");
     let source = form_document("source");
     let once = insert_browser_pdf_pages(&target, &source, 1).unwrap().data;
@@ -1674,8 +1751,8 @@ fn insertion_brings_pages_with_their_fields_and_leaves_document_features_behind(
         form_fields(&output),
         [field("Answer", "target"), field("Answer+1", "source"), field("Answer+2", "source")]
     );
-    assert_eq!(catalog_names(&output, b"JavaScript"), ["target"]);
-    assert_eq!(catalog_names(&output, b"EmbeddedFiles"), ["target"]);
+    assert!(catalog_names(&output, b"JavaScript").is_empty());
+    assert_eq!(catalog_names(&output, b"EmbeddedFiles"), ["source", "source (2)", "target"]);
 
     // A target without a form takes the fields of the pages it gains.
     let (mut plain, _) = create_test_document();
@@ -1710,8 +1787,11 @@ fn insertion_brings_pages_with_their_fields_and_leaves_document_features_behind(
         let output = Document::load_mem(&bytes).unwrap();
         assert_eq!(form_fields(&output)[0].1, "target", "{operation}");
         if operation != "delete" {
-            assert_eq!(catalog_names(&output, b"JavaScript"), ["target"], "{operation}");
-            assert_eq!(catalog_names(&output, b"EmbeddedFiles"), ["target"], "{operation}");
+            let scripts = if operation == "extract" { vec!["target"] } else { Vec::new() };
+            assert_eq!(catalog_names(&output, b"JavaScript"), scripts, "{operation}");
+            let files = catalog_names(&output, b"EmbeddedFiles");
+            let inserted = (operation == "reorder").then_some("source");
+            assert!(files.iter().eq(inserted.iter().chain(["target"].iter())), "{operation}: {files:?}");
         }
     }
 }
@@ -3774,7 +3854,9 @@ fn ws09c_l69_merges_dr_renames_colliding_fonts_rewrites_da_and_sets_need_appeara
         (b"My Font".to_vec(), b"My Font_1".to_vec()),
     ]);
     let da = b"% /Custom 12 Tf\n(/Custom 12 Tf) Tj /My#20Font 10.5 Tf 0 0 1 rg /Custom 12 Tf";
-    let rewritten = crate::page_structure_edit::rewrite_da_font_names(da, &renames).unwrap();
+    let rewritten = crate::page_structure_edit::rewrite_da_font_names(da, |name| {
+        renames.get(name).map(Vec::as_slice)
+    }).unwrap();
     assert_eq!(
         String::from_utf8(rewritten).unwrap(),
         "% /Custom 12 Tf\n(/Custom 12 Tf) Tj /My#20Font_1 10.5 Tf 0 0 1 rg /Custom_1 12 Tf"

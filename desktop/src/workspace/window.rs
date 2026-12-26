@@ -33,7 +33,7 @@ use crate::{
     bounded_json::shown,
     engine::Error,
     field,
-    pilot_edit::combine::LostText,
+    pilot_edit::combine::FileLoss,
     shell::{
         self,
         catalog::Command,
@@ -53,8 +53,8 @@ use crate::{
     },
     viewport::{
         AboutFrom, ChoiceRow, LostWork, Opened, Options, SharedChrome, TabEvent, TabLifecycleInput,
-        TabSeed, TabTemperature, ViewState, Viewer, WorkspaceContext, pool_tier,
-        resolve_tab_lifecycle, text_lost_in_files,
+        TabSeed, TabTemperature, ViewState, Viewer, WorkspaceContext, losses_in_files, pool_tier,
+        resolve_tab_lifecycle,
     },
 };
 use futures::channel::oneshot;
@@ -1876,12 +1876,20 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    fn push_djvu_text_lost(&mut self, id: &'static str, lost: &[LostText], cx: &mut Context<Self>) {
+    fn push_losses(&mut self, id: &'static str, lost: &[FileLoss], cx: &mut Context<Self>) {
         if lost.is_empty() {
             return;
         }
-        let message = text_lost_in_files(lost, &cx.global::<Settings>().active.strings);
-        let item = ui::ToastItem::new(id, ui::ToastTone::Warning, message);
+        let message = losses_in_files(lost, &cx.global::<Settings>().active.strings);
+        let item = if message.lines().count() > 5 {
+            let summary = message.lines().take(5).collect::<Vec<_>>().join("\n");
+            ui::ToastItem::new(id, ui::ToastTone::Warning, format!("{summary}\n…"))
+                .details(message.clone())
+                .copy_text(message)
+                .lifetime(ui::ToastLifetime::Persistent)
+        } else {
+            ui::ToastItem::new(id, ui::ToastTone::Warning, message)
+        };
         self.toasts.update(cx, |host, cx| host.push(item, cx));
     }
 
@@ -2924,15 +2932,12 @@ impl WorkspaceWindow {
                 }
                 cx.notify();
             }
-            TabEvent::OpenDocument {
-                document,
-                text_lost,
-            } => {
+            TabEvent::OpenDocument { document, losses } => {
                 self.open_shared(document.clone(), None, window, cx);
-                self.push_djvu_text_lost("combine-djvu-text", text_lost, cx);
+                self.push_losses("combine-losses", losses, cx);
             }
-            TabEvent::DjvuTextLost(lost) => {
-                self.push_djvu_text_lost("insert-djvu-text", lost, cx);
+            TabEvent::InsertLost(lost) => {
+                self.push_losses("insert-losses", lost, cx);
             }
             TabEvent::DropNotice(text) => {
                 let item =

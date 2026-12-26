@@ -44,7 +44,7 @@ mod stretched;
 mod styles;
 pub(crate) use chrome::SharedChrome;
 pub(crate) use controls::{AboutFrom, AgentSaveAnswer, ChoiceRow, RestartState};
-pub(crate) use export::text_lost_in_files;
+pub(crate) use export::losses_in_files;
 pub(crate) use reader::Readers;
 mod tab;
 pub(crate) use tab::SIDEBAR_MIN_DOCUMENT_WIDTH;
