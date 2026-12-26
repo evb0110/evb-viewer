@@ -913,7 +913,7 @@ impl WorkspaceWindow {
         let active = self.model.active_tab().cloned();
         let open = active.iter().chain(&tabs).find(|tab| {
             let viewer = self.tabs[*tab].read(cx);
-            viewer.is_combine_page() && !(idle && viewer.combine_busy())
+            viewer.is_combine_page() && !(idle && viewer.combine_running())
         });
         if let Some(tab) = open {
             self.activate(tab, window, cx);
@@ -937,7 +937,7 @@ impl WorkspaceWindow {
     pub(super) fn combine_list(&self, tab: &str, cx: &App) -> Option<&Entity<Viewer>> {
         self.tabs.get(tab).filter(|viewer| {
             let viewer = viewer.read(cx);
-            viewer.is_combine_page() && !viewer.combine_busy()
+            viewer.is_combine_page() && !viewer.combine_running()
         })
     }
 

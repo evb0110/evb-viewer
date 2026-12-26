@@ -127,6 +127,8 @@ struct Request<G, T> {
     path: PathBuf,
     started: bool,
     skippable: bool,
+    /// First request of a selection that may consist entirely of pictures.
+    pictures: Option<u64>,
     /// Opens in another tab, even when the one in front is empty.
     new_tab: bool,
     /// Explicit destination window and pane when initiated from a pane action.
@@ -190,6 +192,14 @@ impl<G, T> Queue<G, T> {
         if attempted > MAX_FILES {
             return Err(attempted);
         }
+        // Keep a selection together until the normal, bounded probes have identified
+        // unfamiliar names. A document or a failed probe releases it to ordinary opening.
+        let pictures = (target.is_none()
+            && paths.len() > 1
+            && paths
+                .iter()
+                .all(|path| ending(path).is_none_or(crate::pilot_edit::combine::image_format)))
+        .then_some(self.next + 1);
         for path in paths {
             self.next += 1;
             self.items.push_back(Request {
@@ -197,6 +207,7 @@ impl<G, T> Queue<G, T> {
                 path,
                 started: false,
                 skippable: false,
+                pictures,
                 new_tab,
                 target: target.clone(),
                 written: written.clone(),
@@ -237,6 +248,7 @@ impl<G, T> Queue<G, T> {
         let jobs: Vec<_> = self
             .items
             .iter_mut()
+            .filter(|item| item.pictures.is_none())
             .filter_map(|item| item.grant.take().map(|grant| (item.id, grant)))
             .take(PARALLEL - occupied)
             .collect();
@@ -268,6 +280,50 @@ impl<G, T> Queue<G, T> {
         if let Some(request) = self.items.iter_mut().find(|r| r.id == id) {
             request.result = Some(result);
         }
+    }
+}
+
+impl<T> Queue<Result<Grant, Error>, T> {
+    fn identified(&mut self, id: u64, result: Result<Grant, Error>) {
+        if !matches!(&result, Err(error) if error.code == "image")
+            && let Some(group) = self
+                .items
+                .iter()
+                .find(|r| r.id == id)
+                .and_then(|r| r.pictures)
+        {
+            for request in &mut self.items {
+                if request.pictures == Some(group) {
+                    request.pictures = None;
+                }
+            }
+        }
+        self.probed(id, result);
+    }
+
+    fn ready_pictures(&self) -> Option<u64> {
+        self.items.iter().find_map(|item| {
+            let group = item.pictures?;
+            (item.id == group
+                && self
+                    .items
+                    .iter()
+                    .filter(|r| r.pictures == Some(group))
+                    .all(|r| r.grant.is_some()))
+            .then_some(group)
+        })
+    }
+
+    fn take_pictures(&mut self, group: u64) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        self.items.retain(|item| {
+            if item.pictures == Some(group) {
+                paths.push(item.path.clone());
+                return false;
+            }
+            true
+        });
+        paths
     }
 }
 
@@ -711,7 +767,7 @@ fn pump(cx: &mut App) {
                 Err(error) => Err(error.into()),
             };
             cx.update(|cx| {
-                cx.global_mut::<Workspace>().queue.probed(id, result);
+                cx.global_mut::<Workspace>().queue.identified(id, result);
                 pump(cx);
             });
         })
@@ -736,17 +792,27 @@ fn pump(cx: &mut App) {
     cx.refresh_windows();
     let workspace = cx.global_mut::<Workspace>();
     if workspace.presenting {
-        if workspace
-            .queue
-            .items
-            .front()
-            .is_some_and(|r| r.skippable || r.result.is_some())
+        if (workspace.queue.ready_pictures().is_some()
+            || workspace
+                .queue
+                .items
+                .front()
+                .is_some_and(|r| r.skippable || r.result.is_some()))
             && let Some(ready) = workspace.initial_frame.take()
         {
             let _ = ready.send(());
         }
         return;
     }
+    while let Some(group) = cx.global::<Workspace>().queue.ready_pictures() {
+        let workspace = cx.global_mut::<Workspace>();
+        let paths = workspace.queue.take_pictures(group);
+        for path in &paths {
+            workspace.ahead.settled(path);
+        }
+        session::combine(paths, cx);
+    }
+    let workspace = cx.global_mut::<Workspace>();
     if let Some((path, result, new_tab, target)) = workspace.queue.ready() {
         workspace.presenting = true;
         workspace.ahead.settled(&path);
@@ -1291,6 +1357,43 @@ mod tests {
             .unwrap();
         assert_eq!(error.code, "empty-pdf");
         assert!(!crate::pilot_edit::opens_prepared(&error.code));
+    }
+
+    #[test]
+    fn one_selection_of_pictures_waits_for_its_headers_but_a_pdf_opens_separately() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("picture");
+        let jpg = dir.path().join("two.jpg");
+        let pdf = dir.path().join("report.2024");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::write(&jpg, b"\xff\xd8\xff").unwrap();
+        std::fs::write(&pdf, b"%PDF-1.7").unwrap();
+        for (paths, mixed) in [
+            ([&png, &jpg], false),
+            ([&jpg, &png], false),
+            ([&jpg, &pdf], true),
+        ] {
+            let mut queue = Queue::<_, ()>::default();
+            let files = paths.map(PathBuf::clone).to_vec();
+            queue.enqueue(files.clone()).unwrap();
+            let mut probes = queue.start_probes();
+            let (id, path) = probes.pop().unwrap();
+            queue.identified(id, probe(path));
+            assert!(queue.ready_pictures().is_none());
+            if !mixed {
+                assert!(queue.start().is_empty());
+            }
+            let (id, path) = probes.pop().unwrap();
+            queue.identified(id, probe(path));
+            if mixed {
+                assert!(queue.ready_pictures().is_none());
+                assert_eq!(queue.start().len(), 2);
+            } else {
+                let group = queue.ready_pictures().unwrap();
+                assert_eq!(queue.take_pictures(group), files);
+                assert!(queue.items.is_empty());
+            }
+        }
     }
 
     #[test]
