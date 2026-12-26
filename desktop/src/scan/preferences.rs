@@ -2,8 +2,9 @@
 //! reader's document-wide preferences, and per document, under the SHA-256 of its bytes, its pages'
 //! own choices, margins, layout and output (`documentOverrides`), as the old app did, which kept 50
 //! documents, 180 days. A write replaces only the entry of the document that changed. Any block,
-//! setting or entry this app does not know stays in the file unchanged. A file that cannot be read
-//! is moved aside as `<file>.<ms>.corrupt` and the defaults are used, as at BASE.
+//! setting or entry this app does not know stays in the file unchanged. Without a `documentOverrides`
+//! object the old app drops the whole file, so one is always written. A file that cannot be read is
+//! moved aside as `<file>.<ms>.corrupt` and the defaults are used, as at BASE.
 use super::{
     findings::{MANUAL_SPLIT_MAX, MANUAL_SPLIT_MIN},
     settings::{
@@ -12,7 +13,10 @@ use super::{
         ReadingOrder, Rect, ZonePolygon,
     },
 };
-use crate::store::{fsio, witness};
+use crate::{
+    pilot_edit::{self, OpenedContent},
+    store::{fsio, witness},
+};
 use serde::Serialize;
 use serde_json::{Value, json, value::RawValue};
 use std::{
@@ -178,11 +182,8 @@ pub(crate) fn decode_general(value: &Value) -> Option<Options> {
     if schema != SCHEMA && schema != PRE_INK_SCHEMA {
         return None;
     }
-    let settings = value.get("settings")?.as_object()?;
-    Some(preferences(
-        &Value::Object(settings.clone()),
-        schema == PRE_INK_SCHEMA,
-    ))
+    // Anything but an object holds no choice, and each choice has its default.
+    Some(preferences(&value["settings"], schema == PRE_INK_SCHEMA))
 }
 
 /// Decodes a schema 1 or 2 preferences file, keeping what it does not know as it is.
@@ -190,8 +191,10 @@ fn decode(bytes: &[u8]) -> Option<Saved> {
     let preferences = decode_general(&serde_json::from_slice(bytes).ok()?)?;
     let mut other_blocks: Unknown = serde_json::from_slice(bytes).ok()?;
     other_blocks.remove("schemaVersion");
-    let settings = other_blocks.remove("settings")?;
-    let mut other_settings: Unknown = serde_json::from_str(settings.get()).ok()?;
+    let mut other_settings = other_blocks
+        .remove("settings")
+        .and_then(|settings| serde_json::from_str::<Unknown>(settings.get()).ok())
+        .unwrap_or_default();
     let known = preferences_value(&preferences);
     other_settings
         .retain(|key, _| known.get(key).is_none() && !REPLACED_SETTINGS.contains(&key.as_str()));
@@ -211,10 +214,8 @@ pub fn path(profile: &Path) -> PathBuf {
 /// unreadable file as empty and overwrite saved preferences.
 pub fn load(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
     let file = path(profile);
-    let bytes = match std::fs::read(&file) {
-        Ok(bytes) => bytes,
-        Err(error) if fsio::is_missing(&error) => return Ok(Saved::default()),
-        Err(error) => return Err(error),
+    let Some(bytes) = crate::store::replace::read_recovered(&file, || std::fs::read(&file))? else {
+        return Ok(Saved::default());
     };
     match decode(&bytes) {
         Some(saved) => Ok(saved),
@@ -446,6 +447,13 @@ fn within(value: f64, low: f64, high: f64) -> bool {
     (low..=high).contains(&value)
 }
 
+/// Puts what rounding left just off the page on its edge.
+fn clip(value: &mut f64) {
+    if within(*value, -BOUNDS_EPSILON, 1.0 + BOUNDS_EPSILON) {
+        *value = value.clamp(0.0, 1.0);
+    }
+}
+
 fn rect_is_valid(rect: &Rect) -> bool {
     within(rect.x_normalized, 0.0, 1.0)
         && within(rect.y_normalized, 0.0, 1.0)
@@ -465,7 +473,25 @@ fn zone_is_valid(zone: &ZonePolygon) -> bool {
 
 /// One stored page's choices, or `None` when the engine would refuse them.
 fn stored_page(value: &Value) -> Option<PageOverride> {
-    let page: PageOverride = serde_json::from_value(value.clone()).ok()?;
+    let mut page: PageOverride = serde_json::from_value(value.clone()).ok()?;
+    for half in Half::ALL {
+        if let Some(mut rect) = page.manual_content_boxes.get(half).copied() {
+            clip(&mut rect.x_normalized);
+            clip(&mut rect.y_normalized);
+            clip(&mut rect.width_normalized);
+            clip(&mut rect.height_normalized);
+            page.manual_content_boxes.set(half, Some(rect));
+        }
+    }
+    let zones = &mut page.manual_zones;
+    let pictures = zones.picture.iter_mut().map(|zone| &mut zone.polygon);
+    for point in pictures
+        .chain(&mut zones.fill)
+        .flat_map(|zone| &mut zone.points)
+    {
+        clip(&mut point.x_normalized);
+        clip(&mut point.y_normalized);
+    }
     page_is_valid(&page).then_some(page)
 }
 
@@ -534,16 +560,6 @@ impl FileId {
             version: witness::approval(path).ok()?,
         })
     }
-
-    /// Whether `now` is this file, though something may have touched it since.
-    fn is_same_file(&self, now: &Self) -> bool {
-        // The metadata fact leads each kind of version.
-        let fact = |id: &Self| {
-            let version = id.version.as_deref()?;
-            version.split(' ').next().map(str::to_owned)
-        };
-        self.revision == now.revision && fact(self).is_some_and(|own| Some(own) == fact(now))
-    }
 }
 
 /// Why choices are not stored for the next open.
@@ -562,6 +578,8 @@ pub struct DocumentWrite {
     pub file: FileId,
     /// The file's SHA-256, when it is known already.
     pub sha256: Option<String>,
+    /// What was read of the file as it opened.
+    pub content: Option<OpenedContent>,
     /// The choices, by the pages of the file.
     pub options: Options,
     /// The choices as they were last read or written: only what changed since is written, because
@@ -570,17 +588,24 @@ pub struct DocumentWrite {
 }
 
 /// The file at `path` and its SHA-256, or `None` when it no longer has the content that was opened, or
-/// published, as `file`. `known` is that content's hash. It answers at once for an untouched file, and
-/// decides for one whose size and time are the same but which something changed: perhaps only its access
-/// rights. A published file is never taken for untouched, because its witness cannot tell. Where the system
-/// does not tell the last change, the content decides too, and before it is known the file is accepted.
+/// published, as `file`. `known` is that content's hash, `opened` what was read of it. It answers at once
+/// for an untouched file. One that something changed is judged by its content, where that is known: macOS
+/// writes the date of the last use just after it handed the file to the app, and a sync program can touch a
+/// file or put the same bytes in its place. A published file is never taken for untouched, because its
+/// witness cannot tell. Where the system does not tell the last change, the content decides too, and before
+/// it is known the file is accepted. Can read the whole file twice: call it on a worker.
 pub fn hash_unchanged(
     path: &Path,
     file: &FileId,
     known: Option<&String>,
+    opened: Option<&OpenedContent>,
 ) -> Option<(FileId, String)> {
+    // A document that never learned what it opened trusts no file.
+    file.version.as_ref()?;
     let now = FileId::of(path)?;
-    if !file.is_same_file(&now) {
+    // The size leads the revision. Another size is another content.
+    let size = |id: &FileId| id.revision.split('-').next().map(str::to_owned);
+    if size(&now) != size(file) {
         return None;
     }
     let same_version = now == *file;
@@ -593,9 +618,24 @@ pub fn hash_unchanged(
         return Some((now, known.clone()));
     }
     if !same_version && known.is_none() {
-        return None;
+        // The metadata fact leads each kind of version.
+        let fact = |id: &FileId| Some(id.version.as_deref()?.split(' ').next()?.to_owned());
+        let holds = match opened? {
+            OpenedContent::Whole(content) => {
+                let length = std::fs::metadata(path).ok()?.len();
+                witness::content_of_path(path, length).ok()? == *content
+            }
+            // A sample does not see every change, so nothing but the time of the last change may differ.
+            OpenedContent::Sample(sample) => {
+                fact(&now) == fact(file) && pilot_edit::sample(path).ok()? == *sample
+            }
+        };
+        if !holds {
+            return None;
+        }
     }
     let sha256 = crate::preview_cache::hash_file(path).ok()?;
+    // The file must be the same one after the reads as before them.
     let is_opened = FileId::of(path)? == now && known.is_none_or(|known| *known == sha256);
     is_opened.then_some((now, sha256))
 }
@@ -815,6 +855,12 @@ impl Saved {
 
 /// Writes the file in one replacement.
 pub fn save(profile: &Path, saved: &Saved) -> std::io::Result<()> {
+    let mut saved = saved.clone();
+    let documents = saved.other_blocks.get(DOCUMENTS);
+    if !documents.is_some_and(|block| block.get().starts_with('{')) {
+        let empty = RawValue::from_string("{}".to_owned())?;
+        saved.other_blocks.insert(DOCUMENTS.to_owned(), empty);
+    }
     let mut bytes = serde_json::to_vec_pretty(&saved.file())?;
     bytes.push(b'\n');
     fsio::write_atomic(&path(profile), &bytes)
@@ -853,7 +899,12 @@ pub fn write_document(
     now_ms: f64,
 ) -> std::io::Result<Result<(FileId, String), NotStored>> {
     // Hashing can take long. Other documents may write meanwhile.
-    let found = hash_unchanged(&document.path, &document.file, document.sha256.as_ref());
+    let found = hash_unchanged(
+        &document.path,
+        &document.file,
+        document.sha256.as_ref(),
+        document.content.as_ref(),
+    );
     let Some((file, sha256)) = found else {
         return Ok(Err(NotStored::FileChanged));
     };
@@ -949,7 +1000,26 @@ mod tests {
         assert!(saved.preferences.page_override_defaults.is_default());
 
         let raw: Value = serde_json::from_slice(&std::fs::read(path(&dir)).unwrap()).unwrap();
-        assert!(raw.get("documentOverrides").is_none());
+        assert_eq!(raw["documentOverrides"], json!({}));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_document_block_the_old_app_refuses_becomes_an_empty_one() {
+        let dir = scratch("no-object");
+        for block in ["null", "[1]", "7"] {
+            let text =
+                format!(r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{block}}}"#);
+            std::fs::write(path(&dir), text).unwrap();
+            let patch = GeneralPatch {
+                crop: Some(false),
+                ..Default::default()
+            };
+            update_patch(&dir, &patch, 1.0).unwrap();
+            let raw: Value = serde_json::from_slice(&std::fs::read(path(&dir)).unwrap()).unwrap();
+            assert_eq!(raw["documentOverrides"], json!({}));
+            assert_eq!(raw["settings"]["crop"], false);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1272,6 +1342,7 @@ mod tests {
             file: FileId::of(&file).unwrap(),
             path: file.clone(),
             sha256: None,
+            content: None,
             options: options.clone(),
             base: Some(Options::default()),
         };
@@ -1364,12 +1435,12 @@ mod tests {
         let file = dir.join("book.pdf");
         std::fs::write(&file, b"book").unwrap();
         let opened = FileId::of(&file).unwrap();
-        let (_, sha256) = hash_unchanged(&file, &opened, None).unwrap();
+        let (_, sha256) = hash_unchanged(&file, &opened, None, None).unwrap();
         let published = FileId {
             version: witness::path_fact(&file).unwrap(),
             ..opened.clone()
         };
-        assert_eq!(hash_unchanged(&file, &published, None), None);
+        assert_eq!(hash_unchanged(&file, &published, None, None), None);
         // Systems stamp a change with a clock that ticks every few milliseconds.
         let tick = || std::thread::sleep(std::time::Duration::from_millis(50));
 
@@ -1382,10 +1453,10 @@ mod tests {
         };
         put_time_back();
         assert_ne!(FileId::of(&file).unwrap(), opened);
-        assert_eq!(hash_unchanged(&file, &opened, None), None);
+        assert_eq!(hash_unchanged(&file, &opened, None, None), None);
         for file_id in [&opened, &published] {
             assert_eq!(
-                hash_unchanged(&file, file_id, Some(&sha256)),
+                hash_unchanged(&file, file_id, Some(&sha256), None),
                 Some((FileId::of(&file).unwrap(), sha256.clone()))
             );
         }
@@ -1397,16 +1468,43 @@ mod tests {
             crate::engine::file_revision(&file).unwrap(),
             opened.revision
         );
-        assert_eq!(hash_unchanged(&file, &opened, None), None);
-        assert_eq!(hash_unchanged(&file, &opened, Some(&sha256)), None);
-        assert_eq!(hash_unchanged(&file, &published, Some(&sha256)), None);
+        assert_eq!(hash_unchanged(&file, &opened, None, None), None);
+        assert_eq!(hash_unchanged(&file, &opened, Some(&sha256), None), None);
+        assert_eq!(hash_unchanged(&file, &published, Some(&sha256), None), None);
+
+        // What was read at open tells a touched file, whose hash is not known yet, from this one.
+        let content = |bytes: &[u8]| {
+            std::fs::write(dir.join("other"), bytes).unwrap();
+            let content = witness::content_of_path(&dir.join("other"), bytes.len() as u64);
+            OpenedContent::Whole(content.unwrap())
+        };
+        let (book, look) = (content(b"book"), content(b"look"));
+        assert_eq!(hash_unchanged(&file, &opened, None, Some(&book)), None);
+        assert!(hash_unchanged(&file, &opened, None, Some(&look)).is_some());
+
+        // A sync program puts the same bytes in its place, under another time and file number.
+        std::fs::write(dir.join("synced"), b"look").unwrap();
+        std::fs::rename(dir.join("synced"), &file).unwrap();
+        let synced = FileId::of(&file).unwrap();
+        assert_ne!(synced.revision, opened.revision);
+        let look_sha256 = crate::preview_cache::hash_file(&file).unwrap();
+        for (known, read) in [(Some(&look_sha256), None), (None, Some(&look))] {
+            assert_eq!(
+                hash_unchanged(&file, &opened, known, read),
+                Some((synced.clone(), look_sha256.clone()))
+            );
+        }
+        // Other bytes of the same size stay another file, and so does one of which nothing is known.
+        for (known, read) in [(Some(&sha256), None), (None, Some(&book)), (None, None)] {
+            assert_eq!(hash_unchanged(&file, &opened, known, read), None);
+        }
 
         // A document that never learned what it opened trusts no file.
         let unknown = FileId {
             version: None,
             ..FileId::of(&file).unwrap()
         };
-        assert_eq!(hash_unchanged(&file, &unknown, Some(&sha256)), None);
+        assert_eq!(hash_unchanged(&file, &unknown, Some(&sha256), None), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1418,9 +1516,10 @@ mod tests {
         std::fs::write(&file, b"book").unwrap();
         hooks::on("change-time", || Err(std::io::Error::other("not told")));
         let opened = FileId::of(&file).unwrap();
-        let (_, sha256) = hash_unchanged(&file, &opened, None).expect("choices can be stored here");
+        let (_, sha256) =
+            hash_unchanged(&file, &opened, None, None).expect("choices can be stored here");
         assert_eq!(
-            hash_unchanged(&file, &opened, Some(&sha256)),
+            hash_unchanged(&file, &opened, Some(&sha256), None),
             Some((opened.clone(), sha256.clone()))
         );
         let time = std::fs::metadata(&file).unwrap().modified().unwrap();
@@ -1433,7 +1532,7 @@ mod tests {
             opened,
             "nothing tells the change"
         );
-        assert_eq!(hash_unchanged(&file, &opened, Some(&sha256)), None);
+        assert_eq!(hash_unchanged(&file, &opened, Some(&sha256), None), None);
         hooks::clear();
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1490,5 +1589,111 @@ mod tests {
         assert!(saved.document_options(&format!("{:064x}", 10)).is_none());
         assert!(saved.document_options(&format!("{:064x}", 11)).is_some());
         assert!(saved.other_blocks[DOCUMENTS].get().contains("odd"));
+    }
+
+    /// The file 0.1.637 wrote, and the same one with a `settings` it takes for the defaults.
+    #[test]
+    fn unusable_settings_of_stable_do_not_cost_the_choices_for_each_document() {
+        let written =
+            include_str!("../../tests/fixtures/stable-0.1.637/scan-cleanup-settings.json.fixture");
+        let dir = scratch("odd-settings");
+        let now = 1_798_300_000_000.0;
+        let load_with = |settings: Option<Value>| {
+            let mut data: Value = serde_json::from_str(written).unwrap();
+            match settings {
+                Some(settings) => data["settings"] = settings,
+                None => drop(data.as_object_mut().unwrap().remove("settings")),
+            }
+            std::fs::write(path(&dir), data.to_string()).unwrap();
+            load(&dir, now).unwrap()
+        };
+        let stored: Value = serde_json::from_str(written).unwrap();
+        let saved = load_with(Some(stored["settings"].clone()));
+        assert_eq!(saved.preferences.binarization, Binarization::Wolf);
+        for odd in [
+            None,
+            Some(Value::Null),
+            Some(json!("text")),
+            Some(json!([])),
+        ] {
+            let saved = load_with(odd.clone());
+            assert_eq!(saved.preferences, Options::default(), "{odd:?}");
+            let options = saved.document_options(BOOK);
+            assert!(options.is_some(), "{odd:?}");
+            let options = options.unwrap();
+            assert_eq!(options.layout_mode, LayoutMode::ForceSingle);
+            assert!(options.page(3).excluded);
+            // The next save writes both.
+            save(&dir, &saved).unwrap();
+            assert!(load(&dir, now).unwrap().document_options(BOOK).is_some());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `SCAN_CLEANUP_NORMALIZED_BOUNDS_EPSILON`: what rounding puts just off the page is clipped to it.
+    #[test]
+    fn a_box_and_a_zone_a_rounding_error_off_the_page_are_clipped() {
+        let page = json!({"rotationDegrees": 0, "layoutOverride": "auto", "excluded": false,
+            "manualSplit": null,
+            "manualContentBoxes": {"full": {"xNormalized": -1e-10, "yNormalized": 0.5,
+                "widthNormalized": 1.0000000001, "heightNormalized": 0.5, "rotationDegrees": 0}},
+            "manualZones": {"picture": [], "fill": [{"rotationDegrees": 0, "points": [
+                {"xNormalized": 0.0, "yNormalized": -1e-10},
+                {"xNormalized": 1.0000000001, "yNormalized": 0.0},
+                {"xNormalized": 1.0, "yNormalized": 1.0}]}]}});
+        let entry = json!({"lastUsedAtMs": 5, "overrides": {"1": page}});
+        let options = saved_with(entry).document_options(BOOK);
+        assert!(options.is_some());
+        let page = options.unwrap().page(1);
+        let full = page.manual_content_boxes.get(Half::Full).unwrap();
+        assert_eq!((full.x_normalized, full.width_normalized), (0.0, 1.0));
+        let points = &page.manual_zones.fill[0].points;
+        assert_eq!((points[0].y_normalized, points[1].x_normalized), (0.0, 1.0));
+    }
+
+    #[test]
+    fn cut_01637_replace_recovers_scan_preferences_and_refuses_unsettleable_journal() {
+        let now = 1_798_300_000_000.0;
+        // 1. No journal -> defaults.
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(
+            load(empty.path(), now).unwrap().preferences,
+            Options::default()
+        );
+
+        // 2. Cut 0.1.637 replace -> saved preferences restored and journal gone.
+        let recovered = tempfile::tempdir().unwrap();
+        let file = path(recovered.path());
+        let old = br#"{"schemaVersion":2,"settings":{"binarization":"wolf","crop":false},"documentOverrides":{}}"#;
+        let staged = br#"{"schemaVersion":2,"settings":{},"documentOverrides":{}}"#;
+        let (backup, journal) = crate::store::replace::write_cut_01637_replace(&file, old, staged);
+        let loaded = load(recovered.path(), now).unwrap();
+        assert_eq!(loaded.preferences.binarization, Binarization::Wolf);
+        assert!(!loaded.preferences.crop);
+        assert_eq!(std::fs::read(&file).unwrap(), old);
+        assert!(!journal.exists());
+        assert!(!backup.exists());
+
+        // 3. Unsettleable journal -> Err, update writes nothing, journal kept.
+        let blocked = tempfile::tempdir().unwrap();
+        let blocked_file = path(blocked.path());
+        let (backup, journal) =
+            crate::store::replace::write_cut_01637_replace(&blocked_file, old, staged);
+        std::fs::remove_file(&backup).unwrap();
+        let journal_before = std::fs::read(&journal).unwrap();
+        assert!(load(blocked.path(), now).is_err());
+        assert!(
+            update_patch(
+                blocked.path(),
+                &GeneralPatch {
+                    crop: Some(true),
+                    ..Default::default()
+                },
+                now,
+            )
+            .is_err()
+        );
+        assert!(!blocked_file.exists());
+        assert_eq!(std::fs::read(&journal).unwrap(), journal_before);
     }
 }

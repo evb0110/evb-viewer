@@ -21,9 +21,10 @@ import { getCliErrorMessage } from '../lib/cli-error.mjs';
 
 const execFileAsync = promisify(execFile);
 
-/** Ignored tests that are not tests of the app against the engine, by the start of their names. */
+/** Ignored tests that are not tests of the app against the engine, by exact name. */
 export const NOT_ENGINE_TESTS = Object.freeze({
     'roundtrip::adapter': 'the child half of scripts/release/roundtrip',
+    'workspace::session::tests::recovery::the_first_window_after_a_crash_with_a_large_file': 'a measurement that needs 5 GB of disk',
     'store::tests::foreign::measure_a_large_save': 'a measurement by hand',
     'ocr::models::tests::pinned_models_download_from_evb_ocr_models': 'downloads every model',
     'assistant::secrets::tests::system_credential_service_round_trip': 'writes to the credential service of the system',
@@ -33,14 +34,15 @@ export const NOT_ENGINE_TESTS = Object.freeze({
 
 /** The same, for tests that the Windows program does not have. */
 export const NOT_ENGINE_TESTS_OFF_WINDOWS = Object.freeze({
-    'application::instance::predecessor::': 'the child half of the live owner test',
+    'application::instance::predecessor::posix::tests::waiting_viewer': 'the child half of the live owner test',
     'ocr::models::tests::ocr_p10_repair_real_pinned_model_and_recognize_generated_pdf': 'needs a chosen engine, model and file',
     'assistant::chat::tests::as5_spike_real_claude_cli': 'talks to a real assistant',
 });
 
 /** The same, for tests that only the Windows program has. */
 export const NOT_ENGINE_TESTS_ON_WINDOWS = Object.freeze({
-    'application::graphics::tests::processes::': 'the child halves of the driver crash and message tests',
+    'application::graphics::tests::processes::crash_child': 'the child half of the driver crash test',
+    'application::graphics::tests::processes::no_drawing_child': 'the child half of the driver message test',
     'application::instance::tests::start_with_an_unusable_temporary_folder': 'the child half of the temporary folder test',
     'probe::teardown::tests::drill_child': 'the child half of the driver drill',
 });
@@ -63,12 +65,11 @@ export function readTestNames(listing) {
  * @returns {string[]}
  */
 export function selectEngineTests(names, excluded) {
-    const starts = Object.keys(excluded);
-    const gone = starts.filter((start) => !names.some((name) => name.startsWith(start)));
+    const gone = Object.keys(excluded).filter((name) => !names.includes(name));
     if (gone.length > 0) {
         throw new Error(`These tests are gone, so their exclusions must go too: ${gone.join(', ')}`);
     }
-    const selected = names.filter((name) => !starts.some((start) => name.startsWith(start)));
+    const selected = names.filter((name) => !Object.hasOwn(excluded, name));
     if (selected.length === 0) {
         throw new Error('The test program has no engine tests');
     }

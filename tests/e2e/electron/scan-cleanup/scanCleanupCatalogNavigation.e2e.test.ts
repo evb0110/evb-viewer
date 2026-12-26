@@ -83,7 +83,7 @@ describe('compact cleanup catalog navigation', () => {
             await clickAsUser(page, '.scan-cleanup-advanced-toggle');
         }
         for (const label of await page.$$('label')) {
-            if (!(await label.evaluate((el) => el.textContent?.trim() === 'Normalize uneven illumination'))) {
+            if (!(await label.evaluate((el) => el.textContent?.trim() === 'Even out uneven lighting'))) {
                 continue;
             }
             const checked = await label.evaluate((el) => {

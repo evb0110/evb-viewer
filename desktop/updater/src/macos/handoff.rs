@@ -63,6 +63,9 @@ pub struct HandoffManifest {
     pub version: String,
     pub channel: HandoffChannel,
     pub cohort: Option<String>,
+    /// The running app, if it is not the one at `target`. That one can be older.
+    #[serde(default)]
+    pub app: Option<u32>,
 }
 
 impl HandoffManifest {
@@ -111,22 +114,29 @@ pub(super) fn staging_beside(installed: &Path, name: &str) -> io::Result<PathBuf
         .map(PathBuf::from)
         .filter(|home| home.is_absolute());
     let caches = home.map(|home| home.join("Library/Caches"));
-    let device = |path: &Path| fs::metadata(path).map(|metadata| metadata.dev());
+    // The folder of a first installation may not be there yet.
+    let device = |path: &Path| {
+        let there = path.ancestors().find(|path| path.exists()).unwrap_or(path);
+        fs::metadata(there).map(|metadata| metadata.dev())
+    };
     match caches {
         Some(caches) if device(&caches).ok() == Some(device(parent)?) => Ok(caches.join(name)),
         _ => Ok(parent.join(format!(".{name}"))),
     }
 }
 
-/// Copies the helper out of the installed bundle into `dir`, verifies the
-/// copy's signature and writes the handoff. Returns the helper's path.
+/// Copies the helper out of the running app into `dir`, verifies the copy's
+/// signature and writes the handoff. Returns the helper's path. The target is
+/// that app itself or, if the handoff names its process, the user's own copy.
 pub fn prepare_helper(
     dir: &Path,
     manifest: &HandoffManifest,
     verifier: &MacVerifier,
     policy: &PublisherPolicy,
 ) -> Result<PathBuf, Error> {
-    if manifest.schema != HANDOFF_SCHEMA || manifest.target != verifier.installed() {
+    if manifest.schema != HANDOFF_SCHEMA
+        || (manifest.app.is_none() && manifest.target != verifier.installed())
+    {
         return Err(Error::new(
             Reason::Invalid,
             "the handoff does not name the verified installation",

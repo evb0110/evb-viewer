@@ -45,7 +45,7 @@ function run(program: string, tools: readonly string[] = ['evb-engine', 'evb-win
     );
 }
 
-const excluded = (windows: boolean) => Object.keys(exclusionsFor(windows)).map((name) => (name.endsWith('::') ? `${name}child` : name));
+const excluded = (windows: boolean) => Object.keys(exclusionsFor(windows));
 const list = [...excluded(false), 'save::a_new_test', 'combine::works'].map((name) => `${name}: test`).join('\\n');
 const passes = 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out';
 
@@ -56,7 +56,13 @@ describe('desktop engine tests', () => {
 
     it.each([true, false])('runs every ignored test without a named reason to stay out (Windows: %s)', (windows) => {
         const names = excluded(windows);
-        expect(selectEngineTests([...names, 'save::a_new_test'], exclusionsFor(windows))).toEqual(['save::a_new_test']);
+        const included = [
+            'viewport::reader::tests::reads_a_page',
+            'roundtrip::adapter_saves_a_copy',
+            'application::instance::predecessor::posix::tests::a_new_test',
+            ...(windows ? ['assistant::process::tree_process_tests::ending_a_run_ends_what_its_child_started_too'] : []),
+        ];
+        expect(selectEngineTests([...names, ...included], exclusionsFor(windows))).toEqual(included);
         expect(() => selectEngineTests([...names.slice(1), 'save::a_new_test'], exclusionsFor(windows))).toThrow('are gone');
         expect(() => selectEngineTests(names, exclusionsFor(windows))).toThrow('no engine tests');
     });
@@ -71,7 +77,11 @@ describe('desktop engine tests', () => {
         const program = (body: string) => `case "$*" in *--list*) printf '${list}\\n' ;; *) ${body} ;; esac`;
 
         it('passes when every test ran', () => {
-            const result = run(program(`[ -d "$EVB_PAGES_CHECK_DIR" ] && [ -d "$EVB_SCAN_CHECK_DIR" ] && echo '${passes}'`));
+            const result = run(
+                program(
+                    `[ -d "$EVB_PAGES_CHECK_DIR" ] && [ -d "$EVB_SCAN_CHECK_DIR" ] && [ -d "$EVB_NEXT_STORE_DIR" ] && echo '${passes}'`,
+                ),
+            );
             expect(result.stderr).toBe('');
             expect(result.status).toBe(0);
             expect(result.stdout).toContain('2 of 2 engine tests passed');

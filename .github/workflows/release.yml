@@ -1,5 +1,5 @@
 name: Release
-run-name: ${{ inputs.publish_next && 'Next' || inputs.channel == 'nightly' && 'Nightly' || 'Release' }}${{ inputs.dry_run && ' drill' || '' }} ${{ inputs.tag || (inputs.version && format('v{0}', inputs.version)) || github.ref_name }}
+run-name: ${{ inputs.native_nightly && 'Native Nightly' || inputs.publish_next && 'Next' || inputs.channel == 'nightly' && 'Nightly' || 'Release' }}${{ inputs.dry_run && ' drill' || '' }} ${{ inputs.tag || (inputs.version && format('v{0}', inputs.version)) || github.ref_name }}
 
 concurrency:
   group: release-${{ github.repository }}
@@ -42,6 +42,15 @@ on:
         required: false
         default: false
         type: boolean
+      native_nightly:
+        description: Build an EVB Viewer Nightly draft in place of the installed viewer (protected Nightly candidates only).
+        type: boolean
+        default: false
+      platforms:
+        description: Desktop targets for native_nightly only.
+        type: choice
+        options: [mac, all]
+        default: mac
       publish_next:
         description: Publish an independent EVB Viewer Next prerelease after M27. Requires a live protected Nightly candidate.
         required: false
@@ -102,6 +111,8 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
           NATIVE_DRILL: ${{ inputs.native_drill }}
+          NATIVE_NIGHTLY: ${{ inputs.native_nightly }}
+          PLATFORMS: ${{ inputs.platforms }}
           PUBLISH_NEXT: ${{ inputs.publish_next }}
           STABLE_DESKTOP: ${{ inputs.desktop }}
           ANDROID_DRILL: ${{ inputs.android }}
@@ -118,10 +129,14 @@ jobs:
             echo '::error::Native installer rehearsals require an isolated Nightly dry run.'
             exit 1
           fi
-          if [[ "${PUBLISH_NEXT:-false}" == true ]]; then
+          if [[ "${NATIVE_NIGHTLY:-false}" == true && ( "${PUBLISH_NEXT:-false}" == true || ! "$PLATFORMS" =~ ^(mac|all)$ ) ]]; then
+            echo '::error::Select one native product and either mac or all platforms.'
+            exit 1
+          fi
+          if [[ "${PUBLISH_NEXT:-false}" == true || "${NATIVE_NIGHTLY:-false}" == true ]]; then
             if [[ "$EVB_RELEASE_CHANNEL" != nightly || "$DRY_RUN" != false || "${NATIVE_DRILL:-false}" != false ||
                   "${ANDROID_DRILL:-false}" == true || -z "$INPUT_VERSION" || -z "$INPUT_CANDIDATE_SHA" ]]; then
-              echo '::error::Next requires an explicit live Nightly candidate without Android or a rehearsal.'
+              echo '::error::Native packages require an explicit live Nightly candidate without Android or a rehearsal.'
               exit 1
             fi
             desktop=native
@@ -183,9 +198,14 @@ jobs:
             fi
             drill=true
           elif [[ "$desktop" == native && "$EVB_RELEASE_CHANNEL" == nightly ]]; then
-            TAG="next-v${INPUT_VERSION}"
             TARGET_SHA="$INPUT_CANDIDATE_SHA"
-            node scripts/release/cut-next.mjs --assert-candidate "$TARGET_SHA" "$INPUT_VERSION"
+            if [[ "${NATIVE_NIGHTLY:-false}" == true ]]; then
+              TAG="native-v${INPUT_VERSION}"
+              node scripts/release/cut-next.mjs --native-nightly --assert-candidate "$TARGET_SHA" "$INPUT_VERSION"
+            else
+              TAG="next-v${INPUT_VERSION}"
+              node scripts/release/cut-next.mjs --assert-candidate "$TARGET_SHA" "$INPUT_VERSION"
+            fi
           elif [[ "$EVB_RELEASE_CHANNEL" == nightly ]]; then
             TAG="v${INPUT_VERSION}"
             TARGET_SHA="$INPUT_CANDIDATE_SHA"
@@ -258,7 +278,7 @@ jobs:
               # The packages carry the version an installed app is offered.
               echo "version=$INPUT_VERSION"
             elif [[ "$desktop" == native && "$EVB_RELEASE_CHANNEL" == nightly ]]; then
-              echo "version=${TAG#next-v}"
+              echo "version=$INPUT_VERSION"
             else
               echo "version=${TAG#v}"
             fi
@@ -1235,7 +1255,7 @@ jobs:
 
   # The private Next installers, loopback endpoints and keys stay on each runner.
   package_native:
-    name: ${{ inputs.channel == 'nightly' && 'EVB Viewer Next' || 'Native' }} ${{ inputs.native_drill && 'rehearsal' || 'package' }} (${{ matrix.os }}, ${{ matrix.arch }})
+    name: ${{ inputs.native_nightly && 'EVB Viewer Nightly' || inputs.channel == 'nightly' && 'EVB Viewer Next' || 'Native' }} ${{ inputs.native_drill && 'rehearsal' || 'package' }} (${{ matrix.os }}, ${{ matrix.arch }})
     needs: [gate]
     if: >-
       ${{ !cancelled() && needs.gate.result == 'success' &&
@@ -1246,7 +1266,7 @@ jobs:
            (needs.gate.outputs.channel == 'nightly' && github.sha == needs.gate.outputs.target_sha &&
             ((needs.gate.outputs.desktop == 'rehearsal' && inputs.native_drill && inputs.dry_run &&
               !inputs.publish_next && needs.gate.outputs.drill == 'true') ||
-             (needs.gate.outputs.desktop == 'native' && inputs.publish_next && !inputs.native_drill &&
+             (needs.gate.outputs.desktop == 'native' && (inputs.publish_next || inputs.native_nightly) && !inputs.native_drill &&
               !inputs.dry_run && needs.gate.outputs.drill == 'false')))) }}
     runs-on: ${{ matrix.os }}
     environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
@@ -1262,24 +1282,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-15
-            platform: mac
-            arch: arm64
-          - os: windows-2022
-            platform: win
-            arch: x64
-          - os: windows-11-arm
-            platform: win
-            arch: arm64
-          - os: ubuntu-22.04
-            platform: linux
-            arch: x64
-          - os: ubuntu-22.04-arm
-            platform: linux
-            arch: arm64
+        include: >-
+          ${{ fromJSON(inputs.native_nightly && inputs.platforms == 'mac' &&
+            '[{"os":"macos-15","platform":"mac","arch":"arm64"}]' ||
+            '[{"os":"macos-15","platform":"mac","arch":"arm64"},
+              {"os":"windows-2022","platform":"win","arch":"x64"},
+              {"os":"windows-11-arm","platform":"win","arch":"arm64"},
+              {"os":"ubuntu-22.04","platform":"linux","arch":"x64"},
+              {"os":"ubuntu-22.04-arm","platform":"linux","arch":"arm64"}]') }}
     env:
       EVB_RELEASE_DRY_RUN: ${{ needs.gate.outputs.drill }}
+      EVB_NATIVE_NIGHTLY: ${{ inputs.native_nightly }}
       EVB_NATIVE_DRILL: ${{ inputs.native_drill }}
       EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.desktop }}
       EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
@@ -1416,7 +1429,7 @@ jobs:
         if: ${{ needs.gate.outputs.desktop == 'native' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: ${{ needs.gate.outputs.channel == 'nightly' && 'next' || 'stable' }}-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.run_attempt }}
+          name: ${{ inputs.native_nightly && 'native' || needs.gate.outputs.channel == 'nightly' && 'next' || 'stable' }}-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.run_attempt }}
           path: native-nightly-assets/
           if-no-files-found: error
           compression-level: 0
@@ -1430,10 +1443,10 @@ jobs:
           echo "${EVB_RELEASE_TARGET_PLATFORM}_${EVB_RELEASE_TARGET_ARCH}=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
 
   reserve_next_tag:
-    name: Reserve EVB Viewer Next tag
+    name: Reserve EVB Viewer ${{ inputs.native_nightly && 'Nightly' || 'Next' }} tag
     needs: [gate]
     if: >-
-      ${{ success() && inputs.publish_next && !inputs.native_drill && !inputs.dry_run && !inputs.android &&
+      ${{ success() && (inputs.publish_next || inputs.native_nightly) && !inputs.native_drill && !inputs.dry_run && !inputs.android &&
           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
           github.ref_protected && github.sha == needs.gate.outputs.target_sha &&
           needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly' &&
@@ -1445,24 +1458,25 @@ jobs:
       actions: read
       contents: write
     steps:
-      - name: Reserve the Next tag while target_sha is still main head
+      - name: Reserve the native tag while target_sha is still main head
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
           TAG: ${{ needs.gate.outputs.tag }}
+          PRODUCT: ${{ inputs.native_nightly && 'native' || 'next' }}
           EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
         run: |
           set -euo pipefail
           [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$TAG" == "next-v${EVB_RELEASE_VERSION}" ]]
-          [[ "$TAG" =~ ^next-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-nightly\.[0-9]{8}\.[1-9][0-9]*$ ]]
+          [[ "$TAG" == "${PRODUCT}-v${EVB_RELEASE_VERSION}" ]]
+          [[ "$TAG" =~ ^(native|next)-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-nightly\.[0-9]{8}\.[1-9][0-9]*$ ]]
           main_head="$(gh api "repos/${GH_REPO}/git/ref/heads/main" --jq .object.sha)"
           if [ "$main_head" != "$TARGET_SHA" ]; then
             echo "::error::main moved from ${TARGET_SHA} to ${main_head} before ${TAG} could be reserved."
             exit 1
           fi
-          # next-v* does not match release.yml's v* push trigger, and tags created
+          # Neither native tag prefix matches release.yml's v* push trigger, and tags created
           # by the workflow token do not trigger workflows anyway. Reserving the
           # tag while origin/main == TARGET_SHA avoids GitHub's 403 restriction on
           # creating refs at commits whose .github/workflows/ differs from main tip.
@@ -1476,10 +1490,10 @@ jobs:
           fi
 
   draft_next:
-    name: Verify and draft EVB Viewer Next
+    name: Verify and draft EVB Viewer ${{ inputs.native_nightly && 'Nightly' || 'Next' }}
     needs: [gate, reserve_next_tag, package_native]
     if: >-
-      ${{ success() && inputs.publish_next && !inputs.native_drill && !inputs.dry_run && !inputs.android &&
+      ${{ success() && (inputs.publish_next || inputs.native_nightly) && !inputs.native_drill && !inputs.dry_run && !inputs.android &&
           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
           github.ref_protected && github.sha == needs.gate.outputs.target_sha &&
           needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly' &&
@@ -1503,38 +1517,43 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
-      - name: Require five distinct Next artifacts
+      - name: Require distinct artifacts for the selected targets
         id: select
         env:
           MATRIX: ${{ toJSON(needs.package_native.outputs) }}
+          MAC_ONLY: ${{ inputs.native_nightly && inputs.platforms == 'mac' }}
         run: |
           node -e '
             const matrix = JSON.parse(process.env.MATRIX);
-            const ids = ["mac_arm64", "win_x64", "win_arm64", "linux_x64", "linux_arm64"].map(key => matrix[key]);
+            const keys = process.env.MAC_ONLY === "true" ? ["mac_arm64"] : ["mac_arm64", "win_x64", "win_arm64", "linux_x64", "linux_arm64"];
+            const ids = keys.map(key => matrix[key]);
             if (!ids.every(id => typeof id === "string" && /^[1-9][0-9]*$/.test(id)) || new Set(ids).size !== ids.length) {
-              throw new Error("Missing or duplicated Next artifact ID");
+              throw new Error("Missing or duplicated native artifact ID");
             }
             require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, "ids=" + ids.join(",") + "\n");
           '
-      - name: Download only this run's selected Next packages
+      - name: Download only this run's selected native packages
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           artifact-ids: ${{ steps.select.outputs.ids }}
-          path: ${{ runner.temp }}/next-release/legs
+          # download-artifact v8 unpacks one ID directly into path, without an artifact directory.
+          path: ${{ runner.temp }}/next-release/legs${{ inputs.native_nightly && inputs.platforms == 'mac' && '/native-mac-arm64-single' || '' }}
           merge-multiple: false
           digest-mismatch: error
-      - name: Verify all five bindings and draft the nine Next files
+      - name: Verify the selected bindings and draft the installers
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
+          EVB_NATIVE_NIGHTLY: ${{ inputs.native_nightly }}
+          EVB_NATIVE_PLATFORMS: ${{ inputs.native_nightly && inputs.platforms || 'all' }}
         run: node scripts/release/publish-next.mjs
-      - name: Upload Next draft manifest
+      - name: Upload draft manifest
         id: upload_manifest
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: next-release-${{ needs.gate.outputs.version }}
-          path: ${{ runner.temp }}/next-release/next-release-${{ needs.gate.outputs.version }}.json
+          name: ${{ inputs.native_nightly && 'native' || 'next' }}-release-${{ needs.gate.outputs.version }}
+          path: ${{ runner.temp }}/next-release/${{ inputs.native_nightly && 'native' || 'next' }}-release-${{ needs.gate.outputs.version }}.json
           retention-days: 30
           if-no-files-found: error
 
@@ -1747,7 +1766,7 @@ jobs:
   finalize:
     name: Validate assets, checksum, mirror, promote
     needs: [gate, desktop_packages, prepare_shared, package_android]
-    if: ${{ always() && needs.gate.result == 'success' && !inputs.native_drill && !inputs.publish_next && needs.gate.outputs.complete == 'true' }}
+    if: ${{ always() && needs.gate.result == 'success' && !inputs.native_drill && !inputs.publish_next && !inputs.native_nightly && needs.gate.outputs.complete == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}

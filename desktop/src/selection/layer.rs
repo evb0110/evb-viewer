@@ -1347,7 +1347,7 @@ impl Layer {
         }
         let (start, end) =
             text.visual_hit_range(mark.visuals, mark.query, mark.results, mark.hit)?;
-        Some(text.select(start, end).ok()?.quads)
+        text.mark_quads(start, end)
     }
 
     /// A match's bounding box in window logical pixels.
@@ -1475,14 +1475,20 @@ impl Layer {
                             top,
                         );
                     }
-                    break 'text;
+                    // Tags that name no text on this page, as after OCR of a tagged scan, leave
+                    // its text to be read as that of a page without tags.
+                    if plan.speaks() {
+                        break 'text;
+                    }
                 }
                 let text = match &page.state {
                     State::Waiting => break 'text,
                     State::Ready(text) if !text.text().trim().is_empty() => Some(text),
                     _ => None,
                 };
-                if page.structure.as_ref().and_then(Option::as_ref).is_some() {
+                if page.tagged_plan.is_none()
+                    && page.structure.as_ref().and_then(Option::as_ref).is_some()
+                {
                     break 'text;
                 }
                 if let Some(text) = text {
@@ -1519,6 +1525,13 @@ impl Layer {
                     let Target::Ready(target) = &link.target else {
                         continue;
                     };
+                    let key = LinkKey {
+                        page: number,
+                        index,
+                    };
+                    if actions.iter().any(|(_, press)| *press == Press::Link(key)) {
+                        continue;
+                    }
                     let id = builder.synthetic_node_id((document, number, "link", index));
                     let mut node = accesskit::Node::new(Role::Link);
                     node.set_label(target.label());
@@ -1530,10 +1543,6 @@ impl Layer {
                     {
                         node.set_bounds(rect);
                     }
-                    let key = LinkKey {
-                        page: number,
-                        index,
-                    };
                     actions.push((id, Press::Link(key)));
                     if builder.push_child(id, node)
                         && let Some(top) = &mut top_children

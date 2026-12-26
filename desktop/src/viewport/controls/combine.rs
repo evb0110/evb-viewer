@@ -410,6 +410,7 @@ impl Viewer {
         if self.controls.combine_page.is_none() {
             self.controls.combine_page = Some(CombinePage::new());
         }
+        crate::application::update::combine_shown(cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -1898,6 +1899,7 @@ mod tests {
             let version = String::from("0.1.638");
             let held = StateSummary::Held {
                 version: version.clone(),
+                refusal: false,
             };
             update::test_support::install_mock(held, cx);
             viewer.open_combine_page(window, cx);
