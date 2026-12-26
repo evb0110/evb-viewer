@@ -502,9 +502,13 @@ static NEXT_STORED_CHOICES_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Default)]
 struct StoredState {
-    /// Choices last read from or written to disk, by the pages of the file. `None` after a Save
-    /// gave the file new bytes: the next write replaces what is stored for them.
+    /// Choices last read from or durably written to disk, by the pages of the file. `None` after
+    /// a Save gave the file new bytes: the next write replaces what is stored for them.
     base: Option<Options>,
+    /// Targets whose bytes replaced the settings file on disk before their directory flush failed.
+    /// Kept until a write succeeds durably so a subsequent Undo replaces the unconfirmed value
+    /// while `base` stays at the last durable state if the unsynced rename did not survive.
+    uncertain: Vec<Options>,
     /// `(general, loaded)` recorded once a background load catches up after a pre-load flush,
     /// so any still-queued pre-load write rebases into the loaded frame instead of erasing it.
     rebase: Option<(Options, Options)>,
@@ -551,6 +555,9 @@ impl StoredChoices {
             Some(base) => preferences::merge_edits(&general, &loaded, base),
             None => loaded.clone(),
         });
+        for pending in &mut state.uncertain {
+            *pending = preferences::merge_edits(&general, &loaded, pending);
+        }
         state.rebase = Some((general, loaded));
     }
 
@@ -563,15 +570,16 @@ impl StoredChoices {
         state.submitted
     }
 
-    /// Prepares `(base, target, rebased)` against the last state really stored on disk, right
-    /// before writing. Preserved pages that were deleted or turned in an unsaved working copy keep
-    /// what is currently stored for them.
+    /// Prepares `(base, uncertain, target, rebased)` against the last durable state and the actual
+    /// entry currently on disk under the preferences write lock. Preserved pages that were deleted
+    /// or turned in an unsaved working copy keep what is stored for them.
     pub fn prepare(
         &self,
         options: &Options,
         preserved: &[u32],
         pre_load: bool,
-    ) -> (Option<Options>, Options, bool) {
+        previous: Option<&Options>,
+    ) -> (Option<Options>, Vec<Options>, Options, bool) {
         let state = self
             .state
             .lock()
@@ -582,15 +590,20 @@ impl StoredChoices {
             }
             _ => (options.clone(), false),
         };
-        if let Some(base) = &state.base {
+        let preserved_source = if state.uncertain.is_empty() {
+            state.base.as_ref()
+        } else {
+            previous.or(state.base.as_ref())
+        };
+        if let Some(source) = preserved_source {
             for &page in preserved {
-                target.set_page(page, base.page(page));
+                target.set_page(page, source.page(page));
             }
         }
-        (state.base.clone(), target, rebased)
+        (state.base.clone(), state.uncertain.clone(), target, rebased)
     }
 
-    /// Advances the stored base only once a write actually succeeded on disk.
+    /// Advances the stored base only once a write actually succeeded durably on disk.
     pub fn mark_stored(&self, seq: u64, written: Options, pre_load: bool, rebased: bool) {
         let mut state = self
             .state
@@ -601,7 +614,24 @@ impl StoredChoices {
             _ => written,
         };
         state.base = Some(stored);
+        state.uncertain.clear();
         state.written = state.written.max(seq);
+    }
+
+    /// Records a write whose replacement succeeded on disk before its directory flush failed.
+    /// Does not advance `base` or `written`: the write remains owed until a later write succeeds.
+    pub fn mark_uncertain(&self, written: Options, pre_load: bool, rebased: bool) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let stored = match (pre_load && !rebased, &state.rebase) {
+            (true, Some((general, loaded))) => preferences::merge_edits(general, loaded, &written),
+            _ => written,
+        };
+        if !state.uncertain.contains(&stored) {
+            state.uncertain.push(stored);
+        }
     }
 
     pub fn is_latest(&self, seq: u64) -> bool {

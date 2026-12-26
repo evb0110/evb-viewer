@@ -378,6 +378,8 @@ pub(super) struct WindowNotice {
     /// The folder of a document that cannot open yet. Its notice comes at every start until the reader
     /// wants to hear no more of it.
     pub unproved: Option<PathBuf>,
+    /// Files whose detached Scan Cleanup write failure this notice reports; cleared on dismissal.
+    pub scan_failures: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1851,6 +1853,40 @@ impl WorkspaceWindow {
                 kept_original: None,
                 copy: None,
                 unproved: None,
+                scan_failures: Vec::new(),
+            };
+            self.push_window_notice_toast(&notice, cx);
+            self.notices.push(notice);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn add_scan_failure_notice(
+        &mut self,
+        path: PathBuf,
+        text: String,
+        detail: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(existing) = self.notices.iter_mut().find(|notice| notice.text == text) {
+            existing.detail = Some(detail);
+            if !existing.scan_failures.contains(&path) {
+                existing.scan_failures.push(path);
+            }
+            let updated = existing.clone();
+            self.push_window_notice_toast(&updated, cx);
+        } else {
+            let id = self.next_notice_id;
+            self.next_notice_id += 1;
+            let notice = WindowNotice {
+                id,
+                text,
+                detail: Some(detail),
+                persistent: false,
+                kept_original: None,
+                copy: None,
+                unproved: None,
+                scan_failures: vec![path],
             };
             self.push_window_notice_toast(&notice, cx);
             self.notices.push(notice);
@@ -1875,6 +1911,7 @@ impl WorkspaceWindow {
                     kept_original: None,
                     copy: None,
                     unproved: None,
+                    scan_failures: Vec::new(),
                 };
                 self.push_window_notice_toast(&notice, cx);
                 self.notices.push(notice);
@@ -1925,6 +1962,7 @@ impl WorkspaceWindow {
                 kept_original: Some(kept),
                 copy: None,
                 unproved: None,
+                scan_failures: Vec::new(),
             };
             self.push_window_notice_toast(&notice, cx);
             self.notices.push(notice);
@@ -1953,6 +1991,7 @@ impl WorkspaceWindow {
             kept_original: None,
             copy: Some(copy),
             unproved: None,
+            scan_failures: Vec::new(),
         };
         self.push_window_notice_toast(&notice, cx);
         match shown {
@@ -1977,6 +2016,7 @@ impl WorkspaceWindow {
             kept_original: None,
             copy: None,
             unproved: Some(folder),
+            scan_failures: Vec::new(),
         };
         self.next_notice_id += 1;
         self.push_window_notice_toast(&notice, cx);
@@ -2013,7 +2053,16 @@ impl WorkspaceWindow {
         })
         .on_expire(move |cx| {
             let _ = expire_weak.update(cx, |workspace, cx| {
-                workspace.notices.retain(|entry| entry.id != notice_id);
+                if let Some(index) = workspace
+                    .notices
+                    .iter()
+                    .position(|entry| entry.id == notice_id)
+                {
+                    let removed = workspace.notices.remove(index);
+                    for path in &removed.scan_failures {
+                        session::clear_scan_write_failure(path, cx);
+                    }
+                }
                 cx.notify();
             });
         });
@@ -2488,6 +2537,9 @@ impl WorkspaceWindow {
                     "evb-viewer-next: could not forget kept-original notice for {}: {error}",
                     kept.original.display()
                 );
+            }
+            for path in &removed.scan_failures {
+                session::clear_scan_write_failure(path, cx);
             }
         }
         cx.notify();

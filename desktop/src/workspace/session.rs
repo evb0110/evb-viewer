@@ -382,6 +382,9 @@ pub struct Session {
     /// Documents whose own Scan Cleanup choices are being stored, by the write's serial. A closed
     /// document's write outlives it.
     scan_writes: Vec<ScanWriteEntry>,
+    /// Final detached Scan Cleanup write failures held until a window can show the notice once,
+    /// and retained for preservation until acknowledged or superseded by a later write.
+    pending_scan_failures: Vec<PendingScanFailure>,
     next_import: Option<NextNotice>,
     /// A window can go away without the reader dismissing its notices.
     next_notices: HashMap<&'static str, (NextNotice, Option<WindowId>)>,
@@ -397,6 +400,14 @@ struct ScanWriteEntry {
     path: PathBuf,
     owner: Option<u64>,
     done: ScanWrite,
+}
+
+struct PendingScanFailure {
+    path: PathBuf,
+    title: String,
+    detail: String,
+    /// Set once a window has shown this failure so later windows do not repeat it.
+    shown_in: Option<WindowId>,
 }
 
 type ScanWrite = futures::future::Shared<oneshot::Receiver<bool>>;
@@ -470,6 +481,7 @@ pub fn install(
         held: Vec::new(),
         stable_import: None,
         scan_writes: Vec::new(),
+        pending_scan_failures: Vec::new(),
         next_import: None,
         next_notices: HashMap::new(),
         next_folders_read: None,
@@ -478,8 +490,12 @@ pub fn install(
         size,
     });
     cx.on_window_closed(|cx, closed| {
+        let session = cx.global_mut::<Session>();
+        session
+            .pending_scan_failures
+            .retain(|failure| failure.shown_in != Some(closed));
         let mut retry = false;
-        for (_, owner) in cx.global_mut::<Session>().next_notices.values_mut() {
+        for (_, owner) in session.next_notices.values_mut() {
             if *owner == Some(closed) {
                 *owner = None;
                 retry = true;
@@ -856,37 +872,115 @@ pub(super) fn scan_writes(
     (!writes.is_empty()).then(|| future::join_all(writes).map(drop))
 }
 
+/// Records a final detached Scan Cleanup write failure: shows it immediately if a workspace window
+/// is open, or holds it in the session until a window opens, and retains it for preservation until
+/// acknowledged or superseded by a later write for `path`.
+pub(super) fn record_scan_write_failure(
+    path: PathBuf,
+    title: String,
+    detail: String,
+    cx: &mut App,
+) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    let failures = &mut cx.global_mut::<Session>().pending_scan_failures;
+    failures.retain(|existing| existing.path != path);
+    failures.push(PendingScanFailure {
+        path,
+        title,
+        detail,
+        shown_in: None,
+    });
+    show_pending_scan_failures(cx);
+}
+
+/// Clears a retained Scan Cleanup write failure once acknowledged or superseded by a later write.
+pub(super) fn clear_scan_write_failure(path: &Path, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    cx.global_mut::<Session>()
+        .pending_scan_failures
+        .retain(|existing| existing.path != path);
+}
+
+fn show_pending_scan_failures(cx: &mut App) {
+    let Some(handle) = front(cx) else { return };
+    let window_id = handle.window_id();
+    let pending = cx
+        .global::<Session>()
+        .pending_scan_failures
+        .iter()
+        .filter(|failure| failure.shown_in.is_none())
+        .map(|failure| {
+            (
+                failure.path.clone(),
+                failure.title.clone(),
+                failure.detail.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    if pending.is_empty() {
+        return;
+    }
+    let shown = handle
+        .update(cx, |workspace, _, cx| {
+            for (path, title, detail) in &pending {
+                workspace.add_scan_failure_notice(path.clone(), title.clone(), detail.clone(), cx);
+            }
+        })
+        .is_ok();
+    if shown {
+        let failures = &mut cx.global_mut::<Session>().pending_scan_failures;
+        for (path, _, _) in pending {
+            if let Some(failure) = failures
+                .iter_mut()
+                .find(|failure| failure.path == path && failure.shown_in.is_none())
+            {
+                failure.shown_in = Some(window_id);
+            }
+        }
+    }
+}
+
 /// Resolves once the writes under way for `path`, or for every file, have ended, reporting whether
-/// the final write for each owner stored its choices.
+/// the final write for each owner stored its choices and no unacknowledged detached failure remains.
 pub(super) fn scan_writes_result(
     path: Option<&Path>,
     cx: &App,
 ) -> Option<impl Future<Output = bool> + Send + 'static + use<>> {
-    let entries = cx
-        .try_global::<Session>()?
+    let session = cx.try_global::<Session>()?;
+    let entries = session
         .scan_writes
         .iter()
         .filter(|entry| path.is_none_or(|path| path == entry.path))
-        .map(|entry| (entry.owner, entry.done.clone()))
+        .map(|entry| (entry.path.clone(), entry.owner, entry.done.clone()))
         .collect::<Vec<_>>();
-    if entries.is_empty() {
+    let unacknowledged_failure = session.pending_scan_failures.iter().any(|failure| {
+        path.is_none_or(|path| path == failure.path)
+            && !entries
+                .iter()
+                .any(|(entry_path, _, _)| *entry_path == failure.path)
+    });
+    if entries.is_empty() && !unacknowledged_failure {
         return None;
     }
     let latest = entries
         .iter()
         .enumerate()
-        .filter_map(|(index, (owner, _))| owner.map(|owner| (owner, index)))
+        .filter_map(|(index, (_, owner, _))| owner.map(|owner| (owner, index)))
         .collect::<HashMap<_, _>>();
     let tracked = entries
         .into_iter()
         .enumerate()
-        .map(|(index, (owner, done))| {
+        .map(|(index, (_, owner, done))| {
             let counts = owner.is_none_or(|owner| latest.get(&owner) == Some(&index));
             (counts, done)
         })
         .collect::<Vec<_>>();
     Some(async move {
-        let mut ok = true;
+        let mut ok = !unacknowledged_failure;
         for (counts, done) in tracked {
             let written = done.await.unwrap_or(false);
             if counts {
@@ -1049,14 +1143,25 @@ pub fn quit_ended(cx: &App) -> bool {
 }
 
 pub fn set_front(window: AnyWindowHandle, cx: &mut App) {
-    let session = cx.global_mut::<Session>();
-    session.front = Some(window);
-    if session
-        .next_notices
-        .values()
-        .any(|(_, owner)| owner.is_none())
-    {
+    let (show_next, show_scan) = {
+        let session = cx.global_mut::<Session>();
+        session.front = Some(window);
+        (
+            session
+                .next_notices
+                .values()
+                .any(|(_, owner)| owner.is_none()),
+            session
+                .pending_scan_failures
+                .iter()
+                .any(|failure| failure.shown_in.is_none()),
+        )
+    };
+    if show_next {
         cx.defer(show_pending_next);
+    }
+    if show_scan {
+        cx.defer(show_pending_scan_failures);
     }
 }
 
@@ -1112,7 +1217,12 @@ pub fn can_restart(cx: &App) -> bool {
 pub fn front(cx: &App) -> Option<WorkspaceHandle> {
     let windows = workspaces(cx);
     cx.active_window()
-        .and_then(WorkspaceHandle::of)
+        .and_then(|active| {
+            windows
+                .iter()
+                .copied()
+                .find(|w| w.window_id() == active.window_id())
+        })
         .or_else(|| {
             let front = cx.global::<Session>().front?;
             windows
@@ -1130,12 +1240,15 @@ pub fn reopen(cx: &mut App) {
         let _ = handle.update(cx, |_, window, _| activate_if_inactive(window));
         return;
     }
+    let live = cx.windows();
     if let Some(window) = cx
         .active_window()
-        .filter(|&w| !is_about_window(w, cx))
-        .or_else(|| cx.windows().into_iter().find(|&w| !is_about_window(w, cx)))
+        .filter(|window| live.contains(window) && !is_about_window(*window, cx))
+        .or_else(|| live.into_iter().find(|&w| !is_about_window(w, cx)))
+        && window
+            .update(cx, |_, window, _| activate_if_inactive(window))
+            .is_ok()
     {
-        let _ = window.update(cx, |_, window, _| activate_if_inactive(window));
         return;
     }
     if !cx.has_global::<Session>() {
@@ -2211,6 +2324,54 @@ fn continue_quit(cx: &mut App) {
             }
             return;
         }
+        if !quitting.allow_unpreserved
+            && let Some(writes) = scan_writes_result(None, cx)
+        {
+            quitting.windowless = true;
+            quitting.preserving = true;
+            let attempt = quitting.attempt;
+            cx.global_mut::<Session>().quitting = Some(quitting);
+            let bound = cx.background_executor().timer(SCAN_WRITES_WAIT);
+            cx.spawn(async move |cx| {
+                let preserved = match future::select(Box::pin(writes), Box::pin(bound)).await {
+                    future::Either::Left((ok, _)) => ok,
+                    future::Either::Right(_) => false,
+                };
+                cx.update(|cx| {
+                    let Some(mut quitting) = cx.global_mut::<Session>().quitting.take() else {
+                        return;
+                    };
+                    if quitting.attempt != attempt {
+                        cx.global_mut::<Session>().quitting = Some(quitting);
+                        return;
+                    }
+                    if preserved || quitting.allow_unpreserved {
+                        quitting.preserving = false;
+                        if !cx.global::<Session>().extracting.is_empty()
+                            || !workspaces(cx).is_empty()
+                        {
+                            cx.global_mut::<Session>().quitting = Some(quitting);
+                            continue_quit(cx);
+                            return;
+                        }
+                        quitting.windowless = false;
+                        quitting.ended = true;
+                        cx.global_mut::<Session>().quitting = Some(quitting);
+                        close_about_window(cx);
+                        crate::application::shutdown::quit(cx);
+                        return;
+                    }
+                    quitting.windowless = false;
+                    quitting.work_written = false;
+                    cx.global_mut::<Session>().quitting = Some(quitting);
+                    with_front_window(cx, move |cx| {
+                        quit_held(attempt, cx);
+                    });
+                });
+            })
+            .detach();
+            return;
+        }
         // Nothing takes this quit back: a window that opened now would close with the app.
         quitting.windowless = false;
         quitting.ended = true;
@@ -2413,6 +2574,7 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
         return;
     }
     let answers = std::mem::take(&mut quitting.answers);
+    cx.global_mut::<Session>().pending_scan_failures.clear();
     stop_extractions(cx);
     close_about_window(cx);
     for handle in workspaces(cx) {

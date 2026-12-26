@@ -256,73 +256,74 @@ fn load_locked(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
 /// Puts edits on top of `loaded`: whatever differs between `edited` and `base`, the choices the edits
 /// began with. A choice taken back to its default is an edit too. The rest stays as `loaded` has it.
 pub fn merge_edits(base: &Options, loaded: &Options, edited: &Options) -> Options {
+    merge_edits_with_uncertain(base, &[], loaded, edited)
+}
+
+/// As `merge_edits`, also treating any field changed relative to `base` by an earlier uncertain
+/// write (one whose replacement succeeded before its directory flush failed) as explicitly owed by
+/// this document, so undoing back to `base` replaces the unconfirmed disk value while keeping
+/// unrelated edits from other open copies intact.
+pub fn merge_edits_with_uncertain(
+    base: &Options,
+    uncertain: &[Options],
+    loaded: &Options,
+    edited: &Options,
+) -> Options {
     let mut merged = loaded.clone();
-    if edited.preserve_original_quality != base.preserve_original_quality {
-        merged.preserve_original_quality = edited.preserve_original_quality;
+    macro_rules! merge_field {
+        ($($path:ident).+) => {
+            if edited.$($path).+ != base.$($path).+
+                || uncertain
+                    .iter()
+                    .any(|pending| pending.$($path).+ != base.$($path).+)
+            {
+                merged.$($path).+ = edited.$($path).+;
+            }
+        };
     }
-    if edited.layout_mode != base.layout_mode {
-        merged.layout_mode = edited.layout_mode;
-    }
-    if edited.output_mode != base.output_mode {
-        merged.output_mode = edited.output_mode;
-    }
-    if edited.binarization != base.binarization {
-        merged.binarization = edited.binarization;
-    }
-    if edited.normalize_illumination != base.normalize_illumination {
-        merged.normalize_illumination = edited.normalize_illumination;
-    }
-    if edited.thickness != base.thickness {
-        merged.thickness = edited.thickness;
-    }
-    if edited.crop != base.crop {
-        merged.crop = edited.crop;
-    }
-    if edited.match_page_size != base.match_page_size {
-        merged.match_page_size = edited.match_page_size;
-    }
-    if edited.page_alignment != base.page_alignment {
-        merged.page_alignment = edited.page_alignment;
-    }
-    if edited.margins_mm.left_mm != base.margins_mm.left_mm {
-        merged.margins_mm.left_mm = edited.margins_mm.left_mm;
-    }
-    if edited.margins_mm.top_mm != base.margins_mm.top_mm {
-        merged.margins_mm.top_mm = edited.margins_mm.top_mm;
-    }
-    if edited.margins_mm.right_mm != base.margins_mm.right_mm {
-        merged.margins_mm.right_mm = edited.margins_mm.right_mm;
-    }
-    if edited.margins_mm.bottom_mm != base.margins_mm.bottom_mm {
-        merged.margins_mm.bottom_mm = edited.margins_mm.bottom_mm;
-    }
-    if edited.despeckle_level != base.despeckle_level {
-        merged.despeckle_level = edited.despeckle_level;
-    }
-    if edited.auto_dewarp != base.auto_dewarp {
-        merged.auto_dewarp = edited.auto_dewarp;
-    }
-    if edited.auto_dewarp_depth != base.auto_dewarp_depth {
-        merged.auto_dewarp_depth = edited.auto_dewarp_depth;
-    }
-    if edited.reading_order != base.reading_order {
-        merged.reading_order = edited.reading_order;
-    }
-    if edited.skip_blank_pages != base.skip_blank_pages {
-        merged.skip_blank_pages = edited.skip_blank_pages;
-    }
-    merged.page_override_defaults = merge_page_override(
+    merge_field!(preserve_original_quality);
+    merge_field!(layout_mode);
+    merge_field!(output_mode);
+    merge_field!(binarization);
+    merge_field!(normalize_illumination);
+    merge_field!(thickness);
+    merge_field!(crop);
+    merge_field!(match_page_size);
+    merge_field!(page_alignment);
+    merge_field!(margins_mm.left_mm);
+    merge_field!(margins_mm.top_mm);
+    merge_field!(margins_mm.right_mm);
+    merge_field!(margins_mm.bottom_mm);
+    merge_field!(despeckle_level);
+    merge_field!(auto_dewarp);
+    merge_field!(auto_dewarp_depth);
+    merge_field!(reading_order);
+    merge_field!(skip_blank_pages);
+    let default_uncertain: Vec<PageOverride> = uncertain
+        .iter()
+        .map(|pending| pending.page_override_defaults.clone())
+        .collect();
+    merged.page_override_defaults = merge_page_override_with_uncertain(
         &base.page_override_defaults,
+        &default_uncertain,
         &loaded.page_override_defaults,
         &edited.page_override_defaults,
     );
     // A page that only `loaded` has choices for does not follow the defaults that every page gets.
     let pages: BTreeSet<u32> = [base, loaded, edited]
         .into_iter()
+        .chain(uncertain)
         .flat_map(|options| options.page_overrides.keys().copied())
         .collect();
     for page in pages {
-        let target = merge_page_override(&base.page(page), &loaded.page(page), &edited.page(page));
+        let page_uncertain: Vec<PageOverride> =
+            uncertain.iter().map(|pending| pending.page(page)).collect();
+        let target = merge_page_override_with_uncertain(
+            &base.page(page),
+            &page_uncertain,
+            &loaded.page(page),
+            &edited.page(page),
+        );
         merged.set_page(page, target);
     }
     merged
@@ -333,8 +334,17 @@ pub(super) fn merge_page_override(
     loaded: &PageOverride,
     edited: &PageOverride,
 ) -> PageOverride {
+    merge_page_override_with_uncertain(base, &[], loaded, edited)
+}
+
+fn merge_page_override_with_uncertain(
+    base: &PageOverride,
+    uncertain: &[PageOverride],
+    loaded: &PageOverride,
+    edited: &PageOverride,
+) -> PageOverride {
     let mut target = loaded.clone();
-    if !edited.same_geometry(base) {
+    if !edited.same_geometry(base) || uncertain.iter().any(|pending| !pending.same_geometry(base)) {
         if edited.rotation_degrees != target.rotation_degrees {
             // Coordinates fit only the turn they were made at.
             target.rotation_degrees = edited.rotation_degrees;
@@ -343,36 +353,72 @@ pub(super) fn merge_page_override(
             target.manual_content_boxes = edited.manual_content_boxes.clone();
             target.manual_zones = edited.manual_zones.clone();
         }
-        if edited.manual_split != base.manual_split {
+        if edited.manual_split != base.manual_split
+            || uncertain
+                .iter()
+                .any(|pending| pending.manual_split != base.manual_split)
+        {
             target.manual_split = edited.manual_split;
         }
-        if edited.manual_skew_degrees != base.manual_skew_degrees {
+        if edited.manual_skew_degrees != base.manual_skew_degrees
+            || uncertain
+                .iter()
+                .any(|pending| pending.manual_skew_degrees != base.manual_skew_degrees)
+        {
             target.manual_skew_degrees = edited.manual_skew_degrees;
         }
-        if edited.manual_zones != base.manual_zones {
+        if edited.manual_zones != base.manual_zones
+            || uncertain
+                .iter()
+                .any(|pending| pending.manual_zones != base.manual_zones)
+        {
             target.manual_zones = edited.manual_zones.clone();
         }
     }
-    if edited.layout_override != base.layout_override {
+    if edited.layout_override != base.layout_override
+        || uncertain
+            .iter()
+            .any(|pending| pending.layout_override != base.layout_override)
+    {
         target.layout_override = edited.layout_override;
     }
-    if edited.excluded != base.excluded {
+    if edited.excluded != base.excluded
+        || uncertain
+            .iter()
+            .any(|pending| pending.excluded != base.excluded)
+    {
         target.excluded = edited.excluded;
     }
-    if edited.output_mode_override != base.output_mode_override {
+    if edited.output_mode_override != base.output_mode_override
+        || uncertain
+            .iter()
+            .any(|pending| pending.output_mode_override != base.output_mode_override)
+    {
         target.output_mode_override = edited.output_mode_override;
     }
     for half in Half::ALL {
         let rect = edited.manual_content_boxes.get(half);
-        if rect != base.manual_content_boxes.get(half) {
+        if rect != base.manual_content_boxes.get(half)
+            || uncertain.iter().any(|pending| {
+                pending.manual_content_boxes.get(half) != base.manual_content_boxes.get(half)
+            })
+        {
             target.manual_content_boxes.set(half, rect.copied());
         }
         let alignment = edited.placement_overrides.get(half);
-        if alignment != base.placement_overrides.get(half) {
+        if alignment != base.placement_overrides.get(half)
+            || uncertain.iter().any(|pending| {
+                pending.placement_overrides.get(half) != base.placement_overrides.get(half)
+            })
+        {
             target.placement_overrides.set(half, alignment.copied());
         }
     }
-    if edited.margins_mm != base.margins_mm {
+    if edited.margins_mm != base.margins_mm
+        || uncertain
+            .iter()
+            .any(|pending| pending.margins_mm != base.margins_mm)
+    {
         target.margins_mm = edited.margins_mm;
     }
     target
@@ -907,17 +953,23 @@ impl Saved {
     }
 }
 
-/// Writes the file in one replacement.
-pub fn save(profile: &Path, saved: &Saved) -> std::io::Result<()> {
+fn save_checked(profile: &Path, saved: &Saved) -> Result<(), fsio::AtomicWriteError> {
     let mut saved = saved.clone();
     let documents = saved.other_blocks.get(DOCUMENTS);
     if !documents.is_some_and(|block| block.get().starts_with('{')) {
-        let empty = RawValue::from_string("{}".to_owned())?;
+        let empty = RawValue::from_string("{}".to_owned())
+            .map_err(|error| fsio::AtomicWriteError::BeforeReplace(error.into()))?;
         saved.other_blocks.insert(DOCUMENTS.to_owned(), empty);
     }
-    let mut bytes = serde_json::to_vec_pretty(&saved.file())?;
+    let mut bytes = serde_json::to_vec_pretty(&saved.file())
+        .map_err(|error| fsio::AtomicWriteError::BeforeReplace(error.into()))?;
     bytes.push(b'\n');
-    fsio::write_atomic(&path(profile), &bytes)
+    fsio::write_atomic_checked(&path(profile), &bytes)
+}
+
+/// Writes the file in one replacement.
+pub fn save(profile: &Path, saved: &Saved) -> std::io::Result<()> {
+    save_checked(profile, saved).map_err(fsio::AtomicWriteError::into_io)
 }
 
 /// Reads, records and writes `options`' general preferences in one step.
@@ -1020,6 +1072,89 @@ pub struct DocumentStored {
     pub previous: Option<Options>,
 }
 
+/// Prepared choices and reconciliation inputs built under `WRITE` once the actual on-disk entry
+/// for the document has been read.
+pub struct PreparedDocumentWrite {
+    pub options: Options,
+    pub base: Option<Options>,
+    pub uncertain: Vec<Options>,
+}
+
+/// Outcome of `write_document_with`, distinguishing a failure before replacing the settings file
+/// from a directory-flush failure after replacement.
+pub enum DocumentWriteOutcome {
+    Stored(DocumentStored),
+    Refused(NotStored),
+    /// The settings file was replaced on disk, then its directory flush failed.
+    Uncertain {
+        previous: Option<Options>,
+        error: std::io::Error,
+    },
+    Failed(std::io::Error),
+}
+
+/// Puts the changes prepared under `WRITE` on the document's stored entry and settles the caller's
+/// state before releasing `WRITE`, distinguishing a failure before replacement from one after it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "reconciled write takes the file identity, lock callbacks, and timestamp directly"
+)]
+pub fn write_document_with<T>(
+    profile: &Path,
+    path: &Path,
+    file: &FileId,
+    sha256: Option<&String>,
+    content: Option<&OpenedContent>,
+    now_ms: f64,
+    prepare: impl FnOnce(Option<&Options>) -> (PreparedDocumentWrite, T),
+    settle: impl FnOnce(T, &DocumentWriteOutcome),
+) -> DocumentWriteOutcome {
+    // Hashing can take long. Other documents may write meanwhile.
+    let found = hash_unchanged(path, file, sha256, content);
+    let Some((file, sha256)) = found else {
+        return DocumentWriteOutcome::Refused(NotStored::FileChanged);
+    };
+    let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut saved = match load_locked(profile, now_ms) {
+        Ok(saved) => saved,
+        Err(error) => return DocumentWriteOutcome::Failed(error),
+    };
+    let previous = saved.document_options(&sha256);
+    let (prepared, context) = prepare(previous.as_ref());
+    let options = match (&prepared.base, &previous) {
+        (Some(base), Some(stored)) => {
+            merge_edits_with_uncertain(base, &prepared.uncertain, stored, &prepared.options)
+        }
+        _ => prepared.options,
+    };
+    // A later read would refuse the whole entry, so the one before stays.
+    if options.page_overrides.len() > DOCUMENT_MAX_PAGES {
+        let outcome = DocumentWriteOutcome::Refused(NotStored::TooManyPages);
+        settle(context, &outcome);
+        return outcome;
+    }
+    if !saved.record_document(&sha256, &options, now_ms) {
+        let outcome = DocumentWriteOutcome::Failed(std::io::Error::other(
+            "no room for the document's choices",
+        ));
+        settle(context, &outcome);
+        return outcome;
+    }
+    let outcome = match save_checked(profile, &saved) {
+        Ok(()) => DocumentWriteOutcome::Stored(DocumentStored {
+            file,
+            sha256,
+            previous,
+        }),
+        Err(fsio::AtomicWriteError::AfterReplace(error)) => {
+            DocumentWriteOutcome::Uncertain { previous, error }
+        }
+        Err(fsio::AtomicWriteError::BeforeReplace(error)) => DocumentWriteOutcome::Failed(error),
+    };
+    settle(context, &outcome);
+    outcome
+}
+
 /// Puts the changes of `document` on its stored entry and returns its file and SHA-256, or why nothing was
 /// written. Hashes the file, so never on the UI thread. The caller keeps the writes of one file in
 /// order.
@@ -1028,36 +1163,31 @@ pub fn write_document(
     document: &DocumentWrite,
     now_ms: f64,
 ) -> std::io::Result<Result<DocumentStored, NotStored>> {
-    // Hashing can take long. Other documents may write meanwhile.
-    let found = hash_unchanged(
+    match write_document_with(
+        profile,
         &document.path,
         &document.file,
         document.sha256.as_ref(),
         document.content.as_ref(),
-    );
-    let Some((file, sha256)) = found else {
-        return Ok(Err(NotStored::FileChanged));
-    };
-    let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
-    let mut saved = load_locked(profile, now_ms)?;
-    let previous = saved.document_options(&sha256);
-    let options = match (&document.base, &previous) {
-        (Some(base), Some(stored)) => merge_edits(base, stored, &document.options),
-        _ => document.options.clone(),
-    };
-    // A later read would refuse the whole entry, so the one before stays.
-    if options.page_overrides.len() > DOCUMENT_MAX_PAGES {
-        return Ok(Err(NotStored::TooManyPages));
+        now_ms,
+        |_| {
+            (
+                PreparedDocumentWrite {
+                    options: document.options.clone(),
+                    base: document.base.clone(),
+                    uncertain: Vec::new(),
+                },
+                (),
+            )
+        },
+        |(), _| {},
+    ) {
+        DocumentWriteOutcome::Stored(saved) => Ok(Ok(saved)),
+        DocumentWriteOutcome::Refused(reason) => Ok(Err(reason)),
+        DocumentWriteOutcome::Uncertain { error, .. } | DocumentWriteOutcome::Failed(error) => {
+            Err(error)
+        }
     }
-    if !saved.record_document(&sha256, &options, now_ms) {
-        return Err(std::io::Error::other("no room for the document's choices"));
-    }
-    save(profile, &saved)?;
-    Ok(Ok(DocumentStored {
-        file,
-        sha256,
-        previous,
-    }))
 }
 
 pub fn now_ms() -> f64 {

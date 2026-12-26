@@ -95,7 +95,7 @@ struct PendingDocumentWrite {
     pre_load: bool,
 }
 
-fn notify_choices_not_stored(reason: NotStored, cx: &mut gpui::App) {
+fn notify_choices_not_stored(path: std::path::PathBuf, reason: NotStored, cx: &mut gpui::App) {
     let Some(settings) = cx.try_global::<crate::shell::settings::Settings>() else {
         return;
     };
@@ -107,7 +107,7 @@ fn notify_choices_not_stored(reason: NotStored, cx: &mut gpui::App) {
         strings.text(reason.detail_key()),
         &[("max", preferences::DOCUMENT_MAX_PAGES.to_string())],
     );
-    session::add_error_notice(title, Some(detail), cx);
+    session::record_scan_write_failure(path, title, detail, cx);
 }
 
 /// The interface key for why no engine could be started.
@@ -1029,7 +1029,7 @@ impl SharedDocument {
             if self.scan.document_dirty && self.scan.on_disk.is_some() {
                 self.scan.settle_prefs_flushes(false);
                 if self.views == 0 {
-                    notify_choices_not_stored(NotStored::Failed, cx);
+                    notify_choices_not_stored(self.destination(), NotStored::Failed, cx);
                 }
             }
             return;
@@ -1044,31 +1044,63 @@ impl SharedDocument {
             .zip(self.scan.on_disk.as_ref())
             .map(|(general, file)| (file.before_edits.clone(), general.clone()));
         let write = move || {
-            let (base, options, rebased) =
-                own.stored
-                    .prepare(&own.options, &own.preserved, own.pre_load);
-            let request = preferences::DocumentWrite {
-                path: own.path.clone(),
-                file: own.file.clone(),
-                sha256: own.sha256.clone(),
-                content: own.content.clone(),
-                options,
-                base,
-            };
-            let stored = preferences::write_document(&profile, &request, preferences::now_ms())?;
-            Ok(Some(stored.map(|saved| {
-                own.stored
-                    .mark_stored(own.seq, request.options, own.pre_load, rebased);
-                if let Some((original, general)) = &reading {
-                    original.get_or_init(|| {
-                        (
-                            saved.previous.unwrap_or_else(|| general.clone()),
-                            Gone::new(),
-                        )
-                    });
+            let outcome = preferences::write_document_with(
+                &profile,
+                &own.path,
+                &own.file,
+                own.sha256.as_ref(),
+                own.content.as_ref(),
+                preferences::now_ms(),
+                |previous| {
+                    let (base, uncertain, options, rebased) =
+                        own.stored
+                            .prepare(&own.options, &own.preserved, own.pre_load, previous);
+                    let frame = options.clone();
+                    (
+                        preferences::PreparedDocumentWrite {
+                            options,
+                            base,
+                            uncertain,
+                        },
+                        (frame, rebased),
+                    )
+                },
+                |(frame, rebased), outcome| match outcome {
+                    preferences::DocumentWriteOutcome::Stored(saved) => {
+                        own.stored
+                            .mark_stored(own.seq, frame, own.pre_load, rebased);
+                        if let Some((original, general)) = &reading {
+                            original.get_or_init(|| {
+                                (
+                                    saved.previous.clone().unwrap_or_else(|| general.clone()),
+                                    Gone::new(),
+                                )
+                            });
+                        }
+                    }
+                    preferences::DocumentWriteOutcome::Uncertain { previous, .. } => {
+                        own.stored.mark_uncertain(frame, own.pre_load, rebased);
+                        if let Some((original, general)) = &reading {
+                            original.get_or_init(|| {
+                                (
+                                    previous.clone().unwrap_or_else(|| general.clone()),
+                                    Gone::new(),
+                                )
+                            });
+                        }
+                    }
+                    preferences::DocumentWriteOutcome::Refused(_)
+                    | preferences::DocumentWriteOutcome::Failed(_) => {}
+                },
+            );
+            match outcome {
+                preferences::DocumentWriteOutcome::Stored(saved) => {
+                    Ok(Some(Ok((saved.file, saved.sha256))))
                 }
-                (saved.file, saved.sha256)
-            })))
+                preferences::DocumentWriteOutcome::Refused(reason) => Ok(Some(Err(reason))),
+                preferences::DocumentWriteOutcome::Uncertain { error, .. }
+                | preferences::DocumentWriteOutcome::Failed(error) => Err(error),
+            }
         };
         self.write_document_choices(path, file, Some(tracking), write, cx);
     }
@@ -1087,6 +1119,7 @@ impl SharedDocument {
         let revision = file.revision;
         let generation = self.scan.on_disk.as_ref().map(|file| file.generation);
         let owner = tracking.as_ref().map(|(stored, _)| stored.id());
+        let notice_path = path.clone();
         let (done, ended) = oneshot::channel();
         // Each write holds only what changed since the one before, so they go in order.
         let earlier = session::scan_writes(Some(&path), cx);
@@ -1120,7 +1153,6 @@ impl SharedDocument {
         });
         cx.spawn(async move |this, cx| {
             let (written, replaced) = work.await;
-            cx.update(|cx| session::scan_write_ended(serial, cx));
             let _ = this.update(cx, |document, _| {
                 if document.scan.on_disk.as_ref().is_some_and(|file| {
                     file.file.revision == revision && Some(file.generation) == generation
@@ -1130,6 +1162,7 @@ impl SharedDocument {
                 }
             });
             let Some(written) = written else {
+                cx.update(|cx| session::scan_write_ended(serial, cx));
                 return;
             };
             cx.update(|cx| {
@@ -1139,6 +1172,7 @@ impl SharedDocument {
                     cx,
                 );
             });
+            let succeeded = written.is_ok();
             let reason = written.as_ref().err().copied();
             let latest = tracking
                 .as_ref()
@@ -1161,13 +1195,18 @@ impl SharedDocument {
                     !latest || document.views() > 0
                 })
                 .unwrap_or(false);
-            if let Some(reason) = reason
-                && latest
-                && !replaced
-                && !shown_in_tab
-            {
-                cx.update(|cx| notify_choices_not_stored(reason, cx));
-            }
+            cx.update(|cx| {
+                if succeeded {
+                    session::clear_scan_write_failure(&notice_path, cx);
+                } else if let Some(reason) = reason
+                    && latest
+                    && !replaced
+                    && !shown_in_tab
+                {
+                    notify_choices_not_stored(notice_path, reason, cx);
+                }
+                session::scan_write_ended(serial, cx);
+            });
         })
         .detach();
     }
@@ -5382,5 +5421,435 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[gpui::test]
+    fn an_uncertain_directory_sync_failure_followed_by_undo_writes_the_undone_choice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::store::drill::{Forced, testing as drill};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct ClearDrill;
+        impl Drop for ClearDrill {
+            fn drop(&mut self) {
+                drill::clear();
+            }
+        }
+        let _clear = ClearDrill;
+
+        // 1. Write A (exclude page 3) replaces the settings file on disk, then fails at
+        // `atomic-directory-sync` on every retry. Undo of A is queued as write B, another copy
+        // concurrently edits page 5 on disk, and the last tab closes before either receipt.
+        // Once directory sync recovers, B must write page 3 included while keeping page 5.
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(5)).unwrap();
+        write_old_choices(&profile, &pdf);
+
+        let window = install_test_window(profile.clone(), cx);
+        let document = cx.update(|cx| opened(&pdf, cx));
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.attach();
+                doc.open_scan(5, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let fail_sync = Arc::new(AtomicBool::new(true));
+        let hook_fail = fail_sync.clone();
+        drill::on("atomic-directory-sync", move || {
+            if hook_fail.load(Ordering::SeqCst) {
+                Err(std::io::Error::other(Forced))
+            } else {
+                Ok(())
+            }
+        });
+
+        let gate_1 = cx.update(|cx| hold_scan_writes(&pdf, cx));
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.edit_scan(
+                    5,
+                    |options| options.edit_page(3, |page| page.excluded = true),
+                    cx,
+                );
+                drop(doc.flush_scan_preferences(cx));
+            });
+        });
+        let gate_2 = cx.update(|cx| hold_scan_writes(&pdf, cx));
+        let mut second_receipt = cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.step_scan(5, false, cx);
+                assert!(!doc.scan.options.page(3).excluded);
+                let receipt = doc.flush_scan_preferences(cx);
+                doc.detach(false, cx);
+                receipt
+            })
+        });
+        let weak = document.downgrade();
+        drop(document);
+        cx.run_until_parked();
+        assert!(weak.upgrade().is_none());
+
+        // Write A replaces the file on disk and exhausts every retry at directory sync.
+        cx.update(|cx| release_scan_writes(gate_1, cx));
+        exhaust_write_retries(cx);
+        assert_eq!(stored_exclusions_for(&profile, &pdf, 5), [2, 3]);
+        assert_eq!(second_receipt.try_recv().unwrap(), None);
+
+        // Directory sync recovers, and another open copy writes an unrelated edit (page 5).
+        fail_sync.store(false, Ordering::SeqCst);
+        let hash = crate::preview_cache::hash_file(&pdf).unwrap();
+        let now = preferences::now_ms();
+        let other_base = preferences::load(&profile, now)
+            .unwrap()
+            .document_options(&hash)
+            .unwrap();
+        let mut other_options = other_base.clone();
+        other_options.edit_page(5, |page| page.excluded = true);
+        let other_write = preferences::DocumentWrite {
+            path: pdf.clone(),
+            file: FileId::of(&pdf).unwrap(),
+            sha256: Some(hash),
+            content: None,
+            options: other_options,
+            base: Some(other_base),
+        };
+        assert!(
+            preferences::write_document(&profile, &other_write, now)
+                .unwrap()
+                .is_ok()
+        );
+        assert_eq!(stored_exclusions_for(&profile, &pdf, 5), [2, 3, 5]);
+
+        cx.update(|cx| release_scan_writes(gate_2, cx));
+        cx.run_until_parked();
+
+        assert_eq!(second_receipt.try_recv().unwrap(), Some(true));
+        assert_eq!(stored_exclusions_for(&profile, &pdf, 5), [2, 5]);
+        assert!(
+            cx.read(|cx| window.read(cx).unwrap().notice_texts())
+                .is_empty()
+        );
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+        cx.run_until_parked();
+        drill::clear();
+
+        // 2. If the unsynced replacement from A did not survive on disk (dropped before B runs)
+        // and B did not undo A (instead adding page 4), A's edit must still remain owed to B.
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("lost-rename.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(4)).unwrap();
+        write_old_choices(&profile, &pdf);
+        let settings_file = preferences::path(&profile);
+        let before_a = fs::read(&settings_file).unwrap();
+
+        let window = install_test_window(profile.clone(), cx);
+        let document = cx.update(|cx| opened(&pdf, cx));
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.attach();
+                doc.open_scan(4, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let fail_and_revert = Arc::new(AtomicBool::new(true));
+        let hook_revert = fail_and_revert.clone();
+        let revert_path = settings_file.clone();
+        let revert_bytes = before_a.clone();
+        drill::on("atomic-directory-sync", move || {
+            if hook_revert.load(Ordering::SeqCst) {
+                fs::write(&revert_path, &revert_bytes)?;
+                Err(std::io::Error::other(Forced))
+            } else {
+                Ok(())
+            }
+        });
+
+        let gate_1 = cx.update(|cx| hold_scan_writes(&pdf, cx));
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.edit_scan(
+                    4,
+                    |options| options.edit_page(3, |page| page.excluded = true),
+                    cx,
+                );
+                drop(doc.flush_scan_preferences(cx));
+            });
+        });
+        let gate_2 = cx.update(|cx| hold_scan_writes(&pdf, cx));
+        let mut second_receipt = cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.edit_scan(
+                    4,
+                    |options| options.edit_page(4, |page| page.excluded = true),
+                    cx,
+                );
+                let receipt = doc.flush_scan_preferences(cx);
+                doc.detach(false, cx);
+                receipt
+            })
+        });
+        drop(document);
+        cx.run_until_parked();
+
+        cx.update(|cx| release_scan_writes(gate_1, cx));
+        exhaust_write_retries(cx);
+        assert_eq!(stored_exclusions_for(&profile, &pdf, 4), [2]);
+
+        fail_and_revert.store(false, Ordering::SeqCst);
+        cx.update(|cx| release_scan_writes(gate_2, cx));
+        cx.run_until_parked();
+
+        assert_eq!(second_receipt.try_recv().unwrap(), Some(true));
+        assert_eq!(stored_exclusions_for(&profile, &pdf, 4), [2, 3, 4]);
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_final_write_failure_after_the_last_window_closes_warns_the_next_window_once_and_holds_preservation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let preserve_now = |cx: &mut gpui::TestAppContext| -> bool {
+            let preserved = std::rc::Rc::new(std::cell::Cell::new(None));
+            cx.update(|cx| {
+                let task = session::preserve(cx);
+                let out = preserved.clone();
+                cx.spawn(async move |_| out.set(Some(task.await))).detach();
+            });
+            cx.run_until_parked();
+            preserved.get().expect("preserve settled")
+        };
+
+        // 1. Close the last window while the final write is in flight. It fails while no window is
+        // open: preservation sees the failure, the next window shows the notice once, a third
+        // window does not repeat it, and dismissing the notice acknowledges preservation.
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("windowless.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        write_old_choices(&profile, &pdf);
+
+        let window = install_test_window(profile.clone(), cx);
+        let expected_title = expected_choices_not_stored_title(cx);
+        let document = cx.update(|cx| opened(&pdf, cx));
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.attach();
+                doc.open_scan(3, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let gate = cx.update(|cx| hold_scan_writes(&pdf, cx));
+        let mut receipt = cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.edit_scan(
+                    3,
+                    |options| options.edit_page(3, |page| page.excluded = true),
+                    cx,
+                );
+                let receipt = doc.flush_scan_preferences(cx);
+                doc.detach(false, cx);
+                receipt
+            })
+        });
+        drop(document);
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+        cx.run_until_parked();
+        assert!(cx.read(session::workspaces).is_empty());
+
+        // Fail the write after the last window is gone.
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(4)).unwrap();
+        cx.update(|cx| release_scan_writes(gate, cx));
+        cx.run_until_parked();
+
+        assert_eq!(receipt.try_recv().unwrap(), Some(false));
+        assert!(!preserve_now(cx));
+
+        // Opening the next window displays the notice once.
+        cx.update(session::reopen);
+        cx.run_until_parked();
+        let first_reopened = cx.read(|cx| session::workspaces(cx)[0]);
+        assert_eq!(
+            cx.read(|cx| first_reopened.read(cx).unwrap().notice_texts()),
+            std::slice::from_ref(&expected_title)
+        );
+        assert!(!preserve_now(cx));
+
+        // Opening another window does not show the same notice again.
+        cx.update(|cx| {
+            let options = cx.global::<session::Session>().options.clone();
+            crate::workspace::window::open(
+                options,
+                vec![crate::workspace::window::Seed::blank()],
+                None,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        let all_windows = cx.read(session::workspaces);
+        assert_eq!(all_windows.len(), 2);
+        let second_reopened = all_windows
+            .into_iter()
+            .find(|handle| handle.window_id() != first_reopened.window_id())
+            .unwrap();
+        assert!(
+            cx.read(|cx| second_reopened.read(cx).unwrap().notice_texts())
+                .is_empty()
+        );
+
+        // Dismissing the notice acknowledges the failure for preservation.
+        let _ = first_reopened.update(cx, |workspace, _, cx| workspace.dismiss_notice(0, cx));
+        cx.run_until_parked();
+        assert!(preserve_now(cx));
+        for handle in cx.read(session::workspaces) {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+        cx.run_until_parked();
+
+        // 2. Quitting while windowless after a failed detached write does not silently exit: it
+        // opens a window showing the notice once and holds quit with Quit Anyway.
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("windowless-quit.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        write_old_choices(&profile, &pdf);
+
+        let window = install_test_window(profile.clone(), cx);
+        let document = cx.update(|cx| opened(&pdf, cx));
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.attach();
+                doc.open_scan(3, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let gate = cx.update(|cx| hold_scan_writes(&pdf, cx));
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.edit_scan(
+                    3,
+                    |options| options.edit_page(3, |page| page.excluded = true),
+                    cx,
+                );
+                doc.detach(false, cx);
+            });
+        });
+        drop(document);
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+        cx.run_until_parked();
+        assert!(cx.read(session::workspaces).is_empty());
+
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(4)).unwrap();
+        cx.update(|cx| release_scan_writes(gate, cx));
+        cx.run_until_parked();
+
+        cx.update(session::quit);
+        cx.run_until_parked();
+        let open = cx.read(session::workspaces);
+        assert_eq!(open.len(), 1);
+        assert!(!cx.read(session::quit_ended));
+        assert_eq!(
+            cx.read(|cx| open[0].read(cx).unwrap().notice_texts()),
+            std::slice::from_ref(&expected_title)
+        );
+        let has_quit_anyway = cx.read(|cx| {
+            open[0]
+                .read(cx)
+                .unwrap()
+                .toasts()
+                .read(cx)
+                .item_for_test("quit-preservation-held")
+                .is_some_and(|item| item.actions.iter().any(|action| action.id == "quit-anyway"))
+        });
+        assert!(has_quit_anyway);
+
+        cx.update(session::quit_anyway);
+        cx.run_until_parked();
+        assert!(cx.read(session::workspaces).is_empty());
+
+        // 3. A later successful write for the same file supersedes a retained windowless failure.
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("superseded.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        write_old_choices(&profile, &pdf);
+
+        let window = install_test_window(profile.clone(), cx);
+        let document = cx.update(|cx| opened(&pdf, cx));
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.attach();
+                doc.open_scan(3, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let gate = cx.update(|cx| hold_scan_writes(&pdf, cx));
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.edit_scan(
+                    3,
+                    |options| options.edit_page(3, |page| page.excluded = true),
+                    cx,
+                );
+                doc.detach(false, cx);
+            });
+        });
+        drop(document);
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+        cx.run_until_parked();
+
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(4)).unwrap();
+        cx.update(|cx| release_scan_writes(gate, cx));
+        cx.run_until_parked();
+        assert!(!preserve_now(cx));
+
+        // A later write for the same file succeeds before any window displays the stale failure.
+        let document = cx.update(|cx| opened(&pdf, cx));
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.attach();
+                doc.open_scan(4, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.edit_scan(
+                    4,
+                    |options| options.edit_page(4, |page| page.excluded = true),
+                    cx,
+                );
+                drop(doc.flush_scan_preferences(cx));
+                doc.detach(false, cx);
+            });
+        });
+        drop(document);
+        cx.run_until_parked();
+
+        assert!(preserve_now(cx));
+        cx.update(session::reopen);
+        cx.run_until_parked();
+        let reopened = cx.read(|cx| session::workspaces(cx)[0]);
+        assert!(
+            cx.read(|cx| reopened.read(cx).unwrap().notice_texts())
+                .is_empty()
+        );
+        let _ = reopened.update(cx, |_, window, _| window.remove_window());
+        cx.run_until_parked();
     }
 }
