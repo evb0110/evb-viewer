@@ -1288,6 +1288,160 @@ mod draft_receipts {
         }
     }
 
+    fn reopen_generated(root: &Path, id: &str) -> (PilotEdit, NoteDrafts) {
+        let store = Store::open(&root.join("store")).unwrap();
+        let directory = crate::store::directory::DocumentDirectory::open(&store, id).unwrap();
+        PilotEdit::recover(
+            root.join("Combined.pdf"),
+            &store,
+            directory,
+            "right",
+            |_| Some(PAGE),
+        )
+        .unwrap()
+    }
+
+    fn recognized(root: &Path) -> std::path::PathBuf {
+        let candidate = root.join("Recognized.pdf");
+        let mut bytes = crate::whiteboard::build_blank_pdf(2);
+        bytes.extend_from_slice(b"\n% replacement revision\n");
+        std::fs::write(&candidate, bytes).unwrap();
+        candidate
+    }
+
+    /// The original writer is still in flight when the user restores a
+    /// letter (or clears the field again). No second write is necessary.
+    #[gpui::test]
+    fn ocr_keeps_the_return_to_an_in_flight_note_or_clear(cx: &mut TestAppContext) {
+        for (original, interim) in [
+            (Some("AB"), Some("A")),
+            (None, Some("A")),
+            (Some("AB"), None),
+        ] {
+            for prove in [true, false] {
+                let root = tempfile::tempdir().unwrap();
+                let shared = open_generated(root.path(), cx);
+                let template = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                let change = |text: Option<&str>, cx: &mut TestAppContext| {
+                    let note = text.map(|text| {
+                        let mut note = template.clone();
+                        note.text = text.into();
+                        note
+                    });
+                    cx.update(|cx| shared.update(cx, |doc, cx| doc.set_note("right", note, cx)));
+                };
+                change(original, cx);
+                let queued = queue_draft(&shared, cx);
+                cx.update(|cx| shared.update(cx, |doc, _| doc.persist = true));
+                change(interim, cx);
+                let (edits, basis, revision, notes, id) = cx.read(|cx| {
+                    let doc = shared.read(cx);
+                    let edits = doc.edits.clone().unwrap();
+                    let basis = edits.ocr_basis().unwrap();
+                    (
+                        edits,
+                        basis,
+                        doc.revision.clone(),
+                        doc.notes.clone(),
+                        doc.directory().unwrap(),
+                    )
+                });
+                change(original, cx);
+                let receipt = queued.run();
+                if prove {
+                    deliver(&shared, receipt, cx);
+                    cx.run_until_parked();
+                    let mut proof =
+                        cx.update(|cx| shared.update(cx, |doc, cx| doc.prove_drafts(cx)));
+                    cx.run_until_parked();
+                    assert_eq!(proof.try_recv().unwrap(), Some(true));
+                    assert!(cx.read(|cx| shared.read(cx).unsaved_work_proven()));
+                }
+                let read_back = || {
+                    reopen_generated(root.path(), &id)
+                        .1
+                        .get("right")
+                        .map(|note| note.text.clone())
+                };
+                assert_eq!(read_back().as_deref(), original);
+                edits
+                    .adopt_ocr(&basis, &revision, &recognized(root.path()), &notes, &|| {
+                        false
+                    })
+                    .unwrap();
+                assert_eq!(
+                    read_back().as_deref(),
+                    original,
+                    "interim={interim:?}, proof={prove}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn ocr_keeps_a_protected_picture_being_placed(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(16, 8, image::Rgba([7, 42, 90, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let picture = PilotEdit::image_draft(1, PAGE, png.get_ref()).unwrap();
+        let _placing = cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                doc.persist = true;
+                let lease = doc.reserve_picture(doc.generation, cx).unwrap();
+                doc.set_picture(&lease, Some(picture.clone()), cx);
+                lease
+            })
+        });
+        cx.run_until_parked();
+        let mut proof = cx.update(|cx| shared.update(cx, |doc, cx| doc.prove_drafts(cx)));
+        cx.run_until_parked();
+        assert_eq!(proof.try_recv().unwrap(), Some(true));
+        let (edits, revision, id) = cx.read(|cx| {
+            let doc = shared.read(cx);
+            assert!(doc.unsaved_work_proven());
+            (
+                doc.edits.clone().unwrap(),
+                doc.revision.clone(),
+                doc.directory().unwrap(),
+            )
+        });
+        let basis = edits.ocr_basis().unwrap();
+        let verify = || {
+            let (mut reopened, _) = reopen_generated(root.path(), &id);
+            let path = reopened.working().unwrap();
+            reopened
+                .import_with_pages(
+                    vec![],
+                    &crate::engine::file_revision(&path.path).unwrap(),
+                    &[PAGE; 2],
+                )
+                .unwrap();
+            let images: Vec<_> = reopened.live().collect();
+            assert_eq!(images.len(), 1);
+            assert_eq!(images[0].identity.id, picture.identity.id);
+            assert_eq!(images[0].page_index, 1);
+            assert_eq!(images[0].image_data_base64(), picture.image_data_base64());
+        };
+        verify();
+        edits
+            .adopt_ocr(
+                &basis,
+                &revision,
+                &recognized(root.path()),
+                &NoteDrafts::new(),
+                &|| false,
+            )
+            .unwrap();
+        verify();
+        assert_eq!(
+            cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().live().count()),
+            0
+        );
+    }
+
     /// An already acknowledged note may not roll back while a correction is being installed.
     #[gpui::test]
     fn ocr_adoption_preserves_a_newer_note_proven_on_disk(cx: &mut TestAppContext) {
