@@ -310,7 +310,8 @@ impl Strings {
                 .replace("{size}", &self.format_bytes(len)),
             None => self.text("errors.disk.finishedPdfWrite").to_owned(),
         };
-        message.replace("{path}", &folder.display().to_string())
+        let hint = message.replace("{path}", &folder.display().to_string());
+        format!("{hint} {}", self.text("errors.disk.finishedPdfLifetime"))
     }
 
     /// What to do when the latest edits of `file` have no recovery copy.
@@ -637,6 +638,22 @@ mod tests {
                 for (key, entry) in strings.entries.iter() {
                     assert!(!entry.to_string().contains("{app}"), "{code} {key}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn finished_pdf_notice_explains_its_lifetime_in_every_language() {
+        for (index, (code, _)) in LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            let limit = strings.text("errors.disk.finishedPdfLifetime");
+            assert!(
+                !limit.is_empty() && limit != "errors.disk.finishedPdfLifetime",
+                "{code}"
+            );
+            for bytes in [None, Some(8192)] {
+                let notice = strings.finished_pdf(std::path::Path::new("store"), bytes);
+                assert!(notice.contains(limit), "{code}: {notice}");
             }
         }
     }

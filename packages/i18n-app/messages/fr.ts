@@ -1390,7 +1390,7 @@ export default {
         logsCopyFailed: 'Échec de la copie des journaux',
         keptTitle: 'Le résultat OCR est prêt',
         keptUncertain:
-            'La dernière écriture dans le stockage ne s’est pas terminée proprement. Une nouvelle tentative vérifie d’abord l’état sur le disque avant d’appliquer.',
+            'Impossible de savoir si le résultat a été appliqué. Il reste disponible. EVB Viewer vérifie la copie enregistrée avant de réessayer ou d’abandonner.',
         keptClosingTitle: 'Abandonner le résultat OCR pour {name} ?',
         keptClosingDescription: 'La fermeture abandonne le résultat OCR terminé.',
         discardPending: 'Abandonner le résultat',
@@ -2617,6 +2617,8 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdfLifetime:
+                'EVB Viewer ne conserve ce résultat que tant que l’application est ouverte. Enregistrez-le ou réessayez avant de fermer.',
             finishedPdf:
                 'Le PDF terminé fait {size}. Libérez de l’espace sur le disque où EVB Viewer stocke ses données ({path}), puis réessayez.',
             finishedPdfWrite:

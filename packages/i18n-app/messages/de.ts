@@ -1391,7 +1391,7 @@ export default {
         logsCopyFailed: 'Protokolle konnten nicht kopiert werden',
         keptTitle: 'Das OCR-Ergebnis ist fertig',
         keptUncertain:
-            'Der letzte Schreibvorgang im Speicher wurde nicht sauber abgeschlossen. Beim erneuten Versuch wird zuerst der Stand auf dem Laufwerk geprüft.',
+            'Ob das Ergebnis übernommen wurde, ist unklar. Es bleibt verfügbar. Vor dem erneuten Versuch oder Verwerfen prüft EVB Viewer die gespeicherte Kopie.',
         keptClosingTitle: 'OCR-Ergebnis für {name} verwerfen?',
         keptClosingDescription: 'Beim Schließen wird das fertige OCR-Ergebnis verworfen.',
         discardPending: 'Ergebnis verwerfen',
@@ -2622,6 +2622,8 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdfLifetime:
+                'EVB Viewer behält dieses Ergebnis nur, solange die App geöffnet ist. Speichern Sie es oder versuchen Sie es vor dem Schließen erneut.',
             finishedPdf:
                 'Die fertige PDF ist {size} groß. Geben Sie auf dem Laufwerk mit den Daten von EVB Viewer ({path}) Speicherplatz frei und versuchen Sie es erneut.',
             finishedPdfWrite:

@@ -1385,7 +1385,7 @@ export default {
         logsCopyFailed: 'Impossibile copiare i log',
         keptTitle: 'Il risultato OCR è pronto',
         keptUncertain:
-            'L’ultima scrittura nell’archivio non è terminata correttamente. Riprovare verifica prima lo stato su disco prima di applicare.',
+            'Non è chiaro se il risultato sia stato applicato. Resta disponibile. EVB Viewer verifica la copia salvata prima di riprovare o scartare il risultato.',
         keptClosingTitle: 'Scartare il risultato OCR per {name}?',
         keptClosingDescription: 'Chiudendo verrà scartato il risultato OCR completato.',
         discardPending: 'Scarta il risultato',
@@ -2600,6 +2600,7 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdfLifetime: 'EVB Viewer conserva questo risultato solo mentre l’app è aperta. Salvalo o riprova prima di chiudere.',
             finishedPdf: 'Il PDF completato occupa {size}. Libera spazio sul disco in cui EVB Viewer salva i dati ({path}), poi riprova.',
             finishedPdfWrite:
                 'EVB Viewer non ha potuto salvare il PDF completato. Controlla lo spazio libero e i permessi di scrittura in {path}, poi riprova.',

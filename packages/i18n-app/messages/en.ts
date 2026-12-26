@@ -772,7 +772,8 @@ export default {
         logsCopied: 'Logs copied',
         logsCopyFailed: 'Could not copy the logs',
         keptTitle: 'The OCR result is ready',
-        keptUncertain: 'The last store write did not finish cleanly. Retrying checks what is on disk before applying.',
+        keptUncertain:
+            'EVB Viewer cannot tell whether the result was applied. It is still available. Retry or Discard checks the stored copy first.',
         keptClosingTitle: 'Discard the OCR result for {name}?',
         keptClosingDescription: 'Closing discards the finished OCR result.',
         discardPending: 'Discard the result',
@@ -2566,6 +2567,7 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdfLifetime: 'EVB Viewer keeps this result only while the app is open. Save it or retry before closing.',
             finishedPdf: 'The finished PDF is {size}. Free up space on the disk where EVB Viewer stores its data ({path}), then try again.',
             finishedPdfWrite: 'EVB Viewer could not save the finished PDF. Check free space and write access to {path}, then try again.',
             appFull: 'The disk where EVB Viewer stores its data is full. Free up space and try again.',

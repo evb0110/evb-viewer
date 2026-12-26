@@ -1385,7 +1385,7 @@ export default {
         logsCopyFailed: 'Logboeken kopiëren mislukt',
         keptTitle: 'Het OCR-resultaat is klaar',
         keptUncertain:
-            'De laatste schrijfbewerking naar de opslag is niet volledig afgerond. Opnieuw proberen controleert eerst wat er op schijf staat.',
+            'Het is onduidelijk of het resultaat is toegepast. Het blijft beschikbaar. EVB Viewer controleert eerst de opgeslagen kopie als u het opnieuw probeert of het resultaat verwerpt.',
         keptClosingTitle: 'OCR-resultaat voor {name} verwijderen?',
         keptClosingDescription: 'Door te sluiten wordt het voltooide OCR-resultaat verwijderd.',
         discardPending: 'Resultaat verwijderen',
@@ -2605,6 +2605,8 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdfLifetime:
+                'EVB Viewer bewaart dit resultaat alleen zolang de app open is. Sla het op of probeer het opnieuw voordat u de app sluit.',
             finishedPdf:
                 'De voltooide pdf is {size} groot. Maak ruimte vrij op de schijf waar EVB Viewer gegevens opslaat ({path}) en probeer het opnieuw.',
             finishedPdfWrite:
