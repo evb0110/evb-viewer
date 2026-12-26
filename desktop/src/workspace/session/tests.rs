@@ -6070,7 +6070,7 @@ fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
         "Ready (Settings tab backgrounded): SETTINGS_UPDATES_ACTION must focus search and trigger Install"
     );
 
-    // 4. Held (update::accepting(cx) == false!) -> Cancel
+    // 4. Held -> Install
     view.update(|_, cx| {
         test_support::set_state(
             StateSummary::Held {
@@ -6088,9 +6088,9 @@ fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
             UpdateCommand::Check,
             UpdateCommand::Download,
             UpdateCommand::Install,
-            UpdateCommand::Cancel
+            UpdateCommand::Install
         ],
-        "Held (!update::accepting): SETTINGS_UPDATES_ACTION must trigger Cancel"
+        "Held: SETTINGS_UPDATES_ACTION must trigger Install"
     );
 
     std::fs::remove_dir_all(root).unwrap();

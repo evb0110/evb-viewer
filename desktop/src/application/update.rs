@@ -422,7 +422,6 @@ impl Owner {
             Source::Mock(mock) => !matches!(
                 mock.state,
                 StateSummary::Preserving { .. }
-                    | StateSummary::Held { .. }
                     | StateSummary::Rechecking { .. }
                     | StateSummary::Exiting { .. }
             ),
@@ -1820,11 +1819,18 @@ fn project_dialog(
             detail: None,
             error: true,
             progress: None,
-            actions: vec![cmd_item(
-                Command::Cancel,
-                DialogButtonRole::Secondary,
-                "common.cancel",
-            )],
+            actions: vec![
+                cmd_item(
+                    Command::Cancel,
+                    DialogButtonRole::Secondary,
+                    "common.cancel",
+                ),
+                cmd_item(
+                    Command::Install,
+                    DialogButtonRole::Primary,
+                    "updates.installAction",
+                ),
+            ],
         },
         StateSummary::Exiting { .. } => DialogPresentation {
             title: strings.text("settings.updates").to_owned(),
@@ -2349,7 +2355,7 @@ impl Command {
             Self::DownloadPage | Self::Defer | Self::Skip => {
                 matches!(state, Available { .. } | Ready { .. })
             }
-            Self::Install => matches!(state, Ready { .. }),
+            Self::Install => matches!(state, Ready { .. } | Held { .. }),
             Self::Cancel => matches!(
                 state,
                 Checking | Downloading { .. } | Preserving { .. } | Held { .. } | Rechecking { .. }
@@ -2410,7 +2416,8 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 owner.last_error = None;
                 owner.clear_toast();
                 if let Source::Mock(mock) = &mut owner.source
-                    && let StateSummary::Ready { version } = &mock.state
+                    && let StateSummary::Ready { version } | StateSummary::Held { version, .. } =
+                        &mock.state
                 {
                     mock.state = StateSummary::Preserving {
                         version: version.clone(),
@@ -2609,7 +2616,7 @@ fn skip(tag: ReleaseTag, cx: &mut App) {
 }
 
 pub(crate) fn interrupt_install(cx: &mut App) {
-    if !accepting(cx) {
+    if !accepting(cx) || held(cx) {
         perform(Command::Cancel, cx);
     }
 }
@@ -3588,7 +3595,7 @@ mod tests {
                 tag: version.clone(),
                 reason: "note".into()
             }),
-            [Command::Cancel]
+            [Command::Install, Command::Cancel]
         );
         assert_eq!(
             allowed(State::Rechecking(version.clone())),
@@ -4597,7 +4604,7 @@ mod tests {
                 cx,
             );
             assert!(held(cx));
-            assert!(!accepting(cx));
+            assert!(accepting(cx));
 
             let seq = toast(cx).unwrap().seq;
             // Expiry must not cancel a held restart.
@@ -4811,7 +4818,7 @@ mod tests {
             ]
         );
 
-        // Held: Cancel only, error tone.
+        // Held: Cancel or start over, error tone.
         let held = project_dialog(
             &StateSummary::Held {
                 version: "0.1.638".into(),
@@ -4828,7 +4835,10 @@ mod tests {
         assert!(held.error);
         assert_eq!(
             held.actions.iter().map(|a| a.action).collect::<Vec<_>>(),
-            vec![DialogAction::Command(Command::Cancel)]
+            vec![
+                DialogAction::Command(Command::Cancel),
+                DialogAction::Command(Command::Install)
+            ]
         );
 
         // Idle: Close (secondary) + Check for Updates (primary).

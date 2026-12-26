@@ -1897,11 +1897,10 @@ mod tests {
         std::fs::write(&file, b"%PDF-1.4\n").unwrap();
         crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
             let version = String::from("0.1.638");
-            let held = StateSummary::Held {
+            let restarting = StateSummary::Preserving {
                 version: version.clone(),
-                refusal: false,
             };
-            update::test_support::install_mock(held, cx);
+            update::test_support::install_mock(restarting, cx);
             viewer.open_combine_page(window, cx);
             viewer.combine_add_paths(vec![file.clone()], cx);
             let page = |viewer: &Viewer| {
