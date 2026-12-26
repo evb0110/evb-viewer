@@ -102,8 +102,11 @@ impl Viewer {
     }
 
     fn next_pages_ready(&self) -> bool {
-        let tiles = self.document.as_ref().map(|document| &document.tiles);
-        self.ahead.is_empty() || tiles.is_some_and(|tiles| tiles.all_ready(&self.ahead))
+        self.ahead.iter().take(self.near_ahead).all(|key| {
+            self.document
+                .as_ref()
+                .is_some_and(|doc| doc.tiles.image(key).is_some())
+        })
     }
 
     /// Decides whether the strip covers the pages, and turns `frame` into what is seen of them.
@@ -350,15 +353,73 @@ mod tests {
                 deliver_tiles(viewer, &mut 1000);
                 let tiles = &mut viewer.document.as_mut().unwrap().tiles;
                 assert!(tiles.next_base_request(2000).is_none());
-                let ahead = tiles.next_ahead_request(2001, &viewer.ledger);
-                assert_eq!(ahead.is_some(), more);
-                viewer.zoom_to(super::super::Zoom::Manual(1.8), viewer.centre());
-                viewer.prepare(area, 2., false, cx);
-                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
-                assert!(tiles.next_visible_request(2002, &viewer.ledger).is_some());
+                if more {
+                    assert!(tiles.next_ahead_request(2001, &viewer.ledger).is_some());
+                    viewer.zoom_to(super::super::Zoom::Manual(1.8), viewer.centre());
+                    viewer.prepare(area, 2., false, cx);
+                    let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                    assert!(tiles.next_visible_request(2002, &viewer.ledger).is_some());
+                }
             });
+            if !more {
+                // At the bottom, no read-ahead can mask an eligible underlay.
+                cx.executor().advance_clock(Duration::from_millis(51));
+                view.update(cx, |viewer, cx| {
+                    viewer.prepare(area, 2., false, cx);
+                    deliver_tiles(viewer, &mut 3000);
+                    let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                    assert!(tiles.next_base_request(4000).is_some());
+                });
+            }
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    #[gpui::test]
+    fn slowing_down_reveals_a_sharp_scan_before_the_second_screen_arrives(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("scroll-near", cx);
+        let area = Bounds::new(point(px(0.), px(0.)), gpui::size(px(1250.), px(750.)));
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.pages.truncate(1);
+            doc.pages[0].view_box[3] = 2400.;
+            doc.pages_generation += 1;
+            viewer.ledger = crate::ledger::Pool::for_memory(Some(8 << 30)).join();
+            viewer.continuous = true;
+            viewer.zoom = super::super::Zoom::Manual(2.);
+            viewer.jump(1);
+            viewer.prepare(area, 2., false, cx);
+            wheel(viewer, 2640., cx);
+            assert!(viewer.prepare(area, 2., false, cx).strip.is_some());
+        });
+        cx.executor().advance_clock(Duration::from_millis(110));
+        view.update(cx, |viewer, cx| {
+            wheel(viewer, 20., cx);
+            viewer.prepare(area, 2., false, cx);
+            let mut id = 1000;
+            deliver_tiles(viewer, &mut id);
+            assert!(viewer.prepare(area, 2., false, cx).held);
+            // Answer only rows intersecting the next 1500 device pixels.
+            let page = &viewer.place(viewer.geometry.as_ref().unwrap(), 2.)[0];
+            let end = 3000 - page.origin.1;
+            let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+            loop {
+                let key = tiles.next_ahead_request(id, &viewer.ledger).unwrap();
+                if i64::from(key.rect[1]) >= end {
+                    break;
+                }
+                tiles.delivered(id, true, &mut viewer.ledger);
+                let image = super::super::page_picture(image::RgbaImage::new(4, 4)).unwrap();
+                tiles.uploaded(&key, image, &mut viewer.ledger);
+                id += 1;
+            }
+            let revealed = viewer.prepare(area, 2., false, cx);
+            assert!(!revealed.held && !revealed.images.is_empty());
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
