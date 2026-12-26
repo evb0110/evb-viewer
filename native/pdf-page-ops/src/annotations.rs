@@ -1309,12 +1309,7 @@ pub(crate) fn get_page_annots(
     page_id: ObjectId,
 ) -> Result<Vec<Object>> {
     let page = document.dictionary(page_id)?;
-    let annots = match page.get(b"Annots") {
-        Ok(object) => object,
-        Err(_) => return Ok(Vec::new()),
-    };
-    let resolved = document.resolved(annots)?;
-    Ok(resolved.as_array().cloned().unwrap_or_default())
+    Ok(page_annotation_array(document, page)?.to_vec())
 }
 
 /// Appends each of `refs` that `annots` does not list; whether any was.

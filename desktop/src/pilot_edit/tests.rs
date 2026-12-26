@@ -2757,54 +2757,176 @@ fn a_save_draft_waits_for_its_pages_before_replacing_the_previous_draft() {
     }
 }
 
-/// A damaged note in the combined file still has its earlier text in the standalone draft.
+/// The note damaged in the combined file still has its earlier text in the standalone draft.
+struct PartialSave {
+    source: PathBuf,
+    store: Store,
+    page: PageBox,
+    id: String,
+    earlier: PathBuf,
+    side: PathBuf,
+}
+
+impl PartialSave {
+    fn new(root: &Path) -> Self {
+        let (source, store, edits) = with_stored_note(root, Copy::Absent);
+        let page = PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        draw_during_a_save(&edits, 1, page);
+        let id = edits.directory_id().unwrap();
+        let (dir, earlier) = {
+            let slot = edits.document.directory.lock().unwrap();
+            let directory = slot.as_ref().unwrap();
+            (
+                directory.path(""),
+                directory.snapshot().drafts.clone().unwrap(),
+            )
+        };
+        drop(edits);
+        let side = "drafts-meanwhile-1.json";
+        let mut record: Value =
+            serde_json::from_slice(&std::fs::read(dir.join(side)).unwrap()).unwrap();
+        let notes = record["1"]["annotationRecovery"]["payload"]["entities"]
+            .as_array_mut()
+            .unwrap();
+        let note = notes
+            .iter_mut()
+            .find(|note| note["contents"] == "Mine")
+            .unwrap();
+        *note = Value::Null;
+        let damaged = serde_json::to_vec(&record).unwrap();
+        std::fs::write(dir.join(side), &damaged).unwrap();
+
+        Self {
+            source,
+            store,
+            page,
+            id,
+            earlier: dir.join(earlier),
+            side: dir.join(side),
+        }
+    }
+
+    fn recover(&self) -> Result<PilotEdit, Unrecovered> {
+        let directory = DocumentDirectory::open(&self.store, &self.id).unwrap();
+        PilotEdit::recover(self.source.clone(), &self.store, directory, "tab", |_| {
+            Some(self.page)
+        })
+        .map(|(edits, _)| edits)
+    }
+
+    fn copy(&self, path: &Path) -> PathBuf {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        self.store
+            .root()
+            .join("left-out")
+            .join(format!("{}.{name}", self.id))
+    }
+}
+
 #[test]
 fn partial_recovery_keeps_both_the_earlier_note_and_the_record_of_the_save() {
+    use crate::store::installed::left_out;
     let root = tempfile::tempdir().unwrap();
-    let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
-    let page = PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
-    draw_during_a_save(&edits, 1, page);
-    let id = edits.directory_id().unwrap();
-    let (dir, earlier) = {
-        let slot = edits.document.directory.lock().unwrap();
-        let directory = slot.as_ref().unwrap();
-        (
-            directory.path(""),
-            directory.snapshot().drafts.clone().unwrap(),
-        )
-    };
-    drop(edits);
-    let side = "drafts-meanwhile-1.json";
-    let intact = std::fs::read(dir.join(&earlier)).unwrap();
-    let mut record: Value =
-        serde_json::from_slice(&std::fs::read(dir.join(side)).unwrap()).unwrap();
-    let notes = record["1"]["annotationRecovery"]["payload"]["entities"]
-        .as_array_mut()
-        .unwrap();
-    let note = notes
-        .iter_mut()
-        .find(|note| note["contents"] == "Mine")
-        .unwrap();
-    *note = Value::Null;
-    let damaged = serde_json::to_vec(&record).unwrap();
-    std::fs::write(dir.join(side), &damaged).unwrap();
-
-    let directory = DocumentDirectory::open(&store, &id).unwrap();
-    let (edits, _) = PilotEdit::recover(source, &store, directory, "tab", |_| Some(page)).unwrap();
+    let case = PartialSave::new(root.path());
+    let intact = std::fs::read(&case.earlier).unwrap();
+    let damaged = std::fs::read(&case.side).unwrap();
+    let edits = case.recover().unwrap();
     assert!(edits.is_partly_recovered);
     assert_eq!(edits.pending().count(), 1);
     assert_eq!(
         edits.pending().next().unwrap().fields["contents"],
         "Drawn during the Save"
     );
-    for (name, expected) in [(side, damaged), (earlier.as_str(), intact)] {
-        let copy = store.root().join("left-out").join(format!("{id}.{name}"));
-        assert_eq!(std::fs::read(copy).unwrap(), expected, "{name}");
+    drop(edits);
+    let earlier = case.copy(&case.earlier);
+    let side = case.copy(&case.side);
+    assert_eq!(std::fs::read(&earlier).unwrap(), intact);
+    assert_eq!(std::fs::read(&side).unwrap(), damaged);
+
+    // A second stop leaves a standalone, still incomplete draft. Close all the startup notices.
+    assert!(case.recover().unwrap().is_partly_recovered);
+    let store = case.store.root();
+    let due = || left_out::untold(store).take_copies(store);
+    let copies = due();
+    assert!(copies.contains(&earlier) && copies.contains(&side));
+    for copy in &copies {
+        left_out::seen(copy).unwrap();
     }
+    assert!(due().is_empty());
+    let named = left_out::name_again(store, &case.id).unwrap();
+    assert_eq!(
+        named.iter().collect::<BTreeSet<_>>(),
+        copies.iter().collect()
+    );
+    assert_eq!(due().len(), copies.len());
+    assert!(left_out::name_again(store, &case.id).unwrap().is_empty());
+}
+
+#[test]
+fn partial_recovery_reuses_the_same_copies_after_a_failed_commit() {
+    use crate::store::{drill::testing, installed::left_out};
+    let root = tempfile::tempdir().unwrap();
+    let case = PartialSave::new(root.path());
+    let taken = case.copy(&case.side);
+    std::fs::create_dir_all(taken.parent().unwrap()).unwrap();
+    std::fs::write(&taken, b"other work").unwrap();
+    let store = case.store.root();
+    let copies = || {
+        left_out::untold(store)
+            .take_copies(store)
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+    };
+    testing::on("commit", || Err(std::io::ErrorKind::StorageFull.into()));
+    let failed = case.recover();
+    testing::clear();
+    assert!(failed.is_err());
+    assert!(case.earlier.exists() && case.side.exists());
+    let before = copies();
+    assert_eq!(before.len(), 3);
+    case.recover().unwrap();
+    assert_eq!(std::fs::read(taken).unwrap(), b"other work");
+    assert_eq!(copies(), before);
+}
+
+#[test]
+fn partial_recovery_reports_a_missing_earlier_draft_and_shows_the_readable_note() {
+    use crate::store::installed::left_out;
+    let root = tempfile::tempdir().unwrap();
+    let case = PartialSave::new(root.path());
+    let damaged = std::fs::read(&case.side).unwrap();
+    std::fs::remove_file(&case.earlier).unwrap();
+    let edits = case.recover().unwrap();
+    assert_eq!(
+        edits.pending().next().unwrap().fields["contents"],
+        "Drawn during the Save"
+    );
+    assert_eq!(std::fs::read(case.copy(&case.side)).unwrap(), damaged);
+    let store = case.store.root();
+    let strings = crate::shell::catalog::Strings::new(0);
+    let mut untold = left_out::untold(store);
+    assert_eq!(untold.take_copies(store), [case.copy(&case.side)]);
+    let notices = untold.notices(store, &strings);
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].contains(&*case.earlier.to_string_lossy()));
+    untold.told(store).unwrap();
+    assert_eq!(left_out::untold(store).notices(store, &strings).len(), 1);
+}
+
+#[test]
+fn partial_recovery_refuses_an_existing_earlier_draft_it_cannot_read() {
+    let root = tempfile::tempdir().unwrap();
+    let case = PartialSave::new(root.path());
+    let damaged = std::fs::read(&case.side).unwrap();
+    std::fs::remove_file(&case.earlier).unwrap();
+    std::fs::create_dir(&case.earlier).unwrap();
+    assert!(case.recover().is_err());
+    assert!(case.earlier.is_dir());
+    assert_eq!(std::fs::read(&case.side).unwrap(), damaged);
 }
 
 /// The app dies in a Save, and a file with the same size and time takes the place of the opened one. What was
