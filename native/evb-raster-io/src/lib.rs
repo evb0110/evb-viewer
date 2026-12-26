@@ -1658,25 +1658,66 @@ pub fn decode_ppm_gray<R: Read>(
 }
 /// Decodes an in-memory PPM P6 slice directly to gray without per-row reader copies.
 pub fn decode_ppm_gray_slice(bytes: &[u8], limits: DecodeLimits) -> Result<GrayImage, RasterError> {
-    let mut rest = bytes;
-    let header = parse_ppm_header(&mut rest, limits)?;
-    let expected = header
-        .width
-        .checked_mul(3)
-        .and_then(|r| r.checked_mul(header.height));
-    if header.max_value != 255 || expected != Some(rest.len()) {
+    let Some((width, height, rgb)) = parse_ppm_p6_255_slice(bytes, limits) else {
         return decode_ppm_gray(bytes, limits);
-    }
+    };
     let mut gray = Vec::new();
-    let pixels = header.width * header.height;
+    let pixels = width * height;
     gray.try_reserve_exact(pixels)
         .map_err(|_| RasterError::invalid("Unable to reserve PPM P6 gray buffer"))?;
     gray.resize(pixels, 0);
-    luma_rgb_slice(&mut gray, rest);
-    Ok(
-        GrayImage::from_vec(header.width, header.height, header.width, gray)
-            .expect("validated PPM P6 payload matches gray dimensions"),
-    )
+    luma_rgb_slice(&mut gray, rgb);
+    Ok(GrayImage::from_vec(width, height, width, gray)
+        .expect("validated PPM P6 payload matches gray dimensions"))
+}
+
+fn parse_ppm_p6_255_slice(bytes: &[u8], limits: DecodeLimits) -> Option<(usize, usize, &[u8])> {
+    if bytes.len() < 9 || !bytes.starts_with(PPM_SIGNATURE) || !bytes[2].is_ascii_whitespace() {
+        return None;
+    }
+    let mut pos = 2usize;
+    let skip_ws_and_comments = |pos: &mut usize| {
+        while *pos < bytes.len() {
+            match bytes[*pos] {
+                b if b.is_ascii_whitespace() => *pos += 1,
+                b'#' => {
+                    while *pos < bytes.len() && bytes[*pos] != b'\n' {
+                        *pos += 1;
+                    }
+                }
+                _ => break,
+            }
+        }
+    };
+    let read_u32 = |pos: &mut usize| -> Option<u32> {
+        skip_ws_and_comments(pos);
+        let start = *pos;
+        while *pos < bytes.len() && bytes[*pos].is_ascii_digit() {
+            *pos += 1;
+        }
+        if *pos == start {
+            return None;
+        }
+        std::str::from_utf8(&bytes[start..*pos]).ok()?.parse().ok()
+    };
+    let width = read_u32(&mut pos)?;
+    let height = read_u32(&mut pos)?;
+    let max_value = read_u32(&mut pos)?;
+    if width == 0
+        || height == 0
+        || max_value != 255
+        || width > limits.max_dimension
+        || height > limits.max_dimension
+        || u64::from(width).checked_mul(u64::from(height))? > limits.max_pixels
+        || !bytes.get(pos).is_some_and(u8::is_ascii_whitespace)
+    {
+        return None;
+    }
+    pos += 1;
+    let (w, h) = (usize::try_from(width).ok()?, usize::try_from(height).ok()?);
+    let expected = w.checked_mul(h)?.checked_mul(3)?;
+    let rgb = &bytes[pos..];
+    (rgb.len() == expected).then_some((w, h, rgb))
 }
 /// The validated PPM P6 payload for full RGB+gray decode.
 struct PpmPixels {
