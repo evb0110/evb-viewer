@@ -168,7 +168,9 @@ pub(crate) fn validate_append_tree(document: &Document) -> Result<()> {
 impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
     fn open_catalog_projection(bytes: S, len: u64, include_bookmarks: bool) -> Result<Self> {
         let parts = {
-            let (reader, index) = open_append_base_index(&bytes, len)?;
+            // A report, never the base of an edit: it also reads a file that
+            // nothing can be appended to.
+            let (reader, index) = evb_pdf_reader::pdf_source::open_report_index(&bytes, len)?;
             let mut target = TargetedLoader::new(&reader, &index);
             target.load_page_tree_all(true)?;
             check_indexed_page_count(&target.document)?;

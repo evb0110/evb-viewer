@@ -968,9 +968,17 @@ fn rejects_unsupported_unreadable_cyclic_and_oversized_payloads() {
         assert!(
             read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 3, 64 * 1024).is_err()
         );
-        assert!(
-            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 64 * 1024).is_err()
-        );
+        // Contents that contain themselves are left out, and the page says so.
+        let cyclic =
+            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 64 * 1024).unwrap();
+        let cyclic = Document::load_mem(&cyclic).unwrap();
+        let page = cyclic
+            .get_dictionary(cyclic.page_iter().next().unwrap())
+            .unwrap();
+        assert!(page.has(b"EVBPartial"));
+        assert!(cyclic
+            .get_page_contents(cyclic.page_iter().next().unwrap())
+            .is_empty());
 
         // Stream admission rejects before reading oversized stream body past the 4 KiB header window!
         let marker_pos = find_subslice(&bytes, b"OVERSIZED_STREAM_BODY_MARKER_").unwrap() as u64;
@@ -2112,7 +2120,6 @@ fn shared_scans_keep_every_resource_if_direct_image_use_is_uncertain() {
         "/Front Do 42",
         "/Fr#ZZ Do /Front Do",
         "(unterminated /Front Do",
-        "/G gs /Front Do",
         "/S sh /Front Do",
         "10 0 d0 /Front Do",
         "/Pattern cs /Front Do",
@@ -2127,6 +2134,26 @@ fn shared_scans_keep_every_resource_if_direct_image_use_is_uncertain() {
             .set("Contents", stream);
         keep(&mut doc);
     }
+    // A simple graphics state cannot draw another picture. A soft mask can.
+    let mut doc = original.clone();
+    let stream = doc.add_object(Stream::new(Dictionary::new(), b"/G gs /Front Do".to_vec()));
+    doc.get_dictionary_mut(page)
+        .unwrap()
+        .set("Contents", stream);
+    doc.get_dictionary_mut(resources).unwrap().set(
+        "ExtGState",
+        dictionary! { "G" => dictionary! { "ca" => 0.5, "SMask" => "None" } },
+    );
+    let data = save_pdf(&mut doc);
+    let result = read_viewer_page_slice(data.as_slice(), data.len() as u64, 1, 150 * 1024).unwrap();
+    assert!(find_subslice(&result, b"FrontFront").is_some());
+    assert!(find_subslice(&result, b"BackBack").is_none());
+    doc.get_dictionary_mut(resources).unwrap().set(
+        "ExtGState",
+        dictionary! { "G" => dictionary! { "SMask" => dictionary! { "S" => "Alpha" } } },
+    );
+    keep(&mut doc);
+
     let mut doc = original.clone();
     let a = doc.add_object(Stream::new(Dictionary::new(), b"q 612 0 0 792 0".to_vec()));
     let b = doc.add_object(Stream::new(Dictionary::new(), b"0 cm /Front Do Q".to_vec()));
