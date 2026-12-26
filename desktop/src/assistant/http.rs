@@ -24,6 +24,8 @@ const MAX_HEADER: usize = 16 * 1024;
 const MAX_CONNECTIONS: usize = 32;
 /// How long `stop` waits for the port.
 const STOP_LIMIT: Duration = Duration::from_secs(2);
+/// Sleep step while retrying a recently closed port.
+const REBIND_STEP: Duration = Duration::from_millis(10);
 
 /// Set once: the client went away, or the server is stopping.
 #[derive(Clone, Default)]
@@ -121,7 +123,19 @@ impl Server {
         port: u16,
         handler: impl FnOnce(u16) -> Arc<dyn Handler>,
     ) -> io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+        Self::bind_until_retrying(stopping, port, Duration::ZERO, handler)
+    }
+
+    /// Like `bind_until`, retrying `AddrInUse` on a fixed `port` for up to `retry` while
+    /// `stopping` is not cancelled. Used only when this app itself just closed that port and a
+    /// starting child process may still hold the old listening socket for a moment.
+    pub fn bind_until_retrying(
+        stopping: Cancel,
+        port: u16,
+        retry: Duration,
+        handler: impl FnOnce(u16) -> Arc<dyn Handler>,
+    ) -> io::Result<Self> {
+        let listener = bind_listener(&stopping, port, retry)?;
         let address = listener.local_addr()?;
         let handler = handler(address.port());
         let shared = Arc::new(Shared {
@@ -200,6 +214,44 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+fn bind_listener(stopping: &Cancel, port: u16, retry: Duration) -> io::Result<TcpListener> {
+    bind_listener_with(stopping, port, retry, || {})
+}
+
+fn bind_listener_with(
+    stopping: &Cancel,
+    port: u16,
+    retry: Duration,
+    mut on_wait: impl FnMut(),
+) -> io::Result<TcpListener> {
+    let deadline = (port != 0 && !retry.is_zero()).then(|| Instant::now() + retry);
+    loop {
+        if stopping.is_cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+            Ok(listener) => {
+                if stopping.is_cancelled() {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                return Ok(listener);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+                let Some(left) = deadline.and_then(|d| d.checked_duration_since(Instant::now()))
+                else {
+                    return Err(error);
+                };
+                if left.is_zero() {
+                    return Err(error);
+                }
+                on_wait();
+                thread::sleep(left.min(REBIND_STEP));
+            }
+            Err(error) => return Err(error),
+        }
     }
 }
 
@@ -607,5 +659,95 @@ mod tests {
         assert_eq!(late.read(&mut [0; 8]).unwrap_or(0), 0);
         assert!(!serves_http(server.port()));
         assert!(receive.try_recv().is_err());
+    }
+
+    #[test]
+    fn foreign_port_holder_fails_immediately_without_waiting() {
+        let _owner = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = _owner.local_addr().unwrap().port();
+        let waited = AtomicBool::new(false);
+        let error = bind_listener_with(&Cancel::default(), port, Duration::ZERO, || {
+            waited.store(true, Ordering::SeqCst);
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+        assert!(
+            !waited.load(Ordering::SeqCst),
+            "foreign holder must not enter the rebind retry wait"
+        );
+    }
+
+    #[test]
+    fn bind_retry_stops_promptly_when_cancelled() {
+        let _owner = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = _owner.local_addr().unwrap().port();
+        let access = Cancel::default();
+        let worker_access = access.clone();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let result = bind_listener_with(&worker_access, port, Duration::from_secs(60), || {
+                let _ = entered_tx.send(());
+            });
+            let _ = done_tx.send(result.map(|_| ()));
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("retry loop never waited on AddrInUse");
+        access.cancel();
+        let error = done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("cancelled bind retry did not stop promptly")
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        worker.join().unwrap();
+    }
+
+    /// Rebinding the same port right after `stop()` succeeds even while sibling threads spawn
+    /// child processes that briefly inherit the old listening socket before `execve`.
+    #[cfg(unix)]
+    #[test]
+    fn rebind_after_stop_retries_while_child_processes_spawn() {
+        struct Spawners {
+            stop: Arc<AtomicBool>,
+            threads: Vec<thread::JoinHandle<()>>,
+        }
+        impl Drop for Spawners {
+            fn drop(&mut self) {
+                self.stop.store(true, Ordering::SeqCst);
+                for handle in self.threads.drain(..) {
+                    let _ = handle.join();
+                }
+            }
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let threads = (0..8)
+            .map(|_| {
+                let stop = stop.clone();
+                thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let _ = std::process::Command::new("/bin/true").status();
+                    }
+                })
+            })
+            .collect();
+        let _spawners = Spawners { stop, threads };
+
+        let (send, _receive) = mpsc::channel();
+        let mut server = Server::bind(0, |_| Arc::new(Echo(Mutex::new(send.clone())))).unwrap();
+        let port = server.port();
+        for round in 0..50 {
+            server.stop();
+            let send = send.clone();
+            server = Server::bind_until_retrying(
+                Cancel::default(),
+                port,
+                Duration::from_secs(1),
+                move |_| Arc::new(Echo(Mutex::new(send))),
+            )
+            .unwrap_or_else(|error| panic!("rebind failed on round {round}: {error}"));
+            assert_eq!(server.port(), port);
+        }
+        server.stop();
     }
 }

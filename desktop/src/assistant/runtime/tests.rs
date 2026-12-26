@@ -702,3 +702,99 @@ fn a_request_that_outlives_the_owner_wakes_nothing(cx: &mut gpui::TestAppContext
     cx.run_until_parked();
     cx.update(shutdown);
 }
+
+#[test]
+fn rebind_retry_applies_only_to_the_port_just_closed() {
+    let now = Instant::now();
+    assert_eq!(rebind_retry_for(38672, None, now), Duration::ZERO);
+    assert_eq!(
+        rebind_retry_for(38672, Some((38671, now)), now),
+        Duration::ZERO
+    );
+    assert_eq!(rebind_retry_for(0, Some((0, now)), now), Duration::ZERO);
+    let later = now + REBIND_MEMORY + Duration::from_millis(1);
+    assert_eq!(
+        rebind_retry_for(38672, Some((38672, now)), later),
+        Duration::ZERO
+    );
+    assert_eq!(
+        rebind_retry_for(38672, Some((38672, now)), now),
+        REBIND_RETRY
+    );
+}
+
+/// Switching External MCP off and immediately back on rebinds the same configured port even while
+/// sibling threads spawn child processes that briefly inherit the old socket.
+#[cfg(unix)]
+#[gpui::test]
+fn external_mcp_rebinds_after_close_while_sibling_threads_spawn_processes(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Spawners {
+        stop: Arc<AtomicBool>,
+        threads: Vec<std::thread::JoinHandle<()>>,
+    }
+    impl Drop for Spawners {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            for handle in self.threads.drain(..) {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    let port = free_port();
+    let profile = tempfile::tempdir().unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    profile_with(profile.path(), false, true);
+    let env: Vec<(OsString, OsString)> = vec![
+        ("TERM".into(), "xterm".into()),
+        ("EVB_MCP_PORT".into(), port.to_string().into()),
+        ("PATH".into(), empty.path().into()),
+    ];
+    cx.update(|cx| {
+        cx.set_global(Settings::load(Some(profile.path())));
+        install_with(Some(profile.path().to_owned()), false, env, cx);
+    });
+    cx.run_until_parked();
+    assert!(serves_http(port));
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let threads = (0..8)
+        .map(|_| {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = std::process::Command::new("/bin/true").status();
+                }
+            })
+        })
+        .collect();
+    let _spawners = Spawners { stop, threads };
+
+    for round in 0..40 {
+        cx.update(|cx| {
+            cx.global_mut::<Assistant>().close_external();
+            open_external(
+                Box::new(|started, cx| {
+                    if let Some(Err(error)) = started {
+                        cx.global_mut::<Assistant>().guide.error = Some(error);
+                    }
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let state = cx.global::<Assistant>();
+            assert!(
+                state.external.is_some(),
+                "rebind failed on round {round}: {:?}",
+                state.guide.error
+            );
+        });
+        assert!(serves_http(port), "server not serving on round {round}");
+    }
+    cx.update(shutdown);
+}
