@@ -119,10 +119,7 @@ fn saved_deleted_note_restores_nested_read_only_replies_in_both_writers() {
         document = recovery_save(document, &mutations, append);
         let parsed = collect_parsed_annotations(&document, "").unwrap();
         let restored = parsed.iter().find_map(|entry| match entry { PdfAnnotationParseEntry::Note(value) => Some(value), _ => None }).unwrap();
-        let PdfAnnotationParseLocation::Indirect { object_number: restored_obj, generation_number: restored_gen } = restored.location else {
-            panic!("restored note must be indirect");
-        };
-        assert_ne!(restored_obj, root.0 as u64);
+        assert_ne!(restored.object_number, root.0 as u64);
         assert_eq!(restored.replies.len(), readable_count);
         let recovered_replies = get_page_annots(&document, page).unwrap().into_iter()
             .filter_map(|object| object.as_reference().ok())
@@ -140,7 +137,7 @@ fn saved_deleted_note_restores_nested_read_only_replies_in_both_writers() {
         }
         assert_eq!(pdf_string_to_text(document.get_dictionary(reply_ref).unwrap().get(b"PrivateField").unwrap()).unwrap(), "preserve me");
         let data = mutations.notes[0].recovery_data.as_deref().unwrap();
-        let root = (restored_obj as u32, restored_gen as u16);
+        let root = (restored.object_number as u32, restored.generation_number as u16);
         let annots = get_page_annots(&document, page).unwrap();
         validate_note_recovery(&document, data, root, &annots).unwrap();
         document.get_dictionary_mut(reply_ref).unwrap().set("Contents", Object::string_literal("corrupted reply"));
@@ -198,10 +195,7 @@ fn saved_deleted_note_returns_cross_page_replies_to_their_own_page_in_both_write
         assert_eq!(returned.len(), 2, "both replies return to the first page");
         assert!(returned.iter().all(|id| annotation_page_id(&document, *id) == Some(first)));
         let annots = [get_page_annots(&document, first).unwrap(), get_page_annots(&document, second).unwrap()].concat();
-        let PdfAnnotationParseLocation::Indirect { object_number, generation_number } = restored.location else {
-            panic!("restored note must be indirect");
-        };
-        let root = (object_number as u32, generation_number as u16);
+        let root = (restored.object_number as u32, restored.generation_number as u16);
         validate_note_recovery(&document, mutations.notes[0].recovery_data.as_deref().unwrap(), root, &annots).unwrap();
     }
 }
@@ -230,16 +224,13 @@ fn restored_note_revision_publishes_a_clean_trailer() {
     let document = recovery_save(document, &NativeMutationsFile { notes: vec![note()], ..Default::default() }, true);
     let parsed_note = |document: &Document| collect_parsed_annotations(document, "").unwrap().into_iter().find_map(|entry| match entry { PdfAnnotationParseEntry::Note(value) => Some(value), _ => None });
     let saved_note = parsed_note(&document).unwrap();
-        let PdfAnnotationParseLocation::Indirect { object_number, generation_number } = saved_note.location else {
-            panic!("saved note must be indirect");
-        };
-        let delete = AnnotationDelete {
-            page_index: 1,
-            object_number: Some(object_number as u32),
-            generation_number: Some(generation_number as u16),
-            stable_key: None,
-            created_at: None,
-        };
+    let delete = AnnotationDelete {
+        page_index: 1,
+        object_number: Some(saved_note.object_number as u32),
+        generation_number: Some(saved_note.generation_number as u16),
+        stable_key: None,
+        created_at: None,
+    };
     let mut document = recovery_save(document, &NativeMutationsFile { deletes: vec![delete], ..Default::default() }, true);
     assert!(parsed_note(&document).is_none(), "the saved deletion removes the note");
 

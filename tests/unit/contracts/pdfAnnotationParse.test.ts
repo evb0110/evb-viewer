@@ -420,45 +420,4 @@ describe('WS-12a annotation parse contract extensions (L-56 transparent stroke &
             }),
         ).toThrow();
     });
-
-    it('admits read-only inline note entries and rejects editable or mixed inline notes', () => {
-        const inlineNote = {
-            kind: 'note' as const,
-            pageIndex: 1,
-            inlineKey: 'inline:1:0',
-            name: 'inline-comment',
-            author: 'Reader',
-            createdAt: null,
-            modifiedAt: null,
-            position: { left: 0.1, top: 0.2, width: 0.08, height: 0.08 },
-            contents: 'Stored directly in /Annots',
-            color: '#ffeb3b',
-            open: false,
-            readOnly: true as const,
-            replies: [],
-        };
-        const decoded = decodeEntries({ entries: [inlineNote] });
-        expect(decoded.entries).toEqual([inlineNote]);
-
-        // An inline note must always be readOnly: true.
-        expect(() =>
-            decodeEntries({
-                entries: [{ ...inlineNote, readOnly: undefined }],
-            }),
-        ).toThrow();
-
-        // Mixing inlineKey with indirect objectNumber/generationNumber must be rejected.
-        expect(() =>
-            decodeEntries({
-                entries: [{ ...inlineNote, objectNumber: 5, generationNumber: 0 }],
-            }),
-        ).toThrow();
-
-        // Mismatched pageIndex vs inlineKey must be rejected.
-        expect(() =>
-            decodeEntries({
-                entries: [{ ...inlineNote, inlineKey: 'inline:0:0' }],
-            }),
-        ).toThrow();
-    });
 });

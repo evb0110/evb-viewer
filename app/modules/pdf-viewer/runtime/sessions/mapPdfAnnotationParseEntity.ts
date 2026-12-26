@@ -16,11 +16,10 @@ function parsedPdfRef(entry: { objectNumber: number; generationNumber: number })
 }
 
 function parsedEntityBase(entry: TPdfAnnotationParseEntity) {
-    const pdfRef = 'inlineKey' in entry ? undefined : parsedPdfRef(entry);
     return {
         identity: {
             id: asAnnotationId(entry.name),
-            ...(pdfRef === undefined ? {} : { pdfRef }),
+            pdfRef: parsedPdfRef(entry),
         },
         pageIndex: entry.pageIndex,
         revision: 0,
@@ -63,8 +62,7 @@ export function mapPdfAnnotationParseEntity(entry: TPdfAnnotationParseEntity, se
                 position: { ...entry.position },
                 color: entry.color,
                 open: entry.open,
-                ...(entry.readOnly ? { readOnly: true } : {}),
-                ...('recoveryData' in entry && entry.recoveryData !== undefined ? { recoveryData: entry.recoveryData } : {}),
+                ...(entry.recoveryData === undefined ? {} : { recoveryData: entry.recoveryData }),
             };
         case 'highlight':
             return {

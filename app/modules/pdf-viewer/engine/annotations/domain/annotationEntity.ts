@@ -86,8 +86,6 @@ export interface INoteEntity extends IAnnotationEntityBase {
     readonly position: IAnnotationMarkerRect;
     readonly color: string | null;
     readonly open: boolean;
-    /** Locked, grouped or inline in the PDF: shown, never edited or removed. */
-    readonly readOnly?: true;
     /** Bounded native recovery graph, retained for undo after a saved deletion. */
     readonly recoveryData?: string;
 }
@@ -257,9 +255,9 @@ export function mintAnnotationId(randomUuid = globalThis.crypto?.randomUUID?.bin
  * Removes editor-only placeholder characters and puts authored text in Unicode
  * NFC. The fingerprint applies the same normalization to every text field.
  */
-/** A read-only PDF annotation that can be viewed but not changed. */
+/** A read-only PDF label that can be selected and copied. */
 export function isReadOnlyAnnotation(entity: AnnotationEntity) {
-    return (entity.kind === 'text-box' || entity.kind === 'note') && entity.readOnly === true;
+    return entity.kind === 'text-box' && entity.readOnly === true;
 }
 
 export function normalizeAnnotationText(text: string) {

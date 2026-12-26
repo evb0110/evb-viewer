@@ -2233,14 +2233,6 @@ export default {
         canceled: 'Operação de páginas cancelada. O documento não foi alterado.',
         elapsed: '{time} decorridos',
         exportPages: 'Exportar páginas',
-        extractIncludesBoth:
-            'Os anexos de todo o documento e os metadados do documento permanecem no novo PDF, a menos que você escolha deixá-los de fora.',
-        extractIncludesAttachments: 'Os anexos de todo o documento permanecem no novo PDF, a menos que você escolha deixá-los de fora.',
-        extractIncludesMetadata:
-            'Os metadados do documento (como título, autor e datas) permanecem no novo PDF, a menos que você escolha deixá-los de fora.',
-        extractOmitAttachments: 'Deixar de fora os anexos de todo o documento',
-        extractOmitMetadata: 'Deixar de fora os metadados do documento',
-        extractAction: 'Extrair…',
     },
     activity: {
         regionLabel: 'Tarefas em andamento',

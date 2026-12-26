@@ -85,14 +85,9 @@ pub(crate) fn assign_page_structure_file_id(
             material.extend_from_slice(&after_page.to_le_bytes());
             (3, Some(primary))
         }
-        PageStructureEdit::Extract { pages, options } => {
+        PageStructureEdit::Extract(pages) => {
             for &page in pages {
                 material.extend_from_slice(&page.to_le_bytes());
-            }
-            if !options.include_attachments || !options.include_metadata {
-                let flags = u8::from(options.include_attachments)
-                    | (u8::from(options.include_metadata) << 1);
-                material.push(flags);
             }
             (4, None)
         }

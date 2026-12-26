@@ -2245,13 +2245,6 @@ export default {
         canceled: 'Seitenvorgang abgebrochen. Das Dokument ist unverändert.',
         elapsed: '{time} vergangen',
         exportPages: 'Seiten exportieren',
-        extractIncludesBoth: 'Dokumentweite Anhänge und Dokument-Metadaten bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',
-        extractIncludesAttachments: 'Dokumentweite Anhänge bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',
-        extractIncludesMetadata:
-            'Dokument-Metadaten (wie Titel, Autor und Datumsangaben) bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',
-        extractOmitAttachments: 'Dokumentweite Anhänge weglassen',
-        extractOmitMetadata: 'Dokument-Metadaten weglassen',
-        extractAction: 'Extrahieren…',
     },
     activity: {
         regionLabel: 'Laufende Aufgaben',

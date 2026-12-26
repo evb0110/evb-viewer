@@ -885,13 +885,7 @@ fn page_one_is_index_zero_and_page_three_index_two() {
         let source = output_source(&check);
         let strings = Default::default();
         let copy = source.choose_copy(path, &strings)?;
-        source.extract(
-            pages,
-            crate::output::ExtractOptions::default(),
-            copy,
-            &strings,
-            &stop,
-        )
+        source.extract(pages, copy, &strings, &stop)
     };
     fs::write(root.join("occupied.pdf"), b"not approved").unwrap();
     assert!(extract(vec![0], root.join("occupied")).is_err());
@@ -5703,13 +5697,7 @@ fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
     let extract = || {
         let source = output_source(&check);
         let copy = source.choose_copy(chosen.clone(), &Default::default())?;
-        source.extract(
-            vec![0],
-            crate::output::ExtractOptions::default(),
-            copy,
-            &Default::default(),
-            &Stop::default(),
-        )
+        source.extract(vec![0], copy, &Default::default(), &Stop::default())
     };
     assert_eq!(extract().unwrap_err().code, "shutting-down");
     assert!(!chosen.exists());

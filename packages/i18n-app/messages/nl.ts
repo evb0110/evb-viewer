@@ -2231,13 +2231,6 @@ export default {
         canceled: 'Paginabewerking geannuleerd. Het document is niet gewijzigd.',
         elapsed: '{time} verstreken',
         exportPages: 'Pagina’s exporteren',
-        extractIncludesBoth: 'Bijlagen van het hele document en documentmetagegevens blijven in de nieuwe pdf staan, tenzij u ze weglaat.',
-        extractIncludesAttachments: 'Bijlagen van het hele document blijven in de nieuwe pdf staan, tenzij u ze weglaat.',
-        extractIncludesMetadata:
-            'Documentmetagegevens (zoals titel, auteur en datums) blijven in de nieuwe pdf staan, tenzij u ze weglaat.',
-        extractOmitAttachments: 'Bijlagen van het hele document weglaten',
-        extractOmitMetadata: 'Documentmetagegevens weglaten',
-        extractAction: 'Extraheren…',
     },
     activity: {
         regionLabel: 'Lopende taken',
