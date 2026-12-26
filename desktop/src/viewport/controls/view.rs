@@ -13,7 +13,7 @@ use crate::shell::{
 use crate::ui::{
     Heading as _, ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens,
 };
-use crate::workspace::{close::JobKind, recent::Entry, session};
+use crate::workspace::{close::JobKind, document::FailedSave, recent::Entry, session};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Focusable, IntoElement, MouseButton, MouseDownEvent,
     Role, SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px, svg,
@@ -2608,9 +2608,9 @@ impl Viewer {
                 )
             }
         };
-        if let Some(key) = notice_key
-            && matches!(
-                key,
+        let is_refused = matches!(
+            notice_key,
+            Some(
                 "errors.save.originalChanged"
                     | "errors.save.fileChanged"
                     | "errors.save.fileReadOnly"
@@ -2620,9 +2620,13 @@ impl Viewer {
                     | "errors.save.writeFailed"
                     | "errors.save.otherFailure"
             )
-            && !self.editor.busy()
-            && self.shared().is_some()
-        {
+        );
+        // A copy that failed is asked for once more, not a Save As.
+        let failed_copy = is_refused
+            && self.shared().is_some_and(|shared| {
+                matches!(shared.read(cx).failed_save, Some(FailedSave::NewCopy(_)))
+            });
+        if is_refused && !failed_copy && !self.editor.busy() && self.shared().is_some() {
             let save_viewer = weak.clone();
             let target = self.document.as_ref().map(|doc| doc.id);
             item = item.action(
@@ -2644,7 +2648,7 @@ impl Viewer {
                 .primary(),
             );
         }
-        if notice_key == Some("errors.save.otherUnknown") && !self.editor.busy() {
+        if (failed_copy || notice_key == Some("errors.save.otherUnknown")) && !self.editor.busy() {
             let (copy, again) = (weak.clone(), weak.clone());
             let target = self.document.as_ref().map(|doc| doc.id);
             item = item

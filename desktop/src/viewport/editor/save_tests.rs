@@ -3137,14 +3137,24 @@ fn a_save_without_a_lock_offers_a_copy_and_retry_repeats_what_failed(
         let written = if takes_a_copy {
             let copies = dir.join("copies");
             fs::create_dir(&copies).unwrap();
-            for chosen in [None, Some(copies.clone())] {
-                click(0, cx);
+            for (action, chosen) in [(0, None), (1, Some(copies.clone()))] {
+                click(action, cx);
                 assert!(cx.did_prompt_for_paths());
                 cx.simulate_path_prompt_response(move |options| {
                     assert!(options.directories && !options.files);
                     chosen.map(|folder| vec![folder])
                 });
                 cx.run_until_parked();
+                if action == 0 {
+                    // Now the folder dialog itself fails. Retry still asks for a folder.
+                    cx.update(|_, cx| {
+                        view.update(cx, |viewer, cx| {
+                            let error = crate::engine::Error::new("dialog", "no dialog");
+                            viewer.new_copy_folder_chosen(Err(error), "Copy.pdf".into(), cx);
+                        })
+                    });
+                    cx.run_until_parked();
+                }
             }
             let copy = fs::read_dir(&copies)
                 .unwrap()

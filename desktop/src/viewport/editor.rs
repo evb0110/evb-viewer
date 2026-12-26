@@ -2005,19 +2005,28 @@ impl Viewer {
                 viewer.editor.busy = None;
                 viewer.sync_loading_delays(cx);
                 cx.notify();
-                if viewer.shared() != Some(&shared) {
-                    return;
-                }
-                match folder {
-                    Ok(Some(folder)) => viewer.publish(FailedSave::NewCopy(folder.join(name)), cx),
-                    // The refusal stays, with its way out.
-                    Ok(None) => {}
-                    Err(error) => viewer.save_refused_intent(error, FailedSave::Save, cx),
+                if viewer.shared() == Some(&shared) {
+                    viewer.new_copy_folder_chosen(folder, name, cx);
                 }
             });
         })
         .detach();
         cx.notify();
+    }
+
+    fn new_copy_folder_chosen(
+        &mut self,
+        folder: Result<Option<std::path::PathBuf>, Error>,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        match folder {
+            Ok(Some(folder)) => self.publish(FailedSave::NewCopy(folder.join(name)), cx),
+            // The refusal stays, with its way out.
+            Ok(None) => {}
+            // Still a copy: Retry asks for its folder again and never writes the document's own file.
+            Err(error) => self.save_refused_intent(error, FailedSave::NewCopy(name.into()), cx),
+        }
     }
 
     pub(super) fn publish(&mut self, intent: FailedSave, cx: &mut Context<Self>) {
