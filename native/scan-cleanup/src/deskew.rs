@@ -156,25 +156,43 @@ fn build_analysis_from_rgb_slice(
     Some(out)
 }
 
-fn fast_ink_probe_steps(width: usize, height: usize, dpi: f64) -> (usize, usize, usize) {
+fn fast_ink_probe_bounds(
+    width: usize,
+    height: usize,
+    dpi: f64,
+) -> Option<(usize, usize, usize, usize, usize, usize, usize)> {
+    if width < 32 || height < 32 {
+        return None;
+    }
     let (out_w, out_h) = analysis_dimensions(width, height, dpi);
     let col_step = (width / out_w.max(1)).max(1);
     let row_step = ((height / out_h.max(1)).max(1) * 4).min((height / 32).max(1));
     let span = (col_step * 8).min(width / 4).max(1);
-    (row_step, col_step, span)
+    // Skip the outer ~1% border so 1-px PDF render anti-aliasing against a
+    // shaded background or thin page-edge frames do not look like interior ink.
+    let margin_x = (width / 100).max(col_step * 4);
+    let margin_y = (height / 100).max(col_step * 4);
+    let x_end = width.saturating_sub(margin_x);
+    let y_end = height.saturating_sub(margin_y);
+    let x_start = margin_x.saturating_add(span);
+    if x_start >= x_end || margin_y >= y_end {
+        return None;
+    }
+    Some((row_step, col_step, span, x_start, x_end, margin_y, y_end))
 }
 
 fn has_ink_edges_gray(width: usize, height: usize, gray: &[u8], dpi: f64) -> bool {
-    if width < 32 || height < 32 {
+    let Some((row_step, col_step, span, x_start, x_end, y_start, y_end)) =
+        fast_ink_probe_bounds(width, height, dpi)
+    else {
         return true;
-    }
-    let (row_step, col_step, span) = fast_ink_probe_steps(width, height, dpi);
+    };
     let mut hits = 0usize;
-    let mut y = row_step / 2;
-    while y < height {
+    let mut y = y_start;
+    while y < y_end {
         let row = &gray[y * width..(y + 1) * width];
-        let mut x = span;
-        while x < width {
+        let mut x = x_start;
+        while x < x_end {
             if row[x].abs_diff(row[x - span]) >= FAST_INK_EDGE_DELTA {
                 hits += 1;
                 if hits >= FAST_INK_EDGE_MIN_HITS {
@@ -189,19 +207,22 @@ fn has_ink_edges_gray(width: usize, height: usize, gray: &[u8], dpi: f64) -> boo
 }
 
 fn has_ink_edges_rgb(width: usize, height: usize, rgb: &[u8], dpi: f64) -> bool {
-    if width < 32 || height < 32 {
+    let Some((row_step, col_step, span, x_start, x_end, y_start, y_end)) =
+        fast_ink_probe_bounds(width, height, dpi)
+    else {
         return true;
-    }
-    let (row_step, col_step, span) = fast_ink_probe_steps(width, height, dpi);
+    };
     let stride = width * 3;
     let span_bytes = span * 3;
     let step_bytes = col_step * 3;
+    let off_start = x_start * 3;
+    let off_end = x_end * 3;
     let mut hits = 0usize;
-    let mut y = row_step / 2;
-    while y < height {
+    let mut y = y_start;
+    while y < y_end {
         let row = &rgb[y * stride..(y + 1) * stride];
-        let mut off = span_bytes;
-        while off + 2 < stride {
+        let mut off = off_start;
+        while off + 2 < off_end {
             let a = rgb_luma(row[off], row[off + 1], row[off + 2]);
             let b = rgb_luma(
                 row[off - span_bytes],
@@ -972,12 +993,17 @@ mod tests {
         assert!(!has_ink_edges_gray(w, h, &blank, 300.0));
         assert!(!detect_skew_gray_slice(w, h, &blank, 300.0, 15).accepted);
 
-        // Smooth illumination gradient across the page (165..245, global range = 80 > 32).
+        // Smooth illumination gradient across the page (165..245, global range = 80 > 32),
+        // including a 1-px white PDF render border around all 4 edges.
         let mut gradient_gray = vec![0u8; w * h];
         let mut gradient_rgb = vec![0u8; w * h * 3];
         for y in 0..h {
             for x in 0..w {
-                let v = (165 + ((x * 50) / w) + ((y * 30) / h)) as u8;
+                let v = if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+                    255
+                } else {
+                    (165 + ((x * 50) / w) + ((y * 30) / h)) as u8
+                };
                 let i = y * w + x;
                 gradient_gray[i] = v;
                 gradient_rgb[i * 3] = v;
