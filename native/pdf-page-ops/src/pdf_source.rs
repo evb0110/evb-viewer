@@ -14,7 +14,7 @@ use crate::types::{
     annotation_subtype, page_tree_damaged, parse_pdf_object_ref, NativeMutationContinuationFamily,
     NativeMutationsFile, PageTreeResolver, PdfObjectSource, Result,
 };
-use evb_native_support::pdf_catalog::BookmarkEntry;
+use evb_native_support::{pdf_catalog::BookmarkEntry, NativeError, NativeErrorCode};
 pub(crate) use evb_pdf_reader::pdf_source::{
     check_indexed_page_count, check_page_count_ceiling, collect_document_pages,
     collect_document_pages_bounded, collect_object_references, collect_references, corrupt,
@@ -215,12 +215,31 @@ pub(crate) fn validate_append_tree(document: &Document) -> Result<()> {
     Ok(())
 }
 
+/// A damaged object can leave a page unreadable. Resource ceilings apply to
+/// the entire read, even when the caller can display a partial annotation list.
+fn load_annotation_object<S: ByteSource + ?Sized>(
+    target: &mut TargetedLoader<'_, '_, S>,
+    id: ObjectId,
+) -> Result<bool> {
+    match target.ensure_object(id) {
+        Ok(()) => Ok(true),
+        Err(error)
+            if error
+                .downcast_ref::<NativeError>()
+                .is_some_and(|native| native.code == NativeErrorCode::TooLarge) =>
+        {
+            Err(error)
+        }
+        Err(_) => Ok(false),
+    }
+}
+
 /// Walk shared objects once. A failed child taints *all* paths to that
 /// child, including cycles and objects reached through the form first.
 fn failed_annotation_objects<S: ByteSource + ?Sized>(
     target: &mut TargetedLoader<'_, '_, S>,
     mut pending: Vec<ObjectId>,
-) -> HashSet<ObjectId> {
+) -> Result<HashSet<ObjectId>> {
     let mut parents: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
     let mut loaded = HashSet::new();
     let mut failures = Vec::new();
@@ -230,7 +249,7 @@ fn failed_annotation_objects<S: ByteSource + ?Sized>(
         }
         // Load first so dangling optional fields become null in the note's
         // undo snapshot too. Still flag every owner of a missing xref entry.
-        if target.ensure_object(id).is_err() || !index_has_object(target.index, id) {
+        if !load_annotation_object(target, id)? || !index_has_object(target.index, id) {
             failures.push(id);
             continue;
         }
@@ -256,7 +275,7 @@ fn failed_annotation_objects<S: ByteSource + ?Sized>(
             failures.extend(parents.remove(&id).unwrap_or_default());
         }
     }
-    failed
+    Ok(failed)
 }
 
 impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
@@ -327,7 +346,7 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
                 if !visited.insert(id) {
                     continue;
                 }
-                if target.ensure_object(id).is_err() {
+                if !load_annotation_object(&mut target, id)? {
                     continue;
                 }
                 if let Some(object) = target.document.objects.get(&id) {
@@ -388,7 +407,7 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
                     owners.extend(seeds[start..].iter().map(|&id| (page_index, id)));
                 }
             }
-            let failed = failed_annotation_objects(&mut target, seeds);
+            let failed = failed_annotation_objects(&mut target, seeds)?;
             for (page_index, id) in owners {
                 if failed.contains(&id) {
                     unreadable_pages.insert(page_index);
