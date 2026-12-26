@@ -8,7 +8,7 @@
 use super::{
     Source, Viewer,
     controls::{Choice, CopyForm},
-    editor::{SWATCHES, color_name},
+    editor::{SWATCHES as ANNOTATION_COLOR_SWATCHES, color_name},
 };
 use crate::{
     application::update,
@@ -353,7 +353,7 @@ impl Viewer {
             }
             if editable && !read_only && annotation_supports_color(&entity) {
                 let current = annotation_color(&entity);
-                let swatches = SWATCHES
+                let swatches = ANNOTATION_COLOR_SWATCHES
                     .iter()
                     .map(|&hex| {
                         ui::MenuColorSwatch::new(
@@ -1048,7 +1048,7 @@ mod tests {
         use crate::shell::catalog::LANGUAGES;
         for (index, (code, _)) in LANGUAGES.iter().enumerate() {
             let strings = Strings::new(index);
-            for offered in [&SWATCHES[..], &BOOKMARK_COLOR_PRESETS[..]] {
+            for offered in [&ANNOTATION_COLOR_SWATCHES[..], &BOOKMARK_COLOR_PRESETS[..]] {
                 let mut names = Vec::new();
                 for &hex in offered {
                     let key = color_name(hex).expect("a name for every offered colour");
