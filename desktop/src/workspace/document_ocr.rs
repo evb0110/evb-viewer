@@ -259,11 +259,56 @@ impl SharedDocument {
         }
     }
 
-    /// Discard the pending run without changing the document.
+    /// A discard cannot undo a replacement that already landed. Resolve that
+    /// case exactly as Retry does so that the reader gets the normal Undo.
     pub fn discard_kept_ocr(&mut self, cx: &mut Context<Self>) {
-        if self.ocr.active() {
+        if self.ocr.active() || self.saving || self.paging || self.correcting {
             return;
         }
+        let Some(pending) = &self.ocr.pending else {
+            return;
+        };
+        if !pending.uncertain {
+            self.release_ocr(cx);
+            return;
+        }
+        let Some(result) = pending.checked.clone() else {
+            return;
+        };
+        let Some(edits) = self.edits.clone() else {
+            return;
+        };
+        let run = pending.run.clone();
+        self.ocr.status = Status::Applying;
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let settled = edits.settle_ocr(&result.basis, result.candidate.path());
+            (settled, result, edits.store_root())
+        });
+        cx.spawn(async move |this, cx| {
+            let (settled, result, folder) = task.await;
+            let _ = this.update(cx, |doc, cx| match settled {
+                Ok(Some(adopted)) => {
+                    doc.ocr.pending = None;
+                    doc.ocr_committed(&run, adopted, result.outline.clone(), cx);
+                }
+                Ok(None) => doc.release_ocr(cx),
+                Err(error) => {
+                    let outcome = Outcome::Kept {
+                        folder: ocr_storage_folder(&error, folder.as_deref(), cx),
+                        size_bytes: None,
+                        uncertain: true,
+                        outline: result.outline.clone(),
+                    };
+                    doc.ocr.hold_kept(&run, Some(result), outcome);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn release_ocr(&mut self, cx: &mut Context<Self>) {
         if let Some(kept) = self.ocr.pending.take() {
             session::log(json!({"event": "ocr-kept-discarded"}), cx);
             self.finish_ocr(&kept.run, Outcome::Cancelled, cx);
@@ -1109,6 +1154,89 @@ mod tests {
         );
         assert_eq!(std::fs::read(&pdf).unwrap(), original_bytes);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn discard_uncertain_ocr_settles_before_releasing_the_checked_pdf(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{history::ledger::Direction, store::drill::testing as hooks};
+        for landed in [false, true] {
+            let (root, pdf, original, doc) = kept_ocr_fixture("discard-uncertain", cx);
+            let manifest = cx.read(|cx| {
+                let d = doc.read(cx);
+                let edits = d.edits.as_ref().unwrap();
+                let basis = edits.ocr_basis().unwrap();
+                assert_eq!(
+                    edits
+                        .adopt_ocr(&basis, &d.revision, &pdf, &Default::default(), &|| true)
+                        .unwrap_err()
+                        .code,
+                    "cancelled"
+                );
+                root.join("store/documents")
+                    .join(edits.directory_id().unwrap())
+                    .join("manifest.json")
+            });
+            let output = jobs::Output::for_test(&root.join("scratch"));
+            let path = output.path.clone();
+            let mut bytes = original.clone();
+            bytes.extend_from_slice(b"\n%recognized\n");
+            std::fs::write(&path, &bytes).unwrap();
+            let (run, result) = prepare_ocr(cx, &doc, run::Candidate { output });
+            let restore = hooks::lose_change(manifest, landed);
+            cx.update(|cx| {
+                doc.update(cx, |d, cx| {
+                    d.adopt_ocr_written(run.clone(), result, Some(Default::default()), cx)
+                })
+            });
+            cx.run_until_parked();
+            hooks::clear();
+            let job = cx.read(|cx| doc.read(cx).ocr_job().unwrap());
+            cx.update(|cx| doc.update(cx, |d, cx| d.discard_kept_ocr(cx)));
+            cx.run_until_parked();
+            assert!(path.exists() && run.outcome().is_none());
+            cx.read(|cx| {
+                let d = doc.read(cx);
+                assert_eq!(d.ocr_job(), Some(job));
+                assert!(matches!(
+                    d.ocr.status,
+                    Status::Finished(Outcome::Kept {
+                        uncertain: true,
+                        ..
+                    })
+                ));
+            });
+            restore();
+            cx.update(|cx| {
+                doc.update(cx, |d, cx| {
+                    d.discard_kept_ocr(cx);
+                    d.retry_kept_ocr(cx);
+                    assert!(d.ocr.applying());
+                })
+            });
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let d = doc.read(cx);
+                assert!(!d.ocr.has_kept());
+                let mut edits = d.edits.clone().unwrap();
+                assert!(!edits.uncertain());
+                if landed {
+                    assert!(matches!(run.outcome(), Some(Outcome::Applied { .. })));
+                    assert_eq!(
+                        std::fs::read(&d.working.as_ref().unwrap().path).unwrap(),
+                        bytes
+                    );
+                    assert!(edits.step(Direction::Undo, false).unwrap());
+                } else {
+                    assert_eq!(run.outcome(), Some(&Outcome::Cancelled));
+                }
+                assert!(!edits.can_undo());
+            });
+            assert!(!path.exists());
+            assert_eq!(std::fs::read(pdf).unwrap(), original);
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 
     /// Proves an uncertain manifest during OCR adoption is reconciled before Retry: when the old

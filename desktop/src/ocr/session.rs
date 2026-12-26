@@ -57,6 +57,8 @@ pub struct KeptOcr {
 pub struct Pending {
     pub run: Arc<Run>,
     pub checked: Option<Arc<KeptOcr>>,
+    /// A changed view must not turn an unknown commit into an ordinary discard.
+    pub uncertain: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -200,7 +202,11 @@ impl Session {
         let pending = self.pending.get_or_insert_with(|| Pending {
             run: run.clone(),
             checked: None,
+            uncertain: false,
         });
+        if let Outcome::Kept { uncertain, .. } = &outcome {
+            pending.uncertain = *uncertain;
+        }
         if checked.is_some() {
             pending.checked = checked;
         }

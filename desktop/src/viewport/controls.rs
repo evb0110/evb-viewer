@@ -2906,9 +2906,31 @@ impl Viewer {
                     }
                     self.save_and_close(scope, changes, window, cx);
                 } else if index == close && current {
+                    // A landed OCR replacement needs a fresh close decision about
+                    // the adopted document. An unknown one must remain available.
+                    let closing_ocr = changes
+                        .jobs
+                        .iter()
+                        .any(|job| job.kind == crate::workspace::close::JobKind::Ocr);
+                    let scope = *scope;
+                    let changes = changes.clone();
+                    if closing_ocr
+                        && let Some(shared) = self.shared().cloned()
+                        && shared
+                            .read(cx)
+                            .ocr
+                            .pending
+                            .as_ref()
+                            .is_some_and(|p| p.uncertain)
+                    {
+                        self.dismiss(window, cx);
+                        shared.update(cx, |doc, cx| doc.discard_kept_ocr(cx));
+                        self.open_ocr(window, cx);
+                        return;
+                    }
                     let event = super::TabEvent::Discarded {
-                        scope: *scope,
-                        changes: Box::new(changes.clone()),
+                        scope,
+                        changes: Box::new(changes),
                     };
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);

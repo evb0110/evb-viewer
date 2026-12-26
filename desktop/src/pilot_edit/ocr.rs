@@ -113,6 +113,37 @@ impl PilotEdit {
             })
     }
 
+    /// Discard must learn what the earlier write did without ever issuing a new rewrite.
+    pub(crate) fn settle_ocr(
+        &self,
+        basis: &OcrBasis,
+        candidate: &Path,
+    ) -> Result<Option<Adopted>, Error> {
+        let mut slot = self.document.directory.lock().unwrap();
+        let directory = slot.as_mut().ok_or_else(super::changed)?;
+        self.reconcile_ocr(directory, basis, candidate)
+    }
+
+    fn reconcile_ocr(
+        &self,
+        directory: &mut super::DocumentDirectory,
+        basis: &OcrBasis,
+        candidate: &Path,
+    ) -> Result<Option<Adopted>, Error> {
+        match directory
+            .reconcile_uncertain(candidate)
+            .map_err(|error| store_error(error).with_reason(engine::UserReason::ChangeUncertain))?
+        {
+            Reconciled::NotApplied => Ok(None),
+            Reconciled::Applied(after) => {
+                let mut kept = self.history.file_revisions();
+                kept.extend([basis.revision(), after]);
+                self.document.keep_revisions(directory, kept);
+                Ok(Some(Adopted { after }))
+            }
+        }
+    }
+
     /// Commits `candidate` as the working revision. `revision` is the file revision the document's
     /// first view read, which a new directory checks. Runs on a worker; `stopped` is asked last.
     pub fn adopt_ocr(
@@ -132,14 +163,8 @@ impl PilotEdit {
         {
             return Err(changed());
         }
-        if let Reconciled::Applied(after) = document
-            .reconcile_uncertain(candidate)
-            .map_err(store_error)?
-        {
-            let mut kept = self.history.file_revisions();
-            kept.extend([basis.revision(), after]);
-            self.document.keep_revisions(document, kept);
-            return Ok(Adopted { after });
+        if let Some(adopted) = self.reconcile_ocr(document, basis, candidate)? {
+            return Ok(adopted);
         }
         // The run can have read the destination before its private copy became revision 1.
         let expected = state.current.as_ref().map(|current| current.id);
