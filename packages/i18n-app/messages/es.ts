@@ -126,7 +126,7 @@ export default {
             mixedNote: 'Las zonas de imagen se aplican con el modo de salida «Texto + imágenes».',
             useMixedOutput: 'Usar salida mixta',
             delete: 'Eliminar la zona seleccionada',
-            resizeHandle: 'Cambiar el tamaño de la zona desde la {direction}',
+            resizeHandle: 'Cambiar el tamaño de la zona ({direction})',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'esquina superior izquierda',
@@ -431,9 +431,9 @@ export default {
         }),
         start: {
             copy: 'Crea una copia limpia. El original no cambia.',
-            checking: 'Comprobando páginas: {done} de {total}. Ya puede empezar.',
+            checking: 'Comprobando páginas: {done} de {total}. Ya puedes empezar.',
             step: 'Comprobando páginas',
-            ready: 'Listo. Inicie la limpieza o ajuste antes una página.',
+            ready: 'Listo. Inicia la limpieza o ajusta antes una página.',
             worthALook: plural({
                 one: 'Conviene mirar {count} página',
                 other: 'Conviene mirar {count} páginas',
@@ -497,6 +497,7 @@ export default {
         completedTitle: 'Limpieza del escaneo completada',
         completedPartialTitle: 'Páginas seleccionadas limpiadas',
         choicesNotStored: {
+            close: 'Al cerrar «{name}» se perderán los ajustes de limpieza sin guardar.',
             title: 'Estos ajustes de limpieza no se guardan',
             fileChanged: 'El archivo cambió después de abrirlo. Tus ajustes se aplican hasta que lo cierres.',
             tooManyPages: 'No se pueden guardar ajustes para más de {max} páginas. Se aplican hasta que cierres el archivo.',
@@ -2519,6 +2520,8 @@ export default {
             'La aplicación no puede actualizarse desde el lugar donde está ahora, pero tu versión actual sigue funcionando: ciérrala, muévela a la carpeta Aplicaciones y ábrela desde allí.',
         installUpdateFolder:
             'EVB Viewer no puede escribir en la carpeta donde guarda las actualizaciones, pero tu versión actual sigue funcionando: pide a un administrador que te dé acceso a esa carpeta, o descarga la nueva versión e instálala manualmente.',
+        installSignInWindows:
+            'Windows no pudo identificar o abrir la cuenta con la que iniciaste sesión. Cierra la sesión y vuelve a iniciarla. Si el problema persiste, ponte en contacto con tu administrador.',
         installStillRunning:
             'Otro programa seguía usando los archivos de la aplicación, por lo que la actualización no se instaló, pero tu versión actual sigue funcionando: cierra los programas que trabajan con EVB Viewer, como un asistente de IA, y vuelve a intentarlo.',
         installUnverified:

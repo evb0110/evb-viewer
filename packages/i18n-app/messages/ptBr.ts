@@ -126,7 +126,7 @@ export default {
             mixedNote: 'As zonas de imagem funcionam no modo de saída “Texto + imagens”.',
             useMixedOutput: 'Usar saída mista',
             delete: 'Excluir a zona selecionada',
-            resizeHandle: 'Redimensionar a zona a partir do {direction}',
+            resizeHandle: 'Redimensionar a zona ({direction})',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'canto superior esquerdo',
@@ -498,6 +498,7 @@ export default {
         completedTitle: 'Limpeza de digitalização concluída',
         completedPartialTitle: 'Páginas selecionadas limpas',
         choicesNotStored: {
+            close: 'Ao fechar “{name}”, você perderá as configurações de limpeza não salvas.',
             title: 'Estas configurações de limpeza não são salvas',
             fileChanged: 'O arquivo foi alterado depois de aberto. Suas configurações valem até você fechá-lo.',
             tooManyPages: 'Não é possível salvar configurações para mais de {max} páginas. Elas valem até você fechar o arquivo.',
@@ -2519,6 +2520,8 @@ export default {
             'O aplicativo não consegue se atualizar no local em que está agora, mas sua versão atual continua funcionando: feche-o, mova-o para a pasta Aplicativos e abra-o de lá.',
         installUpdateFolder:
             'O EVB Viewer não pode gravar na pasta em que guarda as atualizações, mas sua versão atual continua funcionando: peça a um administrador acesso a essa pasta, ou baixe a nova versão e instale-a manualmente.',
+        installSignInWindows:
+            'O Windows não conseguiu identificar ou abrir a conta que você usou para entrar. Saia e entre novamente no Windows. Se o problema persistir, entre em contato com o administrador.',
         installStillRunning:
             'Outro programa ainda estava usando os arquivos do aplicativo, por isso a atualização não foi instalada, mas sua versão atual continua funcionando: feche os programas que trabalham com o EVB Viewer, como um assistente de IA, e tente novamente.',
         installUnverified:

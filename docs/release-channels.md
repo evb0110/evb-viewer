@@ -1,6 +1,12 @@
 # Stable, Nightly and EVB Viewer Next
 
-The Electron desktop app has one installation and one update preference. In Settings → Updates,
+As of 0.2.0, the native desktop app (`desktop/`) is the shipping desktop
+release. On native desktop, Stable and Nightly are separate installers (no
+in-app channel switch), and Nightly currently ships only for Apple silicon Macs.
+The legacy Electron release instructions below remain until the Electron app is
+removed.
+
+The legacy Electron desktop app has one installation and one update preference. In Settings → Updates,
 choosing Nightly opts into a less-tested feed and also receives newer Stable
 releases whenever Stable overtakes Nightly. Selecting Nightly does not install
 anything by itself. If the selected build is ahead of Stable, changing back to
@@ -241,6 +247,34 @@ An Electron version takes part over port 47311. Build one with
 `scripts/release/rehearsal/predecessorFeedConfig.mjs build --sha v0.1.637 --version <x.y.z> --origin http://127.0.0.1:47311 --target win-x64 --work-dir <new-dir>`
 on a computer of that platform: `0.1.637` as the installed version, or a higher
 drill version to test the way back.
+
+#### Windows rehearsal with a different administrator at the UAC prompt
+
+Run this case on a disposable Windows machine with UAC enabled. The hosted
+`second-administrator` test covers a scheduled task in session zero. This case
+keeps setup in the interactive session even when another account approves it.
+
+1. Install a per-user copy in a different folder for each test account. Keep
+   Bob (administrator) signed in and switch to Alice (standard user) so both
+   registry hives stay loaded. Leave a test document in each app folder and
+   close both apps. Record each SID. Compare the following keys before setup,
+   after interruption and after completion.
+   Read each account under `HKEY_USERS\<SID>\Software` in the 64-bit view.
+   Use `b68c769c-a90b-5bb3-99a0-27aba9c7c4f1` for `<id>`.
+   - `<id>` and `Microsoft\Windows\CurrentVersion\Uninstall\<id>`
+   - `<id>-setup` including subkeys, and the EVB entries in
+     `Microsoft\Windows\CurrentVersion\RunOnce`
+2. As Alice, start setup for all users. Have Bob approve the UAC prompt on
+   Alice’s desktop. Confirm the elevated installer runs as Bob in Alice’s
+   session. Interrupt it while it unpacks into the new staging folder.
+3. Before either user signs out, verify that the `User` value under
+   `HKLM\Software\<id>-setup` names Alice’s SID. Only Alice should have the
+   `!<id>-setup-all` notice with `--evb-unfinished=all`. Both per-user
+   installations must still be intact.
+4. Repeat setup to completion with the same approval. Check that the all-users
+   copy opens, Alice’s notice and per-user registration are gone and both test
+   documents remain. Compare Bob’s installation, repair record and RunOnce
+   entries with the original snapshot at both checkpoints. They must be unchanged.
 
 ## Native EVB Viewer Nightly
 

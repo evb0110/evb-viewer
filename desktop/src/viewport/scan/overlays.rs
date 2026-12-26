@@ -1081,18 +1081,48 @@ impl Viewer {
             .cloned()
     }
 
+    fn scan_zone_at(&self, kind: ZoneKind, index: usize, cx: &App) -> Option<super::SelectedZone> {
+        let document = self.shared()?.read(cx);
+        let page = self.scan.page;
+        let options = &document.scan.options;
+        let zones = &options
+            .page_overrides
+            .get(&page)
+            .unwrap_or(&options.page_override_defaults)
+            .manual_zones;
+        let (polygon, layer) = match kind {
+            ZoneKind::Picture => {
+                let zone = zones.picture.get(index)?;
+                (zone.polygon.clone(), Some(zone.layer))
+            }
+            ZoneKind::Fill => (zones.fill.get(index)?.clone(), None),
+        };
+        Some(super::SelectedZone {
+            page,
+            generation: document.generation,
+            revision: document.scan.prefs_dirty,
+            kind,
+            index,
+            polygon,
+            layer,
+        })
+    }
+
+    pub(super) fn scan_selected_zone(&self, cx: &App) -> Option<(ZoneKind, usize)> {
+        let selected = self.scan.selected_zone.as_ref()?;
+        let current = self.scan_zone_at(selected.kind, selected.index, cx)?;
+        (&current == selected).then_some((selected.kind, selected.index))
+    }
+
     pub(super) fn scan_select_zone(
         &mut self,
         kind: ZoneKind,
         index: usize,
         cx: &mut Context<Self>,
     ) {
-        self.scan.selected_zone = Some((kind, index));
-        if kind == ZoneKind::Picture {
-            let page = self.scan_options(cx).page(self.scan.page);
-            if let Some(zone) = page.manual_zones.picture.get(index) {
-                self.scan.zone_layer = zone.layer;
-            }
+        self.scan.selected_zone = self.scan_zone_at(kind, index, cx);
+        if let Some(layer) = self.scan.selected_zone.as_ref().and_then(|zone| zone.layer) {
+            self.scan.zone_layer = layer;
         }
         cx.notify();
     }
@@ -1106,6 +1136,9 @@ impl Viewer {
         rotation: u16,
         cx: &mut Context<Self>,
     ) {
+        if self.scan_selected_zone(cx) != Some((kind, index)) {
+            return;
+        }
         let polygon = ZonePolygon::rectangle(area.x, area.y, area.w, area.h, rotation);
         let page = self.scan.page;
         self.scan_edit(
@@ -1126,13 +1159,15 @@ impl Viewer {
             },
             cx,
         );
+        self.scan_select_zone(kind, index, cx);
         self.record(json!({"event": "scan-zone-updated", "page": page, "kind": format!("{kind:?}"), "index": index}));
     }
 
     pub(super) fn scan_delete_zone(&mut self, cx: &mut Context<Self>) {
-        let Some((kind, index)) = self.scan.selected_zone.take() else {
+        let Some((kind, index)) = self.scan_selected_zone(cx) else {
             return;
         };
+        self.scan.selected_zone = None;
         let page = self.scan.page;
         self.scan_edit(
             |o| {
@@ -1223,7 +1258,7 @@ impl Viewer {
         output: &Shown,
         page: &crate::scan::settings::PageOverride,
     ) -> Option<Area> {
-        if page.rotation_degrees != shown.rotation {
+        if page.rotation_degrees != shown.rotation || page.manual_split != shown.layout.2 {
             return None;
         }
         if let Some(drag) = &self.scan.drag
@@ -1255,14 +1290,17 @@ impl Viewer {
         }
     }
 
-    /// True when no preview is shown yet or the shown preview is of the current page in `page`'s
-    /// rotation. The picture of the page before stays until the new one is ready; what is drawn on
-    /// it belongs to no page (R2.5).
-    pub(super) fn scan_rotation_matches(&self, page: &PageOverride, cx: &gpui::App) -> bool {
+    /// Retained pictures remain visible while the requested layout is rendered.
+    /// Only the geometry that fits the current page and choices accepts input.
+    pub(super) fn scan_geometry_matches(&self, page: &PageOverride, cx: &gpui::App) -> bool {
         self.scan.shown_rendered().is_none()
-            || self
-                .scan_current_preview(cx)
-                .is_some_and(|sh| sh.rotation == page.rotation_degrees)
+            || self.scan_current_preview(cx).is_some_and(|sh| {
+                sh.rotation == page.rotation_degrees
+                    && sh.layout.1 == page.layout_override
+                    && self.shared().is_some_and(|shared| {
+                        shared.read(cx).scan.options.layout_mode == sh.layout.0
+                    })
+            })
     }
 
     /// Writes `area` as the manual box of `half` on the shown page.
@@ -1271,7 +1309,8 @@ impl Viewer {
             return;
         };
         let page_num = self.scan.page;
-        if self.scan_options(cx).page(page_num).rotation_degrees != shown.rotation {
+        let page = self.scan_options(cx).page(page_num);
+        if !self.scan_geometry_matches(&page, cx) || page.manual_split != shown.layout.2 {
             return;
         }
         let Some(output) = shown.outputs.iter().find(|o| o.half == half) else {
@@ -1356,7 +1395,7 @@ impl Viewer {
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);
         if self.scan_stage_held(cx)
-            || !self.scan_rotation_matches(&page, cx)
+            || !self.scan_geometry_matches(&page, cx)
             || self.scan_awaits_detection(cx)
         {
             return false;
@@ -1382,7 +1421,7 @@ impl Viewer {
                 let nx = f64::from(((f32::from(p.x) - ix) / iw).clamp(0.0, 1.0));
                 let ny = f64::from(((f32::from(p.y) - iy) / ih).clamp(0.0, 1.0));
                 if self.scan.zone_editing {
-                    if let Some((sel_kind, sel_idx)) = self.scan.selected_zone {
+                    if let Some((sel_kind, sel_idx)) = self.scan_selected_zone(cx) {
                         let sel_poly = match sel_kind {
                             ZoneKind::Picture => {
                                 page.manual_zones.picture.get(sel_idx).map(|z| &z.polygon)
@@ -1546,6 +1585,10 @@ impl Viewer {
                     .scan_current_preview(cx)
                     .map_or(page.rotation_degrees, |sh| sh.rotation);
                 self.scan.cutter_drag = Some(CutterDrag {
+                    source: self.scan.shown_rendered().cloned(),
+                    split: page.manual_split,
+                    original: true,
+                    span: f32::from(line.span_width).max(1.0),
                     start_x: cut_x,
                     now_x: cut_x,
                     start_px: f32::from(p.x),
@@ -1570,7 +1613,9 @@ impl Viewer {
                 Some((output.half, grip, area))
             })
         });
-        let Some((half, grip, area)) = hit else {
+        let (Some((half, grip, area)), Some(source), Some(image)) =
+            (hit, self.scan.shown_rendered(), self.scan.image)
+        else {
             return false;
         };
         if event.click_count == 2 && page.manual_content_boxes.get(half).is_some() {
@@ -1585,6 +1630,8 @@ impl Viewer {
             return true;
         }
         self.scan.drag = Some(Drag {
+            source: source.clone(),
+            image,
             half,
             grip,
             start: p,
@@ -1598,7 +1645,13 @@ impl Viewer {
     }
 
     pub(super) fn scan_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(image) = self.scan.image else {
+        let Some(image) = self
+            .scan
+            .drag
+            .as_ref()
+            .map(|drag| drag.image)
+            .or(self.scan.image)
+        else {
             return;
         };
         let (ix, iy) = (f32::from(image.origin.x), f32::from(image.origin.y));
@@ -1619,8 +1672,7 @@ impl Viewer {
             if !cutter.moved && delta_px.abs() < CUTTER_DRAG_THRESHOLD {
                 return;
             }
-            let span_w = CutterLine::for_original(image, cutter.start_x)
-                .map_or(iw, |line| f32::from(line.span_width).max(1.0));
+            let span_w = cutter.span;
             let started = !cutter.moved;
             let start_x = cutter.start_x;
             cutter.moved = true;
@@ -1670,7 +1722,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         let current_page_opt = self.scan_options(cx).page(self.scan.page);
-        let rotation_ok = self.scan_rotation_matches(&current_page_opt, cx);
+        let rotation_ok = self.scan_geometry_matches(&current_page_opt, cx);
         if let Some(zone_drag) = self.scan.zone_drag.take() {
             if !rotation_ok || zone_drag.rotation != current_page_opt.rotation_degrees {
                 cx.notify();
@@ -1712,7 +1764,9 @@ impl Viewer {
                             },
                             cx,
                         );
-                        self.scan.selected_zone = new_sel;
+                        if let Some((kind, index)) = new_sel {
+                            self.scan_select_zone(kind, index, cx);
+                        }
                         self.record(json!({"event": "scan-zone-added", "page": page, "kind": format!("{:?}", zone_drag.kind)}));
                     }
                 }
@@ -1735,12 +1789,13 @@ impl Viewer {
         if self.scan_cleaned_cutter_release(cx) {
             return;
         }
-        let Some(drag) = self.scan.drag.take() else {
+        let Some(drag) = &self.scan.drag else {
             return;
         };
-        if drag.now != drag.from {
+        if drag.now != drag.from && !self.scan_stage_held(cx) {
             self.scan_commit_box(drag.half, drag.now, cx);
         }
+        self.scan.drag = None;
         cx.notify();
     }
 
@@ -1791,7 +1846,7 @@ impl Viewer {
         }
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);
-        if !self.scan_rotation_matches(&page, cx) {
+        if !self.scan_geometry_matches(&page, cx) {
             return false;
         }
         if event.click_count == 2 {
@@ -1811,6 +1866,10 @@ impl Viewer {
             .scan_current_preview(cx)
             .map_or(page.rotation_degrees, |sh| sh.rotation);
         self.scan.cutter_drag = Some(CutterDrag {
+            source: self.scan.shown_rendered().cloned(),
+            split: page.manual_split,
+            original: false,
+            span: f32::from(line.span_width).max(1.0) * self.scan_cleaned_cutter_sign(cx) as f32,
             start_x: cut_x,
             now_x: cut_x,
             start_px: f32::from(p.x),
@@ -1826,10 +1885,6 @@ impl Viewer {
         event: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(line) = self.scan.preview_ui.cleaned_cutter else {
-            return false;
-        };
-        let sign = self.scan_cleaned_cutter_sign(cx);
         let Some(cutter) = &mut self.scan.cutter_drag else {
             return false;
         };
@@ -1840,9 +1895,8 @@ impl Viewer {
         let started = !cutter.moved;
         let start_x = cutter.start_x;
         cutter.moved = true;
-        let cw = f32::from(line.span_width).max(1.0);
-        let dx = f64::from(delta_px / cw);
-        let next_x = clamp_split_x(start_x + sign * dx);
+        let dx = f64::from(delta_px / cutter.span);
+        let next_x = clamp_split_x(start_x + dx);
         let changed = (next_x - cutter.now_x).abs() > 1e-6;
         if changed {
             cutter.now_x = next_x;
@@ -1857,11 +1911,14 @@ impl Viewer {
     }
 
     pub(super) fn scan_cleaned_cutter_release(&mut self, cx: &mut Context<Self>) -> bool {
+        let current_page_opt = self.scan_options(cx).page(self.scan.page);
+        let editable =
+            self.scan_geometry_matches(&current_page_opt, cx) && !self.scan_stage_held(cx);
         let Some(cutter) = self.scan.cutter_drag.take() else {
             return false;
         };
-        let current_page_opt = self.scan_options(cx).page(self.scan.page);
-        if self.scan_rotation_matches(&current_page_opt, cx)
+        if editable
+            && cutter.split == current_page_opt.manual_split
             && cutter.rotation == current_page_opt.rotation_degrees
             && cutter.moved
             && (cutter.now_x - cutter.start_x).abs() > 1e-6
@@ -1881,7 +1938,7 @@ impl Viewer {
         let options = self.scan_options(cx);
         if !options.match_page_size
             || self.scan_stage_held(cx)
-            || !self.scan_rotation_matches(&options.page(self.scan.page), cx)
+            || !self.scan_geometry_matches(&options.page(self.scan.page), cx)
         {
             return;
         }

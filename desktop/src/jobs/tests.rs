@@ -7,7 +7,7 @@
 
 use super::*;
 use serde_json::json;
-use std::{os::unix::fs::PermissionsExt, process::Command, time::Duration};
+use std::{process::Command, time::Duration};
 
 const FAKE_ENGINE: &str = r#"#!/usr/bin/env python3
 import json, os, sys, time
@@ -65,8 +65,7 @@ impl Fixture {
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
         let engine = base.join("fake-engine");
-        fs::write(&engine, FAKE_ENGINE).unwrap();
-        fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_script(&engine, FAKE_ENGINE);
         Self {
             root: base.join("jobs"),
             engine,
@@ -302,7 +301,7 @@ fn a_cancelled_job_leaves_no_child_and_no_scratch() {
 fn cancel_ends_an_engine_that_never_reads_its_request() {
     for resumable in [false, true] {
         let fixture = Fixture::new(&format!("deaf-{resumable}"));
-        fs::write(&fixture.engine, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        crate::test_exec::write_script(&fixture.engine, "#!/bin/sh\nexec sleep 60\n");
         let supervisor = fixture.supervisor(1);
         let (sender, updates) = mpsc::channel();
         let mut spec = spec(1, json!({}), resumable);
@@ -343,7 +342,16 @@ fn reports_of_a_cancelled_attempt_are_dropped() {
     // attempt reported meanwhile now arrives after its stop.
     {
         let mut state = supervisor.shared.lock();
-        thread::sleep(Duration::from_millis(50));
+        let (waiting, notify) = &supervisor.shared.report_waiting;
+        let guard = waiting.lock().unwrap();
+        let (guard, _) = notify
+            .wait_timeout_while(guard, Duration::from_secs(30), |count| *count == 0)
+            .unwrap();
+        assert!(
+            *guard > 0,
+            "the engine did not queue a report while the supervisor lock was held"
+        );
+        drop(guard);
         assert!(supervisor.shared.stop(&mut state, id, false));
     }
     let cancelled = ending(&updates);

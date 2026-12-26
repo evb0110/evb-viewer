@@ -112,9 +112,10 @@ pixel ratio. Avoid editing or rebuilding the app during a development run,
 as hot reload can reset the page.
 
 These are settled browser views. They cover the named catalog, with no claim
-about every possible document, native dialog or transition. For timing
-problems or Electron-only UI, use the [desktop recorder](../scripts/electron-run/runCli.ts)
-and `pnpm electron:run recording review <path> --step 0.25` to extract frames.
+about every possible document, native dialog or transition. The native desktop
+app lives in `desktop/`; for timing problems in the legacy Electron shell, use
+the [desktop recorder](../scripts/electron-run/runCli.ts) and
+`pnpm electron:run recording review <path> --step 0.25` to extract frames.
 
 A hidden Electron window paints only when its page changes, so a CDP
 screenshot of a settled hidden window can wait for a frame that never comes.

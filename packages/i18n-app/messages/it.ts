@@ -126,7 +126,7 @@ export default {
             mixedNote: 'Le zone immagine hanno effetto con la modalità di output «Testo + immagini».',
             useMixedOutput: 'Usa output misto',
             delete: 'Elimina la zona selezionata',
-            resizeHandle: 'Ridimensiona la zona dall’{direction}',
+            resizeHandle: 'Ridimensiona la zona ({direction})',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'angolo superiore sinistro',
@@ -499,6 +499,7 @@ export default {
         completedTitle: 'Pulizia delle scansioni completata',
         completedPartialTitle: 'Pagine selezionate pulite',
         choicesNotStored: {
+            close: 'Se chiudi «{name}», perderai le impostazioni di pulizia non salvate.',
             title: 'Queste impostazioni di pulizia non vengono salvate',
             fileChanged: 'Il file è stato modificato dopo l’apertura. Le tue impostazioni valgono finché non lo chiudi.',
             tooManyPages: 'Le impostazioni per più di {max} pagine non possono essere salvate. Valgono finché non chiudi il file.',
@@ -2525,6 +2526,8 @@ export default {
             'L’app non può aggiornarsi dalla posizione in cui si trova ora, ma la versione attuale continua a funzionare: chiudila, spostala nella cartella Applicazioni e aprila da lì.',
         installUpdateFolder:
             'EVB Viewer non può scrivere nella cartella in cui conserva gli aggiornamenti, ma la versione attuale continua a funzionare: chiedi a un amministratore di darti accesso a quella cartella, oppure scarica la nuova versione e installala manualmente.',
+        installSignInWindows:
+            'Windows non ha potuto identificare o aprire l’account con cui hai effettuato l’accesso. Disconnettiti e accedi di nuovo. Se il problema persiste, contatta l’amministratore.',
         installStillRunning:
             'Un altro programma stava ancora usando i file dell’app, quindi l’aggiornamento non è stato installato, ma la versione attuale continua a funzionare: chiudi i programmi che lavorano con EVB Viewer, come un assistente IA, e riprova.',
         installUnverified:
