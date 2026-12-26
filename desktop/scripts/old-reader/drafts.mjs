@@ -28,7 +28,14 @@ const { drafts, draftErrors } = restoreCanonicalAnnotationRecovery(store, annota
 const shown = store.list();
 const unsaved = store.hasChangesSinceSavedBaseline();
 if (later) {
-    store.setNoteText(shown.find((entity) => [entity.text, entity.contents].includes(later.from)).identity.id, later.to);
+    // The text is in an open editor or, without one, in the annotation.
+    const editor = drafts.find((draft) => draft.text === later.from);
+    if (editor) {
+        editor.text = later.to;
+    } else {
+        const host = shown.find((entity) => [entity.text, entity.contents].includes(later.from));
+        store.setNoteText(host.identity.id, later.to);
+    }
 }
 const written = captureCanonicalAnnotationRecovery(store, drafts);
 console.log(
