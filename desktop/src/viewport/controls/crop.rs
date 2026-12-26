@@ -67,6 +67,7 @@ struct CropEditFields {
 
 pub(in crate::viewport) struct CropDialog {
     stage: Stage,
+    pub(super) restore_margins: bool,
     /// Top, bottom, left, right margins stored in physical PDF points.
     margins_pt: [f64; 4],
     /// Active display unit (`pt`, `mm`, `in`); margins remain stored in physical points.
@@ -109,6 +110,7 @@ impl CropDialog {
             .map(|page| Box::new(Geometry::from_page_box(page)));
         Self {
             stage: Stage::start(),
+            restore_margins: false,
             margins_pt: [0.0; 4],
             unit: Unit::Pt,
             geometry,

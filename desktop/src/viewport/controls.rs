@@ -1742,6 +1742,7 @@ impl Viewer {
                 Panel::Optimize(ref optimize) if optimize.running() => {
                     self.controls.hidden_optimize = Some(dialog);
                 }
+                Panel::Crop(crop) if crop.restore_margins => self.set_hide_margins(true, cx),
                 Panel::Equalize(dialog) => dialog.stop(),
                 _ => {}
             }
@@ -2572,7 +2573,6 @@ impl Viewer {
             HideMargins => {
                 let next = !self.hide_margins;
                 self.set_hide_margins(next, cx);
-                cx.notify();
             }
             PenTabletMode => {
                 let next = !cx
@@ -2746,7 +2746,9 @@ impl Viewer {
             Reader(OptimizePdfForInteraction) => self.optimize_open(window, cx),
             Reader(Crop) => {
                 let targets = pages.unwrap_or_else(|| self.page_targets());
-                let dialog = crop::CropDialog::new(targets, self.page, self.pages());
+                let mut dialog = crop::CropDialog::new(targets, self.page, self.pages());
+                dialog.restore_margins = self.hide_margins;
+                self.set_hide_margins(false, cx);
                 self.show_panel(Panel::Crop(dialog), window, cx);
             }
             EqualizePageSizes => {

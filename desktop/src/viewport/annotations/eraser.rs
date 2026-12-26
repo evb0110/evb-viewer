@@ -14,7 +14,7 @@ type Position = Point<Pixels>;
 
 pub(in crate::viewport) struct Eraser {
     page_index: u32,
-    last: [f64; 2],
+    last: Option<[f64; 2]>,
     pub(in crate::viewport) button: MouseButton,
     pub(super) ids: Vec<String>,
 }
@@ -175,7 +175,7 @@ impl Viewer {
         self.editor.pointer = sample.source;
         self.editor.eraser = Some(Eraser {
             page_index,
-            last,
+            last: Some(last),
             button,
             ids: Vec::new(),
         });
@@ -200,21 +200,23 @@ impl Viewer {
         };
         // Store the last point on the page so a scroll or zoom between
         // samples does not move the start of the next segment.
-        let mut sweep = vec![eraser.last];
-        for [x, y] in sample.positions([position.x.into(), position.y.into()]) {
-            if let Some(pdf) = doc.text.pdf_point_on(number, point(px(x), px(y))) {
-                eraser.last = marker_point(placed.page, pdf);
-                sweep.push(eraser.last);
-            }
-        }
         let count = eraser.ids.len();
-        for entity in edits.live() {
-            if entity.page_index == eraser.page_index
-                && entity.kind == Kind::Shape
-                && !eraser.ids.contains(&entity.identity.id)
-                && placed.swept(entity, &sweep)
-            {
-                eraser.ids.push(entity.identity.id.clone());
+        for [x, y] in sample.positions([position.x.into(), position.y.into()]) {
+            let at = point(px(x), px(y));
+            if !placement.bounds.contains(&at) {
+                eraser.last = None;
+                continue;
+            }
+            let current = marker_point(placed.page, placement.pdf_point(at));
+            let sweep = [eraser.last.replace(current).unwrap_or(current), current];
+            for entity in edits.live() {
+                if entity.page_index == eraser.page_index
+                    && entity.kind == Kind::Shape
+                    && !eraser.ids.contains(&entity.identity.id)
+                    && placed.swept(entity, &sweep)
+                {
+                    eraser.ids.push(entity.identity.id.clone());
+                }
             }
         }
         if count != eraser.ids.len() {

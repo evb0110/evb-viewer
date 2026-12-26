@@ -121,7 +121,10 @@ pub struct PreviewSeed {
     pub(in crate::viewport) jpeg_bytes: usize,
 }
 
-pub struct MarginsSeed(pub(in crate::viewport) super::margins::Margins);
+pub struct MarginsSeed(
+    pub(in crate::viewport) super::margins::Margins,
+    pub(in crate::viewport) std::sync::Arc<str>,
+);
 
 pub use crate::shell::settings::TabMemoryPolicy;
 
@@ -490,7 +493,7 @@ pub(super) struct Tab {
     joins_at: Option<u64>,
     pub history: History,
     pending_view: Option<ViewState>,
-    pub(super) pending_margins_seed: Option<super::margins::Margins>,
+    pub(super) pending_margins_seed: Option<MarginsSeed>,
     pub(super) whiteboard_append: Option<(u64, u32)>,
     pending_note: Option<NoteDraft>,
     /// The anchor the first layout of an opened document scrolls to.
@@ -638,7 +641,7 @@ impl Viewer {
             viewer.tab.restoring = Some(opening_state(path, owner, view.as_ref()));
         }
         viewer.tab.pending_view = view;
-        viewer.tab.pending_margins_seed = margins_seed.map(|seed| seed.0);
+        viewer.tab.pending_margins_seed = margins_seed;
         viewer.tab.pending_note = note;
         viewer.tab.shared = shared;
         viewer.tab.from_disk = from_disk;
@@ -931,10 +934,13 @@ impl Viewer {
             .map(|geometry| geometry.top_anchor(self.scroll));
         match anchor {
             // A paged layout holds one row: name the page by its number in the document.
-            Some(anchor) => Anchor {
-                page: self.page_of(anchor.page - 1),
-                ..anchor
-            },
+            Some(anchor) => self.map_reading_anchor(
+                Anchor {
+                    page: self.page_of(anchor.page - 1),
+                    ..anchor
+                },
+                true,
+            ),
             None => Anchor::page_start(self.page),
         }
     }
@@ -1120,7 +1126,7 @@ impl Viewer {
                 .document
                 .as_ref()
                 .filter(|doc| doc.margins.has_samples())
-                .map(|doc| MarginsSeed(doc.margins.clone())),
+                .map(|doc| MarginsSeed(doc.margins.clone(), doc.revision.clone())),
             lost_work: self.tab.lost_work.clone(),
             ..TabSeed::default()
         })
@@ -1550,8 +1556,9 @@ impl Viewer {
     ) {
         self.tab.reopening = true;
         let mut view = self.capture_view(true);
-        self.tab.reopen_at = Some(self.scroll)
-            .filter(|scroll| scroll.slack != Default::default() && matches!(moved, Ok(None)));
+        self.tab.reopen_at = Some(self.scroll).filter(|scroll| {
+            !self.hide_margins && scroll.slack != Default::default() && matches!(moved, Ok(None))
+        });
         // M18: then the view follows its pages through the operation that moved them.
         if let Ok(Some(map)) = &moved {
             Self::follow(&mut view, map);
@@ -1863,13 +1870,7 @@ impl Viewer {
         self.wheel.fence();
         self.hold_for_jump(target.page);
         self.page = target.page;
-        let geometry = self.layout(self.viewport, self.scale_factor);
-        let anchor = Anchor {
-            page: self.geometry_page(target.page),
-            ..target
-        };
-        self.scroll = geometry.scroll_for_anchor(&anchor, None);
-        self.geometry = Some(geometry);
+        self.land(&target);
         self.rested = false;
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
@@ -2695,9 +2696,9 @@ pub(super) mod tests {
             path: grant.path.clone(),
             search: None,
             revision: Arc::from("rev-1"),
-            margins: crate::viewport::margins::Margins::new(&pages),
-            display_pages: pages.clone(),
-            display_crops: vec![0; pages.len()],
+            margins: Default::default(),
+            display_pages: Vec::new(),
+            display_crops: Vec::new(),
             display_generation: 0,
             display_pages_for_gen: 0,
             margin_probe_in_flight: None,
@@ -3565,9 +3566,9 @@ pub(super) mod tests {
                     path: path.clone(),
                     search: None,
                     revision: Arc::from("rev-1"),
-                    margins: crate::viewport::margins::Margins::new(&pages),
-                    display_pages: pages.clone(),
-                    display_crops: vec![0; pages.len()],
+                    margins: Default::default(),
+                    display_pages: Vec::new(),
+                    display_crops: Vec::new(),
                     display_generation: 0,
                     display_pages_for_gen: 0,
                     margin_probe_in_flight: None,

@@ -7,7 +7,7 @@ use crate::{
     pilot_edit::geometry::pdf_point,
     tiles,
 };
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashSet;
 
 /// Longest side (in pixels) of low-resolution probes rendered to detect margins.
 pub(super) const MAX_PROBE_SIDE: u32 = 400;
@@ -243,6 +243,22 @@ pub(crate) enum PageProbe {
     Failed,
 }
 
+/// Run in the view pump. Missing rows, unavailable images and errors
+/// cannot establish that the edges are empty.
+pub(super) fn measure(
+    page: PageBox,
+    reply: &Result<crate::engine::Reply, crate::engine::Error>,
+) -> PageProbe {
+    use crate::engine::Reply;
+    match reply {
+        Ok(Reply::Tile(tile)) => detect_page_margins(tile.width, tile.height, &tile.pixels, page),
+        Ok(Reply::DjvuTile(tile)) if tile.present => {
+            detect_page_margins(tile.rect[2], tile.rect[3], &tile.pixels, page)
+        }
+        _ => PageProbe::Failed,
+    }
+}
+
 /// Detects wide white/off-white margins from an upright BGRA probe raster
 /// (BGRA byte order as produced by `Viewer::pump`).
 pub(crate) fn detect_page_margins(
@@ -319,7 +335,7 @@ pub(crate) fn detect_page_margins(
         }
     }
     let mad = histogram_percentile(&hist_dev, border_count, 50);
-    let threshold = (14u16 + 3 * u16::from(mad)).clamp(14, 36) as u8;
+    let threshold = (1u16 + 2 * u16::from(mad)).min(12) as u8;
     let noisy = mad > 0;
 
     // 3. Build ink mask and find content bounding box.
@@ -450,8 +466,8 @@ pub(crate) struct Margins {
     page_kinds: Vec<usize>,
     kinds: Vec<KindState>,
     probes: Vec<Option<PageProbe>>,
-    extra_queue: VecDeque<u32>,
-    extra_queued: HashSet<u32>,
+    visible: Vec<usize>,
+    pub(super) dirty: HashSet<usize>,
 }
 
 impl Margins {
@@ -489,8 +505,8 @@ impl Margins {
             page_kinds,
             kinds,
             probes: vec![None; pages.len()],
-            extra_queue: VecDeque::new(),
-            extra_queued: HashSet::new(),
+            visible: Vec::new(),
+            dirty: HashSet::new(),
         }
     }
 
@@ -513,6 +529,7 @@ impl Margins {
         self.probes.iter().any(Option::is_some)
     }
 
+    #[cfg(test)]
     /// True while the `SizeKind` of `page` still waits for its initial sample
     /// batch to finish (probes run at high priority until settled).
     pub(crate) fn needs_settle_for(&self, page: usize) -> bool {
@@ -527,63 +544,40 @@ impl Margins {
         !self.needs_settle_for(page)
     }
 
-    /// Ensures currently visible unprobed pages in already-settled kinds are
-    /// queued for background probing so rare outlier/full-bleed pages expand.
     pub(crate) fn observe_visible(&mut self, visible_pages: &[usize]) {
-        for &page in visible_pages {
-            let Some(index) = page.checked_sub(1) else {
-                continue;
-            };
-            if index >= self.probes.len() || self.probes[index].is_some() {
-                continue;
-            }
-            let kind_idx = self.page_kinds[index];
-            let page_u32 = page as u32;
-            if self.kinds[kind_idx].settled && self.extra_queued.insert(page_u32) {
-                self.extra_queue.push_back(page_u32);
-            }
-        }
+        self.visible.clear();
+        self.visible.extend_from_slice(visible_pages);
     }
 
-    /// Next 1-based page to probe, prioritizing:
-    /// 1. Initial sample targets of `current_page`'s `SizeKind` (nearest first),
-    /// 2. Newly visited unprobed pages in already-settled kinds (outlier check),
-    /// 3. Initial sample targets of other unsettled `SizeKind`s.
-    pub(crate) fn next_probe(&self, current_page: usize, in_flight: Option<u32>) -> Option<u32> {
-        let eligible = |page: u32| -> bool {
-            let index = page.saturating_sub(1) as usize;
-            in_flight != Some(page) && self.probes.get(index).is_some_and(|probe| probe.is_none())
-        };
-
-        // 1. Current page's kind initial sample batch.
-        if let Some(&kind_idx) = current_page
-            .checked_sub(1)
-            .and_then(|i| self.page_kinds.get(i))
-        {
-            let kind = &self.kinds[kind_idx];
-            if !kind.settled
-                && let Some(page) = kind
+    /// Never read unrelated groups. Measure the visible sheet before the
+    /// interior samples that determine its group's common crop.
+    pub(crate) fn next_probe(&self, current: usize) -> Option<u32> {
+        let pages = || std::iter::once(current).chain(self.visible.iter().copied());
+        for page in pages() {
+            let Some(&kind) = self.page_kinds.get(page.wrapping_sub(1)) else {
+                continue;
+            };
+            let group = &self.kinds[kind];
+            if self.probes[page - 1].is_none()
+                && (!group.settled || group.crop_for_page(page).is_some())
+            {
+                return Some(page as u32);
+            }
+        }
+        for page in pages() {
+            let Some(&kind) = self.page_kinds.get(page.wrapping_sub(1)) else {
+                continue;
+            };
+            let group = &self.kinds[kind];
+            if !group.settled
+                && let Some(target) = group
                     .sample_targets
                     .iter()
                     .copied()
-                    .filter(|&p| eligible(p))
-                    .min_by_key(|&p| (p as usize).abs_diff(current_page))
+                    .filter(|&p| self.probes[p as usize - 1].is_none())
+                    .min_by_key(|&p| (p as usize).abs_diff(page))
             {
-                return Some(page);
-            }
-        }
-
-        // 2. Visible/visited unprobed pages in settled kinds.
-        if let Some(&page) = self.extra_queue.iter().find(|&&p| eligible(p)) {
-            return Some(page);
-        }
-
-        // 3. Remaining unsettled kinds.
-        for kind in &self.kinds {
-            if !kind.settled
-                && let Some(page) = kind.sample_targets.iter().copied().find(|&p| eligible(p))
-            {
-                return Some(page);
+                return Some(target);
             }
         }
         None
@@ -600,9 +594,6 @@ impl Margins {
             return false;
         }
         self.probes[index] = Some(probe);
-        if self.extra_queued.remove(&page) {
-            self.extra_queue.retain(|&queued| queued != page);
-        }
         let kind_idx = self.page_kinds[index];
         let kind = &mut self.kinds[kind_idx];
         if !kind.settled {
@@ -617,24 +608,22 @@ impl Margins {
             let (odd, even) = compute_kind_group_crops(&kind.sample_targets, &self.probes);
             kind.odd_crop = odd;
             kind.even_crop = even;
-            return odd.is_some() || even.is_some();
-        }
-        // Already settled: only an outlier or full-bleed page extends past its
-        // kind's group crop; normal pages cause zero layout churn.
-        let Some(group) = kind.crop_for_page(page as usize) else {
-            return false;
-        };
-        match probe {
-            PageProbe::FullBleed => true,
-            PageProbe::Trimmed(own) => {
-                let merged = group.union(own);
-                (merged.left - group.left).abs() > 1e-6
-                    || (merged.top - group.top).abs() > 1e-6
-                    || (merged.right - group.right).abs() > 1e-6
-                    || (merged.bottom - group.bottom).abs() > 1e-6
+            if odd.is_none() && even.is_none() {
+                return false;
             }
-            PageProbe::Blank | PageProbe::Failed => false,
+            self.dirty.extend(
+                kind.pages
+                    .iter()
+                    .map(|&p| p as usize)
+                    .filter(|&p| matches!(self.probes[p - 1], Some(PageProbe::Trimmed(_)))),
+            );
+            return true;
         }
+        if kind.crop_for_page(page as usize).is_some() {
+            self.dirty.insert(page as usize);
+            return true;
+        }
+        false
     }
 
     /// Effective reading crop for 1-based `page`, combining its settled kind
@@ -651,7 +640,7 @@ impl Margins {
         let mut crop = match self.probes.get(index).copied().flatten() {
             Some(PageProbe::FullBleed) => return None,
             Some(PageProbe::Trimmed(own)) => group.union(own),
-            Some(PageProbe::Blank | PageProbe::Failed) | None => group,
+            Some(PageProbe::Blank | PageProbe::Failed) | None => return None,
         };
         for &rect in annotation_rects {
             crop = crop.union(rect.padded(ANNOTATION_PADDING, ANNOTATION_PADDING));
@@ -660,24 +649,8 @@ impl Margins {
         crop.is_worth_cropping().then_some(crop)
     }
 
-    /// Computes displayed `PageBox`es and per-page `TileKey.crop` digests.
-    pub(crate) fn compute_display_pages(
-        &self,
-        full_pages: &[PageBox],
-        annotation_bounds: &HashMap<usize, Vec<MarginCrop>>,
-    ) -> (Vec<PageBox>, Vec<u64>) {
-        let mut display = Vec::with_capacity(full_pages.len());
-        let mut digests = Vec::with_capacity(full_pages.len());
-        for (index, &full) in full_pages.iter().enumerate() {
-            let page = index + 1;
-            let notes = annotation_bounds.get(&page).map_or(&[][..], Vec::as_slice);
-            let shown = self
-                .effective_crop(page, notes)
-                .map_or(full, |crop| crop.to_page_box(full));
-            digests.push(crop_digest(full, shown));
-            display.push(shown);
-        }
-        (display, digests)
+    pub(super) fn keep_whole(&mut self, page: usize) {
+        self.probes[page - 1] = Some(PageProbe::FullBleed);
     }
 }
 
@@ -1097,12 +1070,12 @@ mod tests {
         assert!(margins.is_kind_settled(2));
         // Cover stays full-bleed (uncropped).
         assert_eq!(margins.effective_crop(1, &[]), None);
-        // Body, sparse chapter page, and blank page all get the exact same crop so text never jumps.
+        // Measured text shares the group crop. Blank probes cannot establish safe margins.
         assert_eq!(margins.effective_crop(2, &[]), Some(body));
         assert_eq!(margins.effective_crop(3, &[]), Some(body));
         assert_eq!(margins.effective_crop(4, &[]), Some(body));
         assert_eq!(margins.effective_crop(5, &[]), Some(body));
-        assert_eq!(margins.effective_crop(6, &[]), Some(body));
+        assert_eq!(margins.effective_crop(6, &[]), None);
     }
 
     #[test]
@@ -1242,13 +1215,57 @@ mod tests {
             let full = letter(page_rot);
             let cropped = crop.to_page_box(full);
             for view_rot in [0u16, 90, 180, 270] {
-                let (cx, cy) = remap_anchor_fractions(full, cropped, view_rot, 0.5, 0.5);
+                let (cx, cy) = remap_anchor_fractions(full, cropped, view_rot, 0.34, 0.61);
+                assert!((cx - 0.34).abs() > 0.01);
                 let (back_x, back_y) = remap_anchor_fractions(cropped, full, view_rot, cx, cy);
                 assert!(
-                    (back_x - 0.5).abs() < 1e-9 && (back_y - 0.5).abs() < 1e-9,
+                    (back_x - 0.34).abs() < 1e-9 && (back_y - 0.61).abs() < 1e-9,
                     "roundtrip failed for page_rot={page_rot} view_rot={view_rot}: ({back_x}, {back_y})"
                 );
             }
         }
+    }
+
+    #[test]
+    fn only_complete_measured_pages_can_use_the_group_crop() {
+        let mut pages = vec![letter(0); 2000];
+        pages.push(letter(90));
+        let mut m = Margins::new(&pages);
+        let body = MarginCrop {
+            left: 0.2,
+            top: 0.1,
+            right: 0.8,
+            bottom: 0.9,
+        };
+        assert_eq!(m.next_probe(1), Some(1));
+        for page in m.kinds[0].sample_targets.clone() {
+            m.record_probe(page, PageProbe::Trimmed(body));
+        }
+        assert_eq!(m.effective_crop(1, &[]), None);
+        m.record_probe(1, PageProbe::Failed);
+        assert_eq!(m.effective_crop(1, &[]), None);
+        assert_eq!(m.next_probe(1), None);
+        m.observe_visible(&[2, 3]);
+        assert_eq!(m.next_probe(3), Some(3));
+        let stamp = MarginCrop { left: 0.01, ..body };
+        assert!(m.record_probe(3, PageProbe::Trimmed(stamp)));
+        assert_eq!(m.effective_crop(3, &[]), Some(stamp));
+        assert_eq!(m.effective_crop(2, &[]), None);
+        assert!(m.record_probe(2, PageProbe::Trimmed(body)));
+        assert_eq!(m.effective_crop(2, &[]), Some(body));
+        assert_eq!(m.next_probe(2), None);
+    }
+
+    #[test]
+    fn faint_footer_outside_dark_body_is_retained() {
+        let mut pixels = make_bgra(300, 400, [255; 3], Some([60, 80, 240, 320]), [0; 3]);
+        for x in 135..165 {
+            let start = (380 * 300 + x) * 4;
+            pixels[start..start + 3].fill(243);
+        }
+        let PageProbe::Trimmed(crop) = detect_page_margins(300, 400, &pixels, letter(0)) else {
+            panic!("white side margins should still trim")
+        };
+        assert!(crop.bottom > 0.95);
     }
 }

@@ -999,6 +999,7 @@ export default {
         fitWidth: 'Breedte passend',
         fitHeight: 'Hoogte passend',
         equalizePageWidths: 'Paginabreedtes gelijkmaken',
+        marginDetectionFailed: 'Marges niet herkend. De hele pagina wordt weergegeven.',
         hideMargins: 'Marges verbergen',
         zoomToArea: 'Inzoomen op gebied',
         zoomToAreaHint: 'Sleep over het gebied om erop in te zoomen. Esc annuleert.',

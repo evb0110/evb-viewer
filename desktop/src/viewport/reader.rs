@@ -311,6 +311,7 @@ impl Reader {
                 optional_base: false,
             },
             Interest {
+                probe: None,
                 sender: Arc::new(sender),
                 generation: 0,
                 wanted: true,
@@ -376,6 +377,7 @@ impl Reader {
 }
 
 pub(super) struct Message {
+    pub probe: Option<PageBox>,
     pub reply: Result<Reply, Error>,
     pub rejected: Option<String>,
 }
@@ -386,6 +388,7 @@ pub(super) struct Client {
 }
 
 struct Interest {
+    probe: Option<PageBox>,
     sender: Arc<mpsc::Sender<Message>>,
     generation: u64,
     wanted: bool,
@@ -673,7 +676,8 @@ impl Client {
     }
 
     fn submit(&self, work: Work, key: Option<TileKey>, generation: u64) -> Result<(), Error> {
-        self.submit_work(work, key, generation, false).map(|_| ())
+        self.submit_work(work, key, generation, false, None)
+            .map(|_| ())
     }
 
     fn submit_work(
@@ -682,6 +686,7 @@ impl Client {
         mut key: Option<TileKey>,
         generation: u64,
         optional_base: bool,
+        probe: Option<PageBox>,
     ) -> Result<bool, Error> {
         // The reader already identifies the document. This field is just
         // the view's local open sequence and can differ across windows.
@@ -699,6 +704,7 @@ impl Client {
             optional_base,
         };
         let view = Interest {
+            probe,
             sender: self.sender.clone(),
             generation,
             wanted: true,
@@ -737,14 +743,47 @@ impl Client {
         self.submit(Work::Djvu(tile), Some(key), generation)
     }
 
-    pub fn render_pdf_probe(&self, tile: TileRequest) -> Result<(), Error> {
+    pub fn render_pdf_probe(&self, tile: TileRequest, page: PageBox) -> Result<bool, Error> {
         let generation = tile.generation;
-        self.submit(Work::Pdf(tile, Vec::new()), None, generation)
+        self.submit_work(
+            Work::Pdf(tile, Vec::new()),
+            None,
+            generation,
+            true,
+            Some(page),
+        )
     }
 
-    pub fn render_djvu_probe(&self, tile: crate::session::DjvuTileRequest) -> Result<(), Error> {
+    pub fn render_djvu_probe(
+        &self,
+        tile: crate::session::DjvuTileRequest,
+        page: PageBox,
+    ) -> Result<bool, Error> {
         let generation = tile.generation;
-        self.submit(Work::Djvu(tile), None, generation)
+        self.submit_work(Work::Djvu(tile), None, generation, true, Some(page))
+    }
+
+    pub fn cancel_probe(&self) {
+        let mut queue = self.reader.queue.lock().unwrap();
+        // The only keyless optional demand is this view's margin probe.
+        let mine = |batch: &Batch| {
+            batch.demand.optional_base
+                && batch.demand.key.is_none()
+                && batch
+                    .views
+                    .iter()
+                    .any(|view| Arc::ptr_eq(&view.sender, &self.sender))
+        };
+        for batch in queue.active.iter_mut().filter(|b| mine(b)) {
+            batch.views.iter_mut().for_each(|v| v.wanted = false);
+        }
+        queue.pending.retain(|batch| {
+            if !mine(batch) {
+                return true;
+            }
+            batch.views.iter().for_each(Interest::cancel);
+            false
+        });
     }
 
     pub fn try_render_base(
@@ -754,7 +793,13 @@ impl Client {
         appearances: Vec<Arc<Appearance>>,
     ) -> Result<bool, Error> {
         let generation = tile.generation;
-        self.submit_work(Work::Pdf(tile, appearances), Some(key), generation, true)
+        self.submit_work(
+            Work::Pdf(tile, appearances),
+            Some(key),
+            generation,
+            true,
+            None,
+        )
     }
 
     pub fn try_render_djvu_base(
@@ -763,7 +808,7 @@ impl Client {
         tile: crate::session::DjvuTileRequest,
     ) -> Result<bool, Error> {
         let generation = tile.generation;
-        self.submit_work(Work::Djvu(tile), Some(key), generation, true)
+        self.submit_work(Work::Djvu(tile), Some(key), generation, true, None)
     }
 
     pub fn read_viewer_data(&self, generation: u64, query: Value) -> Result<(), Error> {
@@ -792,6 +837,7 @@ impl Drop for Client {
 impl Interest {
     fn cancel(&self) {
         let _ = self.sender.send(Message {
+            probe: self.probe,
             reply: Ok(Reply::Failed {
                 generation: Some(self.generation),
                 error: Error::new("cancelled", "The view moved away"),
@@ -828,6 +874,7 @@ fn deliver(views: Vec<Interest>, reply: Result<Reply, Error>, rejected: Option<S
             _ => {}
         }
         let _ = view.sender.send(Message {
+            probe: view.probe,
             reply,
             rejected: rejected.clone(),
         });
@@ -1387,6 +1434,7 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         (
             Interest {
+                probe: None,
                 sender: Arc::new(sender),
                 generation,
                 wanted: true,

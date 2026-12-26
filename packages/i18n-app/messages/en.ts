@@ -421,6 +421,7 @@ export default {
         fitWidth: 'Fit Width',
         fitHeight: 'Fit Height',
         equalizePageWidths: 'Equalize page widths',
+        marginDetectionFailed: 'Could not detect margins. Showing the full page.',
         hideMargins: 'Hide margins',
         zoomToArea: 'Zoom to Area',
         zoomToAreaHint: 'Drag across the area to zoom into it. Esc cancels.',

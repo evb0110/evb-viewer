@@ -81,13 +81,12 @@ impl Viewer {
         };
         self.input("link", json!({"page":number, (source):true}));
         self.follow_link(number, cx);
-        if let (Some(fraction), Some(geometry)) = (at, &self.geometry) {
-            let anchor = Anchor {
+        if let Some(fraction) = at {
+            self.land(&Anchor {
                 affinity: layout::Affinity::Center,
                 page_y_fraction: fraction,
-                ..Anchor::page_start(self.geometry_page(number))
-            };
-            self.scroll = geometry.scroll_for_anchor(&anchor, None);
+                ..Anchor::page_start(number)
+            });
         }
     }
 
@@ -97,7 +96,7 @@ impl Viewer {
         let (number, at) = match target {
             External(_) => return None,
             Page(number, dest) => {
-                let page = self.display_page_box(number)?;
+                let page = *self.pages().get(number.checked_sub(1)?)?;
                 (number, dest.fraction(page, self.rotation))
             }
             NextPage => (self.page + 1, None),

@@ -1001,6 +1001,7 @@ export default {
         fitWidth: 'Ajustar à largura',
         fitHeight: 'Ajustar à altura',
         equalizePageWidths: 'Igualar a largura das páginas',
+        marginDetectionFailed: 'Não foi possível detectar as margens. A página inteira é exibida.',
         hideMargins: 'Ocultar margens',
         zoomToArea: 'Ampliar área',
         zoomToAreaHint: 'Arraste sobre a área para ampliá-la. Esc cancela.',

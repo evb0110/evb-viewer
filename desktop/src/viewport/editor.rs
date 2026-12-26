@@ -109,12 +109,14 @@ pub(super) struct Stroke {
     /// The pointer's last position, unclamped; none while the page is not laid out, so no crossing
     /// is known and nothing joins the samples on either side.
     last: Option<[f64; 2]>,
+    edges: [[f64; 2]; 2],
 }
 
 impl Stroke {
-    fn new(page_index: u32, point: [f64; 2]) -> Self {
+    fn new(page_index: u32, point: [f64; 2], edges: [[f64; 2]; 2]) -> Self {
         Self {
             page_index,
+            edges,
             paths: vec![vec![point]],
             last: Some(point),
         }
@@ -126,6 +128,8 @@ impl Stroke {
         let Some(current) = point else {
             return;
         };
+        let edges = self.edges;
+        let inside = |p: [f64; 2]| (0..2).all(|i| (edges[0][i]..=edges[1][i]).contains(&p[i]));
         let was_inside = previous.is_some_and(inside);
         match (was_inside, inside(current)) {
             (true, true) => {
@@ -140,7 +144,7 @@ impl Stroke {
                 }
             }
             (true, false) => {
-                let crossing = edge_crossing(previous.unwrap(), current);
+                let crossing = edge_crossing(previous.unwrap(), current, edges);
                 let path = self.paths.last_mut().expect("a stroke has a path");
                 if path.last() != Some(&crossing) {
                     path.push(crossing);
@@ -149,7 +153,7 @@ impl Stroke {
             (false, true) => {
                 let mut path = Vec::new();
                 if let Some(outside) = previous {
-                    path.push(edge_crossing(current, outside));
+                    path.push(edge_crossing(current, outside, edges));
                 }
                 if path.last() != Some(&current) {
                     path.push(current);
@@ -168,7 +172,14 @@ impl Stroke {
             let path = &mut self.paths[0];
             let [x, y] = path[0];
             // Round line ends draw the dot; the step only gives the path a direction.
-            path.push([if x < 0.5 { x + DOT } else { x - DOT }, y]);
+            path.push([
+                if x < (self.edges[0][0] + self.edges[1][0]) * 0.5 {
+                    x + DOT
+                } else {
+                    x - DOT
+                },
+                y,
+            ]);
         }
         self.paths.retain(|path| path.len() >= 2);
         self.paths
@@ -178,27 +189,22 @@ impl Stroke {
 /// How long the path of a dot is, in marker space: far below any pen width.
 const DOT: f64 = 0.0002;
 
-fn inside([x, y]: [f64; 2]) -> bool {
-    (0. ..=1.).contains(&x) && (0. ..=1.).contains(&y)
-}
-
 /// Where the segment from a point on the page to one off it crosses the page edge. Marker space
 /// is an affine image of the page, so the crossing lies on the segment the pointer drew.
-fn edge_crossing(inside: [f64; 2], outside: [f64; 2]) -> [f64; 2] {
-    let t = |from: f64, to: f64| {
+fn edge_crossing(inside: [f64; 2], outside: [f64; 2], edges: [[f64; 2]; 2]) -> [f64; 2] {
+    let t = |i: usize| {
+        let (from, to) = (inside[i], outside[i]);
         let d = to - from;
         if d > 0. {
-            (1. - from) / d
+            (edges[1][i] - from) / d
         } else if d < 0. {
-            -from / d
+            (edges[0][i] - from) / d
         } else {
             f64::INFINITY
         }
     };
-    let t = t(inside[0], outside[0])
-        .min(t(inside[1], outside[1]))
-        .min(1.);
-    [0, 1].map(|i| (inside[i] + t * (outside[i] - inside[i])).clamp(0., 1.))
+    let t = t(0).min(t(1)).min(1.);
+    [0, 1].map(|i| (inside[i] + t * (outside[i] - inside[i])).clamp(edges[0][i], edges[1][i]))
 }
 
 /// The predecessor's colour swatches (`ANNOTATION_COLOR_SWATCHES`).
@@ -922,9 +928,12 @@ impl Viewer {
         };
         if let Some((number, pdf)) = doc.text.pdf_point(position) {
             let page = doc.pages[number - 1];
+            let edges = doc.marker_edges(number);
+            let start = crate::pilot_edit::geometry::marker_point(page, pdf);
             self.editor.stroke = Some(Stroke::new(
                 number as u32 - 1,
-                crate::pilot_edit::geometry::marker_point(page, pdf),
+                [0, 1].map(|i| start[i].clamp(edges[0][i], edges[1][i])),
+                edges,
             ));
         }
         true
@@ -943,16 +952,9 @@ impl Viewer {
             doc.text
                 .placement(stroke.page_index as usize + 1)
                 .map_or([0.; 2], |place| {
-                    let mut size = [
-                        f64::from(f32::from(place.bounds.size.width)),
-                        f64::from(f32::from(place.bounds.size.height)),
-                    ];
-                    // Marker axes already include intrinsic page rotation. Only the
-                    // additional view turn swaps them relative to the screen bounds.
-                    if !self.rotation.is_multiple_of(180) {
-                        size.swap(0, 1);
-                    }
-                    size
+                    let scale = place.matrix[0].hypot(place.matrix[1]) / page.user_unit;
+                    let (w, h) = page.turned_size(0);
+                    [w * scale, h * scale]
                 });
         let sample = evb_pointer::current();
         for [x, y] in sample.positions([position.x.into(), position.y.into()]) {
