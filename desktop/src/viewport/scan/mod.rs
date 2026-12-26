@@ -5219,6 +5219,7 @@ mod tests {
                     rotation: 0,
                     outputs: Vec::new(),
                     detected: true,
+                    layout_known: true,
                 }));
                 let bounds = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(300.)));
                 viewer.scan_edit(|o| o.match_page_size = true, cx);
