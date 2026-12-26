@@ -39,14 +39,16 @@ jobs:
           . drill/run.env
           D=$RUNNER_TEMP/drill; mkdir -p "$D/old" "$D/new" "$D/out"
           gh release download v0.1.637 -R "$GITHUB_REPOSITORY" -D "$D/old" -p 'EVB-Viewer-0.1.637-arm64.dmg'
-          gh run download "$NEW_RUN" -R "$GITHUB_REPOSITORY" -n stable-mac-arm64-1 -D "$D/new"
+          [ "$FEED" = public ] || gh run download "$NEW_RUN" -R "$GITHUB_REPOSITORY" -n stable-mac-arm64-1 -D "$D/new"
           curl -sf https://evb-viewer.com/api/releases/latest | sed "s/0\.1\.637/$NEW_VERSION/g" > "$D/latest.json"; grep -q "$NEW_VERSION" "$D/latest.json"
-          shasum -a 256 "$D"/old/* "$D"/new/* | tee "$D/out/packages.sha256"
+          shasum -a 256 "$D"/old/* $(ls -d "$D"/new/*) | tee "$D/out/packages.sha256"
           HOMEBREW_NO_AUTO_UPDATE=1 brew install -q qpdf; qpdf --version | head -1
           swiftc drill/ui.swift -o "$D/ui"; swiftc drill/assoc.swift -o "$D/assoc"
       - name: Redirect the update addresses to this runner
         run: |
-          . drill/run.env; D=$RUNNER_TEMP/drill; bash drill/tls.sh "$D/tls"
+          . drill/run.env; D=$RUNNER_TEMP/drill; launchctl setenv EVB_USAGE_PING_DISABLED 1
+          if [ "$FEED" = public ]; then echo "public feed, nothing is redirected"; cat /etc/hosts; exit 0; fi
+          bash drill/tls.sh "$D/tls"
           sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$D/tls/ca.pem"
           echo '{}' > "$D/out/control.json"
           sudo env NEW_VERSION="$NEW_VERSION" nohup "$(command -v node)" drill/feed.mjs "$D/new" "$D/latest.json" "$D/tls/leaf.pem" "$D/tls/leaf.key" "$D/out/feed.log" "$D/out/control.json" 443 > "$D/out/feed.err" 2>&1 &

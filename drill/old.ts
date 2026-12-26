@@ -360,6 +360,7 @@ const DOWNLOAD = /Herunterladen|Download/u;
 const RESTART = /Installieren und neu starten|Install and Restart/u;
 const updateSteps: Record<string, (page: Page) => Promise<void>> = {
     'update-check': (page) => updateTo(page, /\[.*(Herunterladen|Download)/u, CHECK),
+    'update-none': (page) => updateTo(page, /neuesten Stand|die neueste Version|up to date/iu, CHECK),
     'update-download': (page) => updateTo(page, /\[.*(neu starten|Restart)/u, DOWNLOAD),
     'update-download-start': (page) => updateTo(page, /[1-9]\d? ?%/u, DOWNLOAD),
     'update-download-fails': (page) => updateTo(page, /fehlgeschlagen|failed|nicht erreichbar|konnte/u, DOWNLOAD, 150_000),

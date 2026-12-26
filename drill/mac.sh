@@ -13,7 +13,8 @@ stop() { pkill -9 -f "^$APP/" ; pkill -9 -x ShipIt; launchctl remove com.evb.vie
 install_old() { # a person drags the app from the disk image to Applications and replaces what is there
   hdiutil attach -nobrowse -readonly -mountpoint /tmp/old-dmg "$OLD_DMG" >/dev/null && rm -rf "$APP" && ditto "/tmp/old-dmg/EVB Viewer.app" "$APP"; hdiutil detach /tmp/old-dmg >/dev/null; }
 start_old() {
-  open -a "$APP" --env NODE_EXTRA_CA_CERTS="$TLS/ca.pem" --env EVB_USAGE_PING_DISABLED=1 --args --remote-debugging-address=127.0.0.1 --remote-debugging-port=9333
+  local ca=(--env NODE_EXTRA_CA_CERTS="$TLS/ca.pem"); [ "${FEED:-}" = public ] && ca=() # the real feed: the app as its user starts it
+  open -a "$APP" ${ca[@]+"${ca[@]}"} --env EVB_USAGE_PING_DISABLED=1 --args --remote-debugging-address=127.0.0.1 --remote-debugging-port=9333
   for _ in $(seq 160); do curl -s 127.0.0.1:9333/json/list | grep -q 'evb-viewer://' && return 0; sleep .25; done; say "FAIL 0.1.637 did not open a window"; screencapture -x "$S/no-window.png"; return 1; }
 old() { node --import tsx drill/old.ts "$1" "$S" "$DOCS" 2>&1 | tee -a "$S/old.txt"; return "${PIPESTATUS[0]}"; }
 ui() { "$OUT/../ui" "$(pid_of)" "$@" 2>&1 | tee -a "$S/ui.txt"; }
@@ -47,7 +48,8 @@ update) scenario update; # in place: the profile exactly as the killed 0.1.637 l
   say "quarantine: $(xattr -r "$APP" 2>/dev/null | grep -c quarantine) files; name $(defaults read "$APP/Contents/Info" CFBundleName); id $(defaults read "$APP/Contents/Info" CFBundleIdentifier); apps: $(ls -d /Applications/EVB* "$HOME"/Applications/EVB* 2>/dev/null | tr '\n' ';')"
   codesign -d -r- "$APP" 2>&1 | tail -1 | tee -a "$S/identity.txt"; "$OUT/../assoc" "$DOCS/reading.pdf" | tee -a "$OUT/summary.txt"
   sips -s format png "$APP/Contents/Resources/$(defaults read "$APP/Contents/Info" CFBundleIconFile | sed 's/\.icns$//').icns" --out "$S/icon.png" >/dev/null 2>&1
-  ui tree "$S/tree.txt" tabs tour "$S/tour" | tee -a "$OUT/summary.txt"; docs_same; logs; grep -q "MAIN update" "$OUT/summary.txt" || { say "FAIL stopped here: without the plain update the other cases prove nothing"; exit 1; };;
+  ui tree "$S/tree.txt" tabs tour "$S/tour" | tee -a "$OUT/summary.txt"; docs_same; python3 -I drill/kept.py "$SNAP/profile" "$SUPPORT/EVB Viewer" 2>&1 | tee -a "$OUT/summary.txt"; logs; grep -q "MAIN update" "$OUT/summary.txt" || { say "FAIL stopped here: without the plain update the other cases prove nothing"; exit 1; };;
+feed-check) scenario feed-check; restore; start_old; old update-none && say "ok 0.1.637 reaches the feed, nothing newer" || say "FAIL see feed-check/old.txt"; grep update: "$S/old.txt" | tail -2 | tee -a "$OUT/summary.txt"; works; docs_same; python3 -I drill/kept.py "$SNAP/profile" "$SUPPORT/EVB Viewer" 2>&1 | tee -a "$OUT/summary.txt"; logs;;
 save) scenario save; [ "$(version)" = "$NEW_VERSION" ] || { say "FAIL native is not installed, nothing to save in"; continue; }; [ -n "$(pid_of)" ] || { open -a "$APP"; sleep 7; }; for t in edited comments open-comment Whiteboard labels opening bookmarks structured; do ui tab $t key cmd+s wait 1 shot "$S/saved-$t.png"; done; ui tabs | tee -a "$OUT/summary.txt"
   cp "$DOCS/recent-one.pdf" "$DOCS/from finder.pdf"; open -a "$APP" "$DOCS/from finder.pdf"; sleep 3; ui tabs shot "$S/from-finder.png" | tee -a "$OUT/summary.txt"; say "processes: $(pgrep -f "^$APP/Contents/MacOS/" | wc -l)"
   ui key cmd+q; sleep 4; screencapture -x "$S/quit.png"; say "still running after quit: '$(pid_of)'"; stop; open -a "$APP"; sleep 7; ui tabs shot "$S/second-start.png" | tee -a "$OUT/summary.txt"; quit_app
