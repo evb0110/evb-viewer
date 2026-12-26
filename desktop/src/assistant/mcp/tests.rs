@@ -35,6 +35,20 @@ fn tool(cx: &Context, name: &str, arguments: Value) -> Value {
 }
 
 #[test]
+fn embedded_contract_is_compressed_and_decodes_identically() {
+    let raw = include_str!("contract.json");
+    assert!(
+        CONTRACT_GZ.len() * 8 < raw.len(),
+        "expected compressed MCP contract ({} B) to be well under raw JSON ({} B)",
+        CONTRACT_GZ.len(),
+        raw.len(),
+    );
+    let decoded: Value = serde_json::from_reader(GzDecoder::new(CONTRACT_GZ)).unwrap();
+    let golden: Value = serde_json::from_str(raw).unwrap();
+    assert_eq!(decoded, golden);
+}
+
+#[test]
 fn the_contract_matches_the_typescript_server_exactly() {
     let golden: Value = serde_json::from_str(include_str!("contract.json")).unwrap();
     let fake = Fake::new(vec![]);
