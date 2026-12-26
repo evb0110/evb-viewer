@@ -43,7 +43,8 @@ pub(in crate::workspace) fn test_session(cx: &mut App) -> Options {
         script: Vec::new(),
         pause: std::time::Duration::ZERO,
         edits: None,
-        memory: None,
+        // Keep inactive tabs warm. An evicted inert reader cannot reopen without the engine.
+        memory: Some(16 << 30),
     };
     install(
         None,
