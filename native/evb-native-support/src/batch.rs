@@ -337,6 +337,7 @@ where
             }),
             Condvar::new(),
         );
+        let worker_aborted = std::sync::atomic::AtomicBool::new(false);
         let (done_tx, done_rx) = mpsc::channel::<DoneMsg<O, EW>>();
         let mut solo_pool: Option<(usize, rayon::ThreadPool)> = None;
 
@@ -540,7 +541,7 @@ where
                     if worker_panicked {
                         return Ok(());
                     }
-                    if worker_errored {
+                    if worker_errored || worker_aborted.load(Ordering::Acquire) {
                         break 'admit;
                     }
                     let limit = max_workers().clamp(1, MAX_BATCH_WORKERS);
@@ -615,7 +616,7 @@ where
                                 &mut worker_errored,
                                 &mut finish,
                             )?;
-                            if worker_errored {
+                            if worker_errored || worker_aborted.load(Ordering::Acquire) {
                                 break 'admit;
                             }
                             limit = max_workers().clamp(1, MAX_BATCH_WORKERS);
@@ -630,6 +631,7 @@ where
                         while !in_flight.is_empty()
                             && !worker_panicked
                             && !worker_errored
+                            && !worker_aborted.load(Ordering::Acquire)
                             && (limit == 1
                                 || in_flight.len() >= limit
                                 || in_flight_weight.saturating_add(weight) > budget_bytes)
@@ -649,7 +651,7 @@ where
                         if worker_panicked {
                             return Ok(());
                         }
-                        if worker_errored {
+                        if worker_errored || worker_aborted.load(Ordering::Acquire) {
                             break 'admit;
                         }
                         if limit == 1 {
@@ -675,6 +677,7 @@ where
                             let worker_idx = spawned_workers;
                             spawned_workers += 1;
                             let queue_ref = &queue;
+                            let worker_aborted_ref = &worker_aborted;
                             let done_tx_ref = done_tx.clone();
                             let work_ref = &work;
                             scope.spawn(move || {
@@ -719,6 +722,7 @@ where
                                     let result = work_ref(input, true);
                                     guard.armed = false;
                                     if result.is_err() {
+                                        worker_aborted_ref.store(true, Ordering::Release);
                                         let (lock, cv) = queue_ref;
                                         if let Ok(mut q) = lock.lock() {
                                             q.aborted = true;
@@ -747,6 +751,7 @@ where
                     }
                 }
             }
+            drop(iter);
 
             while !in_flight.is_empty() && !worker_panicked {
                 wait_one_done(
@@ -949,28 +954,53 @@ mod tests {
         #[derive(Default)]
         struct Gate {
             started: usize,
-            err2_returned: bool,
+            release_1: bool,
             release_0: bool,
+        }
+        struct StreamItem {
+            idx: usize,
+            gate: Arc<(Mutex<Gate>, Condvar)>,
+        }
+        impl Drop for StreamItem {
+            fn drop(&mut self) {
+                if self.idx == 3 {
+                    // Dropping item 3 without preparing it proves admission stopped
+                    // after worker 2 errored; releasing item 1 only here prevents
+                    // item 1 from completing before worker 2's error reaches the
+                    // coordinator.
+                    let (lock, cv) = &*self.gate;
+                    lock.lock().unwrap().release_1 = true;
+                    cv.notify_all();
+                }
+            }
         }
         let gate = Arc::new((Mutex::new(Gate::default()), Condvar::new()));
         let mut finished = Vec::new();
         let prepared = Arc::new(AtomicUsize::new(0));
+        let items: Vec<StreamItem> = (0usize..4)
+            .map(|idx| StreamItem {
+                idx,
+                gate: Arc::clone(&gate),
+            })
+            .collect();
 
         let result = run_ordered_stream(
-            0usize..4,
+            items,
             || 3,
             1000,
             None,
-            |idx| -> Result<BatchStep<usize, ()>, String> {
+            |item| -> Result<BatchStep<usize, ()>, String> {
                 prepared.fetch_add(1, Ordering::SeqCst);
-                if idx == 3 {
+                if item.idx == 3 {
                     let (lock, cv) = &*gate;
-                    lock.lock().unwrap().release_0 = true;
+                    let mut g = lock.lock().unwrap();
+                    g.release_0 = true;
+                    g.release_1 = true;
                     cv.notify_all();
                     return Err("prepare-3-err".into());
                 }
                 Ok(BatchStep::Work {
-                    input: idx,
+                    input: item.idx,
                     weight: 100,
                 })
             },
@@ -994,21 +1024,19 @@ mod tests {
                     1 => {
                         let (g, _) = cv
                             .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(5), |g| {
-                                !g.err2_returned
+                                !g.release_1
                             })
                             .unwrap();
-                        assert!(g.err2_returned, "item 1 timed out waiting for item 2 error");
+                        assert!(g.release_1, "item 1 timed out waiting for release");
                         Ok(1)
                     }
                     2 => {
-                        let (mut g, _) = cv
+                        let (g, _) = cv
                             .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(5), |g| {
                                 g.started < 3
                             })
                             .unwrap();
                         assert!(g.started >= 3);
-                        g.err2_returned = true;
-                        cv.notify_all();
                         Err("worker-2-err".into())
                     }
                     _ => Ok(idx),
