@@ -385,6 +385,20 @@ impl SharedDocument {
         let Ok(supervisor) = jobs::app() else {
             return;
         };
+        let source = self.scan.on_disk.as_ref().and_then(|disk| {
+            if self.protected
+                || disk.generation != basis.generation
+                || basis.file_revision.is_none()
+            {
+                return None;
+            }
+            Some(job::DetectionSource {
+                profile: session::profile(cx)?,
+                count: pages,
+                file: disk.file.clone(),
+                sha256: disk.sha256.clone(),
+            })
+        });
         let options = self.scan.detection_options(self.generation).clone();
         let detecting = self.scan.begin(basis.clone(), pages);
         let (serial, stop) = (detecting.serial, detecting.stop.clone());
@@ -396,10 +410,17 @@ impl SharedDocument {
                 // A drill holds detection here so a lane can stop it before the engine starts.
                 crate::store::drill::delay_at("scan-detection");
                 let progress = tx.clone();
-                let result =
-                    job::detect(&supervisor, owner, basis, &options, &stop, &mut |d, t| {
+                let result = job::detect(
+                    &supervisor,
+                    owner,
+                    basis,
+                    &options,
+                    &stop,
+                    source,
+                    &mut |d, t| {
                         let _ = progress.unbounded_send(Event::Progress(d, t));
-                    });
+                    },
+                );
                 // The lease keeps the bytes until the engine is done with them.
                 drop(lease);
                 let result = match result {
@@ -3954,6 +3975,7 @@ mod tests {
                 basis.clone(),
                 &options,
                 &jobs::Stop::default(),
+                None,
                 &mut |_, _| {},
             )
             .expect("detect records");
