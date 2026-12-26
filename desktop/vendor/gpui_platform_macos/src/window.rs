@@ -1494,41 +1494,45 @@ impl MacWindow {
 
 impl Drop for MacWindow {
     fn drop(&mut self) {
-        let mut this = self.0.lock();
-        // `accesskit_macos::SubclassingAdapter::for_window` strong-retains the
-        // window's content view, and that content view keeps the `GPUIView` it
-        // hosts alive. Together with the `Rc<Mutex<MacWindowState>>` parked in
-        // both views' `windowState` ivar, that forms
-        // `MacWindowState -> adapter -> content view -> GPUIView -> MacWindowState`,
-        // a cycle the delegate/`frame_source` teardown below cannot break. Drop
-        // the adapter here so the native view, its `CAMetalLayer` and the
-        // renderer's command queue are actually released with the window.
-        drop(this.accesskit_adapter.take());
-        this.renderer.destroy();
-        let window = this.native_window;
-        let sheet_parent = this.sheet_parent.take();
-        match &mut this.frame_source {
-            FrameSource::View(link) => link.invalidate(),
-            FrameSource::DisplayLink(frame_source) => drop(frame_source.take()),
-        }
-        unsafe {
-            let _: () = msg_send![this.native_window, setDelegate: ptr::null_mut::<AnyObject>()];
-        }
-        this.input_handler.take();
-        // A delivery task queued by `report_visibility` may still run after the
-        // GPUI window is gone; without a callback it has nothing to notify.
-        this.visibility_callback.take();
-        this.foreground_executor
-            .spawn(async move {
-                unsafe {
-                    if let Some(parent) = sheet_parent {
-                        let _: () = msg_send![parent, endSheet: window];
-                    }
-                    let _: () = msg_send![window, close];
-                    let _: *mut AnyObject = msg_send![window, autorelease];
-                }
-            })
-            .detach();
+        autoreleasepool(|_| {
+            let mut this = self.0.lock();
+            // `accesskit_macos::SubclassingAdapter::for_window` strong-retains the
+            // window's content view, and that content view keeps the `GPUIView` it
+            // hosts alive. Together with the `Rc<Mutex<MacWindowState>>` parked in
+            // both views' `windowState` ivar, that forms
+            // `MacWindowState -> adapter -> content view -> GPUIView -> MacWindowState`,
+            // a cycle the delegate/`frame_source` teardown below cannot break. Drop
+            // the adapter here so the native view, its `CAMetalLayer` and the
+            // renderer's command queue are actually released with the window.
+            drop(this.accesskit_adapter.take());
+            this.renderer.destroy();
+            let window = this.native_window;
+            let sheet_parent = this.sheet_parent.take();
+            match &mut this.frame_source {
+                FrameSource::View(link) => link.invalidate(),
+                FrameSource::DisplayLink(frame_source) => drop(frame_source.take()),
+            }
+            this.view_link.take();
+            unsafe {
+                let _: () =
+                    msg_send![this.native_window, setDelegate: ptr::null_mut::<AnyObject>()];
+            }
+            this.input_handler.take();
+            // A delivery task queued by `report_visibility` may still run after the
+            // GPUI window is gone; without a callback it has nothing to notify.
+            this.visibility_callback.take();
+            this.foreground_executor
+                .spawn(async move {
+                    autoreleasepool(|_| unsafe {
+                        if let Some(parent) = sheet_parent {
+                            let _: () = msg_send![parent, endSheet: window];
+                        }
+                        let _: () = msg_send![window, close];
+                        let _: *mut AnyObject = msg_send![window, autorelease];
+                    });
+                })
+                .detach();
+        });
     }
 }
 
@@ -1964,14 +1968,14 @@ impl PlatformWindow for MacWindow {
     }
 
     fn set_title(&mut self, title: &str) {
-        unsafe {
+        autoreleasepool(|_| unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
             let window = self.0.lock().native_window;
             let title = ns_string(title);
             let _: () = msg_send![app, changeWindowsItem:window, title:title, filename:false];
             let _: () = msg_send![window, setTitle: title];
             self.0.lock().move_traffic_light();
-        }
+        });
     }
 
     fn get_title(&self) -> String {
@@ -1988,45 +1992,47 @@ impl PlatformWindow for MacWindow {
     fn set_app_id(&mut self, _app_id: &str) {}
 
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
-        let mut this = self.0.as_ref().lock();
-        this.background_appearance = background_appearance;
+        autoreleasepool(|_| {
+            let mut this = self.0.as_ref().lock();
+            this.background_appearance = background_appearance;
 
-        let opaque = background_appearance == WindowBackgroundAppearance::Opaque;
-        this.renderer.update_transparency(!opaque);
+            let opaque = background_appearance == WindowBackgroundAppearance::Opaque;
+            this.renderer.update_transparency(!opaque);
 
-        unsafe {
-            let _: () = msg_send![this.native_window, setOpaque: opaque.to_objc()];
-            let background_color = if opaque {
-                NSColor::colorWithSRGBRed_green_blue_alpha(0f64, 0f64, 0f64, 1f64)
-            } else {
-                // Not using `+[NSColor clearColor]` to avoid broken shadow.
-                NSColor::colorWithSRGBRed_green_blue_alpha(0f64, 0f64, 0f64, 0.0001)
-            };
-            let _: () = msg_send![this.native_window, setBackgroundColor: &*background_color];
-            this.native_views.background = None;
+            unsafe {
+                let _: () = msg_send![this.native_window, setOpaque: opaque.to_objc()];
+                let background_color = if opaque {
+                    NSColor::colorWithSRGBRed_green_blue_alpha(0f64, 0f64, 0f64, 1f64)
+                } else {
+                    // Not using `+[NSColor clearColor]` to avoid broken shadow.
+                    NSColor::colorWithSRGBRed_green_blue_alpha(0f64, 0f64, 0f64, 0.0001)
+                };
+                let _: () = msg_send![this.native_window, setBackgroundColor: &*background_color];
+                this.native_views.background = None;
 
-            if background_appearance != WindowBackgroundAppearance::Blurred {
-                if let Some(blur_view) = this.blurred_view {
-                    let _: () = msg_send![blur_view, removeFromSuperview];
-                    this.blurred_view = None;
+                if background_appearance != WindowBackgroundAppearance::Blurred {
+                    if let Some(blur_view) = this.blurred_view {
+                        let _: () = msg_send![blur_view, removeFromSuperview];
+                        this.blurred_view = None;
+                    }
+                } else if this.blurred_view.is_none() {
+                    let content_view: *mut AnyObject = msg_send![this.native_window, contentView];
+                    let frame: NSRect = msg_send![content_view, bounds];
+                    let blur_view: *mut AnyObject = msg_send![BLURRED_VIEW_CLASS, alloc];
+                    let blur_view: *mut AnyObject = msg_send![blur_view, initWithFrame: frame];
+                    let _: () = msg_send![blur_view, setAutoresizingMask: NSAutoresizingMaskOptions::ViewWidthSizable
+                            | NSAutoresizingMaskOptions::ViewHeightSizable];
+
+                    let _: () = msg_send![
+                        content_view,
+                        addSubview: blur_view,
+                        positioned: NSWindowOrderingMode::Below,
+                        relativeTo: ptr::null_mut::<AnyObject>()
+                    ];
+                    this.blurred_view = Some(msg_send![blur_view, autorelease]);
                 }
-            } else if this.blurred_view.is_none() {
-                let content_view: *mut AnyObject = msg_send![this.native_window, contentView];
-                let frame: NSRect = msg_send![content_view, bounds];
-                let blur_view: *mut AnyObject = msg_send![BLURRED_VIEW_CLASS, alloc];
-                let blur_view: *mut AnyObject = msg_send![blur_view, initWithFrame: frame];
-                let _: () = msg_send![blur_view, setAutoresizingMask: NSAutoresizingMaskOptions::ViewWidthSizable
-                        | NSAutoresizingMaskOptions::ViewHeightSizable];
-
-                let _: () = msg_send![
-                    content_view,
-                    addSubview: blur_view,
-                    positioned: NSWindowOrderingMode::Below,
-                    relativeTo: ptr::null_mut::<AnyObject>()
-                ];
-                this.blurred_view = Some(msg_send![blur_view, autorelease]);
             }
-        }
+        });
     }
 
     fn background_appearance(&self) -> WindowBackgroundAppearance {
@@ -2049,15 +2055,17 @@ impl PlatformWindow for MacWindow {
     }
 
     fn set_document_path(&self, path: Option<&std::path::Path>) {
-        unsafe {
-            let window = self.0.lock().native_window;
-            let filename = path.map_or(ns_string(""), |p| ns_string(&p.to_string_lossy()));
-            let _: () = msg_send![window, setRepresentedFilename: filename];
-        }
+        autoreleasepool(|_| {
+            unsafe {
+                let window = self.0.lock().native_window;
+                let filename = path.map_or(ns_string(""), |p| ns_string(&p.to_string_lossy()));
+                let _: () = msg_send![window, setRepresentedFilename: filename];
+            }
 
-        // Changing the document path state resets the traffic light position,
-        // so we have to move it again.
-        self.0.lock().move_traffic_light();
+            // Changing the document path state resets the traffic light position,
+            // so we have to move it again.
+            self.0.lock().move_traffic_light();
+        });
     }
 
     fn can_preview_files(&self) -> bool {
@@ -2286,13 +2294,15 @@ impl PlatformWindow for MacWindow {
         if let Some(view_link) = &self.2 {
             view_link.did_present();
         }
-        let mut this = self.0.lock();
-        let native_view_layout = native_views::plan_layout(&this, scene);
-        native_views::update_background(&mut this, scene);
-        native_views::scene_drawn(&mut this, scene);
-        this.renderer.draw(scene);
-        drop(this);
-        native_views::apply_layout(&self.0, native_view_layout);
+        autoreleasepool(|_| {
+            let mut this = self.0.lock();
+            let native_view_layout = native_views::plan_layout(&this, scene);
+            native_views::update_background(&mut this, scene);
+            native_views::scene_drawn(&mut this, scene);
+            this.renderer.draw(scene);
+            drop(this);
+            native_views::apply_layout(&self.0, native_view_layout);
+        });
     }
 
     unsafe fn attach_native_view(
@@ -2638,34 +2648,38 @@ impl PlatformWindow for MacWindow {
     }
 
     fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
-        let mut lock = self.0.lock();
+        autoreleasepool(|_| {
+            let mut lock = self.0.lock();
 
-        let activation_handler = A11yActivationHandler {
-            callback: callbacks.activation,
-        };
-        let action_handler = A11yActionHandler(callbacks.action);
+            let activation_handler = A11yActivationHandler {
+                callback: callbacks.activation,
+            };
+            let action_handler = A11yActionHandler(callbacks.action);
 
-        let adapter = unsafe {
-            accesskit_macos::SubclassingAdapter::for_window(
-                lock.native_window as *mut c_void,
-                activation_handler,
-                action_handler,
-            )
-        };
+            let adapter = unsafe {
+                accesskit_macos::SubclassingAdapter::for_window(
+                    lock.native_window as *mut c_void,
+                    activation_handler,
+                    action_handler,
+                )
+            };
 
-        lock.accesskit_adapter = Some(adapter);
+            lock.accesskit_adapter = Some(adapter);
+        });
     }
 
     fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
-        let events = {
-            let mut lock = self.0.lock();
-            lock.accesskit_adapter
-                .as_mut()
-                .and_then(|adapter| adapter.update_if_active(|| tree_update))
-        };
-        if let Some(events) = events {
-            events.raise();
-        }
+        autoreleasepool(|_| {
+            let events = {
+                let mut lock = self.0.lock();
+                lock.accesskit_adapter
+                    .as_mut()
+                    .and_then(|adapter| adapter.update_if_active(|| tree_update))
+            };
+            if let Some(events) = events {
+                events.raise();
+            }
+        });
     }
 
     fn a11y_update_window_bounds(&self) {
