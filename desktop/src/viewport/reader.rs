@@ -322,6 +322,13 @@ impl Reader {
         guard.active.len() + guard.pending.len()
     }
 
+    /// The engine takes every queued request and answers none yet.
+    #[cfg(test)]
+    pub(super) fn hold_queued(&self) {
+        let mut queue = self.queue.lock().unwrap();
+        while queue.next().is_some() {}
+    }
+
     /// The pages of queued PDF tiles, and whether each is a preview.
     #[cfg(test)]
     pub(super) fn queued_tiles(&self) -> Vec<(u32, bool)> {

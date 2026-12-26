@@ -1219,7 +1219,7 @@ impl<I> Tiles<I> {
 
     /// The next visible viewport tile request to send, if the policy allows one more in flight.
     pub fn next_visible_request(&mut self, generation: u64, ledger: &Ledger) -> Option<TileKey> {
-        if self.dispatched_wanted() >= ledger.policy().in_flight {
+        if self.dispatched_visible() >= ledger.policy().in_flight {
             return None;
         }
         let key = self.plan[..self.viewport_plan_len]
@@ -1600,10 +1600,10 @@ impl<I> Tiles<I> {
         self.deliver(generation, false, true, ledger)
     }
 
-    /// Accounts for a tile reply or a failure for `generation`. Stale unwanted
-    /// requests of older generations still queued before it were answered and
-    /// dropped by the session, so they are retired here; wanted requests match
-    /// by exact generation so pipelined replies can complete in any order.
+    /// Accounts for a tile reply or a failure for `generation`, and only for
+    /// it. Every request gets its own answer, a cancellation included, so an
+    /// abandoned decode the engine still runs keeps its memory until then.
+    /// Only the end of the process answers all of them (`lost_in_flight`).
     pub fn delivered(&mut self, generation: u64, ok: bool, ledger: &mut Ledger) -> Delivery {
         self.deliver(generation, ok, false, ledger)
     }
@@ -1615,20 +1615,6 @@ impl<I> Tiles<I> {
         cancelled: bool,
         ledger: &mut Ledger,
     ) -> Delivery {
-        while self.in_flight.front().is_some_and(|(key, sent)| {
-            *sent < generation && !self.entries.get(key).is_some_and(|entry| entry.wanted)
-        }) {
-            let (key, _) = self.in_flight.pop_front().expect("front");
-            self.counts.stale += 1;
-            let _ = self.retire(&key, ledger);
-        }
-        while self.rail_in_flight.front().is_some_and(|(key, sent, _)| {
-            *sent < generation && !self.entries.get(key).is_some_and(|entry| entry.wanted)
-        }) {
-            let (key, _, _) = self.rail_in_flight.pop_front().expect("front");
-            self.counts.stale += 1;
-            let _ = self.retire(&key, ledger);
-        }
         if let Some(position) = self
             .in_flight
             .iter()
@@ -2750,10 +2736,15 @@ impl<I> Tiles<I> {
 
     /// Requests in flight for tiles still wanted. Abandoned ones keep their memory until
     /// answered, but never a place that the page in view needs.
-    pub fn dispatched_wanted(&self) -> usize {
+    /// Requests in flight for tiles the view shows now. A decode the view gave
+    /// up, even one it will want again later as read-ahead, keeps its memory
+    /// but not a place of the page in view.
+    pub fn dispatched_visible(&self) -> usize {
         self.in_flight
             .iter()
-            .filter(|(key, _)| self.still_wanted(key))
+            .filter(|(key, _)| {
+                (self.entries.get(key)).is_some_and(|entry| entry.wanted && !entry.ahead)
+            })
             .count()
     }
 

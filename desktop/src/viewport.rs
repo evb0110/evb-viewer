@@ -4140,7 +4140,7 @@ impl Viewer {
                 // Visible tiles have their own places: abandoned ones in flight keep only
                 // their memory until they are answered.
                 Ask::Visible => {
-                    while document.tiles.dispatched_wanted() < max_in_flight {
+                    while document.tiles.dispatched_visible() < max_in_flight {
                         let next_id = self.tile_request_id.wrapping_add(1);
                         let Some(key) = document.tiles.next_visible_request(next_id, &self.ledger)
                         else {
@@ -7403,37 +7403,105 @@ mod tests {
         });
     }
 
+    /// Eight pages in single-page paged mode, read by a reader that answers
+    /// nothing by itself. Its withdrawals wait in the returned channel.
+    fn turning_book(
+        viewer: &mut Viewer,
+    ) -> (
+        Opened,
+        std::sync::mpsc::Receiver<reader::Message>,
+        std::sync::mpsc::Receiver<()>,
+        tempfile::TempDir,
+    ) {
+        let page_box = PageBox {
+            view_box: [0.0, 0.0, 462.0, 650.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let pages = vec![page_box; 8];
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("book.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let (wake, woken) = std::sync::mpsc::sync_channel(1);
+        let opened = Readers::default().unanswered_pdf_pages(path, pages.clone(), wake);
+        let (session, replies) = opened.reader.subscribe();
+        let doc = viewer.document.as_mut().unwrap();
+        doc.pages = pages;
+        doc.pages_generation = doc.pages_generation.wrapping_add(1);
+        doc.session = session;
+        viewer.view_mode = layout::ViewMode::Single;
+        viewer.continuous = false;
+        viewer.zoom = Zoom::FitHeight;
+        (opened, replies, woken, tmp)
+    }
+
+    /// Hands the view every answer its reader has sent so far.
+    fn answer(
+        viewer: &mut Viewer,
+        replies: &std::sync::mpsc::Receiver<reader::Message>,
+        cx: &mut Context<Viewer>,
+    ) {
+        let id = viewer.document.as_ref().unwrap().id;
+        for message in replies.try_iter() {
+            viewer.reply(id, message.kind, message.rejected, message.reply, None, cx);
+        }
+    }
+
     #[gpui::test]
     fn a_turn_withdraws_other_pages_from_the_engine_on_the_click(cx: &mut gpui::TestAppContext) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
-            let page_box = PageBox {
-                view_box: [0.0, 0.0, 462.0, 650.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            let pages = vec![page_box; 8];
-            let tmp = tempfile::tempdir().unwrap();
-            let path = tmp.path().join("book.pdf");
-            fs::write(&path, b"%PDF-1.4\n").unwrap();
-            let (wake, _woken) = std::sync::mpsc::sync_channel(1);
-            let opened = Readers::default().unanswered_pdf_pages(path, pages.clone(), wake);
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages = pages;
-            doc.pages_generation = doc.pages_generation.wrapping_add(1);
-            doc.session = opened.reader.subscribe().0;
-            viewer.view_mode = layout::ViewMode::Single;
-            viewer.continuous = false;
-            viewer.zoom = Zoom::FitHeight;
+            let (opened, replies, _woken, _tmp) = turning_book(viewer);
             let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1400.), px(1035.)));
             viewer.jump(3);
             viewer.prepare(bounds, 2.0, false, cx);
             let queued = opened.reader.queued_tiles();
             assert!(queued.iter().any(|(page, _)| *page == 3), "{queued:?}");
+            let only = |page: u32| {
+                let queued = opened.reader.queued_tiles();
+                assert!(queued.iter().all(|(queued, _)| *queued == page), "{queued:?}");
+            };
             // No layout or paint runs between the click and these checks.
             viewer.turn(true);
             assert_eq!(viewer.page, 4);
+            only(4);
+            drop(replies);
+        });
+    }
+
+    /// A decode the engine still runs for a page left keeps its memory until
+    /// its own answer, even when a later request is withdrawn and answered first.
+    #[gpui::test]
+    fn an_abandoned_decode_keeps_its_memory_until_its_own_answer(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let (opened, replies, _woken, _tmp) = turning_book(viewer);
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1400.), px(1035.)));
+            viewer.jump(3);
+            let before = viewer.tile_request_id;
+            viewer.prepare(bounds, 2.0, false, cx);
+            let held: Vec<u64> = (before + 1..=viewer.tile_request_id).collect();
+            assert!(!held.is_empty());
+            opened.reader.hold_queued();
+            viewer.jump(6);
+            viewer.prepare(bounds, 2.0, false, cx);
             let queued = opened.reader.queued_tiles();
-            assert!(queued.iter().all(|(page, _)| *page == 4), "{queued:?}");
+            assert!(queued.iter().any(|(page, _)| *page == 6), "{queued:?}");
+            viewer.turn(true);
+            answer(viewer, &replies, cx);
+            let tiles = &viewer.document.as_ref().unwrap().tiles;
+            assert!(
+                held.iter().all(|sent| tiles.pending(*sent).is_some()),
+                "the engine still decodes page 3"
+            );
+            let id = viewer.document.as_ref().unwrap().id;
+            for sent in &held {
+                let done = Ok(Reply::Failed {
+                    generation: Some(*sent),
+                    error: Error::new("cancelled", "No view still needs this decode"),
+                });
+                viewer.reply(id, reader::Kind::Tile, None, done, None, cx);
+            }
+            let tiles = &viewer.document.as_ref().unwrap().tiles;
+            assert!(held.iter().all(|sent| tiles.pending(*sent).is_none()));
         });
     }
 
