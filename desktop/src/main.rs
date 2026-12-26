@@ -7,7 +7,8 @@
 //! `--view-check FILE LOG` runs the view-session checks without a window.
 //! M05: `[--log LOG] [--tile N] [--size WxH] [--edits SLICE]
 //! [--script STEPS] [--pause MS] [--cycles N] FILE` reads a PDF or DjVu in the
-//! viewport. M15 adds `[--memory-mib MIB]`: the section 5.5 tier of a host
+//! viewport. On macOS LOG.frames beside LOG tells what a scroll did to each frame, for
+//! `scripts/scroll-report.mjs`. M15 adds `[--memory-mib MIB]`: the section 5.5 tier of a host
 //! with that much memory (also `EVB_MEMORY_MIB`). M06: `--djvu-check FIXTURES LOG` runs workloads P05 and P06
 //! without a window.
 //! M10: `--reader-teardown N --log LOG FILE_A FILE_B` keeps A open while
@@ -81,6 +82,8 @@ mod stable_import;
 mod store;
 mod svg;
 mod task_manager;
+#[cfg(all(test, unix))]
+mod test_exec;
 mod text_layout;
 mod tiles;
 mod ui;
@@ -134,6 +137,30 @@ fn switch_name(option: &str) -> String {
         .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
         .take(64)
         .collect()
+}
+
+fn install_panic_hook() {
+    // A panic unwinding out of an AppKit callback becomes a crash dialog;
+    // the viewer exits instead, as the probe does.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // This hook runs before gpui-base can catch a panic of its Markdown
+        // parser and show the text plain, so it must let that one through.
+        if ocr::run::can_unwind()
+            || info
+                .location()
+                .is_some_and(|place| in_markdown_parser(place.file()))
+        {
+            return;
+        }
+        application::record_panic();
+        crash_report::record_panic(info.location());
+        app_log::record_panic(info);
+        default_hook(info);
+        #[cfg(windows)]
+        application::graphics::report_panic(info);
+        std::process::exit(70);
+    }));
 }
 
 fn main() {
@@ -334,26 +361,7 @@ fn main() {
         eprintln!("Usage: evb-viewer-next --reader-teardown N --log LOG FILE_A FILE_B");
         std::process::exit(2);
     }
-    // A panic unwinding out of an AppKit callback becomes a crash dialog;
-    // the viewer exits instead, as the probe does.
-    let default_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        // This hook runs before gpui-base can catch a panic of its Markdown
-        // parser and show the text plain, so it must let that one through.
-        if info
-            .location()
-            .is_some_and(|place| in_markdown_parser(place.file()))
-        {
-            return;
-        }
-        application::record_panic();
-        crash_report::record_panic(info.location());
-        app_log::record_panic(info);
-        default_hook(info);
-        #[cfg(windows)]
-        application::graphics::report_panic(info);
-        std::process::exit(70);
-    }));
+    install_panic_hook();
     tiles::return_freed_buffers();
     let log = options.log.clone();
     if let Err(failure) = application::run(

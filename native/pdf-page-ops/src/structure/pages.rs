@@ -356,7 +356,7 @@ fn duplicate(
     let new = doc.new_object_id();
     let mut dict = doc.get_dictionary(page)?.clone();
     let mut remap = HashMap::from([(page, new)]);
-    let mut entries = crate::split_navigation::source_annotation_entries(doc, page);
+    let mut entries = crate::split_navigation::source_annotation_entries(doc, page)?;
     for entry in &entries {
         if let Object::Reference(id) = entry {
             remap.entry(*id).or_insert_with(|| doc.new_object_id());
