@@ -1541,10 +1541,13 @@ fn only_the_files_of_the_electron_updater_are_removed() {
         fs::write(dir.join("file"), BYTES).unwrap();
     }
     fs::write(profile.join(".updaterId"), "id").unwrap();
-    remove_electron_updater(&caches, &profile, false);
+    // A setup that was cut runs from there again.
+    remove_electron_updater(&caches, &profile, false, true);
+    assert!(electron.join("pending").join("file").exists());
+    remove_electron_updater(&caches, &profile, false, false);
     assert!(!electron.exists() && !profile.join(".updaterId").exists());
     assert!(shipit.exists());
-    remove_electron_updater(&caches, &profile, true);
+    remove_electron_updater(&caches, &profile, true, false);
     assert!(!shipit.exists());
     assert!(native.join("file").exists() && profile.join("file").exists());
 }

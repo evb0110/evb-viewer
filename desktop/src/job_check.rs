@@ -69,7 +69,7 @@ fn ending(updates: &mpsc::Receiver<Update>) -> Result<Report, Error> {
 }
 
 /// Whether a process with this ID exists.
-fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     #[cfg(unix)]
     return Command::new("kill")
         .args(["-0", &pid.to_string()])
