@@ -51,95 +51,6 @@ impl Windows {
         }
         Ok(())
     }
-
-    /// What the launcher and setup left, and whether the launcher's result can go
-    /// once that is told.
-    fn read(&self, running: &ReleaseTag) -> Result<(Option<Receipt>, bool), String> {
-        let path = self.dir.join(RESULT_FILE);
-        const LIMIT: u64 = 16 * 1024;
-        let mut bytes = Vec::new();
-        let left = match File::open(&path) {
-            Ok(file) => {
-                file.take(LIMIT + 1)
-                    .read_to_end(&mut bytes)
-                    .map_err(|e| e.to_string())?;
-                true
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-            Err(e) => return Err(e.to_string()),
-        };
-        let result = (bytes.len() as u64 <= LIMIT)
-            .then(|| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .flatten();
-        let version = |value: &serde_json::Value| {
-            (value.get("version").and_then(serde_json::Value::as_str))
-                .and_then(ReleaseTag::parse_version)
-                .or_else(|| self.asked_for(value))
-        };
-        let value = |name| result.as_ref().and_then(|value| value.get(name));
-        let gave_up = value("outcome").is_some_and(|outcome| outcome == GAVE_UP);
-        // That this version runs is not enough: setup can have put only the
-        // program in place. The result stays, so every start says so until the app
-        // is whole.
-        let unfinished = |problem, reason: String| {
-            let previous = PreviousHandoff::Windows {
-                outcome: GAVE_UP.into(),
-                problem: Some(problem),
-                relaunched: value("relaunched").and_then(serde_json::Value::as_bool),
-                raw: result
-                    .as_ref()
-                    .map_or_else(|| reason.clone(), |result| format!("{reason}: {result}")),
-            };
-            Ok((Some((previous, result.as_ref().and_then(version))), false))
-        };
-        match (self.installation)(&self.install) {
-            Installation::Whole => {}
-            Installation::AtWork => return Ok((Some((PreviousHandoff::Finalizing, None)), false)),
-            Installation::Incomplete(reason) => {
-                let doubted = self.doubted.get_or_init(Instant::now).elapsed();
-                if !gave_up && doubted < self.patience {
-                    return Ok((Some((PreviousHandoff::Finalizing, None)), false));
-                }
-                return unfinished(Problem::Incomplete, reason);
-            }
-            // The launcher knows only that its setup failed, and says that.
-            Installation::Unknown(reason) if gave_up => {
-                let problem = value("problem").and_then(|it| Problem::deserialize(it).ok());
-                return unfinished(problem.unwrap_or(Problem::Other), reason);
-            }
-            Installation::Unknown(reason) => {
-                log::warn!("cannot tell whether the installation is complete: {reason}");
-            }
-        }
-        let receipt = result.and_then(|value| {
-            let text = |name| value.get(name).and_then(serde_json::Value::as_str);
-            let outcome = text("outcome")?.to_owned();
-            // It is in place whatever became of its first start, or a newer one
-            // came another way since.
-            let attempted = version(&value);
-            let installed = outcome == "installed"
-                || attempted.as_ref().is_some_and(|version| version <= running);
-            // Launchers up to 0.1.637 name no problem.
-            let unnamed = if outcome == "replaced" {
-                Problem::Changed
-            } else {
-                Problem::Other
-            };
-            let previous = PreviousHandoff::Windows {
-                outcome,
-                problem: (!installed).then(|| {
-                    value
-                        .get("problem")
-                        .and_then(|problem| Problem::deserialize(problem).ok())
-                        .unwrap_or(unnamed)
-                }),
-                relaunched: value.get("relaunched").and_then(serde_json::Value::as_bool),
-                raw: value.to_string(),
-            };
-            Some((previous, attempted))
-        });
-        Ok((receipt, left))
-    }
 }
 
 #[cfg(windows)]
@@ -233,10 +144,94 @@ impl Installer for Windows {
         true
     }
 
-    fn look(&self, running: &ReleaseTag) -> Result<Option<Settled>, String> {
-        let (receipt, told) = self.read(running)?;
-        let open = matches!(receipt, Some((PreviousHandoff::Finalizing, _)));
-        Ok((!open).then_some(Settled { receipt, told }))
+    fn read(&self, running: &ReleaseTag) -> Result<Settled, String> {
+        let path = self.dir.join(RESULT_FILE);
+        const LIMIT: u64 = 16 * 1024;
+        let mut bytes = Vec::new();
+        let left = match File::open(&path) {
+            Ok(file) => {
+                file.take(LIMIT + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| e.to_string())?;
+                true
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e.to_string()),
+        };
+        let result = (bytes.len() as u64 <= LIMIT)
+            .then(|| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .flatten();
+        let version = |value: &serde_json::Value| {
+            (value.get("version").and_then(serde_json::Value::as_str))
+                .and_then(ReleaseTag::parse_version)
+                .or_else(|| self.asked_for(value))
+        };
+        let value = |name| result.as_ref().and_then(|value| value.get(name));
+        let gave_up = value("outcome").is_some_and(|outcome| outcome == GAVE_UP);
+        // That this version runs is not enough: setup can have put only the
+        // program in place. The result stays, so every start says so until the app
+        // is whole.
+        let unfinished = |problem, reason: String| {
+            let previous = PreviousHandoff::Windows {
+                outcome: GAVE_UP.into(),
+                problem: Some(problem),
+                relaunched: value("relaunched").and_then(serde_json::Value::as_bool),
+                raw: result
+                    .as_ref()
+                    .map_or_else(|| reason.clone(), |result| format!("{reason}: {result}")),
+            };
+            Ok(Settled::kept(previous, result.as_ref().and_then(version)))
+        };
+        match (self.installation)(&self.install) {
+            Installation::Whole => {}
+            Installation::AtWork => return Ok(Settled::kept(PreviousHandoff::Finalizing, None)),
+            Installation::Incomplete(reason) => {
+                let doubted = self.doubted.get_or_init(Instant::now).elapsed();
+                if !gave_up && doubted < self.patience {
+                    return Ok(Settled::kept(PreviousHandoff::Finalizing, None));
+                }
+                return unfinished(Problem::Incomplete, reason);
+            }
+            // The launcher knows only that its setup failed, and says that.
+            Installation::Unknown(reason) if gave_up => {
+                let problem = value("problem").and_then(|it| Problem::deserialize(it).ok());
+                return unfinished(problem.unwrap_or(Problem::Other), reason);
+            }
+            Installation::Unknown(reason) => {
+                log::warn!("cannot tell whether the installation is complete: {reason}");
+            }
+        }
+        let receipt = result.and_then(|value| {
+            let text = |name| value.get(name).and_then(serde_json::Value::as_str);
+            let outcome = text("outcome")?.to_owned();
+            // It is in place whatever became of its first start, or a newer one
+            // came another way since.
+            let attempted = version(&value);
+            let installed = outcome == "installed"
+                || attempted.as_ref().is_some_and(|version| version <= running);
+            // Launchers up to 0.1.637 name no problem.
+            let unnamed = if outcome == "replaced" {
+                Problem::Changed
+            } else {
+                Problem::Other
+            };
+            let previous = PreviousHandoff::Windows {
+                outcome,
+                problem: (!installed).then(|| {
+                    value
+                        .get("problem")
+                        .and_then(|problem| Problem::deserialize(problem).ok())
+                        .unwrap_or(unnamed)
+                }),
+                relaunched: value.get("relaunched").and_then(serde_json::Value::as_bool),
+                raw: value.to_string(),
+            };
+            Some((previous, attempted))
+        });
+        Ok(Settled {
+            receipt,
+            told: left,
+        })
     }
 
     fn acknowledge(&self) -> Result<(), String> {
@@ -244,11 +239,7 @@ impl Installer for Windows {
     }
 
     fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
-        let (receipt, told) = self.read(running)?;
-        if told {
-            self.acknowledge()?;
-        }
-        Ok(receipt)
+        Ok(self.read(running)?.receipt)
     }
 
     fn prepare(

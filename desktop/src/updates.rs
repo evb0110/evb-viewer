@@ -215,12 +215,21 @@ pub type Confirmation = Box<dyn Fn() -> Result<Option<PreviousHandoff>, String> 
 /// Looks again at a handoff that a setup keeps open. `None` as long as it does.
 pub type Look = Box<dyn Fn() -> Result<Option<Settled>, String> + Send>;
 
-/// What such a look found. [`Updates::settle_handoff`] applies it, and only then is
-/// the launcher's result given up.
+/// What the last update left. The start or [`Updates::settle_handoff`] applies it,
+/// and only then is a result that is `told` once given up.
 #[derive(Debug, PartialEq)]
 pub struct Settled {
     receipt: Option<Receipt>,
     told: bool,
+}
+
+impl Settled {
+    fn kept(previous: PreviousHandoff, attempted: Option<ReleaseTag>) -> Self {
+        Self {
+            receipt: Some((previous, attempted)),
+            told: false,
+        }
+    }
 }
 
 /// One attempt to install, as its worker sees it. Cancel and the first step that
@@ -324,14 +333,18 @@ trait Installer: Send + Sync {
         false
     }
     /// Whether an open handoff ends without a usable page. Then nothing is
-    /// confirmed, and only [`Self::look`] reads it after the start.
+    /// confirmed, and only [`Updates::look_again`] reads it after the start.
     fn ends_by_itself(&self) -> bool {
         false
     }
-    fn look(&self, _running: &ReleaseTag) -> Result<Option<Settled>, String> {
-        Ok(None)
+    /// [`Self::recover`] for a system whose result stays until it is applied.
+    fn read(&self, running: &ReleaseTag) -> Result<Settled, String> {
+        Ok(Settled {
+            receipt: self.recover(running)?,
+            told: false,
+        })
     }
-    /// What the last [`Self::look`] read has been applied.
+    /// What the last [`Self::read`] found has been applied.
     fn acknowledge(&self) -> Result<(), String> {
         Ok(())
     }
@@ -674,23 +687,24 @@ impl Updates {
         // Let the macOS helper resolve any interrupted exchange before
         // allowing the selector to discard or stage another update.
         let recovery = installer.and_then(|i| {
-            let (previous, attempted) = i.recover(&running)?.unzip();
-            Ok((i, previous, attempted.flatten()))
+            let Settled { receipt, told } = i.read(&running)?;
+            let (previous, attempted) = receipt.unzip();
+            Ok((i, previous, attempted.flatten(), told))
         });
         let unconfirmed = match &recovery {
-            Ok((installer, Some(previous), _)) if previous.is_open() => {
+            Ok((installer, Some(previous), ..)) if previous.is_open() => {
                 Some((installer.clone(), running.clone()))
             }
             _ => None,
         };
         // None of this says anything about the version that was to be installed.
         let withdrawn = match &recovery {
-            Ok((_, Some(previous), _)) => previous.withdraws(),
+            Ok((_, Some(previous), ..)) => previous.withdraws(),
             _ => false,
         };
         // Another version can have been asked for since.
         if withdrawn
-            && let Ok((_, _, Some(attempted))) = &recovery
+            && let Ok((_, _, Some(attempted), _)) = &recovery
             && let Err(error) = store.withdraw_install(attempted.version())
         {
             return disabled(Disabled::Health(error.to_string()), unconfirmed);
@@ -715,7 +729,10 @@ impl Updates {
             Err(error) => return disabled(Disabled::Health(error.to_string()), unconfirmed),
         };
         let mut previous_handoff = None;
-        let handoff = recovery.map(|(installer, previous, _)| {
+        let handoff = recovery.map(|(installer, previous, _, told)| {
+            if told && let Err(error) = installer.acknowledge() {
+                log::warn!("the last update will be reported again: {error}");
+            }
             let applied = startup
                 .legacy
                 .as_ref()
@@ -855,6 +872,7 @@ impl Updates {
         }
         let open = (self.startup_report()?.previous_handoff.as_ref())
             .is_some_and(PreviousHandoff::is_open);
+        let waits = self.look_again().is_some();
         let usable = self.usable;
         let attempt = self.new_attempt();
         let engine = self.engine.clone()?;
@@ -887,11 +905,11 @@ impl Updates {
                         Err(error) => damaged(error),
                     }
                 });
-                if open {
-                    // Its result has one reader, see [`Updates::look_again`].
-                    if engine.installer.ends_by_itself() {
-                        return Err(Refusal::Busy);
-                    }
+                // Its result has one reader, see [`Updates::look_again`].
+                if waits {
+                    return Err(Refusal::Busy);
+                }
+                if open && !engine.installer.ends_by_itself() {
                     let previous = if usable {
                         engine.installer.confirm(&engine.running)
                     } else {
@@ -1400,8 +1418,20 @@ impl Updates {
     /// For a background thread, from the start on: an app that is not complete may
     /// never draw a page. While there is one, nothing is said about the last update.
     pub fn look_again(&self) -> Option<Look> {
-        let (installer, running) = self.unconfirmed.clone()?;
-        (installer.ends_by_itself()).then(|| Box::new(move || installer.look(&running)) as Look)
+        let (installer, running) =
+            (self.unconfirmed.clone()).filter(|(installer, _)| installer.ends_by_itself())?;
+        Some(Box::new(move || {
+            let at_work = installer.setup_runs();
+            match installer.read(&running) {
+                Ok(settled) => {
+                    let open = matches!(settled.receipt, Some((PreviousHandoff::Finalizing, _)));
+                    Ok((!open).then_some(settled))
+                }
+                Err(error) if at_work => Err(error),
+                // No setup ends that, so it is told and stays for the next start.
+                Err(error) => Ok(Some(Settled::kept(PreviousHandoff::Unsettled(error), None))),
+            }
+        }))
     }
 
     /// Does at the end of the wait what a start does with a result that is there.

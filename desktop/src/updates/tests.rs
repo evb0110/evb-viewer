@@ -2581,6 +2581,56 @@ fn a_check_leaves_the_result_to_the_look_that_tells_it() {
     assert_eq!(app.finish(job.run()), Event::Available);
 }
 
+/// No setup is there that could end it, so the reader is told and can go on.
+#[test]
+fn a_result_that_stays_unreadable_is_told_and_checks_go_on() {
+    static NOW: Mutex<Installation> = Mutex::new(Installation::AtWork);
+    *NOW.lock().unwrap() = Installation::AtWork;
+    let (probe, server) = (Probe::new(), feed());
+    let now = |_: &Path| NOW.lock().unwrap().clone();
+    let mut app = start_beside_setup(&probe, &server, now, Duration::ZERO);
+    let look = app.look_again().unwrap();
+    // A folder in its place cannot be read as a file.
+    let path = probe.dir.join(RESULT_FILE);
+    fs::create_dir_all(&path).unwrap();
+    *NOW.lock().unwrap() = Installation::Whole;
+    app.settle_handoff(look().unwrap().unwrap()).unwrap();
+    let previous = &app.told_report().unwrap().previous_handoff;
+    assert!(matches!(previous, Some(PreviousHandoff::Unsettled(_))));
+    assert!(path.exists() && app.look_again().is_none());
+    let job = app.check().unwrap();
+    assert_eq!(app.finish(job.run()), Event::Available);
+}
+
+/// A start that cannot be recorded has told nobody, so the next one still can.
+#[cfg(unix)]
+#[test]
+fn a_start_gives_up_the_result_only_after_it_is_recorded() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (probe, server) = (Probe::new(), feed());
+    let _commit = probe.store().commit_install("0.1.631").unwrap();
+    let mode = |mode| {
+        fs::set_permissions(probe.root.path(), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    fs::create_dir_all(&probe.dir).unwrap();
+    let path = probe.dir.join(RESULT_FILE);
+    let result =
+        r#"{"outcome":"installer-failed","version":"0.1.631","code":2,"problem":"no-space"}"#;
+    fs::write(&path, result).unwrap();
+    let start = || windows_start(&probe, &server, |_| Installation::Whole, Duration::ZERO);
+    mode(0o500);
+    let app = start();
+    mode(0o700);
+    assert!(matches!(app.state(), State::Disabled(Disabled::Health(_))));
+    assert!(path.exists());
+
+    let app = start();
+    let previous = app.startup_report().unwrap().previous_handoff.as_ref();
+    let problem = previous.and_then(PreviousHandoff::problem);
+    assert_eq!(problem, Some(Problem::NoSpace));
+    assert!(!path.exists());
+}
+
 /// Setup has perhaps only unpacked so far, so the folder is still whole.
 #[test]
 fn nothing_is_staged_or_handed_over_beside_a_windows_setup() {
