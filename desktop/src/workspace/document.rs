@@ -1506,6 +1506,7 @@ impl SharedDocument {
             self.failed_save = None;
             let stored = self.drafts.stored.take();
             self.drafts.reset();
+            self.know_scan_source(cx);
             if let (Ok(ticket), Some(edits)) = (&ticket, &self.edits) {
                 let wanted = self.drafting(edits);
                 let during = ticket.during();

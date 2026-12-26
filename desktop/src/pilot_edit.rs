@@ -1540,6 +1540,23 @@ impl PilotEdit {
         }
     }
 
+    /// `opened_sha256` while a Save runs: with a handle of its own the Save never waits for it. `None` once
+    /// the file has been replaced.
+    pub fn sha256_beside_save(&self) -> impl FnOnce(&str) -> Option<String> + Send + 'static {
+        let (source, fact) = (self.source.clone(), self.document.fact.clone());
+        move |revision| {
+            let mut file = File::open(source).ok()?;
+            let is_opened = |file: &File| {
+                store::witness::metadata_fact(file).ok() == fact
+                    && engine::handle_revision(file).is_ok_and(|now| now == revision)
+            };
+            let sha256 = is_opened(&file)
+                .then(|| crate::preview_cache::hash_reader(&mut file).ok())
+                .flatten()?;
+            is_opened(&file).then_some(sha256)
+        }
+    }
+
     /// Keeps the opened bytes with the first stored edits: they tell a file another program only touched
     /// from one it changed, and after a crash the edits still have their pages. Where no copy can be, the
     /// directory describes the opened version instead. Copies or reads the whole file where the disk

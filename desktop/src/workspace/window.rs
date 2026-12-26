@@ -408,6 +408,9 @@ pub(super) struct WindowNotice {
     /// The folder of a document that cannot open yet. Its notice comes at every start until the reader
     /// wants to hear no more of it.
     pub unproved: Option<PathBuf>,
+    /// The specific detached Scan Cleanup write whose failure this notice reports; acknowledged by
+    /// write id on dismissal or expiry so closing an older notice never clears a newer failure.
+    pub scan_failure: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1925,10 +1928,42 @@ impl WorkspaceWindow {
                 kept_original: None,
                 copy: None,
                 unproved: None,
+                scan_failure: None,
             };
             self.push_window_notice_toast(&notice, wait_for_active_window, cx);
             self.notices.push(notice);
         }
+        cx.notify();
+    }
+
+    pub(super) fn add_scan_failure_notice(
+        &mut self,
+        failure_id: u64,
+        text: String,
+        detail: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .notices
+            .iter()
+            .any(|notice| notice.scan_failure == Some(failure_id))
+        {
+            return;
+        }
+        let id = self.next_notice_id;
+        self.next_notice_id += 1;
+        let notice = WindowNotice {
+            id,
+            text,
+            detail: Some(detail),
+            persistent: false,
+            kept_original: None,
+            copy: None,
+            unproved: None,
+            scan_failure: Some(failure_id),
+        };
+        self.push_window_notice_toast(&notice, false, cx);
+        self.notices.push(notice);
         cx.notify();
     }
 
@@ -1949,6 +1984,7 @@ impl WorkspaceWindow {
                     kept_original: None,
                     copy: None,
                     unproved: None,
+                    scan_failure: None,
                 };
                 self.push_window_notice_toast(&notice, false, cx);
                 self.notices.push(notice);
@@ -1999,6 +2035,7 @@ impl WorkspaceWindow {
                 kept_original: Some(kept),
                 copy: None,
                 unproved: None,
+                scan_failure: None,
             };
             self.push_window_notice_toast(&notice, false, cx);
             self.notices.push(notice);
@@ -2027,6 +2064,7 @@ impl WorkspaceWindow {
             kept_original: None,
             copy: Some(copy),
             unproved: None,
+            scan_failure: None,
         };
         self.push_window_notice_toast(&notice, false, cx);
         match shown {
@@ -2073,6 +2111,7 @@ impl WorkspaceWindow {
             kept_original: None,
             copy: None,
             unproved: Some(folder),
+            scan_failure: None,
         };
         self.next_notice_id += 1;
         self.push_window_notice_toast(&notice, false, cx);
@@ -2115,7 +2154,16 @@ impl WorkspaceWindow {
         })
         .on_expire(move |cx| {
             let _ = expire_weak.update(cx, |workspace, cx| {
-                workspace.notices.retain(|entry| entry.id != notice_id);
+                if let Some(index) = workspace
+                    .notices
+                    .iter()
+                    .position(|entry| entry.id == notice_id)
+                {
+                    let removed = workspace.notices.remove(index);
+                    if let Some(failure_id) = removed.scan_failure {
+                        session::acknowledge_scan_write_failure(failure_id, cx);
+                    }
+                }
                 cx.notify();
             });
         });
@@ -2590,6 +2638,9 @@ impl WorkspaceWindow {
                     "evb-viewer-next: could not forget kept-original notice for {}: {error}",
                     kept.original.display()
                 );
+            }
+            if let Some(failure_id) = removed.scan_failure {
+                session::acknowledge_scan_write_failure(failure_id, cx);
             }
         }
         cx.notify();
