@@ -2785,6 +2785,7 @@ export default {
         annotation: {
             gone: 'Questa annotazione non è più presente.',
             lockedNote: 'Questo commento è bloccato nel file. Qui può essere letto, ma non modificato.',
+            lockedReply: 'Questo commento ha una risposta bloccata nel file, quindi non può essere eliminato.',
             readOnlyLabel:
                 'Lo stile del bordo di questa casella di testo non può essere modificato qui. L’aspetto originale viene mantenuto.',
             enterText: 'Inserisci il testo per questa casella di testo.',

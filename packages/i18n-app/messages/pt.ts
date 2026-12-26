@@ -2797,6 +2797,7 @@ export default {
         annotation: {
             gone: 'Essa anotação já não está disponível.',
             lockedNote: 'Este comentário está bloqueado no ficheiro. Pode ser lido aqui, mas não alterado.',
+            lockedReply: 'Este comentário tem uma resposta bloqueada no ficheiro, pelo que não pode ser eliminado.',
             readOnlyLabel: 'Não é possível editar aqui o estilo do contorno desta caixa de texto. A aparência original é mantida.',
             enterText: 'Introduza texto nesta caixa de texto.',
             textBoxMoved: 'A caixa de texto foi movida. O seu rascunho foi conservado.',

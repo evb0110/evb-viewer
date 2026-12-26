@@ -21,6 +21,7 @@ use crate::{
 use serde_json::{Map, Value, json};
 use std::{
     borrow::Cow,
+    collections::BTreeSet,
     fs::File,
     io::{BufRead, BufReader, Write},
     path::Path,
@@ -100,21 +101,37 @@ impl AnnotationInventory {
     }
 }
 
-/// Every annotation the bytes at `path` hold that an editor can take, in page order. Foreign records
-/// (widgets, links, unsupported subtypes) are not read; the writers leave them as they are.
-pub(super) fn read(path: &Path) -> Result<Vec<Entity>, Error> {
+/// Every annotation the bytes at `path` hold that an editor can take, in page order,
+/// alongside the normalized `N G R` references of parent annotations that carry a locked reply.
+pub(super) fn read_with_locks(path: &Path) -> Result<(Vec<Entity>, BTreeSet<String>), Error> {
     let scratch = Scratch::create()?;
     let result = engine::run(&[path], &scratch, annotation_job())?;
     let output = result
         .output
         .ok_or_else(|| Error::new("protocol", "Missing annotation parse"))?;
-    parse_bounded_stream(
+    let (entities, _) = parse_bounded_stream(
         BufReader::new(File::open(output)?),
         0,
         usize::MAX,
         &Stop::default(),
-    )
-    .map(|(entities, _)| entities)
+    )?;
+    Ok((entities, locked_reply_parents(&result.report)))
+}
+
+/// Every annotation the bytes at `path` hold that an editor can take, in page order. Foreign records
+/// (widgets, links, unsupported subtypes) are not read; the writers leave them as they are.
+pub(super) fn read(path: &Path) -> Result<Vec<Entity>, Error> {
+    read_with_locks(path).map(|(entities, _)| entities)
+}
+
+fn locked_reply_parents(report: &Value) -> BTreeSet<String> {
+    report["data"]["lockedReplyParents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|pdf_ref| normalize_object_ref(Some(pdf_ref)))
+        .collect()
 }
 
 fn annotation_job() -> Value {
@@ -125,15 +142,16 @@ fn cancelled() -> Error {
     Error::new("cancelled", "Annotation read cancelled")
 }
 
-/// What the read of a whole document gives its history: the annotations, how complete the read is
-/// and the labels, bookmarks and opening page.
-pub(crate) type Inventoried = (Vec<Entity>, AnnotationInventory, Metadata);
+/// What the read of a whole document gives its history: the annotations, parent refs carrying
+/// locked replies, how complete the read is, and the labels, bookmarks and opening page.
+pub(crate) type Inventoried = (Vec<Entity>, BTreeSet<String>, AnnotationInventory, Metadata);
 
 /// What `read_inventory` finds in a blank document of `pages` pages.
 pub(crate) fn blank_inventory(pages: usize) -> Inventoried {
     let catalog = json!({"pageLabels": [], "bookmarks": []});
     (
         Vec::new(),
+        BTreeSet::new(),
         AnnotationInventory {
             complete: true,
             omissions: Vec::new(),
@@ -186,7 +204,7 @@ pub(crate) fn read_inventory_in(
     };
     // A failure can pass. A catalog that stays unreadable must remain unavailable for editing.
     let metadata = catalog().or_else(|_| catalog()).unwrap_or_default();
-    let (output, _) = run(annotation_job()).or_else(|error| {
+    let (output, report) = run(annotation_job()).or_else(|error| {
         if stop.stopped() {
             Err(error)
         } else {
@@ -200,7 +218,7 @@ pub(crate) fn read_inventory_in(
         max_records,
         stop,
     )?;
-    Ok((entities, inventory, metadata))
+    Ok((entities, locked_reply_parents(&report), inventory, metadata))
 }
 
 fn parse_bounded_stream(

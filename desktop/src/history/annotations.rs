@@ -331,6 +331,9 @@ pub struct AnnotationStore {
     retained: HashMap<String, u32>,
     read_whole_document: bool,
     read_revision: Option<String>,
+    /// Normalized `N G R` references of parent annotations whose reply thread
+    /// contains a locked reply or unreadable reply `/F` flags in the PDF.
+    locked_reply_refs: BTreeSet<String>,
     /// Semantic field names a crash-recovery envelope marked changed per entity id;
     /// preserved against file-rounding adoption on the first import, then cleared.
     recovered_changes: HashMap<String, BTreeSet<String>>,
@@ -346,6 +349,7 @@ pub struct PageState {
     working: HashMap<String, SavedEntry>,
     removed: HashMap<String, PersistenceIdentity>,
     read_revision: Option<String>,
+    locked_reply_refs: BTreeSet<String>,
 }
 
 impl PageState {
@@ -537,6 +541,18 @@ impl AnnotationStore {
 
     pub fn get(&self, id: &str) -> Option<&Entity> {
         self.entities.get(id)
+    }
+
+    pub fn set_locked_reply_refs(&mut self, refs: BTreeSet<String>) {
+        self.locked_reply_refs = refs
+            .into_iter()
+            .filter_map(|pdf_ref| super::plan::normalize_object_ref(Some(pdf_ref.as_str())))
+            .collect();
+    }
+
+    pub fn has_locked_reply(&self, entity: &Entity) -> bool {
+        super::plan::normalize_object_ref(entity.identity.pdf_ref.as_deref())
+            .is_some_and(|pdf_ref| self.locked_reply_refs.contains(&pdf_ref))
     }
 
     /// The entities whose revision the working bytes do not hold.
@@ -1118,6 +1134,15 @@ impl AnnotationStore {
                     .cloned()
                     .or_else(|| entity.identity.pdf_ref.clone())
             };
+            if let Some(new_ref) = bound.get(id)
+                && let Some(old_ref) =
+                    super::plan::normalize_object_ref(entity.identity.pdf_ref.as_deref())
+                && self.locked_reply_refs.remove(&old_ref)
+                && let Some(normalized_new) =
+                    super::plan::normalize_object_ref(Some(new_ref.as_str()))
+            {
+                self.locked_reply_refs.insert(normalized_new);
+            }
             let after = Entity {
                 persisted_revision: *revision,
                 ..entity.clone().with_pdf_ref(pdf_ref)
@@ -1199,6 +1224,7 @@ impl AnnotationStore {
             working: self.working.clone(),
             removed: self.removed.clone(),
             read_revision: self.read_revision.clone(),
+            locked_reply_refs: self.locked_reply_refs.clone(),
         }
     }
 
@@ -1210,6 +1236,7 @@ impl AnnotationStore {
         std::mem::swap(&mut self.working, &mut other.working);
         std::mem::swap(&mut self.removed, &mut other.removed);
         std::mem::swap(&mut self.read_revision, &mut other.read_revision);
+        std::mem::swap(&mut self.locked_reply_refs, &mut other.locked_reply_refs);
     }
 
     /// Records which semantic fields a crash-recovery envelope named as changed per entity id.

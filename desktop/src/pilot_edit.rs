@@ -1630,6 +1630,23 @@ impl PilotEdit {
         self.import_with_pages(entities, revision, &[])
     }
 
+    /// Records the PDF object references of parent annotations whose reply thread
+    /// contains a locked reply or unreadable reply `/F` flags.
+    pub fn set_locked_reply_refs(&mut self, refs: BTreeSet<String>) {
+        Arc::make_mut(&mut self.history).set_locked_reply_refs(refs);
+    }
+
+    /// Whether `entity` carries a locked reply in the source PDF.
+    pub(crate) fn has_locked_reply(&self, entity: &Entity) -> bool {
+        self.history.annotations().has_locked_reply(entity)
+    }
+
+    /// Whether the live annotation `id` carries a locked reply in the source PDF.
+    pub(crate) fn has_locked_reply_id(&self, id: &str) -> bool {
+        self.get(id)
+            .is_some_and(|entity| self.has_locked_reply(entity))
+    }
+
     /// As `import`, using `pages` for PDF-rounding reconciliation at the file border (Borders 1 & 2).
     pub fn import_with_pages(
         &mut self,
@@ -2173,7 +2190,11 @@ impl PilotEdit {
         use AnnotationEdit::*;
         let mut batch = Vec::new();
         for (id, edit) in edits {
-            let entity = self.editable_entity(id)?;
+            let entity = if matches!(edit, Delete) {
+                self.deletable_entity(id)?
+            } else {
+                self.editable_entity(id)?
+            };
             let patch = match edit {
                 Move(dx, dy) => kinds::translated(entity, dx, dy),
                 Color(color) => {
@@ -2212,12 +2233,24 @@ impl PilotEdit {
 
     /// Deletes a live annotation as one undoable command.
     pub fn remove(&mut self, id: &str) -> Result<(), Error> {
-        self.editable_entity(id)?;
+        self.deletable_entity(id)?;
         Arc::make_mut(&mut self.history)
             .delete(id, now())
             .map_err(|error| Error::new("history", error))?;
         self.generation += 1;
         Ok(())
+    }
+
+    fn deletable_entity(&self, id: &str) -> Result<&Entity, Error> {
+        let entity = self.editable_entity(id)?;
+        if self.has_locked_reply(entity) {
+            return Err(Error::new(
+                "read-only",
+                "This comment has a locked reply in the file, so it cannot be deleted.",
+            )
+            .with_reason(crate::engine::UserReason::LockedReply));
+        }
+        Ok(entity)
     }
 
     fn editable_entity(&self, id: &str) -> Result<&Entity, Error> {

@@ -134,6 +134,10 @@ impl DocumentHistory {
         &self.annotations
     }
 
+    pub fn set_locked_reply_refs(&mut self, refs: BTreeSet<String>) {
+        self.annotations.set_locked_reply_refs(refs);
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }

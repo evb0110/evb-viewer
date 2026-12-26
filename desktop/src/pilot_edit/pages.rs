@@ -159,6 +159,7 @@ pub struct Committed {
     after: u64,
     map: PageMap,
     parsed: Vec<Entity>,
+    locked_reply_refs: BTreeSet<String>,
     pages: Vec<PageBox>,
     metadata: crate::history::metadata::Metadata,
     equalized: Option<EqualizeOutcome>,
@@ -295,6 +296,7 @@ impl PilotEdit {
             after,
             map,
             parsed,
+            locked_reply_refs,
             pages,
             metadata,
             equalized,
@@ -315,6 +317,7 @@ impl PilotEdit {
             .map_err(|error| {
                 Error::new("history", error).with_reason(crate::engine::UserReason::ChangeUncertain)
             })?;
+        history.set_locked_reply_refs(locked_reply_refs);
         history.limit_file_bytes(&self.document.revision_bytes.lock().unwrap());
         self.unpublished = true;
         let before = self.content();
@@ -733,7 +736,7 @@ impl PageTicket {
         {
             return Err(failed(&op, "The edited PDF did not reopen as expected"));
         }
-        let parsed = kinds::read(&output)?;
+        let (parsed, locked_reply_refs) = kinds::read_with_locks(&output)?;
         let read_metadata = super::metadata::read(&output, predicted)?;
         input.check()?;
         drop(input);
@@ -762,6 +765,7 @@ impl PageTicket {
                         after: committed.id,
                         map,
                         parsed,
+                        locked_reply_refs,
                         pages: next_pages,
                         metadata: read_metadata,
                         equalized,
