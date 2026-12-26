@@ -580,6 +580,9 @@ impl SharedDocument {
         let profile = session::profile(cx);
         // The choices belong to the file, also when unsaved changes of it are open.
         let on_disk = self.scan.on_disk.clone();
+        let reading = on_disk
+            .as_ref()
+            .map(|file| (file.generation, file.file.revision.clone()));
         let generation = on_disk
             .as_ref()
             .filter(|_| self.lease().is_some())
@@ -606,7 +609,10 @@ impl SharedDocument {
                 // A file too large to be read at open is read here, while it still shows no change.
                 .filter(|saved| {
                     let is_read = matches!(content, Some(OpenedContent::Whole(_)));
-                    saved.has_documents() || (on_disk.is_some() && !is_read)
+                    saved.has_documents()
+                        || on_disk
+                            .as_ref()
+                            .is_some_and(|file| !is_read || file.before_edits.get().is_some())
                 })
                 .and_then(|saved| {
                     let (file, sha256) = match &on_disk {
@@ -635,41 +641,45 @@ impl SharedDocument {
             let read = read.await;
             let _ = this.update(cx, |document, cx| {
                 // A Save replaced the file meanwhile and takes its choices along: read them there.
-                let is_saved = read.as_ref().is_ok_and(|(_, _, hashed)| {
-                    let now = document.scan.on_disk.as_ref().map(|now| &now.file.revision);
-                    hashed.as_ref().is_some_and(|(read, _)| Some(read) != now)
-                });
-                if is_saved {
-                    // After a flush the choices on screen stand on the general preferences it read. That
-                    // base stays, or an edit back to a default would look like none.
-                    if document.scan.load_state != LoadState::Loaded {
-                        document.scan.choices_due = None;
-                        document.scan.load_state = LoadState::Loading;
-                    }
+                let now = document
+                    .scan
+                    .on_disk
+                    .as_ref()
+                    .map(|file| (file.generation, &file.file.revision));
+                if reading
+                    .as_ref()
+                    .map(|(generation, revision)| (*generation, revision))
+                    != now
+                {
+                    // Keep a flush's general comparison base across the replacement read.
                     document.read_choices(pages, cx);
                     return;
                 }
-                let due = std::mem::take(&mut document.scan.choices_due);
                 let read = read.map(|(general, own, hashed)| {
+                    let mut original = None;
                     if let Some((revision, found)) = hashed {
-                        document.know_file_hash(&revision, found);
-                        if let Some(on_disk) = &mut document.scan.on_disk
-                            && on_disk.file.revision == revision
-                        {
+                        if let Some(on_disk) = &mut document.scan.on_disk {
                             on_disk.stored = own.clone().or_else(|| general.clone());
+                            if found.is_some() {
+                                original = std::mem::take(&mut on_disk.before_edits).get().cloned();
+                            }
                         }
+                        document.know_file_hash(&revision, found);
                     }
-                    own.and_then(|own| document.choices_since(generation, own))
-                        .or(general.map(|general| (general, Gone::new())))
+                    original
+                        .or_else(|| own.map(|own| (own, Gone::new())))
+                        .and_then(|choices| {
+                            Some(review::replay(
+                                choices,
+                                document.changes_since(generation).ok()?,
+                            ))
+                        })
+                        .or_else(|| general.map(|general| (general, Gone::new())))
                 });
-                if document.scan.load_state == LoadState::Loading {
-                    document.finish_scan_load(read, cx);
-                } else {
-                    let Some(base) = due else {
-                        return;
-                    };
+                if let Some(base) = document.scan.choices_due.take() {
                     match read {
                         Ok(loaded) => {
+                            document.scan.load_state = LoadState::Loaded;
                             if let Some((loaded, gone)) = loaded {
                                 document.scan.apply_loaded(&base, loaded, &gone);
                             }
@@ -678,22 +688,21 @@ impl SharedDocument {
                                 document.save_scan(cx);
                             }
                         }
-                        // Stored choices that cannot be read are left alone.
-                        Err(_) => document.scan.load_state = LoadState::Failed,
+                        Err(_) => {
+                            document.scan.choices_due = Some(base);
+                            document.scan.load_state = LoadState::Failed;
+                        }
                     }
+                } else if document.scan.load_state == LoadState::Loading {
+                    document.finish_scan_load(read, cx);
+                } else {
+                    return;
                 }
                 document.ensure_scan_detection(pages, cx);
                 cx.notify();
             });
         })
         .detach();
-    }
-
-    /// Choices saved for the bytes of `generation`, on the pages where they are now, and those for the
-    /// pages that an Undo can bring back. `None` when it is no longer known where the pages went.
-    fn choices_since(&self, generation: u64, mut options: Options) -> Option<(Options, Gone)> {
-        let gone = review::replay(&mut options, self.changes_since(generation).ok()?);
-        Some((options, gone))
     }
 
     fn finish_scan_load(
@@ -781,8 +790,26 @@ impl SharedDocument {
             return;
         };
         let (path, file, base) = (own.path.clone(), own.file.clone(), own.base.clone());
-        let write =
-            move || preferences::write_document(&profile, &own, preferences::now_ms()).map(Some);
+        let reading = self
+            .scan
+            .choices_due
+            .as_ref()
+            .zip(self.scan.on_disk.as_ref())
+            .map(|(general, file)| (file.before_edits.clone(), general.clone()));
+        let write = move || {
+            let stored = preferences::write_document(&profile, &own, preferences::now_ms())?;
+            Ok(Some(stored.map(|saved| {
+                if let Some((original, general)) = &reading {
+                    original.get_or_init(|| {
+                        (
+                            saved.previous.unwrap_or_else(|| general.clone()),
+                            Gone::new(),
+                        )
+                    });
+                }
+                (saved.file, saved.sha256)
+            })))
+        };
         self.write_document_choices(path, file, base, write, cx);
     }
 
@@ -799,6 +826,7 @@ impl SharedDocument {
         cx: &mut Context<Self>,
     ) {
         let revision = file.revision;
+        let generation = self.scan.on_disk.as_ref().map(|file| file.generation);
         let (done, ended) = oneshot::channel();
         // Each write holds only what changed since the one before, so they go in order.
         let earlier = session::scan_writes(Some(&path), cx);
@@ -828,8 +856,10 @@ impl SharedDocument {
             let written = work.await;
             cx.update(|cx| session::scan_write_ended(serial, cx));
             let _ = this.update(cx, |document, _| {
-                let now = document.scan.on_disk.as_ref().map(|now| &now.file.revision);
-                if now == Some(&revision) && !matches!(written, Some(Err(_))) {
+                if document.scan.on_disk.as_ref().is_some_and(|file| {
+                    file.file.revision == revision && Some(file.generation) == generation
+                }) && !matches!(written, Some(Err(_)))
+                {
                     document.scan.carried_from = None;
                 }
             });
@@ -844,14 +874,14 @@ impl SharedDocument {
                 );
             });
             let _ = this.update(cx, |document, cx| {
-                // The next edit, Save or close tries again.
-                document.scan.document_dirty |= written.is_err();
                 let Some(on_disk) = &mut document.scan.on_disk else {
                     return;
                 };
-                if on_disk.file.revision != revision {
+                if on_disk.file.revision != revision || Some(on_disk.generation) != generation {
                     return;
                 }
+                // Only a failure for this file calls for another write.
+                document.scan.document_dirty |= written.is_err();
                 if written.is_err() && !std::mem::replace(&mut on_disk.restored, true) {
                     on_disk.stored = base;
                 }
@@ -939,10 +969,8 @@ impl SharedDocument {
     /// The review has not read the choices stored for `source`, a file that Saves replaced since: a worker
     /// takes them along to the saved one, also when the document closes now.
     fn carry_stored_choices(&mut self, source: OnDisk, cx: &mut Context<Self>) {
-        let (Some(profile), Some(file)) = (
-            session::profile(cx),
-            self.scan.on_disk.as_ref().map(|saved| saved.file.clone()),
-        ) else {
+        let (Some(profile), Some(destination)) = (session::profile(cx), self.scan.on_disk.as_ref())
+        else {
             return;
         };
         let Ok(changes) = self.changes_since(source.generation) else {
@@ -951,34 +979,55 @@ impl SharedDocument {
         let changes: Vec<_> = changes
             .map(|(map, carried)| (map.clone(), carried.clone()))
             .collect();
+        let file = destination.file.clone();
+        let original = destination.before_edits.clone();
         self.scan.carried_from = Some(source.clone());
         let opened = self.edits.as_ref().map(PilotEdit::opened_sha256);
         let to = preferences::DocumentWrite {
             path: self.destination(),
             file: file.clone(),
-            sha256: self
-                .scan
-                .on_disk
-                .as_ref()
-                .and_then(|saved| saved.sha256.clone()),
+            sha256: destination.sha256.clone(),
             content: None,
             options: Options::default(),
             base: None,
         };
         let path = to.path.clone();
         let write = move || {
-            preferences::carry_document(
-                &profile,
-                || {
-                    let known = source.sha256.as_ref().or(source.before_save.get()).cloned();
-                    known.or_else(|| opened.as_ref()?(&source.file.revision))
-                },
-                |options| {
-                    review::replay(options, changes.iter().map(|(map, carried)| (map, carried)));
-                },
-                to.clone(),
-                preferences::now_ms(),
-            )
+            let now = preferences::now_ms();
+            let saved = preferences::load(&profile, now)?;
+            let prior = source.before_edits.get();
+            // Only hash a large file when there is a document entry to find.
+            let stored = if saved.has_documents() {
+                source
+                    .sha256
+                    .as_ref()
+                    .or(source.before_save.get())
+                    .cloned()
+                    .or_else(|| opened.as_ref()?(&source.file.revision))
+                    .and_then(|sha256| saved.document_options(&sha256))
+            } else {
+                None
+            };
+            let Some(current) = stored.or_else(|| prior.map(|(options, _)| options.clone())) else {
+                return Ok(None);
+            };
+            // Replay the persisted copy for the file, and keep the unedited
+            // comparison separately if an earlier flush already wrote edits.
+            let maps = || changes.iter().map(|(map, carried)| (map, carried));
+            let gone = prior.map(|(_, gone)| gone.clone()).unwrap_or_default();
+            let (options, missing) = review::replay((current, gone), maps());
+            let pending = prior
+                .map(|choices| review::replay(choices.clone(), maps()))
+                .unwrap_or_else(|| (options.clone(), missing));
+            let target = preferences::DocumentWrite {
+                options,
+                ..to.clone()
+            };
+            let written = preferences::write_document(&profile, &target, now)?;
+            Ok(Some(written.map(|stored| {
+                let _ = original.set(pending);
+                (stored.file, stored.sha256)
+            })))
         };
         self.write_document_choices(path, file, None, write, cx);
     }
@@ -996,6 +1045,14 @@ impl SharedDocument {
         };
         // Hashing a large file has no place here: the read under way still brings the document's own
         // choices if it stays open, and a write puts the edits on the stored ones on its worker.
+        if self.scan.choices_due.is_some() {
+            // An earlier general-only flush already established the comparison base.
+            if self.scan.load_state == LoadState::Failed {
+                self.scan.load_state = LoadState::Loading;
+                self.read_choices(self.total_pages as u32, cx);
+            }
+            return;
+        }
         let saved =
             preferences::load(&profile, preferences::now_ms()).map(|saved| Some(saved.preferences));
         let general = saved.as_ref().ok().cloned().flatten();
@@ -1003,9 +1060,12 @@ impl SharedDocument {
         if let Some(on_disk) = &mut self.scan.on_disk {
             on_disk.stored = general.clone();
         }
-        self.scan.choices_due =
-            (self.scan.load_state == LoadState::Loading).then(|| general.unwrap_or_default());
+        let retry = self.scan.load_state != LoadState::Loading;
+        self.scan.choices_due = general;
         self.finish_scan_load(saved, cx);
+        if retry && self.scan.choices_due.is_some() {
+            self.read_choices(self.total_pages as u32, cx);
+        }
     }
 
     /// Schedules a debounced preference write when choices were changed.
@@ -2889,8 +2949,134 @@ mod tests {
         assert_eq!(stored_exclusions(&profile, &pdf), [2]);
     }
 
+    /// Delete the middle page or turn it, then save before opening cleanup.
+    /// The replacement file owns only what is still present, while the open
+    /// document can undo the change and save all three pages again.
+    #[gpui::test]
+    fn save_before_loading_keeps_the_missing_pages_own_zone_for_undo(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::history::pages::PageMap;
+        for change in [
+            PageMap::delete(3, &[1]).unwrap(),
+            PageMap::touch(3, &[1]).unwrap(),
+        ] {
+            for (undo_first, failed) in [(false, false), (false, true), (true, false)] {
+                let dir = tempfile::tempdir().unwrap();
+                let (profile, pdf) = (dir.path().join("profile"), dir.path().join("scan.pdf"));
+                let (document, ..) = annotated(&profile, &pdf, cx);
+                let working = working_copy(dir.path(), &pdf);
+                let path = preferences::path(&profile);
+                let hash = crate::preview_cache::hash_file(&pdf).unwrap();
+                let mut saved: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                let overrides = &mut saved["documentOverrides"][hash]["overrides"];
+                overrides["3"] = overrides["2"].clone();
+                overrides["2"] = json!({"rotationDegrees":0, "layoutOverride":"auto",
+                    "excluded":false, "manualSplit":null,
+                    "manualZones":{"picture":[],"fill":[{"rotationDegrees":0,"points":[
+                        {"xNormalized":0.1,"yNormalized":0.2},
+                        {"xNormalized":0.6,"yNormalized":0.2},
+                        {"xNormalized":0.6,"yNormalized":0.5}]}]}});
+                fs::write(&path, saved.to_string()).unwrap();
+                let middle = stored_page(&profile, &pdf, 2);
+                let last = stored_page(&profile, &pdf, 3);
+                assert_eq!(middle.manual_zones.fill.len(), 1);
+                assert!(last.excluded);
+                if failed {
+                    let aside = profile.join("aside");
+                    fs::rename(&path, &aside).unwrap();
+                    fs::create_dir(&path).unwrap();
+                    cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+                    cx.run_until_parked();
+                    cx.read(|cx| assert_eq!(document.read(cx).scan.load_state, LoadState::Failed));
+                    fs::remove_dir(&path).unwrap();
+                    fs::rename(aside, &path).unwrap();
+                }
+                let publish = |doc: &mut SharedDocument,
+                               pages,
+                               label: &[u8],
+                               cx: &mut Context<SharedDocument>| {
+                    let mut bytes = crate::whiteboard::build_blank_pdf(pages as usize);
+                    bytes.extend_from_slice(label);
+                    let new = dir.path().join("new.pdf");
+                    fs::write(&new, bytes).unwrap();
+                    fs::rename(&new, &pdf).unwrap();
+                    doc.advance_generation(None);
+                    doc.scan_file_saved(
+                        Receipt {
+                            witness: witness::path_fact(&pdf).unwrap().unwrap(),
+                            sha256: crate::preview_cache::hash_file(&pdf).ok(),
+                        },
+                        cx,
+                    );
+                };
+                let step = |doc: &mut SharedDocument, map, cx: &mut Context<SharedDocument>| {
+                    doc.working = Some(working.clone());
+                    doc.commit_step(map, Some(7), cx);
+                };
+                let pages = change.next_count();
+                cx.update(|cx| {
+                    document.update(cx, |doc, cx| {
+                        step(doc, change.clone(), cx);
+                        publish(doc, pages, b"% changed", cx);
+                        if undo_first {
+                            step(doc, change.invert(), cx);
+                        }
+                    })
+                });
+                cx.run_until_parked();
+                // No deleted page or old drawing is serialized as a surviving page.
+                assert_eq!(stored_page(&profile, &pdf, pages), last);
+                assert!(stored_page(&profile, &pdf, 2).manual_zones.fill.is_empty());
+                cx.update(|cx| {
+                    document.update(cx, |doc, cx| {
+                        doc.open_scan(if undo_first { 3 } else { pages }, cx);
+                        if undo_first {
+                            doc.edit_scan(
+                                3,
+                                |options| options.edit_page(2, |page| page.excluded = true),
+                                cx,
+                            );
+                        }
+                    })
+                });
+                cx.run_until_parked();
+                cx.update(|cx| {
+                    document.update(cx, |doc, cx| {
+                        assert_eq!(doc.scan.load_state, LoadState::Loaded);
+                        if undo_first {
+                            assert!(doc.scan.options.page(2).excluded);
+                            assert_eq!(doc.scan.options.page(2).manual_zones, middle.manual_zones);
+                            doc.step_scan(3, false, cx);
+                        } else {
+                            assert_eq!(doc.scan.options.page(pages), last);
+                            assert!(doc.scan.options.page(2).manual_zones.fill.is_empty());
+                            step(doc, change.invert(), cx);
+                        }
+                        assert_eq!(doc.scan.options.page(2), middle);
+                        assert_eq!(doc.scan.options.page(3), last);
+                        publish(doc, 3, b"% restored", cx);
+                        doc.flush_scan_preferences_sync(cx);
+                    })
+                });
+                cx.run_until_parked();
+                assert_eq!(stored_page(&profile, &pdf, 2), middle);
+                assert_eq!(stored_page(&profile, &pdf, 3), last);
+                let reopened = cx.update(|cx| opened(&pdf, cx));
+                cx.update(|cx| reopened.update(cx, |doc, cx| doc.open_scan(3, cx)));
+                cx.run_until_parked();
+                cx.read(|cx| {
+                    let options = &reopened.read(cx).scan.options;
+                    assert_eq!(options.page(2), middle);
+                    assert_eq!(options.page(3), last);
+                });
+            }
+        }
+    }
+
     /// Choices that could not be read, or that a flush did not wait for, still follow a Save.
-    fn save_with_unread_choices(is_unreadable: bool, cx: &mut gpui::TestAppContext) {
+    fn save_with_unread_choices(is_unreadable: bool, flush: bool, cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (profile, pdf) = (dir.path().join("profile"), dir.path().join("scan.pdf"));
         let (document, revision, page) = annotated(&profile, &pdf, cx);
@@ -2904,6 +3090,19 @@ mod tests {
             cx.read(|cx| {
                 assert_eq!(document.read(cx).scan.load_state, LoadState::Failed);
             });
+            if flush {
+                cx.update(|cx| {
+                    document.update(cx, |doc, cx| {
+                        doc.edit_scan(
+                            3,
+                            |options| options.edit_page(3, |page| page.excluded = true),
+                            cx,
+                        );
+                    })
+                });
+                cx.run_until_parked();
+                cx.read(|cx| assert_eq!(document.read(cx).scan.load_state, LoadState::Failed));
+            }
             fs::remove_dir(&settings).unwrap();
             fs::rename(profile.join("aside"), &settings).unwrap();
         }
@@ -2916,6 +3115,8 @@ mod tests {
                         |options| options.edit_page(3, |page| page.excluded = true),
                         cx,
                     );
+                }
+                if flush {
                     doc.flush_scan_preferences_sync(cx);
                     assert!(doc.scan.choices_due.is_some());
                 }
@@ -2933,7 +3134,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
         cx.run_until_parked();
-        let expected: &[u32] = if is_unreadable { &[2] } else { &[2, 3] };
+        let expected: &[u32] = if flush { &[2, 3] } else { &[2] };
         cx.read(|cx| {
             let options = &document.read(cx).scan.options;
             let shown: Vec<u32> = (1..=3).filter(|p| options.page(*p).excluded).collect();
@@ -2946,12 +3147,17 @@ mod tests {
 
     #[gpui::test]
     fn choices_that_could_not_be_read_follow_a_save(cx: &mut gpui::TestAppContext) {
-        save_with_unread_choices(true, cx);
+        save_with_unread_choices(true, false, cx);
     }
 
     #[gpui::test]
     fn choices_that_a_flush_did_not_wait_for_follow_a_save(cx: &mut gpui::TestAppContext) {
-        save_with_unread_choices(false, cx);
+        save_with_unread_choices(false, true, cx);
+    }
+
+    #[gpui::test]
+    fn a_general_flush_after_a_failed_read_still_loads_the_document(cx: &mut gpui::TestAppContext) {
+        save_with_unread_choices(true, true, cx);
     }
 
     /// The margins are 9 in general and 12 for this file. While its choices are still being read, a flush
@@ -2960,6 +3166,17 @@ mod tests {
     fn an_edit_back_to_a_default_outlasts_a_save_before_the_choices_arrive(
         cx: &mut gpui::TestAppContext,
     ) {
+        save_during_general_flush(false, cx);
+    }
+
+    #[gpui::test]
+    fn undo_after_writing_edits_before_the_replacement_read_returns_to_the_document(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        save_during_general_flush(true, cx);
+    }
+
+    fn save_during_general_flush(write_first: bool, cx: &mut gpui::TestAppContext) {
         use crate::{history::pages::PageMap, scan::settings::Margins};
 
         let dir = tempfile::tempdir().unwrap();
@@ -2996,6 +3213,10 @@ mod tests {
                 };
                 doc.advance_generation(None);
                 doc.scan_file_saved(receipt, cx);
+                if write_first {
+                    // The replacement read waits for both the carry and the newer edits.
+                    doc.flush_scan_preferences_sync(cx);
+                }
             });
         });
         cx.run_until_parked();
@@ -3023,6 +3244,9 @@ mod tests {
                     doc.step_scan(3, false, cx);
                     assert_eq!(doc.scan.options.margins_mm, Margins::all(margins));
                 }
+                doc.step_scan(3, false, cx);
+                assert!(!doc.scan.options.page(1).excluded);
+                assert!(doc.scan.options.page(3).excluded);
             });
         });
     }

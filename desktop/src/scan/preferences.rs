@@ -890,6 +890,15 @@ pub fn update_patch(profile: &Path, patch: &GeneralPatch, now_ms: f64) -> std::i
     save(profile, &saved)
 }
 
+/// The worker reads the prior entry under the same lock as the write. A pending
+/// first load needs that entry even when it finishes after the write.
+#[derive(Debug, PartialEq)]
+pub struct DocumentStored {
+    pub file: FileId,
+    pub sha256: String,
+    pub previous: Option<Options>,
+}
+
 /// Puts the changes of `document` on its stored entry and returns its file and SHA-256, or why nothing was
 /// written. Hashes the file, so never on the UI thread. The caller keeps the writes of one file in
 /// order.
@@ -897,7 +906,7 @@ pub fn write_document(
     profile: &Path,
     document: &DocumentWrite,
     now_ms: f64,
-) -> std::io::Result<Result<(FileId, String), NotStored>> {
+) -> std::io::Result<Result<DocumentStored, NotStored>> {
     // Hashing can take long. Other documents may write meanwhile.
     let found = hash_unchanged(
         &document.path,
@@ -910,8 +919,9 @@ pub fn write_document(
     };
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
     let mut saved = load(profile, now_ms)?;
-    let options = match (&document.base, saved.document_options(&sha256)) {
-        (Some(base), Some(stored)) => merge_edits(base, &stored, &document.options),
+    let previous = saved.document_options(&sha256);
+    let options = match (&document.base, &previous) {
+        (Some(base), Some(stored)) => merge_edits(base, stored, &document.options),
         _ => document.options.clone(),
     };
     // A later read would refuse the whole entry, so the one before stays.
@@ -922,28 +932,11 @@ pub fn write_document(
         return Err(std::io::Error::other("no room for the document's choices"));
     }
     save(profile, &saved)?;
-    Ok(Ok((file, sha256)))
-}
-
-/// Stores the choices of the file with the SHA-256 that `from` finds for the one that a Save put in its
-/// place, `to`, after `follow` took them through the page changes that were saved. `None`: there are none.
-pub fn carry_document(
-    profile: &Path,
-    from: impl FnOnce() -> Option<String>,
-    follow: impl FnOnce(&mut Options),
-    to: DocumentWrite,
-    now_ms: f64,
-) -> std::io::Result<Option<Result<(FileId, String), NotStored>>> {
-    let saved = load(profile, now_ms)?;
-    // Only then is a large file worth hashing.
-    if !saved.has_documents() {
-        return Ok(None);
-    }
-    let Some(mut options) = from().and_then(|sha256| saved.document_options(&sha256)) else {
-        return Ok(None);
-    };
-    follow(&mut options);
-    write_document(profile, &DocumentWrite { options, ..to }, now_ms).map(Some)
+    Ok(Ok(DocumentStored {
+        file,
+        sha256,
+        previous,
+    }))
 }
 
 pub fn now_ms() -> f64 {
@@ -1348,7 +1341,11 @@ mod tests {
         };
         assert_eq!(
             write_document(&dir, &document, 10.0).unwrap(),
-            Ok((document.file.clone(), sha256.clone()))
+            Ok(DocumentStored {
+                file: document.file.clone(),
+                sha256: sha256.clone(),
+                previous: None
+            })
         );
         let saved = load(&dir, 11.0).unwrap();
         assert_eq!(saved.document_options(&sha256), Some(options.clone()));

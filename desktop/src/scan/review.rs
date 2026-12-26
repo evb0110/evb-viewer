@@ -181,22 +181,20 @@ pub struct Carried {
     leaving: BTreeMap<u32, u64>,
 }
 
-/// Moves `options`, the choices for the pages before `changes`, through each of them in order. Returns what
-/// the pages have that are gone since.
+/// Follow both present and missing pages. A later change can bring a missing page back by id.
 pub fn replay<'a>(
-    options: &mut Options,
+    (mut options, mut gone): (Options, Gone),
     changes: impl IntoIterator<Item = (&'a PageMap, &'a Carried)>,
-) -> Gone {
-    let mut gone = Gone::new();
+) -> (Options, Gone) {
     for (map, carried) in changes {
         let carry = Carry {
             map,
             returning: carried.returning.clone(),
             leaving: carried.leaving.clone(),
         };
-        carry.apply_live(options, &mut gone);
+        carry.apply_live(&mut options, &mut gone);
     }
-    gone
+    (options, gone)
 }
 
 impl EditDelta {
@@ -489,6 +487,9 @@ pub struct OnDisk {
     pub sha256: Option<String>,
     /// The same, as a Save that may replace the file finds it out while it runs.
     pub before_save: Arc<std::sync::OnceLock<String>>,
+    /// First choices for this generation, before a worker writes edits the review
+    /// made while loading. Missing pages belong to Undo, never to the saved file.
+    pub before_edits: Arc<std::sync::OnceLock<(Options, Gone)>>,
     /// The choices as last read or written, by the pages of the file. `None` after a Save gave the
     /// file new bytes: the next write replaces what is stored for them.
     pub stored: Option<Options>,
@@ -503,6 +504,7 @@ impl OnDisk {
             file,
             sha256: None,
             before_save: Arc::default(),
+            before_edits: Arc::default(),
             stored: None,
             restored: false,
         }
@@ -1136,7 +1138,8 @@ impl Review {
     /// Whether choices saved for this document may still arrive. A cleanup started now would not
     /// know them. A failed load ends the wait.
     pub fn loading(&self) -> bool {
-        self.load_state == LoadState::Loading || self.choices_due.is_some()
+        self.load_state == LoadState::Loading
+            || (self.load_state == LoadState::Loaded && self.choices_due.is_some())
     }
 
     pub fn has_queued_run(&self) -> bool {
