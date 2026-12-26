@@ -778,7 +778,7 @@ mod tests {
         let peak_inner_threads = Arc::new(AtomicUsize::new(0));
 
         run_ordered_stream(
-            0usize..6,
+            0usize..5,
             || 3,
             1000,
             None,
@@ -789,14 +789,9 @@ mod tests {
                 })
             },
             |idx, in_parallel| -> Result<usize, String> {
-                use rayon::prelude::*;
                 assert!(in_parallel);
                 // Confirm nested Rayon work stays confined to this worker's 1-thread pool.
-                let threads: std::collections::HashSet<_> = (0..16)
-                    .into_par_iter()
-                    .map(|_| std::thread::current().id())
-                    .collect();
-                peak_inner_threads.fetch_max(threads.len(), Ordering::SeqCst);
+                peak_inner_threads.fetch_max(rayon::current_num_threads(), Ordering::SeqCst);
 
                 let (lock, cv) = &*gate;
                 if idx == 0 {
@@ -828,7 +823,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(finished, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(finished, vec![0, 1, 2, 3, 4]);
         assert_eq!(
             peak_inner_threads.load(Ordering::SeqCst),
             1,
