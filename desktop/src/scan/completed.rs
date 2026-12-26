@@ -441,7 +441,9 @@ pub(crate) mod testing {
     }
 
     pub(crate) fn journal(profile: &Path) -> PathBuf {
-        profile.join("scan-cleanup/output").join(JOURNAL)
+        // Spelled as the app spells it: a replacement record names exactly this path, on Windows with a backslash.
+        let output = profile.join("scan-cleanup").join("output");
+        output.join(JOURNAL)
     }
 }
 
