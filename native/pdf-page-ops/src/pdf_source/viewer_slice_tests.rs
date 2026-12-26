@@ -2784,3 +2784,118 @@ fn flatten_viewer_appearances_isolates_unbalanced_page_graphics_state() {
         );
     }
 }
+
+#[test]
+fn short_length_with_marker_like_bytes_never_renders_missing_drawing() {
+    use evb_pdf_tile::{SinglePageSlice, TileBackground};
+
+    let build_raw_pdf = |declared_len: usize, content: &[u8], trailer: &[u8]| -> Vec<u8> {
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        let prefix_objs: &[&[u8]] = &[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Contents 4 0 R >>",
+        ];
+        for (i, body) in prefix_objs.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            format!("4 0 obj\n<< /Length {declared_len} >>\nstream\n").as_bytes(),
+        );
+        pdf.extend_from_slice(content);
+        pdf.extend_from_slice(trailer);
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes(),
+        );
+        for off in offsets {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                offsets.len() + 1
+            )
+            .as_bytes(),
+        );
+        pdf
+    };
+
+    let render_center_pixels = |pdf: &[u8]| -> Result<([u8; 3], [u8; 3])> {
+        let slice =
+            appearances::read_viewer_slice(pdf, pdf.len() as u64, 1, br#"{"intent":"display"}"#)?;
+        let mut page = SinglePageSlice::open(slice)?;
+        let rgba = page
+            .render_tile(
+                200,
+                200,
+                TileBackground::OpaqueWhite,
+                [1.0, 0.0, 0.0, -1.0, 0.0, 200.0],
+            )
+            .and_then(evb_pdf_tile::Rendered::complete)?;
+        let px = |x: usize, y: usize| -> [u8; 3] {
+            let i = (y * 200 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2]]
+        };
+        // Blue rect [10..90, 10..90] -> center (50, 150); Red rect [110..190, 110..190] -> center (150, 50).
+        Ok((px(50, 150), px(150, 50)))
+    };
+
+    let blue_prefix = b"0 0 1 rg 10 10 80 80 re f\n";
+    let red_suffix = b"1 0 0 rg 110 110 80 80 re f\n";
+
+    // 1. Short /Length landing right before bare embedded `endstream` (no `endobj` / boundary):
+    //    viewer must NOT truncate before the red rectangle; it recovers the full stream and draws both.
+    let mut bare_marker = Vec::new();
+    bare_marker.extend_from_slice(blue_prefix);
+    bare_marker.extend_from_slice(b"% endstream\nendstream\n");
+    bare_marker.extend_from_slice(red_suffix);
+    let short_to_bare = blue_prefix.len() + b"% endstream".len();
+    let bare_pdf = build_raw_pdf(short_to_bare, &bare_marker, b"\nendstream\nendobj\n");
+    let (blue, red) = render_center_pixels(&bare_pdf).unwrap();
+    assert!(
+        blue[2] > 220 && blue[0] < 30,
+        "expected blue rect, got {blue:?}"
+    );
+    assert!(
+        red[0] > 220 && red[2] < 30,
+        "viewer must not drop later red drawing after embedded endstream, got {red:?}"
+    );
+
+    // 2. Short /Length landing right before embedded `endstream\nendobj\n` followed by red drawing:
+    //    ambiguous/non-boundary end must be refused, NEVER rendered with the red rect silently missing.
+    let mut fake_endobj = Vec::new();
+    fake_endobj.extend_from_slice(blue_prefix);
+    fake_endobj.extend_from_slice(b"\nendstream\nendobj\n");
+    fake_endobj.extend_from_slice(red_suffix);
+    let fake_endobj_pdf = build_raw_pdf(blue_prefix.len(), &fake_endobj, b"\nendstream\nendobj\n");
+    assert!(
+        render_center_pixels(&fake_endobj_pdf).is_err(),
+        "short /Length with embedded endstream+endobj before later drawing must be refused"
+    );
+
+    // 3. Healthy stream with >256-byte comment between `endstream` and `endobj` renders both rects.
+    let mut healthy_content = Vec::new();
+    healthy_content.extend_from_slice(blue_prefix);
+    healthy_content.extend_from_slice(red_suffix);
+    let long_trailer = format!("\nendstream\n% {}\nendobj\n", "c".repeat(400));
+    let healthy_pdf = build_raw_pdf(
+        healthy_content.len(),
+        &healthy_content,
+        long_trailer.as_bytes(),
+    );
+    let (blue, red) = render_center_pixels(&healthy_pdf).unwrap();
+    assert!(
+        blue[2] > 220 && blue[0] < 30,
+        "expected blue rect, got {blue:?}"
+    );
+    assert!(
+        red[0] > 220 && red[2] < 30,
+        "expected red rect, got {red:?}"
+    );
+}
