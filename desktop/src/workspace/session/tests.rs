@@ -13533,7 +13533,10 @@ fn a_quit_that_loses_the_tabs_and_a_refusal_names_both(cx: &mut gpui::TestAppCon
 #[gpui::test]
 fn a_refusal_does_not_hide_an_edit_made_after_the_work_was_written(cx: &mut gpui::TestAppContext) {
     use crate::{pilot_edit::NoteDraft, shell::settings::PreferenceEdit};
-    let (profile, handle) = allowed_and_unwritable(PreferenceEdit::UsageCount(false), cx);
+    let (profile, handle) = allowed_and_unwritable(
+        |cx| Settings::set_preference(PreferenceEdit::UsageCount(false), cx),
+        cx,
+    );
     let page = crate::layout::PageBox {
         view_box: [0., 0., 612., 792.],
         rotation: 0,
