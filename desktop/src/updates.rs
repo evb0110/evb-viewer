@@ -3,6 +3,7 @@
 //! and mutation admission through the same owner. A worker can prepare a
 //! cancellable handoff. Only the owner can charge it and release it.
 
+use std::fs::{File, TryLockError};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
@@ -66,6 +67,16 @@ pub struct Settings {
     pub profile_dir: PathBuf,
     pub channel: Channel,
     pub cohort: Option<String>,
+    pub notices: Notices,
+}
+
+/// Shown on Linux while no app runs, in the language of the user.
+#[derive(Clone, Default)]
+pub struct Notices {
+    /// The system does not finish an installation.
+    pub still_installing: String,
+    /// It left a package that is not complete, or an app that does not start.
+    pub incomplete: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -92,12 +103,39 @@ pub enum PreviousHandoff {
     #[cfg(target_os = "macos")]
     Mac(evb_updater::macos::Outcome),
     Linux(Reply),
+    /// The disk image for an administrator, or the user's own copy, did not open
+    /// after the quit.
+    NotOpened(Problem, String),
 }
+
+/// What the Windows launcher calls an installation that it could not finish.
+const GAVE_UP: &str = "recovery-required";
 
 impl PreviousHandoff {
     /// Asked again in this session, and nothing may be staged or discarded.
     fn is_open(&self) -> bool {
         matches!(self, Self::Finalizing | Self::Unsettled(_))
+    }
+
+    /// The version that runs is not all there, or its launcher gave up on it. That
+    /// it runs is then no proof of an update.
+    pub fn unfinished(&self) -> bool {
+        matches!(self, Self::Windows { outcome, problem: Some(_), .. } if outcome == GAVE_UP)
+    }
+
+    /// Says nothing about the version that was to be installed, so its request is
+    /// not counted against it.
+    fn withdraws(&self) -> bool {
+        match self {
+            Self::Linux(reply) => *reply != Reply::Installed,
+            _ => {
+                self.unfinished()
+                    || self.problem().is_some_and(|problem| {
+                        problem.keeps_download()
+                            || matches!(problem, Problem::Changed | Problem::Incomplete)
+                    })
+            }
+        }
     }
 
     /// Why the version that was asked for is not in place.
@@ -109,6 +147,7 @@ impl PreviousHandoff {
             Self::Mac(outcome) => outcome.problem(),
             Self::Linux(Reply::Refused { problem, .. }) => Some(*problem),
             Self::Linux(_) => None,
+            Self::NotOpened(problem, _) => Some(*problem),
         }
     }
 }
@@ -117,6 +156,9 @@ pub enum Launch {
     Run(Box<Updates>),
     /// Exit before showing UI or counting an old-version startup.
     YieldToInstaller,
+    /// The same, but say so: Linux still replaces the package, perhaps long after
+    /// the app closed for it.
+    StillInstalling,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -162,6 +204,9 @@ pub enum Event {
     InstallBlocked(Problem, String),
     /// The installer has been released. Exit now.
     Exit,
+    /// A copy of EVB Viewer that a move took out of its place is here. Until the
+    /// user has moved or deleted it, there is no other move.
+    CopyKept(PathBuf),
 }
 
 /// A dropped preparation must never install, including after a late completion.
@@ -170,6 +215,26 @@ type Release = Box<dyn FnOnce() -> Result<(), Blocked> + Send>;
 /// Can be repeated until it settles: [`PreviousHandoff::Finalizing`] and errors
 /// mean that the replaced version is still kept.
 pub type Confirmation = Box<dyn Fn() -> Result<Option<PreviousHandoff>, String> + Send>;
+
+/// Looks again at a handoff that a setup keeps open. `None` as long as it does.
+pub type Look = Box<dyn Fn() -> Result<Option<Settled>, String> + Send>;
+
+/// What the last update left. The start or [`Updates::settle_handoff`] applies it,
+/// and only then is a result that is `told` once given up.
+#[derive(Debug, PartialEq)]
+pub struct Settled {
+    receipt: Option<Receipt>,
+    told: bool,
+}
+
+impl Settled {
+    fn kept(previous: PreviousHandoff, attempted: Option<ReleaseTag>) -> Self {
+        Self {
+            receipt: Some((previous, attempted)),
+            told: false,
+        }
+    }
+}
 
 /// One attempt to install, as its worker sees it. Cancel and the first step that
 /// cannot be taken back exclude each other: whichever comes first wins. Most
@@ -254,12 +319,75 @@ trait Installer: Send + Sync {
     fn obstacle(&self, _tag: &ReleaseTag) -> Option<Blocked> {
         None
     }
+    /// The same for the copy that this user has alone, where no administrator is
+    /// needed. `None` if this is it or the system has none.
+    fn for_this_user(&self) -> Option<Arc<dyn Installer>> {
+        None
+    }
+    /// The folder of the app for everyone, where an administrator would have to
+    /// put the new version by hand. `None` where the system has another way.
+    fn folder(&self) -> Option<PathBuf> {
+        None
+    }
+    /// The same installation through an administrator, who does it by hand.
+    /// `None` where that is not offered.
+    fn with_administrator(&self) -> Option<Arc<dyn Installer>> {
+        None
+    }
+    /// Whether the own copy is there, whatever its version is.
+    fn has_own_copy(&self) -> bool {
+        false
+    }
+    /// That copy, if it is there and newer than this app.
+    fn newer_copy(&self) -> Option<Native> {
+        None
+    }
+    /// Whether that copy was opened before and has not been usable since. It is
+    /// not opened unasked then, and it can still be a good one.
+    fn did_not_start(&self, _copy: &Path) -> bool {
+        false
+    }
     fn running(&self) -> bool;
+    /// Whether this app may not start yet, however long that takes.
+    fn still_installing(&self) -> bool {
+        false
+    }
+    /// An app that an earlier installation took out of its place and could not
+    /// put back. The next installation waits until the user has taken it.
+    fn kept(&self) -> Result<Option<PathBuf>, String> {
+        Ok(None)
+    }
     /// Settles an earlier handoff, but never counts this start as successful.
     fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String>;
+    /// Whether a setup that this app did not start is at work on it. Nothing is
+    /// staged or handed over beside it.
+    fn setup_runs(&self) -> bool {
+        false
+    }
+    /// Whether an open handoff ends without a usable page. Then nothing is
+    /// confirmed, and only [`Updates::look_again`] reads it after the start.
+    fn ends_by_itself(&self) -> bool {
+        false
+    }
+    /// [`Self::recover`] for a system whose result stays until it is applied.
+    fn read(&self, running: &ReleaseTag) -> Result<Settled, String> {
+        Ok(Settled {
+            receipt: self.recover(running)?,
+            told: false,
+        })
+    }
+    /// What the last [`Self::read`] found has been applied.
+    fn acknowledge(&self) -> Result<(), String> {
+        Ok(())
+    }
     /// Reports that this version is usable, which can take seconds.
     fn confirm(&self, _running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
         Ok(None)
+    }
+    /// The part of [`Self::confirm`] that an app can still do while it quits:
+    /// it leaves the word, and an installer that waits or the next start acts on it.
+    fn report(&self, _running: &ReleaseTag) -> Result<(), String> {
+        Ok(())
     }
     fn prepare(
         &self,
@@ -268,8 +396,7 @@ trait Installer: Send + Sync {
         policy: &PublisherPolicy,
         attempt: &Attempt,
     ) -> Result<Release, Blocked>;
-    /// An app that is installed already and no older than `tag`, so that nothing
-    /// has to be downloaded.
+    /// An installed successor no older than `tag`, so no download is needed.
     fn ready_made(&self, _: &ReleaseTag) -> Option<Native> {
         None
     }
@@ -290,6 +417,10 @@ struct Engine {
     running: ReleaseTag,
     channel: Channel,
     cohort: Option<String>,
+    /// Where the silence of this app's own feed is noted. Another app's has none.
+    silence: Option<Arc<HealthStore>>,
+    /// The way of the updates that this one brings.
+    way: Way,
 }
 
 impl Engine {
@@ -301,6 +432,32 @@ impl Engine {
         }
     }
 
+    /// The personal copy has the same bundle ID on Stable and native Nightly.
+    /// Apply the running app's policy both at discovery and at restart.
+    fn newer_copy(&self) -> Option<Native> {
+        let copy = self.installer.newer_copy()?;
+        self.request()
+            .accepts(copy.version.as_ref()?)
+            .then_some(copy)
+    }
+
+    fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
+        self.newer_copy()
+            .filter(|copy| copy.version.as_ref().is_some_and(|version| version >= tag))
+            .or_else(|| self.installer.ready_made(tag))
+    }
+
+    /// Asks the feed. Every good answer of the own one ends its silence.
+    fn ask(&self) -> Result<Selection, Refusal> {
+        let selection = self.updater.check(&self.request())?;
+        if let Some(store) = &self.silence
+            && let Err(error) = store.feed_answered()
+        {
+            log::warn!("{error}");
+        }
+        Ok(selection)
+    }
+
     /// The offer comes with what is in its way, so that nobody downloads or
     /// quits for nothing.
     fn checked(&self, selection: Selection) -> Done {
@@ -308,7 +465,95 @@ impl Engine {
             Selection::Available(candidate) => self.installer.obstacle(&candidate.tag),
             _ => None,
         };
-        Done::Checked(Box::new(selection), obstacle)
+        let way = match (&selection, &obstacle) {
+            (Selection::Available(candidate), Some(blocked))
+                if blocked.problem == Problem::NeedsAdministrator =>
+            {
+                self.installer
+                    .for_this_user()
+                    .filter(|own| own.obstacle(&candidate.tag).is_none())
+                    .and_then(|_| self.administrator())
+                    .map(|administrator| Way::Offered { administrator })
+            }
+            _ => None,
+        };
+        let way = way.unwrap_or_else(|| self.way.clone());
+        Done::Checked(Box::new(selection), obstacle, way)
+    }
+
+    fn administrator(&self) -> Option<Administrator> {
+        if self.installer.with_administrator().is_some() {
+            return Some(Administrator::Guided {
+                first: is_administrator(),
+            });
+        }
+        self.installer.folder().map(Administrator::InFolder)
+    }
+}
+
+/// Nothing may be staged over an earlier handoff that is still open.
+fn settled(previous: Result<Option<PreviousHandoff>, String>) -> Result<(), Refusal> {
+    match previous.map_err(Refusal::Storage)? {
+        Some(PreviousHandoff::Finalizing) => Err(Refusal::Busy),
+        Some(PreviousHandoff::Unsettled(error)) => Err(Refusal::Storage(error)),
+        _ => Ok(()),
+    }
+}
+
+/// How the offered version gets to this user.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Way {
+    /// The app replaces itself.
+    #[default]
+    Itself,
+    /// It may not. The user can choose the way for them alone, or the one that
+    /// an administrator has.
+    Offered { administrator: Administrator },
+    /// Into the copy that this user has alone.
+    ForMe,
+    /// An administrator installs the disk image that this app opens.
+    Administrator,
+    /// The own copy is the newer version, so it only has to be opened.
+    NewerCopy,
+    /// The same, but the last start of the copy in this folder was not confirmed.
+    /// The user can open it again or install a version by hand.
+    CopyDidNotStart { folder: PathBuf },
+}
+
+/// What an administrator can do for the app for everyone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Administrator {
+    /// [`Way::Administrator`].
+    Guided {
+        /// The user is one, so this way comes first.
+        first: bool,
+    },
+    /// The app is not where its disk image would put it, so they have to put the
+    /// new version into this folder without the help of the app.
+    InFolder(PathBuf),
+}
+
+fn is_administrator() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        evb_updater::macos::is_administrator()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// Whether the move to EVB Viewer comes next, given the `newest` release of this
+/// app, and then the cohort to ask with.
+fn move_from(newest: &Selection, passed_over: &[String]) -> Option<Option<String>> {
+    match newest {
+        Selection::UpToDate { cohort, .. } => Some(cohort.clone()),
+        Selection::Available(candidate) => passed_over
+            .iter()
+            .any(|version| version == candidate.tag.version())
+            .then(|| candidate.cohort.clone()),
+        Selection::NoFeed { .. } => None,
     }
 }
 
@@ -355,7 +600,12 @@ pub struct Progress {
 enum Done {
     /// See [`Event::Unsettled`].
     Unsettled(String),
-    Checked(Box<Selection>, Option<Blocked>),
+    /// With what is in the way, and how this offer gets to the user.
+    Checked(Box<Selection>, Option<Blocked>, Way),
+    /// This user has a newer copy already.
+    NewerCopy(ReleaseTag, Way),
+    /// See [`Event::CopyKept`].
+    CopyKept(PathBuf),
     Retry(Box<Candidate>, Refusal),
     Staged(Box<Candidate>),
     /// The recheck could not finish. The downloaded update is still good.
@@ -394,7 +644,7 @@ impl Job {
 }
 
 struct Health {
-    store: HealthStore,
+    store: Arc<HealthStore>,
     ticket: StartTicket,
     report: StartupReport,
 }
@@ -404,12 +654,15 @@ pub struct Updates {
     engine: Option<Engine>,
     /// Only in EVB Viewer Next: the releases of EVB Viewer that end it.
     successor: Option<Engine>,
+    /// The version that the reader does not want to be asked about again.
+    skipped: Option<String>,
     /// Holds the previous version until this one is usable. It does not depend
     /// on `engine`: a start without updates has to be confirmed too.
     unconfirmed: Option<(Arc<dyn Installer>, ReleaseTag)>,
     /// A page was drawn, so a check may confirm this start as well.
     usable: bool,
     state: State,
+    way: Way,
     attempt: Arc<()>,
     /// Tracks a download or recheck until it can no longer hold the staging
     /// lock. Cancelling closes its connections, but the worker ends later.
@@ -423,11 +676,12 @@ impl Updates {
     /// and trust policy are all build inputs. Call once before the first window.
     pub fn start(settings: Settings) -> Launch {
         let profile = settings.profile_dir.clone();
+        let notices = settings.notices.clone();
         let mut launch = Self::assemble(
             compiled_admission(),
             settings,
             Updater::for_this_build,
-            || platform_installer(profile.clone()),
+            || platform_installer(profile.clone(), notices),
         );
         // On Linux the package manager replaces Next.
         if let Launch::Run(updates) = &mut launch
@@ -449,7 +703,13 @@ impl Updates {
                     .as_ref()
                     .is_some_and(|legacy| legacy.installation_applied)
             });
-            std::thread::spawn(move || remove_electron_updater(&caches, &profile, settled));
+            std::thread::spawn(move || {
+                #[cfg(windows)]
+                let keeps_setup = evb_updater::windows::setup_unfinished();
+                #[cfg(not(windows))]
+                let keeps_setup = false;
+                remove_electron_updater(&caches, &profile, settled, keeps_setup);
+            });
         }
         launch
     }
@@ -471,6 +731,8 @@ impl Updates {
                     running: evb_updater::successor::before_any(),
                     channel: Channel::Stable,
                     cohort: None,
+                    silence: None,
+                    way: Way::Itself,
                 });
             }
             (Err(error), _) => log::warn!("the move to EVB Viewer is unavailable: {error}"),
@@ -481,11 +743,46 @@ impl Updates {
     /// The engine that offers and installs `tag`. Both share one cohort.
     fn engine_for(&self, tag: &ReleaseTag) -> Option<Engine> {
         let own = self.engine.as_ref()?;
-        if tag.channel() == own.channel {
-            return Some(own.clone());
-        }
-        self.successor()
-            .filter(|other| tag.channel() == other.channel)
+        let engine = if own.request().accepts(tag) {
+            own.clone()
+        } else {
+            self.successor()
+                .filter(|other| tag.channel() == other.channel)?
+        };
+        Some(match self.way {
+            Way::ForMe => Engine {
+                way: Way::ForMe,
+                installer: engine.installer.for_this_user()?,
+                ..engine
+            },
+            Way::Administrator => Engine {
+                way: Way::Administrator,
+                installer: engine.installer.with_administrator()?,
+                updater: Arc::new(engine.updater.for_disk_image()),
+                ..engine
+            },
+            Way::Itself | Way::Offered { .. } | Way::NewerCopy | Way::CopyDidNotStart { .. } => {
+                engine
+            }
+        })
+    }
+
+    /// Call before [`Self::check`].
+    pub fn set_skipped(&mut self, version: Option<String>) {
+        self.skipped = version;
+    }
+
+    /// The versions of this app that must not keep the reader from a newer one or
+    /// from the move to EVB Viewer: the skipped one, and one that is held back
+    /// because it did not start.
+    fn passed_over(&self) -> Vec<String> {
+        let held_back = self.engine.as_ref().zip(self.health.as_ref());
+        // If this cannot be read, the offer of that version says so.
+        let held_back = held_back.and_then(|(engine, health)| {
+            let running = engine.running.version();
+            health.store.suppressed_version(running).ok().flatten()
+        });
+        self.skipped.iter().cloned().chain(held_back).collect()
     }
 
     fn successor(&self) -> Option<Engine> {
@@ -506,9 +803,11 @@ impl Updates {
                 health: None,
                 engine: None,
                 successor: None,
+                skipped: None,
                 unconfirmed,
                 usable: false,
                 state: State::Disabled(reason),
+                way: Way::Itself,
                 attempt: Arc::new(()),
                 staging: Weak::new(),
                 gate: Arc::default(),
@@ -518,8 +817,11 @@ impl Updates {
             Ok(running) => running,
             Err(reason) => return disabled(reason, None),
         };
-        let store = HealthStore::new(settings.profile_dir);
+        let store = Arc::new(HealthStore::new(settings.profile_dir));
         let installer = installer();
+        if installer.as_ref().is_ok_and(|i| i.still_installing()) {
+            return Launch::StillInstalling;
+        }
         if store
             .pending_install_handoff(running.version(), INSTALL_HANDOFF_GRACE_MS, || {
                 installer.as_ref().is_ok_and(|i| i.running())
@@ -531,26 +833,24 @@ impl Updates {
         // Let the macOS helper resolve any interrupted exchange before
         // allowing the selector to discard or stage another update.
         let recovery = installer.and_then(|i| {
-            let (previous, attempted) = i.recover(&running)?.unzip();
-            Ok((i, previous, attempted.flatten()))
+            let Settled { receipt, told } = i.read(&running)?;
+            let (previous, attempted) = receipt.unzip();
+            Ok((i, previous, attempted.flatten(), told))
         });
         let unconfirmed = match &recovery {
-            Ok((installer, Some(previous), _)) if previous.is_open() => {
+            Ok((installer, Some(previous), ..)) if previous.is_open() => {
                 Some((installer.clone(), running.clone()))
             }
             _ => None,
         };
         // None of this says anything about the version that was to be installed.
         let withdrawn = match &recovery {
-            Ok((_, Some(PreviousHandoff::Linux(reply)), _)) => *reply != Reply::Installed,
-            Ok((_, Some(previous), _)) => previous
-                .problem()
-                .is_some_and(|problem| problem.keeps_download() || problem == Problem::Changed),
+            Ok((_, Some(previous), ..)) => previous.withdraws(),
             _ => false,
         };
         // Another version can have been asked for since.
         if withdrawn
-            && let Ok((_, _, Some(attempted))) = &recovery
+            && let Ok((_, _, Some(attempted), _)) = &recovery
             && let Err(error) = store.withdraw_install(attempted.version())
         {
             return disabled(Disabled::Health(error.to_string()), unconfirmed);
@@ -575,7 +875,10 @@ impl Updates {
             Err(error) => return disabled(Disabled::Health(error.to_string()), unconfirmed),
         };
         let mut previous_handoff = None;
-        let handoff = recovery.map(|(installer, previous, _)| {
+        let handoff = recovery.map(|(installer, previous, _, told)| {
+            if told && let Err(error) = installer.acknowledge() {
+                log::warn!("the last update will be reported again: {error}");
+            }
             let applied = startup
                 .legacy
                 .as_ref()
@@ -585,7 +888,7 @@ impl Updates {
                     &previous,
                     Some(PreviousHandoff::Windows { problem: None, .. })
                 );
-            if applied && !previous.as_ref().is_some_and(PreviousHandoff::is_open) {
+            if applied && !(previous.as_ref()).is_some_and(|it| it.is_open() || it.unfinished()) {
                 let _ = Updater::discard(installer.dir());
             }
             previous_handoff = previous;
@@ -601,6 +904,8 @@ impl Updates {
                     running,
                     channel: settings.channel,
                     cohort: settings.cohort,
+                    silence: Some(store.clone()),
+                    way: Way::Itself,
                 }),
                 State::Idle,
             ),
@@ -619,9 +924,11 @@ impl Updates {
             }),
             engine,
             successor: None,
+            skipped: None,
             unconfirmed,
             usable: false,
             state,
+            way: Way::Itself,
             attempt: Arc::new(()),
             staging: Weak::new(),
             gate: Arc::default(),
@@ -636,12 +943,30 @@ impl Updates {
         self.health.as_ref().map(|h| &h.report)
     }
 
+    /// The same once it can be told: nothing is certain about the last update, nor
+    /// about a start that failed, before the setup beside this app has ended.
+    pub fn told_report(&self) -> Option<&StartupReport> {
+        self.startup_report()
+            .filter(|_| self.look_again().is_none())
+    }
+
     /// Why the offer leads to the download page instead of to a download.
     pub fn obstacle(&self) -> Option<&Blocked> {
         match &self.state {
             State::Available(_, obstacle) => obstacle.as_ref(),
             _ => None,
         }
+    }
+
+    /// The first check does not wait then, because that copy can be newer.
+    pub fn has_own_copy(&self) -> bool {
+        self.engine
+            .as_ref()
+            .is_some_and(|engine| engine.installer.has_own_copy())
+    }
+
+    pub fn way(&self) -> &Way {
+        &self.way
     }
 
     /// Where the offered release can be downloaded by hand.
@@ -651,12 +976,9 @@ impl Updates {
             State::Ready(tag) => tag,
             _ => return None,
         };
-        let prefix = match tag.channel() {
-            Channel::Stable => "",
-            Channel::Nightly => "next-",
-        };
+        let github_tag = tag.github_tag(self.engine.as_ref()?.channel);
         Some(format!(
-            "https://github.com/evb0110/evb-viewer/releases/tag/{prefix}{tag}"
+            "https://github.com/evb0110/evb-viewer/releases/tag/{github_tag}"
         ))
     }
 
@@ -706,65 +1028,123 @@ impl Updates {
         }
         let open = (self.startup_report()?.previous_handoff.as_ref())
             .is_some_and(PreviousHandoff::is_open);
+        let waits = self.look_again().is_some();
         let usable = self.usable;
         let attempt = self.new_attempt();
         let engine = self.engine.clone()?;
         let successor = self.successor();
+        let passed_over = self.passed_over();
+        let store = self.health.as_ref()?.store.clone();
         self.state = State::Checking;
+        self.way = Way::Itself;
         Some(Job {
-            attempt,
+            attempt: attempt.clone(),
             staging: None,
             gate: None,
             work: Box::new(move || {
                 // A power cut can have ended the move halfway. Until the EVB
                 // Viewer it left is settled there is nothing to offer.
                 let unsettled = successor.as_ref().and_then(|successor| {
+                    let damaged = |error| {
+                        log::warn!("cannot settle the last move to EVB Viewer: {error}");
+                        Some(Ok(Done::Unsettled(error)))
+                    };
                     match successor.installer.recover(&successor.running) {
-                        Ok(None) => None,
+                        Ok(None) => {}
                         Ok(_) => {
                             log::info!("the last move to EVB Viewer is not finished yet");
-                            Some(Err(Refusal::Busy))
+                            return Some(Err(Refusal::Busy));
                         }
-                        Err(error) => {
-                            log::warn!("cannot settle the last move to EVB Viewer: {error}");
-                            Some(Ok(Done::Unsettled(error)))
-                        }
+                        Err(error) => return damaged(error),
+                    }
+                    match successor.installer.kept() {
+                        Ok(copy) => copy.map(|copy| Ok(Done::CopyKept(copy))),
+                        Err(error) => damaged(error),
                     }
                 });
-                if open {
+                // Its result has one reader, see [`Updates::look_again`].
+                if waits {
+                    return Err(Refusal::Busy);
+                }
+                if open && !engine.installer.ends_by_itself() {
                     let previous = if usable {
                         engine.installer.confirm(&engine.running)
                     } else {
                         let receipt = engine.installer.recover(&engine.running);
                         receipt.map(|receipt| receipt.map(|(previous, _)| previous))
                     };
-                    match previous.map_err(Refusal::Storage)? {
-                        Some(PreviousHandoff::Finalizing) => return Err(Refusal::Busy),
-                        Some(PreviousHandoff::Unsettled(error)) => {
-                            return Err(Refusal::Storage(error));
-                        }
-                        _ => {}
-                    }
+                    settled(previous)?;
                 }
-                let selection = engine.updater.check(&engine.request());
+                let copy = engine.newer_copy();
+                let copy = copy.and_then(|copy| Some((copy.version?, copy.app)));
+                let stopped =
+                    (copy.as_ref()).is_some_and(|(_, app)| engine.installer.did_not_start(app));
+                if let Some((tag, _)) = &copy
+                    && !stopped
+                    && !passed_over.iter().any(|version| version == tag.version())
+                {
+                    return Ok(Done::NewerCopy(tag.clone(), Way::NewerCopy));
+                }
+                // Only a newer release goes before a copy that did not start.
+                let stopped = copy.filter(|_| stopped).and_then(|(tag, app)| {
+                    let folder = app.parent()?.to_owned();
+                    Some((tag, Way::CopyDidNotStart { folder }))
+                });
+                let instead = |selection: Result<&Selection, &Refusal>| {
+                    let (tag, way) = stopped.as_ref()?;
+                    match selection {
+                        Ok(Selection::Available(newest)) if newest.tag > *tag => None,
+                        Err(refusal) if Problem::from(refusal) != Problem::Network => None,
+                        _ => Some(Done::NewerCopy(tag.clone(), way.clone())),
+                    }
+                };
+                let selection = engine.ask();
+                let moves =
+                    (selection.as_ref().ok()).and_then(|newest| move_from(newest, &passed_over));
                 // Only a newer Next goes first. It can bring the repair.
-                if !matches!(selection, Ok(Selection::Available(_)))
+                if (moves.is_some() || !matches!(selection, Ok(Selection::Available(_))))
                     && let Some(unsettled) = unsettled
                 {
                     return unsettled;
                 }
-                let selection = selection?;
-                if let Selection::UpToDate { cohort, .. } = &selection
+                if moves.is_none()
+                    && let Some(copy) = instead(selection.as_ref())
+                {
+                    return Ok(copy);
+                }
+                let selection = match selection {
+                    Ok(selection) => selection,
+                    // The move does not wait for ever for an answer about Next.
+                    Err(refusal) => {
+                        let Some(successor) = successor else {
+                            return Err(refusal);
+                        };
+                        let offer = successor.ask();
+                        if offer.is_ok()
+                            && attempt.strong_count() != 0
+                            && let Err(error) = store.feed_did_not_answer()
+                        {
+                            log::warn!("{error}");
+                        }
+                        return match offer {
+                            Ok(offer @ Selection::Available(_)) if store.feed_is_silent() => {
+                                Ok(successor.checked(offer))
+                            }
+                            _ => Err(refusal),
+                        };
+                    }
+                };
+                if let Some(cohort) = moves
                     && let Some(mut successor) = successor
                 {
-                    successor.cohort = cohort.clone();
-                    match successor.updater.check(&successor.request()) {
+                    successor.cohort = cohort;
+                    match successor.ask() {
                         Ok(offer @ Selection::Available(_)) => return Ok(successor.checked(offer)),
                         Ok(_) => {}
                         Err(error) => log::info!("no answer about EVB Viewer: {error}"),
                     }
                 }
-                Ok(engine.checked(selection))
+                Ok(instead(Ok(&selection)).unwrap_or_else(|| engine.checked(selection)))
             }),
         })
     }
@@ -785,6 +1165,26 @@ impl Updates {
         true
     }
 
+    /// Downloads the offer for one of the two ways around the missing rights.
+    pub fn download_by(
+        &mut self,
+        way: Way,
+        report: impl FnMut(Progress) + Send + 'static,
+    ) -> Option<Job> {
+        let State::Available(_, obstacle) = &mut self.state else {
+            return None;
+        };
+        let Way::Offered { administrator } = &self.way else {
+            return None;
+        };
+        if way == Way::Administrator && matches!(administrator, Administrator::InFolder(_)) {
+            return None;
+        }
+        *obstacle = None;
+        self.way = way;
+        self.download(report)
+    }
+
     /// Offer metadata first. Starting a download is a separate user action.
     pub fn download(&mut self, mut report: impl FnMut(Progress) + Send + 'static) -> Option<Job> {
         let State::Available(candidate, None) = &self.state else {
@@ -798,6 +1198,7 @@ impl Updates {
             .suppressed_version(self.engine.as_ref()?.running.version());
         let attempt = self.new_attempt();
         let engine = self.engine_for(&candidate.tag)?;
+        let way = self.way.clone();
         let staging = self.enter_staging();
         self.state = State::Downloading {
             tag: candidate.tag.clone(),
@@ -808,8 +1209,34 @@ impl Updates {
             staging,
             gate: None,
             work: Box::new(move || {
-                if engine.installer.ready_made(&candidate.tag).is_some() {
+                // An earlier update of the own copy can have been interrupted,
+                // and the running app has not looked there.
+                if way == Way::ForMe {
+                    let receipt = engine.installer.recover(&engine.running);
+                    settled(receipt.map(|receipt| receipt.map(|(previous, _)| previous)))?;
+                    if let Some(copy) = engine.installer.kept().map_err(Refusal::Storage)? {
+                        return Ok(Done::CopyKept(copy));
+                    }
+                }
+                if engine.ready_made(&candidate.tag).is_some() {
                     return Ok(Done::Staged(candidate));
+                }
+                if engine.installer.setup_runs() {
+                    return Err(Refusal::Busy);
+                }
+                // The offer names the update file, and this way takes another
+                // file of the same release.
+                if way == Way::Administrator {
+                    match engine.ask() {
+                        Ok(Selection::Available(image)) if image.tag == candidate.tag => {
+                            *candidate = image;
+                        }
+                        Ok(selection) => return Ok(engine.checked(selection)),
+                        Err(error) if error.disposition() == Disposition::Retry => {
+                            return Ok(Done::Retry(candidate, error));
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 let mut switches = 0;
                 loop {
@@ -838,9 +1265,7 @@ impl Updates {
                     // The user asked for the update, not for one build of it.
                     // Follow a newer release with the same request.
                     let result = match staged.map(drop) {
-                        Err(refusal) if refusal.replaced() => {
-                            engine.updater.check(&engine.request())
-                        }
+                        Err(refusal) if refusal.replaced() => engine.ask(),
                         Ok(()) => return Ok(Done::Staged(candidate)),
                         Err(error) => Err(error),
                     };
@@ -910,8 +1335,18 @@ impl Updates {
                 self.state = State::Idle;
                 Ok(Event::Unsettled(reason))
             }
-            Done::Checked(selection, obstacle) => {
+            Done::CopyKept(copy) => {
                 self.state = State::Idle;
+                Ok(Event::CopyKept(copy))
+            }
+            Done::NewerCopy(tag, way) => {
+                self.way = way;
+                self.state = State::Ready(tag);
+                Ok(Event::Ready)
+            }
+            Done::Checked(selection, obstacle, way) => {
+                self.state = State::Idle;
+                self.way = way;
                 let candidate = match *selection {
                     Selection::UpToDate { latest, cohort } => {
                         engine.cohort = cohort;
@@ -976,8 +1411,9 @@ impl Updates {
                     }
                 };
                 // The health record is about versions of this app. Its successor
-                // has a profile and a record of its own.
-                if tag.channel() != engine.channel {
+                // has a profile and a record of its own, and nothing says
+                // whether a person really installs what is opened for them.
+                if !engine.request().accepts(&tag) || self.way == Way::Administrator {
                     if let Err(blocked) = release() {
                         return Ok(not_installed(blocked));
                     }
@@ -1062,6 +1498,10 @@ impl Updates {
             return InstallStep::Stale;
         }
         let tag = tag.clone();
+        let own = self.engine.clone();
+        let own = own.filter(|own| !own.request().accepts(&tag));
+        let passed_over = self.passed_over();
+        let silent = (self.health.as_ref()).is_some_and(|health| health.store.feed_is_silent());
         if let Err(reason) = result {
             self.state = State::Held { tag, reason };
             return InstallStep::Held;
@@ -1084,8 +1524,20 @@ impl Updates {
                     Ok(true) => return Ok(Done::Occupied),
                     Err(reason) => return Ok(Done::Prepared(Err(reason.into()))),
                 }
+                // A newer Next can have come out since the offer, and it may
+                // be there to repair this very move.
+                if let Some(own) = own {
+                    match own.ask() {
+                        Ok(newest) if move_from(&newest, &passed_over).is_some() => {}
+                        Ok(newest) => return Ok(own.checked(newest)),
+                        Err(refusal) if silent => {
+                            log::info!("no answer about EVB Viewer Next for too long: {refusal}");
+                        }
+                        Err(refusal) => return Ok(Done::Kept(refusal)),
+                    }
+                }
                 let request = engine.request();
-                if let Some(native) = engine.installer.ready_made(&tag) {
+                if let Some(native) = engine.ready_made(&tag) {
                     let blocked = match engine.installer.start(&native.app, &attempt) {
                         Ok(release) => return Ok(Done::Prepared(Ok(release))),
                         Err(blocked) => blocked,
@@ -1105,11 +1557,14 @@ impl Updates {
                         Ok(true) => return Ok(Done::Occupied),
                         Err(reason) => return Ok(Done::Prepared(Err(reason.into()))),
                     }
-                    let candidate = match engine.updater.check(&request) {
+                    let candidate = match engine.ask() {
                         Ok(Selection::Available(candidate)) if candidate.tag == tag => candidate,
                         Ok(selection) => return Ok(engine.checked(selection)),
                         Err(refusal) => return Ok(Done::Kept(refusal)),
                     };
+                    if engine.installer.setup_runs() {
+                        return Ok(Done::Kept(Refusal::Busy));
+                    }
                     let staged = engine.updater.stage(
                         &request,
                         &candidate,
@@ -1140,7 +1595,7 @@ impl Updates {
                     // Never install a replaced release: a withdrawn one looks
                     // the same from here. Offer the current one instead.
                     Err(refusal) if refusal.replaced() => {
-                        let selection = engine.updater.check(&request)?;
+                        let selection = engine.ask()?;
                         return Ok(engine.checked(selection));
                     }
                     Err(refusal @ (Refusal::Unavailable(_) | Refusal::Busy)) => {
@@ -1160,12 +1615,18 @@ impl Updates {
                     engine
                         .installer
                         .prepare(stage, request, engine.updater.policy(), &attempt);
+                if let Err(blocked) = &prepared
+                    && let Ok(Some(copy)) = engine.installer.kept()
+                {
+                    log::warn!("a copy is kept at {}: {blocked}", copy.display());
+                    return Ok(Done::CopyKept(copy));
+                }
                 // The helper checks the release once more. If that is why it
                 // refused, a check now answers with another selection.
                 if prepared
                     .as_ref()
                     .is_err_and(|blocked| !blocked.problem.keeps_download())
-                    && let Ok(selection) = engine.updater.check(&request)
+                    && let Ok(selection) = engine.ask()
                     && !selection.selects(&tag)
                 {
                     return Ok(engine.checked(selection));
@@ -1180,7 +1641,61 @@ impl Updates {
     pub fn confirm_start(&mut self) -> Option<Confirmation> {
         self.usable = true;
         let (installer, running) = self.unconfirmed.clone()?;
-        Some(Box::new(move || installer.confirm(&running)))
+        (!installer.ends_by_itself())
+            .then(|| Box::new(move || installer.confirm(&running)) as Confirmation)
+    }
+
+    /// For a background thread, from the start on: an app that is not complete may
+    /// never draw a page. While there is one, nothing is said about the last update.
+    pub fn look_again(&self) -> Option<Look> {
+        let (installer, running) =
+            (self.unconfirmed.clone()).filter(|(installer, _)| installer.ends_by_itself())?;
+        Some(Box::new(move || {
+            let at_work = installer.setup_runs();
+            match installer.read(&running) {
+                Ok(settled) => {
+                    let open = matches!(settled.receipt, Some((PreviousHandoff::Finalizing, _)));
+                    Ok((!open).then_some(settled))
+                }
+                Err(error) if at_work => Err(error),
+                // No setup ends that, so it is told and stays for the next start.
+                Err(error) => Ok(Some(Settled::kept(PreviousHandoff::Unsettled(error), None))),
+            }
+        }))
+    }
+
+    /// Does at the end of the wait what a start does with a result that is there.
+    pub fn settle_handoff(&mut self, settled: Settled) -> Option<&StartupReport> {
+        let health = self.health.as_mut()?;
+        let (installer, _) = self.unconfirmed.take()?;
+        let (previous, attempted) = settled.receipt.unzip();
+        let report = &mut health.report;
+        let mut applied = Ok(());
+        if previous.as_ref().is_some_and(PreviousHandoff::withdraws)
+            && let Some(attempted) = attempted.flatten()
+        {
+            applied = (health.store.withdraw_install(attempted.version()))
+                .map_err(|error| error.to_string());
+            report.legacy = report.legacy.take().filter(|legacy| {
+                ReleaseTag::parse_version(&legacy.marker.pending_version) != Some(attempted)
+            });
+        }
+        if settled.told {
+            applied = applied.and_then(|()| installer.acknowledge());
+        }
+        if let Err(error) = applied {
+            log::warn!("the last update will be reported again: {error}");
+        }
+        report.previous_handoff = previous;
+        Some(report)
+    }
+
+    /// Instead of [`Self::confirm_start`] in an app that quits before a usable page.
+    pub fn report_start(&self) -> Result<(), String> {
+        match &self.unconfirmed {
+            Some((installer, running)) => installer.report(running),
+            None => Ok(()),
+        }
     }
 
     pub fn record_launch(&self) -> Option<Result<LaunchReport, HealthError>> {
@@ -1228,9 +1743,12 @@ pub fn user_caches() -> Option<PathBuf> {
 /// Removes what the updater of the Electron app left behind, some hundred
 /// megabytes. The Windows setup also keeps a copy of itself there each time it
 /// runs. A file that is still in use goes at a later start, and an Electron
-/// version creates all of it again.
-fn remove_electron_updater(caches: &Path, profile: &Path, settled: bool) {
-    let _ = std::fs::remove_dir_all(caches.join("evb-viewer-updater"));
+/// version creates all of it again. `keeps_setup` leaves the setup that a cut
+/// update still runs from there, also for a later start.
+fn remove_electron_updater(caches: &Path, profile: &Path, settled: bool, keeps_setup: bool) {
+    if !keeps_setup {
+        let _ = std::fs::remove_dir_all(caches.join("evb-viewer-updater"));
+    }
     // The macOS installer can still be finishing the update that just started us.
     if settled {
         let _ = std::fs::remove_dir_all(caches.join("com.evb.viewer.ShipIt"));
@@ -1238,20 +1756,22 @@ fn remove_electron_updater(caches: &Path, profile: &Path, settled: bool) {
     let _ = std::fs::remove_file(profile.join(".updaterId"));
 }
 
-fn platform_installer(profile: PathBuf) -> Result<Arc<dyn Installer>, String> {
+fn platform_installer(profile: PathBuf, notices: Notices) -> Result<Arc<dyn Installer>, String> {
+    #[cfg(not(windows))]
+    let _ = profile;
+    #[cfg(not(target_os = "linux"))]
+    let _ = notices;
     #[cfg(windows)]
     {
         windows::for_this_process(profile)
     }
-    #[cfg(not(windows))]
-    let _ = profile;
     #[cfg(target_os = "macos")]
     {
         macos::for_this_process()
     }
     #[cfg(target_os = "linux")]
     {
-        linux::for_this_process()
+        linux::for_this_process(notices)
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
@@ -1292,25 +1812,40 @@ fn staging_name() -> &'static str {
 }
 
 /// Holds the staging lock and the handoff lock, which has one name on every
-/// system. `None` while a handoff has either. A lock file that does not exist
-/// was never taken.
+/// system. `None` while a handoff has either.
 fn handoff_locks(dir: &Path) -> Option<Vec<StageLock>> {
     let mut locks = Vec::new();
     for name in [STAGE_LOCK_FILE, evb_updater::windows::LOCK_FILE] {
-        match std::fs::File::open(dir.join(name)) {
-            Ok(file) => locks.push(StageLock::try_lock(file).ok()?),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return None,
+        match lock(&dir.join(name)) {
+            Ok(lock) => locks.push(lock),
+            Err(error) if is_held(&error) => return None,
+            Err(_) => {}
         }
     }
     Some(locks)
 }
 
 fn lock_held(path: &Path) -> bool {
-    match std::fs::File::open(path) {
-        Ok(file) => StageLock::try_lock(file).is_err(),
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-    }
+    lock(path).is_err_and(|error| is_held(&error))
+}
+
+/// NFS gives an exclusive lock only to a file opened for writing. On a local
+/// disk a lock that somebody else holds is also seen without the right to write.
+fn lock(path: &Path) -> Result<StageLock, TryLockError> {
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .open(path)
+        .or_else(|_| File::open(path))
+        .map_err(TryLockError::Error)?;
+    StageLock::try_lock(file)
+}
+
+/// Only an answer that somebody has the lock counts. A file that is missing or
+/// may not be opened, or a file system without locks, never gives that answer,
+/// and whoever waited for another one would wait for ever.
+fn is_held(error: &TryLockError) -> bool {
+    matches!(error, TryLockError::WouldBlock)
 }
 
 #[cfg(test)]

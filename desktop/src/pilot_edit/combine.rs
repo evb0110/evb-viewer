@@ -287,14 +287,15 @@ pub fn combine(
     })
 }
 
-/// `sources` as one PDF, for an insertion or an image opened as a document: a single PDF as it is,
-/// anything else converted first into scratch that lives as long as the returned holder. On a worker.
+#[cfg(test)]
 pub fn one_pdf(sources: &[PathBuf]) -> Result<(Option<Scratch>, PathBuf, Vec<LostText>), Error> {
     one_pdf_reporting(sources, &Stop::default(), &mut |_| {})
         .map_err(|error| error.unwrap_or_else(no_pdf))
 }
 
-/// The same, telling where it is. `None` when `stop` ended it, within a moment and leaving nothing.
+/// `sources` as one PDF, for an insertion or an image opened as a document: a single PDF as it is,
+/// anything else converted first into scratch that lives as long as the returned holder. On a worker.
+/// `None` when `stop` ended it, within a moment and leaving nothing.
 pub fn one_pdf_reporting(
     sources: &[PathBuf],
     stop: &Stop,
@@ -312,7 +313,7 @@ pub fn one_pdf_reporting(
             let mut converted_lost = Vec::new();
             let (effective, _converted) = expand_indirect(sources, &stopped, &mut |files, job| {
                 let source = files[0].clone();
-                let scratch = Scratch::swept().map_err(Error::from)?;
+                let scratch = Scratch::create().map_err(Error::from)?;
                 let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
                 let result = engine::run_cancellable(&files, &scratch, job, &stopped, |_, _| {})
                     .map_err(ended)?;
@@ -321,7 +322,7 @@ pub fn one_pdf_reporting(
                 let output = result.output.ok_or_else(no_pdf)?;
                 Ok((output, scratch))
             })?;
-            let scratch = Scratch::swept().map_err(Error::from)?;
+            let scratch = Scratch::create().map_err(Error::from)?;
             let mut place = Counter::new(sources.len());
             let result = engine::run_reporting(
                 &effective.iter().map(PathBuf::as_path).collect::<Vec<_>>(),

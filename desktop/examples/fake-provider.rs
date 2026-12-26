@@ -3,7 +3,7 @@
 //! user message it calls EVB's embedded MCP server with the conversation's
 //! token, as a real provider would, and answers with what it saw.
 //! `FAKE_PROVIDER_BEHAVIOR` adds failures: login, malformed, exit, slow,
-//! expose, user-mcp, refuse-resume, child. `FAKE_PROVIDER_RECORD` receives one line per
+//! expose, user-mcp, refuse-resume, child, keep-entry. `FAKE_PROVIDER_RECORD` receives one line per
 //! launch with the argument list and the names of the environment variables,
 //! and one line per request that shapes a turn (model, effort, speed tier,
 //! images as type, size and digest, text digest), so a lane can read what
@@ -292,6 +292,7 @@ fn codex(args: &[String]) {
     let disabled_github = args.iter().any(|a| a == "mcp_servers.github.enabled=false");
     let stop = Arc::new(AtomicBool::new(false));
     let mut turns = 0;
+    let mut uncompleted: Option<Value> = None;
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -335,6 +336,28 @@ fn codex(args: &[String]) {
             "turn/start" => {
                 turns += 1;
                 let turn = format!("turn-{turns}");
+                let asked = message["params"]["input"][0]["text"].to_string();
+                let error = json!({"jsonrpc": "2.0", "method": "error",
+                    "params": {"threadId": message["params"]["threadId"], "turnId": turn,
+                        "willRetry": false, "error": {"message": "Network unavailable."}}});
+                if asked.contains("[error-then-refusal]") {
+                    out(error);
+                    out(json!({"jsonrpc": "2.0", "id": id,
+                        "error": {"code": -32603, "message": "The turn could not start."}}));
+                    continue;
+                }
+                // The completion a failed turn never sent arrives during the next one.
+                if let Some(completed) = uncompleted.take() {
+                    out(completed);
+                }
+                if asked.contains("[error-without-completion]") {
+                    reply(json!({"turn": {"id": turn}}));
+                    out(error);
+                    uncompleted = Some(json!({"jsonrpc": "2.0", "method": "turn/completed",
+                        "params": {"threadId": message["params"]["threadId"],
+                            "turn": {"id": turn, "status": "failed"}}}));
+                    continue;
+                }
                 reply(json!({"turn": {"id": turn}}));
                 if behavior("malformed") {
                     println!("this is not json");
@@ -446,6 +469,33 @@ fn claude(args: &[String]) {
         .and_then(|i| args.get(i + 1))
         .cloned()
         .unwrap_or_else(|| "session-1".into());
+    if behavior("deaf") {
+        // Reads nothing, so a long message never fits into the pipe.
+        thread::sleep(Duration::from_secs(300));
+    }
+    // As 2.1.358 ends when the file of the session is gone.
+    if let Ok(lost) = env::var("FAKE_PROVIDER_LOST_SESSION")
+        && args.iter().any(|a| a == "--resume")
+        && std::path::Path::new(&lost).exists()
+    {
+        let error = format!("No conversation found with session ID: {session}");
+        if std::fs::read_to_string(&lost).is_ok_and(|how| how == "stdout") {
+            out(
+                json!({"type": "result", "subtype": "error_during_execution", "is_error": true,
+                "session_id": session, "errors": [error],
+                "startup_failure_reason": "resume_target_not_found"}),
+            );
+        }
+        // The two pipes end in no fixed order.
+        #[cfg(unix)]
+        // SAFETY: nothing writes to stdout after this.
+        unsafe {
+            libc::close(1)
+        };
+        thread::sleep(Duration::from_millis(200));
+        let _ = writeln!(std::io::stderr(), "{error}");
+        std::process::exit(1);
+    }
     let stop = Arc::new(AtomicBool::new(false));
     let mut announced = false;
     let (send, receive) = std::sync::mpsc::channel::<Value>();
@@ -709,6 +759,10 @@ fn codex_mcp(args: &[String]) -> i32 {
         Some("remove") => {
             if ours.is_empty() {
                 eprintln!("No MCP server named '{name}' found.");
+                return 1;
+            }
+            if behavior("keep-entry") {
+                eprintln!("config.toml is locked");
                 return 1;
             }
             let _ = std::fs::write(&config, kept.join("\n") + "\n");

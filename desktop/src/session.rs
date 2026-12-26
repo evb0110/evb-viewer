@@ -57,6 +57,9 @@ pub struct Session {
     appearances: Vec<(String, Intern)>,
     sender: mpsc::Sender<(u64, Result<Reply, Error>)>,
     replies: mpsc::Receiver<(u64, Result<Reply, Error>)>,
+    /// How many of the next starts the system refuses.
+    #[cfg(test)]
+    refused_starts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -87,6 +90,8 @@ impl Session {
             appearances: Vec::new(),
             sender,
             replies,
+            #[cfg(test)]
+            refused_starts: Default::default(),
         };
         session.start()?;
         Ok(session)
@@ -108,7 +113,13 @@ impl Session {
             appearances: Vec::new(),
             sender,
             replies,
+            refused_starts: Default::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refuse_starts(&mut self, left: std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        self.refused_starts = left;
     }
 
     #[cfg(test)]
@@ -118,9 +129,28 @@ impl Session {
 
     fn start(&mut self) -> Result<(), Error> {
         self.epoch += 1;
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering::{AcqRel, Acquire};
+            let refused = self
+                .refused_starts
+                .try_update(AcqRel, Acquire, |left| left.checked_sub(1));
+            if refused.is_ok() {
+                return Err(Error::new("refused-in-test", "no memory for a process"));
+            }
+        }
         let process = ViewProcess::spawn(self.sender.clone(), self.epoch)?;
         self.process = Some(process);
-        self.send_open()
+        // A process that never got its document would only hold memory.
+        self.send_open().inspect_err(|_| self.end())
+    }
+
+    /// Kills the process and returns once it is gone. `restart` starts another.
+    pub fn end(&mut self) {
+        // One that cannot be killed here is killed again when it is dropped.
+        if let Some(process) = self.process.take() {
+            let _ = process.kill();
+        }
     }
 
     fn send_open(&mut self) -> Result<(), Error> {
@@ -467,6 +497,7 @@ mod tests {
             appearances: vec![("note".into(), Intern::Pending)],
             sender,
             replies,
+            refused_starts: Default::default(),
         }
     }
 
