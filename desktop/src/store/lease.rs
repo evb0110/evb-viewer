@@ -418,7 +418,6 @@ mod tests {
         name_locks::begin(&state);
         let [hangs, healthy, new] =
             ["Hangs.pdf", "Healthy.pdf", "New.pdf"].map(|name| dir.path().join(name));
-        let _hangs = hold(&[&hangs], place::slots(&[&hangs]), Duration::ZERO).unwrap();
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
         let (holds, held) = std::sync::mpsc::channel();
         let writer = thread::spawn(move || {
@@ -435,6 +434,11 @@ mod tests {
             true
         });
         held.recv().unwrap();
+        // The healthy one is the first that is found.
+        let hangs = hold(&[&hangs], place::slots(&[&hangs]), Duration::ZERO).unwrap();
+        assert!(hold(&[&new], None, Duration::from_secs(1)).is_err());
+        drop(hangs);
+        // Writers that get on can follow each other for ever.
         assert!(hold(&[&new], None, Duration::from_secs(1)).is_err());
         let _ = stop.send(());
         assert!(writer.join().unwrap(), "it waited for the healthy one");
