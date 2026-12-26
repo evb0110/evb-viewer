@@ -1879,7 +1879,7 @@ export default {
         dropTitle: 'Solte os arquivos para combinar',
         dropDescription: 'Use PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF ou BMP. Cada arquivo se torna parte do PDF de saída na ordem mostrada.',
         chooseFiles: 'Escolher arquivos',
-        addMore: 'Adicionar Mais',
+        addMore: 'Adicionar mais',
         listTitle: 'Ordem no PDF',
         fileCount: plural({
             one: '{count} arquivo',

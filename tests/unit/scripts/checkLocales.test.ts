@@ -44,6 +44,7 @@ describe('locale parity checker', () => {
 
     it('uses sentence case in Brazilian Portuguese combine and recovery messages', () => {
         expect(ptBr.combinePdf.chooseFiles).toBe('Escolher arquivos');
+        expect(ptBr.combinePdf.addMore).toBe('Adicionar mais');
         expect(ptBr.errors.workspace.documentNotReopenedDescription).toContain('em Arquivos recentes.');
         expect(ptBr.errors.workspace.documentNotReopenedDescription).not.toContain('Arquivos Recentes');
     });
