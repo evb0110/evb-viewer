@@ -708,9 +708,21 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn rebind_after_stop_retries_while_child_processes_spawn() {
+        use std::sync::atomic::AtomicUsize;
+
         struct Spawners {
             stop: Arc<AtomicBool>,
+            spawns: Arc<AtomicUsize>,
             threads: Vec<thread::JoinHandle<()>>,
+        }
+        impl Spawners {
+            fn finish(mut self) -> usize {
+                self.stop.store(true, Ordering::SeqCst);
+                for handle in self.threads.drain(..) {
+                    handle.join().expect("sibling spawner thread panicked");
+                }
+                self.spawns.load(Ordering::SeqCst)
+            }
         }
         impl Drop for Spawners {
             fn drop(&mut self) {
@@ -720,18 +732,40 @@ mod tests {
                 }
             }
         }
+
+        // macOS installs `true` at `/usr/bin/true`, Linux at `/bin/true` or `/usr/bin/true`;
+        // picking the existing absolute path avoids relying on PATH.
+        let program = ["/usr/bin/true", "/bin/true"]
+            .into_iter()
+            .find(|path| std::path::Path::new(path).is_file())
+            .expect("neither /usr/bin/true nor /bin/true exists");
         let stop = Arc::new(AtomicBool::new(false));
-        let threads = (0..8)
-            .map(|_| {
-                let stop = stop.clone();
-                thread::spawn(move || {
-                    while !stop.load(Ordering::Relaxed) {
-                        let _ = std::process::Command::new("/bin/true").status();
-                    }
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let threads =
+            (0..8)
+                .map(|_| {
+                    let stop = stop.clone();
+                    let spawns = spawns.clone();
+                    thread::spawn(move || {
+                        while !stop.load(Ordering::Relaxed) {
+                            let status =
+                                std::process::Command::new(program).status().unwrap_or_else(
+                                    |error| panic!("sibling spawn of {program} failed: {error}"),
+                                );
+                            assert!(
+                                status.success(),
+                                "sibling spawn of {program} exited with {status}"
+                            );
+                            spawns.fetch_add(1, Ordering::Relaxed);
+                        }
+                    })
                 })
-            })
-            .collect();
-        let _spawners = Spawners { stop, threads };
+                .collect();
+        let spawners = Spawners {
+            stop,
+            spawns,
+            threads,
+        };
 
         let (send, _receive) = mpsc::channel();
         let mut server = Server::bind(0, |_| Arc::new(Echo(Mutex::new(send.clone())))).unwrap();
@@ -749,5 +783,9 @@ mod tests {
             assert_eq!(server.port(), port);
         }
         server.stop();
+        assert!(
+            spawners.finish() > 0,
+            "sibling threads must spawn child processes during the rebind loop"
+        );
     }
 }

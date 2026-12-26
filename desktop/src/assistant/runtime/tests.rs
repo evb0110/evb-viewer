@@ -730,10 +730,20 @@ fn rebind_retry_applies_only_to_the_port_just_closed() {
 fn external_mcp_rebinds_after_close_while_sibling_threads_spawn_processes(
     cx: &mut gpui::TestAppContext,
 ) {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     struct Spawners {
         stop: Arc<AtomicBool>,
+        spawns: Arc<AtomicUsize>,
         threads: Vec<std::thread::JoinHandle<()>>,
+    }
+    impl Spawners {
+        fn finish(mut self) -> usize {
+            self.stop.store(true, Ordering::SeqCst);
+            for handle in self.threads.drain(..) {
+                handle.join().expect("sibling spawner thread panicked");
+            }
+            self.spawns.load(Ordering::SeqCst)
+        }
     }
     impl Drop for Spawners {
         fn drop(&mut self) {
@@ -760,18 +770,40 @@ fn external_mcp_rebinds_after_close_while_sibling_threads_spawn_processes(
     cx.run_until_parked();
     assert!(serves_http(port));
 
+    // macOS installs `true` at `/usr/bin/true`, Linux at `/bin/true` or `/usr/bin/true`;
+    // picking the existing absolute path also stays independent of the app's empty PATH.
+    let program = ["/usr/bin/true", "/bin/true"]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).is_file())
+        .expect("neither /usr/bin/true nor /bin/true exists");
     let stop = Arc::new(AtomicBool::new(false));
+    let spawns = Arc::new(AtomicUsize::new(0));
     let threads = (0..8)
         .map(|_| {
             let stop = stop.clone();
+            let spawns = spawns.clone();
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
-                    let _ = std::process::Command::new("/bin/true").status();
+                    let status =
+                        std::process::Command::new(program)
+                            .status()
+                            .unwrap_or_else(|error| {
+                                panic!("sibling spawn of {program} failed: {error}")
+                            });
+                    assert!(
+                        status.success(),
+                        "sibling spawn of {program} exited with {status}"
+                    );
+                    spawns.fetch_add(1, Ordering::Relaxed);
                 }
             })
         })
         .collect();
-    let _spawners = Spawners { stop, threads };
+    let spawners = Spawners {
+        stop,
+        spawns,
+        threads,
+    };
 
     for round in 0..40 {
         cx.update(|cx| {
@@ -797,4 +829,8 @@ fn external_mcp_rebinds_after_close_while_sibling_threads_spawn_processes(
         assert!(serves_http(port), "server not serving on round {round}");
     }
     cx.update(shutdown);
+    assert!(
+        spawners.finish() > 0,
+        "sibling threads must spawn child processes during the rebind loop"
+    );
 }
