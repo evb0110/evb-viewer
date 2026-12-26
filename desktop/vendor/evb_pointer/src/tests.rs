@@ -84,14 +84,20 @@ fn a_frame_log_holds_the_scroll_alone_and_only_once_started() {
         placing: 0.002,
         missing: 3,
     };
+    let limits = frames::Limits {
+        low_power: false,
+        hot: false,
+        active: true,
+        scale: 2.,
+    };
     let one = || {
-        wheel(now(), || applied([0., 7.]));
+        wheel(now(), || applied([0., 7.], true));
         frame(
             || Some(tick),
             || {
                 frames::view(view);
-                frames::painting();
-                frames::painting();
+                frames::painting(|| limits);
+                frames::painting(|| panic!("only the first paint supplies frame limits"));
                 frames::uploads(1);
                 frames::uploads(2);
                 frames::sending();
@@ -117,6 +123,8 @@ fn a_frame_log_holds_the_scroll_alone_and_only_once_started() {
         panic!("one event, its frame and its display");
     };
     assert_eq!(event.applied, [0., 7.]);
+    assert!(event.stepped);
+    assert_eq!(drawn.limits, Some(limits));
     assert!(before <= event.stamped && event.stamped <= event.arrived);
     assert_eq!((drawn.id, drawn.tick), (id, Some(tick)));
     assert_eq!((drawn.view, drawn.waited), (Some(view), Some(0.001)));
