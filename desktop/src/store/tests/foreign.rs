@@ -1598,7 +1598,7 @@ fn a_damaged_or_doubtful_record_of_a_save_ends_no_other() {
         ("no draft", r#"{"1": {}}"#.to_owned(), None, false),
         (
             "two spellings",
-            whole("later").replace("1", "01"),
+            whole("later").replacen(r#""1":"#, r#""01":"#, 1),
             None,
             false,
         ),
@@ -1621,10 +1621,10 @@ fn a_damaged_or_doubtful_record_of_a_save_ends_no_other() {
         doc.set_drafts(None, Some(draft("before")), DraftGuard::default())
             .unwrap();
         fs::write(doc.path("drafts-meanwhile-1.json"), combined).unwrap();
-        // The app also died in an append, over a later revision than two files of one Save name.
-        if case == "cut" {
-            append(&mut doc, EDIT_A);
-            let file = doc.path(&doc.state().current.unwrap().file);
+        // An unfinished append must also stay untouched. Keep the good draft on revision 1.
+        if !opens && single.is_none() {
+            let current = doc.materialize(false).unwrap().unwrap();
+            let file = doc.path(&current.file);
             let mut bytes = fs::read(&file).unwrap();
             bytes.extend_from_slice(b"not committed");
             fs::write(&file, bytes).unwrap();

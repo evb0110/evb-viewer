@@ -5106,16 +5106,18 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                         continue;
                     }
                     let directory = DocumentDirectory::open(&folder, &directory).unwrap();
-                    let left: Vec<_> = fs::read_dir(directory.path(""))
-                        .unwrap()
-                        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-                        .filter(|name| name.starts_with("drafts-"))
-                        .collect();
+                    let path = directory.path("");
                     let (mut edits, open) =
                         PilotEdit::recover(source.clone(), &folder, directory, "tab", |page| {
                             pages.get(page as usize).copied()
                         })
                         .unwrap();
+                    // Only a successful replay can retire the previous drafts and the Save record.
+                    let left: Vec<_> = fs::read_dir(path)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                        .filter(|name| name.starts_with("drafts-"))
+                        .collect();
                     runs += 1;
                     let found = open.get("tab").map(|note| note.text.clone());
                     if found.as_deref() != Some(&wanted) || left.len() != 1 {
