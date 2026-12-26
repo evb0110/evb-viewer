@@ -218,6 +218,7 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:rectangle-bold" => include_bytes!("../../assets/phosphor/rectangle-bold.svg"),
         "ph:rows-fill" => include_bytes!("../../assets/phosphor/rows-fill.svg"),
         "ph:scan-fill" => include_bytes!("../../assets/phosphor/scan-fill.svg"),
+        "ph:scissors-fill" => include_bytes!("../../assets/phosphor/scissors-fill.svg"),
         "ph:scroll-fill" => include_bytes!("../../assets/phosphor/scroll-fill.svg"),
         "ph:selection-plus-bold" => include_bytes!("../../assets/phosphor/selection-plus-bold.svg"),
         "ph:sidebar-simple-fill" => include_bytes!("../../assets/phosphor/sidebar-simple-fill.svg"),
@@ -229,6 +230,7 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:text-align-center-bold" => {
             include_bytes!("../../assets/phosphor/text-align-center-bold.svg")
         }
+        "ph:text-columns-bold" => include_bytes!("../../assets/phosphor/text-columns-bold.svg"),
         "ph:text-strikethrough-bold" => {
             include_bytes!("../../assets/phosphor/text-strikethrough-bold.svg")
         }
@@ -291,6 +293,7 @@ pub fn on(name: &'static str) -> &'static str {
         "ph:rectangle" => "ph:rectangle-bold",
         "ph:rows" => "ph:rows-fill",
         "ph:scan" => "ph:scan-fill",
+        "ph:scissors" => "ph:scissors-fill",
         "ph:scroll" => "ph:scroll-fill",
         "ph:selection-plus" => "ph:selection-plus-bold",
         "ph:sidebar-simple" => "ph:sidebar-simple-fill",
@@ -298,6 +301,7 @@ pub fn on(name: &'static str) -> &'static str {
         "ph:square-split-horizontal" => "ph:square-split-horizontal-fill",
         "ph:text-aa" => "ph:text-aa-bold",
         "ph:text-align-center" => "ph:text-align-center-bold",
+        "ph:text-columns" => "ph:text-columns-bold",
         "ph:text-strikethrough" => "ph:text-strikethrough-bold",
         "ph:text-t" => "ph:text-t-bold",
         "ph:text-underline" => "ph:text-underline-bold",

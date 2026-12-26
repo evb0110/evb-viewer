@@ -42,6 +42,7 @@ pub(super) struct AnnotationRemovedNotice {
 
 #[cfg(test)]
 mod a11y_tests;
+mod agent_save;
 mod combine;
 mod crop;
 mod equalize;
@@ -56,6 +57,7 @@ mod status_bar;
 mod stop_ocr;
 mod task_manager_page;
 mod view;
+pub(crate) use agent_save::AgentSaveAnswer;
 pub(super) use stop_ocr::AfterOcr;
 
 /// Stable's Annotate dropdown, also reachable through More when the toolbar folds.
@@ -173,6 +175,8 @@ enum Panel {
     Password(protected::PasswordDialog),
     /// M18: a Save of a protected PDF writes it without the protection.
     Unprotected(protected::UnprotectedDialog),
+    /// The Assistant wants to save over the file without pages it removed.
+    AgentSave(agent_save::AgentSaveDialog),
     /// A14 (M18): Optimize PDF.
     Optimize(Box<optimize::OptimizeDialog>),
     /// Searchable "More tools" directory sheet (`CompactTaskMenu.vue`).
@@ -381,6 +385,7 @@ impl Controls {
             Panel::Optimize(_) => "optimize",
             Panel::MoreTools(_) => "more-tools",
             Panel::ConfirmClose { .. } => "confirm-close",
+            Panel::AgentSave(_) => "assistant-save",
             Panel::StopOcr(_) => "stop-ocr",
             _ => "other",
         })
@@ -1162,17 +1167,17 @@ impl Viewer {
             || match &dialog.panel {
                 Panel::ConfirmClose { .. } => true,
                 Panel::Updates { .. } => update::held(cx),
-                Panel::Ocr(_) => self
-                    .shared()
-                    .is_some_and(|shared| shared.read(cx).ocr.active()),
                 Panel::Equalize(equalize) => equalize.is_running(),
                 Panel::Optimize(optimize) => optimize.working(),
                 Panel::Password(password) => password.checking,
-                Panel::ClearRecent
+                // A run goes on without its dialog, and the question of the close names it.
+                Panel::Ocr(_)
+                | Panel::ClearRecent
                 | Panel::Crop(_)
                 | Panel::Output(_)
                 | Panel::PrintConfirm { .. }
                 | Panel::Unprotected(_)
+                | Panel::AgentSave(_)
                 | Panel::StopOcr(_)
                 | Panel::MoreTools(_) => false,
             }
@@ -1266,6 +1271,8 @@ impl Viewer {
                     command,
                     update::Command::Defer
                         | update::Command::Download
+                        | update::Command::DownloadForMe
+                        | update::Command::DownloadForAdministrator
                         | update::Command::DownloadPage
                         | update::Command::Install
                 ) {
@@ -2195,6 +2202,7 @@ impl Viewer {
             Panel::Output(dialog) => ("output", dialog.ids()),
             Panel::Password(_) => ("password", self.password_rows(cx)),
             Panel::Unprotected(_) => ("unprotected", self.unprotected_rows()),
+            Panel::AgentSave(_) => ("assistant-save", vec!["cancel".into(), "save".into()]),
             Panel::Optimize(_) => ("optimize", self.optimize_rows()),
             Panel::MoreTools(sheet) => ("more-tools", sheet.row_ids()),
             Panel::ConfirmClose { .. } => ("confirm-close", Vec::new()),
@@ -2785,13 +2793,13 @@ impl Viewer {
             RotatePagesClockwise | RotatePagesCounterclockwise => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 if !targets.pages.is_empty() {
-                    self.rotate_pages(action == RotatePagesClockwise, targets, cx);
+                    self.rotate_pages(action == RotatePagesClockwise, targets, None, cx);
                 }
             }
             DeletePages => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 if !targets.pages.is_empty() {
-                    self.delete_pages(targets, cx);
+                    self.delete_pages(targets, None, cx);
                 }
             }
             ExtractPages => {
@@ -2814,6 +2822,7 @@ impl Viewer {
                     self.pages().len() as u32,
                     false,
                     self.shown_generation(),
+                    None,
                     cx,
                 ),
             },
@@ -2899,6 +2908,7 @@ impl Viewer {
             Panel::Equalize(_) => return,
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
+            Panel::AgentSave(_) => return self.agent_save_row(index, window, cx),
             Panel::StopOcr(_) if index == 1 => return self.stop_ocr_and_go_on(window, cx),
             Panel::StopOcr(_) => return self.dismiss(window, cx),
             Panel::Optimize(_) => return self.optimize_row(index, window, cx),
@@ -2969,7 +2979,7 @@ impl Viewer {
         if let Some(dialog) = &mut self.controls.dialog {
             let len = match &dialog.panel {
                 Panel::Updates { .. } => return self.updates_key(event, window, cx),
-                Panel::ClearRecent | Panel::StopOcr(_) => 2,
+                Panel::ClearRecent | Panel::AgentSave(_) | Panel::StopOcr(_) => 2,
                 Panel::PrintConfirm { .. } => return self.print_confirm_key(event, window, cx),
                 Panel::ConfirmClose { changes, .. } if changes.only_jobs() => 2,
                 Panel::ConfirmClose { .. } => 3,

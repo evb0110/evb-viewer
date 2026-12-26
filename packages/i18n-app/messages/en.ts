@@ -1550,12 +1550,12 @@ export default {
         taskManager: 'Task Manager',
         showLog: 'Show Log',
         saveLog: 'Save Log…',
-        logFileName: 'EVB Viewer Next log',
+        logFileName: '{app} log',
         guide: 'EVB Viewer Guide',
         reportProblem: 'Report a Problem…',
         troubleshooting: 'Troubleshooting',
         services: 'Services',
-        hideApp: 'Hide EVB Viewer Next',
+        hideApp: 'Hide {app}',
         hideOthers: 'Hide Others',
         showAll: 'Show All',
         zoomWindow: 'Zoom',
@@ -1583,11 +1583,11 @@ export default {
         defaultViewer: {
             title: 'Default Viewer',
             message: 'Would you like to set EVB Viewer as the default application for PDF and DjVu files?',
-            messageNext: 'Would you like to set EVB Viewer Next as the default application for PDF and DjVu files?',
+            messageNext: 'Would you like to set {app} as the default application for PDF and DjVu files?',
             setDefault: 'Set as Default',
             notNow: 'Not Now',
             dontAskAgain: "Don't Ask Again",
-            setFailed: 'Could not set EVB Viewer Next as the default app.',
+            setFailed: 'Could not set {app} as the default app.',
             instructionsTitle: 'How to Set as Default',
             instructionsMac:
                 '1. Right-click any PDF file in Finder\n2. Select "Get Info"\n3. Under "Open with", select EVB Viewer\n4. Click "Change All"\n\nRepeat for .djvu files if needed.',
@@ -2270,8 +2270,8 @@ export default {
         language: 'Language',
         systemTitleBar: 'Use the system title bar for new windows',
         defaultViewer: 'Default App',
-        defaultViewerDescription: 'Open PDF and DjVu files in EVB Viewer Next by default.',
-        defaultViewerAlreadyDefault: 'EVB Viewer Next is your default app for PDF and DjVu.',
+        defaultViewerDescription: 'Open PDF and DjVu files in {app} by default.',
+        defaultViewerAlreadyDefault: '{app} is your default app for PDF and DjVu.',
         uiScale: 'Interface Size',
         uiScaleDescription: 'Auto adjusts on Windows displays scaled above 100%. Pick a preset to override.',
         uiScaleAuto: 'Auto',
@@ -2338,6 +2338,9 @@ export default {
         agentMcpStatusServerStopped: 'The local MCP server is not running.',
         agentMcpStatusStarting: 'Checking status',
         agentMcpStatusError: 'Status unavailable',
+        agentMcpEntryLeft: 'External MCP is off, but its entry is still in the Codex settings: {error}',
+        agentMcpEntryKept:
+            'External MCP is off, but the entry “{name}” in the Codex settings is not as EVB Viewer made it, so it is still there.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Codex auto setup',
@@ -2395,7 +2398,8 @@ export default {
         downloadFailed: 'The update could not be downloaded, but your current version keeps working: try again in a few minutes.',
         downloadStorageFailed:
             'The update could not be saved, but your current version keeps working: free up some disk space and try again.',
-        installFailed: 'The update could not be installed. Download the release manually.',
+        installFailed:
+            'The update could not be installed, but your current version keeps working. Check for updates and try again. If that fails too, install the version from the website yourself.',
         installNotConfirmed:
             'A different version started after the update was requested. Installation has not been confirmed. Try updating again or download the release manually.',
         installPermissionDenied:
@@ -2405,12 +2409,38 @@ export default {
             'The update was not installed because the password was not accepted or its dialog was closed. Your current version keeps working: try again, or download the version and install it yourself.',
         noPasswordDialog:
             'This system has no dialog that could ask for the administrator password, but your current version keeps working: download the new version and install it yourself.',
+        stillInstalling:
+            'The last update is not finished: your system is still installing it. Wait a few minutes, then open the app again. If this does not end, restart the computer.',
+        installIncomplete:
+            'The update stopped halfway, so the app may not open any more. If the disk is full, free up some space. Then open a terminal and run “sudo dpkg --configure -a”. If the app still does not open, install it again from the website.',
+        setupIncomplete:
+            'The last update was not finished. Your documents are safe. Download the setup from the website and run it to finish the update.',
         packagesBusy:
             'Another program is installing software right now, but your current version keeps working: try again in a few minutes, or download the version and install it yourself.',
         dependenciesMissing:
             'The system could not provide the packages this update needs, but your current version keeps working: update your system and try again, or download the version and install it yourself.',
         installNeedsAdministrator:
             'Only an administrator can change the app in this folder, but your current version keeps working: ask an administrator to install the update, or download the new version and put it in the Applications folder inside your home folder, where it can update itself.',
+        installForMeDescription:
+            'The app in this folder can only be changed by an administrator, but your current version keeps working. You can install the update only for yourself, without a password: it goes to the Applications folder inside your home folder and updates itself there. The Dock icon and the default app for PDF files may still open the old copy.',
+        installForEveryoneDescription: 'With the name and password of an administrator you can replace the app for everyone instead.',
+        installInFolderDescription:
+            'To update the app for everyone, an administrator has to put the new version into this folder: {folder}',
+        imageNotOpened:
+            'The disk image with the new version did not open, so nothing was installed and your current version keeps working: check for updates and try again. If that does not help, open the image yourself. The details say where it is.',
+        installForMeAction: 'Install only for me',
+        installWithAdministratorAction: 'Install with an administrator',
+        administratorReadyDescription:
+            'The app closes, your work is kept, and a window with version {version} opens. Drag the app onto the Applications folder and choose “Replace”. Your Mac then asks for the name and password of an administrator. Open the app again when it is done.',
+        quitAndOpenAction: 'Quit and open',
+        newerCopyTitle: 'A newer version is installed for you',
+        newerCopyDescription:
+            'Version {version} is in the Applications folder inside your home folder. Your open documents and unsaved changes come along.',
+        openNewerCopyAction: 'Open it',
+        copyNotStartedTitle: 'The newer version did not start',
+        copyNotStartedDescription:
+            'Your newer version {version} was opened, but it did not get as far as showing a page. Your current version keeps working: open the newer one again, or download a version and install it yourself. The newer one is in this folder: {folder}',
+        openAgainAction: 'Open it again',
         installNeedsAdministratorWindows:
             'Only an administrator can change this app, but your current version keeps working: ask an administrator to install the update, or download the new version and install it only for yourself.',
         installMisplaced:
@@ -2418,7 +2448,7 @@ export default {
         installUpdateFolder:
             'EVB Viewer may not write to the folder where it keeps updates, but your current version keeps working: ask an administrator to give you access to that folder, or download the new version and install it yourself.',
         installStillRunning:
-            'The app had not closed completely, so the update was not installed, but your current version keeps working: try again, and restart your computer if it happens again.',
+            'Another program was still using the app’s files, so the update was not installed, but your current version keeps working: close programs that work with EVB Viewer, such as an AI assistant, then try again.',
         installUnverified:
             'The update could not be verified, so it was not installed, but your current version keeps working: check for updates again.',
         installChanged:
@@ -2431,7 +2461,7 @@ export default {
             'An earlier update was not finished, but your current version keeps working: quit the app, open it again and check for updates.',
         installRestartComputer: 'The update is only complete after a restart: restart your computer, then open the app again.',
         installSuppressed:
-            'This version could not be installed several times, but your current version keeps working: wait for the next version.',
+            'Several attempts to install this version failed, but your current version keeps working: wait for the next version.',
         installPreparationFailed: 'The update could not be prepared for installation. Try again later.',
         storeUpdates: 'Updates for this build are delivered by Microsoft Store.',
         signedBuildRequired: 'Updates require a signed packaged build.',
@@ -2570,6 +2600,7 @@ export default {
             applyingOperation: 'An operation is still applying changes. Save again in a moment.',
             signedOriginal: 'That file is a signed original. Choose another name.',
             incompleteOriginal: 'That file is damaged and may still hold pages that are missing here. Choose another name.',
+            nameTaken: 'A file with this name is already there. Choose another name.',
             reservedTarget: 'The file cannot be saved there. Choose another folder.',
             chooseName: 'Choose a new file name to save a copy.',
             noPendingEdits: 'There are no pending edits to save.',
@@ -2598,6 +2629,10 @@ export default {
             fileBusy:
                 'The file is in use by another program, so it could not be written. Close that program and try again, or choose Save As to save your changes elsewhere.',
             diskFull: 'The disk is full. Free up space or use Save As on another disk.',
+            appDiskFull:
+                'The disk with the app’s own data is full, so the app cannot save or protect your edits. Keep the document open, free up space on the disk with this folder, then try again: {path}',
+            temporaryDiskFull:
+                'The disk with the app’s temporary files is full, so this Save could not be finished. Your file is unchanged and your edits are still open. Free up space on the disk with this folder, then save again: {path}',
             writeFailed: 'The file could not be written. Check write permissions and free disk space, or use Save As elsewhere.',
             tooLarge: 'This PDF is too large for EVB Viewer to write.',
             fileChanged: 'The file changed on disk since you opened it. Use Save As to keep both versions.',
@@ -2614,6 +2649,11 @@ export default {
             unencryptedDontShowAgain: 'Do not ask again',
             unencryptedContinue: 'Save Without Password',
             unencryptedSaveCopy: 'Save a Copy…',
+            assistantRemovedTitle: 'Save without the removed pages?',
+            assistantRemovedDescription: plural({
+                one: 'The Assistant removed {count} page from this document since the last Save. If you save now, that page is gone from the file too. If you cancel, the file and your unsaved changes stay as they are.',
+                other: 'The Assistant removed {count} pages from this document since the last Save. If you save now, those pages are gone from the file too. If you cancel, the file and your unsaved changes stay as they are.',
+            }),
         },
         export: {
             documentChanged: 'The document changed before export. Nothing was written. Reopen it and try again.',
@@ -2621,6 +2661,7 @@ export default {
             multiPageTiff: 'Could not export the TIFF',
             alreadyRunning: 'An export is already running',
             permissionDenied: 'EVB Viewer was not allowed to write in that folder. Choose another folder or check its permissions.',
+            whiteboardName: 'Names like this are kept for whiteboards. Choose a different name.',
             fileBusy: 'A file in that folder is in use by another program. Close that program and export again.',
             diskFull: 'The disk is full. Free up space or export to another disk.',
             writeFailed: 'The files could not be written. Check the folder and the free disk space, then export again.',
@@ -2703,6 +2744,7 @@ export default {
         },
         annotation: {
             gone: 'That annotation is no longer here.',
+            lockedNote: 'This comment is locked in the file. It can be read here, but not changed.',
             readOnlyLabel: 'This text box’s border style cannot be edited here. Its original appearance is kept.',
             enterText: 'Enter text for this text box.',
             textBoxMoved: 'The text box moved. Your draft was kept.',
@@ -2746,6 +2788,11 @@ export default {
             convert: 'Conversion failed',
         },
         workspace: {
+            openTabsTitle: 'The open tabs could not be recorded',
+            openTabsDiskFull:
+                'Your documents and their edits are safe. The app could not write down which tabs are open or your latest settings, because the disk with its own data is full. Free up space on the disk with this folder and quit again. If you quit now, your tabs may not reopen next time: {path}',
+            openTabsNotWritten:
+                'Your documents and their edits are safe. The app could not write down which tabs are open or your latest settings. Try to quit again. If you quit now, your tabs may not reopen next time.',
             recoveryNoteTooLong: 'The open note is too long to recover.',
             recoveryProtectionHint: 'Save {fileName} to protect its latest edits. A recovery copy could not be made.',
             revealInFolderFailed: 'Could not show the file in its folder.',
@@ -2762,6 +2809,8 @@ export default {
             sessionRestoreDescription: 'The tabs from your last session could not be reopened. Their recovery data was kept.',
             hearNoMore: 'Do not tell me again',
             documentLeftOut: 'One document from an earlier session could not be brought over. Its files are kept in {path}.',
+            documentExposed:
+                'One document from an earlier session could not be brought over. Its files are in {path}. Do not start an older version of EVB Viewer until these files are moved to another folder, because it would delete them.',
             changesLeftOut: 'Some unsaved changes could not be read. The others are open, and a full copy is kept in {path}.',
             windowLeftOut: 'The tabs of one earlier window could not be reopened. Their record is kept in {path}.',
             storeLeftOut: 'Some work from an earlier session is in another folder. The app did not open it. It is kept in {path}.',
@@ -2780,7 +2829,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} is damaged or incomplete. A repaired copy is open, and pages may be missing from it. Save it under a new name; the original file stays as it is.',
             documentNotReopenedDescription:
-                '{fileName} stopped the viewer while it was opening, so it was not reopened. You can open it again from Recent Files.',
+                'The viewer stopped while {fileName} was opening, so it was not reopened. You can open it again from Recent Files.',
             unsavedWorkKeptDescription:
                 'The unsaved changes to {fileName} could not be opened. They were not deleted. They are kept in {path}, and the app tries again at the next start.',
             openedAsLastSaved: 'The document opened as last saved.',
@@ -2797,6 +2846,10 @@ export default {
         settings: {
             load: 'Could not load the settings',
             save: 'Settings could not be written to storage. Try again.',
+            refusalNotKeptTitle: 'A privacy choice is not saved',
+            refusalNotKept:
+                'You turned off error reports, the usage count or External MCP, but this could not be saved. At the next start it may be on again. Check write permissions and free disk space, then try again.',
+            quitAnyway: 'Quit anyway',
             storageFull: 'Storage is full. Free some space and try again.',
             storageUnavailable: 'Access to storage is blocked. Allow access and try again.',
             recovered:

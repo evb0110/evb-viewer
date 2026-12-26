@@ -130,8 +130,9 @@ impl SystemColors {
         // Inside a row that shows one of those itself.
         let (row_pointed, row_pressed) = (self.tint(0.2), self.tint(0.28));
         let (hover, selected, strong) = (self.tint(0.08), self.tint(0.12), self.tint(0.3));
-        // A person may choose a highlight that only works as a fill. It is also an ink here.
-        let (accent, on_accent) = if ratio(self.highlight, selected) >= 4.5 {
+        // A person may choose a highlight that only works as a fill. It is also an ink here,
+        // including over the strongest state fill (`pressed`).
+        let (accent, on_accent) = if ratio(self.highlight, pressed) >= 4.5 {
             (self.highlight, ink_on(self.highlight, self.highlight_text))
         } else {
             (text, ink_on(text, window))
