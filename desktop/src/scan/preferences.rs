@@ -240,10 +240,10 @@ fn load_locked(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
     match decode(&bytes) {
         Some(saved) => Ok(saved),
         None => {
-            let _ = std::fs::rename(
+            std::fs::rename(
                 &file,
                 PathBuf::from(format!("{}.{now_ms:.0}.corrupt", file.display())),
-            );
+            )?;
             PENDING_RESETS
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
@@ -1163,6 +1163,32 @@ mod tests {
         assert!(take_reset(&dir));
         assert!(!take_reset(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_move_aside_keeps_the_damaged_settings_and_refuses_the_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let bytes = b"{ damaged";
+        std::fs::write(path(profile), bytes).unwrap();
+        // A file cannot replace a directory on any platform.
+        let backup = profile.join(format!("{FILE_NAME}.7.corrupt"));
+        std::fs::create_dir(&backup).unwrap();
+        let patch = GeneralPatch {
+            thickness: Some(3),
+            ..Default::default()
+        };
+        assert!(load(profile, 7.).is_err());
+        assert!(update_patch(profile, &patch, 7.).is_err());
+        assert_eq!(std::fs::read(path(profile)).unwrap(), bytes);
+        assert!(!take_reset(profile));
+
+        std::fs::remove_dir(&backup).unwrap();
+        update_patch(profile, &patch, 7.).unwrap();
+        assert_eq!(std::fs::read(&backup).unwrap(), bytes);
+        assert_eq!(load(profile, 8.).unwrap().preferences.thickness, 3);
+        assert!(take_reset(profile));
+        assert!(!take_reset(profile));
     }
 
     #[test]
