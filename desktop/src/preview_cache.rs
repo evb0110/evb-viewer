@@ -12,6 +12,8 @@ use crate::store::fsio;
 use image::codecs::jpeg::JpegEncoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(test)]
+use std::{cell::Cell, sync::atomic::AtomicUsize};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
@@ -70,6 +72,8 @@ pub(crate) struct DocCache {
     dir: Option<PathBuf>,
     max_bytes: u64,
     stored_bytes: Arc<AtomicU64>,
+    #[cfg(test)]
+    disk_reads: Arc<AtomicUsize>,
 }
 
 impl DocCache {
@@ -79,6 +83,8 @@ impl DocCache {
             dir: None,
             max_bytes: MAX_IN_MEMORY_BYTES as u64,
             stored_bytes: Arc::default(),
+            #[cfg(test)]
+            disk_reads: Arc::default(),
         }
     }
 
@@ -137,9 +143,16 @@ impl DocCache {
 
     /// Reads and decodes one cached page JPEG into GPUI BGRA8 pixel bytes.
     pub(crate) fn read_page_bgra(&self, page: u32) -> io::Result<(u32, u32, Vec<u8>)> {
+        #[cfg(test)]
+        self.disk_reads.fetch_add(1, Ordering::Relaxed);
         let dir = self.dir.as_ref().ok_or(io::ErrorKind::NotFound)?;
         let bytes = fs::read(page_path(dir, page))?;
         decode_jpeg_to_bgra(&bytes).ok_or_else(|| io::Error::other("corrupt preview JPEG"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disk_reads_for_test(&self) -> usize {
+        self.disk_reads.load(Ordering::Relaxed)
     }
 }
 
@@ -264,6 +277,8 @@ pub(crate) fn open_document_with_hash(
             dir: Some(dir),
             max_bytes: MAX_TOTAL_BYTES,
             stored_bytes: Arc::new(AtomicU64::new(initial_bytes)),
+            #[cfg(test)]
+            disk_reads: Arc::default(),
         },
         pages,
         jpegs,
@@ -524,8 +539,29 @@ pub(crate) fn encode_bgra_to_jpeg(bgra: &[u8], width: u32, height: u32) -> Optio
     Some(out)
 }
 
+/// Reads a cached JPEG's pixel dimensions from its header without decoding pixels.
+pub(crate) fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let (width, height) =
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg)
+            .into_dimensions()
+            .ok()?;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+#[cfg(test)]
+thread_local! {
+    static JPEG_DECODE_COUNT: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_jpeg_decode_count_for_test() -> usize {
+    JPEG_DECODE_COUNT.with(|count| count.replace(0))
+}
+
 /// Decodes a cached JPEG directly to GPUI BGRA8 pixel bytes.
 pub(crate) fn decode_jpeg_to_bgra(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    #[cfg(test)]
+    JPEG_DECODE_COUNT.with(|count| count.set(count.get() + 1));
     let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).ok()?;
     let rgba = img.to_rgba8();
     let (width, height) = rgba.dimensions();
