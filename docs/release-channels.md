@@ -326,8 +326,9 @@ A Mac-only build (`platforms=mac`) publishes on evidence from its exact commit:
 - `Start, open and save in the signed Nightly` is green. It runs in
   `release.yml` after the draft, on a clean hosted Mac. If it fails by chance,
   rerun it with `gh run rerun <run-id> --failed`.
-- No save or recovery test has failed on any system, no save lane is red, and no
-  desktop test program crashed.
+- No save or recovery test has failed on any system and no save lane is red. A
+  desktop or Rust lane also blocks when its tests crashed or its log counts more
+  failures than it names.
 
 Every other red or missing lane, including all of push CI, goes into the release
 notes under "Failed on this commit" or "Not run on this commit".
