@@ -4,6 +4,7 @@
 //! a hidden tab or a window that draws no frames therefore samples nothing.
 
 use super::{Viewer, settings_page};
+use crate::ui::ControlStates as _;
 use crate::{
     assistant, jobs,
     ledger::{host_available_memory, host_memory},
@@ -776,7 +777,7 @@ impl Viewer {
             .flex()
             .items_center()
             .gap(s(6.0))
-            .hover(move |st| st.bg(theme.hover))
+            .control_states(theme.raised, false)
             .child(svg().path("ph:trash").size(s(14.0)).text_color(theme.muted))
             .child(free_label)
             .on_click(cx.listener(|viewer, _, _, cx| {
@@ -1069,15 +1070,15 @@ impl Viewer {
                             .items_center()
                             .justify_center()
                             .when(enabled, |b| {
-                                b.hover(move |st| {
-                                    if is_restart {
-                                        st.bg(theme.row_action_hover).border_color(theme.primary)
-                                    } else {
+                                if is_restart {
+                                    b.control_states(theme.row, false)
+                                } else {
+                                    b.hover(move |st| {
                                         st.bg(danger_bg)
                                             .border_color(theme.error)
                                             .text_color(theme.error)
-                                    }
-                                })
+                                    })
+                                }
                             })
                             .child(btn_label)
                             .app_tooltip(SharedString::from(tip), "");
@@ -1127,8 +1128,7 @@ impl Viewer {
                     .when(display_idx > 0, |el| {
                         el.border_t_1().border_color(theme.border)
                     })
-                    .when(is_selected, |el| el.bg(theme.selected))
-                    .hover(move |st| st.bg(theme.hover))
+                    .control_states(theme.raised, is_selected)
                     .on_click(cx.listener(move |viewer, _, _, cx| {
                         if let Some(page) = viewer.controls.task_manager_page.as_mut() {
                             page.selected_row = Some(select_id.clone());
@@ -1448,7 +1448,7 @@ impl Viewer {
             .text_color(theme.primary)
             .px(s(4.0))
             .rounded(s(3.0))
-            .hover(move |st| st.bg(theme.hover))
+            .control_states(theme.raised, false)
             .child(text(cx, "taskManager.openSettings"))
             .on_click(cx.listener(|_, _, _, cx| {
                 cx.emit(super::super::TabEvent::Workspace(Action::Reader(

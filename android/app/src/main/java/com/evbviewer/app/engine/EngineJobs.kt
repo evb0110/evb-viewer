@@ -46,6 +46,8 @@ internal class EngineJobs(
     private val availableMemoryBytes: () -> Long,
     private val model: (String) -> File,
 ) {
+    // Inside jobs so the foreground status check still starts the service for pending disposal.
+    private val disposal = root.resolve(".discarded")
     private var state: JSONObject? = null
     private var activeAttempt = 0L
     private val id get() = state?.getString("id")
@@ -79,10 +81,12 @@ internal class EngineJobs(
     }
 
     @Synchronized fun recover() {
+        // Only an atomic move here authorizes cleanup. An interrupted delete stays here for the next start.
+        disposal.deleteRecursively()
         if (state != null) return
         // An unavailable manifest or result may be the last copy after input cleanup.
         // Order determines which job to offer first, never which directories to delete.
-        val dirs = root.listFiles().orEmpty().filter { it.isDirectory }
+        val dirs = root.listFiles().orEmpty().filter { it != disposal && it.isDirectory }
             .sortedByDescending { it.resolve("state.json").lastModified() }
         for (dir in dirs) {
             val job = try {
@@ -112,14 +116,12 @@ internal class EngineJobs(
         require(kind in JOB_KINDS)
         val count = job.getInt("count")
         require(count > 0 && (0 until count).all { staged.resolve("input-$it").length() > 0 })
+        // Keep incomplete jobs in staging, where the normal staging sweep can reclaim them.
+        val queued = JSONObject().put("id", key).put("kind", kind).put("phase", "queued")
+        staged.resolve("state.json").publish { it.write(queued.toString().toByteArray()) }
         root.mkdirs()
-        check(staged.renameTo(dir))
-        try {
-            save(JSONObject().put("id", key).put("kind", kind).put("phase", "queued"))
-        } catch (error: Exception) {
-            dir.deleteRecursively()
-            throw error
-        }
+        Files.move(staged.toPath(), dir.toPath(), ATOMIC_MOVE)
+        state = queued
     }
 
     @Synchronized fun resume(key: String) {
@@ -138,18 +140,19 @@ internal class EngineJobs(
 
     @Synchronized fun cancel(key: String): Boolean {
         if (key != id || phase !in setOf("running", "queued", "paused")) return false
-        val attempt = if (phase == "running") activeAttempt else 0L
-        activeAttempt = 0L
-        if (attempt > 0L) runtime.cancel(attempt)
         remove(key)
         return true
     }
 
     private fun remove(key: String) {
         val dir = root.jobDirectory(key)
-        check(dir.resolve("state.json").delete())
+        Files.createDirectories(disposal.toPath())
+        Files.move(dir.toPath(), disposal.jobDirectory(key).toPath(), ATOMIC_MOVE)
+        val attempt = activeAttempt
+        activeAttempt = 0L
         state = null
-        dir.deleteRecursively()
+        if (attempt > 0L) runtime.cancel(attempt)
+        disposal.deleteRecursively()
     }
 
     @Synchronized fun acknowledge(key: String) {
