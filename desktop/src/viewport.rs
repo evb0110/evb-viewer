@@ -9173,6 +9173,11 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let options = tab::tests::test_options();
+        let earlier = tempfile::tempdir().unwrap();
+        let file = earlier.path().join("earlier.pdf");
+        std::fs::write(&file, b"%PDF-1.4\n").unwrap();
+        let mut recent = crate::workspace::recent::Recent::load(None, false).unwrap();
+        assert!(recent.opened(&file).unwrap());
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
             crate::field::install(cx);
@@ -9181,7 +9186,7 @@ mod tests {
             crate::workspace::session::install(
                 None,
                 None,
-                crate::workspace::recent::Recent::load(None, false).unwrap(),
+                recent,
                 options.clone(),
                 (1000.0, 720.0),
                 cx,
@@ -9275,6 +9280,8 @@ mod tests {
             user_unit: 1.,
         };
         let options = tab::tests::test_options();
+        let mut recent = crate::workspace::recent::Recent::load(None, false).unwrap();
+        assert!(recent.opened(&path).unwrap());
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
             crate::field::install(cx);
@@ -9283,7 +9290,7 @@ mod tests {
             crate::workspace::session::install(
                 None,
                 None,
-                crate::workspace::recent::Recent::load(None, false).unwrap(),
+                recent,
                 options.clone(),
                 (1000.0, 720.0),
                 cx,

@@ -168,6 +168,7 @@ impl History {
         if rows.total < 1 {
             return None;
         }
+        let here = rows.clamp(here);
         let pending = self
             .rest
             .as_ref()
@@ -181,14 +182,27 @@ impl History {
     }
 
     pub fn can(&self, key: Option<u64>, step: Step, here: usize, rows: Rows) -> bool {
-        key.is_some() && self.key == key && self.peek(step, here, rows).is_some()
+        self.target(key, step, here, rows).is_some()
+    }
+
+    /// The page a step from `here` leads to.
+    pub fn target(&self, key: Option<u64>, step: Step, here: usize, rows: Rows) -> Option<usize> {
+        if key.is_none() || self.key != key {
+            return None;
+        }
+        let (rest, index) = self.peek(step, here, rows)?;
+        let anchor = match step {
+            Step::Back if rest => self.rest.as_ref()?,
+            Step::Back => &self.back[index],
+            Step::Forward => &self.forward[index],
+        };
+        Some(rows.clamp(anchor.page))
     }
 
     /// Moves one entry back or forward from `live`; returns where to go, clamped into the document.
     pub fn step(&mut self, key: u64, step: Step, live: Anchor, rows: Rows) -> Option<Anchor> {
         self.resolve(key);
-        let here = rows.clamp(live.page);
-        let (rest, index) = self.peek(step, here, rows)?;
+        let (rest, index) = self.peek(step, live.page, rows)?;
         let target = match (step, rest) {
             (Step::Back, true) => {
                 self.forward = vec![live];
@@ -332,6 +346,7 @@ mod tests {
         history.settle(1, at(11), single(80), Distance::Far);
         assert!(history.can(Some(1), Step::Back, 11, single(80)));
         assert!(!history.can(Some(2), Step::Back, 11, single(80)));
+        assert_eq!(history.target(Some(2), Step::Back, 11, single(80)), None);
         assert!(history.step(2, Step::Back, at(11), single(80)).is_none());
         assert!(
             !history.can(Some(1), Step::Back, 11, single(80)),
@@ -341,6 +356,7 @@ mod tests {
         let mut short = History::default();
         short.initial(3, at(70));
         short.settle(3, at(1), single(80), Distance::Far);
+        assert_eq!(short.target(Some(3), Step::Back, 1, single(5)), Some(5));
         assert_eq!(short.step(3, Step::Back, at(1), single(5)).unwrap().page, 5);
         let mut long = History::default();
         long.initial(4, at(1));

@@ -1846,7 +1846,17 @@ impl Viewer {
         self.tab.history.can(
             self.history_key(cx),
             step,
-            self.page,
+            self.live_anchor().page,
+            self.navigation_rows(),
+        )
+    }
+
+    /// The page Back leads to.
+    pub(super) fn back_target(&self, cx: &gpui::App) -> Option<usize> {
+        self.tab.history.target(
+            self.history_key(cx),
+            Step::Back,
+            self.live_anchor().page,
             self.navigation_rows(),
         )
     }
