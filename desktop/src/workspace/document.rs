@@ -35,6 +35,7 @@ mod ocr;
 mod pages;
 #[path = "document_protected.rs"]
 mod protected;
+pub(crate) use pages::EXTRACTION_WAIT;
 pub use pages::Forgotten;
 pub use protected::{find_prepared, prepared};
 #[path = "document_scan.rs"]
@@ -570,9 +571,9 @@ impl SharedDocument {
     }
 
     /// Whether `grant` names this document: the file it opened, even if renamed since, or the one it
-    /// saves to.
+    /// saves to. A file this app has just written is a new document.
     pub fn shows(&self, grant: &Grant) -> bool {
-        if !self.published_destination {
+        if !self.published_destination || grant.written().is_some() {
             return false;
         }
         match &self.grant {
@@ -600,6 +601,13 @@ impl SharedDocument {
     /// Where Save publishes: the destination once the store has one, else the file as opened.
     pub fn destination(&self) -> PathBuf {
         self.destination.clone()
+    }
+
+    /// As a Save leaves the document: no view has opened the file it wrote.
+    #[cfg(test)]
+    pub(crate) fn saved_for_test(&mut self) {
+        self.version = crate::store::witness::path_fact(&self.destination).unwrap();
+        self.grant = None;
     }
 
     /// The on-disk source, including a protected original that needs Save As.

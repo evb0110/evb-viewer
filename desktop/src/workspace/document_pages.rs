@@ -10,25 +10,52 @@ use crate::{
     history::pages::PageMap,
     jobs::{Stop, files},
     layout::PageBox,
-    output::pdf_copy::PdfCopy,
-    pilot_edit::{Commit, Committed, PageOp, Paged, PagesDone, StepDone, StepTicket},
+    output::pdf_copy::{PdfCopy, Written},
+    pilot_edit::{Commit, Committed, PageOp, PageProgress, Paged, PagesDone, StepDone, StepTicket},
     scan::review::Carried,
     workspace::close::{Job, JobKind},
 };
 use futures::future::{Either, select};
 use gpui::{Context, Task};
 use serde_json::json;
-use std::{
-    path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 /// How many page maps the document keeps for views that read its bytes later.
 const KEPT_MOVES: usize = 32;
 
 /// The longest that pages may take to be written into a file of their own.
 const EXTRACTION_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// How long a stopped extraction may take to say whether it had written its file.
+const EXTRACTION_ANSWER: Duration = Duration::from_secs(30);
+
+/// The longest that anybody waits for the worker of an extraction.
+pub(crate) const EXTRACTION_WAIT: Duration = EXTRACTION_LIMIT.saturating_add(EXTRACTION_ANSWER);
+
+/// What became of an extraction. The limit stops it, but only the worker knows whether its file was written
+/// by then.
+async fn extracted(
+    task: impl Future<Output = Result<Written, Error>> + Unpin,
+    stop: &Stop,
+    executor: &gpui::BackgroundExecutor,
+) -> Result<Written, Error> {
+    let task = match select(task, executor.timer(EXTRACTION_LIMIT)).await {
+        Either::Left((written, _)) => return written,
+        Either::Right((_, task)) => task,
+    };
+    stop.stop();
+    match select(task, executor.timer(EXTRACTION_ANSWER)).await {
+        Either::Left((Err(error), _)) if error.code == "cancelled" => {
+            Err(Error::new("extract", "The extraction took too long"))
+        }
+        Either::Left((written, _)) => written,
+        // A read or a write that hangs may never answer the stop.
+        Either::Right(_) => Err(Error::new(
+            "extract",
+            "The extraction took too long. It is not known whether the file was written.",
+        )
+        .with_reason(crate::engine::UserReason::PublicationUncertain)),
+    }
+}
 
 /// The page maps from a generation to the current one are no longer all kept: where its pages went is
 /// unknown.
@@ -213,8 +240,7 @@ impl SharedDocument {
         generation: u64,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<Paged, Error>>, Error> {
-        let never = Arc::new(AtomicBool::new(false));
-        self.run_pages_cancellable(op, pages, generation, never, |_, _| {}, cx)
+        self.run_pages_cancellable(op, pages, generation, Stop::default(), |_| {}, cx)
     }
 
     /// Starts `op` with live progress notifications and cooperative cancellation.
@@ -223,8 +249,8 @@ impl SharedDocument {
         op: PageOp,
         pages: Arc<[PageBox]>,
         generation: u64,
-        cancelled: Arc<AtomicBool>,
-        on_progress: impl FnMut(u32, u32) + Send + 'static,
+        stop: Stop,
+        on_progress: impl FnMut(PageProgress) + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<Paged, Error>>, Error> {
         self.current(generation)?;
@@ -257,7 +283,7 @@ impl SharedDocument {
         );
         cx.notify();
         let task = files::run(self.destination(), cx.background_executor(), move || {
-            ticket.run_cancellable(&cancelled, on_progress)
+            ticket.run_cancellable(&stop, on_progress)
         });
         Ok(cx.spawn(async move |this, cx| {
             let done = task.await;
@@ -370,7 +396,7 @@ impl SharedDocument {
         copy: PdfCopy,
         source: crate::output::Source,
         cx: &mut Context<Self>,
-    ) -> Result<Task<Result<PathBuf, Error>>, Error> {
+    ) -> Result<Task<Result<Written, Error>>, Error> {
         self.current(generation)?;
         if let Some(key) = self.pages_blocked() {
             return Err(Error::new("busy", key));
@@ -392,7 +418,6 @@ impl SharedDocument {
             cx.background_executor(),
             move || source.extract(pages, copy, &strings, &running),
         );
-        let limit = cx.background_executor().timer(EXTRACTION_LIMIT);
         let job = Job {
             document: self.key,
             kind: JobKind::Export,
@@ -400,14 +425,7 @@ impl SharedDocument {
         };
         session::extraction_started(job, name, stop.clone(), cx);
         Ok(cx.spawn(async move |this, cx| {
-            let written = match select(task, limit).await {
-                Either::Left((written, _)) => written,
-                // A read that hangs may never answer the stop. Nothing is published after it.
-                Either::Right(_) => {
-                    stop.stop();
-                    Err(Error::new("extract", "The extraction took too long"))
-                }
-            };
+            let written = extracted(task, &stop, cx.background_executor()).await;
             cx.update(|cx| session::extraction_ended(job, cx));
             let _ = this.update(cx, |_, cx| {
                 session::log(
@@ -1323,5 +1341,55 @@ mod tests {
             step(document, PageMap::reorder(&[1, 0]).unwrap(), 3, true, cx);
             assert_eq!(document.agent_removals().len(), 1);
         });
+    }
+}
+
+#[cfg(test)]
+mod extraction_limit {
+    use super::*;
+    use futures::channel::oneshot;
+
+    /// Lets the worker answer `late` after the limit, or never.
+    fn after_the_limit(
+        late: Option<Result<Written, Error>>,
+        cx: &mut gpui::TestAppContext,
+    ) -> Result<Written, Error> {
+        let (worker, held) = oneshot::channel();
+        let stop = Stop::default();
+        let task = cx.executor().spawn(async { held.await.unwrap() });
+        let (running, executor) = (stop.clone(), cx.executor());
+        let ended = cx
+            .foreground_executor()
+            .spawn(async move { extracted(task, &running, &executor).await });
+        cx.run_until_parked();
+        assert!(!stop.stopped());
+        cx.executor().advance_clock(EXTRACTION_LIMIT);
+        cx.run_until_parked();
+        assert!(stop.stopped(), "the limit stops the worker");
+        assert!(!ended.is_ready(), "the worker has not answered");
+        match late {
+            Some(late) => assert!(worker.send(late).is_ok()),
+            None => cx.executor().advance_clock(EXTRACTION_ANSWER),
+        }
+        cx.run_until_parked();
+        futures::FutureExt::now_or_never(ended).expect("it ends")
+    }
+
+    /// The limit can pass while the file is put in its place. Then the file is there, and it is said.
+    #[gpui::test]
+    fn an_extraction_over_its_limit_ends_as_its_worker_says(cx: &mut gpui::TestAppContext) {
+        let written = Written {
+            path: "pages.pdf".into(),
+            content: "content-v2:9:".into(),
+        };
+        let ended = after_the_limit(Some(Ok(written)), cx).unwrap();
+        assert_eq!(ended.path, std::path::Path::new("pages.pdf"));
+
+        let stopped = after_the_limit(Some(Err(Error::new("cancelled", ""))), cx).unwrap_err();
+        assert_eq!((&*stopped.code, stopped.user_reason), ("extract", None));
+
+        let silent = after_the_limit(None, cx).unwrap_err();
+        let unknown = crate::engine::UserReason::PublicationUncertain;
+        assert_eq!(silent.user_reason, Some(unknown));
     }
 }

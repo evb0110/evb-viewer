@@ -22,6 +22,10 @@ pub struct Grant {
     real: PathBuf,
     /// The `witness::approval` of the file as it was granted.
     version: String,
+    /// The `content-v2` fact of the bytes, if this app has just written the file. Nothing that is already
+    /// open serves such a grant: it can hold other bytes, and no name, size, time or file id proves that it
+    /// does not. A later open of the name has an ordinary grant and joins the last reader again.
+    written: Option<Arc<str>>,
 }
 
 impl Grant {
@@ -52,7 +56,18 @@ impl Grant {
             handle: Arc::new(held::held(handle)),
             source,
             version,
+            written: None,
         })
+    }
+
+    /// This app has just written the file, with the bytes `content` names.
+    pub(crate) fn just_written(mut self, content: &str) -> Self {
+        self.written = Some(content.into());
+        self
+    }
+
+    pub(crate) fn written(&self) -> Option<&str> {
+        self.written.as_deref()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -68,10 +83,11 @@ impl Grant {
     }
 
     pub fn same_document(&self, other: &Grant) -> bool {
-        if self.source.ino == 0 || other.source.ino == 0 {
+        let (own, new) = (self.source.told_ino(), other.source.told_ino());
+        if own == 0 || new == 0 {
             return self.path == other.path;
         }
-        (self.source.dev, self.source.ino) == (other.source.dev, other.source.ino)
+        (self.source.dev, own) == (other.source.dev, new)
     }
 
     /// Whether this file is the one an unpinned document at `path` has in `version`. The window thread

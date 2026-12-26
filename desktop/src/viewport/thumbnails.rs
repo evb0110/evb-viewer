@@ -1197,22 +1197,19 @@ impl Viewer {
         true
     }
 
-    /// External file drop over the thumbnail rail at window logical `y` inserts
-    /// combinable files directly at the hovered page slot (ED-31, SB-T9).
+    /// Files dropped on the thumbnail rail at window logical `y` go in at the hovered page slot
+    /// (ED-31, SB-T9).
     pub(super) fn drop_external_files_at_y(
         &mut self,
         y: Pixels,
         paths: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.accepts_input() {
-            return false;
-        }
+    ) {
         let content_y = f64::from(f32::from(y - self.rail.origin.y)) + f64::from(self.rail.scroll);
         let slot = self.rail.slot_at(content_y);
         let generation = self.shown_generation();
-        self.insert_files_at(slot, paths, generation, window, cx)
+        self.insert_files_at(slot, paths, generation, window, cx);
     }
 
     fn rail_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1916,17 +1913,16 @@ impl Viewer {
             .min_h(px(RAIL_MIN_HEIGHT * ui_scale))
             .w_full()
             .overflow_hidden()
-            // ED-31 / SB-T9: dropping combinable files onto the rail inserts at that slot.
+            // ED-31 / SB-T9. The window behind opens dropped files as tabs, so none reach it from here.
             .on_drop(
                 cx.listener(|viewer, paths: &gpui::ExternalPaths, window, cx| {
-                    if viewer.drop_external_files_at_y(
+                    cx.stop_propagation();
+                    viewer.drop_external_files_at_y(
                         window.mouse_position().y,
                         paths.paths().to_vec(),
                         window,
                         cx,
-                    ) {
-                        cx.stop_propagation();
-                    }
+                    );
                 }),
             )
             .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| {

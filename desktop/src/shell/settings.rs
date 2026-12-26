@@ -208,11 +208,44 @@ pub fn normalize_annotation_color(raw: &str) -> String {
     normalize_hex_color_opt(raw).unwrap_or_else(|| DEFAULT_ANNOTATION_COLOR.to_owned())
 }
 
+/// Parses a strict `#rrggbb` hex color string (trimmed) into packed 24-bit `0x00rrggbb`.
+pub(crate) fn parse_hex_rrggbb(raw: &str) -> Option<u32> {
+    parse_hex_rrggbb_exact(raw.trim())
+}
+
+/// Parses an untrimmed strict `#rrggbb` hex color string into packed 24-bit `0x00rrggbb`.
+pub(crate) fn parse_hex_rrggbb_exact(raw: &str) -> Option<u32> {
+    let digits = raw.strip_prefix('#')?;
+    (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| u32::from_str_radix(digits, 16).ok())
+        .flatten()
+}
+
 pub(crate) fn normalize_hex_color_opt(raw: &str) -> Option<String> {
+    parse_hex_rrggbb(raw).map(|rgb| format!("#{rgb:06x}"))
+}
+
+/// Parses a strict `#rgb` or `#rrggbb` hex color string into packed 24-bit `0x00rrggbb`.
+pub(crate) fn parse_hex_rgb(raw: &str) -> Option<u32> {
     let trimmed = raw.trim();
-    let bytes = trimmed.as_bytes();
-    (bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit))
-        .then(|| trimmed.to_ascii_lowercase())
+    if let Some(rgb) = parse_hex_rrggbb_exact(trimmed) {
+        return Some(rgb);
+    }
+    let digits = trimmed.strip_prefix('#')?;
+    if digits.len() != 3 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut value = 0_u32;
+    for b in digits.bytes() {
+        let nibble = char::from(b).to_digit(16)?;
+        value = (value << 8) | (nibble << 4) | nibble;
+    }
+    Some(value)
+}
+
+/// Normalizes a strict `#rgb` or `#rrggbb` hex color string into lowercase `#rrggbb`.
+pub(crate) fn normalize_hex_rgb_opt(raw: &str) -> Option<String> {
+    parse_hex_rgb(raw).map(|rgb| format!("#{rgb:06x}"))
 }
 
 fn clamp_finite(value: Option<f64>, default: f64, min: f64, max: f64) -> f64 {
@@ -2605,5 +2638,43 @@ mod tests {
         assert!(present.writable);
         assert!(present.active.dark);
         assert_eq!(fs::read(&stray_journal).unwrap(), b"{stray");
+    }
+
+    #[test]
+    fn hex_rgb_parsing_is_strict_and_normalizes_shorthand() {
+        assert_eq!(parse_hex_rrggbb("#0123Ab"), Some(0x0123ab));
+        assert_eq!(parse_hex_rrggbb(" #0123Ab "), Some(0x0123ab));
+        assert_eq!(parse_hex_rrggbb("#fff"), None);
+        assert_eq!(parse_hex_rrggbb_exact("#0123Ab"), Some(0x0123ab));
+        assert_eq!(parse_hex_rrggbb_exact(" #0123Ab "), None);
+        assert_eq!(parse_hex_rrggbb_exact("#fff"), None);
+        assert_eq!(
+            normalize_hex_color_opt(" #0123Ab ").as_deref(),
+            Some("#0123ab")
+        );
+        assert_eq!(normalize_hex_color_opt("#fff"), None);
+        assert_eq!(parse_hex_rgb("#0123Ab"), Some(0x0123ab));
+        assert_eq!(parse_hex_rgb(" #aBc "), Some(0xaabbcc));
+        assert_eq!(parse_hex_rgb("#fff"), Some(0xffffff));
+        assert_eq!(normalize_hex_rgb_opt(" #0fA "), Some("#00ffaa".to_owned()));
+        assert_eq!(normalize_hex_rgb_opt("#1D4ED8"), Some("#1d4ed8".to_owned()));
+        for invalid in [
+            "",
+            "red",
+            "123456",
+            "#+12345",
+            "#-12345",
+            "#12",
+            "#1234",
+            "#12345",
+            "#fffffff",
+            "#11223344",
+            "#gggggg",
+        ] {
+            assert_eq!(parse_hex_rrggbb(invalid), None, "{invalid:?}");
+            assert_eq!(parse_hex_rrggbb_exact(invalid), None, "{invalid:?}");
+            assert_eq!(parse_hex_rgb(invalid), None, "{invalid:?}");
+            assert_eq!(normalize_hex_rgb_opt(invalid), None, "{invalid:?}");
+        }
     }
 }

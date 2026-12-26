@@ -101,6 +101,12 @@ impl Drop for DestinationLock {
     }
 }
 
+/// Whether a publish of this app can still change `destination`. One of a name with the same lock counts too.
+pub fn is_held(destination: &Path) -> bool {
+    let asked = asked(destination);
+    held().iter().any(|held| held.meets(&asked))
+}
+
 fn held() -> MutexGuard<'static, Vec<Held>> {
     locks().held.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -229,17 +235,22 @@ fn hold(files: &[&Path], slots: Option<Slots>, limit: Duration) -> io::Result<De
 /// Fails while a step that stayed behind in this process can still change the file at `destination`. Another
 /// process shows only when the Save takes its lock.
 pub fn is_free(destination: &Path) -> io::Result<()> {
-    let ours = Held {
+    let asked = asked(destination);
+    if (held().iter()).any(|held| held.holder.is_left() && held.meets(&asked)) {
+        return Err(name_locks::still_waits());
+    }
+    Ok(())
+}
+
+/// Stands for a step on `destination`, and holds nothing.
+fn asked(destination: &Path) -> Held {
+    Held {
         slots: place::slots(&[destination]),
         holder: Arc::new(reach::waiter()),
         thread: thread::current().id(),
         #[cfg(test)]
         app: app(&[destination]),
-    };
-    if (held().iter()).any(|held| held.holder.is_left() && held.meets(&ours)) {
-        return Err(name_locks::still_waits());
     }
-    Ok(())
 }
 
 #[cfg(test)]

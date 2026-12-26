@@ -2191,6 +2191,7 @@ export default {
         deselectPageTooltip: 'Deselect page',
         deselect: 'Deselect All',
         operationInProgress: 'Processing pages...',
+        notInserted: 'Not inserted, unsupported file type: {names}',
         movePages: 'Move Pages',
         movePagesUp: 'Move Pages Up',
         movePagesDown: 'Move Pages Down',
@@ -2565,6 +2566,8 @@ export default {
             djvuComponentsRequired:
                 'This DjVu index keeps its pages in separate files. Open it again and select the index together with the files next to it.',
             changedWhileOpening: 'The file changed while it was being opened. Open it again.',
+            replacedAfterExtract: 'Another file has taken the name of the extracted PDF. It was not opened.',
+            extractedUnchecked: 'The extracted PDF was written, but it could not be checked. It was not opened.',
             invalid: 'The file is damaged or is not a supported document.',
             emptyPdf: 'The PDF file is empty (0 bytes)',
             noPages: 'This PDF has no pages.',

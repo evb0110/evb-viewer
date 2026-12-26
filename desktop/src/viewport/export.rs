@@ -59,6 +59,8 @@ pub(super) struct Export {
     estimate: Estimate,
     /// The outcome line, whether it warns, the dialog Retry reopens, and its reveal path.
     pub(super) outcome: Option<ExportOutcome>,
+    /// The outcome of an extraction, whose PDF takes the front in its own tab.
+    extracted: Option<u64>,
     /// Outcome of the most recent completed export run, for agent waiters.
     last_result: Option<Result<(), String>>,
     /// Non-blocking print warning toast (omitted annotations / layout warnings, matching Stable).
@@ -205,8 +207,10 @@ impl Viewer {
             format!("{title} · {name}")
         };
         self.editor.feedback_key("");
+        let seq = next_export_outcome_seq();
+        self.export.extracted = Some(seq);
         self.export.outcome = Some(ExportOutcome {
-            seq: next_export_outcome_seq(),
+            seq,
             description: None,
             detail: None,
             line,
@@ -215,6 +219,36 @@ impl Viewer {
             reveal: Some(path),
         });
         self.record(serde_json::json!({"event": "pages-extracted"}));
+    }
+
+    /// Whether the export notice names an extracted PDF. It stays when that PDF's tab is in front.
+    pub(crate) fn extraction_notice(&self) -> bool {
+        let shown = self.export.outcome.as_ref().map(|outcome| outcome.seq);
+        shown.is_some() && shown == self.export.extracted
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pages_extracted_for_test(
+        &mut self,
+        written: output::pdf_copy::Written,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_extract_pages(Ok(written), cx);
+        cx.notify();
+    }
+
+    /// The Assistant's Extract with `task` for its worker. Answers what the Assistant waits for.
+    #[cfg(test)]
+    pub(crate) fn agent_extraction_for_test(
+        &mut self,
+        task: gpui::Task<Result<output::pdf_copy::Written, crate::engine::Error>>,
+        cx: &mut Context<Self>,
+    ) -> super::agent::Wait {
+        let pages = serde_json::json!({"selectedPages": [1]});
+        let (receipt, wait, _) =
+            super::agent::PageReceipt::new(pages, std::time::Duration::from_secs(60));
+        self.follow_extraction(task, Some(receipt), cx);
+        wait
     }
 
     /// Asks where, then writes the DOCX of the selected 1-based physical `pages`

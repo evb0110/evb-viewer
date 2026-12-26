@@ -119,14 +119,22 @@ impl PageReceipt {
     }
 
     /// The document took the operation as `change`.
-    pub(super) fn committed(self, change: Committed) {
+    pub(super) fn committed(mut self, change: Committed) {
         let _ = self.commit.set(change);
-        self.written();
+        self.answer.send(Ok(self.payload.take()));
     }
 
-    /// The operation did what it was asked and left the document alone.
-    pub(super) fn written(mut self) {
-        self.answer.send(Ok(self.payload.take()));
+    /// An extraction ended. It leaves the document alone.
+    pub(super) fn extracted<T>(mut self, written: &Result<T, crate::engine::Error>) {
+        let unknown = Some(crate::engine::UserReason::PublicationUncertain);
+        match written {
+            Ok(_) => self.answer.send(Ok(self.payload.take())),
+            Err(error) if error.user_reason == unknown => self.answer.send(Err(format!(
+                "Result unknown. {} Check the new file before retrying.",
+                error.message
+            ))),
+            Err(_) => {}
+        }
     }
 }
 
