@@ -1102,7 +1102,7 @@ pub fn run(
                     empty_start &= !handle_activation(event, cx);
                 }
                 if let Some(startup) = startup {
-                    update::accepting(startup, cx);
+                    update::activation_ready(startup, cx);
                 }
                 if empty_start {
                     update::set_empty_start(true, cx);

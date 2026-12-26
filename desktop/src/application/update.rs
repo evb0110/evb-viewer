@@ -375,7 +375,7 @@ struct Owner {
 }
 
 /// Session restoration and the first usable paint can finish in either order.
-pub(super) fn accepting(startup: super::instance::Startup, cx: &mut App) {
+pub(super) fn activation_ready(startup: super::instance::Startup, cx: &mut App) {
     if cx.has_global::<Owner>() {
         let owner = cx.global_mut::<Owner>();
         if owner.launched {
@@ -3054,11 +3054,11 @@ mod tests {
                 if page_first {
                     page_ready(cx);
                 } else {
-                    accepting(instance.startup(), cx);
+                    activation_ready(instance.startup(), cx);
                 }
                 assert_ne!(std::fs::read_to_string(&path).ok().as_ref(), Some(&receipt));
                 if page_first {
-                    accepting(instance.startup(), cx);
+                    activation_ready(instance.startup(), cx);
                 } else {
                     page_ready(cx);
                 }
