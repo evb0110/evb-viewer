@@ -83,7 +83,17 @@ that times `nextDrawable` and asks each drawable when it was shown. `src/window.
 wheel events, display link ticks and the moment a finished drawing goes to the renderer. Without the option none of it happens.
 Next's `a_frame_log_holds_the_travel_and_the_position_and_no_name` covers the layer.
 
+**Window teardown autorelease pools (EVB Viewer).** `MacWindow::drop` (both its synchronous
+teardown and its spawned `[window close]` / `[window autorelease]` foreground task),
+`MacWindow::draw`, `MacWindow::set_background_appearance`, `MacWindow::set_title`,
+`MacWindow::set_document_path`, `MacWindow::a11y_init`, and `MacWindow::a11y_tree_update` run
+inside `autoreleasepool`. GPUI's Apple foreground dispatcher runs without an outer pool, so
+`setDelegate:nil`, `[window autorelease]`, `[blur_view autorelease]`, and Metal drawables could
+otherwise pin `GPUIWindow`, `GPUIView`, and `CAMetalLayer` in the caller's pool after close.
+The hidden integration test `window_teardown` covers this without showing a window.
+
 Run the vendored tests from `desktop/` with
-`cargo test --locked -p evb-desktop -p gpui_platform_macos --lib -- termination_tests save_panel_tests`.
+`cargo test --locked -p evb-desktop -p gpui_platform_macos --lib -- termination_tests save_panel_tests`
+and `cargo test --locked -p gpui_platform_macos --test window_teardown`.
 Remove each patch, and the local notice entry with the last one, when the
 pinned release contains it.
