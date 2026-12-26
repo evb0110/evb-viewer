@@ -1,5 +1,5 @@
-//! Where a combine or an image import is, in the words and the bar the reader sees. Combine and
-//! opening an image as a document both show it.
+//! Where a combine or an image import is, in the words and the bar the reader sees. Combine, Insert
+//! and opening an image as a document show it.
 use crate::{engine, shell::catalog::Strings};
 use futures::{
     Stream, StreamExt,
@@ -26,6 +26,7 @@ enum Step {
     },
     Writing,
     Opening,
+    Finishing,
 }
 
 /// Counts what the engine says. It stays with the worker, which passes on the small `Progress`.
@@ -154,6 +155,26 @@ impl Progress {
         }
     }
 
+    /// The files are read, and their pages go into the document.
+    pub fn writing(files: usize) -> Self {
+        Self {
+            step: Step::Writing,
+            ..Self::new(files)
+        }
+    }
+
+    /// The document takes the pages now, so a Cancel would come too late.
+    pub fn finishing(files: usize) -> Self {
+        Self {
+            step: Step::Finishing,
+            ..Self::new(files)
+        }
+    }
+
+    pub fn is_finishing(&self) -> bool {
+        self.step == Step::Finishing
+    }
+
     /// How far the bar is, or `None` for a bar that moves without an end.
     pub fn fraction(&self) -> Option<f32> {
         let counted = self.counted || self.files > 1 || self.pages.is_some();
@@ -171,6 +192,7 @@ impl Progress {
         let (file, page) = match self.step {
             Step::Reading => return strings.text("combinePdf.progressReading").to_owned(),
             Step::Writing => return strings.text("combinePdf.progressWriting").to_owned(),
+            Step::Finishing => return strings.text("pageOps.finishing").to_owned(),
             Step::Opening => return strings.text("emptyState.openingDocument").to_owned(),
             Step::Pages { file, page } => (file, page),
         };

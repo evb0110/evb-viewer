@@ -1641,7 +1641,7 @@ fn a_successor_is_offered_only_from_a_release_marked_as_native() {
 }
 
 /// The way back. Electron's own feed lists its DMG and block map sizes, and
-/// names the oldest Windows it supports.
+/// names the oldest system it supports. Compare versions only within one OS.
 #[test]
 fn a_higher_electron_release_on_the_same_feed_is_accepted() {
     for (target, policy, signer) in [
@@ -1662,7 +1662,10 @@ fn a_higher_electron_release_on_the_same_feed_is_accepted() {
                 "path: ",
                 &format!("  - url: {dmg}\n    sha512: {digest}\n    size: 7\npath: "),
             );
-        } else {
+        }
+        if target == MAC && cfg!(target_os = "macos") {
+            feed.push_str("minimumSystemVersion: 23.0.0\n");
+        } else if target.os == Os::Windows && cfg!(windows) {
             feed.push_str("minimumSystemVersion: 10.0.17134\n");
         }
         release.replace_feed(feed);
@@ -1670,6 +1673,27 @@ fn a_higher_electron_release_on_the_same_feed_is_accepted() {
         let root = tempfile::tempdir().unwrap();
         staged(&updater, &stable(&tag(NATIVE)), root.path(), signer).unwrap();
     }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_release_for_a_newer_system_is_no_update_and_no_error() {
+    let (target, policy) = if cfg!(windows) {
+        (WIN, UNSIGNED)
+    } else {
+        (MAC, APPLE)
+    };
+    let mut release = Release::new(target, LATER);
+    let feed = format!("{}minimumSystemVersion: 999.0.0\n", release.feed);
+    release.replace_feed(feed);
+    let selection = release
+        .updater(target, policy)
+        .check(&stable(&tag(NATIVE)))
+        .unwrap();
+    assert!(matches!(
+        selection,
+        Selection::UpToDate { latest: None, .. }
+    ));
 }
 
 #[test]

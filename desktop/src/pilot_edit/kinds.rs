@@ -102,19 +102,15 @@ impl AnnotationInventory {
 
 /// Every annotation the bytes at `path` hold that an editor can take, in page order. Foreign records
 /// (widgets, links, unsupported subtypes) are not read; the writers leave them as they are.
-pub(super) fn read(path: &Path) -> Result<Vec<Entity>, Error> {
+pub(super) fn read(path: &Path, stop: &Stop) -> Result<Vec<Entity>, Error> {
     let scratch = Scratch::create()?;
-    let result = engine::run(&[path], &scratch, annotation_job())?;
+    let stopped = || stop.stopped();
+    let result = engine::run_cancellable(&[path], &scratch, annotation_job(), &stopped, |_, _| {})?;
     let output = result
         .output
         .ok_or_else(|| Error::new("protocol", "Missing annotation parse"))?;
-    parse_bounded_stream(
-        BufReader::new(File::open(output)?),
-        0,
-        usize::MAX,
-        &Stop::default(),
-    )
-    .map(|(entities, _)| entities)
+    parse_bounded_stream(BufReader::new(File::open(output)?), 0, usize::MAX, stop)
+        .map(|(entities, _)| entities)
 }
 
 fn annotation_job() -> Value {
@@ -383,11 +379,8 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
 
 /// `#rrggbb` as the text box writer's RGB triple.
 pub(crate) fn rgb(value: Option<&Value>) -> Option<[u8; 3]> {
-    let s = value?.as_str()?.strip_prefix('#')?;
-    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let [_, r, g, b] = u32::from_str_radix(s, 16).ok()?.to_be_bytes();
+    let [_, r, g, b] =
+        crate::shell::settings::parse_hex_rrggbb_exact(value?.as_str()?)?.to_be_bytes();
     Some([r, g, b])
 }
 

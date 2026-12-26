@@ -123,7 +123,7 @@ export default {
             mixedNote: 'Bildbereiche wirken im Ausgabemodus „Text + Bilder“.',
             useMixedOutput: 'Gemischte Ausgabe verwenden',
             delete: 'Ausgewählten Bereich löschen',
-            resizeHandle: 'Bereich von {direction} aus skalieren',
+            resizeHandle: 'Bereich skalieren ({direction})',
             zoneLabel: 'Bereich {number}: {kind}',
             corners: {
                 nw: 'obere linke Ecke',
@@ -390,8 +390,8 @@ export default {
             cutter: 'Position der Trennlinie',
             cutterHint: 'Zum Verschieben ziehen; zum Zurücksetzen doppelklicken. Mit den Pfeiltasten schrittweise verschieben.',
             contentBoxFor: 'Bearbeitbares Inhaltsfeld für {half}',
-            placement: 'Platzierung von {half}; ziehen oder mit den Pfeiltasten an einem Anker einrasten',
-            resizeContent: 'Größe des Inhaltsrahmens für {half} über {direction} ändern',
+            placement: 'Platzierung: {half}; ziehen oder mit den Pfeiltasten an einem Anker einrasten',
+            resizeContent: 'Größe des Inhaltsrahmens für die {half} ändern ({direction})',
             resizeDirections: {
                 n: 'Oberkante',
                 ne: 'obere rechte Ecke',
@@ -1695,8 +1695,8 @@ export default {
             argsUnreadable:
                 '{label}: Die Startargumente konnten auf diesem Computer nicht entschlüsselt werden. Geben Sie sie in den Einstellungen erneut ein.',
             unmatchedQuote: 'Die Startargumente enthalten ein Anführungszeichen ohne Gegenstück.',
-            shadowSameAsBase: 'Ein Codex-Schattenverzeichnis muss sich von seinem Basisverzeichnis unterscheiden.',
-            shadowCodexOnly: '{label}: Ein Schattenverzeichnis gilt nur für Codex-Instanzen.',
+            shadowSameAsBase: 'Ein Codex-Shadow-Home-Verzeichnis muss sich von seinem Basisverzeichnis unterscheiden.',
+            shadowCodexOnly: '{label}: Ein Shadow-Home-Verzeichnis gilt nur für Codex-Instanzen.',
             instanceNotConfigured: 'Die Assistenten-Anbieterinstanz „{id}“ ist nicht eingerichtet.',
             storeUnsupported: 'Die Datei der Assistenten-Anbieterinstanzen hat kein unterstütztes Format.',
             launchArgUnsupported:
@@ -2184,7 +2184,7 @@ export default {
         noFileOpen: 'Keine Datei geöffnet',
         unsavedChanges: 'Ungespeicherte Änderungen – zum Speichern klicken',
         allSaved: 'Alle Änderungen gespeichert',
-        saveFailed: 'Letztes Speichern fehlgeschlagen',
+        saveFailed: 'Speichern fehlgeschlagen',
         saveChanges: 'Änderungen speichern',
         savingChanges: 'Änderungen werden gespeichert',
         fileSizeUnknown: 'Größe: -',
@@ -2234,6 +2234,7 @@ export default {
         deselectPageTooltip: 'Seitenauswahl aufheben',
         deselect: 'Auswahl aufheben',
         operationInProgress: 'Seiten werden verarbeitet...',
+        notInserted: 'Nicht eingefügt, Dateityp nicht unterstützt: {names}',
         movePages: 'Seiten verschieben',
         movePagesUp: 'Seiten nach oben verschieben',
         movePagesDown: 'Seiten nach unten verschieben',
@@ -2628,6 +2629,8 @@ export default {
             djvuComponentsRequired:
                 'Dieser DjVu-Index speichert seine Seiten in separaten Dateien. Öffnen Sie ihn erneut und wählen Sie den Index zusammen mit den Dateien daneben aus.',
             changedWhileOpening: 'Die Datei wurde während des Öffnens geändert. Öffnen Sie sie erneut.',
+            replacedAfterExtract: 'Eine andere Datei trägt inzwischen den Namen der extrahierten PDF. Sie wurde nicht geöffnet.',
+            extractedUnchecked: 'Die extrahierte PDF wurde geschrieben, konnte aber nicht überprüft werden. Sie wurde nicht geöffnet.',
             invalid: 'Die Datei ist beschädigt oder kein unterstütztes Dokument.',
             emptyPdf: 'Die PDF-Datei ist leer (0 Byte)',
             noPages: 'Diese PDF-Datei enthält keine Seiten.',
