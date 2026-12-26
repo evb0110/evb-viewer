@@ -324,8 +324,9 @@ const WINDOWS_EXT_SLOTS: [(WindowsExt, FileSlot); 3] = [
 
 #[cfg(any(test, windows))]
 pub(super) fn is_next_executable_path(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|n| n.to_str())
+    path.to_string_lossy()
+        .rsplit(['\\', '/'])
+        .next()
         .is_some_and(|n| n.eq_ignore_ascii_case("evb-viewer-next.exe"))
 }
 
