@@ -1611,10 +1611,9 @@ impl Viewer {
                 target,
                 pages,
             } => {
-                // Return focus to the reading surface before running the command so
-                // tool/view choices immediately restore reading keys, while commands
-                // that open a dialog, field, or workspace view override focus cleanly.
-                if self.document.is_some() {
+                // Find needs to know if the query field had focus before the menu.
+                // Other document commands return to the reading surface first.
+                if self.document.is_some() && action != Action::Find {
                     window.focus(&self.focus, cx);
                 } else if let Some(previous) = previous {
                     window.focus(&previous, cx);
@@ -2657,7 +2656,8 @@ impl Viewer {
                     self.input("select-all", json!({}));
                 }
             }
-            Find => self.focus_search(window, cx),
+            Find if source == Origin::Agent => self.focus_search(window, cx),
+            Find => self.find(window, cx),
             ZoomToArea => self.area_armed = !self.area_armed,
             Reader(Zoom) | ZoomOut => {
                 let delta = if action == ZoomOut { -1 } else { 1 };
@@ -3458,7 +3458,8 @@ fn the_text_of_a_djvu_is_copied_from_its_page_menu(cx: &mut gpui::TestAppContext
             [
                 "copy-selection",
                 "copy-selection-paragraphs",
-                "copy-selection-with-page"
+                "copy-selection-with-page",
+                "search-selection"
             ]
         );
     });

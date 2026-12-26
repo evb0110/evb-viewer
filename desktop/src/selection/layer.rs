@@ -47,6 +47,26 @@ pub(in crate::selection) const LINK_BYTES: usize = 32 << 20;
 /// `MAX_STRUCT_TREE_NODES = 100_000`).
 pub(in crate::selection) const MAX_ELEMENTS: usize = 100_000;
 
+/// The longest selection that becomes a search query, in characters.
+const MAX_PHRASE: usize = 100;
+
+/// Selected words to search for, and where they start in the page's searchable
+/// text, in the UTF-16 units of `Hit::start_offset`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Phrase {
+    pub text: String,
+    pub page: u32,
+    pub at: usize,
+}
+
+/// Page text as the search index reads it, with line breaks as spaces.
+fn one_line(text: &str) -> String {
+    crate::search::text::normalize(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// How a selection Copy should execute.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CopyPlan {
@@ -1320,6 +1340,33 @@ impl Layer {
         } else {
             CopyPlan::Immediate(out)
         }
+    }
+
+    /// The selected words as one search query: only within one page, and only
+    /// while they are short enough to be a query.
+    pub fn selected_phrase(&self) -> Option<Phrase> {
+        let (a, b) = self.range.filter(|(a, b)| a != b)?;
+        let (first, last) = (a.min(b), a.max(b));
+        if self.streamed_all || first.page != last.page {
+            return None;
+        }
+        let page = self.resident(first.page)?;
+        let selected = self.slice_page(page, first.page, first, last)?;
+        // A line break can weigh more than the space it becomes.
+        if selected.utf16.len() > 4 * MAX_PHRASE {
+            return None;
+        }
+        let text = one_line(selected.text);
+        if text.is_empty() || text.chars().count() > MAX_PHRASE {
+            return None;
+        }
+        let blank = selected.text.len() - selected.text.trim_start().len();
+        let start = selected.utf16.start + selected.text[..blank].encode_utf16().count();
+        Some(Phrase {
+            text,
+            page: first.page as u32,
+            at: page.searchable_offset(start),
+        })
     }
 
     #[cfg(test)]
