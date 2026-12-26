@@ -1,6 +1,12 @@
 # Stable, Nightly and EVB Viewer Next
 
-The Electron desktop app has one installation and one update preference. In Settings → Updates,
+As of 0.2.0, the native desktop app (`desktop/`) is the shipping desktop
+release. On native desktop, Stable and Nightly are separate installers (no
+in-app channel switch), and Nightly currently ships only for Apple silicon Macs.
+The legacy Electron release instructions below remain until the Electron app is
+removed.
+
+The legacy Electron desktop app has one installation and one update preference. In Settings → Updates,
 choosing Nightly opts into a less-tested feed and also receives newer Stable
 releases whenever Stable overtakes Nightly. Selecting Nightly does not install
 anything by itself. If the selected build is ahead of Stable, changing back to
