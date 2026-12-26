@@ -686,6 +686,9 @@ export default {
         dismissStatus: 'Diesen Status ausblenden',
         documentPending: 'Dokument wird vorbereitet…',
         checkingInstance: '{label} wird geprüft…',
+        checking: 'Wird geprüft…',
+        tryAgain: 'Erneut versuchen',
+        openSettings: 'Assistent-Einstellungen',
         instanceDisabled: 'Diese Instanz ist in den Einstellungen deaktiviert.',
         instanceMissing: 'Wählen oder konfigurieren Sie eine Anbieterinstanz in den Einstellungen.',
         signInRequired: 'Melden Sie sich bei dieser Instanz an, um eine Nachricht zu senden.',
@@ -889,6 +892,8 @@ export default {
         presetAddBookmarks: 'Lesezeichen hinzufügen',
         presetNumberPages: 'Seiten nummerieren',
         presetCheckOcr: 'OCR-Status prüfen',
+        presetDoBoth: 'Beides',
+        presetDoBothDescription: 'Seiten nummerieren und Lesezeichen hinzufügen',
     },
     seo: {
         title: 'EVB Viewer Web',

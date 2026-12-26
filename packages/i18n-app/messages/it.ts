@@ -679,6 +679,9 @@ export default {
         dismissStatus: 'Nascondi questo stato',
         documentPending: 'Preparazione del documento…',
         checkingInstance: 'Verifica di {label}…',
+        checking: 'Verifica…',
+        tryAgain: 'Riprova',
+        openSettings: 'Impostazioni dell’assistente',
         instanceDisabled: 'Questa istanza è disattivata nelle impostazioni.',
         instanceMissing: 'Seleziona o configura un’istanza del provider nelle impostazioni.',
         signInRequired: 'Accedi a questa istanza per inviare un messaggio.',
@@ -882,6 +885,8 @@ export default {
         presetAddBookmarks: 'Aggiungi segnalibri',
         presetNumberPages: 'Numera le pagine',
         presetCheckOcr: 'Verifica lo stato dell’OCR',
+        presetDoBoth: 'Fai entrambi',
+        presetDoBothDescription: 'Numera le pagine e aggiungi segnalibri',
     },
     seo: {
         title: 'EVB Viewer Web',

@@ -264,6 +264,8 @@ pub(super) struct SettingsPage {
     pub(super) shortcuts_open: bool,
     /// The next frame scrolls to Keyboard Shortcuts, once its place is known.
     show_shortcuts: Cell<bool>,
+    /// The next frame scrolls to EVB Assistant, once its place is known.
+    show_assistant: Cell<bool>,
     pub(super) about_open: bool,
     synced_language: usize,
     last_author: String,
@@ -389,6 +391,7 @@ impl SettingsPage {
             scroll,
             shortcuts_open: false,
             show_shortcuts: Cell::new(false),
+            show_assistant: Cell::new(false),
             about_open: false,
             synced_language: lang_idx,
             last_author: author_text,
@@ -644,6 +647,16 @@ impl Viewer {
             page.shortcuts_open = true;
             page.search.update(cx, |s, cx| s.clear(window, cx));
             page.show_shortcuts.set(true);
+            cx.notify();
+        }
+    }
+
+    /// Brings the open Settings page to EVB Assistant.
+    pub(crate) fn show_assistant_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &mut self.controls.settings_page {
+            page.about_open = false;
+            page.search.update(cx, |s, cx| s.clear(window, cx));
+            page.show_assistant.set(true);
             cx.notify();
         }
     }
@@ -2251,12 +2264,12 @@ impl Viewer {
             two_col,
             display_font,
         };
-        sections.extend(settings_assistant::render_sections(
-            &page.assistant,
-            &query,
-            assistant_layout,
-            cx,
-        ));
+        let assistant_sections =
+            settings_assistant::render_sections(&page.assistant, &query, assistant_layout, cx);
+        if !assistant_sections.is_empty() && page.show_assistant.take() {
+            page.scroll.scroll_to_top_of_item(sections.len());
+        }
+        sections.extend(assistant_sections);
 
         // 8. About (Stable `SettingsContent.vue`: version + Nightly badge +
         // description and "Open About and Acknowledgements →" button).
