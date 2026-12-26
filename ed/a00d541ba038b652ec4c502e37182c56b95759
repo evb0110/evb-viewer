@@ -1,0 +1,9 @@
+desktop/src/store/installed/tests/way_back.rs
+  ai_agent 562
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "eda00d541ba038b652ec4c502e37182c56b95759",
+  "prompts": {}
+}
