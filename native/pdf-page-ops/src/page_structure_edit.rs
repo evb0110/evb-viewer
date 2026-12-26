@@ -3,6 +3,7 @@ use crate::internal_destinations::{
     collect_remapped_name_tree_dests, collect_remapped_outline, deref_local, deref_local_with_id,
     emit_remapped_outlines, remap_action_root, remap_open_action, NamedDestinations,
 };
+use crate::resource_pruning::{objects_reached_by_pages, prune_removed_page_resources};
 
 mod attachments;
 mod calculation;
@@ -1036,6 +1037,38 @@ fn page_subset<S: ByteSource>(
         page_sequence,
         matches!(edit, PageStructureEdit::Insert { .. }),
     )?;
+    let mut origins = clone_context
+        .object_map
+        .iter()
+        .map(|(source, target)| (*target, *source))
+        .collect::<HashMap<_, _>>();
+    let mut removed = HashSet::new();
+    for &source_index in &contributing_indices {
+        let retained = &clone_context.retained_pages[source_index];
+        let removed_pages = source_page_lists[source_index]
+            .iter()
+            .copied()
+            .filter(|page| !retained.contains_key(page));
+        removed.extend(
+            objects_reached_by_pages(sources[source_index], removed_pages)
+                .into_iter()
+                .filter_map(|id| clone_context.object_map.get(&(source_index, id))),
+        );
+    }
+    prune_removed_page_resources(
+        &mut clone_context.target,
+        &page_ids,
+        &removed,
+        |id, stream| {
+            let Some(&(source_index, source_id)) = origins.get(&id) else {
+                return Some(stream.clone());
+            };
+            raw_sources[source_index]
+                .with_bytes(source_id, stream, MAX_DECOMPRESSED_PDF_STREAM_BYTES)
+                .ok()
+                .map(std::borrow::Cow::into_owned)
+        },
+    );
     clone_context.target.prune_objects();
     if extract_options != ExtractOptions::default() {
         // Removing the catalog edge is insufficient when a retained page,
@@ -1091,11 +1124,6 @@ fn page_subset<S: ByteSource>(
             collect_object_references(object, &mut pending);
         }
     }
-    let mut origins = clone_context
-        .object_map
-        .into_iter()
-        .map(|(source, target)| (target, source))
-        .collect::<HashMap<_, _>>();
     // The catalog keeps the main source's entries, and their spellings.
     if let Ok(root) = sources[0]
         .trailer
