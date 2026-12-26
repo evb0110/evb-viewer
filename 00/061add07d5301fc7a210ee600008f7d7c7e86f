@@ -1,0 +1,9 @@
+desktop/src/viewport/controls/status_bar.rs
+  ai_agent 622
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "00061add07d5301fc7a210ee600008f7d7c7e86f",
+  "prompts": {}
+}
