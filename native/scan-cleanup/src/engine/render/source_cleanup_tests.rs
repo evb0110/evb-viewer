@@ -721,6 +721,7 @@ fn binding_hints_includes_scored_fold_x_and_skips_unscored() {
         decision_basis: LayoutDecisionBasis::LocalEvidence,
         cohort_conflict: None,
         suggested_keep_half: None,
+        physical_fold: None,
     };
     let options = CleanupOptions::default();
 
@@ -735,5 +736,218 @@ fn binding_hints_includes_scored_fold_x_and_skips_unscored() {
     assert!(
         unscored.iter().all(|&hint| (hint - 880.0).abs() > 1.0),
         "rejected fold_x with fold_score == 0 must not be included: {unscored:?}"
+    );
+}
+
+#[test]
+fn moving_the_divider_by_hand_keeps_off_centre_binding_spine_owned_and_boxes_tight() {
+    use crate::split::LayoutDecisionBasis;
+
+    let mut image = GrayImage::new(WIDTH, HEIGHT, 255);
+    let mut fill = |x0: usize, y0: usize, width: usize, height: usize, value: u8| {
+        for y in y0..(y0 + height).min(HEIGHT) {
+            for x in x0..(x0 + width).min(WIDTH) {
+                image.set(x, y, value);
+            }
+        }
+    };
+    for row in 0..8 {
+        let y = 80 + row * 26;
+        for glyph in 0..38 {
+            fill(100 + glyph * 11, y, 6, 11, 0);
+        }
+    }
+    for row in 0..26 {
+        let y = 110 + row * 26;
+        for glyph in 0..38 {
+            fill(860 + glyph * 11, y, 6, 11, 0);
+        }
+    }
+    let spine_x = 768usize;
+    fill(spine_x - 12, 0, 26, 620, 212);
+    for y in 0..240 {
+        if (y % 5) < 3 {
+            fill(spine_x - 4 + ((y * 3) % 8), y, 4, 1, 0);
+        }
+    }
+
+    let moved_cut = 640.0;
+    let result = analyze_page(&image, &options(None, Some(moved_cut))).unwrap();
+    assert_eq!(result.classification, LayoutClassification::TwoPageSpread);
+    assert_eq!(result.decision_basis, LayoutDecisionBasis::ExplicitOverride);
+    assert!((result.cutter_x.unwrap() - moved_cut).abs() < 1e-6);
+
+    let corridor_half = (0.035 * WIDTH as f64).max(8.0 * 150.0 / 25.4);
+    assert!(
+        result.split_diagnostics.fold_score > 0.0
+            && (result.split_diagnostics.fold_x - spine_x as f64).abs() <= corridor_half,
+        "manual split lost the physical fold line: fold_x={} fold_score={}",
+        result.split_diagnostics.fold_x,
+        result.split_diagnostics.fold_score
+    );
+    let geometry = result.source_cleanup_geometry.expect("measured geometry");
+    assert!(
+        geometry.leaf_boundaries.is_none(),
+        "manual split must not seal automatic leaf boundaries"
+    );
+    assert!(
+        !geometry.vertical_ownership.is_empty(),
+        "off-centre spine at x={spine_x} must stay owned after moving the divider"
+    );
+
+    let right = result
+        .outputs
+        .iter()
+        .find(|output| output.half == PageHalf::Right)
+        .unwrap();
+    assert!(
+        (right.source_region.x - moved_cut).abs() < 1e-6,
+        "right leaf must begin at the operator cut, not the automatic fold: {:?}",
+        right.source_region
+    );
+    let right_box = right.content_box.expect("right leaf content box");
+    assert!(
+        right.source_region.x + right_box.x > (spine_x + 30) as f64,
+        "moving the divider let the off-centre spine loosen the right content box: region={:?} box={right_box:?}",
+        right.source_region
+    );
+
+    // KeepLeft with a manual divider past the off-centre spine keeps the spine
+    // owned and keeps the left leaf's content box tight.
+    let mut keep_left_opts = options(None, Some(820.0));
+    keep_left_opts.layout = LayoutMode::KeepLeft;
+    let keep_left = analyze_page(&image, &keep_left_opts).unwrap();
+    assert_eq!(keep_left.classification, LayoutClassification::PageWithOffcut);
+    assert!((keep_left.outputs[0].source_region.width - 820.0).abs() < 1e-6);
+    assert!(
+        keep_left.outputs[0].content_box.unwrap().right() < (spine_x - 30) as f64,
+        "KeepLeft manual divider let the off-centre spine loosen the left box: {:?}",
+        keep_left.outputs[0].content_box
+    );
+
+    // Real print standing between the operator's cut and the physical fold
+    // stays inside the leaf and inside its content box.
+    let mut with_margin_note = image.clone();
+    for row in 0..4 {
+        let y = 320 + row * 18;
+        for glyph in 0..4 {
+            for dy in 0..11 {
+                for dx in 0..6 {
+                    with_margin_note.set(680 + glyph * 10 + dx, y + dy, 0);
+                }
+            }
+        }
+    }
+    let with_note = analyze_page(&with_margin_note, &options(None, Some(moved_cut))).unwrap();
+    let note_right = with_note
+        .outputs
+        .iter()
+        .find(|output| output.half == PageHalf::Right)
+        .unwrap();
+    assert!((note_right.source_region.x - moved_cut).abs() < 1e-6);
+    let note_box = note_right.content_box.expect("right content box");
+    assert!(
+        note_right.source_region.x + note_box.x <= 684.0,
+        "print between the operator cut and the fold was dropped: region={:?} box={note_box:?}",
+        note_right.source_region
+    );
+}
+
+#[test]
+fn moving_the_divider_by_hand_keeps_clean_tonal_fold_out_of_box_and_protects_crossing_print() {
+    let mut image = GrayImage::new(WIDTH, HEIGHT, 245);
+    let mut fill = |x0: usize, y0: usize, width: usize, height: usize, value: u8| {
+        for y in y0..(y0 + height).min(HEIGHT) {
+            for x in x0..(x0 + width).min(WIDTH) {
+                image.set(x, y, value);
+            }
+        }
+    };
+    for row in 0..26 {
+        let y = 110 + row * 26;
+        for glyph in 0..40 {
+            fill(120 + glyph * 11, y, 6, 11, 10);
+            fill(840 + glyph * 11, y, 6, 11, 10);
+        }
+    }
+    // Wide gradual tonal fold shadow centered at x=700 (69 px wide, > 10 mm
+    // vertical-track limit at 150 DPI) dipping smoothly from 245 to 110.
+    let fold_center = 700usize;
+    let half_w = 34usize;
+    for y in 0..HEIGHT {
+        for x in (fold_center - half_w)..=(fold_center + half_w) {
+            let dist = x.abs_diff(fold_center) as f64 / half_w as f64;
+            let value = (110.0 + 135.0 * dist).round().clamp(110.0, 245.0) as u8;
+            image.set(x, y, value);
+        }
+    }
+
+    let scanned = analyze_page(&image, &options(None, None)).unwrap();
+    assert_eq!(scanned.classification, LayoutClassification::TwoPageSpread);
+    let scanned_right = scanned
+        .outputs
+        .iter()
+        .find(|output| output.half == PageHalf::Right)
+        .unwrap();
+    let scanned_right_left = scanned_right.source_region.x + scanned_right.content_box.unwrap().x;
+    assert!(
+        scanned_right_left > 800.0,
+        "baseline scanned right box should clear the tonal fold: {scanned_right_left}"
+    );
+
+    // Move the divider left of the tonal fold so the fold lies inside the right leaf.
+    let moved_cut = 620.0;
+    let moved = analyze_page(&image, &options(None, Some(moved_cut))).unwrap();
+    let moved_right = moved
+        .outputs
+        .iter()
+        .find(|output| output.half == PageHalf::Right)
+        .unwrap();
+    assert!((moved_right.source_region.x - moved_cut).abs() < 1e-6);
+    let moved_right_left = moved_right.source_region.x + moved_right.content_box.unwrap().x;
+    assert!(
+        moved_right_left > 800.0,
+        "clean tonal fold loosened right content box after hand move: moved_right_left={moved_right_left} region={:?} box={:?}",
+        moved_right.source_region,
+        moved_right.content_box
+    );
+
+    // KeepLeft with a manual divider right of the tonal fold also excludes the clean fold.
+    let mut keep_left_opts = options(None, Some(780.0));
+    keep_left_opts.layout = LayoutMode::KeepLeft;
+    let keep_left = analyze_page(&image, &keep_left_opts).unwrap();
+    assert!((keep_left.outputs[0].source_region.width - 780.0).abs() < 1e-6);
+    assert!(
+        keep_left.outputs[0].content_box.unwrap().right() < 600.0,
+        "clean tonal fold loosened KeepLeft content box: {:?}",
+        keep_left.outputs[0].content_box
+    );
+
+    // Real print crossing the physical fold must prevent fold exclusion and
+    // stay inside the leaf's content box.
+    let mut with_crossing_print = image.clone();
+    for row in 0..3 {
+        let y = 380 + row * 18;
+        for glyph in 0..4 {
+            for dy in 0..11 {
+                for dx in 0..6 {
+                    with_crossing_print.set(688 + glyph * 9 + dx, y + dy, 0);
+                }
+            }
+        }
+    }
+    let crossing = analyze_page(&with_crossing_print, &options(None, Some(moved_cut))).unwrap();
+    let crossing_right = crossing
+        .outputs
+        .iter()
+        .find(|output| output.half == PageHalf::Right)
+        .unwrap();
+    assert!((crossing_right.source_region.x - moved_cut).abs() < 1e-6);
+    let crossing_right_left =
+        crossing_right.source_region.x + crossing_right.content_box.unwrap().x;
+    assert!(
+        crossing_right_left <= 692.0,
+        "real print crossing the physical fold was dropped: crossing_right_left={crossing_right_left} box={:?}",
+        crossing_right.content_box
     );
 }

@@ -2012,53 +2012,59 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                     applicable_prior
                 },
                 !options.ocr_mode && upright_facing_pair,
+                options.manual_split_x.is_some() || options.source_cleanup_geometry.is_none(),
             ),
+        };
+        let perception_spread_gutter = || -> Option<(f64, f64)> {
+            let p = perception.as_ref()?;
+            let is_landscape = rotated.width() * 100 >= rotated.height() * 108;
+            let center_tone =
+                crate::perception::center_band_tone_fraction(&p.tone_mask, &p.sheet_mask);
+            let g_lo = (p.gutter_profile.len() * 32) / 100;
+            let g_hi = (p.gutter_profile.len() * 68) / 100;
+            let gutter_peak = p.gutter_profile[g_lo..g_hi]
+                .iter()
+                .copied()
+                .fold(0.0f32, f32::max);
+            // Promote classical SingleUncutPage misses on real physical landscape book
+            // spreads (e.g. dark-bed, colored-margin, or camera-photographed spreads
+            // where borders/shading confused classical splitting), while never splitting
+            // portrait 2-column dictionaries, born-digital pure-white 255 sheets, or
+            // AbstentionFallback sheets.
+            let physical_scanned_paper = crate::bw::paper_reference(&rotated) <= 245;
+            let can_promote = is_landscape
+                && physical_scanned_paper
+                && !is_blank_scan_candidate(&rotated, analysis_rgb.as_ref());
+            if p.is_spread_prob >= 0.85
+                && gutter_peak >= 0.80
+                && can_promote
+                && center_tone < 0.30
+            {
+                let threshold = analysis_threshold?;
+                let gx = crate::perception::refine_gutter_from_profile(
+                    layout_plane,
+                    &p.sheet_mask,
+                    &p.gutter_profile,
+                    threshold,
+                )?;
+                Some((gx, f64::from(p.is_spread_prob)))
+            } else {
+                None
+            }
         };
         let auto_unpinned =
             matches!(options.layout, crate::LayoutMode::Auto) && !options.has_split_evidence();
         if auto_unpinned {
-            if let Some(ref p) = perception {
-                let is_landscape = rotated.width() * 100 >= rotated.height() * 108;
-                let center_tone =
-                    crate::perception::center_band_tone_fraction(&p.tone_mask, &p.sheet_mask);
-                let g_lo = (p.gutter_profile.len() * 32) / 100;
-                let g_hi = (p.gutter_profile.len() * 68) / 100;
-                let gutter_peak = p.gutter_profile[g_lo..g_hi]
-                    .iter()
-                    .copied()
-                    .fold(0.0f32, f32::max);
-                // Promote classical SingleUncutPage misses on real physical landscape book
-                // spreads (e.g. dark-bed, colored-margin, or camera-photographed spreads
-                // where borders/shading confused classical splitting), while never splitting
-                // portrait 2-column dictionaries, born-digital pure-white 255 sheets, or
-                // AbstentionFallback sheets.
-                let physical_scanned_paper = crate::bw::paper_reference(&rotated) <= 245;
-                let can_promote = is_landscape
-                    && physical_scanned_paper
-                    && split.classification == LayoutClassification::SingleUncutPage
-                    && split.decision_basis
-                        != crate::split::LayoutDecisionBasis::AbstentionFallback
-                    && !is_blank_scan_candidate(&rotated, analysis_rgb.as_ref());
-                if p.is_spread_prob >= 0.85
-                    && gutter_peak >= 0.80
-                    && can_promote
-                    && center_tone < 0.30
-                {
-                    if let Some(threshold) = analysis_threshold {
-                        if let Some(gx) = crate::perception::refine_gutter_from_profile(
-                            layout_plane,
-                            &p.sheet_mask,
-                            &p.gutter_profile,
-                            threshold,
-                        ) {
-                            split = crate::split::perception_spread_at(
-                                rotated.width(),
-                                rotated.height(),
-                                gx,
-                                f64::from(p.is_spread_prob),
-                            );
-                        }
-                    }
+            if split.classification == LayoutClassification::SingleUncutPage
+                && split.decision_basis != crate::split::LayoutDecisionBasis::AbstentionFallback
+            {
+                if let Some((gx, prob)) = perception_spread_gutter() {
+                    split = crate::split::perception_spread_at(
+                        rotated.width(),
+                        rotated.height(),
+                        gx,
+                        prob,
+                    );
                 }
             }
             if let Some(prior) = applicable_prior {
@@ -2067,6 +2073,27 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                     rotated.height(),
                     prior.with_cluster_dimensions(rotated.width(), rotated.height()),
                 );
+            }
+        } else if !options.ocr_mode
+            && options.manual_split_x.is_some()
+            && split.physical_fold.is_none()
+            && matches!(
+                options.layout,
+                crate::LayoutMode::Auto
+                    | crate::LayoutMode::TwoPage
+                    | crate::LayoutMode::KeepLeft
+                    | crate::LayoutMode::KeepRight
+            )
+        {
+            if let Some((gx, _)) = perception_spread_gutter() {
+                split.diagnostics.decision_x = gx;
+                split.diagnostics.whitespace_x = gx;
+                split.physical_fold = Some(crate::split::PhysicalFold {
+                    cutter_x: gx,
+                    fold_band: crate::split::FoldBand::unmeasured(
+                        crate::split::FoldBandUnmeasuredReason::NotApplicable,
+                    ),
+                });
             }
         }
         if auto_unpinned && (scale_x < 1.0 || scale_y < 1.0 || effective_dpi < SPLIT_ANALYSIS_DPI) {

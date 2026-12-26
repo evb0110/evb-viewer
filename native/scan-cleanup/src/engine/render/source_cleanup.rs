@@ -123,18 +123,29 @@ pub(super) fn resolve(
                     && split.decision_basis != LayoutDecisionBasis::AbstentionFallback)
                     || unseeded_keep_half_spread
                     || (split.classification == LayoutClassification::PageWithOffcut
-                        && !matches!(
-                            split.decision_basis,
-                            LayoutDecisionBasis::AbstentionFallback
-                                | LayoutDecisionBasis::ExplicitOverride
-                        )),
+                        && (split.physical_fold.is_some()
+                            || !matches!(
+                                split.decision_basis,
+                                LayoutDecisionBasis::AbstentionFallback
+                                    | LayoutDecisionBasis::ExplicitOverride
+                            ))),
                 outer_sides: [true, true],
                 manual_protected,
                 x_height_px: x_height,
             })
         }
     };
-    let ownership_mask = (!ownership.is_empty()).then(|| Arc::new(ownership.mask(width, height)));
+    let manual_physical_fold = options
+        .manual_split_x
+        .is_some()
+        .then(|| {
+            split
+                .physical_fold
+                .filter(|fold| fold.fold_band.has_suppression(fold.cutter_x))
+        })
+        .flatten();
+    let mut ownership_mask =
+        (!ownership.is_empty()).then(|| Arc::new(ownership.mask(width, height)));
     let automatic_offcut = split.classification == LayoutClassification::PageWithOffcut
         && options.manual_split_x.is_none()
         && matches!(
@@ -146,6 +157,7 @@ pub(super) fn resolve(
     } else if split.classification == LayoutClassification::TwoPageSpread
         || automatic_offcut
         || unseeded_keep_half_spread
+        || manual_physical_fold.is_some()
     {
         let binary = threshold_global(layout_plane, threshold);
         let mut cutter_owned = ownership.cutter_support_mask(width, height);
@@ -159,7 +171,19 @@ pub(super) fn resolve(
                 rotated,
                 (
                     cut_columns(left * scale_x),
-                    (cut_columns((right * scale_x).ceil())).min(width),
+                    cut_columns((right * scale_x).ceil()).min(width),
+                ),
+                effective_dpi,
+            );
+        }
+        if let Some(physical) = manual_physical_fold {
+            let (left, right) = physical.fold_band.edges(physical.cutter_x, full_width);
+            own_tonal_fold(
+                &mut cutter_owned,
+                rotated,
+                (
+                    cut_columns(left * scale_x),
+                    cut_columns((right * scale_x).ceil()).min(width),
                 ),
                 effective_dpi,
             );
@@ -174,6 +198,57 @@ pub(super) fn resolve(
             })
         };
         let support = measure_support(&cutter_owned);
+        let scanner_support = || {
+            let mut frame = scanner_frame_support(
+                rotated,
+                &binary,
+                document_prior.is_some_and(|prior| prior.cutter_corridor.is_some()),
+            );
+            if let Some(protected) = manual_protected {
+                frame = frame.subtract(protected);
+            }
+            if let Some(color) = color {
+                let color_model = PaperColorModel::estimate(rotated, color);
+                for y in 0..height {
+                    for x in 0..width {
+                        if frame.get(x, y) && color_model.is_chromatic(color.get(x, y)) {
+                            frame.set(x, y, false);
+                        }
+                    }
+                }
+            }
+            (frame.count_black() != 0).then(|| measure_support(&cutter_owned.or(&frame)))
+        };
+        // When an operator moves the divider away from the physical fold, keep
+        // the leaf boundary at the operator's cut and exclude the physical fold
+        // band only when protected support certifies no real print crosses it.
+        if let Some(physical) = manual_physical_fold {
+            let (left, right) = physical.fold_band.edges(physical.cutter_x, full_width);
+            let from = cut_columns(left * scale_x);
+            let to = cut_columns((right * scale_x).ceil()).min(width);
+            let fold_clean = from < to
+                && (support.clean(from.saturating_sub(1), to)
+                    || scanner_support()
+                        .is_some_and(|fallback| fallback.clean(from.saturating_sub(1), to)));
+            if fold_clean {
+                let mut mask = ownership_mask
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or_else(|| BinaryImage::new(width, height));
+                let mut added = false;
+                for y in 0..height {
+                    for x in from..to {
+                        if !manual_protected.is_some_and(|protected| protected.get(x, y)) {
+                            mask.set(x, y, true);
+                            added = true;
+                        }
+                    }
+                }
+                if added {
+                    ownership_mask = Some(Arc::new(mask));
+                }
+            }
+        }
         if automatic_offcut {
             let cutter = split.cutter_x.expect("an offcut has a cutter").round() * scale_x;
             // A populated offcut is a fragment of the adjacent leaf. Its own
@@ -201,31 +276,13 @@ pub(super) fn resolve(
                 split.withdraw_offcut();
             }
             None
-        } else {
+        } else if split.classification == LayoutClassification::TwoPageSpread
+            || unseeded_keep_half_spread
+        {
             certify_cut(
                 split,
                 &support,
-                || {
-                    let mut frame = scanner_frame_support(
-                        rotated,
-                        &binary,
-                        document_prior.is_some_and(|prior| prior.cutter_corridor.is_some()),
-                    );
-                    if let Some(protected) = manual_protected {
-                        frame = frame.subtract(protected);
-                    }
-                    if let Some(color) = color {
-                        let color_model = PaperColorModel::estimate(rotated, color);
-                        for y in 0..height {
-                            for x in 0..width {
-                                if frame.get(x, y) && color_model.is_chromatic(color.get(x, y)) {
-                                    frame.set(x, y, false);
-                                }
-                            }
-                        }
-                    }
-                    (frame.count_black() != 0).then(|| measure_support(&cutter_owned.or(&frame)))
-                },
+                scanner_support,
                 CertifyContext {
                     options,
                     document_prior,
@@ -236,6 +293,8 @@ pub(super) fn resolve(
                     unseeded_keep_half_spread,
                 },
             )
+        } else {
+            None
         }
     } else {
         None
@@ -270,6 +329,7 @@ fn binding_hints(
     let diag = &split.diagnostics;
     [
         split.cutter_x.map(|cutter| cutter * scale_x),
+        split.physical_fold.map(|fold| fold.cutter_x * scale_x),
         (diag.decision_x > 0.0).then_some(diag.decision_x),
         (diag.whitespace_x > 0.0).then_some(diag.whitespace_x),
         (diag.fold_score > 0.0).then_some(diag.fold_x),
