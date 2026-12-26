@@ -5505,7 +5505,11 @@ fn recovered_edits_show_only_on_the_page_they_were_made_on() {
             ],
         ),
     ];
-    for (opened, own, note_on, revisions) in cases {
+    // With an ordinary draft alone, and with one more note drawn during a Save that is cut.
+    for ((opened, own, note_on, revisions), is_cut) in cases
+        .into_iter()
+        .flat_map(|case| [(case, false), (case, true)])
+    {
         let root = tempfile::tempdir().unwrap();
         let source = root.path().join("book.pdf");
         fs::write(&source, book(opened, own)).unwrap();
@@ -5525,6 +5529,10 @@ fn recovered_edits_show_only_on_the_page_they_were_made_on() {
             .unwrap();
         edits.keep_copy_with(|_, _| false, recovery::pages(&source));
         crate::store::fsio::NO_CLONE.set(false);
+        if is_cut {
+            super::tests::draw_during_a_save(&edits, note_on, page);
+        }
+        let count = if is_cut { 2 } else { 1 };
         let id = edits.directory_id().unwrap();
         drop(edits);
         let later = |seconds| {
@@ -5543,13 +5551,16 @@ fn recovered_edits_show_only_on_the_page_they_were_made_on() {
                 "tab",
                 recovery::pages(&source),
             )
-            .map(|(edits, _)| (edits.dirty(), edits.changed_since_crash()))
+            .map(|(edits, _)| {
+                assert!(edits.pending().all(|note| note.page_index == note_on));
+                (edits.pending().count(), edits.changed_since_crash())
+            })
         };
         for (revised, shown) in revisions {
             fs::write(&source, book(revised, own)).unwrap();
             later(60);
             let expected = if *shown {
-                Ok((true, true))
+                Ok((count, true))
             } else {
                 Err(Unrecovered::OtherPages)
             };
@@ -5558,14 +5569,18 @@ fn recovered_edits_show_only_on_the_page_they_were_made_on() {
                 assert_eq!(
                     recover(),
                     expected,
-                    "{opened:?} -> {revised:?}, own size {own}"
+                    "{opened:?} -> {revised:?}, own size {own}, cut {is_cut}"
                 );
             }
         }
         // The kept draft returns with the opened bytes, whatever their time.
         fs::write(&source, book(opened, own)).unwrap();
         later(120);
-        assert_eq!(recover(), Ok((true, false)), "{opened:?}, own size {own}");
+        assert_eq!(
+            recover(),
+            Ok((count, false)),
+            "{opened:?}, own size {own}, cut {is_cut}"
+        );
     }
 }
 

@@ -2518,6 +2518,82 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
     }
 }
 
+/// Draws one more note on `page_index` while a Save holds the document's directory, and writes it as that
+/// Save does. Nothing after that runs, as after a kill.
+pub(super) fn draw_during_a_save(edits: &PilotEdit, page_index: u32, page: PageBox) {
+    let during = DuringSave::new(edits.clone());
+    {
+        let mut slot = edits.document.directory.lock().unwrap();
+        let directory = slot.as_mut().unwrap();
+        let (files, _) = directory.begin_meanwhile();
+        during.begin(files, directory.id(), history_revision(directory));
+    }
+    let mut drawn = edits.clone();
+    let mut note = NoteDraft::sticky(page_index, page, [80., 500.], "#ffd400").unwrap();
+    note.text = "Drawn during the Save".into();
+    drawn.accept_sticky(note).unwrap();
+    assert!(during.update(drawn, Default::default()));
+    assert!(during.write());
+}
+
+/// The app dies in a Save, and a file with the same size and time takes the place of the opened one. What was
+/// drawn during that Save needs the same proof of its pages as an ordinary draft. A record of a version that
+/// did not note this has only the size and time, and stays readable.
+#[test]
+fn work_drawn_during_a_cut_save_needs_the_same_proof_as_a_draft() {
+    let page = |index: u32| {
+        (index < 3).then_some(PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        })
+    };
+    for is_older in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
+        draw_during_a_save(&edits, 1, page(1).unwrap());
+        let id = edits.directory_id().unwrap();
+        let record = {
+            let slot = edits.document.directory.lock().unwrap();
+            slot.as_ref().unwrap().path("manifest.json")
+        };
+        drop(edits);
+        if is_older {
+            let bytes = std::fs::read(&record).unwrap();
+            let mut fields: serde_json::Map<String, Value> =
+                serde_json::from_slice(&bytes).unwrap();
+            fields.remove("evbNeedsProof").unwrap();
+            std::fs::write(&record, serde_json::to_vec(&fields).unwrap()).unwrap();
+        }
+        let mut bytes = std::fs::read(&source).unwrap();
+        bytes[10] ^= 1;
+        let modified = std::fs::metadata(&source).unwrap().modified().unwrap();
+        let other = root.path().join("other.pdf");
+        std::fs::write(&other, &bytes).unwrap();
+        let file = File::options().write(true).open(&other).unwrap();
+        file.set_modified(modified).unwrap();
+        drop(file);
+        std::fs::rename(&other, &source).unwrap();
+
+        // The first start takes the work into the record, the second one finds it there.
+        for start in 1..=2 {
+            let case = format!("older record: {is_older}, start {start}");
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            assert_eq!(directory.snapshot().needs_proof(), !is_older, "{case}");
+            let drafts = directory.drafts().unwrap().unwrap().to_string();
+            assert!(drafts.contains("Drawn during the Save"), "{case}");
+            let recovered = PilotEdit::recover(source.clone(), &store, directory, "tab", page)
+                .map(|(edits, _)| edits.pending().count());
+            let expected = if is_older {
+                Ok(2)
+            } else {
+                Err(Unrecovered::OtherPages)
+            };
+            assert_eq!(recovered, expected, "{case}");
+        }
+    }
+}
+
 /// Another program writes over the open file and puts the time back. Once the bytes were compared, its size,
 /// time and id must not bring the other pages back on screen.
 #[test]
