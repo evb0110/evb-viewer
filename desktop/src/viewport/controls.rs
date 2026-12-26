@@ -1360,7 +1360,6 @@ impl Viewer {
         self.controls.menu_open(cx) && self.controls.menu_trigger == Some(trigger)
     }
 
-    #[cfg(test)]
     pub(crate) fn menu_open(&self, cx: &App) -> bool {
         self.controls.menu_open(cx)
     }
@@ -1550,11 +1549,7 @@ impl Viewer {
                 viewer.chosen(choice.clone(), window, cx)
             },
         );
-        let closed = cx.subscribe(&menu, |viewer, _, _: &ui::menu::MenuClosed, cx| {
-            viewer.controls.menu_trigger = None;
-            viewer.controls.menu_focus = None;
-            cx.notify();
-        });
+        let closed = cx.subscribe(&menu, |_, _, _: &ui::menu::MenuClosed, cx| cx.notify());
         self.controls.menu = Some((menu.clone(), chosen));
         self.controls.menu_closed = Some(closed);
         menu
@@ -2279,15 +2274,9 @@ impl Viewer {
         self.controls.page_editor = None;
         let target = if last { count } else { 1 };
         if target != self.page {
-            self.input(
-                "command",
-                json!({"id": if last { "last-page" } else { "first-page" }, "source": "Toolbar"}),
-            );
             self.reveal_at(target, 0.0, cx);
-            cx.notify();
-        } else {
-            cx.notify();
         }
+        cx.notify();
     }
 
     pub(crate) fn run_action(

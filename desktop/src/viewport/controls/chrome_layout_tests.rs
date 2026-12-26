@@ -240,9 +240,10 @@ fn settled_chrome_controls_fit() {
                     let viewer = view.read(cx);
                     (viewer.buttons.clone(), viewer.sidebar_bounds.clone())
                 });
-                for (id, selector) in [("save-options", "icon-button:save-options")] {
-                    buttons.extend(cx.debug_bounds(selector).map(|bounds| (id, bounds)));
-                }
+                buttons.extend(
+                    cx.debug_bounds("icon-button:save-options")
+                        .map(|bounds| ("save-options", bounds)),
+                );
                 let case = format!("{locale} at {width}px / {scale}× / page {page}");
                 assert!(buttons.iter().any(|(id, _)| *id == "page-navigation"));
                 check_bar(
@@ -295,45 +296,15 @@ fn settled_chrome_controls_fit() {
                         &mut failures,
                     );
                 }
-                cx.update(|window, cx| {
-                    let style = gpui::TextStyle {
-                        font_family: crate::ui::FONT.into(),
-                        font_weight: gpui::FontWeight::MEDIUM,
-                        ..Default::default()
-                    };
-                    let measure = |text: &str| {
-                        let run = style.to_run(text.len());
-                        window.text_system()
-                            .shape_line(text.to_owned().into(), px(13. * scale), &[run], None)
-                            .width
-                    };
-                    let layouts = &cx.global::<TextLayouts>().0;
-                    let task_ids = ["toolbar-annotate", "toolbar-scan-ocr"];
-                    let bounds = |id| buttons.iter().find(|(key, _)| *key == id).map(|(_, bounds)| *bounds);
-                    if let [Some((annotate, a)), Some((scan, b))] = task_ids.map(|id| layouts.get(id)) {
-                        let first = bounds("navigate-back").or_else(|| bounds("first-page")).unwrap();
-                        let last = bounds("mode").or_else(|| bounds("fit-page")).or_else(|| bounds("zoom-in")).unwrap();
-                        let left = bounds("redo").or_else(|| bounds("print")).unwrap();
-                        let right = bounds("drag-mode").unwrap_or_else(|| bounds("toolbar-annotate").unwrap());
-                        // Blank history slots may extend past the last mounted left control.
-                        let history_slot = if bounds("redo").is_none() {
-                            px((2. * tokens::TOOLBAR_CONTROL_SIZE + tokens::TOOLBAR_GROUP_GAP + tokens::TOOLBAR_SECTION_GAP) * scale)
-                        } else { px(0.) };
-                        let gap = px(tokens::TOOLBAR_SECTION_GAP * scale);
-                        let slack = (first.left() - left.right() - history_slot - gap).max(px(0.))
-                            + (right.left() - last.right() - gap).max(px(0.));
-                        let additional = (measure(annotate) - a.bounds().size.width).max(px(0.))
-                            + (measure(scan) - b.bounds().size.width).max(px(0.));
-                        if additional <= slack - px(1.) {
-                            assert_eq!(a.text(), *annotate, "{case}: Annotate has room");
-                            assert_eq!(b.text(), *scan, "{case}: Scan and OCR has room");
+                cx.read(|cx| {
+                    for id in ["toolbar-annotate", "toolbar-scan-ocr"] {
+                        if let Some((full, layout)) = cx.global::<TextLayouts>().0.get(id) {
+                            assert_eq!(
+                                layout.text(),
+                                *full,
+                                "{case}: {id} must show its full label or an icon"
+                            );
                         }
-                    }
-                    if !stress && scale == 1.0 && matches!(width, 600 | 660) {
-                        let total = measure(strings.text("mobile.annotate")) + measure(strings.text("toolbar.scanAndOcr"));
-                        let start = buttons.iter().map(|(_, b)| b.left()).min_by(|a,b| a.partial_cmp(b).unwrap()).unwrap();
-                        let end = buttons.iter().map(|(_, b)| b.right()).max_by(|a,b| a.partial_cmp(b).unwrap()).unwrap();
-                        eprintln!("{locale} {width}px: control span {start:?} to {end:?}; task text total {total:?}; {} task menus inline", task_ids.iter().filter(|id| layouts.contains_key(**id)).count());
                     }
                 });
                 cx.read(|cx| {

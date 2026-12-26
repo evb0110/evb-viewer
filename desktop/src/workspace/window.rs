@@ -264,6 +264,20 @@ fn workspace(root: &ui::Root) -> Entity<WorkspaceWindow> {
     ui::content(root).expect("a workspace window's root wraps its workspace")
 }
 
+/// During key dispatch the window is borrowed, so read its root directly.
+pub(crate) fn has_open_menu_or_dialog(window: &Window, cx: &App) -> bool {
+    let Some(root) = window.root::<ui::Root>().flatten() else {
+        return false;
+    };
+    let workspace = workspace(root.read(cx));
+    let workspace = workspace.read(cx);
+    workspace.split_menu_open(cx)
+        || workspace.active_viewer().is_some_and(|viewer| {
+            let viewer = viewer.read(cx);
+            viewer.menu_open(cx) || viewer.dialog_kind().is_some()
+        })
+}
+
 /// Opens a workspace window whose root wraps the view `build` makes.
 fn open_window(
     placement: Option<Placement>,
@@ -1665,14 +1679,6 @@ impl WorkspaceWindow {
                 cx.defer(shell::menus);
             }
         }
-    }
-
-    pub(super) fn has_open_menu_or_dialog(&self, cx: &App) -> bool {
-        self.split_menu_open(cx)
-            || self.active_viewer().is_some_and(|viewer| {
-                let viewer = viewer.read(cx);
-                viewer.menu_open(cx) || viewer.dialog_kind().is_some()
-            })
     }
 
     /// The panes on screen: the active one alone in fullscreen, the maximized
@@ -3214,7 +3220,6 @@ impl WorkspaceWindow {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn split_menu_open(&self, cx: &App) -> bool {
         self.split_menu.read(cx).is_open()
     }
@@ -5693,12 +5698,12 @@ impl Render for WorkspaceWindow {
             // In fullscreen `SharedToolbar::render` yields only the active viewer's
             // deferred menu overlay (or `Empty`) with zero layout height, keeping its
             // viewer subscription live so command search paints immediately.
-            Some(self.chrome.toolbar().clone().into_any_element())
+            self.chrome.toolbar().clone().into_any_element()
         } else {
             let cacheable = self
                 .active_viewer()
                 .is_none_or(|viewer| viewer.read(cx).toolbar_cacheable(cx));
-            Some(if cache_chrome && cacheable {
+            if cache_chrome && cacheable {
                 self.chrome
                     .toolbar()
                     .clone()
@@ -5711,7 +5716,7 @@ impl Render for WorkspaceWindow {
                     .into_any_element()
             } else {
                 self.chrome.toolbar().clone().into_any_element()
-            })
+            }
         };
         let shared_status_bar = (!zen).then(|| {
             let status_bar = self.chrome.status_bar().clone();
@@ -5970,7 +5975,7 @@ impl Render for WorkspaceWindow {
         .capture_key_down(|_, window, cx| Settings::follow_display(window, cx))
         .child(display_follower())
         .children(top_strip)
-        .children(shared_toolbar)
+        .child(shared_toolbar)
         .child(
             div()
                 .flex_1()

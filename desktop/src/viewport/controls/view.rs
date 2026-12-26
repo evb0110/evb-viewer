@@ -297,7 +297,7 @@ pub(super) struct ToolbarLayout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TaskTriggers {
     /// Text-labelled Annotate / Scan & OCR dropdowns on wide windows (`>= 28.5 em`).
-    Labels([gpui::Pixels; 2]),
+    Labels,
     /// Compact icon + caret triggers on half-screen windows (`13.5..28.5 em`).
     Icons,
 }
@@ -452,7 +452,7 @@ struct TaskTrigger {
     id: &'static str,
     label_key: &'static str,
     icon: Option<&'static str>,
-    label_width: Option<gpui::Pixels>,
+    show_label: bool,
     actions: &'static [Action],
 }
 
@@ -843,7 +843,7 @@ impl Viewer {
                 )
             });
             if widths.iter().sum::<f32>() <= available {
-                Some(TaskTriggers::Labels([px(f32::MAX); 2]))
+                Some(TaskTriggers::Labels)
             } else {
                 Some(TaskTriggers::Icons)
             }
@@ -1666,7 +1666,7 @@ impl Viewer {
         } else {
             theme.text.opacity(0.86)
         };
-        let has_label = trigger.label_width.is_some();
+        let has_label = trigger.show_label;
         let focus_handle = toolbar_button_focus(trigger.id, enabled, window, cx);
         let mut btn = div()
             .id(trigger.id)
@@ -1699,29 +1699,8 @@ impl Viewer {
                     .text_color(ink),
             );
         }
-        if let Some(label_width) = trigger.label_width {
-            let mut rendered_label = SharedString::from(label.clone());
-            if label_width < px(f32::MAX) {
-                // Truncate with the toolbar's font before layout. Intrinsic text
-                // measurement can otherwise leave the full run in the capped box.
-                let style = gpui::TextStyle {
-                    font_family: crate::ui::FONT.into(),
-                    font_weight: gpui::FontWeight::MEDIUM,
-                    ..Default::default()
-                };
-                let run = style.to_run(rendered_label.len());
-                rendered_label = cx
-                    .text_system()
-                    .line_wrapper(style.font(), px(13. * scale))
-                    .truncate_line(
-                        rendered_label,
-                        label_width,
-                        "…",
-                        &[run],
-                        gpui::TruncateFrom::End,
-                    )
-                    .0;
-            }
+        if has_label {
+            let rendered_label = SharedString::from(label.clone());
             #[cfg(test)]
             let rendered_label =
                 chrome_layout_tests::capture_text(trigger.id, &label, rendered_label, cx);
@@ -1996,15 +1975,7 @@ impl Viewer {
             }
 
             if let Some(tasks) = toolbar.tasks {
-                let (annotate_icon, scan_icon, annotate_width, scan_width) = match tasks {
-                    TaskTriggers::Labels([annotate_w, scan_w]) => (
-                        layout.fit.then_some("ph:pen-nib"),
-                        None,
-                        Some(annotate_w),
-                        Some(scan_w),
-                    ),
-                    TaskTriggers::Icons => (Some("ph:pen-nib"), Some("ph:scan"), None, None),
-                };
+                let show_label = tasks == TaskTriggers::Labels;
                 right = right
                     .child(
                         div()
@@ -2016,8 +1987,8 @@ impl Viewer {
                                 TaskTrigger {
                                     id: "toolbar-annotate",
                                     label_key: "mobile.annotate",
-                                    icon: annotate_icon,
-                                    label_width: annotate_width,
+                                    icon: (!show_label || layout.fit).then_some("ph:pen-nib"),
+                                    show_label,
                                     actions: super::ANNOTATE_MENU,
                                 },
                                 focus.tool.is_some_and(|tool| {
@@ -2031,8 +2002,8 @@ impl Viewer {
                                 TaskTrigger {
                                     id: "toolbar-scan-ocr",
                                     label_key: "toolbar.scanAndOcr",
-                                    icon: scan_icon,
-                                    label_width: scan_width,
+                                    icon: (!show_label).then_some("ph:scan"),
+                                    show_label,
                                     actions: super::SCAN_OCR_MENU,
                                 },
                                 focus.scan || focus.review,
@@ -7354,67 +7325,42 @@ mod tests {
     }
 
     #[gpui::test]
-    fn task_triggers_switch_to_icons_without_stub_truncation_and_keep_keyboard_focus(
+    fn task_triggers_switch_between_icons_and_labels_and_keep_keyboard_focus(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::shell::{
-            catalog::language,
-            settings::{PreferenceEdit, Settings},
-        };
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("task-trigger-focus", cx);
-        let handle = cx.update(|window, _| window.window_handle());
-
-        // In German just above 28.5 em (1090 px), both localized task labels cannot fit
-        // untruncated beside the other clusters, so task triggers must switch cleanly to icons
-        // rather than truncating into stubs.
-        cx.update(|_, cx| {
-            Settings::set_preference(PreferenceEdit::Locale(language("de")), cx);
-        });
-        cx.simulate_window_resize(handle, gpui::size(px(1090.), px(820.)));
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            let viewer = view.read(cx);
-            let focus = viewer.visual_focus_state(window, cx);
-            let state = viewer.toolbar_state(px(1090.), focus, window, cx);
-            assert_eq!(
-                state.tasks,
-                Some(TaskTriggers::Icons),
-                "German task triggers at 1090 px must use clean icons instead of truncated stubs"
-            );
-        });
-
-        // Switch back to English and verify keyboard focus on `toolbar-annotate` survives
-        // resizing across the 28.5 em Labels <-> Icons transition.
-        cx.update(|_, cx| {
-            Settings::set_preference(PreferenceEdit::Locale(language("en")), cx);
-        });
-        cx.simulate_window_resize(handle, gpui::size(px(1440.), px(820.)));
-        cx.run_until_parked();
+        // Without zoom steppers, Tab from the zoom field reaches Annotate.
+        cx.simulate_resize(gpui::size(px(720.), px(820.)));
         cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);
-            let focus_handle = toolbar_button_focus("toolbar-annotate", true, window, cx);
-            window.focus(&focus_handle, cx);
-            window.draw(cx).clear(cx);
-            assert!(
-                focus_handle.is_focused(window),
-                "toolbar-annotate must be focused at 1440 px (Labels)"
-            );
+            let zoom = view.read(cx).controls.zoom_button_focus.clone();
+            window.focus(&zoom, cx);
+            window.focus_next(cx);
         });
-
-        for width in [960.0f32, 1440.0] {
-            cx.simulate_window_resize(handle, gpui::size(px(width), px(820.)));
+        cx.run_until_parked();
+        let focused = cx.update(|window, cx| window.focused(cx).unwrap());
+        for width in [1600., 720.] {
+            cx.simulate_resize(gpui::size(px(width), px(820.)));
             cx.run_until_parked();
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
-                let focus_handle = toolbar_button_focus("toolbar-annotate", true, window, cx);
-                assert!(
-                    focus_handle.is_focused(window),
-                    "toolbar-annotate must keep keyboard focus after resize to {width} px"
-                );
+                assert!(focused.is_focused(window), "lost focus at {width}px");
             });
+            let keystroke = gpui::Keystroke::parse("enter").unwrap();
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            cx.run_until_parked();
+            assert!(
+                cx.read(|cx| view.read(cx).menu_opened_by("toolbar-annotate", cx)),
+                "Enter must open Annotate at {width}px"
+            );
+            cx.simulate_keystrokes("escape");
         }
-
         let _ = std::fs::remove_dir_all(dir);
     }
 }

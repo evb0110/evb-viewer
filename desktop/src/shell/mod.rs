@@ -110,7 +110,7 @@ pub fn install(cx: &mut App) {
             && !key.modifiers.modified()
             && fullscreen(window)
             && window.is_window_active()
-            && !session::has_open_menu_or_dialog(window, cx)
+            && !crate::workspace::window::has_open_menu_or_dialog(window, cx)
         {
             cx.stop_propagation();
             toggle_fullscreen(window);

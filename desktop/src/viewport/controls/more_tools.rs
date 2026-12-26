@@ -614,6 +614,12 @@ impl Viewer {
             Vec::new()
         };
         let view = vec![
+            // Put page jumps ahead of layout names such as “Facing (First Page Single)”
+            // so Enter on “First Page” navigates in both search surfaces.
+            set(vec![
+                plain(Action::FirstPage, "pageDropdown.firstPage"),
+                plain(Action::LastPage, "pageDropdown.lastPage"),
+            ]),
             set(vec![
                 icon(plain(reader(Command::Zoom), "menu.zoomIn"), "ph:plus"),
                 icon(plain(Action::ZoomOut, "menu.zoomOut"), "ph:minus"),
@@ -642,8 +648,6 @@ impl Viewer {
                 check(reader(Command::ContinuousScroll), "zoom.continuousScroll"),
                 plain(Action::RotateRight, "menu.rotateViewClockwise"),
                 plain(Action::RotateLeft, "menu.rotateViewCounterclockwise"),
-                plain(Action::FirstPage, "pageDropdown.firstPage"),
-                plain(Action::LastPage, "pageDropdown.lastPage"),
                 plain(reader(Command::NavigateBack), "toolbar.navigateBack"),
                 plain(reader(Command::NavigateForward), "toolbar.navigateForward"),
             ]),

@@ -1085,15 +1085,9 @@ impl Viewer {
         };
         // Reserve a fixed two-digit badge slot regardless of whether recent files are
         // currently empty or populated, so adding or clearing recents never shifts the rail.
-        let recent_count = session::recent_entries(cx).len();
-        let badge_sample = if recent_count >= 100 {
-            recent_count.to_string()
-        } else {
-            "99".to_owned()
-        };
         let badge_w = tokens::SPACE_8XL * scale
             + 2.0 * tokens::SPACE_MD * scale
-            + measure(&badge_sample, tokens::TEXT_SIZE_BADGE * scale);
+            + measure("99", tokens::TEXT_SIZE_BADGE * scale);
         let item_chrome = tokens::SPACE_12XL * scale
             + 1.0
             + 2.0 * tokens::SPACE_5XL * scale
