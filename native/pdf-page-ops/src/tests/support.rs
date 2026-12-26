@@ -42,6 +42,7 @@
         set_bookmarks(
             &mut document,
             &BookmarksMutation {
+                source: None,
                 total_pages: 1,
                 untitled_label: "Untitled".to_string(),
                 items: vec![BookmarkEntry {

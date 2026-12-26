@@ -4,8 +4,9 @@
 //! the pinned evb-ocr-models revision into the profile's `tessdata`, is
 //! checked against its pinned SHA-256 and becomes visible only once verified,
 //! by an atomic replacement, so a previous usable file stays usable until its
-//! successor passes. Verified models stay for offline runs. Nothing here runs
-//! on the start-up path: the first call verifies or downloads.
+//! successor passes. Verified models stay for offline runs. Nothing here touches
+//! the network or TLS on start-up; start-up only removes leftover partial downloads
+//! from `tessdata`, and the first OCR call verifies or downloads.
 //!
 //! Ported from Electron `languageModels.ts`: one shared download per model,
 //! which ends when its last waiter leaves; a bound on downloads at once; a
@@ -19,11 +20,12 @@ use crate::store::{fsio, replace};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
+    ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -306,6 +308,89 @@ pub fn default_dir(profile: Option<&Path>) -> PathBuf {
         || std::env::temp_dir().join("evb-viewer-next-tessdata"),
         |profile| profile.join("tessdata"),
     )
+}
+
+/// Filenames currently owned by an active download attempt in this process.
+fn active_download_temps() -> &'static Mutex<HashSet<OsString>> {
+    static ACTIVE: OnceLock<Mutex<HashSet<OsString>>> = OnceLock::new();
+    ACTIVE.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+struct ActiveDownloadTempGuard(OsString);
+
+impl ActiveDownloadTempGuard {
+    fn register(name: OsString) -> Self {
+        active_download_temps()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(name.clone());
+        Self(name)
+    }
+}
+
+impl Drop for ActiveDownloadTempGuard {
+    fn drop(&mut self) {
+        active_download_temps()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&self.0);
+    }
+}
+
+fn is_download_temp_name(name: &OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    let Some((code, suffix)) = name.split_once(".traineddata.download-") else {
+        return false;
+    };
+    registry::model(code).is_some()
+        && suffix.len() == 16
+        && suffix
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+/// Removes leftover `{code}.traineddata.download-<16 hex>` files abandoned by a
+/// prior crashed session in `dir`, skipping any temp owned by an in-flight download
+/// in this process, non-regular entries, and symlinked `tessdata` directories.
+pub fn sweep_stale_downloads(dir: &Path) {
+    if !fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => {
+            crate::app_log::error(&format!(
+                "OCR model startup sweep failed to read dir: {error}"
+            ));
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !is_download_temp_name(&name) {
+            continue;
+        }
+        let in_flight = active_download_temps()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .contains(&name);
+        if in_flight {
+            continue;
+        }
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        if let Err(error) = fs::remove_file(entry.path())
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            crate::app_log::error(&format!(
+                "OCR model startup sweep failed to remove temp: {error}"
+            ));
+        }
+    }
 }
 
 /// Concurrent model downloads by host tier: 1 on low-resource hosts, 3 otherwise.
@@ -905,10 +990,12 @@ impl Shared {
         received: &mut dyn FnMut(u64),
     ) -> Result<(), ModelError> {
         let target = self.path(code);
-        let temp = self.dir.join(format!(
+        let temp_name = OsString::from(format!(
             "{code}.traineddata.download-{}",
             fsio::random_hex(8)
         ));
+        let temp = self.dir.join(&temp_name);
+        let _active_temp = ActiveDownloadTempGuard::register(temp_name);
         let result = self
             .fetch(code, pin, abort, received, &temp)
             .and_then(|()| {

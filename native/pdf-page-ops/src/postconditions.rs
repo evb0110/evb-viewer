@@ -1294,12 +1294,9 @@ pub(crate) fn validate_bookmarks_document_postconditions(
 
     let outlines_id = catalog.get(b"Outlines")?.as_reference()?;
     let outlines = document.dictionary(outlines_id)?;
-    if outlines.get(b"Count")?.as_i64()? != i64::try_from(count_bookmark_items(&normalized))? {
-        return Err("Outlines Count did not match requested bookmarks".into());
-    }
     let first = outlines.get(b"First")?.as_reference()?;
     let last = outlines.get(b"Last")?.as_reference()?;
-    validate_bookmark_level(
+    let expected_visible_count = validate_bookmark_level(
         document,
         &PageLookup::new(document, located_pages)?,
         &normalized,
@@ -1307,7 +1304,11 @@ pub(crate) fn validate_bookmarks_document_postconditions(
         first,
         last,
         None,
-    )
+    )?;
+    if outlines.get(b"Count")?.as_i64()? != expected_visible_count {
+        return Err("Outlines Count did not match requested bookmarks".into());
+    }
+    Ok(())
 }
 
 fn resolve_bookmark_parent_postcondition(
@@ -1351,7 +1352,7 @@ fn validate_bookmarks_fragment_postconditions(
         .get(b"Prev")
         .ok()
         .and_then(|value| value.as_reference().ok());
-    validate_bookmark_level(
+    let _ = validate_bookmark_level(
         document,
         &PageLookup::new(document, located_pages)?,
         &normalized,
@@ -1359,7 +1360,8 @@ fn validate_bookmarks_fragment_postconditions(
         first,
         last,
         previous,
-    )
+    )?;
+    Ok(())
 }
 
 fn validate_bookmark_level(
@@ -1370,9 +1372,10 @@ fn validate_bookmark_level(
     first: ObjectId,
     last: ObjectId,
     initial_previous: Option<ObjectId>,
-) -> Result<()> {
+) -> Result<i64> {
     let mut current = Some(first);
     let mut previous = initial_previous;
+    let mut visible_count = 0_i64;
     for item in items {
         let object_id = current.ok_or("Outline chain ended before all bookmarks were validated")?;
         let bookmark = document.dictionary(object_id)?;
@@ -1397,15 +1400,11 @@ fn validate_bookmark_level(
             {
                 return Err("Leaf bookmark unexpectedly contained child links".into());
             }
+            visible_count = visible_count.saturating_add(1);
         } else {
             let child_first = bookmark.get(b"First")?.as_reference()?;
             let child_last = bookmark.get(b"Last")?.as_reference()?;
-            if bookmark.get(b"Count")?.as_i64()?
-                != i64::try_from(count_bookmark_items(&item.items))?
-            {
-                return Err("Bookmark child count did not match the request".into());
-            }
-            validate_bookmark_level(
+            let expected_if_opened = validate_bookmark_level(
                 document,
                 page_resolver,
                 &item.items,
@@ -1414,6 +1413,17 @@ fn validate_bookmark_level(
                 child_last,
                 None,
             )?;
+            let actual_count = bookmark.get(b"Count")?.as_i64()?;
+            if expected_if_opened <= 0
+                || (actual_count != expected_if_opened && actual_count != -expected_if_opened)
+            {
+                return Err("Bookmark child count did not match the request".into());
+            }
+            visible_count = visible_count.saturating_add(if actual_count > 0 {
+                1_i64.saturating_add(actual_count)
+            } else {
+                1
+            });
         }
 
         previous = Some(object_id);
@@ -1425,7 +1435,7 @@ fn validate_bookmark_level(
     if previous != Some(last) {
         return Err("Outline Last link did not match the final requested bookmark".into());
     }
-    Ok(())
+    Ok(visible_count)
 }
 
 pub(crate) fn validate_shapes_document_postconditions(

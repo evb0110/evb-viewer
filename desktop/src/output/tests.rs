@@ -374,6 +374,356 @@ fn a_stopped_extraction_writes_nothing() {
     let _ = fs::remove_dir_all(root);
 }
 
+#[cfg(unix)]
+#[test]
+fn output_jobs_report_document_display_name_while_keeping_anonymous_snapshot_inputs() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::{TcpListener, TcpStream},
+        os::unix::fs::PermissionsExt,
+        thread,
+        time::Duration,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let scratch_root = root.join("jobs");
+    fs::create_dir_all(&scratch_root).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let engine = root.join("fake-output-engine");
+    let engine_tmp = root.join("fake-output-engine.tmp");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, socket, sys
+req = json.loads(sys.stdin.readline())
+scratch = req["scratch"]
+kind = req["job"]["kind"]
+opts = req["job"]["options"]
+sys.stdout.write(json.dumps({{"type": "progress", "completed": 1, "total": 2}}) + "\n")
+sys.stdout.flush()
+with socket.create_connection(("127.0.0.1", {port}), timeout=15.0) as sock:
+    sock.sendall(b"JOB\n")
+    sock.shutdown(socket.SHUT_WR)
+    sock.recv(1)
+output = None
+report = {{}}
+if kind == "image-export":
+    with open(os.path.join(scratch, "output"), "wb") as f:
+        f.write(b"PNG!")
+    output = "output"
+    report = {{"files": [{{"suffix": "", "length": 4, "offset": 0}}]}}
+elif kind == "djvu-to-pdf":
+    with open(os.path.join(scratch, "output"), "wb") as f:
+        f.write(b"%PDF-1.7\n0123456789\n")
+    output = "output"
+    report = {{"pageCount": len(opts["pageNumbers"]), "sourceTextLostPages": []}}
+elif kind == "pdf-structure":
+    with open(os.path.join(scratch, "output"), "wb") as f:
+        f.write(b"%PDF-1.7\n\n")
+    output = "output"
+    report = {{}}
+elif kind == "pdf-operation":
+    op = opts["operation"]
+    if op == "extractPages":
+        with open(os.path.join(scratch, "output"), "wb") as f:
+            f.write(b"%PDF-1.7\next")
+        output = "output"
+        report = {{"pageCount": len(opts["pages"])}}
+    elif op == "printLayoutFile":
+        with open(os.path.join(scratch, "output"), "wb") as f:
+            f.write(b"%PDF-1.7\nprint")
+        output = "output"
+        report = {{"pageCount": 1, "bytes": 14, "data": {{"omittedAnnotationCount": 0, "warnings": []}}}}
+elif kind == "djvu-read":
+    op = opts["task"]["op"]
+    if op == "doc-info":
+        report = {{"value": {{"pageCount": 2, "sourceDpi": 300, "hasOutline": True}}}}
+    elif op == "outline":
+        report = {{"value": []}}
+    elif op == "page-sizes":
+        report = {{"value": [{{"width": 1000, "height": 1500, "dpi": 300}}, {{"width": 1000, "height": 1500, "dpi": 300}}]}}
+    elif op == "page-info":
+        report = {{"value": {{"width": 1000, "height": 1500}}}}
+sys.stdout.write(json.dumps({{"type": "result", "result": {{"output": output, "kind": kind, "report": report}}}}) + "\n")
+sys.stdout.flush()
+"#,
+    );
+    fs::write(&engine_tmp, script).unwrap();
+    fs::set_permissions(&engine_tmp, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::rename(&engine_tmp, &engine).unwrap();
+
+    let supervisor = jobs::Supervisor::new(jobs::Config {
+        engine,
+        root: scratch_root.clone(),
+        max_running: 1,
+        inactivity_timeout: Duration::from_secs(30),
+    });
+
+    type ObservedJob = (String, Option<String>, Option<String>);
+    let observe_run = |env: TestEnv, work: Box<dyn FnOnce() + Send>| -> Vec<ObservedJob> {
+        let sup = env.supervisor.clone();
+        struct DoneSignal(u16);
+        impl Drop for DoneSignal {
+            fn drop(&mut self) {
+                if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", self.0)) {
+                    let _ = stream.write_all(b"DONE\n");
+                }
+            }
+        }
+        let handle = thread::spawn(move || {
+            let _done = DoneSignal(port);
+            with_test_env(env, work);
+        });
+        let mut observed = Vec::new();
+        loop {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(15)))
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            if line.trim() == "DONE" {
+                break;
+            }
+            assert_eq!(line.trim(), "JOB");
+            let active = sup.active_jobs();
+            assert_eq!(active.len(), 1, "expected one active job, got {active:?}");
+            let job = &active[0];
+            let input_name = job
+                .input
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned());
+            observed.push((job.kind.clone(), job.display_name.clone(), input_name));
+            drop(stream);
+        }
+        handle.join().unwrap();
+        assert!(sup.active_jobs().is_empty());
+        observed
+    };
+
+    let djvu_path = root.join("archive.djvu");
+    let pdf_path = root.join("brochure.pdf");
+    fs::write(&djvu_path, b"AT&TFORM\x00\x00\x00\x04DJVU").unwrap();
+    fs::write(&pdf_path, b"%PDF-1.7\n%%EOF\n").unwrap();
+
+    // 1. DjVu-to-PDF export + post-export lossless optimize (`pdf-structure`).
+    let djvu_source = local_source(&root, djvu_path.clone());
+    let pdf_export_out = root.join("converted.pdf");
+    let observed = observe_run(
+        TestEnv {
+            supervisor: supervisor.clone(),
+            scratch_root: scratch_root.clone(),
+            input_pages: 2,
+            output_pages: 2,
+        },
+        Box::new(move || {
+            let (paths, _) = saved(export(&djvu_source, &pdf_export_out, Format::Pdf, &[1, 2]));
+            assert_eq!(paths, vec![pdf_export_out]);
+        }),
+    );
+    assert_eq!(
+        observed,
+        vec![
+            (
+                "djvu-to-pdf".into(),
+                Some("archive.djvu".into()),
+                Some("input.djvu".into()),
+            ),
+            (
+                "pdf-structure".into(),
+                Some("archive.djvu".into()),
+                Some("output".into()),
+            ),
+        ]
+    );
+
+    // 2. Image export (`image-export`).
+    let pdf_source = local_source(&root, pdf_path.clone());
+    let png_out = root.join("page.png");
+    let observed = observe_run(
+        TestEnv {
+            supervisor: supervisor.clone(),
+            scratch_root: scratch_root.clone(),
+            input_pages: 2,
+            output_pages: 1,
+        },
+        Box::new(move || {
+            let (paths, _) = saved(export(&pdf_source, &png_out, Format::Png, &[1]));
+            assert_eq!(paths, vec![png_out]);
+        }),
+    );
+    assert_eq!(
+        observed,
+        vec![(
+            "image-export".into(),
+            Some("brochure.pdf".into()),
+            Some("input.pdf".into()),
+        )]
+    );
+
+    // 3. Extract pages (`pdf-operation` / `extractPages`).
+    let pdf_source = local_source(&root, pdf_path.clone());
+    let extracted_out = root.join("extracted.pdf");
+    let observed = observe_run(
+        TestEnv {
+            supervisor: supervisor.clone(),
+            scratch_root: scratch_root.clone(),
+            input_pages: 2,
+            output_pages: 1,
+        },
+        Box::new(move || {
+            let copy = pdf_source
+                .choose_copy(extracted_out.clone(), &Strings::default())
+                .unwrap();
+            let written = pdf_source
+                .extract(
+                    vec![0],
+                    ExtractOptions::default(),
+                    copy,
+                    &Strings::default(),
+                    &Stop::default(),
+                )
+                .unwrap();
+            assert_eq!(written.path, extracted_out);
+        }),
+    );
+    assert_eq!(
+        observed,
+        vec![(
+            "pdf-operation".into(),
+            Some("brochure.pdf".into()),
+            Some("input.pdf".into()),
+        )]
+    );
+
+    // 4. Print preparation for PDF subset (`extractPages` + `printLayoutFile`) and DjVu (`djvu-to-pdf` + `printLayoutFile`).
+    let pdf_source = local_source(&root, pdf_path);
+    let observed = observe_run(
+        TestEnv {
+            supervisor: supervisor.clone(),
+            scratch_root: scratch_root.clone(),
+            input_pages: 2,
+            output_pages: 1,
+        },
+        Box::new(move || {
+            let prepared = Print::default()
+                .prepare(&pdf_source, vec![1], &Stop::default(), &mut |_, _| {})
+                .unwrap();
+            assert_eq!(prepared.sheets, 1);
+        }),
+    );
+    assert_eq!(
+        observed,
+        vec![
+            (
+                "pdf-operation".into(),
+                Some("brochure.pdf".into()),
+                Some("input.pdf".into()),
+            ),
+            (
+                "pdf-operation".into(),
+                Some("brochure.pdf".into()),
+                Some("output".into()),
+            ),
+        ]
+    );
+
+    let djvu_source = local_source(&root, djvu_path.clone());
+    let observed = observe_run(
+        TestEnv {
+            supervisor: supervisor.clone(),
+            scratch_root: scratch_root.clone(),
+            input_pages: 2,
+            output_pages: 1,
+        },
+        Box::new(move || {
+            let prepared = Print::default()
+                .prepare(&djvu_source, vec![1], &Stop::default(), &mut |_, _| {})
+                .unwrap();
+            assert_eq!(prepared.sheets, 1);
+        }),
+    );
+    assert_eq!(
+        observed,
+        vec![
+            (
+                "djvu-to-pdf".into(),
+                Some("archive.djvu".into()),
+                Some("input.djvu".into()),
+            ),
+            (
+                "pdf-operation".into(),
+                Some("archive.djvu".into()),
+                Some("output".into()),
+            ),
+        ]
+    );
+
+    // 5. DjVu convert dialog info (`djvu-read`) and size estimates (`djvu-read` + `djvu-to-pdf`).
+    let djvu_source = local_source(&root, djvu_path);
+    let observed = observe_run(
+        TestEnv {
+            supervisor,
+            scratch_root,
+            input_pages: 2,
+            output_pages: 1,
+        },
+        Box::new(move || {
+            let info = djvu_convert::load_info(&djvu_source, &Stop::default()).unwrap();
+            assert_eq!(info.page_count, 2);
+            let mut no_sizes = info.clone();
+            no_sizes.page_sizes = None;
+            let estimates =
+                djvu_convert::estimate_sizes(&djvu_source, &no_sizes, &Stop::default()).unwrap();
+            assert_eq!(estimates.len(), 3);
+        }),
+    );
+    assert_eq!(
+        observed,
+        vec![
+            (
+                "djvu-read".into(),
+                Some("archive.djvu".into()),
+                Some("input.djvu".into()),
+            ),
+            (
+                "djvu-read".into(),
+                Some("archive.djvu".into()),
+                Some("input.djvu".into()),
+            ),
+            (
+                "djvu-read".into(),
+                Some("archive.djvu".into()),
+                Some("input.djvu".into()),
+            ),
+            (
+                "djvu-read".into(),
+                Some("archive.djvu".into()),
+                Some("input.djvu".into()),
+            ),
+            (
+                "djvu-to-pdf".into(),
+                Some("archive.djvu".into()),
+                Some("input.djvu".into()),
+            ),
+            (
+                "djvu-to-pdf".into(),
+                Some("archive.djvu".into()),
+                Some("input.djvu".into()),
+            ),
+            (
+                "djvu-to-pdf".into(),
+                Some("archive.djvu".into()),
+                Some("input.djvu".into()),
+            ),
+        ]
+    );
+}
+
 /// A document that was never saved has only a name.
 #[test]
 fn a_document_without_a_folder_is_proposed_the_readers_documents() {

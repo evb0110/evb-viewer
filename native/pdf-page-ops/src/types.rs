@@ -488,11 +488,24 @@ pub(crate) struct PageLabelsMutation {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct BookmarksMutation {
+    pub(crate) source: Option<BookmarkSourceMap>,
     pub(crate) total_pages: u32,
     pub(crate) untitled_label: String,
     #[serde(default)]
     #[serde(deserialize_with = "deserialize_bounded_bookmark_items")]
     pub(crate) items: Vec<BookmarkEntry>,
+}
+
+/// Original outline positions in depth-first order. A new entry has no source.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct BookmarkSourceMap {
+    pub(crate) root: Option<ObjectId>,
+    #[serde(deserialize_with = "deserialize_collection")]
+    pub(crate) indices: Vec<Option<usize>>,
+    pub(crate) parent: Option<usize>,
+    #[serde(default)]
+    pub(crate) more: bool,
 }
 
 #[derive(Deserialize)]

@@ -3,7 +3,7 @@
 use crate::{
     application::grant::Grant,
     engine::{self, ComponentGrant, Error},
-    jobs::{self, Stop, scratch::OwnedScratch},
+    jobs::{Stop, scratch::OwnedScratch},
     pilot_edit::OutputEdits,
     store::{Store, fsio, lease::ReadLease, witness},
 };
@@ -40,6 +40,12 @@ pub(super) fn check(stop: &Stop) -> io::Result<()> {
 }
 
 impl Source {
+    pub(super) fn display_name(&self) -> Option<String> {
+        self.destination
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+    }
+
     pub(super) fn protected(&self) -> Vec<&Path> {
         let mut paths = vec![self.destination.as_path(), self.grant.path.as_path()];
         if let Some(components) = &self.components {
@@ -60,7 +66,7 @@ impl Source {
         {
             return Err(Error::new("revision", "The working revision changed"));
         }
-        let scratch = OwnedScratch::create(&jobs::Config::for_app()?.root)?;
+        let scratch = OwnedScratch::create(&super::scratch_root()?)?;
         let main = scratch.path().join(if self.components.is_some() {
             "input.djvu"
         } else {

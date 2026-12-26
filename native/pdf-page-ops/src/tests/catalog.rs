@@ -32,6 +32,7 @@ fn appends_page_labels_and_bookmarks_as_incremental_revision() {
                 }],
             }),
             bookmarks: Some(BookmarksMutation {
+                source: None,
                 total_pages: 1,
                 untitled_label: "Untitled".to_string(),
                 items: vec![BookmarkEntry {
@@ -352,6 +353,7 @@ fn a_renamed_bookmark_with_a_twice_defined_name_opens_the_same_page() {
     assert_eq!(items[0].page_index, Some(0));
     items[0].title = "Renamed".to_string();
     let mutation = BookmarksMutation {
+        source: None,
         total_pages: 2,
         untitled_label: "Untitled".to_string(),
         items,
@@ -386,6 +388,7 @@ fn saves_and_reopens_10_001_bookmarks_across_path_addressed_fragments() {
     let save = |incremental: bool, items: Vec<BookmarkEntry>, chunk_index: Option<u32>| {
         let mutations = NativeMutationsFile {
             bookmarks: Some(BookmarksMutation {
+                source: None,
                 total_pages: 1,
                 untitled_label: "Untitled".to_string(),
                 items,
@@ -584,6 +587,7 @@ fn appends_metadata_removal_as_incremental_revision() {
     set_bookmarks(
         &mut document,
         &BookmarksMutation {
+            source: None,
             total_pages: 1,
             untitled_label: "Untitled".to_string(),
             items: vec![BookmarkEntry {
@@ -633,6 +637,7 @@ fn appends_metadata_removal_as_incremental_revision() {
                 }],
             }),
             bookmarks: Some(BookmarksMutation {
+                source: None,
                 total_pages: 1,
                 untitled_label: "Untitled".to_string(),
                 items: Vec::new(),
@@ -923,6 +928,7 @@ fn applies_labels_and_bookmarks_to_sparse_million_page_tree() {
     set_page_labels(&mut document, &page_labels, false).unwrap();
 
     let bookmarks = BookmarksMutation {
+        source: None,
         total_pages: 1_000_000,
         untitled_label: "Untitled".to_string(),
         items: vec![
@@ -2820,4 +2826,1143 @@ fn reads_opening_page_from_goto_actions_named_dests_and_ignores_non_goto() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("outside valid bounds"));
+}
+
+#[test]
+fn renaming_a_bookmark_preserves_collapsed_counts_se_and_untouched_fields() {
+    let mut document = Document::with_version("1.7");
+    let pages_id = document.new_object_id();
+    let page_ids = (0..4)
+        .map(|_| {
+            document.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+            })
+        })
+        .collect::<Vec<_>>();
+    document.set_object(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => page_ids.iter().copied().map(Object::Reference).collect::<Vec<_>>(),
+            "Count" => 4,
+        },
+    );
+
+    let struct_root_id = document.new_object_id();
+    let se_part_a = document.add_object(dictionary! {
+        "Type" => "StructElem",
+        "S" => "Part",
+        "P" => struct_root_id,
+    });
+    let se_sec_a1 = document.add_object(dictionary! {
+        "Type" => "StructElem",
+        "S" => "H1",
+        "P" => se_part_a,
+    });
+    let se_sub_a1 = document.add_object(dictionary! {
+        "Type" => "StructElem",
+        "S" => "H2",
+        "P" => se_sec_a1,
+    });
+    let se_part_b = document.add_object(dictionary! {
+        "Type" => "StructElem",
+        "S" => "Part",
+        "P" => struct_root_id,
+    });
+    let se_leaf_b1 = document.add_object(dictionary! {
+        "Type" => "StructElem",
+        "S" => "H1",
+        "P" => se_part_b,
+    });
+    let se_plain_leaf = document.add_object(dictionary! {
+        "Type" => "StructElem",
+        "S" => "Sect",
+        "P" => struct_root_id,
+    });
+    document.set_object(
+        struct_root_id,
+        dictionary! {
+            "Type" => "StructTreeRoot",
+            "K" => vec![
+                Object::Reference(se_part_a),
+                Object::Reference(se_part_b),
+                Object::Reference(se_plain_leaf),
+            ],
+        },
+    );
+
+    // Outline layout:
+    // - Part A (open, Count=2, Dest=p0, /SE=se_part_a, /CustomTag=(keep-a))
+    //   - Sec A1 (closed, Count=-1, /A GoTo p1, /SE=se_sec_a1)
+    //     - Sub A1a (leaf, Dest=p2, /SE=se_sub_a1)
+    //   - Sec A2 (leaf, Dest=p1)
+    // - Part B (closed, Count=-1, no dest, /SE=se_part_b, /CustomNum=42)
+    //   - Leaf B1 (leaf, Dest=p3, /SE=se_leaf_b1)
+    // - Appendix (leaf, no dest, /SE=se_plain_leaf)
+    // Root Outlines: visible = Part A (1+2) + Part B (1) + Appendix (1) = 5.
+    let outlines_id = document.new_object_id();
+    let part_a_id = document.new_object_id();
+    let sec_a1_id = document.new_object_id();
+    let sub_a1_id = document.new_object_id();
+    let sec_a2_id = document.new_object_id();
+    let part_b_id = document.new_object_id();
+    let leaf_b1_id = document.new_object_id();
+    let plain_leaf_id = document.new_object_id();
+
+    let fit = |page_id| Object::Array(vec![Object::Reference(page_id), "Fit".into()]);
+    document.set_object(
+        sub_a1_id,
+        dictionary! {
+            "Title" => Object::string_literal("Sub A1a"),
+            "Parent" => sec_a1_id,
+            "Dest" => fit(page_ids[2]),
+            "SE" => se_sub_a1,
+        },
+    );
+    document.set_object(
+        sec_a1_id,
+        dictionary! {
+            "Title" => Object::string_literal("Sec A1"),
+            "Parent" => part_a_id,
+            "Next" => sec_a2_id,
+            "First" => sub_a1_id,
+            "Last" => sub_a1_id,
+            "Count" => -1,
+            "A" => dictionary! { "S" => "GoTo", "D" => fit(page_ids[1]) },
+            "SE" => se_sec_a1,
+        },
+    );
+    document.set_object(
+        sec_a2_id,
+        dictionary! {
+            "Title" => Object::string_literal("Sec A2"),
+            "Parent" => part_a_id,
+            "Prev" => sec_a1_id,
+            "Dest" => fit(page_ids[1]),
+        },
+    );
+    document.set_object(
+        part_a_id,
+        dictionary! {
+            "Title" => Object::string_literal("Part A"),
+            "Parent" => outlines_id,
+            "Next" => part_b_id,
+            "First" => sec_a1_id,
+            "Last" => sec_a2_id,
+            "Count" => 2,
+            "Dest" => fit(page_ids[0]),
+            "SE" => se_part_a,
+            "CustomTag" => Object::string_literal("keep-a"),
+        },
+    );
+    document.set_object(
+        leaf_b1_id,
+        dictionary! {
+            "Title" => Object::string_literal("Leaf B1"),
+            "Parent" => part_b_id,
+            "Dest" => fit(page_ids[3]),
+            "SE" => se_leaf_b1,
+        },
+    );
+    document.set_object(
+        part_b_id,
+        dictionary! {
+            "Title" => Object::string_literal("Part B"),
+            "Parent" => outlines_id,
+            "Prev" => part_a_id,
+            "Next" => plain_leaf_id,
+            "First" => leaf_b1_id,
+            "Last" => leaf_b1_id,
+            "Count" => -1,
+            "SE" => se_part_b,
+            "CustomNum" => 42,
+        },
+    );
+    document.set_object(
+        plain_leaf_id,
+        dictionary! {
+            "Title" => Object::string_literal("Appendix"),
+            "Parent" => outlines_id,
+            "Prev" => part_b_id,
+            "SE" => se_plain_leaf,
+        },
+    );
+    document.set_object(
+        outlines_id,
+        dictionary! {
+            "Type" => "Outlines",
+            "First" => part_a_id,
+            "Last" => plain_leaf_id,
+            "Count" => 5,
+            "RootExtra" => Object::Name(b"KeepRoot".to_vec()),
+        },
+    );
+    let catalog_id = document.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+        "Outlines" => outlines_id,
+        "StructTreeRoot" => struct_root_id,
+    });
+    document.trailer.set("Root", catalog_id);
+
+    let mut original_bytes = Vec::new();
+    document.save_to(&mut original_bytes).unwrap();
+
+    // Read outline, rename one bookmark in every category (destination-backed
+    // closed branch, destination-less collapsed heading, destination-less leaf)
+    // and insert one fresh bookmark to verify untouched fields never leak.
+    let mut items = read_pdf_outline(&document, true).unwrap();
+    items[0].items[0].title = "Sec A1 Renamed".to_string();
+    items[1].title = "Part B Renamed".to_string();
+    items[2].title = "Appendix Renamed".to_string();
+    items.push(BookmarkEntry {
+        title: "Brand New".to_string(),
+        page_index: Some(0),
+        page_y_ratio: None,
+        named_dest: None,
+        original_destination: None,
+        original_action: None,
+        original_named_dest: None,
+        bold: false,
+        italic: false,
+        color: None,
+        items: Vec::new(),
+    });
+    let mutations = NativeMutationsFile {
+        bookmarks: Some(BookmarksMutation {
+            source: None,
+            total_pages: 4,
+            untitled_label: "Untitled".to_string(),
+            items,
+        }),
+        ..NativeMutationsFile::default()
+    };
+
+    // Run both full-document mutation and targeted incremental append; both
+    // must preserve collapsed counts, /SE references, and extra fields without
+    // loading /StructTreeRoot during targeted incremental save.
+    let mut full_doc = document.clone();
+    apply_native_mutations(&mut full_doc, &mutations, "D:20261226100000Z").unwrap();
+
+    let (_, targeted_base) = SourcePdf::open_mutation_append_base(
+        original_bytes.as_slice(),
+        original_bytes.len() as u64,
+        &mutations,
+    )
+    .unwrap();
+    assert!(
+        !targeted_base
+            .previous_document
+            .objects
+            .contains_key(&struct_root_id),
+        "bookmark save must not load /StructTreeRoot"
+    );
+    assert!(
+        !targeted_base
+            .previous_document
+            .objects
+            .contains_key(&se_part_a),
+        "bookmark save must not follow /SE targets"
+    );
+
+    let appended =
+        append_native_mutations_to_bytes(&original_bytes, &mutations, "D:20261226100000Z").unwrap();
+    let appended_doc = Document::load_mem(&appended.data).unwrap();
+
+    for (label, doc) in [("full", &full_doc), ("incremental", &appended_doc)] {
+        let outlines_ref = catalog(doc)
+            .get(b"Outlines")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let outlines = doc.get_dictionary(outlines_ref).unwrap();
+        // Part A (1 + 2 visible) + Part B (1, closed) + Appendix (1) + Brand New (1) = 6.
+        assert_eq!(
+            outlines.get(b"Count").unwrap().as_i64().unwrap(),
+            6,
+            "{label}"
+        );
+        assert_eq!(
+            outlines.get(b"RootExtra").unwrap().as_name().unwrap(),
+            b"KeepRoot",
+            "{label}"
+        );
+
+        let a_ref = outlines.get(b"First").unwrap().as_reference().unwrap();
+        let a = doc.get_dictionary(a_ref).unwrap();
+        assert_eq!(a.get(b"Count").unwrap().as_i64().unwrap(), 2, "{label}");
+        assert_eq!(
+            a.get(b"SE").unwrap().as_reference().unwrap(),
+            se_part_a,
+            "{label}"
+        );
+        assert_eq!(
+            pdf_string_to_text(a.get(b"CustomTag").unwrap()).unwrap(),
+            "keep-a",
+            "{label}"
+        );
+
+        let a1_ref = a.get(b"First").unwrap().as_reference().unwrap();
+        let a1 = doc.get_dictionary(a1_ref).unwrap();
+        assert_eq!(
+            pdf_string_to_text(a1.get(b"Title").unwrap()).unwrap(),
+            "Sec A1 Renamed",
+            "{label}"
+        );
+        assert_eq!(a1.get(b"Count").unwrap().as_i64().unwrap(), -1, "{label}");
+        assert_eq!(
+            a1.get(b"SE").unwrap().as_reference().unwrap(),
+            se_sec_a1,
+            "{label}"
+        );
+
+        let sub_ref = a1.get(b"First").unwrap().as_reference().unwrap();
+        let sub = doc.get_dictionary(sub_ref).unwrap();
+        assert_eq!(
+            sub.get(b"SE").unwrap().as_reference().unwrap(),
+            se_sub_a1,
+            "{label}"
+        );
+
+        let b_ref = a.get(b"Next").unwrap().as_reference().unwrap();
+        let b = doc.get_dictionary(b_ref).unwrap();
+        assert_eq!(
+            pdf_string_to_text(b.get(b"Title").unwrap()).unwrap(),
+            "Part B Renamed",
+            "{label}"
+        );
+        assert_eq!(b.get(b"Count").unwrap().as_i64().unwrap(), -1, "{label}");
+        assert_eq!(
+            b.get(b"SE").unwrap().as_reference().unwrap(),
+            se_part_b,
+            "{label}"
+        );
+        assert_eq!(
+            b.get(b"CustomNum").unwrap().as_i64().unwrap(),
+            42,
+            "{label}"
+        );
+
+        let b1_ref = b.get(b"First").unwrap().as_reference().unwrap();
+        let b1 = doc.get_dictionary(b1_ref).unwrap();
+        assert_eq!(
+            b1.get(b"SE").unwrap().as_reference().unwrap(),
+            se_leaf_b1,
+            "{label}"
+        );
+
+        let plain_ref = b.get(b"Next").unwrap().as_reference().unwrap();
+        let plain = doc.get_dictionary(plain_ref).unwrap();
+        assert_eq!(
+            pdf_string_to_text(plain.get(b"Title").unwrap()).unwrap(),
+            "Appendix Renamed",
+            "{label}"
+        );
+        assert_eq!(
+            plain.get(b"SE").unwrap().as_reference().unwrap(),
+            se_plain_leaf,
+            "{label}"
+        );
+
+        let brand_new_ref = plain.get(b"Next").unwrap().as_reference().unwrap();
+        let brand_new = doc.get_dictionary(brand_new_ref).unwrap();
+        assert!(
+            brand_new.get(b"SE").is_err(),
+            "{label}: new bookmark must not inherit /SE"
+        );
+    }
+}
+
+#[test]
+fn reparenting_and_clearing_children_preserve_collapsed_state_and_se_without_leaking() {
+    let mut document = Document::with_version("1.7");
+    let pages_id = document.new_object_id();
+    let page_ids = (0..3)
+        .map(|_| {
+            document.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+            })
+        })
+        .collect::<Vec<_>>();
+    document.set_object(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => page_ids.iter().copied().map(Object::Reference).collect::<Vec<_>>(),
+            "Count" => 3,
+        },
+    );
+    let se_chapter = document.add_object(dictionary! {"Type" => "StructElem", "S" => "H1"});
+    let se_child = document.add_object(dictionary! {"Type" => "StructElem", "S" => "H2"});
+    let se_deleted = document.add_object(dictionary! {"Type" => "StructElem", "S" => "Sect"});
+    let se_emptied = document.add_object(dictionary! {"Type" => "StructElem", "S" => "Part"});
+
+    let outlines_id = document.new_object_id();
+    let chapter_id = document.new_object_id();
+    let child_id = document.new_object_id();
+    let deleted_id = document.new_object_id();
+    let emptied_id = document.new_object_id();
+    let emptied_child_id = document.new_object_id();
+
+    let fit = |page_id| Object::Array(vec![Object::Reference(page_id), "Fit".into()]);
+    document.set_object(
+        child_id,
+        dictionary! {
+            "Title" => Object::string_literal("Child 1"),
+            "Parent" => chapter_id,
+            "Dest" => fit(page_ids[1]),
+            "SE" => se_child,
+        },
+    );
+    document.set_object(
+        chapter_id,
+        dictionary! {
+            "Title" => Object::string_literal("Chapter 1"),
+            "Parent" => outlines_id,
+            "Next" => deleted_id,
+            "First" => child_id,
+            "Last" => child_id,
+            "Count" => -1,
+            "Dest" => fit(page_ids[0]),
+            "SE" => se_chapter,
+        },
+    );
+    document.set_object(
+        deleted_id,
+        dictionary! {
+            "Title" => Object::string_literal("To Delete"),
+            "Parent" => outlines_id,
+            "Prev" => chapter_id,
+            "Next" => emptied_id,
+            "SE" => se_deleted,
+        },
+    );
+    document.set_object(
+        emptied_child_id,
+        dictionary! {
+            "Title" => Object::string_literal("Removed Child"),
+            "Parent" => emptied_id,
+            "Dest" => fit(page_ids[2]),
+        },
+    );
+    document.set_object(
+        emptied_id,
+        dictionary! {
+            "Title" => Object::string_literal("Emptied Branch"),
+            "Parent" => outlines_id,
+            "Prev" => deleted_id,
+            "First" => emptied_child_id,
+            "Last" => emptied_child_id,
+            "Count" => -1,
+            "Dest" => fit(page_ids[2]),
+            "SE" => se_emptied,
+        },
+    );
+    document.set_object(
+        outlines_id,
+        dictionary! {
+            "Type" => "Outlines",
+            "First" => chapter_id,
+            "Last" => emptied_id,
+            "Count" => 3,
+        },
+    );
+    let catalog_id = document.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+        "Outlines" => outlines_id,
+    });
+    document.trailer.set("Root", catalog_id);
+
+    let mut original_bytes = Vec::new();
+    document.save_to(&mut original_bytes).unwrap();
+
+    // Reparent collapsed Chapter 1 inside a new Folder (and rename its child),
+    // delete "To Delete", clear all children of collapsed "Emptied Branch", and
+    // append a new destination-less leaf at the end (must not inherit se_deleted).
+    let existing = read_pdf_outline(&document, true).unwrap();
+    let mut moved_chapter = existing[0].clone();
+    moved_chapter.items[0].title = "Child 1 Renamed".to_string();
+    let mut emptied = existing[2].clone();
+    emptied.items.clear();
+    let mutations = NativeMutationsFile {
+        bookmarks: Some(BookmarksMutation {
+            source: Some(BookmarkSourceMap {
+                indices: vec![None, Some(0), Some(1), Some(3), None],
+                ..Default::default()
+            }),
+            total_pages: 3,
+            untitled_label: "Untitled".to_string(),
+            items: vec![
+                BookmarkEntry {
+                    title: "New Folder".to_string(),
+                    page_index: None,
+                    page_y_ratio: None,
+                    named_dest: None,
+                    original_destination: None,
+                    original_action: None,
+                    original_named_dest: None,
+                    bold: false,
+                    italic: false,
+                    color: None,
+                    items: vec![moved_chapter],
+                },
+                emptied,
+                BookmarkEntry {
+                    title: "Unrelated Notes".to_string(),
+                    page_index: None,
+                    page_y_ratio: None,
+                    named_dest: None,
+                    original_destination: None,
+                    original_action: None,
+                    original_named_dest: None,
+                    bold: false,
+                    italic: false,
+                    color: None,
+                    items: Vec::new(),
+                },
+            ],
+        }),
+        ..NativeMutationsFile::default()
+    };
+
+    let appended =
+        append_native_mutations_to_bytes(&original_bytes, &mutations, "D:20261226100100Z").unwrap();
+    let doc = Document::load_mem(&appended.data).unwrap();
+    let outlines_ref = catalog(&doc)
+        .get(b"Outlines")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    let outlines = doc.get_dictionary(outlines_ref).unwrap();
+    // New Folder (open, 1 + Chapter 1 closed = 2) + Emptied Branch (1) + Unrelated Notes (1) = 4.
+    assert_eq!(outlines.get(b"Count").unwrap().as_i64().unwrap(), 4);
+
+    let folder_ref = outlines.get(b"First").unwrap().as_reference().unwrap();
+    let folder = doc.get_dictionary(folder_ref).unwrap();
+    assert_eq!(folder.get(b"Count").unwrap().as_i64().unwrap(), 1);
+    assert!(folder.get(b"SE").is_err());
+
+    let ch_ref = folder.get(b"First").unwrap().as_reference().unwrap();
+    let ch = doc.get_dictionary(ch_ref).unwrap();
+    assert_eq!(ch.get(b"Count").unwrap().as_i64().unwrap(), -1);
+    assert_eq!(ch.get(b"SE").unwrap().as_reference().unwrap(), se_chapter);
+
+    let ch_child_ref = ch.get(b"First").unwrap().as_reference().unwrap();
+    let ch_child = doc.get_dictionary(ch_child_ref).unwrap();
+    assert_eq!(
+        pdf_string_to_text(ch_child.get(b"Title").unwrap()).unwrap(),
+        "Child 1 Renamed"
+    );
+    assert_eq!(
+        ch_child.get(b"SE").unwrap().as_reference().unwrap(),
+        se_child
+    );
+
+    let emp_ref = folder.get(b"Next").unwrap().as_reference().unwrap();
+    let emp = doc.get_dictionary(emp_ref).unwrap();
+    assert!(emp.get(b"First").is_err());
+    assert!(emp.get(b"Last").is_err());
+    assert!(emp.get(b"Count").is_err());
+    assert_eq!(emp.get(b"SE").unwrap().as_reference().unwrap(), se_emptied);
+
+    let notes_ref = emp.get(b"Next").unwrap().as_reference().unwrap();
+    let notes = doc.get_dictionary(notes_ref).unwrap();
+    assert!(
+        notes.get(b"SE").is_err(),
+        "deleted item's /SE must not leak onto a newly added destination-less item"
+    );
+}
+
+#[test]
+fn bookmark_continuation_stops_updating_ancestors_above_a_closed_branch() {
+    let (mut document, page_id) = create_test_document();
+    let outlines_id = document.new_object_id();
+    let closed_part_id = document.new_object_id();
+    let open_chapter_id = document.new_object_id();
+    let existing_leaf_id = document.new_object_id();
+    let fit = Object::Array(vec![Object::Reference(page_id), "Fit".into()]);
+
+    document.set_object(
+        existing_leaf_id,
+        dictionary! {
+            "Title" => Object::string_literal("Existing Leaf"),
+            "Parent" => open_chapter_id,
+            "Dest" => fit.clone(),
+        },
+    );
+    document.set_object(
+        open_chapter_id,
+        dictionary! {
+            "Title" => Object::string_literal("Open Chapter"),
+            "Parent" => closed_part_id,
+            "First" => existing_leaf_id,
+            "Last" => existing_leaf_id,
+            "Count" => 1,
+            "Dest" => fit.clone(),
+        },
+    );
+    // Closed Part has 1 open child with 1 leaf -> Count = -2, contributing 1 to root.
+    document.set_object(
+        closed_part_id,
+        dictionary! {
+            "Title" => Object::string_literal("Closed Part"),
+            "Parent" => outlines_id,
+            "First" => open_chapter_id,
+            "Last" => open_chapter_id,
+            "Count" => -2,
+            "Dest" => fit,
+        },
+    );
+    document.set_object(
+        outlines_id,
+        dictionary! {
+            "Type" => "Outlines",
+            "First" => closed_part_id,
+            "Last" => closed_part_id,
+            "Count" => 1,
+        },
+    );
+    let root_id = document.root_id().unwrap();
+    document
+        .get_dictionary_mut(root_id)
+        .unwrap()
+        .set("Outlines", outlines_id);
+
+    let entry = |title: &str| BookmarkEntry {
+        title: title.to_string(),
+        page_index: Some(0),
+        page_y_ratio: None,
+        named_dest: None,
+        original_destination: None,
+        original_action: None,
+        original_named_dest: None,
+        bold: false,
+        italic: false,
+        color: None,
+        items: Vec::new(),
+    };
+
+    // Append 2 leaves under Open Chapter ([0, 0]): Open Chapter becomes 3,
+    // Closed Part becomes -4, Root Outlines stays 1!
+    set_bookmarks(
+        &mut document,
+        &BookmarksMutation {
+            source: None,
+            total_pages: 1,
+            untitled_label: "Untitled".to_string(),
+            items: vec![entry("Added 1"), entry("Added 2")],
+        },
+        Some(&NativeMutationContinuation {
+            family: NativeMutationContinuationFamily::Bookmarks,
+            chunk_index: 1,
+            chunk_count: 2,
+            bookmark_path: vec![0, 0],
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(
+        document
+            .get_dictionary(open_chapter_id)
+            .unwrap()
+            .get(b"Count")
+            .unwrap()
+            .as_i64()
+            .unwrap(),
+        3
+    );
+    assert_eq!(
+        document
+            .get_dictionary(closed_part_id)
+            .unwrap()
+            .get(b"Count")
+            .unwrap()
+            .as_i64()
+            .unwrap(),
+        -4
+    );
+    assert_eq!(
+        document
+            .get_dictionary(outlines_id)
+            .unwrap()
+            .get(b"Count")
+            .unwrap()
+            .as_i64()
+            .unwrap(),
+        1
+    );
+
+    // Append 1 item directly under Closed Part ([0]): Closed Part becomes -5,
+    // Root Outlines stays 1!
+    set_bookmarks(
+        &mut document,
+        &BookmarksMutation {
+            source: None,
+            total_pages: 1,
+            untitled_label: "Untitled".to_string(),
+            items: vec![entry("Sibling Chapter")],
+        },
+        Some(&NativeMutationContinuation {
+            family: NativeMutationContinuationFamily::Bookmarks,
+            chunk_index: 2,
+            chunk_count: 3,
+            bookmark_path: vec![0],
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(
+        document
+            .get_dictionary(closed_part_id)
+            .unwrap()
+            .get(b"Count")
+            .unwrap()
+            .as_i64()
+            .unwrap(),
+        -5
+    );
+    assert_eq!(
+        document
+            .get_dictionary(outlines_id)
+            .unwrap()
+            .get(b"Count")
+            .unwrap()
+            .as_i64()
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn bookmark_save_preserves_root_metadata_and_otherwise_matches_plain_replacement() {
+    let (mut document, page_id) = create_test_document();
+    let fit = Object::Array(vec![Object::Reference(page_id), "Fit".into()]);
+    let outlines_id = document.new_object_id();
+    let parent_id = document.new_object_id();
+    let child_id = document.new_object_id();
+    document.set_object(
+        child_id,
+        dictionary! {
+            "Title" => Object::string_literal("Child"),
+            "Parent" => parent_id,
+            "Dest" => fit.clone(),
+        },
+    );
+    document.set_object(
+        parent_id,
+        dictionary! {
+            "Title" => Object::string_literal("Parent"),
+            "Parent" => outlines_id,
+            "First" => child_id,
+            "Last" => child_id,
+            "Count" => 1,
+            "Dest" => fit,
+        },
+    );
+    document.set_object(
+        outlines_id,
+        dictionary! {
+            "Type" => "Outlines",
+            "First" => parent_id,
+            "Last" => parent_id,
+            "Count" => 2,
+            "CustomRoot" => 42,
+        },
+    );
+    let root_id = document.root_id().unwrap();
+    document
+        .get_dictionary_mut(root_id)
+        .unwrap()
+        .set("Outlines", outlines_id);
+
+    let mut items = read_pdf_outline(&document, true).unwrap();
+    items[0].title = "Parent Renamed".to_string();
+    let mutations = NativeMutationsFile {
+        bookmarks: Some(BookmarksMutation {
+            source: None,
+            total_pages: 1,
+            untitled_label: "Untitled".to_string(),
+            items,
+        }),
+        ..NativeMutationsFile::default()
+    };
+
+    // Apart from the preserved root extension, the open tree must match a plain replacement.
+    let mut with_existing = document.clone();
+    set_bookmarks(
+        &mut with_existing,
+        mutations.bookmarks.as_ref().unwrap(),
+        None,
+    )
+    .unwrap();
+    let mut without_existing = document;
+    without_existing
+        .get_dictionary_mut(root_id)
+        .unwrap()
+        .remove(b"Outlines");
+    set_bookmarks(
+        &mut without_existing,
+        mutations.bookmarks.as_ref().unwrap(),
+        None,
+    )
+    .unwrap();
+
+    let saved_root = with_existing
+        .catalog()
+        .unwrap()
+        .get(b"Outlines")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    assert_eq!(
+        with_existing
+            .get_dictionary_mut(saved_root)
+            .unwrap()
+            .remove(b"CustomRoot"),
+        Some(Object::Integer(42))
+    );
+    let mut bytes_with = Vec::new();
+    with_existing.save_to(&mut bytes_with).unwrap();
+    let mut bytes_without = Vec::new();
+    without_existing.save_to(&mut bytes_without).unwrap();
+    assert_eq!(bytes_with, bytes_without);
+}
+
+fn outline_edit(items: serde_json::Value, source: serde_json::Value) -> NativeMutationsFile {
+    serde_json::from_value(serde_json::json!({
+        "bookmarks": {"totalPages": 2, "untitledLabel": "Untitled", "items": items, "source": source}
+    })).unwrap()
+}
+
+fn outline_root(doc: &Document) -> ObjectId {
+    catalog(doc)
+        .get(b"Outlines")
+        .unwrap()
+        .as_reference()
+        .unwrap()
+}
+
+#[test]
+fn outline_identity_rename_preserves_duplicate_headings_and_their_children() {
+    let mut doc = create_opening_page_test_document(2);
+    let mut items = serde_json::json!([
+        {"title":"Part","items":[{"title":"Introduction","pageIndex":0,"items":[]}]},
+        {"title":"Part","items":[{"title":"Introduction","pageIndex":1,"items":[]}]}
+    ]);
+    let date = "D:20261226100000Z";
+    apply_native_mutations(
+        &mut doc,
+        &outline_edit(items.clone(), serde_json::Value::Null),
+        date,
+    )
+    .unwrap();
+    let root = outline_root(&doc);
+    let tags: Vec<_> = (0..4)
+        .map(|_| doc.add_object(dictionary! {"Type"=>"StructElem"}))
+        .collect();
+    for i in 0..2 {
+        let parent = outline_level_item_at(&doc, root, i).unwrap();
+        let child = outline_level_item_at(&doc, parent, 0).unwrap();
+        let heading = doc.get_dictionary_mut(parent).unwrap();
+        heading.set("Count", if i == 0 { -1 } else { 1 });
+        heading.set("SE", tags[i as usize * 2]);
+        doc.get_dictionary_mut(child)
+            .unwrap()
+            .set("SE", tags[i as usize * 2 + 1]);
+    }
+    doc.get_dictionary_mut(root).unwrap().set("Count", 3);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    items[0]["title"] = "Part I".into();
+    let edit = outline_edit(items, serde_json::json!({"indices":[0,1,2,3]}));
+    apply_native_mutations(&mut doc, &edit, date).unwrap();
+    let appended = append_native_mutations_to_bytes(&bytes, &edit, date).unwrap();
+    for saved in [doc, Document::load_mem(&appended.data).unwrap()] {
+        for i in 0..2 {
+            let parent = outline_level_item_at(&saved, outline_root(&saved), i).unwrap();
+            let child = outline_level_item_at(&saved, parent, 0).unwrap();
+            let heading = saved.get_dictionary(parent).unwrap();
+            assert_eq!(
+                heading.get(b"Count").unwrap().as_i64().unwrap(),
+                if i == 0 { -1 } else { 1 }
+            );
+            for (offset, id) in [parent, child].into_iter().enumerate() {
+                assert_eq!(
+                    saved
+                        .get_dictionary(id)
+                        .unwrap()
+                        .get(b"SE")
+                        .unwrap()
+                        .as_reference()
+                        .unwrap(),
+                    tags[i as usize * 2 + offset]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn outline_identity_replacements_do_not_inherit_deleted_links() {
+    let mut doc = create_opening_page_test_document(2);
+    let date = "D:20261226100000Z";
+    let items = serde_json::json!([{"title":"Index","pageIndex":0,"items":[]}]);
+    apply_native_mutations(
+        &mut doc,
+        &outline_edit(items, serde_json::Value::Null),
+        date,
+    )
+    .unwrap();
+    let old = outline_level_item_at(&doc, outline_root(&doc), 0).unwrap();
+    let tag = doc.add_object(dictionary! {"Type"=>"StructElem"});
+    doc.get_dictionary_mut(old).unwrap().set("SE", tag);
+    for (title, page) in [("Index", 1), ("New", 0)] {
+        let mut saved = doc.clone();
+        let replacement = serde_json::json!([{"title":title,"pageIndex":page,"items":[]}]);
+        apply_native_mutations(
+            &mut saved,
+            &outline_edit(replacement, serde_json::json!({"indices":[null]})),
+            date,
+        )
+        .unwrap();
+        let id = outline_level_item_at(&saved, outline_root(&saved), 0).unwrap();
+        assert!(saved.get_dictionary(id).unwrap().get(b"SE").is_err());
+    }
+}
+
+#[test]
+fn outline_identity_later_batches_keep_a_closed_shell_and_tagged_children() {
+    let mut doc = create_opening_page_test_document(2);
+    let date = "D:20261226100000Z";
+    let leaf = serde_json::json!({"title":"Leaf","pageIndex":0,"items":[]});
+    let parent = serde_json::json!({"title":"Part","items":[leaf.clone()]});
+    apply_native_mutations(
+        &mut doc,
+        &outline_edit(serde_json::json!([parent]), serde_json::Value::Null),
+        date,
+    )
+    .unwrap();
+    // Build a source tree larger than one admitted request without asking
+    // the mutation parser to accept an oversized batch.
+    let mut original = read_pdf_outline(&doc, true).unwrap();
+    let prefix = outline_edit(serde_json::json!([leaf.clone()]), serde_json::Value::Null);
+    let mut roots = vec![prefix.bookmarks.unwrap().items.remove(0); 5000];
+    roots.append(&mut original);
+    set_bookmarks(
+        &mut doc,
+        &BookmarksMutation {
+            total_pages: 2,
+            untitled_label: "Untitled".into(),
+            source: None,
+            items: roots,
+        },
+        None,
+    )
+    .unwrap();
+    let root = outline_root(&doc);
+    let heading = outline_level_item_at(&doc, root, 5000).unwrap();
+    let child = outline_level_item_at(&doc, heading, 0).unwrap();
+    let h_tag = doc.add_object(dictionary! {"Type"=>"StructElem"});
+    let c_tag = doc.add_object(dictionary! {"Type"=>"StructElem"});
+    doc.get_dictionary_mut(heading).unwrap().set("SE", h_tag);
+    doc.get_dictionary_mut(heading).unwrap().set("Count", -1);
+    doc.get_dictionary_mut(child).unwrap().set("SE", c_tag);
+    doc.get_dictionary_mut(root).unwrap().set("Count", 5001);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    let mut prefix = vec![leaf.clone(); 5000];
+    prefix[0]["title"] = "Renamed leaf".into();
+    let first = outline_edit(
+        serde_json::Value::Array(prefix),
+        serde_json::json!({"indices":(0..5000).collect::<Vec<_>>(),"more":true}),
+    );
+    let mut shell = outline_edit(
+        serde_json::json!([{"title":"Renamed","items":[]}]),
+        serde_json::json!({"indices":[5000],"more":true}),
+    );
+    let mut children = outline_edit(
+        serde_json::json!([leaf]),
+        serde_json::json!({"indices":[5001],"parent":5000}),
+    );
+    for (index, edit, path) in [(1, &mut shell, vec![]), (2, &mut children, vec![5000])] {
+        edit.continuation = Some(NativeMutationContinuation {
+            family: NativeMutationContinuationFamily::Bookmarks,
+            chunk_index: index,
+            chunk_count: 3,
+            bookmark_path: path,
+        });
+    }
+    for edit in [first, shell, children] {
+        bytes = append_native_mutations_to_bytes(&bytes, &edit, date)
+            .unwrap()
+            .data;
+    }
+    let saved = Document::load_mem(&bytes).unwrap();
+    let root = outline_root(&saved);
+    let heading = outline_level_item_at(&saved, root, 5000).unwrap();
+    let child = outline_level_item_at(&saved, heading, 0).unwrap();
+    assert_eq!(
+        saved
+            .get_dictionary(heading)
+            .unwrap()
+            .get(b"Count")
+            .unwrap()
+            .as_i64()
+            .unwrap(),
+        -1
+    );
+    assert_eq!(
+        saved
+            .get_dictionary(root)
+            .unwrap()
+            .get(b"Count")
+            .unwrap()
+            .as_i64()
+            .unwrap(),
+        5001
+    );
+    assert!(saved
+        .get_dictionary(root)
+        .unwrap()
+        .get(b"EVBOutlineSource")
+        .is_err());
+    for (id, tag) in [(heading, h_tag), (child, c_tag)] {
+        assert_eq!(
+            saved
+                .get_dictionary(id)
+                .unwrap()
+                .get(b"SE")
+                .unwrap()
+                .as_reference()
+                .unwrap(),
+            tag
+        );
+    }
+}
+#[test]
+fn undo_after_save_restores_closed_tagged_heading_and_child() {
+    let date = "D:20261226100000Z";
+    let mut doc = create_opening_page_test_document(2);
+    let child = serde_json::json!({"title":"Child","pageIndex":1,"items":[]});
+    let parent = serde_json::json!({"title":"Part","items":[child.clone()]});
+    let original = serde_json::json!([parent]);
+    apply_native_mutations(
+        &mut doc,
+        &outline_edit(original.clone(), serde_json::Value::Null),
+        date,
+    )
+    .unwrap();
+    let root = outline_root(&doc);
+    let heading = outline_level_item_at(&doc, root, 0).unwrap();
+    let leaf = outline_level_item_at(&doc, heading, 0).unwrap();
+    let tag = doc.add_object(dictionary! {"Type"=>"StructElem"});
+    let child_tag = doc.add_object(dictionary! {"Type"=>"StructElem"});
+    doc.get_dictionary_mut(root).unwrap().set("Count", 1);
+    doc.get_dictionary_mut(heading).unwrap().set("Count", -1);
+    doc.get_dictionary_mut(heading).unwrap().set("SE", tag);
+    doc.get_dictionary_mut(leaf).unwrap().set("SE", child_tag);
+    let mut initial = Vec::new();
+    doc.save_to(&mut initial).unwrap();
+    let restore = outline_edit(original, serde_json::json!({"root":root,"indices":[0,1]}));
+    for first in [
+        outline_edit(serde_json::json!([]), serde_json::json!({"indices":[]})),
+        outline_edit(
+            serde_json::json!([{"title":"Part","items":[]},child]),
+            serde_json::json!({"indices":[0,1]}),
+        ),
+    ] {
+        for incremental in [false, true] {
+            let mut bytes = initial.clone();
+            for edit in [&first, &restore] {
+                if incremental {
+                    bytes = append_native_mutations_to_bytes(&bytes, edit, date)
+                        .unwrap()
+                        .data;
+                } else {
+                    let mut full = Document::load_mem(&bytes).unwrap();
+                    apply_native_mutations(&mut full, edit, date).unwrap();
+                    bytes.clear();
+                    full.save_to(&mut bytes).unwrap();
+                }
+            }
+            let saved = Document::load_mem(&bytes).unwrap();
+            let parent = outline_level_item_at(&saved, outline_root(&saved), 0).unwrap();
+            let kid = outline_level_item_at(&saved, parent, 0).unwrap();
+            assert_eq!(
+                saved
+                    .get_dictionary(parent)
+                    .unwrap()
+                    .get(b"Count")
+                    .unwrap()
+                    .as_i64()
+                    .unwrap(),
+                -1
+            );
+            for (id, expected) in [(parent, tag), (kid, child_tag)] {
+                assert_eq!(
+                    saved
+                        .get_dictionary(id)
+                        .unwrap()
+                        .get(b"SE")
+                        .unwrap()
+                        .as_reference()
+                        .unwrap(),
+                    expected
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn moved_bookmark_with_first_child_writes_fit_in_both_save_modes() {
+    let date = "D:20261226100000Z";
+    let mut doc = create_opening_page_test_document(2);
+    let page = doc.get_pages()[&1];
+    let mut part = serde_json::json!({"title":"Part","pageIndex":0,"items":[],
+        "originalDestination":{"sourceTarget":{"num":page.0,"gen":page.1},"kind":"Fit","coordinates":[]}});
+    apply_native_mutations(
+        &mut doc,
+        &outline_edit(serde_json::json!([part]), serde_json::Value::Null),
+        date,
+    )
+    .unwrap();
+    let root = outline_root(&doc);
+    let mut input = Vec::new();
+    doc.save_to(&mut input).unwrap();
+    part["items"] = serde_json::json!([{"title":"Intro","pageIndex":1,"items":[]}]);
+    let edit = outline_edit(
+        serde_json::json!([{"title":"Preface","pageIndex":0,"items":[]},part]),
+        serde_json::json!({"root":root,"indices":[null,0,null]}),
+    );
+    for incremental in [false, true] {
+        let bytes = if incremental {
+            append_native_mutations_to_bytes(&input, &edit, date)
+                .unwrap()
+                .data
+        } else {
+            let mut full = Document::load_mem(&input).unwrap();
+            apply_native_mutations(&mut full, &edit, date).unwrap();
+            let mut bytes = Vec::new();
+            full.save_to(&mut bytes).unwrap();
+            bytes
+        };
+        let saved = Document::load_mem(&bytes).unwrap();
+        let moved = outline_level_item_at(&saved, outline_root(&saved), 1).unwrap();
+        let dest = saved
+            .get_dictionary(moved)
+            .unwrap()
+            .get(b"Dest")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(dest[0].as_reference().unwrap(), page);
+        assert_eq!(dest[1].as_name().unwrap(), b"Fit");
+        assert!(outline_level_item_at(&saved, moved, 0).is_ok());
+    }
 }

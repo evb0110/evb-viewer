@@ -30,6 +30,8 @@ enum Reply {
     Stall(Vec<u8>, usize),
     /// Sends this many bytes, then closes the connection.
     Drop(Vec<u8>, usize),
+    /// Sends this many bytes of the body, pauses until released, then sends the rest.
+    Hold(Vec<u8>, usize),
     /// Sends the body slowly: one chunk every 20 ms.
     Slow(Vec<u8>),
 }
@@ -146,6 +148,15 @@ fn respond(
             Reply::Drop(body, at) => {
                 head(&mut stream, 200, body.len());
                 let _ = stream.write_all(&body[..at]);
+            }
+            Reply::Hold(body, at) => {
+                head(&mut stream, 200, body.len());
+                let _ = stream.write_all(&body[..at]);
+                let _ = stream.flush();
+                let (lock, cv) = release;
+                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = cv.wait_timeout_while(guard, Duration::from_secs(60), |done| !*done);
+                let _ = stream.write_all(&body[at..]);
             }
             Reply::Slow(body) => {
                 head(&mut stream, 200, body.len());
@@ -1076,6 +1087,127 @@ fn ocr_p10_repair_real_pinned_model_and_recognize_generated_pdf() {
         text.contains("ANNUAL ARCHIVE") && text.contains("THIRTY PRINTED MAPS"),
         "{text}"
     );
+}
+
+#[test]
+fn startup_sweep_removes_leftover_partial_downloads_without_touching_valid_or_unrelated_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let tessdata = dir.path().join("tessdata");
+    fs::create_dir(&tessdata).unwrap();
+
+    // Missing directory is a quiet no-op.
+    sweep_stale_downloads(&dir.path().join("missing-tessdata"));
+
+    // Known-model partial downloads (including multi-part codes) are removed.
+    let stale_eng = tessdata.join("eng.traineddata.download-0123456789abcdef");
+    let stale_ita_old = tessdata.join("ita_old.traineddata.download-fedcba9876543210");
+    fs::write(&stale_eng, b"partial-1").unwrap();
+    fs::write(&stale_ita_old, b"partial-2").unwrap();
+
+    // Installed models, unknown codes, malformed suffixes, import temps, and directories stay.
+    let installed = tessdata.join("eng.traineddata");
+    let unknown_code = tessdata.join("custom.traineddata.download-0123456789abcdef");
+    let short_hex = tessdata.join("eng.traineddata.download-01234567");
+    let uppercase_hex = tessdata.join("eng.traineddata.download-FEDCBA9876543210");
+    let non_hex = tessdata.join("eng.traineddata.download-0123456789abcdeg");
+    let import_tmp = tessdata.join("eng.traineddata.import.tmp");
+    let dir_entry = tessdata.join("fra.traineddata.download-0123456789abcdef");
+    fs::write(&installed, b"installed").unwrap();
+    fs::write(&unknown_code, b"unknown").unwrap();
+    fs::write(&short_hex, b"short").unwrap();
+    fs::write(&uppercase_hex, b"upper").unwrap();
+    fs::write(&non_hex, b"nonhex").unwrap();
+    fs::write(&import_tmp, b"import").unwrap();
+    fs::create_dir(&dir_entry).unwrap();
+
+    #[cfg(unix)]
+    let (symlink_entry, symlink_target, symlink_root, symlink_root_stale) = {
+        use std::os::unix::fs::symlink;
+        let target = dir.path().join("outside-file");
+        fs::write(&target, b"outside").unwrap();
+        let entry = tessdata.join("deu.traineddata.download-0123456789abcdef");
+        symlink(&target, &entry).unwrap();
+
+        let real_root = dir.path().join("real-root");
+        fs::create_dir(&real_root).unwrap();
+        let root_stale = real_root.join("eng.traineddata.download-0123456789abcdef");
+        fs::write(&root_stale, b"behind-symlink").unwrap();
+        let link_root = dir.path().join("linked-tessdata");
+        symlink(&real_root, &link_root).unwrap();
+        (entry, target, link_root, root_stale)
+    };
+
+    sweep_stale_downloads(&tessdata);
+
+    assert!(!stale_eng.exists());
+    assert!(!stale_ita_old.exists());
+    assert!(installed.exists());
+    assert!(unknown_code.exists());
+    assert!(short_hex.exists());
+    assert!(uppercase_hex.exists());
+    assert!(non_hex.exists());
+    assert!(import_tmp.exists());
+    assert!(dir_entry.is_dir());
+
+    #[cfg(unix)]
+    {
+        assert!(fs::symlink_metadata(&symlink_entry).is_ok());
+        assert!(symlink_target.exists());
+        sweep_stale_downloads(&symlink_root);
+        assert!(
+            symlink_root_stale.exists(),
+            "sweep must not follow a symlinked tessdata directory"
+        );
+    }
+}
+
+#[test]
+fn startup_sweep_preserves_in_flight_download_temp_while_removing_stale_siblings() {
+    let dir = tempfile::tempdir().unwrap();
+    let tessdata = dir.path().join("tessdata");
+    fs::create_dir(&tessdata).unwrap();
+
+    let stale = tessdata.join("fra.traineddata.download-aaaaaaaaaaaaaaaa");
+    fs::write(&stale, b"abandoned").unwrap();
+
+    let body = traineddata(33);
+    let server = serve(200, vec![Reply::Hold(body.clone(), 1024)]);
+    let store = models(&tessdata, &server.url, &body);
+
+    let sweep_dir = tessdata.clone();
+    let release = server.release.clone();
+    let mut swept = false;
+    let outcome = store.ensure(&["eng"], &Cancel::default(), &mut |progress| {
+        if !swept && progress.received > 0 {
+            swept = true;
+            // Confirm the active temp exists on disk, then run startup sweep concurrently.
+            let active_temps: Vec<_> = leftovers(&sweep_dir)
+                .into_iter()
+                .filter(|name| name.starts_with("eng.traineddata.download-"))
+                .collect();
+            assert_eq!(active_temps.len(), 1);
+            sweep_stale_downloads(&sweep_dir);
+            assert!(
+                !stale.exists(),
+                "stale sibling download temp must be removed"
+            );
+            assert!(
+                sweep_dir.join(&active_temps[0]).exists(),
+                "in-flight download temp must not be removed by startup sweep"
+            );
+            let (lock, cv) = &*release;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            cv.notify_all();
+        }
+    });
+
+    assert!(
+        swept,
+        "progress callback must have observed the active download"
+    );
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(fs::read(store.path("eng")).unwrap(), body);
+    assert!(leftovers(&tessdata).is_empty());
 }
 
 #[test]

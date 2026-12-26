@@ -1,4 +1,5 @@
 use super::*;
+use crate::catalog::{CatalogWalkState, CATALOG_WALK_DEPTH_LIMIT};
 use evb_native_support::pdf_catalog::BookmarkOriginalDestination;
 use evb_pdf_reader::outline::names::named_dest_object;
 #[cfg(test)]
@@ -202,6 +203,329 @@ pub(crate) fn set_bookmark_style(dict: &mut Dictionary, item: &BookmarkEntry) {
     }
 }
 
+const MANAGED_OUTLINE_ITEM_KEYS: &[&[u8]] = &[
+    b"Title", b"Parent", b"Prev", b"Next", b"First", b"Last", b"Count", b"Dest", b"A", b"F", b"C",
+];
+const MANAGED_OUTLINES_ROOT_KEYS: &[&[u8]] = &[b"Type", b"First", b"Last", b"Count"];
+
+type OutlineFileSpec = (Option<Vec<u8>>, Option<Vec<u8>>);
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum OutlineDestPage {
+    Ref(ObjectId),
+    Index(i64),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum OutlineTargetKey {
+    DestArray {
+        page: OutlineDestPage,
+        kind: Vec<u8>,
+        coords: Vec<Option<i64>>,
+    },
+    NamedDest(Vec<u8>),
+    Action {
+        subtype: Vec<u8>,
+        uri: Option<Vec<u8>>,
+        file: Option<OutlineFileSpec>,
+        dest: Option<Box<OutlineTargetKey>>,
+        named: Option<Vec<u8>>,
+        js: Option<Vec<u8>>,
+        new_window: Option<bool>,
+    },
+}
+
+struct ExistingOutlineNode {
+    target_key: Option<OutlineTargetKey>,
+    closed: bool,
+    preserved_fields: Vec<(Vec<u8>, Object)>,
+    children: Vec<usize>,
+}
+
+#[derive(Default)]
+struct ExistingOutline {
+    root_fields: Vec<(Vec<u8>, Object)>,
+    roots: Vec<usize>,
+    nodes: Vec<ExistingOutlineNode>,
+}
+
+struct MatchedOutlineNode {
+    closed: bool,
+    fields: Vec<(Vec<u8>, Object)>,
+    children: Vec<MatchedOutlineNode>,
+}
+
+#[derive(Default)]
+struct PreservedOutline {
+    root_fields: Vec<(Vec<u8>, Object)>,
+    items: Vec<MatchedOutlineNode>,
+}
+
+fn canonical_coord(document: &impl PdfObjectSource, object: &Object) -> Option<Option<i64>> {
+    let resolved = document.resolved(object).ok()?;
+    match resolved {
+        Object::Null => Some(None),
+        value => {
+            let number = f64::from(value.as_float().ok()?);
+            number
+                .is_finite()
+                .then(|| Some((number * 100.0).round() as i64))
+        }
+    }
+}
+
+fn canonical_dest_object(
+    document: &impl PdfObjectSource,
+    object: &Object,
+) -> Option<OutlineTargetKey> {
+    let resolved = document.resolved(object).ok()?;
+    match resolved {
+        Object::Name(bytes) | Object::String(bytes, _) => {
+            Some(OutlineTargetKey::NamedDest(bytes.clone()))
+        }
+        Object::Array(items) => {
+            let page = match items.first()? {
+                Object::Reference(id) => OutlineDestPage::Ref(*id),
+                first => match document.resolved(first).ok()? {
+                    Object::Integer(index) => OutlineDestPage::Index(*index),
+                    _ => return None,
+                },
+            };
+            let kind = document
+                .resolved(items.get(1)?)
+                .ok()?
+                .as_name()
+                .ok()?
+                .to_vec();
+            let coords = items[2..]
+                .iter()
+                .map(|value| canonical_coord(document, value))
+                .collect::<Option<Vec<_>>>()?;
+            Some(OutlineTargetKey::DestArray { page, kind, coords })
+        }
+        _ => None,
+    }
+}
+
+fn resolved_string_bytes(document: &impl PdfObjectSource, object: &Object) -> Option<Vec<u8>> {
+    match document.resolved(object).ok()? {
+        Object::String(bytes, _) => Some(bytes.clone()),
+        _ => None,
+    }
+}
+
+fn canonical_filespec(document: &impl PdfObjectSource, object: &Object) -> Option<OutlineFileSpec> {
+    match document.resolved(object).ok()? {
+        Object::String(bytes, _) => Some((None, Some(bytes.clone()))),
+        Object::Dictionary(dict) => {
+            let uf = dict
+                .get(b"UF")
+                .ok()
+                .and_then(|value| resolved_string_bytes(document, value));
+            let f = dict
+                .get(b"F")
+                .ok()
+                .and_then(|value| resolved_string_bytes(document, value));
+            Some((uf, f))
+        }
+        _ => None,
+    }
+}
+
+fn resolve_outline_dict<'a>(
+    document: &'a impl PdfObjectSource,
+    object: &'a Object,
+) -> Option<&'a Dictionary> {
+    document.resolved(object).ok()?.as_dict().ok()
+}
+
+fn outline_target_key(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+) -> Option<OutlineTargetKey> {
+    if let Ok(dest) = dict.get(b"Dest") {
+        if let Some(key) = canonical_dest_object(document, dest) {
+            return Some(key);
+        }
+    }
+    let action = dict
+        .get(b"A")
+        .ok()
+        .and_then(|value| resolve_outline_dict(document, value))?;
+    let subtype = action
+        .get(b"S")
+        .ok()
+        .and_then(|value| document.resolved(value).ok())
+        .and_then(|value| value.as_name().ok())?
+        .to_vec();
+    if subtype == b"GoTo" {
+        return action
+            .get(b"D")
+            .ok()
+            .and_then(|dest| canonical_dest_object(document, dest));
+    }
+    let uri = action
+        .get(b"URI")
+        .ok()
+        .and_then(|value| resolved_string_bytes(document, value));
+    let file = action
+        .get(b"F")
+        .ok()
+        .and_then(|value| canonical_filespec(document, value));
+    let dest = action
+        .get(b"D")
+        .ok()
+        .and_then(|value| canonical_dest_object(document, value))
+        .map(Box::new);
+    let named = action
+        .get(b"N")
+        .ok()
+        .and_then(|value| document.resolved(value).ok())
+        .and_then(|value| value.as_name().ok())
+        .map(<[u8]>::to_vec);
+    let js = action
+        .get(b"JS")
+        .ok()
+        .and_then(|value| resolved_string_bytes(document, value));
+    let new_window = action
+        .get(b"NewWindow")
+        .ok()
+        .and_then(|value| document.resolved(value).ok())
+        .and_then(|value| value.as_bool().ok());
+    Some(OutlineTargetKey::Action {
+        subtype,
+        uri,
+        file,
+        dest,
+        named,
+        js,
+        new_window,
+    })
+}
+
+/// Only intermediate batches point back to the input tree. The last append
+/// restores the source root's own extension fields before publication.
+pub(crate) const OUTLINE_SOURCE: &[u8] = b"EVBOutlineSource";
+
+fn collect_unmanaged_fields(dict: &Dictionary, managed: &[&[u8]]) -> Vec<(Vec<u8>, Object)> {
+    dict.iter()
+        .filter(|(key, _)| !managed.contains(&key.as_slice()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+fn read_existing_outline(
+    document: &impl PdfObjectSource,
+    outlines_object: &Object,
+) -> ExistingOutline {
+    let Some(outlines) = resolve_outline_dict(document, outlines_object) else {
+        return ExistingOutline::default();
+    };
+    let mut existing = ExistingOutline {
+        root_fields: collect_unmanaged_fields(outlines, MANAGED_OUTLINES_ROOT_KEYS),
+        roots: Vec::new(),
+        nodes: Vec::new(),
+    };
+    let mut state = CatalogWalkState::new();
+    existing.roots = read_existing_outline_level(
+        document,
+        outlines.get(b"First").ok(),
+        0,
+        &mut state,
+        &mut existing.nodes,
+    );
+    existing
+}
+
+fn read_existing_outline_level(
+    document: &impl PdfObjectSource,
+    first: Option<&Object>,
+    depth: usize,
+    state: &mut CatalogWalkState,
+    nodes: &mut Vec<ExistingOutlineNode>,
+) -> Vec<usize> {
+    if depth >= CATALOG_WALK_DEPTH_LIMIT {
+        return Vec::new();
+    }
+    let mut ids = Vec::new();
+    let mut current = first.cloned();
+    while let Some(current_object) = current {
+        if !state.enter(&current_object) {
+            break;
+        }
+        let Some(dict) = resolve_outline_dict(document, &current_object) else {
+            break;
+        };
+        let target_key = outline_target_key(document, dict);
+        let closed = dict
+            .get(b"Count")
+            .ok()
+            .and_then(|value| document.resolved(value).ok())
+            .and_then(|value| value.as_i64().ok())
+            .is_some_and(|count| count < 0);
+        let preserved_fields = collect_unmanaged_fields(dict, MANAGED_OUTLINE_ITEM_KEYS);
+        let first_child = dict.get(b"First").ok().cloned();
+        let next = dict.get(b"Next").ok().cloned();
+
+        let node_id = nodes.len();
+        nodes.push(ExistingOutlineNode {
+            target_key,
+            closed,
+            preserved_fields,
+            children: Vec::new(),
+        });
+        let children =
+            read_existing_outline_level(document, first_child.as_ref(), depth + 1, state, nodes);
+        nodes[node_id].children = children;
+        ids.push(node_id);
+        current = next;
+    }
+    ids
+}
+
+/// Desktop edits carry the position in the working PDF, even after a move.
+/// Older callers provide no identities. Only reuse a compatible destination
+/// at the same path, never search siblings by title.
+fn preserve_level(
+    document: &impl PdfObjectSource,
+    resolver: &PageLookup<'_>,
+    items: &[BookmarkEntry],
+    existing: &ExistingOutline,
+    siblings: &[usize],
+    indices: &mut Option<std::slice::Iter<'_, Option<usize>>>,
+) -> Result<Vec<MatchedOutlineNode>> {
+    let mut result = Vec::with_capacity(items.len());
+    for (position, item) in items.iter().enumerate() {
+        let old = if let Some(ids) = indices {
+            ids.next()
+                .copied()
+                .flatten()
+                .and_then(|i| existing.nodes.get(i))
+        } else if let Some(&id) = siblings.get(position) {
+            let mut probe = Dictionary::new();
+            set_bookmark_destination(document, resolver, &mut probe, item)?;
+            let node = &existing.nodes[id];
+            (outline_target_key(document, &probe) == node.target_key).then_some(node)
+        } else {
+            None
+        };
+        result.push(MatchedOutlineNode {
+            closed: old.is_some_and(|node| node.closed),
+            fields: old
+                .map(|node| node.preserved_fields.clone())
+                .unwrap_or_default(),
+            children: preserve_level(
+                document,
+                resolver,
+                &item.items,
+                existing,
+                old.map_or(&[], |node| node.children.as_slice()),
+                indices,
+            )?,
+        });
+    }
+    Ok(result)
+}
+
 struct OutlineLevel {
     first: Option<ObjectId>,
     last: Option<ObjectId>,
@@ -235,9 +559,10 @@ impl OutlineObjects {
         page_resolver: &PageLookup<'_>,
         items: &[BookmarkEntry],
         parent_ref: ObjectId,
+        preserved: Option<&[MatchedOutlineNode]>,
     ) -> Result<OutlineLevel> {
         let ids = items.iter().map(|_| self.next_id()).collect::<Vec<_>>();
-        let mut visible_count = 0;
+        let mut visible_count = 0_i64;
         for (index, item) in items.iter().enumerate() {
             let title = encode_pdf_text_string(&item.title);
             let mut dict =
@@ -251,15 +576,37 @@ impl OutlineObjects {
             if let Some(next) = ids.get(index + 1) {
                 dict.set("Next", Object::Reference(*next));
             }
-            let children = self.level(source, page_resolver, &item.items, ids[index])?;
+            let matched = preserved.and_then(|nodes| nodes.get(index));
+            let children = self.level(
+                source,
+                page_resolver,
+                &item.items,
+                ids[index],
+                matched.map(|node| node.children.as_slice()),
+            )?;
+            let closed = matched.is_some_and(|node| node.closed);
             if let (Some(first), Some(last)) = (children.first, children.last) {
                 dict.set("First", Object::Reference(first));
                 dict.set("Last", Object::Reference(last));
                 if children.visible_count > 0 {
-                    dict.set("Count", Object::Integer(children.visible_count));
+                    let count = if closed {
+                        -children.visible_count
+                    } else {
+                        children.visible_count
+                    };
+                    dict.set("Count", Object::Integer(count));
                 }
             }
-            visible_count += 1 + children.visible_count;
+            if let Some(node) = matched {
+                for (key, value) in &node.fields {
+                    dict.set(key.clone(), value.clone());
+                }
+            }
+            visible_count += if closed {
+                1
+            } else {
+                1 + children.visible_count
+            };
             self.objects.push((ids[index], dict));
         }
         Ok(OutlineLevel {
@@ -276,24 +623,32 @@ impl OutlineObjects {
         source: &impl PdfObjectSource,
         page_resolver: &PageLookup<'_>,
         items: &[BookmarkEntry],
+        preserved: &PreservedOutline,
     ) -> Result<Option<ObjectId>> {
         if items.is_empty() {
             return Ok(None);
         }
         let outlines_ref = self.next_id();
-        let level = self.level(source, page_resolver, items, outlines_ref)?;
+        let level = self.level(
+            source,
+            page_resolver,
+            items,
+            outlines_ref,
+            (!preserved.items.is_empty()).then_some(preserved.items.as_slice()),
+        )?;
         let Some((first, last)) = level.first.zip(level.last) else {
             return Ok(None);
         };
-        self.objects.push((
-            outlines_ref,
-            dictionary! {
-                "Type" => "Outlines",
-                "First" => first,
-                "Last" => last,
-                "Count" => level.visible_count,
-            },
-        ));
+        let mut root = dictionary! {
+            "Type" => "Outlines",
+            "First" => first,
+            "Last" => last,
+            "Count" => level.visible_count,
+        };
+        for (key, value) in &preserved.root_fields {
+            root.set(key.clone(), value.clone());
+        }
+        self.objects.push((outlines_ref, root));
         Ok(Some(outlines_ref))
     }
 
@@ -342,18 +697,92 @@ pub(crate) fn set_bookmarks(
     let located = document.located_pages().cloned();
     let page_resolver = PageLookup::new(document, located.as_ref())?;
     let normalized = normalized_bookmarks(document, &page_resolver, bookmarks)?;
-    if let Some(continuation) =
-        continuation.filter(|value| value.family == NativeMutationContinuationFamily::Bookmarks)
-    {
-        return append_bookmarks(
+    let chunk =
+        continuation.filter(|value| value.family == NativeMutationContinuationFamily::Bookmarks);
+    let current = document
+        .dictionary(document.root_id()?)?
+        .get(b"Outlines")
+        .ok()
+        .cloned();
+    let history_root = bookmarks.source.as_ref().and_then(|source| source.root);
+    let original = if let Some(root) = history_root {
+        let dict = document.dictionary(root)?;
+        if dict.has(b"Parent") || !dict.has(b"First") || !dict.has(b"Last") {
+            return Err("Invalid bookmark history root".into());
+        }
+        Some(Object::Reference(root))
+    } else {
+        match chunk {
+            None => current,
+            Some(_) if bookmarks.source.is_some() => current
+                .as_ref()
+                .and_then(|root| resolve_outline_dict(document, root))
+                .and_then(|root| root.get(OUTLINE_SOURCE).ok())
+                .cloned(),
+            Some(_) => None,
+        }
+    };
+    let existing = original
+        .as_ref()
+        .map(|root| read_existing_outline(document, root))
+        .unwrap_or_default();
+    let mut indices = bookmarks
+        .source
+        .as_ref()
+        .map(|source| source.indices.iter());
+    let mut preserved = PreservedOutline {
+        items: preserve_level(
             document,
             &page_resolver,
             &normalized,
-            &continuation.bookmark_path,
-        );
+            &existing,
+            &existing.roots,
+            &mut indices,
+        )?,
+        root_fields: existing.root_fields,
+    };
+    if let Some(chunk) = chunk {
+        let closed = bookmarks
+            .source
+            .as_ref()
+            .and_then(|source| source.parent)
+            .and_then(|id| existing.nodes.get(id))
+            .is_some_and(|node| node.closed);
+        append_bookmarks(
+            document,
+            &page_resolver,
+            &normalized,
+            &chunk.bookmark_path,
+            &preserved.items,
+            closed,
+        )?;
+        if history_root.is_none()
+            && original.is_some()
+            && chunk.chunk_index + 1 == chunk.chunk_count
+        {
+            let root = document
+                .dictionary(document.root_id()?)?
+                .get(b"Outlines")?
+                .as_reference()?;
+            let dict = document.dictionary_mut(root)?;
+            dict.remove(OUTLINE_SOURCE);
+            if let Some((key, value)) = preserved
+                .root_fields
+                .into_iter()
+                .find(|(key, _)| key == OUTLINE_SOURCE)
+            {
+                dict.set(key, value);
+            }
+        }
+        return Ok(());
+    }
+    if history_root.is_none() && bookmarks.source.as_ref().is_some_and(|source| source.more) {
+        if let Some(root) = original {
+            preserved.root_fields.push((OUTLINE_SOURCE.to_vec(), root));
+        }
     }
     let mut objects = OutlineObjects::after(document);
-    let outlines = objects.outline(document, &page_resolver, &normalized)?;
+    let outlines = objects.outline(document, &page_resolver, &normalized, &preserved)?;
     objects.add_to(document);
     let catalog_id = document.root_id()?;
     set_catalog_outlines(document.dictionary_mut(catalog_id)?, outlines);
@@ -373,11 +802,23 @@ pub(crate) fn outline_level_item_at(
     Ok(current)
 }
 
+fn read_outline_count(document: &impl PdfObjectSource, object_id: ObjectId) -> i64 {
+    document
+        .dictionary(object_id)
+        .ok()
+        .and_then(|dict| dict.get(b"Count").ok())
+        .and_then(|value| document.resolved(value).ok())
+        .and_then(|value| value.as_i64().ok())
+        .unwrap_or(0)
+}
+
 fn append_bookmarks(
     document: &mut impl PdfObjectStore,
     page_resolver: &PageLookup<'_>,
     items: &[BookmarkEntry],
     bookmark_path: &[u32],
+    preserved: &[MatchedOutlineNode],
+    closed_shell: bool,
 ) -> Result<()> {
     let catalog_id = document.root_id()?;
     let outlines_id = document
@@ -398,7 +839,7 @@ fn append_bookmarks(
         return Ok(());
     }
     let mut objects = OutlineObjects::after(document);
-    let tree = objects.level(document, page_resolver, items, parent_id)?;
+    let tree = objects.level(document, page_resolver, items, parent_id, Some(preserved))?;
     objects.add_to(document);
     let (Some(first), Some(last)) = (tree.first, tree.last) else {
         return Ok(());
@@ -420,24 +861,35 @@ fn append_bookmarks(
             .dictionary_mut(parent_id)?
             .set("First", Object::Reference(first));
     }
+    let parent_previous_count = read_outline_count(document, parent_id);
     let parent = document.dictionary_mut(parent_id)?;
     parent.set("Last", Object::Reference(last));
-    add_outline_visible_count(parent, tree.visible_count);
-    for ancestor_id in ancestor_ids
+    if closed_shell && previous_last.is_none() && parent_id != outlines_id {
+        parent.set("Count", Object::Integer(-tree.visible_count));
+        return Ok(());
+    }
+    add_outline_visible_count(parent, parent_previous_count, tree.visible_count);
+    let mut child_was_open = parent_previous_count >= 0;
+    for &ancestor_id in ancestor_ids
         .iter()
         .take(ancestor_ids.len().saturating_sub(1))
+        .rev()
     {
-        add_outline_visible_count(document.dictionary_mut(*ancestor_id)?, tree.visible_count);
+        if !child_was_open {
+            break;
+        }
+        let previous_count = read_outline_count(document, ancestor_id);
+        child_was_open = previous_count >= 0;
+        add_outline_visible_count(
+            document.dictionary_mut(ancestor_id)?,
+            previous_count,
+            tree.visible_count,
+        );
     }
     Ok(())
 }
 
-fn add_outline_visible_count(dictionary: &mut Dictionary, delta: i64) {
-    let previous_count: i64 = dictionary
-        .get(b"Count")
-        .ok()
-        .and_then(|value| value.as_i64().ok())
-        .unwrap_or(0);
+fn add_outline_visible_count(dictionary: &mut Dictionary, previous_count: i64, delta: i64) {
     let count = if previous_count < 0 {
         previous_count.saturating_sub(delta)
     } else {

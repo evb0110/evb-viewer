@@ -297,17 +297,94 @@ impl Format {
     }
 }
 
-fn run_job(
-    owner: u64,
-    inputs: Vec<PathBuf>,
-    job: Value,
-    stop: &Stop,
-    progress: &mut dyn FnMut(u32, u32),
-) -> Result<(Output, Value), Error> {
-    run_job_named(owner, inputs, job, None, stop, progress)
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct TestEnv {
+    pub(super) supervisor: jobs::Supervisor,
+    pub(super) scratch_root: PathBuf,
+    pub(super) input_pages: u32,
+    pub(super) output_pages: u32,
 }
 
-fn run_job_named(
+#[cfg(test)]
+thread_local! {
+    static TEST_ENV: std::cell::RefCell<Option<TestEnv>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(all(test, unix))]
+pub(super) fn with_test_env<T>(env: TestEnv, run: impl FnOnce() -> T) -> T {
+    struct Reset(Option<TestEnv>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_ENV.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let previous = TEST_ENV.with(|slot| slot.borrow_mut().replace(env));
+    let _reset = Reset(previous);
+    run()
+}
+
+fn scratch_root() -> Result<PathBuf, Error> {
+    #[cfg(test)]
+    if let Some(root) = TEST_ENV.with(|slot| slot.borrow().as_ref().map(|e| e.scratch_root.clone()))
+    {
+        return Ok(root);
+    }
+    Ok(jobs::Config::for_app()?.root)
+}
+
+fn supervisor() -> Result<jobs::Supervisor, Error> {
+    #[cfg(test)]
+    if let Some(sup) = TEST_ENV.with(|slot| slot.borrow().as_ref().map(|e| e.supervisor.clone())) {
+        return Ok(sup);
+    }
+    Ok(jobs::app()?)
+}
+
+fn read_page_sizes(path: &Path, stop: Option<&Stop>) -> Result<engine::PageSizes, Error> {
+    #[cfg(test)]
+    if let Some((input_pages, output_pages)) = TEST_ENV.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|e| (e.input_pages, e.output_pages))
+    }) {
+        if let Some(stop) = stop {
+            snapshot::check(stop)?;
+        }
+        let count = if path.file_name() == Some(std::ffi::OsStr::new("input.pdf")) {
+            input_pages
+        } else {
+            output_pages
+        };
+        let pages: Vec<Value> = (1..=count)
+            .map(|page_number| {
+                json!({
+                    "pageNumber": page_number,
+                    "xPoints": 0.0,
+                    "yPoints": 0.0,
+                    "widthPoints": 612.0,
+                    "heightPoints": 792.0,
+                    "rotation": 0,
+                    "userUnit": 1.0,
+                })
+            })
+            .collect();
+        return Ok(serde_json::from_value(json!({
+            "pageCount": count,
+            "pages": pages,
+        }))
+        .expect("synthetic page sizes"));
+    }
+    match stop {
+        Some(stop) => {
+            let stopped = || stop.stopped();
+            engine::read_page_sizes_cancellable(path, &stopped)
+        }
+        None => engine::read_page_sizes(path),
+    }
+}
+
+fn run_job(
     owner: u64,
     inputs: Vec<PathBuf>,
     job: Value,
@@ -315,7 +392,34 @@ fn run_job_named(
     stop: &Stop,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<(Output, Value), Error> {
-    let (output, report) = process_named(owner, inputs, job, display_name, stop, progress)?;
+    let (output, report) = process(owner, inputs, job, display_name, stop, progress)?;
+    let output = output.ok_or_else(|| Error::new("output", "Missing engine output"))?;
+    Ok((output, report))
+}
+
+fn run_user_export_job(
+    owner: u64,
+    inputs: Vec<PathBuf>,
+    job: Value,
+    display_name: Option<String>,
+    stop: &Stop,
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<(Output, Value), Error> {
+    snapshot::check(stop)?;
+    let (output, report) = supervisor()?
+        .run_user_named(
+            Spec {
+                owner,
+                inputs,
+                job,
+                resumable: false,
+            },
+            jobs::UserJobKind::Export(stop.run()),
+            display_name,
+            stop,
+            progress,
+        )
+        .map_err(|error| error.unwrap_or_else(|| Error::new("cancelled", "Job stopped")))?;
     let output = output.ok_or_else(|| Error::new("output", "Missing engine output"))?;
     Ok((output, report))
 }
@@ -324,23 +428,13 @@ fn process(
     owner: u64,
     inputs: Vec<PathBuf>,
     job: Value,
-    stop: &Stop,
-    progress: &mut dyn FnMut(u32, u32),
-) -> Result<(Option<Output>, Value), Error> {
-    process_named(owner, inputs, job, None, stop, progress)
-}
-
-fn process_named(
-    owner: u64,
-    inputs: Vec<PathBuf>,
-    job: Value,
     display_name: Option<String>,
     stop: &Stop,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<(Option<Output>, Value), Error> {
     snapshot::check(stop)?;
-    jobs::app()?
-        .run_named(
+    supervisor()?
+        .run_background_named(
             Spec {
                 owner,
                 inputs,
@@ -452,19 +546,12 @@ impl Export {
             }
             let snapshot = source.snapshot(stop)?;
             let job = self.job(format, djvu, &snapshot.components);
-            let display_name = if format == Format::Pdf {
-                None
-            } else {
-                source
-                    .destination
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-            };
-            let (mut output, report) = run_job_named(
+            let display_name = source.display_name();
+            let (mut output, report) = run_user_export_job(
                 source.owner,
                 snapshot.inputs,
                 job,
-                display_name,
+                display_name.clone(),
                 stop,
                 progress,
             )?;
@@ -473,13 +560,13 @@ impl Export {
             if format == Format::Pdf {
                 let count = self.pages.len() as u32;
                 if report["pageCount"].as_u64() != Some(u64::from(count))
-                    || engine::read_page_sizes(&output.path)?.page_count != count
+                    || read_page_sizes(&output.path, None)?.page_count != count
                 {
                     return Err(Error::new("output", "Invalid converted PDF"));
                 }
                 text_lost = serde_json::from_value(report["sourceTextLostPages"].clone())
                     .map_err(|_| Error::new("output", "Missing source text status"))?;
-                output = optimize(source.owner, output, count, stop)?;
+                output = optimize(source.owner, output, count, display_name, stop)?;
             }
             let dpi_clamped = report.get("dpiClamped").and_then(|limit| {
                 Some((
@@ -513,11 +600,18 @@ impl Export {
 
 // BASE optimizeGeneratedPdfForInteraction: best effort, lossless only. Keep the verified
 // conversion unless the candidate is smaller, readable, and has the right page count.
-fn optimize(owner: u64, output: Output, count: u32, stop: &Stop) -> Result<Output, Error> {
+fn optimize(
+    owner: u64,
+    output: Output,
+    count: u32,
+    display_name: Option<String>,
+    stop: &Stop,
+) -> Result<Output, Error> {
     let candidate = run_job(
         owner,
         vec![output.path.clone()],
         json!({"kind":"pdf-structure","options":{"kind":"lossless-rewrite"}}),
+        display_name,
         stop,
         &mut |_, _| {},
     );
@@ -526,7 +620,7 @@ fn optimize(owner: u64, output: Output, count: u32, stop: &Stop) -> Result<Outpu
         && fs::metadata(&candidate.path).is_ok_and(|m| {
             m.len() > 0 && fs::metadata(&output.path).is_ok_and(|o| m.len() < o.len())
         })
-        && engine::read_page_sizes(&candidate.path).is_ok_and(|s| s.page_count == count)
+        && read_page_sizes(&candidate.path, None).is_ok_and(|s| s.page_count == count)
     {
         return Ok(candidate);
     }
