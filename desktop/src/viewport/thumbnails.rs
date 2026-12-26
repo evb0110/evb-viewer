@@ -1023,6 +1023,7 @@ impl Viewer {
 
         // Hydrate visible thumbnails from the #2926 preview cache on Frame 1 so a
         // sidebar opened at rest paints the pre-warmed first screen immediately.
+        self.ensure_preview_cache_started(cx);
         let mut ram_decodes: Vec<(TileKey, Arc<[u8]>)> = Vec::new();
         let mut disk_loads: Vec<(u64, u32, TileKey, Arc<crate::preview_cache::DocCache>)> =
             Vec::new();

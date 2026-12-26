@@ -656,6 +656,7 @@ impl Viewer {
             {
                 if seed.cache.is_some() {
                     doc.preview_cache = seed.cache;
+                    doc.preview_init_pending = false;
                     doc._preview_init_task = None;
                 }
                 doc.preview_cached_pages = seed.pages;
@@ -1912,8 +1913,12 @@ impl Viewer {
         } else {
             window.focus(&self.focus, cx);
         }
+        let start_preview_cache = sidebar.open && sidebar.panel == Panel::Pages;
         let line = json!({"event": "sidebar", "open": sidebar.open, "panel": format!("{:?}", sidebar.panel),
             "query": sidebar.text, "selected": sidebar.selected, "page": page});
+        if start_preview_cache {
+            self.ensure_preview_cache_started(cx);
+        }
         self.record(line);
         self.search_visibility_changed(cx);
         cx.notify();
@@ -2727,6 +2732,7 @@ pub(super) mod tests {
             preview_writing_pages: std::collections::HashSet::new(),
             preview_warm_failed_pages: std::collections::HashSet::new(),
             idle_preview_in_flight: None,
+            preview_init_pending: false,
             _preview_init_task: None,
             _preview_warm_task: None,
             base_retry_task: None,
@@ -2882,6 +2888,52 @@ pub(super) mod tests {
             viewer.free_rebuildable_caches(cx);
             let doc = viewer.document.as_ref().unwrap();
             assert!(doc.preview_cached_jpegs.is_empty() && doc.preview_cached_pages.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn preview_cache_hashing_waits_until_page_rests_or_pages_sidebar_opens(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("book.pdf");
+        fs::write(&source, b"%PDF-1.4\n1 0 obj<<>>endobj\n").unwrap();
+        install(cx, Some(dir.path().to_owned()), None);
+        let (view, cx) = cx
+            .add_window_view(|window, cx| Viewer::new(test_options(), "defer".into(), window, cx));
+        view.update_in(cx, |viewer, _, cx| {
+            let readers = &cx.global::<session::Session>().readers;
+            let opened = readers.inert_pdf_pages(source.clone(), vec![PAGE; 4]);
+            viewer.accept(opened, cx);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(
+                doc._preview_init_task.is_none(),
+                "Open must not hash the full PDF before page 1 rests or the Pages sidebar opens"
+            );
+            assert!(doc.preview_cache.is_none());
+            if viewer.ledger.policy().read_ahead
+                && crate::jobs::host_tier() != crate::jobs::HostTier::Low
+            {
+                assert!(doc.preview_init_pending);
+            }
+        });
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.toggle_sidebar(window, cx);
+            if viewer.ledger.policy().read_ahead
+                && crate::jobs::host_tier() != crate::jobs::HostTier::Low
+            {
+                let doc = viewer.document.as_ref().unwrap();
+                assert!(!doc.preview_init_pending);
+                assert!(doc._preview_init_task.is_some());
+            }
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, _| {
+            if viewer.ledger.policy().read_ahead
+                && crate::jobs::host_tier() != crate::jobs::HostTier::Low
+            {
+                assert!(viewer.document.as_ref().unwrap().preview_cache.is_some());
+            }
         });
     }
 
@@ -3591,6 +3643,7 @@ pub(super) mod tests {
                     preview_writing_pages: std::collections::HashSet::new(),
                     preview_warm_failed_pages: std::collections::HashSet::new(),
                     idle_preview_in_flight: None,
+                    preview_init_pending: false,
                     _preview_init_task: None,
                     _preview_warm_task: None,
                     base_retry_task: None,

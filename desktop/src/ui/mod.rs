@@ -175,24 +175,92 @@ pub fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
 /// desktop/scripts/ui-font.py from Stable's own Noto Sans subsets.
 pub const FONT: &str = tokens::FONT_UI[0];
 
+const MONO_LINUX_FALLBACKS: &[&str] = &[
+    "DejaVu Sans Mono",
+    "Noto Sans Mono",
+    "Ubuntu Mono",
+    "Droid Sans Mono",
+    "JetBrains Mono",
+    "Fira Code",
+];
+
+fn has_direct_font(text: &gpui::TextSystem, family: &str) -> bool {
+    let id = text.resolve_font(&gpui::font(family));
+    text.get_font_for_id(id)
+        .is_some_and(|resolved| resolved.family.eq_ignore_ascii_case(family))
+}
+
+fn resolve_installed_font<'a, 'b>(
+    text: &gpui::TextSystem,
+    candidates: impl IntoIterator<Item = &'a str>,
+    fallback: &'a str,
+    installed: impl FnOnce() -> &'b [String],
+) -> &'a str {
+    // Real platform text systems (CoreText, fontdb/cosmic-text, DirectWrite)
+    // reject unknown family names in `resolve_font`, avoiding an expensive
+    // full-catalog `all_font_names()` scan during startup.
+    const MISSING_PROBE: &str = "__evb_missing_font_probe__";
+    if !has_direct_font(text, MISSING_PROBE) {
+        for candidate in candidates {
+            if has_direct_font(text, candidate) {
+                return candidate;
+            }
+        }
+        return fallback;
+    }
+    let names = installed();
+    for candidate in candidates {
+        if names
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(candidate))
+        {
+            return candidate;
+        }
+    }
+    fallback
+}
+
+fn shared_installed_font_names(cx: &App) -> &'static [String] {
+    static INSTALLED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    INSTALLED.get_or_init(|| cx.text_system().all_font_names())
+}
+
+fn resolve_display_font<'a>(
+    text: &gpui::TextSystem,
+    installed: impl FnOnce() -> &'a [String],
+) -> &'static str {
+    resolve_installed_font(
+        text,
+        tokens::FONT_DISPLAY.iter().copied(),
+        tokens::FONT_DISPLAY[0],
+        installed,
+    )
+}
+
+fn resolve_mono_font<'a>(
+    text: &gpui::TextSystem,
+    installed: impl FnOnce() -> &'a [String],
+) -> &'static str {
+    resolve_installed_font(
+        text,
+        tokens::FONT_MONO
+            .iter()
+            .chain(MONO_LINUX_FALLBACKS.iter())
+            .copied()
+            .filter(|candidate| !matches!(*candidate, "ui-monospace" | "monospace")),
+        "monospace",
+        installed,
+    )
+}
+
 /// Resolves the first installed serif family from Stable's `--app-font-display`
 /// stack (`Georgia`, `Iowan Old Style`, `Noto Serif`, `Times New Roman`, `serif`),
 /// so Linux hosts with `Noto Serif` render serif headings instead of falling
 /// back to the UI sans-serif font.
 pub fn display_font(cx: &App) -> &'static str {
     static DISPLAY: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    DISPLAY.get_or_init(|| {
-        let installed = cx.text_system().all_font_names();
-        for &candidate in tokens::FONT_DISPLAY {
-            if installed
-                .iter()
-                .any(|name| name.eq_ignore_ascii_case(candidate))
-            {
-                return candidate;
-            }
-        }
-        tokens::FONT_DISPLAY[0]
-    })
+    DISPLAY
+        .get_or_init(|| resolve_display_font(cx.text_system(), || shared_installed_font_names(cx)))
 }
 
 /// Resolves the first installed monospace family from Stable's `--app-font-mono`
@@ -200,29 +268,7 @@ pub fn display_font(cx: &App) -> &'static str {
 /// the proportional UI font when CSS's generic `"ui-monospace"` name is absent.
 pub fn mono_font(cx: &App) -> &'static str {
     static MONO: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    MONO.get_or_init(|| {
-        let installed = cx.text_system().all_font_names();
-        const LINUX_FALLBACKS: &[&str] = &[
-            "DejaVu Sans Mono",
-            "Noto Sans Mono",
-            "Ubuntu Mono",
-            "Droid Sans Mono",
-            "JetBrains Mono",
-            "Fira Code",
-        ];
-        for &candidate in tokens::FONT_MONO.iter().chain(LINUX_FALLBACKS.iter()) {
-            if matches!(candidate, "ui-monospace" | "monospace") {
-                continue;
-            }
-            if installed
-                .iter()
-                .any(|name| name.eq_ignore_ascii_case(candidate))
-            {
-                return candidate;
-            }
-        }
-        "monospace"
-    })
+    MONO.get_or_init(|| resolve_mono_font(cx.text_system(), || shared_installed_font_names(cx)))
 }
 
 /// Attaches an always-visible vertical scrollbar to a `relative()` parent
@@ -730,6 +776,46 @@ mod tests {
         }
         let italic = face(gpui::FontWeight::NORMAL, gpui::FontStyle::Italic);
         assert_ne!(italic.0, faces[0].0);
+    }
+
+    #[test]
+    fn startup_display_and_mono_font_resolution_skips_full_catalog_scan_on_real_platforms() {
+        #[cfg(target_os = "macos")]
+        let platform = std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new());
+        #[cfg(target_os = "windows")]
+        let platform = gpui_platform::current_platform(false).text_system();
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let platform = gpui_platform::current_platform(true).text_system();
+        let text = gpui::TextSystem::new(platform);
+        text.add_fonts(fonts()).expect("the UI faces load");
+
+        let mut scanned = 0usize;
+        let display = resolve_display_font(&text, || {
+            scanned += 1;
+            &[]
+        });
+        let mono = resolve_mono_font(&text, || {
+            scanned += 1;
+            &[]
+        });
+        assert_eq!(
+            scanned, 0,
+            "real platform text systems should resolve display/mono directly without all_font_names()"
+        );
+        assert!(tokens::FONT_DISPLAY.contains(&display), "display={display}");
+        assert!(
+            mono == "monospace"
+                || tokens::FONT_MONO.contains(&mono)
+                || MONO_LINUX_FALLBACKS.contains(&mono),
+            "mono={mono}"
+        );
+        // The resolved families must resolve back directly unless hitting the fallback.
+        if display != tokens::FONT_DISPLAY[0] {
+            assert!(has_direct_font(&text, display), "display={display}");
+        }
+        if mono != "monospace" {
+            assert!(has_direct_font(&text, mono), "mono={mono}");
+        }
     }
 
     #[gpui::test]
