@@ -1832,7 +1832,7 @@ impl Viewer {
                     .clone()
                     .tab_stop(ix == selected_ix.unwrap_or(0));
                 let handles = page.swatches.clone();
-                let hex_val = u32::from_str_radix(&swatch[1..], 16).unwrap_or(0);
+                let hex_val = crate::shell::settings::parse_hex_rrggbb(swatch).unwrap_or(0);
                 let aria = t("settings.annotationColorLabel").replace("{color}", swatch);
                 let choose = move |ix: usize, cx: &mut App| {
                     if can_edit_settings(cx) {

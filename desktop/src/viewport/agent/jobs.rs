@@ -3,7 +3,9 @@
 //! the command the toolbar or menu runs; one that goes on after its step answers through a `Wait`.
 use super::{AgentTab, PageReceipt, Run, Viewer, Wait, later, saved_in_part};
 use crate::{
-    assistant::limits::{CAPTURE_TIMEOUT, OCR_TIMEOUT, PAGE_OP_TIMEOUT, SAVE_TIMEOUT},
+    assistant::limits::{
+        CAPTURE_TIMEOUT, EXTRACTION_TIMEOUT, OCR_TIMEOUT, PAGE_OP_TIMEOUT, SAVE_TIMEOUT,
+    },
     ocr::{
         chooser::{
             PageRange, Policy, Preprocessing, Quality, Segmentation, Settings as OcrSettings,
@@ -319,7 +321,11 @@ impl Viewer {
         }
         self.commit_inline_editors(window, cx);
         self.agent_enabled(action, window, cx)?;
-        let (receipt, wait, commit) = PageReceipt::new(payload, PAGE_OP_TIMEOUT);
+        let timeout = match action {
+            Action::ExtractPages => EXTRACTION_TIMEOUT,
+            _ => PAGE_OP_TIMEOUT,
+        };
+        let (receipt, wait, commit) = PageReceipt::new(payload, timeout);
         if self.editor.composing() {
             self.after_note(window, cx, move |viewer, _, cx| start(viewer, receipt, cx));
         } else {
@@ -1215,6 +1221,7 @@ mod tests {
     fn extract_selected_reports_error_on_cancel_and_waits_for_finish_extract_pages(
         cx: &mut gpui::TestAppContext,
     ) {
+        use crate::output::pdf_copy::{PdfCopy, disturb_next_write};
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("extract-cancel", cx);
         let store = crate::store::Store::open(&dir.join("store")).unwrap();
         cx.update(|_, cx| {
@@ -1233,6 +1240,8 @@ mod tests {
             })
         });
         assert!(cx.did_prompt_for_new_path());
+        let worker = crate::workspace::document::EXTRACTION_WAIT;
+        assert!(wait.timeout > worker, "it ends before the worker answers");
         assert!(
             cx.update(|_, cx| (wait.poll)(cx)).is_none(),
             "must stay pending while picker is open"
@@ -1247,28 +1256,63 @@ mod tests {
             "cancelled extract must return Err, got {outcome:?}"
         );
 
-        // Verify finish_extract_pages settles success only on Ok and error on Err.
+        // The worker's answer settles it, whatever it is.
         let selected = json!({"selectedPages": [1]});
         let (ok_receipt, mut ok_wait, commit) = PageReceipt::new(selected.clone(), PAGE_OP_TIMEOUT);
-        let (err_receipt, mut err_wait, _) = PageReceipt::new(selected, PAGE_OP_TIMEOUT);
+        let (err_receipt, mut err_wait, _) = PageReceipt::new(selected.clone(), PAGE_OP_TIMEOUT);
+        let (lost_receipt, mut lost_wait, _) = PageReceipt::new(selected.clone(), PAGE_OP_TIMEOUT);
+        let ended = |result| gpui::Task::ready(result);
         let saved = dir.join("extracted.pdf");
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 assert!((ok_wait.poll)(cx).is_none());
-                viewer.finish_extract_pages(Ok(saved), Some(ok_receipt), cx);
-                viewer.finish_extract_pages(
-                    Err(crate::engine::Error::new("io", "disk full")),
-                    Some(err_receipt),
-                    cx,
-                );
+                let written = crate::output::pdf_copy::Written {
+                    path: saved,
+                    content: String::new(),
+                };
+                viewer.follow_extraction(ended(Ok(written)), Some(ok_receipt), cx);
+                let full = crate::engine::Error::new("io", "disk full");
+                viewer.follow_extraction(ended(Err(full)), Some(err_receipt), cx);
+                let lost = crate::engine::Error::new("extract", "no answer")
+                    .with_reason(crate::engine::UserReason::PublicationUncertain);
+                viewer.follow_extraction(ended(Err(lost)), Some(lost_receipt), cx);
             });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
             assert_eq!(
                 (ok_wait.poll)(cx).unwrap().unwrap(),
                 json!({"selectedPages": [1]})
             );
             assert!((err_wait.poll)(cx).unwrap().is_err());
+            let told = (lost_wait.poll)(cx).unwrap().unwrap_err();
+            assert!(told.starts_with("Result unknown"), "{told}");
             assert!(commit.get().is_none(), "an extraction changes nothing");
         });
+        // What the writer itself says of a file it could not settle.
+        for (is_kept, named) in [(true, "over (original).pdf"), (false, "over.pdf")] {
+            let folder = dir.join(format!("over-{is_kept}"));
+            std::fs::create_dir(&folder).unwrap();
+            let (staged, target) = (dir.join("staged.pdf"), folder.join("over.pdf"));
+            std::fs::write(&staged, b"new-bytes").unwrap();
+            std::fs::write(&target, b"old-bytes").unwrap();
+            let words = Default::default();
+            let store = dir.join("export-store");
+            let copy = PdfCopy::select(target, &[], &store, &words).unwrap();
+            disturb_next_write(&folder, is_kept);
+            let error = copy.write(&staged, &words).unwrap_err();
+            crate::store::drill::testing::clear();
+            let (receipt, mut wait, _) = PageReceipt::new(selected.clone(), PAGE_OP_TIMEOUT);
+            view.update(cx, |viewer, cx| {
+                viewer.follow_extraction(gpui::Task::ready(Err(error)), Some(receipt), cx);
+            });
+            cx.run_until_parked();
+            let told = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap_err();
+            assert!(
+                told.starts_with("Result unknown") && told.contains(named),
+                "{told}"
+            );
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
