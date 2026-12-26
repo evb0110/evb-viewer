@@ -2631,6 +2631,40 @@ pub(super) fn draw_during_a_save(edits: &PilotEdit, page_index: u32, page: PageB
     assert!(during.write());
 }
 
+/// Reading the pages can fail after the directory has opened. A later start needs both drafts intact.
+#[test]
+fn a_save_draft_waits_for_its_pages_before_replacing_the_previous_draft() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
+    let page = PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    draw_during_a_save(&edits, 1, page);
+    let id = edits.directory_id().unwrap();
+    let (earlier, side) = {
+        let slot = edits.document.directory.lock().unwrap();
+        let directory = slot.as_ref().unwrap();
+        (
+            directory.path(directory.snapshot().drafts.as_ref().unwrap()),
+            directory.path("drafts-meanwhile-1.json"),
+        )
+    };
+    drop(edits);
+    let bytes = |path: &Path| std::fs::read(path).unwrap();
+    let before = [bytes(&earlier), bytes(&side)];
+    let open = || DocumentDirectory::open(&store, &id).unwrap();
+    assert!(PilotEdit::recover(source.clone(), &store, open(), "tab", |_| None).is_err());
+    assert_eq!([bytes(&earlier), bytes(&side)], before);
+    for _ in 0..2 {
+        let (edits, _) =
+            PilotEdit::recover(source.clone(), &store, open(), "tab", |_| Some(page)).unwrap();
+        assert_eq!(edits.pending().count(), 2);
+        assert!(!earlier.exists() && !side.exists());
+    }
+}
+
 /// The app dies in a Save, and a file with the same size and time takes the place of the opened one. What was
 /// drawn during that Save needs the same proof of its pages as an ordinary draft. A record of a version that
 /// did not note this has only the size and time, and stays readable.

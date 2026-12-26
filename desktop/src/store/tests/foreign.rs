@@ -1445,7 +1445,22 @@ fn a_look_that_proves_nothing_costs_a_start_one_read() {
 
 /// Drafts of a document, as the store sees them.
 fn draft(text: &str) -> serde_json::Value {
-    serde_json::json!({"annotationRecovery": {"payload": {"text": text}}})
+    draft_on(1, text)
+}
+
+fn draft_on(revision: u64, text: &str) -> Value {
+    json!({"annotationRecovery": {
+        "artifactId": "document-drafts", "documentInstanceId": "doc", "workingCopyRef": null,
+        "workingByteRevision": revision.to_string(), "annotationMutationGeneration": 1,
+        "payload": {
+            "version": 3, "annotationReadRevision": revision.to_string(),
+            "annotationMutationGeneration": 1, "changedFields": {}, "entities": [], "drafts": [],
+            "metadata": {"bookmarks": {"revision": 1, "dirty": true, "items": [{
+                "title": text, "pageIndex": 0, "namedDest": null, "color": null,
+                "bold": false, "italic": false, "items": []
+            }]}}
+        }
+    }})
 }
 
 /// What was edited while a Save ran is the drafts of the next start, for the revision it finds and only until
@@ -1463,7 +1478,10 @@ fn work_written_during_a_save_is_adopted_once() {
     set(&mut doc, "before");
     let (files, earlier) = doc.begin_meanwhile();
     assert!(earlier.is_none());
-    let states = [(2, draft("over the next revision")), (1, draft("typed on"))];
+    let states = [
+        (2, draft_on(2, "over the next revision")),
+        (1, draft("typed on")),
+    ];
     files.write(&states).unwrap();
     drop(doc);
 
@@ -1507,7 +1525,7 @@ fn work_that_version_0_2_0_wrote_during_a_save_is_adopted() {
             (2, next, "after"),
         ] {
             let name = format!("drafts-meanwhile-{number}-r{revision}.json");
-            fs::write(doc.path(&name), draft(text).to_string()).unwrap();
+            fs::write(doc.path(&name), draft_on(revision, text).to_string()).unwrap();
         }
         if made {
             append(&mut doc, EDIT_A);
@@ -1516,7 +1534,11 @@ fn work_that_version_0_2_0_wrote_during_a_save_is_adopted() {
         for start in 1..=2 {
             let doc = fixture.reopen();
             let text = if made { "after" } else { "before" };
-            assert_eq!(doc.drafts().unwrap(), Some(draft(text)), "start {start}");
+            assert_eq!(
+                doc.drafts().unwrap(),
+                Some(draft_on(if made { next } else { current }, text)),
+                "start {start}"
+            );
         }
     }
 }
@@ -1526,7 +1548,48 @@ fn work_that_version_0_2_0_wrote_during_a_save_is_adopted() {
 #[test]
 fn a_damaged_or_doubtful_record_of_a_save_ends_no_other() {
     let whole = |text: &str| serde_json::json!({"1": draft(text)}).to_string();
+    let damaged = |field: &str, value: Value| {
+        let mut record = draft("later");
+        *record["annotationRecovery"].pointer_mut(field).unwrap() = value;
+        json!({"1": record}).to_string()
+    };
     for (case, combined, single, opens) in [
+        (
+            "wrong revision",
+            damaged("/workingByteRevision", json!("2")),
+            None,
+            false,
+        ),
+        (
+            "wrong document",
+            damaged("/documentInstanceId", json!("other")),
+            None,
+            false,
+        ),
+        (
+            "wrong artifact",
+            damaged("/artifactId", json!("other")),
+            None,
+            false,
+        ),
+        (
+            "unknown payload version",
+            damaged("/payload/version", json!(4)),
+            None,
+            false,
+        ),
+        (
+            "different generations",
+            damaged("/payload/annotationMutationGeneration", json!(2)),
+            None,
+            false,
+        ),
+        (
+            "damaged noncurrent state",
+            json!({"1": draft("later"), "2": draft("wrong revision")}).to_string(),
+            None,
+            false,
+        ),
         ("null", "null".to_owned(), None, false),
         ("no revision", "{}".to_owned(), None, false),
         ("cut", whole("later")[..20].to_owned(), None, false),
@@ -1558,7 +1621,7 @@ fn a_damaged_or_doubtful_record_of_a_save_ends_no_other() {
             .unwrap();
         fs::write(doc.path("drafts-meanwhile-1.json"), combined).unwrap();
         // The app also died in an append, over a later revision than two files of one Save name.
-        if !opens && single.is_none() {
+        if case == "cut" {
             append(&mut doc, EDIT_A);
             let file = doc.path(&doc.state().current.unwrap().file);
             let mut bytes = fs::read(&file).unwrap();
@@ -1580,19 +1643,19 @@ fn a_damaged_or_doubtful_record_of_a_save_ends_no_other() {
         };
         let before = files();
         let opened = DocumentDirectory::open(&fixture.store, &id);
+        if !opens {
+            assert_eq!(files(), before, "{case}");
+        }
         assert_eq!(opened.is_ok(), opens, "{case}");
         let read = crate::store::meanwhile::read_manifest(&fixture.doc_dir());
         assert_eq!(read.is_ok(), opens, "{case}");
-        match opened {
-            Err(_) => assert_eq!(files(), before, "{case}"),
-            Ok(doc) => {
-                let text = if case == "another revision" {
-                    "before"
-                } else {
-                    "later"
-                };
-                assert_eq!(doc.drafts().unwrap(), Some(draft(text)), "{case}");
-            }
+        if let Ok(doc) = opened {
+            let text = if case == "another revision" {
+                "before"
+            } else {
+                "later"
+            };
+            assert_eq!(doc.drafts().unwrap(), Some(draft(text)), "{case}");
         }
     }
 }
@@ -1610,23 +1673,29 @@ fn a_record_of_a_save_holds_whatever_two_drafts_can() {
     let folder = doc.path("");
     let reads = |bytes: &[u8]| crate::bounded_json::from_slice::<serde_json::Value>(bytes);
     // The deepest drafts: around the list are three containers.
-    let deep = |lists: usize| {
+    let deep = |revision, lists: usize| {
         let list = format!("{}{}", "[".repeat(lists), "]".repeat(lists));
-        format!(r#"{{"annotationRecovery":{{"payload":{{"deep":{list}}}}}}}"#)
+        let mut record = draft_on(revision, "deep");
+        record["annotationRecovery"]["payload"]["deep"] = json!("nested");
+        record.to_string().replace(r#""nested""#, &list)
     };
-    let deepest = (1..2000).take_while(|n| reads(deep(*n).as_bytes()).is_ok());
+    let deepest = (1..2000).take_while(|n| reads(deep(1, *n).as_bytes()).is_ok());
     let deepest = deepest.last().unwrap();
     for (lists, is_read) in [(deepest, true), (deepest + 1, false)] {
-        let drafts = deep(lists);
-        fs::write(&file, format!(r#"{{"1":{drafts},"2":{drafts}}}"#)).unwrap();
+        let drafts = deep(1, lists);
+        fs::write(&file, format!(r#"{{"1":{drafts},"2":{}}}"#, deep(2, lists))).unwrap();
         let read = crate::store::meanwhile::read_manifest(&folder);
         assert_eq!(read.is_ok(), is_read, "{lists} lists");
     }
-    fs::write(&file, format!(r#"{{"1":{0},"2":{0}}}"#, deep(deepest))).unwrap();
+    fs::write(
+        &file,
+        format!(r#"{{"1":{},"2":{}}}"#, deep(1, deepest), deep(2, deepest)),
+    )
+    .unwrap();
     drop(doc);
     for start in 1..=2 {
         let read = fixture.reopen().drafts().unwrap().unwrap();
-        assert_eq!(read, reads(deep(deepest).as_bytes()).unwrap(), "{start}");
+        assert_eq!(read, reads(deep(1, deepest).as_bytes()).unwrap(), "{start}");
     }
 
     // Empty space on the disk, which is refused before it is read.
@@ -1654,10 +1723,14 @@ fn no_state_in_a_record_of_a_save_is_larger_than_a_record() {
     let folder = doc.path("");
     let is_read = || crate::store::meanwhile::read_manifest(&folder).is_ok();
     let (last, small) = (u64::MAX, draft("small"));
+    let other = |text: &str| draft_on(last, text);
+    let space = limit.to_string().len() - other("").to_string().len();
+    let other_limit = other(&"x".repeat(space));
+    let other_over = other(&"x".repeat(space + 1));
     for (own, other, fits) in [
-        (&limit, &limit, true),
-        (&over, &small, false),
-        (&small, &over, false),
+        (&limit, &other_limit, true),
+        (&over, &other("small"), false),
+        (&small, &other_over, false),
     ] {
         let written = files.write(&[(1, own.clone()), (last, other.clone())]);
         assert_eq!(written.is_ok(), fits);
@@ -1669,7 +1742,7 @@ fn no_state_in_a_record_of_a_save_is_larger_than_a_record() {
     let three = [1, 2, 3].map(|revision| (revision, small.clone()));
     assert!(files.write(&three).is_err());
     files
-        .write(&[(1, limit.clone()), (last, limit.clone())])
+        .write(&[(1, limit.clone()), (last, other_limit)])
         .unwrap();
     drop(doc);
     assert_eq!(fixture.reopen().drafts().unwrap(), Some(limit));
@@ -1723,7 +1796,9 @@ fn a_late_write_of_a_failed_save_does_not_replace_the_text_of_the_next_one() {
             };
             let next = doc.snapshot().next;
             let (first, _) = doc.begin_meanwhile();
-            first.write(&[(current, draft("older"))]).unwrap();
+            first
+                .write(&[(current, draft_on(current, "older"))])
+                .unwrap();
             hooks::on("commit", || Err(io::Error::other(drill::Forced)));
             save(&mut doc, DraftsAfter::Replace(draft("older")));
             hooks::clear();
@@ -1736,11 +1811,13 @@ fn a_late_write_of_a_failed_save_does_not_replace_the_text_of_the_next_one() {
 
             let (second, earlier) = doc.begin_meanwhile();
             if case == Case::Stays {
-                first.write(&[(next, draft("older"))]).unwrap();
+                first.write(&[(next, draft_on(next, "older"))]).unwrap();
             } else {
                 earlier.unwrap().remove().unwrap();
             }
-            second.write(&[(current, draft("corrected"))]).unwrap();
+            second
+                .write(&[(current, draft_on(current, "corrected"))])
+                .unwrap();
             // The Save is cut before the drafts that follow it.
             let point = if case == Case::FailsAgain {
                 "commit"
@@ -1751,13 +1828,13 @@ fn a_late_write_of_a_failed_save_does_not_replace_the_text_of_the_next_one() {
             let drafts = if case == Case::Keeps {
                 DraftsAfter::Keep
             } else {
-                DraftsAfter::Replace(draft("corrected"))
+                DraftsAfter::Replace(draft_on(next, "corrected"))
             };
             save(&mut doc, drafts);
             hooks::clear();
-            first.write(&[(next, draft("older"))]).unwrap();
+            first.write(&[(next, draft_on(next, "older"))]).unwrap();
             if case == Case::TypedOn {
-                second.write(&[(next, draft("typed on"))]).unwrap();
+                second.write(&[(next, draft_on(next, "typed on"))]).unwrap();
             }
             drop(doc);
 
@@ -1771,7 +1848,11 @@ fn a_late_write_of_a_failed_save_does_not_replace_the_text_of_the_next_one() {
                 Case::Keeps => "older",
                 _ => "corrected",
             };
-            assert_eq!(doc.drafts().unwrap(), Some(draft(text)), "{name}");
+            assert_eq!(
+                doc.drafts().unwrap(),
+                Some(draft_on(revision, text)),
+                "{name}"
+            );
         }
     }
 }
