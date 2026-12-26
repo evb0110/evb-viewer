@@ -2747,6 +2747,10 @@ impl Viewer {
                         move |_, cx| update::perform(command, cx),
                     ));
                 }
+                // The app may have been away for minutes, so the reader need not be there.
+                if step == update::UpdateStep::Install {
+                    err = err.lifetime(ToastLifetime::Persistent);
+                }
                 err
             }
         };
@@ -5447,6 +5451,22 @@ mod tests {
             let check_copy = check_err.copy_text.as_deref().expect("check error copy");
             assert!(check_copy.contains("release metadata refused: bad checksum"));
             assert_eq!(check_err.actions.len(), 1);
+
+            // An update that was not installed says so until the reader closes it.
+            test_support::emit_toast(
+                UpdateToastKind::Error {
+                    key: "updates.installStillRunning",
+                    version: Some("0.1.639".into()),
+                    reason: "worker.dll is still in use".into(),
+                    step: crate::application::update::UpdateStep::Install,
+                    occurred_at: "2026-12-23 11:05:00".into(),
+                    retry: Some(crate::application::update::Command::Check),
+                },
+                cx,
+            );
+            let blocked = Viewer::update_toast(false, cx).expect("blocked update toast");
+            assert_eq!(blocked.lifetime, ToastLifetime::Persistent);
+            assert_eq!(blocked.actions.len(), 1);
 
             test_support::set_state(
                 StateSummary::Available {

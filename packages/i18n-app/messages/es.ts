@@ -2356,6 +2356,7 @@ export default {
         agentMcpStatusServerStopped: 'El servidor MCP local no está en ejecución.',
         agentMcpStatusStarting: 'Comprobando estado',
         agentMcpStatusError: 'Estado no disponible',
+        agentMcpEntryLeft: 'El MCP externo está desactivado, pero su entrada sigue en la configuración de Codex: {error}',
         agentMcpServerName: 'Servidor',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configuración automática de Codex',
@@ -2444,7 +2445,7 @@ export default {
         installUpdateFolder:
             'EVB Viewer no puede escribir en la carpeta donde guarda las actualizaciones, pero tu versión actual sigue funcionando: pide a un administrador que te dé acceso a esa carpeta, o descarga la nueva versión e instálala manualmente.',
         installStillRunning:
-            'La aplicación no se había cerrado por completo, por lo que la actualización no se instaló, pero tu versión actual sigue funcionando: inténtalo de nuevo y reinicia el equipo si vuelve a ocurrir.',
+            'Otro programa seguía usando los archivos de la aplicación, por lo que la actualización no se instaló, pero tu versión actual sigue funcionando: cierra los programas que trabajan con EVB Viewer, como un asistente de IA, y vuelve a intentarlo.',
         installUnverified:
             'No se pudo verificar la actualización, por lo que no se instaló, pero tu versión actual sigue funcionando: busca actualizaciones de nuevo.',
         installChanged:
@@ -2856,7 +2857,7 @@ export default {
             save: 'No se han podido guardar los ajustes. Inténtalo de nuevo.',
             refusalNotKeptTitle: 'Una opción de privacidad no se ha guardado',
             refusalNotKept:
-                'Has desactivado los informes de errores o el recuento de uso, pero no se ha podido guardar. En el próximo inicio puede volver a estar activado. Comprueba los permisos de escritura y el espacio libre en disco e inténtalo de nuevo.',
+                'Has desactivado los informes de errores, el recuento de uso o el MCP externo, pero no se ha podido guardar. En el próximo inicio puede volver a estar activado. Comprueba los permisos de escritura y el espacio libre en disco e inténtalo de nuevo.',
             quitAnyway: 'Salir de todos modos',
             storageFull: 'El almacenamiento está lleno. Libera espacio e inténtalo de nuevo.',
             storageUnavailable: 'El acceso al almacenamiento está bloqueado. Permite el acceso e inténtalo de nuevo.',

@@ -866,7 +866,13 @@ fn a_tab_chosen_in_the_last_moment_of_a_shutdown_is_in_front_again(cx: &mut Test
     let until = std::time::Instant::now() + Duration::from_secs(60);
     cx.update(|cx| {
         let traces = move || trace.store(true, std::sync::atomic::Ordering::SeqCst);
-        crate::application::shutdown::leave(None, until, traces, cx)
+        crate::application::shutdown::leave(
+            None,
+            || crate::jobs::shutdown::Reason::SystemShutdown,
+            until,
+            traces,
+            cx,
+        )
     });
     cx.run_until_parked();
     let has_traces = || traced.load(std::sync::atomic::Ordering::SeqCst);

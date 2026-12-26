@@ -2366,6 +2366,7 @@ export default {
         agentMcpStatusServerStopped: 'De lokale MCP-server draait niet.',
         agentMcpStatusStarting: 'Status controleren',
         agentMcpStatusError: 'Status niet beschikbaar',
+        agentMcpEntryLeft: 'Externe MCP is uitgeschakeld, maar de vermelding staat nog in de Codex-instellingen: {error}',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Automatische Codex-configuratie',
@@ -2455,7 +2456,7 @@ export default {
         installUpdateFolder:
             'EVB Viewer mag niet schrijven in de map waarin updates worden bewaard, maar uw huidige versie blijft werken: vraag een beheerder om toegang tot die map, of download de nieuwe versie en installeer deze zelf.',
         installStillRunning:
-            'De app was nog niet helemaal afgesloten, dus de update is niet geïnstalleerd, maar uw huidige versie blijft werken: probeer het opnieuw en start uw computer opnieuw op als het nog een keer gebeurt.',
+            'Een ander programma gebruikte de bestanden van de app nog, dus de update is niet geïnstalleerd, maar uw huidige versie blijft werken: sluit programma’s die met EVB Viewer werken, zoals een AI-assistent, en probeer het opnieuw.',
         installUnverified:
             'De update kon niet worden gecontroleerd en is daarom niet geïnstalleerd, maar uw huidige versie blijft werken: zoek opnieuw naar updates.',
         installChanged:
@@ -2872,7 +2873,7 @@ export default {
             save: 'De instellingen konden niet worden opgeslagen. Probeer het opnieuw.',
             refusalNotKeptTitle: 'Een privacykeuze is niet opgeslagen',
             refusalNotKept:
-                'U hebt foutrapporten of de gebruikstelling uitgeschakeld, maar dit kon niet worden opgeslagen. Bij de volgende start kan het weer ingeschakeld zijn. Controleer de schrijfrechten en de vrije schijfruimte en probeer het opnieuw.',
+                'U hebt foutrapporten, de gebruikstelling of externe MCP uitgeschakeld, maar dit kon niet worden opgeslagen. Bij de volgende start kan het weer ingeschakeld zijn. Controleer de schrijfrechten en de vrije schijfruimte en probeer het opnieuw.',
             quitAnyway: 'Toch afsluiten',
             storageFull: 'De opslag is vol. Maak ruimte vrij en probeer het opnieuw.',
             storageUnavailable: 'Toegang tot de opslag is geblokkeerd. Sta toegang toe en probeer het opnieuw.',

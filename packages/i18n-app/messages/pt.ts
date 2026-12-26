@@ -2373,6 +2373,7 @@ export default {
         agentMcpStatusServerStopped: 'O servidor MCP local não está em execução.',
         agentMcpStatusStarting: 'A verificar estado',
         agentMcpStatusError: 'Estado indisponível',
+        agentMcpEntryLeft: 'O MCP externo está desativado, mas a sua entrada continua nas definições do Codex: {error}',
         agentMcpServerName: 'Servidor',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configuração automática do Codex',
@@ -2463,7 +2464,7 @@ export default {
         installUpdateFolder:
             'O EVB Viewer não pode escrever na pasta onde guarda as atualizações, mas a sua versão atual continua a funcionar: peça a um administrador que lhe dê acesso a essa pasta, ou transfira a nova versão e instale-a manualmente.',
         installStillRunning:
-            'A aplicação não tinha fechado por completo, por isso a atualização não foi instalada, mas a sua versão atual continua a funcionar: tente novamente e reinicie o computador se voltar a acontecer.',
+            'Outro programa ainda estava a utilizar os ficheiros da aplicação, por isso a atualização não foi instalada, mas a sua versão atual continua a funcionar: feche os programas que trabalham com o EVB Viewer, como um assistente de IA, e tente novamente.',
         installUnverified:
             'Não foi possível verificar a atualização, por isso não foi instalada, mas a sua versão atual continua a funcionar: procure atualizações novamente.',
         installChanged:
@@ -2875,7 +2876,7 @@ export default {
             save: 'Não foi possível guardar as definições. Tente novamente.',
             refusalNotKeptTitle: 'Uma escolha de privacidade não foi guardada',
             refusalNotKept:
-                'Desativou os relatórios de erros ou a contagem de utilização, mas não foi possível guardar esta escolha. No próximo arranque pode voltar a estar ativa. Verifique as permissões de escrita e o espaço livre em disco e tente novamente.',
+                'Desativou os relatórios de erros, a contagem de utilização ou o MCP externo, mas não foi possível guardar esta escolha. No próximo arranque pode voltar a estar ativa. Verifique as permissões de escrita e o espaço livre em disco e tente novamente.',
             quitAnyway: 'Sair mesmo assim',
             storageFull: 'O armazenamento está cheio. Liberte espaço e tente novamente.',
             storageUnavailable: 'O acesso ao armazenamento está bloqueado. Permita o acesso e tente novamente.',

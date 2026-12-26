@@ -12,7 +12,7 @@
 //!   copies run on a background thread so startup is never slowed down.
 
 use crate::{
-    assistant::providers::store::accent,
+    assistant::{consent, providers::store::accent},
     bounded_json,
     ocr::registry,
     profile_inspect, scan,
@@ -552,7 +552,7 @@ pub(crate) fn merge_profile(from: &Path, profile: &Path) -> io::Result<Merged> {
 }
 
 fn import_next_settings(from: &Path, profile: &Path) -> StepResult {
-    let source = match read_next_json(&from.join("settings.json")) {
+    let mut source = match read_next_json(&from.join("settings.json")) {
         ReadNextJson::Missing => return StepResult::Done { copied: false },
         ReadNextJson::Ok(value) => value,
         ReadNextJson::Corrupt => return StepResult::Refused,
@@ -572,9 +572,15 @@ fn import_next_settings(from: &Path, profile: &Path) -> StepResult {
         return StepResult::Refused;
     }
     let mut changed = false;
+    if consent::given_in_next(&source) {
+        source[consent::ENABLED] = true.into();
+    } else if source[consent::ENABLED] == true {
+        // A question that was only open in Next is no yes.
+        source[consent::ENABLED] = Value::Null;
+    }
     for key in NEXT_SETTINGS {
         if settings.get(key).is_none()
-            && let Some(value) = source.get(key)
+            && let Some(value) = source.get(key).filter(|value| !value.is_null())
         {
             settings[key] = value.clone();
             changed = true;
