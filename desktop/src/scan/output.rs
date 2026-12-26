@@ -42,7 +42,7 @@ pub fn name(stem: &str, partial: bool, copy: u32) -> String {
 
 /// The proposed path for the cleaned copy of `source`: the first free name in its folder.
 pub fn path(source: &Path, partial: bool) -> PathBuf {
-    let folder = source.parent().unwrap_or(Path::new("."));
+    let folder = crate::output::folder(source);
     let stem = source
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())

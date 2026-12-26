@@ -336,3 +336,14 @@ fn a_stopped_extraction_writes_nothing() {
     assert_eq!(fs::read(&chosen).unwrap(), b"older copy");
     let _ = fs::remove_dir_all(root);
 }
+
+/// A document that was never saved has only a name.
+#[test]
+fn a_document_without_a_folder_is_proposed_the_readers_documents() {
+    let (new, documents) = (Path::new("new-document.pdf"), PathBuf::from("Documents"));
+    assert_eq!(folder_or(new, Some(documents.clone())), documents);
+    let saved = Path::new("work").join("Book.pdf");
+    assert_eq!(folder_or(&saved, Some(documents)), Path::new("work"));
+    let reader = dirs::document_dir().or_else(dirs::home_dir);
+    assert_eq!(folder(new), reader.unwrap_or_else(|| PathBuf::from(".")));
+}
