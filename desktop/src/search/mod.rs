@@ -203,7 +203,7 @@ pub struct Request {
 #[derive(Clone)]
 pub enum Source {
     Pdf {
-        path: PathBuf,
+        grant: Grant,
         pages: u32,
     },
     Djvu {
@@ -515,6 +515,15 @@ struct Follow<'a> {
 }
 
 impl Index {
+    // A cold tab can outlive the file at its path. Check the original
+    // reader's handle and the path, even for a cached index.
+    fn check_source(&self) -> Result<(), Error> {
+        if let Source::Pdf { grant, .. } = &self.source {
+            grant.recheck()?;
+        }
+        Ok(())
+    }
+
     fn run(self, inbox: mpsc::Receiver<Work>) {
         let mut index: Option<PathBuf> = None;
         for work in inbox {
@@ -572,7 +581,13 @@ impl Index {
                 continue;
             };
             let generation = request.generation;
-            let answer = worker.lookup(index, request);
+            let answer = self
+                .check_source()
+                .and_then(|()| worker.lookup(index, request))
+                .and_then(|window| {
+                    self.check_source()?;
+                    Ok(window)
+                });
             if worker.cancelled() {
                 continue;
             }
@@ -691,6 +706,7 @@ impl Worker<'_> {
                     "pages": null}}}),
             &mut |_, _| {},
         );
+        self.index.check_source()?;
         follow.searched = committed;
         // A failure only ends the provisional matches: the index answers.
         let Ok(result) = result else {
@@ -741,6 +757,7 @@ impl Worker<'_> {
     }
 
     fn build(&self, follow: &mut Option<Follow>) -> Result<PathBuf, Error> {
+        self.index.check_source()?;
         let folder = self.index.scratch.path();
         if !folder.is_dir() {
             let mut builder = fs::DirBuilder::new();
@@ -762,8 +779,8 @@ impl Worker<'_> {
             .open(&records)?;
         let mut file = BufWriter::with_capacity(RECORD_WRITER_CAPACITY, raw_file);
         let page_count = match &self.index.source {
-            Source::Pdf { path, pages } => {
-                self.read_pdf(path, *pages, &mut file, &records, follow)?;
+            Source::Pdf { grant, pages } => {
+                self.read_pdf(&grant.path, *pages, &mut file, &records, follow)?;
                 Some(*pages)
             }
             // Coverage counts the whole document, also when the index ends early.
@@ -911,6 +928,7 @@ impl Worker<'_> {
                     }
                 }
             }
+            self.index.check_source()?;
             self.follow(follow, records, file)?;
         }
         Ok(())

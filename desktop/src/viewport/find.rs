@@ -923,6 +923,71 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn clearing_all_documents_does_not_restore_old_local_matches(cx: &mut gpui::TestAppContext) {
+        use super::super::search_all::{AllSearch, SearchScope};
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("search-scope-clear", cx);
+        let _requests = cx.update(|window, cx| {
+            let shared = view.read(cx).shared().unwrap().clone();
+            let revision = view.read(cx).document.as_ref().unwrap().revision.clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
+            view.update(cx, |v, cx| v.focus_search(window, cx));
+            requests
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Row");
+        cx.simulate_keystrokes("enter");
+        three_matches(&view, cx, false);
+        assert_eq!(state(&view, cx).2, 3);
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.set_search_scope(SearchScope::All, window, cx))
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let all = AllSearch::try_entity(cx).unwrap();
+            all.update(cx, |state, cx| {
+                let generation = state.generation;
+                let key = state.entries[0].key;
+                state.on_event(
+                    generation,
+                    key,
+                    super::Event::Results {
+                        generation,
+                        provisional: false,
+                        elapsed: Default::default(),
+                        window: super::search::Window {
+                            results: vec![],
+                            truncated: false,
+                            page_count: 1,
+                            coverage: Some(super::search::Coverage {
+                                page_count: 1,
+                                pages_scanned: 1,
+                                truncated: false,
+                                incomplete_text: true,
+                            }),
+                        },
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("search-incomplete").is_some());
+        let clear = cx.debug_bounds("sidebar-search-input-clear").unwrap();
+        cx.simulate_click(clear.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.set_search_scope(SearchScope::Current, window, cx);
+                assert!(!v.can_step_match(cx));
+                assert!(v.search_marks().is_empty());
+            })
+        });
+        assert_eq!(state(&view, cx), (String::new(), None, 0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn cancel_button_and_escape_keep_partial_search_matches(cx: &mut gpui::TestAppContext) {
         use gpui::Focusable;
         use std::sync::atomic::Ordering;
@@ -1322,7 +1387,7 @@ pub(super) struct Found {
     pub(super) query: Query,
     generation: u64,
     pub(super) results: Vec<Hit>,
-    visuals: search::visual::Visuals,
+    pub(super) visuals: search::visual::Visuals,
     pub(super) truncated: bool,
     /// What the index could not take, known once the index answers.
     pub(super) coverage: Option<search::Coverage>,
@@ -1575,7 +1640,7 @@ impl Viewer {
         if document.search.is_none() {
             let source = match &document.source {
                 Source::Pdf(_) => search::Source::Pdf {
-                    path: document.path.clone(),
+                    grant: document.grant.clone(),
                     pages: document.pages.len() as u32,
                 },
                 Source::Djvu(djvu) => search::Source::Djvu {

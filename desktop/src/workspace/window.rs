@@ -1029,6 +1029,7 @@ impl WorkspaceWindow {
             .collect();
         for (viewer, shown) in visibility_updates {
             viewer.update(cx, |v, cx| {
+                v.reconcile_search_visibility(shown, cx);
                 v.set_pane_visible(shown);
                 v.commit_open_if_ready(cx);
             });

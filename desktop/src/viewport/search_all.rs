@@ -70,7 +70,24 @@ pub(super) enum DocKey {
 pub(super) struct PendingAllJump {
     pub doc_key: DocKey,
     pub page: usize,
-    pub query: String,
+    generation: u64,
+    index: usize,
+    revision: String,
+}
+
+impl PendingAllJump {
+    fn live_query(&self, cx: &App) -> Option<String> {
+        let all = AllSearch::try_entity(cx)?;
+        let state = all.read(cx);
+        if state.generation != self.generation || state.current != Some((self.doc_key, self.index))
+        {
+            return None;
+        }
+        let entry = state.entries.iter().find(|e| e.key == self.doc_key)?;
+        (entry.revision == self.revision
+            && entry.results.get(self.index)?.page_number as usize == self.page)
+            .then(|| state.raw_query.clone())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -447,14 +464,14 @@ fn same_source(a: &search::Source, b: &search::Source) -> bool {
     match (a, b) {
         (
             search::Source::Pdf {
-                path: pa,
+                grant: pa,
                 pages: na,
             },
             search::Source::Pdf {
-                path: pb,
+                grant: pb,
                 pages: nb,
             },
-        ) => pa == pb && na == nb,
+        ) => pa.same_document(pb) && na == nb,
         (
             search::Source::Djvu {
                 revision: ra,
@@ -510,6 +527,7 @@ impl Global for AllSearchHost {}
 #[derive(Default)]
 pub(super) struct AllSearch {
     pub query: Query,
+    raw_query: String,
     pub generation: u64,
     pub entries: Vec<DocEntry>,
     origin: Option<DocKey>,
@@ -585,7 +603,7 @@ fn candidate_from_viewer(
     if let Some(doc) = &viewer.document {
         let source = match &doc.source {
             Source::Pdf(_) => search::Source::Pdf {
-                path: doc.path.clone(),
+                grant: doc.grant.clone(),
                 pages: doc.pages.len() as u32,
             },
             Source::Djvu(djvu) => search::Source::Djvu {
@@ -825,6 +843,7 @@ impl AllSearch {
     pub(super) fn start_search(
         &mut self,
         query: Query,
+        raw_query: String,
         origin_key: Option<DocKey>,
         origin_viewer: WeakEntity<Viewer>,
         cx: &mut Context<Self>,
@@ -842,6 +861,7 @@ impl AllSearch {
                     .count(key, query.limit())
             })
         };
+        self.raw_query = raw_query;
         self.query = query.clone();
         self.entries.clear();
         self.origin = origin_key;
@@ -1032,6 +1052,15 @@ impl AllSearch {
                 let entry = &mut self.entries[idx];
                 entry.worker = None;
                 entry.visuals = Default::default();
+                entry.results.clear();
+                entry.truncated = false;
+                entry.coverage = None;
+                if self.current.is_some_and(|(key, _)| key == doc_key) {
+                    self.current = None;
+                }
+                if self.header == Some(doc_key) {
+                    self.header = None;
+                }
                 entry.state = DocState::Failed(failure.unwrap_or_default());
                 if entry.from_cold {
                     cold_pool_action = Some((true, entry.shared.clone()));
@@ -1112,6 +1141,40 @@ impl AllSearch {
             });
         }
         cx.notify();
+    }
+
+    /// Eviction does not detach the shared document. Retire its search
+    /// subscription once the last warm split has released its reader.
+    pub(super) fn on_evicted(shared: Entity<SharedDocument>, cx: &mut App) {
+        let Some(all) = Self::try_entity(cx) else {
+            return;
+        };
+        let key = DocKey::Shared(shared.entity_id());
+        cx.defer(move |cx| {
+            if session::workspaces(cx).into_iter().any(|handle| {
+                handle.read(cx).is_ok_and(|ws| {
+                    ws.agent_tabs().1.into_iter().any(|(_, _, _, view)| {
+                        let viewer = view.read(cx);
+                        viewer.document.is_some() && viewer.doc_key(cx) == Some(key)
+                    })
+                })
+            }) {
+                return;
+            }
+            all.update(cx, |state, cx| {
+                if let Some(entry) = state.entries.iter_mut().find(|entry| entry.key == key) {
+                    entry.from_cold = true;
+                    if entry.state == DocState::Searching {
+                        // Completion (or cancellation) handles cold pools.
+                        return;
+                    }
+                    entry.cancel_worker();
+                    entry.visuals = Default::default();
+                }
+                state.drop_retained_cold_pool(shared.entity_id());
+                shared.update(cx, |doc, _| doc.search.clear());
+            });
+        });
     }
 
     /// Synchronously cancels and purges a closed document from `AllSearch` when its
@@ -1200,7 +1263,12 @@ impl AllSearch {
                         .into_iter()
                         .any(|(_, _, _, viewer)| {
                             let v = viewer.read(cx);
-                            v.search_visible() && v.in_all_search()
+                            v.pane_visible
+                                && ((v.search_visible() && v.in_all_search())
+                                    || v.tab
+                                        .pending_all_jump
+                                        .as_ref()
+                                        .is_some_and(|jump| jump.live_query(cx).is_some()))
                         })
                 })
             });
@@ -1244,13 +1312,12 @@ impl AllSearch {
 
     /// Activates the window and tab owning `doc_key`, switches its Search panel
     /// to `All` scope, and jumps to `hit_page` (or records a pending jump if cold).
-    fn activate_target(
-        doc_key: DocKey,
-        hit_page: usize,
-        query_text: String,
-        focus_list: bool,
-        cx: &mut App,
-    ) {
+    fn activate_target(pending: PendingAllJump, focus_list: bool, cx: &mut App) {
+        let Some(query_text) = pending.live_query(cx) else {
+            return;
+        };
+        let doc_key = pending.doc_key;
+        let hit_page = pending.page;
         let workspaces = session::workspaces(cx);
         let front_id = session::front(cx).map(|h| h.window_id());
         // Rank candidates: active pane in front window > front window > active pane > any.
@@ -1299,15 +1366,11 @@ impl AllSearch {
                 session::activate_if_inactive(window);
                 workspace.activate_tab(&tab_id, window, cx);
                 target_viewer.update(cx, |viewer, cx| {
-                    viewer.sync_all_search_panel(&query_text, focus_list, window, cx);
                     if viewer.document.is_some() {
+                        viewer.sync_all_search_panel(&query_text, focus_list, window, cx);
                         viewer.jump_to_all_match_here(hit_page, cx);
                     } else {
-                        viewer.tab.pending_all_jump = Some(PendingAllJump {
-                            doc_key,
-                            page: hit_page,
-                            query: query_text.clone(),
-                        });
+                        viewer.tab.pending_all_jump = Some(pending);
                     }
                 });
             });
@@ -1525,7 +1588,26 @@ impl Viewer {
         if let Some(sidebar) = &mut self.tab.sidebar
             && sidebar.all_search_obs.is_none()
         {
-            sidebar.all_search_obs = Some(cx.observe(&all, |_, _, cx| cx.notify()));
+            let mut committed = all.read(cx).raw_query.clone();
+            sidebar.all_search_obs = Some(cx.observe(&all, move |viewer, all, cx| {
+                if all.read(cx).raw_query != committed {
+                    let next = all.read(cx).raw_query.clone();
+                    if let Some(sidebar) = &mut viewer.tab.sidebar {
+                        let field_text = sidebar
+                            .query
+                            .as_ref()
+                            .map_or(sidebar.text.as_str(), |q| q.read(cx).text());
+                        if field_text == committed {
+                            sidebar.text.clone_from(&next);
+                            if let Some(field) = &sidebar.query {
+                                field.update(cx, |f, cx| f.sync_text(&next, false, None, cx));
+                            }
+                        }
+                    }
+                    committed = next;
+                }
+                cx.notify();
+            }));
         }
         all
     }
@@ -1558,7 +1640,7 @@ impl Viewer {
                 let all = self.ensure_all_search_observed(cx);
                 let resolved = resolve(&text);
                 if resolved.is_empty() {
-                    let existing = all.read(cx).query.text.clone();
+                    let existing = all.read(cx).raw_query.clone();
                     if !existing.is_empty() {
                         self.sync_query_field_text(&existing, window, cx);
                     }
@@ -1588,6 +1670,7 @@ impl Viewer {
                                     whole_word,
                                     use_regex,
                                 },
+                                text,
                                 origin_key,
                                 origin_viewer,
                                 cx,
@@ -1601,10 +1684,9 @@ impl Viewer {
                 sidebar.all_reveal = false;
                 AllSearch::cancel_if_unused(cx);
                 let resolved = resolve(&text);
-                let needs_run = !resolved.is_empty()
-                    && self
-                        .found()
-                        .is_none_or(|found| found.query.text != resolved || found.error.is_some());
+                let needs_run = self.found().map_or(!resolved.is_empty(), |found| {
+                    found.query.text != resolved || found.error.is_some()
+                });
                 if needs_run {
                     self.run_search(&text, cx);
                 }
@@ -1634,20 +1716,13 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.tab.sidebar.as_ref().is_some_and(|s| s.open) {
-            self.toggle_sidebar(window, cx);
-        }
-        if self
-            .tab
+        let page = self.page;
+        self.tab
             .sidebar
-            .as_ref()
-            .is_some_and(|s| s.panel != Panel::Search)
-        {
-            self.show_sidebar_panel(Panel::Search, window, cx);
-        }
-        if let Some(sidebar) = &mut self.tab.sidebar {
-            sidebar.search_scope = SearchScope::All;
-        }
+            .get_or_insert_with(|| super::tab::Sidebar::new(false, String::new(), page, cx))
+            .search_scope = SearchScope::All;
+        self.focus_search(window, cx);
+        self.search_visibility_changed(cx);
         self.ensure_all_search_observed(cx);
         self.sync_query_field_text(query_text, window, cx);
         self.reveal_current_all_row(cx);
@@ -1736,7 +1811,7 @@ impl Viewer {
         };
         let new_source = match &doc.source {
             Source::Pdf(_) => search::Source::Pdf {
-                path: doc.path.clone(),
+                grant: doc.grant.clone(),
                 pages: doc.pages.len() as u32,
             },
             Source::Djvu(djvu) => search::Source::Djvu {
@@ -1834,25 +1909,30 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         self.remember_viewer_id(cx);
-        if self.doc_key(cx) != Some(pending.doc_key) {
+        let Some(query) = pending.live_query(cx) else {
+            return;
+        };
+        if self.doc_key(cx) != Some(pending.doc_key)
+            || self
+                .document
+                .as_ref()
+                .is_none_or(|doc| doc.revision.as_ref() != pending.revision)
+        {
             return;
         }
-        if let Some(sidebar) = &mut self.tab.sidebar {
-            sidebar.open = true;
-            sidebar.panel = Panel::Search;
-            sidebar.search_scope = SearchScope::All;
-            if sidebar.text != pending.query {
-                sidebar.text = pending.query.clone();
-                if sidebar
-                    .query
-                    .as_ref()
-                    .is_some_and(|field| field.read(cx).text() != pending.query)
-                {
-                    sidebar.query = None;
-                }
-            }
-            sidebar.all_reveal = true;
+        let page = self.page;
+        let sidebar = self
+            .tab
+            .sidebar
+            .get_or_insert_with(|| super::tab::Sidebar::new(true, String::new(), page, cx));
+        sidebar.open = true;
+        sidebar.panel = Panel::Search;
+        sidebar.search_scope = SearchScope::All;
+        sidebar.text = query;
+        if let Some(field) = &sidebar.query {
+            field.update(cx, |f, cx| f.sync_text(&sidebar.text, false, None, cx));
         }
+        self.search_visibility_changed(cx);
         self.ensure_all_search_observed(cx);
         self.tab.anchor = None;
         self.jump_to_all_match_here(pending.page, cx);
@@ -1873,6 +1953,7 @@ impl Viewer {
                     text: resolved,
                     ..options
                 },
+                query.to_owned(),
                 origin_key,
                 origin_viewer,
                 cx,
@@ -1987,11 +2068,17 @@ impl Viewer {
             state.current = Some((doc_key, hit_idx));
             state.user_picked = true;
             state.header = None;
-            let query_text = state.query.text.clone();
+            let pending = PendingAllJump {
+                doc_key,
+                page,
+                generation: state.generation,
+                index: hit_idx,
+                revision: entry.revision.clone(),
+            };
             cx.notify();
-            Some((page, ordinal, query_text))
+            Some((page, ordinal, pending))
         });
-        let Some((page, ordinal, query_text)) = info else {
+        let Some((page, ordinal, pending)) = info else {
             return;
         };
         self.record(json!({"event": "search-all-current", "page": page, "ordinal": ordinal}));
@@ -2000,7 +2087,7 @@ impl Viewer {
         } else {
             self.reveal_current_all_row(cx);
             cx.defer(move |cx| {
-                AllSearch::activate_target(doc_key, page, query_text, focus_list, cx);
+                AllSearch::activate_target(pending, focus_list, cx);
             });
         }
     }
@@ -2392,7 +2479,7 @@ impl Viewer {
                 error,
             );
         }
-        if !searching && !cancelled && total_hits == 0 && !any_errors {
+        if !searching && !cancelled && total_hits == 0 && !any_errors && !any_incomplete {
             return empty(
                 Voice::Status,
                 "ph:magnifying-glass",
@@ -2403,7 +2490,7 @@ impl Viewer {
 
         let summary = if searching && total_hits == 0 {
             strings.text("searchResults.searching").to_owned()
-        } else if cancelled && total_hits == 0 {
+        } else if (cancelled || any_incomplete) && total_hits == 0 {
             strings.text("searchResults.noResultsInCoverage").to_owned()
         } else if total_hits == 0 && any_errors {
             strings.text("searchResults.noResults").to_owned()
@@ -2417,8 +2504,7 @@ impl Viewer {
                     .replace("{query}", &query_text)
             )
         };
-        let progress =
-            ((searching || cancelled) && total_docs > 0).then_some((done_docs, total_docs));
+        let progress = (searching && total_docs > 0).then_some((done_docs, total_docs));
         let (id, voice) = if searching {
             ("search-status-running", Voice::Quiet)
         } else {
@@ -3008,6 +3094,8 @@ mod tests {
     fn all_rows_groups_matching_docs_respects_folding_and_places_errors_last(
         cx: &mut gpui::TestAppContext,
     ) {
+        let sample = tempfile::NamedTempFile::new().unwrap();
+        let grant = crate::application::grant::Grant::acquire(sample.path().to_owned()).unwrap();
         let (k0, k1, k2, k3) = cx.update(|cx| {
             (
                 DocKey::Viewer(cx.new(|_| ()).entity_id()),
@@ -3021,7 +3109,7 @@ mod tests {
                 key,
                 title: title.into(),
                 source: search::Source::Pdf {
-                    path: std::path::PathBuf::from(title),
+                    grant: grant.clone(),
                     pages: 2,
                 },
                 revision: "rev".into(),
@@ -3298,6 +3386,40 @@ mod tests {
             Some((key_c, 1))
         );
         assert_eq!(cx.read(|cx| view_c.read(cx).page), 2);
+
+        // New shared queries update idle fields verbatim but leave an edit alone.
+        let submit = |text: &str, cx: &mut gpui::TestAppContext| {
+            win2.update(cx, |_, window, cx| {
+                view_c.update(cx, |v, cx| {
+                    v.sync_query_field_text(text, window, cx);
+                    v.submit_search(true, cx);
+                })
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        submit(r#"" target ""#, cx);
+        let field = cx.read(|cx| {
+            view_a
+                .read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .query
+                .clone()
+                .unwrap()
+        });
+        assert_eq!(
+            cx.read(|cx| field.read(cx).text().to_owned()),
+            r#"" target ""#
+        );
+        win1.update(cx, |_, window, cx| {
+            field.update(cx, |f, cx| f.set_text("draft", window, cx))
+        })
+        .unwrap();
+        submit("next", cx);
+        assert_eq!(cx.read(|cx| field.read(cx).text().to_owned()), "draft");
     }
 
     #[gpui::test]
@@ -3400,6 +3522,23 @@ mod tests {
                 state.on_event(
                     generation,
                     key_cold,
+                    Event::Results {
+                        generation,
+                        provisional: true,
+                        elapsed: Default::default(),
+                        window: search::Window {
+                            results: vec![hit(1, 0, 0, "needle")],
+                            truncated: false,
+                            page_count: 3,
+                            coverage: None,
+                        },
+                    },
+                    cx,
+                );
+                assert_eq!(state.total_hits(), 2);
+                state.on_event(
+                    generation,
+                    key_cold,
                     Event::Failed {
                         generation,
                         message: crate::engine::Error::new("stale", "changed"),
@@ -3427,6 +3566,23 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         assert!(!cx.read(|cx| view_ok.read(cx).in_all_search()));
+
+        // Switching away from the only visible All open panel stops its work.
+        win.update(cx, |_, window, cx| {
+            view_ok.update(cx, |v, cx| {
+                v.set_search_scope(SearchScope::All, window, cx);
+                v.run_search("another", cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view_ok.read(cx).all_search_is_running(cx)));
+        win.update(cx, |ws, window, cx| {
+            ws.activate_tab(&tabs[1].0, window, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(cx.read(|cx| AllSearch::try_entity(cx).unwrap().read(cx).cancelled));
     }
 
     #[gpui::test]
@@ -3547,23 +3703,29 @@ mod tests {
         );
         assert_eq!(cx.read(|cx| view_b.read(cx).page), 3);
 
-        // Verify pending_all_jump lands on the requested page in All scope after reopening.
+        // A pending jump to the selected hit can still land after a wake.
+        let pending = cx.read(|cx| PendingAllJump {
+            doc_key: key_b,
+            page: 3,
+            index: 1,
+            generation: AllSearch::try_entity(cx).unwrap().read(cx).generation,
+            revision: view_b
+                .read(cx)
+                .document
+                .as_ref()
+                .unwrap()
+                .revision
+                .to_string(),
+        });
         win.update(cx, |_, _, cx| {
-            view_a.update(cx, |v, cx| {
-                v.apply_pending_all_jump(
-                    PendingAllJump {
-                        doc_key: key_a,
-                        page: 2,
-                        query: "word".into(),
-                    },
-                    cx,
-                );
+            view_b.update(cx, |v, cx| {
+                v.jump_to_all_match_here(1, cx);
+                v.apply_pending_all_jump(pending.clone(), cx);
             });
         })
         .unwrap();
         cx.run_until_parked();
-        assert_eq!(cx.read(|cx| view_a.read(cx).page), 2);
-        assert!(cx.read(|cx| view_a.read(cx).in_all_search()));
+        assert_eq!(cx.read(|cx| view_b.read(cx).page), 3);
 
         // Verify closing/dropping an entry is pruned cleanly during stepping without panicking.
         cx.update(|cx| {
@@ -3574,7 +3736,10 @@ mod tests {
                     key: stale_key,
                     title: "closed.pdf".into(),
                     source: search::Source::Pdf {
-                        path: std::path::PathBuf::from("closed.pdf"),
+                        grant: crate::application::grant::Grant::acquire(
+                            dir.path().join("first.pdf"),
+                        )
+                        .unwrap(),
                         pages: 1,
                     },
                     revision: "rev".into(),
@@ -3607,6 +3772,28 @@ mod tests {
             cx.read(|cx| AllSearch::try_entity(cx).unwrap().read(cx).current),
             Some((key_a, 0))
         );
+
+        // A second window can clear the search while the reader is waking.
+        win.update(cx, |_, _, cx| {
+            view_a.update(cx, |v, cx| v.run_search("", cx));
+            view_b.update(cx, |v, cx| {
+                v.jump_to_all_match_here(1, cx);
+                v.apply_pending_all_jump(pending, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view_b.read(cx).page), 1);
+        assert!(cx.read(|cx| {
+            view_b
+                .read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .text
+                .is_empty()
+        }));
     }
 
     #[gpui::test]
@@ -3808,6 +3995,30 @@ mod tests {
                 step_hit(&state.entries, Some((keys[0], 0)), false),
                 Some((last_key, last_hit))
             );
+        });
+
+        // Evict the previously warm books after the results have arrived.
+        win.update(cx, |_, _, cx| {
+            for (_, view) in &tabs[..warm_count] {
+                view.update(cx, |v, cx| {
+                    if !v.is_cold() {
+                        assert!(v.release_cold(cx));
+                    }
+                });
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let live = shareds
+                .iter()
+                .filter(|doc| doc.read(cx).search.has_worker())
+                .count();
+            assert!(
+                live <= MAX_RETAINED_COLD_POOLS,
+                "{live} pools after eviction"
+            );
+            assert!(!shareds[0].read(cx).search.has_worker());
         });
     }
 

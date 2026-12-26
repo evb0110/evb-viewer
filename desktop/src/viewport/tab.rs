@@ -421,7 +421,7 @@ pub(super) struct Sidebar {
 }
 
 impl Sidebar {
-    fn new(open: bool, text: String, selected: usize, cx: &mut gpui::App) -> Self {
+    pub(super) fn new(open: bool, text: String, selected: usize, cx: &mut gpui::App) -> Self {
         Self {
             open,
             panel: Panel::Pages,
@@ -765,7 +765,7 @@ impl Viewer {
             .is_some_and(|doc| matches!(doc.source, super::Source::Djvu(_)));
         let search_source = self.document.as_ref().map(|doc| match &doc.source {
             super::Source::Pdf(_) => crate::search::Source::Pdf {
-                path: doc.path.clone(),
+                grant: doc.grant.clone(),
                 pages: doc.pages.len() as u32,
             },
             super::Source::Djvu(djvu) => crate::search::Source::Djvu {
@@ -789,7 +789,13 @@ impl Viewer {
             search_source,
         });
         let page = self.page;
+        if let Some(found) = self.found_mut() {
+            found.visuals = Default::default();
+        }
         self.close_session_cold(cx);
+        if let Some(shared) = self.shared().cloned() {
+            super::search_all::AllSearch::on_evicted(shared, cx);
+        }
         self.record(json!({"event": "tab-released-cold", "page": page, "zoom": zoom_scale}));
         true
     }
@@ -1447,6 +1453,7 @@ impl Viewer {
 
     /// The view's open failed. A tab that was moving or restoring answers its window.
     pub(super) fn open_failed(&mut self, cx: &mut Context<Self>) {
+        self.tab.pending_all_jump = None;
         self.tab.pending_view = None;
         let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
         if !self.tab.settled {

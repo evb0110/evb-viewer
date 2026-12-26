@@ -1095,6 +1095,12 @@ impl Viewer {
         viewer
     }
 
+    pub(crate) fn reconcile_search_visibility(&self, shown: bool, cx: &mut gpui::App) {
+        if self.pane_visible && !shown && self.in_all_search() {
+            search_all::AllSearch::cancel_if_unused(cx);
+        }
+    }
+
     pub(crate) fn set_pane_visible(&mut self, visible: bool) {
         if self.pane_visible == visible {
             return;
