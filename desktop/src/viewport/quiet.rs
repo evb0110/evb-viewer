@@ -299,6 +299,8 @@ mod tests {
     }
 
     fn wheel(viewer: &mut Viewer, dy: f32, cx: &mut Context<Viewer>) {
+        // A reset starts a fresh stream. Keep input and drawing on the same clock.
+        viewer.wheel.clock = Some(cx.background_executor().clone());
         let event = ScrollEvent {
             delta: ScrollDelta::Pixels(point(px(0.0), px(-dy))),
             touch_phase: TouchPhase::Moved,
@@ -332,11 +334,7 @@ mod tests {
     fn a_fling_over_late_pages_turns_quiet_once_and_shows_text_once(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("quiet-fling", cx);
         let mut generation = 1000;
-        view.update(cx, |viewer, cx| {
-            // A pause between wheel input and drawing must not end a simulated gesture.
-            viewer.wheel.clock = Some(cx.background_executor().clone());
-            book(viewer, 600, &mut generation, cx);
-        });
+        view.update(cx, |viewer, cx| book(viewer, 600, &mut generation, cx));
         let mut before = tick(&view, 0.0, cx);
         let (mut levels, mut numbers) = (Vec::new(), Vec::new());
         for (n, dy) in fling().into_iter().enumerate() {
@@ -484,6 +482,7 @@ mod tests {
                 viewer.wheel = Default::default();
             });
             let mut pages = Vec::new();
+            let mut saw_strip = false;
             for dy in [0.0, 300.0, 900.0, 1500.0, 1500.0, 900.0] {
                 cx.executor().advance_clock(TICK);
                 cx.update(|window, cx| {
@@ -493,16 +492,21 @@ mod tests {
                     });
                     window.draw(cx).clear(cx);
                 });
-                let (shown, page) = cx.read(|cx| {
+                let (shown, page, quiet) = cx.read(|cx| {
                     let viewer = view.read(cx);
-                    (viewer.drawn_place().0, viewer.page)
+                    (viewer.drawn_place().0, viewer.page, viewer.quiet.on)
                 });
+                saw_strip |= quiet;
                 assert!(
                     shown.ends_with(&format!(" page {page}")),
                     "{mode:?} {rotation}: the toolbar shows {shown}, the pages are at {page}"
                 );
                 pages.push(page);
             }
+            assert!(
+                saw_strip,
+                "{mode:?} {rotation}: fling never showed the strip"
+            );
             assert!(pages.last().unwrap() > &(pages[0] + 4), "{pages:?}");
         }
         let _ = std::fs::remove_dir_all(dir);
