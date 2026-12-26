@@ -9,14 +9,20 @@ lets you put files in order before creating a single PDF.
 On desktop, use the application menus. In a wide browser, the menus sit beside
 the file tabs. In a smaller window or a split view, look under **Menu**.
 
-| To do this                                         | Open           |
-| -------------------------------------------------- | -------------- |
-| Save a copy, print or export a document            | **File**       |
-| Undo an edit, work with the clipboard or find text | **Edit**       |
-| Insert, rotate, extract or delete PDF pages        | **Pages**      |
-| Change zoom, page layout or rotation while reading | **View**       |
-| Highlight text, draw or add a note                 | **Annotate**   |
-| Clean up a scan, recognize text or review it       | **Scan & OCR** |
+| To do this                                                 | Open           |
+| ---------------------------------------------------------- | -------------- |
+| Save a copy, print or export a document                    | **File**       |
+| Undo an edit, work with the clipboard or find text         | **Edit**       |
+| Insert, rotate, extract or delete PDF pages                | **Pages**      |
+| Change zoom, page layout or rotation while reading         | **View**       |
+| Open the Annotations panel, add a note, or insert an image | **Annotate**   |
+| Clean up a scan, recognize text or review it               | **Scan & OCR** |
+| Switch tabs, move tabs between windows, or merge windows   | **Window**     |
+| Open the guide, shortcuts, Task Manager, logs, or updates  | **Help**       |
+
+Highlight and drawing tools live in the Annotations sidebar and toolbar. On
+macOS, **About EVB Viewer** and **Check for Updates** sit in the application
+menu instead of **Help**.
 
 With a document open, choose **More tools** (the three dots) to search for a
 command. Try typing `Word` to export a document. Press **Down** to move to a
@@ -92,6 +98,12 @@ the initial view and whether to remember your place. **Saving** controls file
 size on Save As and the password warning. **Performance** also says whether
 background tabs keep their memory. Expand **Keyboard Shortcuts** to see
 the shortcuts available on your device.
+
+**Updates** (on direct-download desktop builds) checks for and installs new
+releases. Stable and Nightly are separate installers on native desktop (there is
+no in-app channel switch). Nightly builds show a **Nightly** badge beside the
+version in **About** and also receive newer Stable releases when Stable
+overtakes Nightly. Microsoft Store builds update through Microsoft Store.
 
 ## Screen readers and keyboard access
 

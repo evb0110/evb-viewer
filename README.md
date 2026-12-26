@@ -46,6 +46,39 @@ ARM64; the macOS build targets Apple Silicon.
 right installer for the machine you are on, alongside the feature pages and the
 user guide. Every release ships `SHA256SUMS` and build provenance files.
 
+### Update channels (Stable and Nightly)
+
+Desktop builds ship on two tracks: **Stable** (recommended) and **Nightly**
+(earlier, less-tested builds). On the native desktop app, Stable and Nightly
+are separate installers rather than an in-app channel switch:
+
+- **Stable** builds check for newer Stable releases.
+- **Nightly** builds show a **Nightly** badge beside the version in
+  **Settings → About** and check both tracks, so a newer Stable release
+  overtakes Nightly automatically.
+- Direct-download builds on macOS (Apple Silicon), Windows 10 1803+ / 11
+  (x64 and ARM64), and supported Linux `.deb` installs (polkit + systemd)
+  update in-app via **Settings → Updates** or **Check for Updates**. Microsoft
+  Store builds update through Microsoft Store.
+
+### Upgrading from 0.1.x (Electron)
+
+Version 0.2.0 replaces the older Electron desktop app with a native Rust + GPUI
+app. Key differences from 0.1.x:
+
+- No Electron or Node runtime ships; the app runs a native `evb-engine` worker.
+- Linux `.deb` installs now support in-app updates on systems with polkit and
+  systemd (falling back to manual download otherwise).
+- Stable and Nightly are separate installers instead of an in-app channel switch.
+- Pen tablet mode uses fixed stroke widths (pen pressure sensitivity and the
+  Pen pressure setting are not present in the native app).
+- Clicking a direction icon in **Split view** immediately opens another view of
+  the current document in that direction.
+- Stdio MCP clients use `<evb-viewer-executable> --mcp-proxy` with
+  `EVB_MCP_URL` and `EVB_MCP_TOKEN` instead of `scripts/evb-mcp-proxy.mjs`.
+- Saved sensitive assistant environment variables need to be re-entered once in
+  Settings so the native app stores them in your OS keychain.
+
 ## System requirements
 
 | Platform | Minimum |
