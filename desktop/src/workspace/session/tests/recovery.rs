@@ -747,13 +747,14 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
         cx.update(cancel_quit);
         drop(shared);
 
+        // The process is over, and with it the Save and its lock on the file.
+        drop(answer);
+        save.join().unwrap();
         disk.restore(cx);
         let expected = ("Book.pdf".to_owned(), Some("During the Save".to_owned()));
         assert_eq!(disk.shown(cx), [[expected]], "{case}");
         assert_eq!(std::fs::read(&file).unwrap(), original, "{case}");
         end(cx);
-        drop(answer);
-        save.join().unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 }
@@ -849,12 +850,13 @@ fn a_quit_beside_a_hanging_save_takes_the_last_words_along(cx: &mut TestAppConte
         cx.update(cancel_quit);
         drop((shared, viewer));
 
+        // The process is over, and with it the Save and its lock on the file.
+        drop(answer);
+        save.join().unwrap();
         disk.restore(cx);
         let expected = ("Book.pdf".to_owned(), Some("The last words".to_owned()));
         assert_eq!(disk.shown(cx), [[expected]], "{case}");
         end(cx);
-        drop(answer);
-        save.join().unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 }
