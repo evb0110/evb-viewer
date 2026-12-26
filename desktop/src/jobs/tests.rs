@@ -343,7 +343,16 @@ fn reports_of_a_cancelled_attempt_are_dropped() {
     // attempt reported meanwhile now arrives after its stop.
     {
         let mut state = supervisor.shared.lock();
-        thread::sleep(Duration::from_millis(50));
+        let (waiting, notify) = &supervisor.shared.report_waiting;
+        let guard = waiting.lock().unwrap();
+        let (guard, _) = notify
+            .wait_timeout_while(guard, Duration::from_secs(30), |count| *count == 0)
+            .unwrap();
+        assert!(
+            *guard > 0,
+            "the engine did not queue a report while the supervisor lock was held"
+        );
+        drop(guard);
         assert!(supervisor.shared.stop(&mut state, id, false));
     }
     let cancelled = ending(&updates);
