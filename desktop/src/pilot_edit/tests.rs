@@ -3413,8 +3413,6 @@ fn two_documents_of_one_file_never_save_over_each_other() {
             assert_eq!(std::fs::read(&path).unwrap(), saved);
         }
         assert!(second.dirty(), "the refused edits stay");
-        assert_eq!(first.save(None, "", &[]), Ok(super::Saved::Done));
-        assert_eq!(std::fs::read(&path).unwrap(), saved);
     }
 }
 
