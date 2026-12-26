@@ -651,8 +651,6 @@ impl Viewer {
     ) {
         match page.0 {
             Tool::Combine(page) => {
-                // Reads already in flight answer the old viewer.
-                self.read_combine_sizes(page.pending_sizes(), 0, cx);
                 self.controls.combine_page = Some(*page);
                 self.open_combine_page(window, cx);
             }
