@@ -1629,8 +1629,34 @@ fn build_one_page_insert_source(label: &str) -> PathBuf {
 fn assert_page_ops_preserve_or_refuse(
     pdf: &Path,
     insert_source: &Path,
+    must_succeed: bool,
     check_preserved: impl Fn(&Path, usize),
 ) {
+    let refused = |out: &Path, error: &[u8]| {
+        let reason = String::from_utf8_lossy(error).to_lowercase();
+        assert!(!must_succeed, "valid page data must survive: {reason}");
+        assert!(!out.exists(), "failed operation published {out:?}");
+        assert!(
+            [
+                "annots",
+                "page tree",
+                "pagetree",
+                "page-tree",
+                "missing object",
+                "not found",
+                "unresolved",
+                "dereference",
+                "reference",
+                "rotate",
+                "rotation",
+                "cyclic",
+                "cycle"
+            ]
+            .iter()
+            .any(|cause| reason.contains(cause)),
+            "unexpected refusal: {reason}"
+        );
+    };
     // 1. Rotate page 1 (saveMutations with pageRotations)
     let rot_out = temporary_path("unreadable-rotate", "pdf");
     let _c1 = RemoveOnDrop(vec![rot_out.clone()]);
@@ -1646,7 +1672,7 @@ fn assert_page_ops_preserve_or_refuse(
     if rot.is_ok() {
         check_preserved(&rot_out, 1);
     } else {
-        assert!(!rot.error.is_empty(), "refusal must carry a reason");
+        refused(&rot_out, &rot.error);
     }
 
     // 2. Reorder pages: [3, 1, 2] -> old page 2 moves to 0-based index 2
@@ -1663,7 +1689,7 @@ fn assert_page_ops_preserve_or_refuse(
     if reorder.is_ok() {
         check_preserved(&reorder_out, 2);
     } else {
-        assert!(!reorder.error.is_empty(), "refusal must carry a reason");
+        refused(&reorder_out, &reorder.error);
     }
 
     // 3. Insert a page after page 3 -> old page 2 stays at 0-based index 1
@@ -1680,7 +1706,7 @@ fn assert_page_ops_preserve_or_refuse(
     if insert.is_ok() {
         check_preserved(&insert_out, 1);
     } else {
-        assert!(!insert.error.is_empty(), "refusal must carry a reason");
+        refused(&insert_out, &insert.error);
     }
 
     // 4. Delete page 3 -> old page 2 stays at 0-based index 1
@@ -1697,8 +1723,32 @@ fn assert_page_ops_preserve_or_refuse(
     if delete.is_ok() {
         check_preserved(&delete_out, 1);
     } else {
-        assert!(!delete.error.is_empty(), "refusal must carry a reason");
+        refused(&delete_out, &delete.error);
     }
+}
+
+#[test]
+fn unreadable_page_shared_annotation_descendant_marks_both_owners() {
+    let path =
+        build_three_page_pdf_with_bad_page_two("shared-bad-annotation", |doc, _, second, third| {
+            let missing = doc.new_object_id();
+            let shared = doc.add_object(dictionary! { "Private" => missing });
+            doc.catalog_mut().unwrap().set("AcroForm", shared);
+            for page in [second, third] {
+                let annotation = doc.add_object(dictionary! {
+                    "Subtype" => "Text", "Contents" => Object::string_literal("Still here"),
+                    "Rect" => vec![1.into(), 1.into(), 10.into(), 10.into()],
+                    "Private" => shared,
+                });
+                doc.get_dictionary_mut(page)
+                    .unwrap()
+                    .set("Annots", vec![Object::Reference(annotation)]);
+            }
+        });
+    let _cleanup = RemoveOnDrop(vec![path.clone()]);
+    let (header, entries) = parse_annotation_sidecar(&path);
+    assert_eq!(header["unreadablePages"], serde_json::json!([1, 2]));
+    assert!(entries.iter().any(|e| e["name"] == "good-page-note"));
 }
 
 #[test]
@@ -1719,10 +1769,15 @@ fn unreadable_page_causes_skip_only_that_page_and_page_ops_never_silently_drop_i
     assert_eq!(header["pageCount"], 3);
     assert_eq!(header["unreadablePages"], serde_json::json!([1]));
     assert!(entries.iter().any(|e| e["name"] == "good-page-note"));
-    assert_page_ops_preserve_or_refuse(&dangling_page_pdf, &insert_src, |out, expected_idx| {
-        let (h, _) = parse_annotation_sidecar(out);
-        assert_eq!(h["unreadablePages"], serde_json::json!([expected_idx]));
-    });
+    assert_page_ops_preserve_or_refuse(
+        &dangling_page_pdf,
+        &insert_src,
+        false,
+        |out, expected_idx| {
+            let (h, _) = parse_annotation_sidecar(out);
+            assert_eq!(h["unreadablePages"], serde_json::json!([expected_idx]));
+        },
+    );
 
     // Cause 1b: unreadable /Annots on page 2 (non-array value).
     let bad_annots_pdf =
@@ -1736,7 +1791,7 @@ fn unreadable_page_causes_skip_only_that_page_and_page_ops_never_silently_drop_i
     assert_eq!(header["pageCount"], 3);
     assert_eq!(header["unreadablePages"], serde_json::json!([1]));
     assert!(entries.iter().any(|e| e["name"] == "good-page-note"));
-    assert_page_ops_preserve_or_refuse(&bad_annots_pdf, &insert_src, |out, expected_idx| {
+    assert_page_ops_preserve_or_refuse(&bad_annots_pdf, &insert_src, false, |out, expected_idx| {
         let reloaded = Document::load(out).unwrap();
         let page_id = *reloaded
             .get_pages()
@@ -1774,29 +1829,34 @@ fn unreadable_page_causes_skip_only_that_page_and_page_ops_never_silently_drop_i
     let (header, entries) = parse_annotation_sidecar(&bad_rotation_pdf);
     assert_eq!(header["unreadablePages"], serde_json::json!([1]));
     assert!(entries.iter().any(|e| e["name"] == "good-page-note"));
-    assert_page_ops_preserve_or_refuse(&bad_rotation_pdf, &insert_src, |out, expected_idx| {
-        let reloaded = Document::load(out).unwrap();
-        let page_id = *reloaded
-            .get_pages()
-            .get(&(expected_idx as u32 + 1))
-            .unwrap();
-        let annots = reloaded
-            .get_dictionary(page_id)
-            .unwrap()
-            .get(b"Annots")
-            .unwrap()
-            .as_array()
-            .unwrap();
-        let annot_id = annots[0].as_reference().unwrap();
-        let nm = reloaded
-            .get_dictionary(annot_id)
-            .unwrap()
-            .get(b"NM")
-            .unwrap()
-            .as_str()
-            .unwrap();
-        assert_eq!(nm, b"sentinel-bad-rotate");
-    });
+    assert_page_ops_preserve_or_refuse(
+        &bad_rotation_pdf,
+        &insert_src,
+        false,
+        |out, expected_idx| {
+            let reloaded = Document::load(out).unwrap();
+            let page_id = *reloaded
+                .get_pages()
+                .get(&(expected_idx as u32 + 1))
+                .unwrap();
+            let annots = reloaded
+                .get_dictionary(page_id)
+                .unwrap()
+                .get(b"Annots")
+                .unwrap()
+                .as_array()
+                .unwrap();
+            let annot_id = annots[0].as_reference().unwrap();
+            let nm = reloaded
+                .get_dictionary(annot_id)
+                .unwrap()
+                .get(b"NM")
+                .unwrap()
+                .as_str()
+                .unwrap();
+            assert_eq!(nm, b"sentinel-bad-rotate");
+        },
+    );
 
     // Cause 3: unreadable /IRT relationship on page 2 (cyclic /IRT reference chain),
     // while a readable sibling note on page 2 AND page 1's note both survive.
@@ -1833,7 +1893,7 @@ fn unreadable_page_causes_skip_only_that_page_and_page_ops_never_silently_drop_i
     assert_eq!(header["unreadablePages"], serde_json::json!([1]));
     assert!(entries.iter().any(|e| e["name"] == "good-page-note"));
     assert!(entries.iter().any(|e| e["name"] == "page2-good-sibling"));
-    assert_page_ops_preserve_or_refuse(&bad_irt_pdf, &insert_src, |out, expected_idx| {
+    assert_page_ops_preserve_or_refuse(&bad_irt_pdf, &insert_src, false, |out, expected_idx| {
         let reloaded = Document::load(out).unwrap();
         let page_id = *reloaded
             .get_pages()
@@ -1880,7 +1940,7 @@ fn unreadable_page_causes_skip_only_that_page_and_page_ops_never_silently_drop_i
     let (header, entries) = parse_annotation_sidecar(&too_many_pdf);
     assert_eq!(header["unreadablePages"], serde_json::json!([1]));
     assert!(entries.iter().any(|e| e["name"] == "good-page-note"));
-    assert_page_ops_preserve_or_refuse(&too_many_pdf, &insert_src, |out, expected_idx| {
+    assert_page_ops_preserve_or_refuse(&too_many_pdf, &insert_src, true, |out, expected_idx| {
         let reloaded = Document::load(out).unwrap();
         let page_id = *reloaded
             .get_pages()

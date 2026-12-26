@@ -319,7 +319,9 @@ impl SharedDocument {
 
     /// Completeness of the background annotation inventory, once settled (ED-36).
     pub fn inventory(&self) -> Option<&AnnotationInventory> {
-        self.inventory.as_ref().or_else(|| self.edits.as_ref()?.inventory())
+        self.inventory
+            .as_ref()
+            .or_else(|| self.edits.as_ref()?.inventory())
     }
 
     /// Whether the last read of the file's annotations failed.

@@ -537,7 +537,7 @@ impl super::Document {
 }
 
 /// Compact one-based page list for the incomplete-inventory notice (e.g. `2, 4–6`).
-fn format_unreadable_pages(pages: &[u32]) -> String {
+fn format_unreadable_pages(pages: &[u32], compact: bool) -> String {
     let mut sorted: Vec<u32> = pages.iter().map(|page| page.saturating_add(1)).collect();
     sorted.sort_unstable();
     sorted.dedup();
@@ -557,13 +557,13 @@ fn format_unreadable_pages(pages: &[u32]) -> String {
         });
         i += 1;
     }
-    if runs.len() > 8 {
+    if compact && runs.len() > 8 {
         return format!("{} … ({})", runs[..8].join(", "), sorted.len());
     }
     runs.join(", ")
 }
 
-pub(super) fn unreadable_pages_detail(pages: &[u32], strings: &Strings) -> String {
+pub(super) fn unreadable_pages_detail(pages: &[u32], strings: &Strings, compact: bool) -> String {
     if pages.is_empty() {
         return strings
             .text("annotations.inventoryIncompleteUnreadablePages")
@@ -574,7 +574,7 @@ pub(super) fn unreadable_pages_detail(pages: &[u32], strings: &Strings) -> Strin
     } else {
         "annotations.inventoryIncompleteUnreadablePagesAt"
     };
-    let formatted = format_unreadable_pages(pages);
+    let formatted = format_unreadable_pages(pages, compact);
     strings
         .text(key)
         .replace("{pages}", &format!("\u{2068}{formatted}\u{2069}"))
@@ -743,7 +743,11 @@ impl Viewer {
             !filter.read(cx).text(cx).trim().is_empty()
         });
         let strings = cx.global::<Settings>().active.strings.clone();
-        let copy = if filtered || self.shared().is_some_and(|doc| doc.read(cx).inventory().is_some_and(|read| !read.complete)) {
+        let copy = if filtered
+            || self
+                .shared()
+                .is_some_and(|doc| doc.read(cx).inventory().is_some_and(|read| !read.complete))
+        {
             strings.count("annotations.copyShown", count)
         } else {
             strings.text("annotations.copyAll").to_owned()
@@ -1052,32 +1056,32 @@ impl Viewer {
         if let Some(inv) = inventory {
             let capped = inv.omissions.contains(&InventoryOmission::RecordCap);
             let unreadable = inv.omissions.contains(&InventoryOmission::UnreadablePages);
-            let detail = if unreadable && capped {
-                format!(
-                    "{} {}",
-                    unreadable_pages_detail(&inv.unreadable_pages, &strings),
-                    format!(
+            let detail = |compact| {
+                let mut message = Vec::new();
+                if unreadable {
+                    message.push(unreadable_pages_detail(
+                        &inv.unreadable_pages,
+                        &strings,
+                        compact,
+                    ));
+                }
+                if capped {
+                    message.push(format!(
                         "{} ({}/{})",
                         strings.text("annotations.inventoryIncompleteScanLimit"),
                         crate::pilot_edit::MAX_ANNOTATION_RECORDS,
                         inv.total_records
-                    )
-                )
-            } else if unreadable {
-                unreadable_pages_detail(&inv.unreadable_pages, &strings)
-            } else if capped {
-                format!(
-                    "{} ({}/{})",
-                    strings.text("annotations.inventoryIncompleteScanLimit"),
-                    crate::pilot_edit::MAX_ANNOTATION_RECORDS,
-                    inv.total_records
-                )
-            } else if inv.omissions.contains(&InventoryOmission::Cancelled) {
-                strings.text("annotations.replyStatus.cancelled").to_owned()
-            } else {
-                strings
-                    .text("annotations.inventoryIncompleteDocumentParseFailure")
-                    .to_owned()
+                    ));
+                }
+                if message.is_empty() {
+                    let key = if inv.omissions.contains(&InventoryOmission::Cancelled) {
+                        "annotations.replyStatus.cancelled"
+                    } else {
+                        "annotations.inventoryIncompleteDocumentParseFailure"
+                    };
+                    return strings.text(key).to_owned();
+                }
+                message.join(" ")
             };
             panel = panel.child(
                 div()
@@ -1103,8 +1107,9 @@ impl Viewer {
                             .message(
                                 Voice::Status,
                                 format!(
-                                    "{} · {detail}",
-                                    strings.text("annotations.inventoryIncompleteTitle")
+                                    "{} · {}",
+                                    strings.text("annotations.inventoryIncompleteTitle"),
+                                    detail(false)
                                 ),
                             )
                             .flex_1()
@@ -1119,7 +1124,7 @@ impl Viewer {
                                         .to_owned(),
                                 ),
                             )
-                            .child(div().text_color(theme.muted).child(detail)),
+                            .child(div().text_color(theme.muted).child(detail(true))),
                     )
                     .when(!capped && !unreadable, |d| {
                         d.child(
@@ -3022,12 +3027,29 @@ mod tests {
                 edits.set_inventory(inventory.clone());
                 let before = edits.generation();
                 assert!(edits.remove("good-page-note").is_err());
-                assert!(edits.change_selection([("good-page-note", crate::pilot_edit::AnnotationEdit::Delete)]).is_err());
+                assert!(
+                    edits
+                        .change_selection([(
+                            "good-page-note",
+                            crate::pilot_edit::AnnotationEdit::Delete
+                        )])
+                        .is_err()
+                );
                 assert_eq!(edits.generation(), before);
                 assert!(edits.get("good-page-note").is_some());
                 viewer.commit_edits(edits, cx);
                 let request = json!({"stableKey": "good-page-note"});
-                assert!(viewer.agent_action("annotation.delete", request.as_object().unwrap(), false, window, cx).is_err());
+                assert!(
+                    viewer
+                        .agent_action(
+                            "annotation.delete",
+                            request.as_object().unwrap(),
+                            false,
+                            window,
+                            cx
+                        )
+                        .is_err()
+                );
                 assert!(
                     viewer
                         .document
@@ -3048,7 +3070,8 @@ mod tests {
             let tree = window.debug_a11y_tree_json().unwrap();
             assert!(tree.contains("notes-inventory-incomplete"), "{tree}");
             assert!(
-                !tree.contains("notes-retry") && tree.contains("page \u{2068}2\u{2069} could not be read"),
+                !tree.contains("notes-retry")
+                    && tree.contains("page \u{2068}2\u{2069} could not be read"),
                 "expected unreadable page number in notice: {tree}"
             );
             assert!(
@@ -3056,7 +3079,16 @@ mod tests {
                 "other readable page's comment must still be listed: {tree}"
             );
         });
-        assert_eq!(format_unreadable_pages(&[1, 3, 4, 5]), "2, 4\u{2013}6");
+        let many = [0, 2, 4, 6, 8, 10, 12, 14, 16];
+        assert_eq!(
+            format_unreadable_pages(&many, true),
+            "1, 3, 5, 7, 9, 11, 13, 15 … (9)"
+        );
+        assert!(format_unreadable_pages(&many, false).ends_with(", 17"));
+        assert_eq!(
+            format_unreadable_pages(&[1, 3, 4, 5], true),
+            "2, 4\u{2013}6"
+        );
         let _ = std::fs::remove_dir_all(_tab_dir);
     }
 
@@ -3115,42 +3147,90 @@ mod tests {
 
     #[gpui::test]
     fn inline_keys_refuse_wrong_targets_and_stale_names(cx: &mut gpui::TestAppContext) {
-        let indirect = json!({"kind":"note","name":"ordinary","pageIndex":0,"contents":"untouched","objectNumber":5,"generationNumber":0});
-        let inline = json!({"kind":"note","name":"5 0 R","pageIndex":1,"contents":"inline","inlineKey":"inline:1:0","readOnly":true});
+        let indirect = json!({"kind":"note","name":"ordinary","pageIndex":0,"contents":"untouched","position":{"x":0.2,"y":0.3},"objectNumber":5,"generationNumber":0});
+        let inline = json!({"kind":"note","name":"5 0 R","pageIndex":1,"contents":"inline","position":{"x":0.2,"y":0.3},"inlineKey":"inline:1:0","readOnly":true});
         let read = |rows: Value| {
-            let data = format!("{}\n{}\n", json!({"format":"evb-pdf-annotation-parse","schemaVersion":1}), json!({"entries":rows}));
-            kinds::parse_bounded_stream(std::io::Cursor::new(data), 2, 10, &crate::jobs::Stop::default())
+            let data = format!(
+                "{}\n{}\n",
+                json!({"format":"evb-pdf-annotation-parse","schemaVersion":1}),
+                json!({"entries":rows})
+            );
+            kinds::parse_bounded_stream(
+                std::io::Cursor::new(data),
+                2,
+                10,
+                &crate::jobs::Stop::default(),
+            )
         };
-        assert!(read(json!([indirect,indirect])).is_err());
-        for rows in [json!([indirect,inline]),json!([inline,indirect])] {
+        assert!(read(json!([indirect, indirect])).is_err());
+        for rows in [json!([indirect, inline]), json!([inline, indirect])] {
             let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("inline-keys", cx);
-            cx.update(|window,cx| view.update(cx,|viewer,cx| {
-                let (entities, _) = read(rows).unwrap();
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                edits.import(entities.clone(),"initial").unwrap();
-                viewer.commit_edits(edits,cx);
-                let crate::viewport::agent::Run::Done(reply) = viewer.agent_action("annotation.list_notes", &serde_json::Map::new(), false, window,cx).unwrap() else { panic!() };
-                let notes = reply["notes"].as_array().unwrap();
-                let direct = notes.iter().find(|n| n["id"]=="5 0 R").unwrap();
-                assert_eq!(direct["readOnly"],true);
-                assert_eq!(direct["source"],"pdf");
-                assert!(direct["saveMode"].is_null());
-                let key = &notes.iter().find(|n| n["id"]=="ordinary").unwrap()["stableKey"];
-                for bad in [json!("5 0 R"), direct["stableKey"].clone()] {
-                    for op in ["annotation.update_note","annotation.delete"] {
-                        let request = json!({"stableKey":bad,"text":"changed"});
-                        assert!(viewer.agent_action(op,request.as_object().unwrap(),false,window,cx).is_err());
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let (entities, _) = read(rows).unwrap();
+                    let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                    edits.import(entities.clone(), "initial").unwrap();
+                    viewer.commit_edits(edits, cx);
+                    let crate::viewport::agent::Run::Done(reply) = viewer
+                        .agent_action(
+                            "annotation.list_notes",
+                            &serde_json::Map::new(),
+                            false,
+                            window,
+                            cx,
+                        )
+                        .unwrap()
+                    else {
+                        panic!()
+                    };
+                    let notes = reply["notes"].as_array().unwrap();
+                    let direct = notes.iter().find(|n| n["id"] == "5 0 R").unwrap();
+                    assert_eq!(direct["readOnly"], true);
+                    assert_eq!(direct["source"], "pdf");
+                    assert!(direct["saveMode"].is_null());
+                    let key = &notes.iter().find(|n| n["id"] == "ordinary").unwrap()["stableKey"];
+                    for bad in [json!("5 0 R"), direct["stableKey"].clone()] {
+                        for op in ["annotation.update_note", "annotation.delete"] {
+                            let request = json!({"stableKey":bad,"text":"changed"});
+                            assert!(
+                                viewer
+                                    .agent_action(
+                                        op,
+                                        request.as_object().unwrap(),
+                                        false,
+                                        window,
+                                        cx
+                                    )
+                                    .is_err()
+                            );
+                        }
                     }
-                }
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                assert_eq!(edits.get("ordinary").unwrap().fields["contents"], "untouched");
-                edits.apply_pages_for_test(crate::history::pages::PageMap::reorder(&[1,0]).unwrap(),entities);
-                viewer.commit_edits(edits,cx);
-                for bad in [key.clone(),json!("ordinary")] {
-                    let request = json!({"stableKey":bad});
-                    assert!(viewer.agent_action("annotation.delete",request.as_object().unwrap(),false,window,cx).is_err());
-                }
-            }));
+                    let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                    assert_eq!(
+                        edits.get("ordinary").unwrap().fields["contents"],
+                        "untouched"
+                    );
+                    edits.apply_pages_for_test(
+                        crate::history::pages::PageMap::reorder(&[1, 0]).unwrap(),
+                        entities,
+                    );
+                    viewer.commit_edits(edits, cx);
+                    for bad in [key.clone(), json!("ordinary")] {
+                        let request = json!({"stableKey":bad});
+                        assert!(
+                            viewer
+                                .agent_action(
+                                    "annotation.delete",
+                                    request.as_object().unwrap(),
+                                    false,
+                                    window,
+                                    cx
+                                )
+                                .is_err()
+                        );
+                    }
+                })
+            });
             let _ = std::fs::remove_dir_all(dir);
         }
     }

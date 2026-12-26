@@ -329,23 +329,17 @@ fn strip_evb_only_preserves_foreign_hidden_text_in_both_stream_orders() {
     );
 }
 
-/// One such page used to stop the OCR of the whole document.
 #[test]
-fn a_page_whose_annotation_list_is_null_or_missing_takes_new_text() {
+fn overlay_accepts_null_but_refuses_a_dangling_annotation_list() {
     for dangling in [false, true] {
         let mut doc = Document::with_version("1.7");
         let pages_id = doc.new_object_id();
-        let missing = doc.new_object_id();
-        let list = if dangling {
-            Object::Reference(missing)
-        } else {
-            Object::Null
-        };
+
         let page_id = doc.add_object(dictionary! {
             "Type" => "Page",
             "Parent" => pages_id,
             "MediaBox" => vec![0.into(), 0.into(), 400.into(), 250.into()],
-            "Annots" => list,
+            "Annots" => Object::Null,
         });
         doc.objects.insert(
             pages_id,
@@ -361,8 +355,23 @@ fn a_page_whose_annotation_list_is_null_or_missing_takes_new_text() {
         doc.save_to(&mut bytes).unwrap();
         let mut source = SourcePdf::open_append_base(&bytes[..], bytes.len() as u64).unwrap();
         let mut incremental = source.take_append_base().unwrap();
-        prepare_incremental_overlay_page(&mut incremental, page_id).unwrap();
-        let page = incremental.new_document.get_dictionary(page_id).unwrap();
-        assert!(!page.has(b"Annots"), "dangling: {dangling}");
+        if dangling {
+            // Inject the broken reference at the overlay boundary. A free
+            // xref slot may already have been normalized to null on open.
+            incremental
+                .previous_document
+                .get_dictionary_mut(page_id)
+                .unwrap()
+                .set("Annots", Object::Reference((998, 0)));
+        }
+        let result = prepare_incremental_overlay_page(&mut incremental, page_id);
+        if dangling {
+            assert!(result.is_err());
+            assert!(!incremental.new_document.objects.contains_key(&page_id));
+        } else {
+            result.unwrap();
+            let page = incremental.new_document.get_dictionary(page_id).unwrap();
+            assert!(page.get(b"Annots").unwrap().as_array().unwrap().is_empty());
+        }
     }
 }

@@ -313,8 +313,10 @@ export async function prepareNativeTextBoxPagePaint(options: {
             return ref === null ? [] : [[ref, entry] as const];
         }),
     );
-    const entryFor = (entity: AnnotationEntity) =>
-        originalById.get(entity.identity.id) ?? originalByRef.get(normalizePdfAnnotationId(entity.identity.pdfRef));
+    const entryFor = (entity: AnnotationEntity) => {
+        const ref = normalizePdfAnnotationId(entity.identity.pdfRef);
+        return originalById.get(entity.identity.id) ?? (ref === null ? undefined : originalByRef.get(ref));
+    };
     const sourceId = (entity: AnnotationEntity) => {
         const entry = entryFor(entity);
         const ref = entry ? parsedEntryRef(entry) : null;

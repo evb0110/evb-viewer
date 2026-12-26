@@ -68,7 +68,12 @@ struct Side {
 }
 
 impl Side {
-    fn new(revision: u64, annotations: PageState, metadata: MetadataSide, inventory: Option<crate::pilot_edit::AnnotationInventory>) -> Self {
+    fn new(
+        revision: u64,
+        annotations: PageState,
+        metadata: MetadataSide,
+        inventory: Option<crate::pilot_edit::AnnotationInventory>,
+    ) -> Self {
         Self {
             revision,
             inventory,
@@ -339,7 +344,12 @@ impl DocumentHistory {
 
     /// Records new bytes, revision `after`, under the same live state: what is unsaved stays unsaved.
     pub fn record_file(&mut self, after: u64) {
-        let side = Side::new(self.revision, self.annotations.side(), self.metadata.side(), self.inventory.clone());
+        let side = Side::new(
+            self.revision,
+            self.annotations.side(),
+            self.metadata.side(),
+            self.inventory.clone(),
+        );
         self.record_checkpoint(after, None, side);
     }
 
@@ -628,9 +638,27 @@ fn unreadable_page_warnings_follow_move_removal_undo_and_redo() {
     history.inventory = Some(initial.clone());
     let mut moved = initial.clone();
     moved.unreadable_pages = vec![2];
-    history.record_pages(2, PageMap::reorder(&[0,2,1]).unwrap(), vec![], Metadata::default(), None, &[]).unwrap();
+    history
+        .record_pages(
+            2,
+            PageMap::reorder(&[0, 2, 1]).unwrap(),
+            vec![],
+            Metadata::default(),
+            None,
+            &[],
+        )
+        .unwrap();
     history.inventory = Some(moved.clone());
-    history.record_pages(3, PageMap::delete(3, &[2]).unwrap(), vec![], Metadata::default(), None, &[]).unwrap();
+    history
+        .record_pages(
+            3,
+            PageMap::delete(3, &[2]).unwrap(),
+            vec![],
+            Metadata::default(),
+            None,
+            &[],
+        )
+        .unwrap();
     history.inventory = Some(blank_inventory(2).1);
     assert!(history.undo());
     assert_eq!(history.inventory.as_ref(), Some(&moved));

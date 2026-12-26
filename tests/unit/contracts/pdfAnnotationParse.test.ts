@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import * as v from 'valibot';
+import { PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA } from '@contracts/pdfAnnotationParseSchemas';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import { PDF_ANNOTATION_PARSE_MAX_ENTRIES } from '@contracts/pdfAnnotationParseTypes';
 import { DOCUMENT_WORKING_COPY_PLATFORM_FEATURE } from '@contracts/documentsPlatformFeature';
@@ -25,6 +27,15 @@ function decodeEntries<T extends { entries: ReadonlyArray<{ kind: string }> }>(c
 }
 
 describe('PDF annotation parse IPC contracts', () => {
+    it('rejects unreadable page indices outside the document in headers and results', () => {
+        const header = { format: 'evb-pdf-annotation-parse', schemaVersion: 1, chunkBytes: 4096, pageCount: 2 };
+        const result = { documentRevisionToken: token, pageCount: 2, entities: [], foreign: [] };
+        expect(v.is(PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA, { ...header, unreadablePages: [1] })).toBe(true);
+        expect(v.is(PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA, { ...header, unreadablePages: [2] })).toBe(false);
+        expect(workingCopyParseCodec.decodeResult({ ...result, unreadablePages: [1] }).unreadablePages).toEqual([1]);
+        expect(() => workingCopyParseCodec.decodeResult({ ...result, unreadablePages: [2] })).toThrow();
+    });
+
     it('admits native-validated rotated base rectangles while rejecting impossible bounds', () => {
         const textBox = {
             kind: 'text-box',

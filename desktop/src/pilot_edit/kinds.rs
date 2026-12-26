@@ -234,11 +234,18 @@ pub(crate) fn parse_bounded_stream(
     if header["format"] != "evb-pdf-annotation-parse" || header["schemaVersion"] != 1 {
         return Err(Error::new("protocol", "Unknown annotation parse format"));
     }
-    let mut unreadable_pages: Vec<u32> = header.get("unreadablePages")
+    let mut unreadable_pages: Vec<u32> = header
+        .get("unreadablePages")
         .map(|value| serde_json::from_value(value.clone()))
-        .transpose().map_err(|e| Error::new("protocol", e))?.unwrap_or_default();
-    let count = header["pageCount"].as_u64().unwrap_or(total_page_count as u64);
-    if unreadable_pages.iter().any(|&page| u64::from(page) >= count || (total_page_count != 0 && page as usize >= total_page_count)) {
+        .transpose()
+        .map_err(|e| Error::new("protocol", e))?
+        .unwrap_or_default();
+    let count = header["pageCount"]
+        .as_u64()
+        .unwrap_or(total_page_count as u64);
+    if unreadable_pages.iter().any(|&page| {
+        u64::from(page) >= count || (total_page_count != 0 && page as usize >= total_page_count)
+    }) {
         return Err(Error::new("protocol", "Invalid unreadable page index"));
     }
     unreadable_pages.sort_unstable();
@@ -263,7 +270,10 @@ pub(crate) fn parse_bounded_stream(
     // History keys are unique after normalization. Refuse here, before a
     // page operation can commit the new bytes to the document directory.
     let mut names = std::collections::HashSet::new();
-    if entities.iter().any(|entity| !names.insert(&entity.identity.id)) {
+    if entities
+        .iter()
+        .any(|entity| !names.insert(&entity.identity.id))
+    {
         return Err(Error::new("protocol", "Duplicate PDF annotation name"));
     }
     let mut omissions = Vec::new();

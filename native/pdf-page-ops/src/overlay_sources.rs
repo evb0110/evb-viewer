@@ -218,7 +218,8 @@ pub(crate) fn prepare_incremental_overlay_page(
 }
 
 fn prepare_overlay_page(base: &Document, target: &mut Document, page_id: ObjectId) -> Result<()> {
-    let parent = base.get_dictionary(page_id)?.get(b"Parent").ok().cloned();
+    let original = base.get_dictionary(page_id)?;
+    let parent = original.get(b"Parent").ok().cloned();
     let mut page = materialized_page_dictionary(base, page_id)?;
     page.set("Rotate", resolve_page_rotation(base, page_id)?);
     if let Some(parent) = parent {
@@ -234,8 +235,8 @@ fn prepare_overlay_page(base: &Document, target: &mut Document, page_id: ObjectI
     }
     page.set("Resources", Object::Dictionary(resources));
 
-    if page.has(b"Annots") {
-        let list = page_annotation_array(base, &page)?.to_vec();
+    if original.has(b"Annots") {
+        let list = page_annotation_array(base, original)?.to_vec();
         page.set("Annots", list);
     }
 
@@ -1589,14 +1590,19 @@ mod tests {
         let mut doc = Document::load_mem(&build_multi_page_pdf(1, false)).unwrap();
         let page = doc.get_pages()[&1];
         let mut target = Document::with_version("1.7");
-        let note = dictionary! {"Subtype" => "Text", "Contents" => Object::string_literal("sentinel")};
-        doc.get_dictionary_mut(page).unwrap().set("Annots", note.clone());
+        let note =
+            dictionary! {"Subtype" => "Text", "Contents" => Object::string_literal("sentinel")};
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Annots", note.clone());
         assert!(prepare_overlay_page(&doc, &mut target, page).is_err());
         assert!(!target.objects.contains_key(&page));
         let mut bytes = Vec::new();
         doc.save_to(&mut bytes).unwrap();
         assert!(crate::scan_cleanup_pdf::inspect_scan_cleanup_pdf_bytes(&bytes, &[]).is_err());
-        doc.get_dictionary_mut(page).unwrap().set("Annots", vec![Object::Dictionary(note)]);
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Annots", vec![Object::Dictionary(note)]);
         prepare_overlay_page(&doc, &mut target, page).unwrap();
         assert_eq!(get_page_annots(&target, page).unwrap().len(), 1);
     }

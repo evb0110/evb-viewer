@@ -1874,7 +1874,9 @@ pub(crate) fn append_source_annotations<F: Fn(&Object) -> Result<Option<Object>>
         crate::annotation_threads::page_listed_annotation_ids(source, source_page_id)?
     };
     for (slot, annotation) in annotations.iter().enumerate() {
-        if matches!(annotation, Object::Null) { continue; }
+        if matches!(annotation, Object::Null) {
+            continue;
+        }
         let original = source.resolved(annotation)?.as_dict()?;
         let owner =
             crate::annotation_threads::thread_owner(source, original, source_page_id, &listed)?;

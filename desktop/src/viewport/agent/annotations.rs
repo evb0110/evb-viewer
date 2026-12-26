@@ -219,9 +219,16 @@ fn add_marked_words(reply: &mut Value, key: &str, marks: usize, words: &AllWords
 /// `normalizeAgentAnnotationComment`. The marked words are the caller's to add.
 fn stable_key(entity: &Entity, bytes: u64) -> String {
     let location = entity.identity.pdf_ref.as_deref().unwrap_or_else(|| {
-        if crate::pilot_edit::locked(entity) { "inline" } else { "editor" }
+        if crate::pilot_edit::locked(entity) {
+            "inline"
+        } else {
+            "editor"
+        }
     });
-    format!("evb:{bytes}:{location}:{}:{}", entity.page_index, entity.identity.id)
+    format!(
+        "evb:{bytes}:{location}:{}:{}",
+        entity.page_index, entity.identity.id
+    )
 }
 
 fn summary(entity: &Entity, bytes: u64) -> Value {
@@ -272,23 +279,33 @@ impl Viewer {
         let edits = self.agent_edits()?;
         let mut found = None;
         for field in ["stableKey", "annotationId", "id"] {
-            let Some(key) = string(input, field) else { continue; };
+            let Some(key) = string(input, field) else {
+                continue;
+            };
             let mut candidates = edits.live().filter(|entity| {
                 if field == "stableKey" && key.starts_with("evb:") {
                     return key == stable_key(entity, edits.bytes());
                 }
                 // A page rewrite can reassign both /NM and object numbers.
                 // Only keys from the current read may select a PDF row then.
-                (edits.bytes() == 0 || (entity.identity.pdf_ref.is_none() && !crate::pilot_edit::locked(entity)))
-                    && (entity.identity.id == key || entity.identity.pdf_ref.as_deref() == Some(key))
+                (edits.bytes() == 0
+                    || (entity.identity.pdf_ref.is_none() && !crate::pilot_edit::locked(entity)))
+                    && (entity.identity.id == key
+                        || entity.identity.pdf_ref.as_deref() == Some(key))
             });
-            let candidate = candidates.next().ok_or("Annotation is no longer here. List annotations again.")?;
-            if candidates.next().is_some() || found.is_some_and(|other: &Entity| other.identity.id != candidate.identity.id) {
+            let candidate = candidates
+                .next()
+                .ok_or("Annotation is no longer here. List annotations again.")?;
+            if candidates.next().is_some()
+                || found.is_some_and(|other: &Entity| other.identity.id != candidate.identity.id)
+            {
                 return Err("Ambiguous annotation. Use the current stable key.".into());
             }
             found = Some(candidate);
         }
-        found.cloned().ok_or_else(|| "List annotations and supply a stable key.".into())
+        found
+            .cloned()
+            .ok_or_else(|| "List annotations and supply a stable key.".into())
     }
 
     fn agent_tool_name(&self) -> &'static str {
@@ -477,7 +494,11 @@ impl Viewer {
                         note["isMinimized"] = false.into();
                         note["saving"] = (draft.is_some() && self.editor.busy()).into();
                         note["error"] = Value::Null;
-                        note["saveMode"] = if crate::pilot_edit::locked(e) { Value::Null } else { "auto".into() };
+                        note["saveMode"] = if crate::pilot_edit::locked(e) {
+                            Value::Null
+                        } else {
+                            "auto".into()
+                        };
                         note
                     })
                     .collect();
@@ -505,7 +526,9 @@ impl Viewer {
             }
             "annotation.update_note" => {
                 let entity = self.agent_find(input)?;
-                if crate::pilot_edit::locked(&entity) { return Err("This annotation is read-only.".into()); }
+                if crate::pilot_edit::locked(&entity) {
+                    return Err("This annotation is read-only.".into());
+                }
                 if input.get("markerRect").is_some_and(|m| !m.is_null()) {
                     return Err("annotation.update_note cannot move a note marker in this EVB Viewer build.".into());
                 }
