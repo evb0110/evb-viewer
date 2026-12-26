@@ -365,6 +365,7 @@ impl SharedDocument {
         &self,
         pages: Vec<u32>,
         generation: u64,
+        options: crate::output::ExtractOptions,
         copy: PdfCopy,
         source: crate::output::Source,
         cx: &mut Context<Self>,
@@ -387,7 +388,7 @@ impl SharedDocument {
         let running = stop.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { source.extract(pages, copy, &strings, &running) });
+            .spawn(async move { source.extract(pages, options, copy, &strings, &running) });
         let limit = cx.background_executor().timer(EXTRACTION_LIMIT);
         let job = Job {
             document: self.key,

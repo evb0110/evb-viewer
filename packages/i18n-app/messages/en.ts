@@ -2199,6 +2199,12 @@ export default {
         canceled: 'Page operation canceled. The document is unchanged.',
         elapsed: '{time} elapsed',
         exportPages: 'Export Pages',
+        extractIncludesBoth: 'Document-wide attachments and document metadata stay in the new PDF unless you leave them out.',
+        extractIncludesAttachments: 'Document-wide attachments stay in the new PDF unless you leave them out.',
+        extractIncludesMetadata: 'Document metadata (such as title, author, and dates) stays in the new PDF unless you leave it out.',
+        extractOmitAttachments: 'Leave out document-wide attachments',
+        extractOmitMetadata: 'Leave out document metadata',
+        extractAction: 'Extract…',
     },
     activity: {
         regionLabel: 'Running tasks',

@@ -795,6 +795,21 @@ impl Viewer {
         agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
+        self.extract_pages_with_options(
+            targets,
+            crate::output::ExtractOptions::default(),
+            agent,
+            cx,
+        );
+    }
+
+    pub(super) fn extract_pages_with_options(
+        &mut self,
+        targets: Targets,
+        options: crate::output::ExtractOptions,
+        agent: Option<PageReceipt>,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor.busy() {
             return;
         }
@@ -835,7 +850,7 @@ impl Viewer {
                 crate::store::drill::point("export:chosen").unwrap();
                 let started = copy.and_then(|copy| {
                     shared.update(cx, |shared, cx| {
-                        shared.extract(pages, generation, copy, source, cx)
+                        shared.extract(pages, generation, options, copy, source, cx)
                     })
                 });
                 let task = match started {
@@ -904,7 +919,14 @@ mod tests {
             shared.update(cx, |shared, cx| {
                 let generation = shared.generation;
                 shared
-                    .extract(vec![0], generation, copy, source, cx)
+                    .extract(
+                        vec![0],
+                        generation,
+                        crate::output::ExtractOptions::default(),
+                        copy,
+                        source,
+                        cx,
+                    )
                     .expect("the extraction starts")
             })
         });

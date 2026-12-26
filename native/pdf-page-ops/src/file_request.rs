@@ -1,5 +1,6 @@
 //! PDF edits and reads over immutable inputs and a private, readable stage.
 use super::*;
+use crate::internal_destinations::deref_local;
 use std::{cell::Cell, io};
 use FileOperation::*;
 
@@ -660,13 +661,37 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             | Sha256SourceFile => {
                 return self.read_source(operation, after_page, pages, tail, source_count)
             }
+            ExtractPages => {}
             _ if !tail.is_empty() => return Err("Unexpected PDF operation payload".into()),
             _ => {}
         }
         let edit = match operation {
             DeletePages => PageStructureEdit::Delete(pages),
             DeletePagesAndPruneBookmarks => PageStructureEdit::DeleteAndPruneBookmarks(pages),
-            ExtractPages => PageStructureEdit::Extract(pages),
+            ExtractPages => {
+                let options = if tail.is_empty() {
+                    crate::page_structure_edit::ExtractOptions::default()
+                } else {
+                    #[derive(serde::Deserialize)]
+                    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                    struct ExtractPagesPayload {
+                        #[serde(default = "default_true")]
+                        include_attachments: bool,
+                        #[serde(default = "default_true")]
+                        include_metadata: bool,
+                    }
+                    fn default_true() -> bool {
+                        true
+                    }
+                    let parsed: ExtractPagesPayload =
+                        parse_json_sidecar_bytes(tail, "extract pages options")?;
+                    crate::page_structure_edit::ExtractOptions {
+                        include_attachments: parsed.include_attachments,
+                        include_metadata: parsed.include_metadata,
+                    }
+                };
+                PageStructureEdit::Extract { pages, options }
+            }
             ReorderPages => PageStructureEdit::Reorder(pages),
             InsertPages => PageStructureEdit::Insert { after_page },
             MergePages => PageStructureEdit::Merge,
@@ -764,6 +789,12 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     }
                     if let Some(kind) = catalog_xfa_form(source) {
                         catalog["xfaForm"] = kind.into();
+                    }
+                    if catalog_has_attachments(source) {
+                        catalog["hasAttachments"] = true.into();
+                    }
+                    if catalog_has_metadata(source) {
+                        catalog["hasMetadata"] = true.into();
                     }
                     catalog
                 } else {
@@ -1492,6 +1523,79 @@ struct CropMarginsPayload {
     bottom: f64,
     left: f64,
     right: f64,
+}
+
+fn catalog_has_attachments(document: &Document) -> bool {
+    let Ok(catalog) = document.catalog() else {
+        return false;
+    };
+    if catalog
+        .get(b"Collection")
+        .ok()
+        .and_then(|value| deref_local(document, value))
+        .is_some_and(|value| matches!(value, Object::Dictionary(_)))
+    {
+        return true;
+    }
+    if catalog
+        .get(b"AF")
+        .ok()
+        .and_then(|value| deref_local(document, value))
+        .and_then(|value| value.as_array().ok())
+        .is_some_and(|items| !items.is_empty())
+    {
+        return true;
+    }
+    if let Some(names) = catalog
+        .get(b"Names")
+        .ok()
+        .and_then(|value| deref_local(document, value))
+        .and_then(|value| value.as_dict().ok())
+    {
+        if let Some(embedded) = names
+            .get(b"EmbeddedFiles")
+            .ok()
+            .and_then(|value| deref_local(document, value))
+            .and_then(|value| value.as_dict().ok())
+        {
+            let has_names = embedded
+                .get(b"Names")
+                .ok()
+                .and_then(|value| deref_local(document, value))
+                .and_then(|value| value.as_array().ok())
+                .is_some_and(|items| !items.is_empty());
+            let has_kids = embedded
+                .get(b"Kids")
+                .ok()
+                .and_then(|value| deref_local(document, value))
+                .and_then(|value| value.as_array().ok())
+                .is_some_and(|items| !items.is_empty());
+            if has_names || has_kids {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn catalog_has_metadata(document: &Document) -> bool {
+    if let Ok(info) = document.trailer.get(b"Info") {
+        if let Some(Object::Dictionary(dict)) = deref_local(document, info) {
+            if !dict.is_empty() {
+                return true;
+            }
+        }
+    }
+    if let Ok(catalog) = document.catalog() {
+        if let Ok(metadata) = catalog.get(b"Metadata") {
+            if let Some(resolved) = deref_local(document, metadata) {
+                if !matches!(resolved, Object::Null) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 #[derive(Debug, PartialEq, Eq)]

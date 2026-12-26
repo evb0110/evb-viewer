@@ -120,6 +120,50 @@ fn load_xfa_form_hints<S: ByteSource>(target: &mut TargetedLoader<'_, '_, S>) ->
     Ok(())
 }
 
+/// Shallowly loads the catalog and trailer objects checked for document-wide
+/// attachments (`/Names /EmbeddedFiles`, `/AF`, `/Collection`) and metadata
+/// (trailer `/Info`, catalog `/Metadata`) without loading attachment streams.
+fn load_catalog_extras_shallow<S: ByteSource>(target: &mut TargetedLoader<'_, '_, S>) {
+    if let Ok(Object::Reference(info_id)) = target.document.trailer.get(b"Info") {
+        let info_id = *info_id;
+        let _ = target.ensure_object(info_id);
+    }
+    let (meta_ref, af_ref, collection_ref, names_obj) = match target.document.catalog() {
+        Ok(catalog) => (
+            catalog
+                .get(b"Metadata")
+                .ok()
+                .and_then(|v| v.as_reference().ok()),
+            catalog.get(b"AF").ok().and_then(|v| v.as_reference().ok()),
+            catalog
+                .get(b"Collection")
+                .ok()
+                .and_then(|v| v.as_reference().ok()),
+            catalog.get(b"Names").ok().cloned(),
+        ),
+        Err(_) => return,
+    };
+    for id in [meta_ref, af_ref, collection_ref].into_iter().flatten() {
+        let _ = target.ensure_object(id);
+    }
+    if let Some(names_obj) = names_obj {
+        if let Ok(Object::Dictionary(names)) = target.ensure_resolved_object(names_obj) {
+            if let Ok(embedded_obj) = names.get(b"EmbeddedFiles").cloned() {
+                if let Ok(Object::Dictionary(embedded)) =
+                    target.ensure_resolved_object(embedded_obj)
+                {
+                    for key in [b"Names".as_slice(), b"Kids".as_slice()] {
+                        if let Ok(Object::Reference(arr_id)) = embedded.get(key) {
+                            let arr_id = *arr_id;
+                            let _ = target.ensure_object(arr_id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn open_targeted_append_base<S: ByteSource, T>(
     bytes: S,
     len: u64,
@@ -174,6 +218,7 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
             check_indexed_page_count(&target.document)?;
             let mut seeds = Vec::new();
             let mut names = None;
+            let mut load_named_dests = include_bookmarks;
             if let Ok(catalog) = target.document.catalog_mut() {
                 // This is the private in-memory projection, not the source PDF.
                 // Drop the edge before seeding the loader or reading the report.
@@ -183,7 +228,9 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
                     // array consults the document's named link destinations.
                     if matches!(catalog.get(b"OpenAction"), Err(_) | Ok(Object::Array(_))) {
                         catalog.remove(b"Dests");
-                        catalog.remove(b"Names");
+                        load_named_dests = false;
+                    } else {
+                        load_named_dests = true;
                     }
                 }
                 for key in [
@@ -196,10 +243,13 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
                         collect_object_references(value, &mut seeds);
                     }
                 }
-                names = catalog.get(b"Names").ok().cloned();
+                if load_named_dests {
+                    names = catalog.get(b"Names").ok().cloned();
+                }
             }
-            // Only what the XFA notice reads; a form that fails to load gets no notice.
+            // Only what the XFA notice and Extract options read; damaged extras stay quiet.
             let _ = load_xfa_form_hints(&mut target);
+            load_catalog_extras_shallow(&mut target);
             if let Some(names) = names {
                 if let Object::Dictionary(names) = target.ensure_resolved_object(names)? {
                     if let Ok(dests) = names.get(b"Dests") {
