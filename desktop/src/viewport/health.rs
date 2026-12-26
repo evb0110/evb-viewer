@@ -415,6 +415,8 @@ impl Viewer {
         let Some(document) = self.document.as_mut() else {
             return;
         };
+        self.multiplied.clear();
+        self.label_pictures.clear();
         if document.tiles.len() == 0 && document.tiles.draining() == 0 {
             // Holding nothing, it still gives up its share of the split.
             if self.ledger.set_hidden(true) {

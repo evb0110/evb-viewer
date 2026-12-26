@@ -516,6 +516,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// With a second clock a slow computer would end a gesture that its frames still follow.
+    #[gpui::test]
+    fn a_gesture_and_its_frames_share_one_clock(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("quiet-clock", cx);
+        view.update(cx, |viewer, cx| {
+            book(viewer, 600, &mut 1000, cx);
+            wheel(viewer, 20.0, cx);
+            assert!(viewer.wheel.motion(cx.background_executor().now()).moving);
+            let pinch = gpui::PinchEvent {
+                delta: 0.1,
+                ..Default::default()
+            };
+            viewer.on_pinch(&pinch, cx);
+            next(viewer, cx);
+            assert!(viewer.zoom_settles.is_some(), "the fingers may go on");
+        });
+        cx.executor().advance_clock(Duration::from_millis(250));
+        view.update(cx, |viewer, cx| {
+            assert!(
+                !viewer.wheel.motion(cx.background_executor().now()).moving,
+                "the gesture has ended"
+            );
+            next(viewer, cx);
+            assert!(viewer.zoom_settles.is_none(), "the zoom has ended");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn ready_pages_jumps_and_a_late_page_at_reading_speed_stay_as_they_are(
         cx: &mut TestAppContext,
@@ -729,7 +757,7 @@ mod tests {
             // Put the quiet strip up as if after a fast fling, then stop on a cold page.
             viewer.quiet.on = true;
             viewer.quiet.fast = false;
-            viewer.quiet.moved = Some(Instant::now());
+            viewer.quiet.moved = Some(cx.background_executor().now());
             viewer.jump(10);
             let area = viewer.page_hitbox.as_ref().unwrap().bounds;
             viewer.prepare(area, 1.0, false, cx);

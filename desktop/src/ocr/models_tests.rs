@@ -1083,3 +1083,30 @@ fn ocr_p10_repair_real_pinned_model_and_recognize_generated_pdf() {
         "{text}"
     );
 }
+
+#[test]
+fn disk_write_full_maps_to_non_retryable_disk_full_not_download_failed() {
+    let full = disk_error("eng", &io::Error::from(io::ErrorKind::StorageFull));
+    assert_eq!((full.code.as_str(), full.retryable), ("DISK_FULL", false));
+    let quota = disk_error("eng", &io::Error::from(io::ErrorKind::QuotaExceeded));
+    assert_eq!((quota.code.as_str(), quota.retryable), ("DISK_FULL", false));
+    let denied = disk_error("eng", &io::Error::from(io::ErrorKind::PermissionDenied));
+    assert_eq!(
+        (denied.code.as_str(), denied.retryable),
+        ("DOWNLOAD_FAILED", true)
+    );
+}
+
+#[test]
+fn model_download_creates_missing_folder_and_relies_on_os_write_not_precheck_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let models_dir = dir.path().join("nested").join("tessdata");
+    let body = traineddata(43);
+    let server = serve(200, vec![Reply::Body(body.clone())]);
+    let store = models(&models_dir, &server.url, &body);
+
+    assert_eq!(ensure(&store, "eng").0, Ok(()));
+    assert_eq!(server.gets.load(Ordering::SeqCst), 1);
+    assert_eq!(fs::read(store.path("eng")).unwrap(), body);
+    assert!(leftovers(&models_dir).is_empty());
+}
