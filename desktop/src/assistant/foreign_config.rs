@@ -496,7 +496,7 @@ pub fn update_file<R>(
         if let Some(old) = &expected {
             #[cfg(windows)]
             {
-                if !windows::install(&target, old, &stage, current)? {
+                if !windows::install(&target, old, &stage, &bytes, current)? {
                     continue;
                 }
                 stage.ours = false;

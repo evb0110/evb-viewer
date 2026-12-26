@@ -101,8 +101,10 @@ pub(super) fn install(
     target: &Path,
     old: &Snapshot,
     stage: &Stage,
+    bytes: &[u8],
     current: impl Fn() -> Result<bool, Error>,
 ) -> Result<bool, Error> {
+    let expected_rights = rights(&old.file, target)?;
     let backup = backup_path(target, old.stat, &fsio::random_hex(8));
     let destination = fsio::wide(target)?;
     let replacement = fsio::wide(&stage.path)?;
@@ -146,11 +148,17 @@ pub(super) fn install(
     }
     // A successful call installs the replacement's file ID. Recheck before
     // every deletion attempt, including a retry after a sharing violation.
+    #[cfg(test)]
+    crate::store::drill::point("config-before-discard").unwrap();
     fsio::retry_windows(|| {
-        let installed = witness::stat(&open(target, false)?)?;
-        if installed.dev != stage.id.dev
-            || installed.ino != stage.id.ino
-            || !matches!(same_rights(target, &backup), Ok(true))
+        let Ok(Some(installed)) = snapshot(target) else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        if installed.bytes != bytes
+            || !stage.owns(&installed.file)?
+            || rights(&installed.file, target)? != expected_rights
+            || rights(&old.file, &backup)? != expected_rights
+            || !same_file(&installed.file, target)?
             || !matches!(old.matches(&backup, true), Ok(true))
         {
             return Err(io::ErrorKind::InvalidData.into());
@@ -187,6 +195,42 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"draft");
         update_file(&target, |_| Ok(Edit::Keep(()))).unwrap();
         assert_eq!(fs::read(dir.path().join(name)).unwrap(), b"second");
+    }
+
+    #[test]
+    fn windows_keeps_the_backup_if_the_installed_file_changes_before_discard() {
+        for change in ["truncate", "link", "rights"] {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("config.toml");
+            fs::write(&target, "original").unwrap();
+            let original = fs::metadata(&target).unwrap().permissions();
+            let editor = target.clone();
+            crate::store::drill::testing::on("config-before-discard", move || match change {
+                "truncate" => fs::write(&editor, ""),
+                "link" => fs::hard_link(&editor, editor.with_extension("link")),
+                _ => {
+                    let mut permissions = fs::metadata(&editor)?.permissions();
+                    permissions.set_readonly(true);
+                    fs::set_permissions(&editor, permissions)
+                }
+            });
+            let result = update_file(&target, |_| {
+                Ok(Edit::Write {
+                    bytes: b"draft".to_vec(),
+                    output: (),
+                })
+            });
+            crate::store::drill::testing::clear();
+            fs::set_permissions(&target, original).unwrap();
+            let Err(Error::Conflict(name)) = result else {
+                panic!("{change}: {result:?}")
+            };
+            assert_eq!(fs::read(dir.path().join(name)).unwrap(), b"original");
+            assert_eq!(
+                fs::read_to_string(target).unwrap(),
+                if change == "truncate" { "" } else { "draft" }
+            );
+        }
     }
 
     #[test]
