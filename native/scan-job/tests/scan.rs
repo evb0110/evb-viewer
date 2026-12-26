@@ -848,11 +848,13 @@ fn b1_mediabox_fallback_render_preserves_right_leaf_and_keeps_cropbox_clipped(
                 "pageOverrides": {}
             }),
             preview: Some(1),
+            review: Some(serde_json::json!({"layoutDetectionComplete": false})),
             ..Default::default()
         },
     )?
     .preview
     .unwrap();
+    assert_eq!(crop_only_preview["pageMetadata"]["sourceBoxPending"], true);
     let crop_raw_w = crop_only_preview["rawWidthPx"].as_u64().unwrap();
     let crop_raw_h = crop_only_preview["rawHeightPx"].as_u64().unwrap();
     assert!(
@@ -888,6 +890,7 @@ fn b1_mediabox_fallback_render_preserves_right_leaf_and_keeps_cropbox_clipped(
     )?
     .preview
     .unwrap();
+    assert!(base_preview["pageMetadata"]["sourceBoxPending"].is_null());
     let preview_blob = host.scratch("output")?.unwrap();
     let raw_len = base_preview["rawLength"].as_u64().unwrap() as usize;
     let left_len = base_preview["outputs"][0]["length"].as_u64().unwrap() as usize;
