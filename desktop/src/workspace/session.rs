@@ -2311,11 +2311,7 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
     // Drafts that were not written may be missing only where the reader chose Don't Save.
     let settled = preserved.unwritten.iter().all(|document| {
         let document = document.read(cx);
-        document.edits.as_ref().is_some_and(|edits| {
-            restarting
-                .answers
-                .covers_document(document.key, edits.generation())
-        })
+        document.discard_confirmed(&restarting.answers)
     });
     if !settled {
         fail_restarting(restarting, cx);

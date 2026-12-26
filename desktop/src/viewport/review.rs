@@ -1,8 +1,7 @@
 //! The text review panel (A25, `toggle-text-review`), after Electron's `WorkspaceTextReview.vue`: the
 //! current page's text beside the page, one editable paragraph per paragraph of its regions and table
 //! cells. Edits are a draft of the document's for copying and DOCX; word-for-word corrections can be
-//! applied to the OCR layer, as one undoable change of the document. Closing the document discards
-//! drafts that were not applied.
+//! applied to the OCR layer as one undoable change. Unapplied work stays in the document draft.
 //!
 //! Its tools are reachable by pointer and keyboard (Left/Right across the header tools when the
 //! panel owns focus, Tab/Shift+Tab between paragraphs, Escape clearing active paragraph or returning
@@ -578,9 +577,10 @@ impl Viewer {
     /// Whether this view's shown PDF has not yet followed the shared document's current bytes.
     fn review_view_stale(&self, cx: &App) -> bool {
         self.reopening()
-            || self
-                .shared()
-                .is_some_and(|shared| self.shown_generation() != shared.read(cx).generation)
+            || self.shared().is_some_and(|shared| {
+                let doc = shared.read(cx);
+                self.shown_generation() != doc.generation || doc.paging || doc.correcting
+            })
     }
 
     /// Reads the page again when the page shown, the document's bytes or its file changed.
@@ -957,11 +957,7 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return;
         };
-        shared.update(cx, |document, _| {
-            let mut draft = document.review.get(page);
-            change(&mut draft);
-            document.review.put(page, draft);
-        });
+        shared.update(cx, |document, cx| document.edit_review(page, change, cx));
         self.sync_direction_select(cx);
         cx.notify();
     }
@@ -1220,9 +1216,9 @@ impl Viewer {
         let Some(correction) = correction else {
             return;
         };
-        let Some(task) =
-            shared.update(cx, |document, cx| document.apply_correction(correction, cx))
-        else {
+        let Some(task) = shared.update(cx, |document, cx| {
+            document.apply_correction((*page).clone(), correction, cx)
+        }) else {
             return;
         };
         self.begin_review_apply(cx);
@@ -3226,6 +3222,42 @@ pub(super) mod tests {
             Some(Content::Ready { fields, .. }) => fields.clone(),
             _ => panic!("expected review state to be Ready"),
         }
+    }
+
+    #[gpui::test]
+    fn only_the_last_view_asks_about_unapplied_text(cx: &mut TestAppContext) {
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let (root, view, cx) = tab::tests::editable_tab("review-close", cx);
+        let page = seeded_paragraphs_page(&["A word"]);
+        view.update_in(cx, |viewer, window, cx| {
+            open_seeded_review(viewer, page.clone(), cx);
+            viewer.review_edit(&page, cx, |draft| {
+                draft.edit(0, "A correction".into(), Choice::Rtl)
+            });
+            let answers = Confirmations::default();
+            assert_eq!(
+                viewer.may_close(Scope::Tab, true, &answers, window, cx),
+                Decision::Ready
+            );
+            assert_eq!(
+                viewer.may_close(Scope::Tab, false, &answers, window, cx),
+                Decision::Prompted
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.update_in(cx, |viewer, window, cx| {
+            assert_eq!(
+                viewer.review_draft(&page, cx).paragraphs[0].text,
+                "A correction"
+            );
+            viewer.review_edit(&page, cx, |draft| draft.step(true));
+            assert_eq!(
+                viewer.may_close(Scope::Quit, false, &Confirmations::default(), window, cx),
+                Decision::Ready
+            );
+        });
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[gpui::test]

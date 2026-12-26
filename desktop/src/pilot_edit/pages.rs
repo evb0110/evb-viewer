@@ -137,6 +137,7 @@ impl PageOp {
 
 /// A page operation frozen on the UI thread; `run` does the work on a worker.
 pub struct PageTicket {
+    pub(crate) review: crate::ocr::review::Drafts,
     op: PageOp,
     source: PathBuf,
     revision: String,
@@ -256,6 +257,7 @@ impl PilotEdit {
         let (deleted, written): (Vec<Entity>, Vec<Entity>) =
             plan.expected.into_iter().partition(|entity| entity.deleted);
         Ok(PageTicket {
+            review: Default::default(),
             count: pages.len() as u32,
             op,
             source: self.source.clone(),
@@ -637,7 +639,8 @@ impl PageTicket {
             metadata,
             pages,
             mut kept,
-            ..
+            mut review,
+            generation,
         } = self;
         let stopped = || stop.stopped();
         let going = || match stopped() {
@@ -756,6 +759,17 @@ impl PageTicket {
         let read_metadata = super::metadata::read_cancellable(&output, predicted, stop)?;
         input.check()?;
         drop(input);
+        // PDF edits went into the output. Carry the separate review draft to its
+        // new ordinals in the same commit, before the UI can schedule another write.
+        review.moved(Some(&map), None);
+        let drafts = super::recovery::record_with_review(
+            None,
+            &review,
+            generation + 1,
+            directory.id(),
+            directory.snapshot().next,
+        )
+        .map_or(DraftsAfter::Clear, DraftsAfter::Replace);
         let mutation = Mutation {
             change: Change::Rewrite {
                 source: Source::Path(&output),
@@ -763,8 +777,7 @@ impl PageTicket {
                 open_only: false,
                 destination: None,
             },
-            // Every edit is in the new bytes; a note being written stops a page operation earlier.
-            drafts: DraftsAfter::Clear,
+            drafts,
             // Page numbers and geometry change: search and selection read the text afresh.
             inherit_text_identity: false,
         };

@@ -407,6 +407,61 @@ fn a_picture_being_placed_comes_back_where_it_was(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn unapplied_text_survives_a_crash_only_on_its_original_page(cx: &mut TestAppContext) {
+    use crate::ocr::{catalog, layout, review::Choice};
+    let root = crate::store::testing::scratch("review-crash");
+    let disk = Disk::open(&root, cx);
+    let line = layout::Line {
+        block: 0,
+        text: "Hello world".into(),
+        left: 12.,
+        right: 180.,
+        baseline: 210.,
+        size: 12.,
+        role: None,
+        heading_level: None,
+        paragraph_break: None,
+        table_cell: None,
+    };
+    let catalog::Read::Page(page) = catalog::from_evb_ocr_lines(1, &[line]) else {
+        panic!("expected readable text");
+    };
+    cx.update(|cx| {
+        let seed = disk.seed("Book.pdf", None, cx);
+        let shared = seed.tab.shared.clone().unwrap();
+        window::open(disk.options.clone(), vec![seed], None, cx);
+        shared.update(cx, |doc, cx| {
+            doc.edit_review(
+                &page,
+                |draft| draft.edit(0, "Hello שלום".into(), Choice::Rtl),
+                cx,
+            );
+        });
+    });
+    disk.settle(cx);
+    end(cx);
+    disk.restore(cx);
+    cx.read(|cx| {
+        let tabs = workspaces(cx)[0].read(cx).unwrap().agent_tabs().1;
+        let doc = tabs[0].3.read(cx).shared().unwrap().read(cx);
+        let draft = doc.review.applicable(&page).expect("recovered text");
+        assert_eq!(draft.paragraphs[0].text, "Hello שלום");
+        assert_eq!(draft.paragraphs[0].direction, Choice::Rtl);
+        assert!(doc.unsaved());
+        assert!(!doc.dirty(), "recovery must not apply the draft to the PDF");
+        let mut other = page.clone();
+        other.digest.push('x');
+        assert!(doc.review.applicable(&other).is_none());
+        other = page.clone();
+        other.word_map = None;
+        assert!(doc.review.applicable(&other).is_none());
+    });
+    assert_eq!(std::fs::read(root.join("Book.pdf")).unwrap(), b"%PDF-1.4\n");
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// #3235: the reader emptied a restyled label. The style is kept through two crashes, and the label
 /// alone does not make its file unsaved.
 #[gpui::test]

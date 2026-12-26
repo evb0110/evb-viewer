@@ -169,6 +169,10 @@ impl StepTicket {
         self.edits.shares_store(edits) && self.edits.generation == edits.generation
     }
 
+    pub(crate) fn set_review(&mut self, review: crate::ocr::review::Drafts) {
+        self.edits.review = review;
+    }
+
     pub fn run(self) -> StepDone {
         StepDone {
             direction: self.direction,
@@ -219,6 +223,21 @@ impl StepTicket {
         {
             return Err(unavailable());
         }
+        // M18: the views follow the pages back, or forward again. File entries without a page map
+        // (OCR, Text Review Apply) keep the page order intact.
+        let change = match &checkpoint.pages {
+            Some(map) => {
+                let map = match direction {
+                    Direction::Undo => Arc::new(map.invert()),
+                    Direction::Redo => map.clone(),
+                };
+                PageChange::Moved(map, Some(checkpoint.key()))
+            }
+            None => PageChange::SameOrder,
+        };
+        if let PageChange::Moved(map, key) = &change {
+            edits.review.moved(Some(map), *key);
+        }
         // The edits these bytes lack, whatever the published file holds of them.
         let drafts = recovery::encode(&edits, &NoteDrafts::new(), document.id(), revision)?
             .map_or(DraftsAfter::Clear, DraftsAfter::Replace);
@@ -235,18 +254,7 @@ impl StepTicket {
         // The side left outlives the store's change of current revision.
         shared.keep_revisions(document, edits.history.file_revisions());
         Ok(Stepped {
-            // M18: the views follow the pages back, or forward again. File entries without a page map
-            // (OCR, Text Review Apply) keep the page order intact.
-            change: match &checkpoint.pages {
-                Some(map) => {
-                    let map = match direction {
-                        Direction::Undo => Arc::new(map.invert()),
-                        Direction::Redo => map.clone(),
-                    };
-                    PageChange::Moved(map, Some(checkpoint.key()))
-                }
-                None => PageChange::SameOrder,
-            },
+            change,
             unpublished: document.snapshot().needs_publication(),
         })
     }

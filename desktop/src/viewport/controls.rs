@@ -1062,6 +1062,12 @@ impl Viewer {
             self.dismiss(window, cx);
         }
         let changes = Changes {
+            review: self.shared().filter(|_| !survives).and_then(|shared| {
+                let document = shared.read(cx);
+                let generation = document.review.pending()?;
+                (scope != Scope::UpdateRestart || !document.unsaved_work_proven())
+                    .then_some((document.key, generation))
+            }),
             scan: self.shared().filter(|_| !survives).and_then(|shared| {
                 let document = shared.read(cx);
                 document
@@ -1097,6 +1103,7 @@ impl Viewer {
         // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
         if self.is_managed_board(cx)
             && changes.document.is_some()
+            && changes.review.is_none()
             && changes.scan.is_none()
             && changes.note.is_none()
             && changes.jobs.is_empty()
@@ -2890,7 +2897,9 @@ impl Viewer {
                 let close = if changes.without_save() { 1 } else { 2 };
                 if index == 1 && close != 1 && current {
                     // Save, then close: commit any open note draft first, then save before closing.
-                    let (scope, changes) = (*scope, changes.clone());
+                    let (scope, mut changes) = (*scope, changes.clone());
+                    // Saving the PDF never confirms discarding its separate review draft.
+                    changes.review = None;
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);
                     }

@@ -3786,11 +3786,7 @@ impl WorkspaceWindow {
             };
             let (confirmed, requires_save_as) = {
                 let doc = shared.read(cx);
-                let confirmed = doc
-                    .edits
-                    .as_ref()
-                    .filter(|edits| edits.dirty())
-                    .is_some_and(|edits| answers.covers_document(doc.key, edits.generation()));
+                let confirmed = doc.discard_confirmed(answers);
                 (confirmed, doc.requires_save_as)
             };
             if !confirmed {
@@ -3830,15 +3826,13 @@ impl WorkspaceWindow {
             };
             let should_retire = {
                 let doc = shared.read(cx);
-                let doc_confirmed = doc
-                    .edits
-                    .as_ref()
-                    .filter(|edits| edits.dirty())
-                    .is_some_and(|edits| answers.covers_document(doc.key, edits.generation()));
+                let doc_confirmed = doc.discard_confirmed(answers);
                 // The directory holds the edits and the notes together: a note nobody was asked
                 // about keeps it.
                 let kept_note = (note.is_some() && !note_confirmed) || doc.has_open_note();
-                !kept_note && (doc_confirmed || (note_confirmed && !doc.dirty()))
+                !kept_note
+                    && (doc_confirmed
+                        || (note_confirmed && !doc.dirty() && doc.review.pending().is_none()))
             };
             if should_retire {
                 shared.update(cx, |doc, cx| doc.discard_for_restart(cx));

@@ -6,11 +6,14 @@
 //! place (same count, same spacing) can change the PDF; the engine replaces those words in the layer.
 use super::layout::{self, Direction, Kind, Layout, Region};
 use crate::history::pages::{PageMap, Slot};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// `DOCUMENT_TEXT_CATALOG` page, as the review reads it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Page {
     pub number: u32,
     pub text: String,
@@ -23,7 +26,7 @@ pub struct Page {
     pub digest: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Choice {
     Auto,
     Ltr,
@@ -732,39 +735,39 @@ const DELETED_DRAFTS_KEPT: usize = 32;
 
 #[derive(Clone, Debug)]
 struct StoredDraft {
-    source_digest: String,
-    source_text: String,
-    source_layout: Option<Layout>,
-    source_word_map: Option<layout::WordMap>,
+    source: Page,
     draft: Draft,
+    pending: bool,
 }
 
 impl StoredDraft {
-    fn new(page: &Page, draft: Draft) -> Self {
-        Self {
-            source_digest: page.digest.clone(),
-            source_text: page.text.clone(),
-            source_layout: page.layout.clone(),
-            source_word_map: page.word_map.clone(),
-            draft,
-        }
-    }
-
     fn matches(&self, page: &Page) -> bool {
-        self.source_digest == page.digest
-            && self.source_text == page.text
-            && self.source_layout == page.layout
-            && self.source_word_map == page.word_map
+        self.source.digest == page.digest
+            && self.source.text == page.text
+            && self.source.layout == page.layout
+            && self.source.word_map == page.word_map
     }
 }
+
+/// Only the original page and the reader's choices cross a restart. Derive region
+/// indices again instead of trusting stored indices or retaining a typing history.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SavedPage {
+    source: Page,
+    paragraphs: Vec<(String, Choice)>,
+}
+
+type Pages = BTreeMap<u32, Arc<StoredDraft>>;
 
 /// The document's review drafts, keyed by 1-based physical page ordinal so structural page moves
 /// follow their page rather than reusing an ordinal for another page.
 #[derive(Clone, Default)]
 pub struct Drafts {
-    pages: BTreeMap<u32, StoredDraft>,
-    deleted: Vec<(u64, BTreeMap<u32, StoredDraft>)>,
-    unmapped: Vec<StoredDraft>,
+    pages: Pages,
+    deleted: Vec<(u64, Pages)>,
+    unmapped: Vec<Arc<StoredDraft>>,
+    generation: u64,
 }
 
 impl Drafts {
@@ -794,14 +797,83 @@ impl Drafts {
     }
 
     pub fn put(&mut self, page: &Page, draft: Draft) {
+        self.generation += 1;
+        self.pages.insert(
+            page.number,
+            Arc::new(StoredDraft {
+                source: page.clone(),
+                pending: draft.changed(),
+                draft,
+            }),
+        );
+    }
+
+    pub fn pending(&self) -> Option<u64> {
         self.pages
-            .insert(page.number, StoredDraft::new(page, draft));
+            .values()
+            .any(|entry| entry.pending)
+            .then_some(self.generation)
+    }
+
+    pub(crate) fn page_indices(&self) -> impl Iterator<Item = u32> + '_ {
+        self.pages
+            .iter()
+            .filter(|(_, entry)| entry.pending)
+            .map(|(number, _)| number - 1)
+    }
+
+    pub(crate) fn records(&self) -> Vec<SavedPage> {
+        self.pages
+            .iter()
+            .filter(|(_, entry)| entry.pending)
+            .map(|(&number, entry)| SavedPage {
+                source: Page {
+                    number,
+                    ..entry.source.clone()
+                },
+                paragraphs: entry
+                    .draft
+                    .paragraphs
+                    .iter()
+                    .map(|p| (p.text.clone(), p.direction))
+                    .collect(),
+            })
+            .collect()
+    }
+
+    pub(crate) fn restore_page(&mut self, value: &Value) -> Option<()> {
+        let SavedPage { source, paragraphs } = SavedPage::deserialize(value).ok()?;
+        if source.number == 0 || self.pages.contains_key(&source.number) {
+            return None;
+        }
+        let mut draft = Draft::new(&source);
+        if draft.paragraphs.len() != paragraphs.len() {
+            return None;
+        }
+        for (paragraph, (text, direction)) in draft.paragraphs.iter_mut().zip(paragraphs) {
+            paragraph.text = text;
+            paragraph.direction = direction;
+        }
+        self.put(&source, draft);
+        Some(())
+    }
+
+    /// Apply has committed. Keep the old reading only to carry paragraph directions
+    /// when the updated page arrives. A linked view may already have a newer draft.
+    pub fn applied(&mut self, page: &Page) {
+        if let Some(stored) = self.pages.get_mut(&page.number)
+            && stored.matches(page)
+        {
+            Arc::make_mut(stored).pending = false;
+            self.generation += 1;
+        }
     }
 
     /// Remaps pending drafts across a page-structure change or its Undo/Redo using the same page
     /// map and file checkpoint that Scan Cleanup receives. When the map is unknown, pending drafts
     /// are kept in memory without being applied to or exported for any page.
     pub fn moved(&mut self, map: Option<&PageMap>, checkpoint: Option<u64>) {
+        self.generation += 1;
         let Some(map) = map else {
             self.unmapped
                 .extend(std::mem::take(&mut self.pages).into_values());
@@ -863,9 +935,10 @@ impl Drafts {
     /// corrected text the new reading shows again come across.
     pub fn committed(&mut self, page: &Page, updated: Option<&Page>) {
         let previous = match self.pages.get(&page.number) {
-            Some(stored) if stored.matches(page) => {
-                self.pages.remove(&page.number).map(|s| s.draft)
-            }
+            Some(stored) if stored.matches(page) => self
+                .pages
+                .remove(&page.number)
+                .map(|s| Arc::unwrap_or_clone(s).draft),
             _ => None,
         };
         let (Some(previous), Some(updated)) = (previous, updated) else {
@@ -887,8 +960,14 @@ impl Drafts {
                 paragraph.direction = edited.direction;
             }
         }
-        self.pages
-            .insert(updated.number, StoredDraft::new(updated, next));
+        self.pages.insert(
+            updated.number,
+            Arc::new(StoredDraft {
+                source: updated.clone(),
+                draft: next,
+                pending: false,
+            }),
+        );
     }
 }
 

@@ -36,6 +36,53 @@ fn electron() -> Value {
 }
 
 #[test]
+fn a_review_draft_follows_its_page_and_keeps_other_work_when_one_entry_is_damaged() {
+    use crate::{
+        history::pages::PageMap,
+        ocr::review::{Choice, Draft, Page},
+    };
+    let mut edits = PilotEdit::new("book.pdf".into(), None);
+    let mut original = Page {
+        number: 1,
+        text: "first".into(),
+        incomplete: false,
+        layout: None,
+        word_map: None,
+        digest: "reading".into(),
+    };
+    let mut draft = Draft::new(&original);
+    draft.edit(0, "revised".into(), Choice::Auto);
+    edits.review.put(&original, draft);
+    edits
+        .review
+        .moved(Some(&PageMap::reorder(&[1, 0]).unwrap()), None);
+    let mut record = encode(&edits, &NoteDrafts::new(), "book", 2)
+        .unwrap()
+        .unwrap();
+    let read = |record: &Value| {
+        decode(record, &directory(), &manifest(), "tab", |_| Some(page(90))).unwrap()
+    };
+    let clean = read(&record);
+    assert!(!clean.unread);
+    assert!(clean.review.applicable(&original).is_none());
+    original.number = 2;
+    assert_eq!(clean.review.get(&original).paragraphs[0].text, "revised");
+    record["annotationRecovery"]["payload"]["textReview"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"source":null}));
+    let partial = read(&record);
+    assert!(partial.unread);
+    assert_eq!(partial.review.get(&original).paragraphs[0].text, "revised");
+    edits.review.applied(&original);
+    assert!(
+        encode(&edits, &NoteDrafts::new(), "book", 2)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn rotated_crop_round_trips_in_pdf_user_space() {
     for rotation in [0, 90, 180, 270] {
         let page = page(rotation);

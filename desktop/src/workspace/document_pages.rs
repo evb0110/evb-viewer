@@ -274,7 +274,8 @@ impl SharedDocument {
         let name = op.name();
         let revision = self.revision.clone();
         let edits = self.edits.as_mut().expect("checked above");
-        let ticket = edits.begin_pages(op, &revision, pages)?;
+        let mut ticket = edits.begin_pages(op, &revision, pages)?;
+        ticket.review = self.review.snapshot();
         edits.set_paging(true);
         self.paging = true;
         session::log(
@@ -333,7 +334,7 @@ impl SharedDocument {
     /// answers once the history holds the other side, or why nothing changed.
     pub fn run_step(
         &mut self,
-        ticket: StepTicket,
+        mut ticket: StepTicket,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<(), Error>>, Error> {
         let held = self.saving || self.paging || self.correcting || self.ocr.applying();
@@ -347,6 +348,7 @@ impl SharedDocument {
         edits.set_paging(true);
         self.paging = true;
         cx.notify();
+        ticket.set_review(self.review.snapshot());
         let task = cx.background_executor().spawn(async move { ticket.run() });
         Ok(cx.spawn(async move |this, cx| {
             let done = task.await;
