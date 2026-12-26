@@ -857,6 +857,68 @@ fn two_saves_after_restoring_and_keeping_on_a_share_without_file_ids() {
 }
 
 #[test]
+fn different_displaced_versions_get_distinct_names_without_file_ids() {
+    let fixture = Fixture::new("weak-numbered");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let hidden = publication::displaced_path(&book);
+    weak_link_volume();
+    let mut doc = fixture.open_from(&book);
+    for (version, edit, name) in [
+        (EXTERNAL, EDIT_A, "Book (original).pdf"),
+        (ORIGINAL, EDIT_B, "Book (original 2).pdf"),
+    ] {
+        fs::write(&hidden, version).unwrap();
+        append(&mut doc, edit);
+        assert_saved(&save(&mut doc));
+        assert!(!hidden.exists());
+        assert_eq!(fs::read(fixture.files.join(name)).unwrap(), version);
+    }
+    hooks::clear();
+    assert_eq!(
+        fs::read(fixture.files.join("Book (original).pdf")).unwrap(),
+        EXTERNAL
+    );
+    assert_eq!(fs::read(book).unwrap(), concat(&[ORIGINAL, EDIT_A, EDIT_B]));
+}
+
+#[test]
+fn a_new_version_at_a_blocked_backup_unblocks_save() {
+    let fixture = Fixture::new("weak-unblocked");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let hidden = publication::displaced_path(&book);
+    weak_link_volume();
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    fs::write(&hidden, EXTERNAL).unwrap();
+    hooks::on("move-linked", || Err(io::Error::other(drill::Forced)));
+    assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
+    assert_eq!(doc.take_kept_originals()[0].kept, hidden);
+    hooks::clear();
+
+    let modified = fs::metadata(&hidden).unwrap().modified().unwrap();
+    fs::remove_file(&hidden).unwrap();
+    let changed = vec![b'x'; EXTERNAL.len()];
+    fs::write(&hidden, &changed).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&hidden)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    weak_link_volume();
+    assert_saved(&save(&mut doc));
+    hooks::clear();
+    assert!(!hidden.exists());
+    assert_eq!(
+        fs::read(fixture.files.join("Book (original).pdf")).unwrap(),
+        EXTERNAL
+    );
+    let next = fixture.files.join("Book (original 2).pdf");
+    assert_eq!(fs::read(&next).unwrap(), changed);
+    assert_eq!(doc.take_kept_originals()[0].kept, next);
+}
+
+#[test]
 fn a_changed_link_source_blocks_save_without_making_another_copy() {
     let fixture = Fixture::new("weak-source-changed");
     let book = fixture.file("Book.pdf", ORIGINAL);
@@ -878,11 +940,12 @@ fn a_changed_link_source_blocks_save_without_making_another_copy() {
     });
     assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
     let names = fixture.beside();
-    assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
-    assert_eq!(fixture.beside(), names);
     let notices = doc.take_kept_originals();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].kept, hidden);
+    assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
+    assert_eq!(fixture.beside(), names);
+    assert!(doc.take_kept_originals().is_empty());
     assert_eq!(fs::read(hidden).unwrap(), changed);
     assert_eq!(
         fs::read(fixture.files.join("Book (original).pdf")).unwrap(),

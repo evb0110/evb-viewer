@@ -13,6 +13,7 @@ use super::replace::{self, PathState, Target};
 use super::{StoreError, access, attributes, drill, fsio, witness};
 use crate::bounded_json::is_place;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -471,9 +472,13 @@ fn keep_beside(
         if found.is_ok() {
             match fsio::is_proved_same_file(&kept, source) {
                 Ok(true) => fsio::remove_file(source)?,
-                // A failed unlink can leave both names with different bytes.
-                // Neither name is ours to remove or duplicate on a retry.
-                _ if fsio::lacks_identity(source) => return Ok(source.to_owned()),
+                // A staging retry after a failed flush may see the link we just made.
+                // Matching bytes alone allow neither unlink nor claiming this name.
+                Err(error)
+                    if retained_sources.is_some() && error.kind() == io::ErrorKind::Unsupported =>
+                {
+                    return Ok(source.to_owned());
+                }
                 _ => continue,
             }
         } else if let Some(retained) = retained_sources {
@@ -785,12 +790,21 @@ pub fn publish(
     original: Option<&Original>,
     journal: Journal<'_>,
     kept_originals: &mut Vec<PathBuf>,
+    blocked: &mut BTreeMap<PathBuf, String>,
 ) -> Result<Outcome, StoreError> {
     let _lock = lease::lock_destination(destination);
     let approved = Original::of_version(expected.version());
     let original = original.or(approved.as_ref());
     // Another document may have left it, or a Save reported as failed: it is not this Save's to remove.
     let displaced = displaced_path(destination);
+    // A previous keep installed a link but could not remove its source. Only
+    // that obstruction warrants another Save As without another copy or notice.
+    if let Some(content) = blocked.get(&displaced) {
+        if fsio::regular_file(&displaced)? && witness::holds(&displaced, content)? {
+            return Err(StoreError::NameTaken);
+        }
+        blocked.remove(&displaced);
+    }
     if matches!(expected, Expected::Missing)
         && replace::inspect(destination) == PathState::Missing
         && replace::inspect(&displaced) == PathState::File
@@ -802,6 +816,12 @@ pub fn publish(
     }
     // A retained name is still occupied. Never reuse it as this Save's backup.
     if kept_originals.contains(&displaced) {
+        if fsio::regular_file(&displaced).unwrap_or(false)
+            && let Ok(Some((content, _))) =
+                witness::read_approved(&displaced, witness::content_of_file)
+        {
+            blocked.insert(displaced, content);
+        }
         return Err(StoreError::NameTaken);
     }
     fsio::assert_no_symlink(destination)?;

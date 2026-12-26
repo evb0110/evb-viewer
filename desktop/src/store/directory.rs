@@ -252,6 +252,8 @@ pub struct DocumentDirectory {
     protected: Option<Protected>,
     /// Pairs of `(destination, kept_path)` produced when settling interrupted publishes (ED-24).
     kept_originals: Vec<KeptOriginal>,
+    /// Content of each retained backup that blocked Save, even after its notice was read.
+    blocked_backups: BTreeMap<PathBuf, String>,
     /// What the last Save left written of the work done meanwhile, until drafts replace it.
     meanwhile: Option<Meanwhile>,
     opening: Option<OpeningDrafts>,
@@ -300,6 +302,7 @@ impl DocumentDirectory {
             retained: BTreeSet::new(),
             leases: Leases::default(),
             kept_originals: Vec::new(),
+            blocked_backups: BTreeMap::new(),
             meanwhile: None,
             opening: None,
             running: None,
@@ -1852,6 +1855,7 @@ impl DocumentDirectory {
         let source_path = self.dir.join(&current.file);
         let destination_text = destination.to_string_lossy().into_owned();
         let mut kept_originals = Vec::new();
+        let mut blocked = std::mem::take(&mut self.blocked_backups);
         let published = {
             let this = RefCell::new(&mut *self);
             let record = |next: PendingPublish, revision: Revision| -> Result<(), StoreError> {
@@ -1919,8 +1923,10 @@ impl DocumentDirectory {
                     },
                 },
                 &mut kept_originals,
+                &mut blocked,
             )
         };
+        self.blocked_backups = blocked;
         for kept in kept_originals {
             let notice = KeptOriginal::new(&destination, kept, KeptCause::FailedSave);
             if !self.kept_originals.contains(&notice) {
