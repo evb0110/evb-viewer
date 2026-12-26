@@ -350,7 +350,7 @@ fn a_recovery_record_cannot_adopt_an_unrelated_staging_file_as_the_original() {
     let mut kept = Vec::new();
     assert!(
         files[0]
-            .settle(&Looks::default(), Reached::Cut, &mut kept)
+            .settle(&Looks::default(), Reached::Cut, &mut kept, None)
             .is_err()
     );
     assert!(kept.is_empty());
@@ -641,7 +641,7 @@ fn a_reservation_alone_cannot_discard_bytes_written_into_it() {
     let b = Batch::new();
     let file = Entry::reserve(b.select("one.png")).unwrap();
     fs::write(&file.temp, b"other").unwrap();
-    file.settle(&Looks::default(), Reached::Cut, &mut Vec::new())
+    file.settle(&Looks::default(), Reached::Cut, &mut Vec::new(), None)
         .unwrap();
     assert_eq!(fs::read(file.temp).unwrap(), b"other");
 }
@@ -982,6 +982,41 @@ fn a_failed_flush_of_the_output_directory_keeps_the_record() {
     settled(&batch.store);
     assert!(!folder.exists());
     assert_original_beside(&batch);
+}
+
+#[test]
+fn recovery_never_falls_back_to_plain_rename_at_either_visible_name() {
+    for beside in [false, true] {
+        let (batch, files, folder) = abandoned();
+        let target = &files[0].target;
+        let candidate = if beside {
+            batch.path("one (original).png")
+        } else {
+            fs::remove_file(target).unwrap();
+            target.clone()
+        };
+        let competing = candidate.clone();
+        let mut target_taken = beside;
+        testing::on("move-exclusive-rename", move || {
+            if std::mem::take(&mut target_taken) {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            if !competing.exists() {
+                fs::write(&competing, b"another writer")?;
+            }
+            Err(io::ErrorKind::Unsupported.into())
+        });
+        testing::on("move-hard-link", || Err(io::ErrorKind::Unsupported.into()));
+        let failed = recover([batch.store.as_path()]);
+        testing::clear();
+        assert_eq!(failed.problems.len(), 1);
+        assert!(folder.join(PLAN).exists());
+        assert_eq!(fs::read(&files[0].backup).unwrap(), b"old one.png");
+        assert_eq!(fs::read(&candidate).unwrap(), b"another writer");
+        let kept = settled(&batch.store);
+        assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
+        assert_eq!(fs::read(&candidate).unwrap(), b"another writer");
+    }
 }
 
 /// A child that another thread forks shares the open files until its exec, and with them the lock.
@@ -2009,7 +2044,7 @@ fn an_approved_file_changed_without_a_trace_is_kept_and_named() {
                 serde_json::from_slice(&fs::read(journal.path().join(PLAN)).unwrap()).unwrap();
             let mut kept = Vec::new();
             read[0]
-                .settle(&Looks::default(), Reached::Commit, &mut kept)
+                .settle(&Looks::default(), Reached::Commit, &mut kept, None)
                 .unwrap();
             assert_eq!(kept[0].copy, copy);
         } else {
@@ -2420,7 +2455,7 @@ fn a_staged_export_written_during_its_check_is_not_removed() {
     testing::on("content-read", move || fs::write(&temp, b"another length"));
     assert!(
         files[0]
-            .settle(&Looks::default(), Reached::Failure, &mut Vec::new())
+            .settle(&Looks::default(), Reached::Failure, &mut Vec::new(), None)
             .is_err()
     );
     testing::clear();
@@ -2506,7 +2541,7 @@ fn a_staged_export_changed_without_a_trace_is_not_removed() {
     change_unseen(&files[0].temp, b"other").unwrap();
     assert!(
         files[0]
-            .settle(&Looks::default(), Reached::Failure, &mut Vec::new())
+            .settle(&Looks::default(), Reached::Failure, &mut Vec::new(), None)
             .is_err()
     );
     assert_eq!(fs::read(&files[0].temp).unwrap(), b"other");

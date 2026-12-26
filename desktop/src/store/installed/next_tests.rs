@@ -1264,6 +1264,50 @@ fn a_cut_export_of_next_waits_while_next_can_still_change_its_file() {
     assert_eq!(cut.files(), cut.settled());
 }
 
+const RECOVER_EXPORT: &str = "EVB_RECOVER_EXPORT";
+
+#[test]
+fn recovering_export_child() {
+    if let Some(store) = std::env::var_os(RECOVER_EXPORT) {
+        recover([Path::new(&store)]);
+        panic!("the recovery did not stop");
+    }
+}
+
+fn interrupt_recovery(store: &Path, at: &str) {
+    kill_child_at(
+        "store::installed::next_tests::recovering_export_child",
+        RECOVER_EXPORT,
+        store,
+        at,
+    );
+}
+
+#[test]
+fn a_second_cut_after_keeping_the_original_preserves_both_files_and_the_notice() {
+    let pair = Pair::filled();
+    let out = pair.base.join("out");
+    let cut = Cut::new(out.clone(), &pair.root, "export-installed");
+    // The original will be the only file left that proves which drive this is.
+    fs::write(out.join("later"), b"other").unwrap();
+    fs::rename(out.join("later"), out.join("old.tif")).unwrap();
+    interrupt_recovery(&pair.root, "export-kept");
+    assert!(Cut::record(&pair.root).unwrap().exists());
+    let files = cut.files();
+    assert_eq!(files["old.tif"], "other");
+    assert_eq!(files["old (original).tif"], "old");
+    let exports = recover([pair.root.as_path()]);
+    assert!(exports.problems.is_empty(), "{exports:?}");
+    assert_eq!(exports.kept.len(), 1);
+    assert_eq!(
+        exports.kept[0].copy.file_name().unwrap(),
+        "old (original).tif"
+    );
+    exports.told();
+    assert!(Cut::record(&pair.root).is_none());
+    assert_eq!(cut.files(), files);
+}
+
 /// The drive still serves reads. Only the worker putting files back is stuck.
 #[cfg(unix)]
 #[test]

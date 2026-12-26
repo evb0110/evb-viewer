@@ -382,6 +382,21 @@ fn name_within(limit: usize, file_name: &str, suffix: &str) -> io::Result<String
 /// another file. A taken name that already is this file (a move a crash cut short) is used. Where the volume
 /// takes no name that long, the stem gives way: a name as long as that of `target` is one it takes.
 pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf> {
+    keep_beside(source, target, |kept, linked| {
+        if linked {
+            fsio::remove_on_drive(source)
+        } else {
+            fsio::move_to_missing(source, kept, false)
+        }
+    })
+}
+
+/// Chooses the same names for Save and export. A competing creation gets that name.
+pub(crate) fn keep_beside(
+    source: &Path,
+    target: &Path,
+    mut keep: impl FnMut(&Path, bool) -> io::Result<()>,
+) -> io::Result<PathBuf> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let mut limit = MAX_PATH_COMPONENT_BYTES;
     for copy in 1u32.. {
@@ -400,12 +415,11 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
         let taken = found.is_ok();
         // One that is not proved to be this file, also because it cannot be read, is another file.
         if !taken || fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
-            if taken {
-                fsio::remove_on_drive(source)?;
-            } else {
-                fsio::move_to_missing(source, &kept, false)?;
+            match keep(&kept, taken) {
+                Ok(()) => return Ok(kept),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
             }
-            return Ok(kept);
         }
     }
     unreachable!("the copy counter is unbounded")

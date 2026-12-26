@@ -440,6 +440,30 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
     }
 }
 
+/// Recovery must never replace a name taken since the last check, even on a share.
+pub(crate) fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    super::drill::testing::takes_name(target)?;
+    let renamed = super::drill::point("move-exclusive-rename")
+        .and_then(|()| retry_windows(|| rename_to_missing(source, target)));
+    match renamed {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {}
+        result => return result,
+    }
+    super::drill::point("move-hard-link")?;
+    retry_windows(|| {
+        super::reach::still_wanted()?;
+        fs::hard_link(source, target)
+    })?;
+    super::drill::point("move-linked")?;
+    if !is_proved_same_file(source, target)? {
+        return Err(super::replace::changed());
+    }
+    sync_dir(target.parent().ok_or_else(|| invalid("no parent"))?)?;
+    super::reach::still_wanted()?;
+    retry_windows(|| fs::remove_file(source))
+}
+
 /// `moveFileToMissingPath`: a hard link that refuses an existing entry, then the source's unlink, whose
 /// failure `keep_source_on_error` tolerates. Volumes refuse a hard link or an exclusive rename with many
 /// different errors, so any failure but an existing entry goes on to the next way. The last one, a plain

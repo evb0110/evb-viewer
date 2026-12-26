@@ -619,7 +619,13 @@ impl Entry {
     }
 
     /// Answers what was at the target. An export that failed is taken away from there.
-    fn settle(&self, looks: &Looks, reached: Reached, kept: &mut Vec<Kept>) -> io::Result<Found> {
+    fn settle(
+        &self,
+        looks: &Looks,
+        reached: Reached,
+        kept: &mut Vec<Kept>,
+        journal: Option<&Path>,
+    ) -> io::Result<Found> {
         let committed = reached == Reached::Commit;
         for path in [&self.temp, &self.target, &self.backup] {
             fsio::assert_no_symlink(path)?;
@@ -656,7 +662,7 @@ impl Entry {
                     || holds(&self.temp, self.approved.as_deref())
                     || self.is_export(&self.target)?)
             {
-                fsio::move_to_missing(&self.temp, &self.backup, false)?;
+                fsio::move_exclusive(&self.temp, &self.backup)?;
             } else {
                 return Err(replace::changed());
             }
@@ -696,11 +702,11 @@ impl Entry {
         if !committed && installed && can_undo {
             // Verify again after taking the name away, so even a replacement racing this
             // rollback survives. An intervening writer keeps the destination.
-            fsio::move_to_missing(&self.target, &self.temp, false)?;
+            fsio::move_exclusive(&self.target, &self.temp)?;
             if ours(&self.temp)? && self.is_export(&self.temp)? {
                 remove_hidden(&self.temp)?;
             } else {
-                restore(&self.temp, &self.target, false, kept)?;
+                restore(&self.temp, &self.target, false, kept, None)?;
             }
         }
         if self.backup.try_exists()? {
@@ -709,7 +715,7 @@ impl Entry {
             } else {
                 drill::point("export-restore")?;
                 let exported = reached != Reached::Failure && found == Found::Export;
-                restore(&self.backup, &self.target, exported, kept)?;
+                restore(&self.backup, &self.target, exported, kept, journal)?;
             }
         }
         fsio::sync_parent(&self.target);
@@ -723,20 +729,90 @@ fn remove_hidden(path: &Path) -> io::Result<()> {
     fs::remove_file(path)
 }
 
-fn restore(path: &Path, target: &Path, exported: bool, kept: &mut Vec<Kept>) -> io::Result<()> {
+fn restore(
+    path: &Path,
+    target: &Path,
+    exported: bool,
+    kept: &mut Vec<Kept>,
+    journal: Option<&Path>,
+) -> io::Result<()> {
     if fsio::is_proved_same_file(path, target).unwrap_or(false) {
         remove_hidden(path)?;
-    } else if let Err(error) = fsio::move_to_missing(path, target, false) {
+    } else if let Err(error) = fsio::move_exclusive(path, target) {
         if error.kind() != io::ErrorKind::AlreadyExists {
             return Err(error);
         }
+        let copy = publication::keep_beside(path, target, |copy, linked| {
+            reach::still_wanted()?;
+            let _lock = lease::lock_destination(copy)?;
+            if let Some(folder) = journal {
+                // Name the copy durably before moving the last proof of the original volume.
+                let fact = witness::path_fact(path)?.ok_or_else(replace::changed)?;
+                let proof = serde_json::to_vec(&(copy, fact))?;
+                fsio::write_atomic(&copy_record(folder, path), &proof)?;
+            }
+            if linked {
+                if !fsio::is_proved_same_file(path, copy)? {
+                    return Err(replace::changed());
+                }
+                fsio::sync_dir(copy.parent().ok_or_else(replace::changed)?)?;
+                remove_hidden(path)
+            } else {
+                fsio::move_exclusive(path, copy)
+            }
+        })?;
+        drill::point("export-kept")?;
         kept.push(Kept {
             target: target.to_owned(),
-            copy: publication::keep_original_beside(path, target)?,
+            copy,
             exported,
         });
     }
     Ok(())
+}
+
+fn copy_record(folder: &Path, backup: &Path) -> PathBuf {
+    folder.join(format!(
+        "kept{}",
+        backup.file_name().unwrap().to_string_lossy()
+    ))
+}
+
+/// A second cut can leave the visible copy as the only evidence of the volume. This record
+/// can only identify a file for the notice. It never authorizes a move or a deletion.
+fn previous_copies(folder: &Path, files: &[Entry]) -> io::Result<Vec<Kept>> {
+    let records = fsio::list(folder)?
+        .into_iter()
+        .filter(|name| name.starts_with("kept"))
+        .collect::<BTreeSet<_>>();
+    let mut kept = Vec::new();
+    if records.is_empty() {
+        return Ok(kept);
+    }
+    for file in files {
+        let record = copy_record(folder, &file.backup);
+        if !records.contains(record.file_name().unwrap().to_string_lossy().as_ref())
+            || file.backup.try_exists()?
+            || file.temp.try_exists()?
+        {
+            continue;
+        }
+        fsio::assert_no_symlink(&record)?;
+        let (copy, fact): (PathBuf, String) =
+            serde_json::from_reader(File::open(record)?.take(128 * 1024))?;
+        if copy.parent() != file.target.parent() || copy == file.target {
+            return Err(fsio::invalid("Invalid kept export path"));
+        }
+        fsio::assert_no_symlink(&copy)?;
+        if witness::path_fact(&copy)?.as_ref() == Some(&fact) {
+            kept.push(Kept {
+                target: file.target.clone(),
+                copy,
+                exported: file.is_export(&file.target).unwrap_or(false),
+            });
+        }
+    }
+    Ok(kept)
 }
 
 fn promote(
@@ -860,7 +936,7 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
         for group in groups(files) {
             let looks = Looks::at(&group);
             for file in group {
-                match file.settle(&looks, reached, &mut kept) {
+                match file.settle(&looks, reached, &mut kept, None) {
                     Ok(found) => is_replaced |= committed && found != Found::Export,
                     Err(_) => pending.push(file.target.clone()),
                 }
@@ -1308,6 +1384,14 @@ fn recover_one(
     }
     // Only the export's own files belong to us. A stranger in the folder stays.
     let _ = fs::remove_file(folder.join(COMMIT));
+    for name in fsio::list(folder).unwrap_or_default() {
+        if name
+            .strip_prefix("kept")
+            .is_some_and(replace::is_sibling_temp_name)
+        {
+            let _ = fs::remove_file(folder.join(name));
+        }
+    }
     scratch::release(lock);
     let _ = fs::remove_file(owner);
     let _ = fs::remove_dir(folder);
@@ -1397,15 +1481,22 @@ fn settle_record(
     for file in &files {
         check_target(&file.target, store).map_err(waits)?;
     }
-    let proven = proven_volume(&files).map_err(waits)?.ok_or_else(absent)?;
+    let mut kept = previous_copies(folder, &files).map_err(waits)?;
+    let proven = if kept.is_empty() {
+        proven_volume(&files)
+    } else {
+        volume(&files)
+    }
+    .map_err(waits)?
+    .ok_or_else(absent)?;
     // One file that waits does not hold up the others.
     let mut settled = Ok(());
-    let (mut found, mut kept) = (Vec::new(), Vec::new());
+    let mut found = Vec::new();
     for group in groups(&files) {
         let looks = Looks::at(&group);
         for file in group {
             match drill::point("export-settle")
-                .and_then(|()| file.settle(&looks, reached, &mut kept))
+                .and_then(|()| file.settle(&looks, reached, &mut kept, Some(folder)))
             {
                 Ok(state) => found.push(state),
                 Err(error) => settled = settled.and(Err(error)),
