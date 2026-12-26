@@ -210,6 +210,23 @@ pub(super) const SWATCHES: [&str; 9] = [
     "#ec4899",
 ];
 
+/// The text key of the name of an offered colour: a swatch above or a bookmark preset.
+/// Any other colour has no name and is shown by its code.
+pub(super) fn color_name(hex: &str) -> Option<&'static str> {
+    Some(match hex {
+        "#111827" | "#1f2937" => "annotationProperties.picker.colors.black",
+        "#ef4444" | "#b91c1c" => "annotationProperties.picker.colors.red",
+        "#f59e0b" | "#c2410c" => "annotationProperties.picker.colors.orange",
+        "#ffd400" => "annotationProperties.picker.colors.yellow",
+        "#22c55e" | "#047857" => "annotationProperties.picker.colors.green",
+        "#06b6d4" => "annotationProperties.picker.colors.cyan",
+        "#3b82f6" | "#1d4ed8" => "annotationProperties.picker.colors.blue",
+        "#8b5cf6" | "#7c3aed" => "annotationProperties.picker.colors.purple",
+        "#ec4899" => "annotationProperties.picker.colors.pink",
+        _ => return None,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BusyKind {
     /// A Save / Save As publish is running on a worker (`SharedDocument::saving` is true).
@@ -639,29 +656,7 @@ impl Viewer {
         }
         let tool = self.tool_in_hand(cx);
         if tool.is_none() && self.editor.selected().is_some() {
-            let Some((_, mut edits)) = self.edit_snapshot() else {
-                return false;
-            };
-            let applied = match edits.change_selection(
-                self.editor
-                    .selected
-                    .iter()
-                    .map(|id| (id.as_str(), AnnotationEdit::Color(color))),
-            ) {
-                Ok(true) => {
-                    self.commit_edits(edits, cx);
-                    self.record(json!({"event":"annotation-recolored","color":color}));
-                    true
-                }
-                Ok(false) => false,
-                Err(error) => {
-                    self.editor
-                        .feedback_error("errors.annotation.update", &error);
-                    false
-                }
-            };
-            cx.notify();
-            return applied;
+            return self.recolor_annotations(&self.editor.selected.clone(), color, cx);
         }
         match tool {
             Some(tool) => {
@@ -684,6 +679,40 @@ impl Viewer {
         }
         cx.notify();
         true
+    }
+
+    /// Recolour the given annotations, whichever tool is armed.
+    /// Returns whether the colour change was accepted.
+    pub(super) fn recolor_annotations(
+        &mut self,
+        ids: &[String],
+        color: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.editor_busy(cx) {
+            return false;
+        }
+        let Some((_, mut edits)) = self.edit_snapshot() else {
+            return false;
+        };
+        let applied = match edits.change_selection(
+            ids.iter()
+                .map(|id| (id.as_str(), AnnotationEdit::Color(color))),
+        ) {
+            Ok(true) => {
+                self.commit_edits(edits, cx);
+                self.record(json!({"event":"annotation-recolored","color":color}));
+                true
+            }
+            Ok(false) => false,
+            Err(error) => {
+                self.editor
+                    .feedback_error("errors.annotation.update", &error);
+                false
+            }
+        };
+        cx.notify();
+        applied
     }
 
     /// The edits after a change in this view: the shared document takes them, and every view shows them.
@@ -1515,9 +1544,14 @@ impl Viewer {
         !self.has_unsaved_note(cx)
     }
 
-    /// Escape cancels an inline label. The floating note window keeps changed text.
+    /// Escape closes the text box or the note window and keeps what was written there. A text box
+    /// left without text closes as it was before.
     pub(super) fn escape_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.editing_label().is_some() {
+        let emptied = self
+            .editor
+            .note_draft(cx)
+            .is_some_and(|note| !note.sticky_note() && note.text.trim().is_empty());
+        if emptied {
             self.cancel_note(window, cx);
         } else {
             self.finish_note(FinishNote::Leave, window, cx);

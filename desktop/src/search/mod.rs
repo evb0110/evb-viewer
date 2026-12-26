@@ -378,6 +378,16 @@ impl Pool {
         {
             return Ok(Search::attach(sender.clone()));
         }
+        // Non-ignored tests have no engine unless they stand in with `observe_requests`;
+        // spawning an unmanaged `evb-search` thread lets a late `Event::Failed` wake a
+        // GPUI `TestScheduler` after `end_test()` and abort via `Checked::drop`.
+        #[cfg(test)]
+        if engine.file_name() == Some(std::ffi::OsStr::new(engine::NO_TEST_ENGINE)) {
+            return Err(Error::new(
+                "engine",
+                "search engine is unavailable in non-ignored tests",
+            ));
+        }
         let (requests, inbox) = mpsc::channel();
         let index = Index {
             source,

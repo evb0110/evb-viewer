@@ -926,7 +926,7 @@ impl Viewer {
         self.delete_annotations(&self.editor.selected.clone(), cx);
     }
 
-    fn delete_annotations(&mut self, ids: &[String], cx: &mut Context<Self>) {
+    pub(super) fn delete_annotations(&mut self, ids: &[String], cx: &mut Context<Self>) {
         if self.editor.busy() {
             return;
         }

@@ -30,7 +30,7 @@ struct Request {
     dialog_parent: Option<DialogParent>,
     #[cfg(windows)]
     expected_sheets: Option<u32>,
-    #[cfg(windows)]
+    #[cfg(any(target_os = "linux", windows))]
     stop: crate::jobs::Stop,
 }
 
@@ -89,7 +89,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Request> {
         dialog_parent: None,
         #[cfg(windows)]
         expected_sheets: None,
-        #[cfg(windows)]
+        #[cfg(any(target_os = "linux", windows))]
         stop: crate::jobs::Stop::default(),
     };
     while let Some(flag) = args.next() {
@@ -146,7 +146,7 @@ pub(crate) fn deliver_prepared(
     title: PathBuf,
     printer: Option<String>,
     #[cfg(windows)] sheets: u32,
-    #[cfg(windows)] stop: crate::jobs::Stop,
+    #[cfg(any(target_os = "linux", windows))] stop: crate::jobs::Stop,
     #[cfg(any(target_os = "linux", windows))] parent: DialogParent,
 ) -> Result<serde_json::Value, Error> {
     let request = Request {
@@ -157,7 +157,7 @@ pub(crate) fn deliver_prepared(
         dialog_parent: Some(parent),
         #[cfg(windows)]
         expected_sheets: Some(sheets),
-        #[cfg(windows)]
+        #[cfg(any(target_os = "linux", windows))]
         stop,
     };
     handoff(path, &request)
@@ -231,51 +231,104 @@ mod platform {
 #[cfg(target_os = "linux")]
 mod platform {
     use super::Request;
-    use crate::engine::Error;
-    use futures_lite::{StreamExt, future::block_on};
+    use crate::{engine::Error, jobs::Stop};
+    use futures_lite::{StreamExt, future};
     use serde_json::{Value, json};
     use std::{
-        collections::HashMap, fs::File, num::NonZeroUsize, os::fd::AsFd, path::Path,
-        process::Command,
+        collections::HashMap,
+        fs::{self, File},
+        num::NonZeroUsize,
+        os::fd::AsFd,
+        path::Path,
+        process::{Child, Command, ExitStatus, Stdio},
+        time::{Duration, Instant},
     };
     use zbus::{
         Connection, DynamicType, Fd, MatchRule, MessageStream, OwnedVariant, Proxy, Variant,
         message,
     };
 
+    const PORTAL: &str = "org.freedesktop.portal.Desktop";
+    const POLL: Duration = Duration::from_millis(20);
+    /// `lp` only hands the file to the queue, but the queue can be on another computer.
+    const LP_LIMIT: Duration = Duration::from_secs(120);
+
+    fn cancelled() -> Error {
+        Error::new("cancelled", "the print job was cancelled")
+    }
+
+    async fn until_stopped(stop: &Stop) {
+        while !stop.stopped() {
+            async_io::Timer::after(POLL).await;
+        }
+    }
+
+    /// `work`, which sends nothing to a printer, until it ends or is stopped. A
+    /// stop asked for before it began always wins.
+    async fn unless_stopped<T>(
+        stop: &Stop,
+        work: impl Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error> {
+        future::or(
+            async {
+                until_stopped(stop).await;
+                Err(cancelled())
+            },
+            work,
+        )
+        .await
+    }
+
     /// The print portal shows the dialog and spools. Without a portal the
     /// job goes to the default CUPS queue. `--printer` names a CUPS queue
     /// and skips the dialog.
+    ///
+    /// The dialog is the user's, so nothing limits how long it may take. Stop
+    /// ends every wait. `confirmed` is false when the job may have reached the
+    /// queue: it is never sent again from here.
     pub fn deliver(path: &Path, title: &str, request: &Request) -> Result<Value, Error> {
+        let session = Connection::session();
+        deliver_through(path, title, request, session, Command::new("lp"))
+    }
+
+    fn deliver_through(
+        path: &Path,
+        title: &str,
+        request: &Request,
+        session: impl Future<Output = zbus::Result<Connection>>,
+        lp: Command,
+    ) -> Result<Value, Error> {
         if request.save_to.is_some() {
             return Err(Error::new("usage", "--save-to is not used on Linux"));
         }
+        let stop = &request.stop;
         if let Some(queue) = &request.printer {
-            return cups(path, title, Some(queue));
+            return cups(lp, path, title, Some(queue), stop, LP_LIMIT);
         }
         // Only a portal that cannot be reached falls back to CUPS. Once its
         // dialog has been shown, every outcome is the user's or the portal's.
-        let Some((connection, portal)) = block_on(available_portal())? else {
+        let portal = future::block_on(unless_stopped(stop, available_portal(session)))?;
+        let Some((connection, portal)) = portal else {
             if request.dialog_parent.is_some() {
                 return Err(Error::new(
                     "no-service",
                     "The print service is no longer available",
                 ));
             }
-            let mut delivered = cups(path, title, None)?;
+            let mut delivered = cups(lp, path, title, None, stop, LP_LIMIT)?;
             delivered["portal"] = "unavailable".into();
             return Ok(delivered);
         };
         let parent = request.dialog_parent.as_deref().unwrap_or_default();
-        let confirmed = block_on(print(&connection, &portal, path, title, parent))?;
+        let confirmed = future::block_on(print(&connection, &portal, path, title, parent, stop))?;
         Ok(json!({ "route": "portal", "confirmed": confirmed }))
     }
 
     pub(super) async fn queues(
-        stop: &crate::jobs::Stop,
+        stop: &Stop,
         executor: &gpui::BackgroundExecutor,
     ) -> Result<Vec<String>, Error> {
-        let portal = futures_lite::future::race(available_portal(), async {
+        let portal = future::race(available_portal(Connection::session()), async {
             while !stop.stopped() {
                 executor.timer(std::time::Duration::from_millis(20)).await;
             }
@@ -308,12 +361,7 @@ mod platform {
         Ok(queues)
     }
 
-    fn queue_listing(
-        mut command: Command,
-        stop: &crate::jobs::Stop,
-    ) -> Result<(std::process::ExitStatus, Vec<u8>), Error> {
-        use std::{fs, process::Stdio, time::Duration};
-        let cancelled = || Error::new("cancelled", "the print job was cancelled");
+    fn queue_listing(mut command: Command, stop: &Stop) -> Result<(ExitStatus, Vec<u8>), Error> {
         if stop.stopped() {
             return Err(cancelled());
         }
@@ -326,26 +374,34 @@ mod platform {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| Error::new("no-service", e))?;
-        let status = loop {
-            if stop.stopped() {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(cancelled());
-            }
+        let ended = wait_for(&mut child, stop, None).map_err(|e| Error::new("no-service", e))?;
+        match ended {
+            Some(status) if !stop.stopped() => Ok((status, fs::read(listing)?)),
+            _ => Err(cancelled()),
+        }
+    }
+
+    /// The status `child` ended with by itself. `None` when a stop or the limit ended it.
+    fn wait_for(
+        child: &mut Child,
+        stop: &Stop,
+        limit: Option<Duration>,
+    ) -> std::io::Result<Option<ExitStatus>> {
+        let started = Instant::now();
+        while !stop.stopped() && limit.is_none_or(|limit| started.elapsed() < limit) {
             match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Ok(None) => std::thread::sleep(POLL),
+                Ok(status) => return Ok(status),
                 Err(error) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(Error::new("no-service", error));
+                    return Err(error);
                 }
             }
-        };
-        if stop.stopped() {
-            return Err(cancelled());
         }
-        Ok((status, fs::read(listing)?))
+        let _ = child.kill();
+        // It may have ended just before.
+        Ok(child.wait().ok().filter(|status| status.code().is_some()))
     }
 
     #[test]
@@ -415,6 +471,8 @@ mod platform {
             &access_denied,
             zbus::Error::FDO(inner) if matches!(inner.as_ref(), zbus::fdo::Error::AccessDenied(_))
         ));
+        assert!(is_refusal(&access_denied));
+        assert!(!is_refusal(&reply("org.freedesktop.DBus.Error.NoReply")));
         assert_eq!(portal_error(access_denied).code, "denied");
 
         // Portal-specific NotAllowed remains a MethodError.
@@ -445,19 +503,23 @@ mod platform {
     }
 
     // A refusal must never turn into a submission through a different route.
-    async fn available_portal() -> Result<Option<(Connection, Proxy<'static>)>, Error> {
-        match reach().await.map_err(portal_error) {
+    async fn available_portal(
+        session: impl Future<Output = zbus::Result<Connection>>,
+    ) -> Result<Option<(Connection, Proxy<'static>)>, Error> {
+        match reach(session).await.map_err(portal_error) {
             Ok(portal) => Ok(Some(portal)),
             Err(error) if error.code == "denied" => Err(error),
             Err(_) => Ok(None),
         }
     }
 
-    async fn reach() -> zbus::Result<(Connection, Proxy<'static>)> {
-        let connection = Connection::session().await?;
+    async fn reach(
+        session: impl Future<Output = zbus::Result<Connection>>,
+    ) -> zbus::Result<(Connection, Proxy<'static>)> {
+        let connection = session.await?;
         let portal = Proxy::new(
             &connection,
-            "org.freedesktop.portal.Desktop",
+            PORTAL,
             "/org/freedesktop/portal/desktop",
             "org.freedesktop.portal.Print",
         )
@@ -485,6 +547,9 @@ mod platform {
         backends.next() == Some("gtk") && backends.next().is_none()
     }
 
+    /// Whether the portal confirmed the job. Once the file is offered with
+    /// `Print`, only an answer tells whether it was printed.
+    ///
     /// Only the token is read: ashpd's typed reply needs every optional
     /// setting to be present, which no backend sends.
     async fn print(
@@ -493,6 +558,7 @@ mod platform {
         path: &Path,
         title: &str,
         parent: &str,
+        stop: &Stop,
     ) -> Result<bool, Error> {
         let file = File::open(path)?;
         let options = |handle: &'static str| {
@@ -503,7 +569,7 @@ mod platform {
             ])
         };
         let mut print_options = options("evb_print");
-        let single = gtk_dialog(connection).await;
+        let single = unless_stopped(stop, async { Ok(gtk_dialog(connection).await) }).await?;
         if !single {
             let empty = HashMap::<&str, Variant>::new();
             let (code, prepared) = call(
@@ -512,11 +578,14 @@ mod platform {
                 "PreparePrint",
                 "evb_prepare_print",
                 &(parent, title, &empty, &empty, options("evb_prepare_print")),
+                stop,
             )
-            .await?;
+            .await
+            .map_err(|unanswered| unanswered.error)?;
             match code {
                 0 => {}
-                1 => return Err(Error::new("cancelled", "the print dialog was dismissed")),
+                // GNOME returns "other" on Escape or close. No file has been sent yet.
+                1 | 2 => return Err(Error::new("cancelled", "the print dialog was dismissed")),
                 _ => return Err(Error::new("portal", "the print dialog failed")),
             }
             let token = prepared
@@ -526,14 +595,20 @@ mod platform {
             print_options.insert("token", token.into());
         }
         let fd = Fd::from(file.as_fd());
-        let (code, _) = call(
+        let answer = call(
             connection,
             portal,
             "Print",
             "evb_print",
             &(parent, title, fd, print_options),
+            stop,
         )
-        .await?;
+        .await;
+        let code = match answer {
+            Ok((code, _)) => code,
+            Err(unanswered) if unanswered.was_sent => return Ok(false),
+            Err(unanswered) => return Err(unanswered.error),
+        };
         match code {
             0 => Ok(true),
             1 => Err(Error::new("cancelled", "the print job was cancelled")),
@@ -544,8 +619,40 @@ mod platform {
         }
     }
 
+    /// A portal request that ended without a response.
+    struct Unanswered {
+        error: Error,
+        /// The portal may have acted on it.
+        was_sent: bool,
+    }
+
+    impl From<zbus::Error> for Unanswered {
+        fn from(error: zbus::Error) -> Self {
+            Self {
+                error: portal_error(error),
+                was_sent: false,
+            }
+        }
+    }
+
+    /// Whether the error is the portal's or the bus's own answer, so that nothing was done.
+    fn is_refusal(error: &zbus::Error) -> bool {
+        use zbus::fdo::Error as BusError;
+        match error {
+            zbus::Error::MethodError(..) => true,
+            zbus::Error::FDO(error) => !matches!(
+                error.as_ref(),
+                BusError::NoReply(_)
+                    | BusError::Disconnected(_)
+                    | BusError::Timeout(_)
+                    | BusError::TimedOut(_)
+            ),
+            _ => false,
+        }
+    }
+
     /// One portal request and its response code (0 done, 1 cancelled, 2
-    /// other). The reply arrives as a Response signal on a request object
+    /// other), until it is stopped or the portal leaves the bus. The reply arrives as a Response signal on a request object
     /// named after this connection and the handle token, so the subscription
     /// comes first.
     async fn call(
@@ -554,10 +661,11 @@ mod platform {
         method: &str,
         handle: &str,
         body: &(impl serde::Serialize + DynamicType),
-    ) -> Result<(u32, HashMap<String, OwnedVariant>), Error> {
+        stop: &Stop,
+    ) -> Result<(u32, HashMap<String, OwnedVariant>), Unanswered> {
         let sender = connection
             .unique_name()
-            .ok_or_else(|| Error::new("portal", "no bus name"))?
+            .ok_or_else(|| zbus::Error::Failure("no bus name".into()))?
             .trim_start_matches(':')
             .replace('.', "_");
         let request = format!("/org/freedesktop/portal/desktop/request/{sender}/{handle}");
@@ -565,43 +673,147 @@ mod platform {
             .msg_type(message::Type::Signal)
             .interface("org.freedesktop.portal.Request")
             .member("Response")
-            .path(request)
-            .build()
-            .map_err(portal_error)?;
-        let mut responses = MessageStream::for_match_rule(rule, connection, NonZeroUsize::new(1))
-            .await
-            .map_err(portal_error)?;
-        portal
-            .call_method(method, body)
-            .await
-            .map_err(portal_error)?;
-        let response = responses
-            .next()
-            .await
-            .ok_or_else(|| Error::new("portal", "the portal closed the request"))?
-            .map_err(portal_error)?;
-        response.body().deserialize().map_err(portal_error)
+            .path(request.as_str())
+            .build()?;
+        let subscribe = async {
+            let responses =
+                MessageStream::for_match_rule(rule, connection, NonZeroUsize::new(1)).await?;
+            let owners = zbus::fdo::DBusProxy::new(connection)
+                .await?
+                .receive_name_owner_changed_with_args(&[(0, PORTAL)])
+                .await?;
+            Ok::<_, zbus::Error>((responses, owners))
+        };
+        let subscribe = async { subscribe.await.map_err(portal_error) };
+        let (mut responses, mut owners) =
+            unless_stopped(stop, subscribe)
+                .await
+                .map_err(|error| Unanswered {
+                    error,
+                    was_sent: false,
+                })?;
+
+        let answered = async {
+            if let Err(error) = portal.call_method(method, body).await {
+                return Err(Unanswered {
+                    was_sent: !is_refusal(&error),
+                    error: portal_error(error),
+                });
+            }
+            responses
+                .next()
+                .await
+                .unwrap_or_else(|| {
+                    Err(zbus::Error::InputOutput(std::sync::Arc::new(
+                        std::io::ErrorKind::UnexpectedEof.into(),
+                    )))
+                })
+                .map_err(|error| Unanswered {
+                    error: portal_error(error),
+                    was_sent: true,
+                })
+        };
+        let stopped = async {
+            until_stopped(stop).await;
+            Err(Unanswered {
+                error: cancelled(),
+                was_sent: true,
+            })
+        };
+        let gone = async {
+            // The first owner may only start with the request.
+            while let Some(change) = owners.next().await {
+                if change.args().is_ok_and(|args| args.old_owner().is_some()) {
+                    break;
+                }
+            }
+            Err(Unanswered {
+                error: Error::new("no-service", "the print service went away"),
+                was_sent: true,
+            })
+        };
+        let ended = future::or(answered, future::or(stopped, gone)).await;
+        let ended = match ended {
+            // The answer can arrive together with what ended the wait.
+            Err(unanswered) if unanswered.was_sent => {
+                match future::poll_once(responses.next()).await {
+                    Some(Some(Ok(response))) => Ok(response),
+                    _ => {
+                        close(connection, &request).await;
+                        Err(unanswered)
+                    }
+                }
+            }
+            ended => ended,
+        };
+        ended?.body().deserialize().map_err(|error| Unanswered {
+            error: portal_error(error),
+            was_sent: true,
+        })
     }
 
-    fn cups(path: &Path, title: &str, queue: Option<&str>) -> Result<Value, Error> {
-        let mut lp = Command::new("lp");
+    /// Asks the portal to take its dialog away. Nothing waits for the answer
+    /// of a service that may not answer, and leaving the bus ends the request too.
+    async fn close(connection: &Connection, request: &str) {
+        let asked = async {
+            let request = Proxy::new(
+                connection,
+                PORTAL,
+                request,
+                "org.freedesktop.portal.Request",
+            )
+            .await?;
+            request.call_noreply("Close", &()).await
+        };
+        let _ = future::or(asked, async {
+            async_io::Timer::after(Duration::from_secs(1)).await;
+            Ok(())
+        })
+        .await;
+    }
+
+    /// `lp` is ended by Stop and after `limit`. Without its answer nobody knows
+    /// whether the queue has the job.
+    fn cups(
+        mut lp: Command,
+        path: &Path,
+        title: &str,
+        queue: Option<&str>,
+        stop: &Stop,
+        limit: Duration,
+    ) -> Result<Value, Error> {
+        if stop.stopped() {
+            return Err(cancelled());
+        }
         if let Some(queue) = queue {
             lp.args(["-d", queue]);
         }
-        let output = lp
+        // Files, rather than pipes, so that nothing waits for what `lp` may have started.
+        let scratch = super::Scratch::create()?;
+        let (answer, complaint) = (scratch.path().join("out"), scratch.path().join("err"));
+        let mut child = lp
             .args(["-t", title, "--"])
             .arg(path)
-            .output()
+            .stdin(Stdio::null())
+            .stdout(File::create(&answer)?)
+            .stderr(File::create(&complaint)?)
+            .spawn()
             .map_err(|e| Error::new("no-service", e))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::new("cups", stderr.trim()));
+        let status = wait_for(&mut child, stop, Some(limit)).ok().flatten();
+        let read = |path| String::from_utf8_lossy(&fs::read(path).unwrap_or_default()).into_owned();
+        if status.is_some_and(|status| !status.success()) {
+            return Err(Error::new("cups", read(&complaint).trim()));
         }
         // "request id is QUEUE-12 (1 file(s))"
-        let job = stdout.split_whitespace().nth(3).unwrap_or_default();
-        Ok(json!({ "route": "cups", "job": job }))
+        let answer = read(&answer);
+        match answer.split_whitespace().nth(3) {
+            None if status.is_none() => Ok(json!({ "route": "cups", "confirmed": false })),
+            job => Ok(json!({ "route": "cups", "job": job.unwrap_or_default() })),
+        }
     }
+
+    #[cfg(test)]
+    mod tests;
 }
 
 #[cfg(windows)]

@@ -739,7 +739,8 @@ fn optimize_on_the_typeset_photo_control_meets_the_ledger_checks() {
     };
     assert_eq!(boxes(copy), boxes(&source), "page geometry is kept");
     let (before, after) = optimize::render_pair(&source, copy, 1).unwrap();
-    let lossy = optimize::difference(&before, &after).unwrap();
+    assert!(!before.partial && !after.partial);
+    let lossy = optimize::difference(&before.image, &after.image).unwrap();
     assert!(lossy < 6., "decoded pixels stay close: {lossy}");
     assert_eq!(candidate.preview_pages(found.sample_page)[0], 1);
     eprintln!(
@@ -768,12 +769,14 @@ fn optimize_on_the_typeset_photo_control_meets_the_ledger_checks() {
     assert!(gray.optimized < candidate.optimized);
     eprintln!("control: custom grayscale 100 DPI q40 {}", gray.optimized);
     let (_, after) = optimize::render_pair(&source, &gray.output.path, 1).unwrap();
+    assert!(!after.partial);
     let colored = after
+        .image
         .pixels()
         .filter(|p| p[0].abs_diff(p[1]) > 12 || p[1].abs_diff(p[2]) > 12)
         .count();
     assert!(
-        colored * 100 < after.pixels().len(),
+        colored * 100 < after.image.pixels().len(),
         "grayscale output: {colored} coloured pixels"
     );
 
