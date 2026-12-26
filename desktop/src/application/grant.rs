@@ -20,8 +20,9 @@ pub struct Grant {
     source: witness::Stat,
     /// The `witness::approval` of the file as it was granted.
     version: String,
-    /// The `content-v2` fact of the bytes, if this app has just written the file. What is open under the
-    /// same name can hold an older version, and the metadata does not always tell.
+    /// The `content-v2` fact of the bytes, if this app has just written the file. Nothing that is already
+    /// open serves such a grant: it can hold other bytes, and no name, size, time or file id proves that it
+    /// does not. A later open of the name has an ordinary grant and joins the last reader again.
     written: Option<Arc<str>>,
 }
 
@@ -61,8 +62,8 @@ impl Grant {
         self
     }
 
-    pub(crate) fn is_just_written(&self) -> bool {
-        self.written.is_some()
+    pub(crate) fn written(&self) -> Option<&str> {
+        self.written.as_deref()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -83,17 +84,6 @@ impl Grant {
             return self.path == other.path;
         }
         (self.source.dev, own) == (other.source.dev, new)
-    }
-
-    /// Whether what was opened by `self` may serve `grant`. For a file this app has just written, only the
-    /// proof that the same bytes were opened counts: a volume can give two files one id, size and time.
-    pub(crate) fn serves(&self, grant: &Grant) -> bool {
-        if grant.is_just_written() {
-            return self.path == grant.path
-                && self.written == grant.written
-                && self.fact() == grant.fact();
-        }
-        self.same_document(grant)
     }
 
     /// Match an unpinned destination against the file selected by this grant.

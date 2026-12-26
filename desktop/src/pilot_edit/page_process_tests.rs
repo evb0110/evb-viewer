@@ -5852,3 +5852,29 @@ fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
     assert_eq!(engine::read_page_sizes(&chosen).unwrap().page_count, 1);
     assert_eq!(supervisor.running(), 0);
 }
+
+/// An extraction over a file that another program changed meanwhile keeps that file, and says so to the end.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn an_extraction_that_left_another_file_behind_is_uncertain() {
+    let check = check("extract-uncertain", 3);
+    let folder = check.source.parent().unwrap().join("extract-uncertain-out");
+    fs::create_dir_all(&folder).unwrap();
+    for (is_kept, named) in [(true, "kept (original).pdf"), (false, "hidden.pdf")] {
+        let chosen = folder.join(if is_kept { "kept.pdf" } else { "hidden.pdf" });
+        fs::write(&chosen, b"old-bytes").unwrap();
+        let source = output_source(&check);
+        let copy = source.choose_copy(chosen, &Default::default()).unwrap();
+        crate::output::pdf_copy::disturb_next_write(&folder, is_kept);
+        let error = source
+            .extract(vec![0], copy, &Default::default(), &Default::default())
+            .unwrap_err();
+        crate::store::drill::testing::clear();
+        let uncertain = engine::UserReason::PublicationUncertain;
+        assert_eq!(
+            (&*error.code, error.user_reason),
+            ("extract", Some(uncertain))
+        );
+        assert!(error.message.contains(named), "{}", error.message);
+    }
+}

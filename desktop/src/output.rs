@@ -551,6 +551,7 @@ impl publication::Failure {
             io::ErrorKind::PermissionDenied => "errors.export.permissionDenied",
             io::ErrorKind::StorageFull => "errors.export.diskFull",
             io::ErrorKind::ResourceBusy => "errors.export.fileBusy",
+            io::ErrorKind::WouldBlock => "errors.export.alreadyRunning",
             _ => "errors.export.writeFailed",
         };
         OutputNotice::diagnostic(

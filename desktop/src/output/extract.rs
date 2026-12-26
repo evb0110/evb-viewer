@@ -12,7 +12,10 @@ use serde_json::json;
 use std::path::PathBuf;
 
 fn failed(error: Error) -> Error {
-    Error::new("extract", error.message)
+    Error {
+        code: "extract".into(),
+        ..error
+    }
 }
 
 impl Source {

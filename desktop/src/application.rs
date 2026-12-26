@@ -480,25 +480,38 @@ fn probe(path: PathBuf) -> Result<Grant, Error> {
     Ok(grant)
 }
 
+/// Whether the file at `path` has the bytes `written`. Only other bytes prove another file.
+fn check_written(path: &Path, written: &str) -> Result<(), Error> {
+    match witness::read_once(path, witness::content_of_file) {
+        Ok(Some((content, _))) if content == written => Ok(()),
+        Ok(Some(_)) => Err(Error::new("replaced", "Another file has the name by now")),
+        Ok(None) => Err(unverified("The file keeps changing")),
+        Err(error) => Err(unverified(error)),
+    }
+}
+
+fn unverified(why: impl std::fmt::Display) -> Error {
+    Error::new("unverified", why)
+}
+
 /// `probe` for a file this app wrote with the bytes `written`. The grant then keeps to that file.
 fn probe_written(path: PathBuf, written: &str) -> Result<Grant, Error> {
-    let grant = probe(path)?;
-    let read = witness::read_once(&grant.path, witness::content_of_file)?;
-    if read.is_none_or(|(content, _)| content != written) || grant.recheck().is_err() {
-        return Err(Error::new("replaced", "Another file has the name by now"));
-    }
+    let grant = probe(path).map_err(unverified)?;
+    check_written(&grant.path, written)?;
+    grant.recheck().map_err(unverified)?;
     Ok(grant.just_written(written))
 }
 
-/// Why `grant` did not open. The PDF this app wrote is whole and has no password, so one that needs its
-/// working copy is another file under that name. The working copy would open whatever is there.
+/// Why `grant` did not open. The PDF this app wrote is whole and has no password, so it never needs the
+/// working copy, which would open whatever has the name by now.
 fn refused(grant: &Grant, error: Error) -> Error {
-    if grant.is_just_written()
-        && (crate::pilot_edit::opens_prepared(&error.code) || grant.recheck().is_err())
-    {
-        return Error::new("replaced", "Another file has the name by now");
+    let Some(written) = grant.written() else {
+        return error;
+    };
+    if !crate::pilot_edit::opens_prepared(&error.code) && grant.recheck().is_ok() {
+        return error;
     }
-    error
+    check_written(&grant.path, written).map_or_else(|other| other, |()| unverified(error))
 }
 
 /// Opens a file for its first view, whether it was clicked or only pointed at. Its page is read at once,
@@ -521,6 +534,7 @@ pub(crate) fn open_error_key(code: &str, path: Option<&Path>) -> &'static str {
         "permission-denied" => "errors.file.openPermissionDenied",
         "file-type" | "invalid-source" => "errors.file.unsupportedFileType",
         "replaced" => "errors.file.replacedAfterExtract",
+        "unverified" => "errors.file.extractedUnchecked",
         "revision" | "stale-revision" => "errors.file.changedWhileOpening",
         "empty-pdf" => "errors.file.emptyPdf",
         "no-pages" => "errors.file.noPages",
@@ -1097,17 +1111,50 @@ mod tests {
         let path = dir.path().join("pages.pdf");
         std::fs::write(&path, b"%PDF-1.4\n").unwrap();
         let picked = Grant::acquire(path.clone()).unwrap();
-        let written = picked.clone().just_written("content-v2:9:");
+        let content = witness::content_of_path(&path, 9).unwrap();
+        let written = picked.clone().just_written(&content);
+        let elsewhere = picked.clone().just_written("content-v2:9:");
         for code in ["encrypted", "corrupt-xref"] {
             assert!(crate::pilot_edit::opens_prepared(code));
             let code_of = |grant| refused(grant, Error::new(code, "")).code;
             assert_eq!(code_of(&picked), code);
-            assert_eq!(code_of(&written), "replaced");
+            assert_eq!(code_of(&written), "unverified");
+            assert_eq!(code_of(&elsewhere), "replaced");
         }
         let other = || Error::new("io", "no process");
         assert_eq!(refused(&written, other()).code, "io");
         std::fs::write(&path, b"another file").unwrap();
         assert_eq!(refused(&written, other()).code, "replaced");
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(refused(&written, other()).code, "unverified");
+    }
+
+    /// Only bytes that were read prove another file.
+    #[test]
+    fn a_written_file_that_cannot_be_read_is_not_called_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pages.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let content = witness::content_of_path(&path, 9).unwrap();
+        let code = |written: &str| probe_written(path.clone(), written).err().map(|it| it.code);
+        assert_eq!(code(&content), None);
+        assert_eq!(code("content-v2:9:").as_deref(), Some("replaced"));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(code(&content).as_deref(), Some("unverified"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+            std::fs::set_permissions(&path, PermissionsExt::from_mode(0o0)).unwrap();
+            // The superuser reads it all the same.
+            if std::fs::File::open(&path).is_err() {
+                assert_eq!(code(&content).as_deref(), Some("unverified"));
+            }
+        }
+        assert_eq!(
+            open_error_key("unverified", Some(&path)),
+            "errors.file.extractedUnchecked"
+        );
     }
 
     #[test]

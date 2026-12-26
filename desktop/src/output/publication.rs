@@ -110,6 +110,14 @@ impl Destination {
     pub(super) fn select(path: &Path, inputs: &[&Path], store: &Path) -> io::Result<Self> {
         let path = fsio::resolve_destination(path)?;
         check_target(&path, store)?;
+        // The one who asked for an earlier write may have stopped waiting for it, but it can still change
+        // the file until it lets go.
+        if lease::is_held(&path) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "This app is still writing the file",
+            ));
+        }
         // A file that appears after this look is not approved, so nobody checks it.
         let before = witness::choice(&path)?;
         drill::point("export-chosen")?;

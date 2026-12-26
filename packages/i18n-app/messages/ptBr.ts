@@ -2608,6 +2608,7 @@ export default {
                 'Este índice DjVu guarda as páginas em arquivos separados. Abra-o novamente e selecione o índice junto com os arquivos ao lado.',
             changedWhileOpening: 'O arquivo foi alterado enquanto era aberto. Abra-o novamente.',
             replacedAfterExtract: 'Outro arquivo tem agora o nome do PDF extraído. Ele não foi aberto.',
+            extractedUnchecked: 'O PDF extraído foi gravado, mas não foi possível verificá-lo. Ele não foi aberto.',
             invalid: 'O arquivo está danificado ou não é um documento compatível.',
             emptyPdf: 'O arquivo PDF está vazio (0 bytes)',
             noPages: 'Este PDF não tem páginas.',

@@ -810,7 +810,7 @@ impl Viewer {
             return shared.read(cx).shows(grant);
         }
         // What this tab will read or bring back is not known yet.
-        if grant.is_just_written() {
+        if grant.written().is_some() {
             return false;
         }
         if let Some(cold) = &self.tab.cold {

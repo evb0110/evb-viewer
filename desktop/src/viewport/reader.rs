@@ -58,6 +58,9 @@ pub(crate) struct Readers {
     entries: Arc<Mutex<Vec<Weak<Reader>>>>,
     #[cfg(test)]
     open_gates: Arc<Mutex<VecDeque<OpenGate>>>,
+    /// What the next open of a just written file gets instead of an engine.
+    #[cfg(test)]
+    written: Arc<Mutex<Option<Arc<Reader>>>>,
 }
 
 pub(super) struct Reader {
@@ -129,16 +132,12 @@ impl Readers {
         self.inert(path, vec![page], Some(catalog), None)
     }
 
-    /// `inert_pdf` for a file this app has just written with the bytes `content` names.
+    /// `inert_pdf`, whose reader the next open of a just written file gets.
     #[cfg(test)]
-    pub(crate) fn inert_written(
-        &self,
-        path: std::path::PathBuf,
-        page: PageBox,
-        content: &str,
-    ) -> super::Opened {
-        let grant = Grant::acquire(path).unwrap().just_written(content);
-        self.inert_of(grant, vec![page], None, None)
+    pub(crate) fn inert_written(&self, path: std::path::PathBuf, page: PageBox) -> super::Opened {
+        let opened = self.inert_pdf(path, page);
+        *self.written.lock().unwrap() = Some(opened.reader.clone());
+        opened
     }
 
     /// How many hold the reader of `path`, whichever revision it reads.
@@ -177,17 +176,7 @@ impl Readers {
         catalog: Option<crate::engine::PdfCatalog>,
         wake: Option<mpsc::SyncSender<()>>,
     ) -> super::Opened {
-        self.inert_of(Grant::acquire(path).unwrap(), pages, catalog, wake)
-    }
-
-    #[cfg(test)]
-    fn inert_of(
-        &self,
-        grant: Grant,
-        pages: Vec<PageBox>,
-        catalog: Option<crate::engine::PdfCatalog>,
-        wake: Option<mpsc::SyncSender<()>>,
-    ) -> super::Opened {
+        let grant = Grant::acquire(path).unwrap();
         let revision = crate::engine::file_revision(&grant.path).unwrap();
         let mut reader = Reader::inert(grant.clone(), pages);
         let inner = Arc::get_mut(&mut reader).unwrap();
@@ -204,6 +193,12 @@ impl Readers {
     }
 
     pub(super) fn find(&self, grant: &Grant, revision: &str) -> Option<Arc<Reader>> {
+        #[cfg(test)]
+        if grant.written().is_some()
+            && let Some(reader) = self.written.lock().unwrap().take()
+        {
+            return Some(reader);
+        }
         let mut readers = self.entries.lock().unwrap();
         readers.retain(|reader| reader.strong_count() != 0);
         // The last one opened read what the name holds now.
@@ -347,7 +342,9 @@ impl Reader {
     }
 
     fn matches(&self, grant: &Grant, revision: &str) -> bool {
-        self.revision == revision && self.grant.serves(grant)
+        grant.written().is_none()
+            && self.revision == revision
+            && self.grant.same_document(grant)
             && self.djvu.is_some() == crate::djvu::is_djvu(&grant.path)
             // An indirect index grants siblings relative to its own directory.
             && (self.djvu.is_none() || self.grant.path == grant.path)
@@ -1697,21 +1694,21 @@ mod tests {
         };
         let (red, blue) = (colored("1 0 0"), colored("0 0 1"));
         let readers = Readers::default();
-        let before = put(&red);
-        let old = open(&readers, None);
-        let red = first_page(&old.reader);
-        assert_eq!(put(&blue), before, "the metadata tells them apart");
+        let before = put(&blue);
         let content = witness::content_of_path(&path, blue.len() as u64).unwrap();
+        assert_eq!(put(&red), before, "the metadata tells them apart");
+        let old = open(&readers, None);
+        // Another file had the name for the moment between the check of the bytes and the open.
+        let wrong = open(&readers, Some(&content));
+        let red = first_page(&old.reader);
+        assert!(red == first_page(&wrong.reader));
+        assert_eq!(put(&blue), before);
 
         let new = open(&readers, Some(&content));
         let blue = first_page(&new.reader);
         assert!(blue != red, "the new file shows the old pages");
         assert!(blue == first_page(&open(&Readers::default(), None).reader));
         // Its next view shares its reader, and the old tab keeps its pages.
-        assert!(Arc::ptr_eq(
-            &open(&readers, Some(&content)).reader,
-            &new.reader
-        ));
         assert!(Arc::ptr_eq(&open(&readers, None).reader, &new.reader));
         assert!(red == first_page(&old.reader));
         drill::testing::clear();

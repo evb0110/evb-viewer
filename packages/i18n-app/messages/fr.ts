@@ -2619,6 +2619,7 @@ export default {
                 'Cet index DjVu conserve ses pages dans des fichiers séparés. Ouvrez-le à nouveau et sélectionnez l’index avec les fichiers situés à côté.',
             changedWhileOpening: 'Le fichier a été modifié pendant son ouverture. Ouvrez-le à nouveau.',
             replacedAfterExtract: 'Un autre fichier porte désormais le nom du PDF extrait. Il n’a pas été ouvert.',
+            extractedUnchecked: 'Le PDF extrait a été écrit, mais n’a pas pu être vérifié. Il n’a pas été ouvert.',
             invalid: 'Le fichier est endommagé ou n’est pas un document pris en charge.',
             emptyPdf: 'Le fichier PDF est vide (0 octet)',
             noPages: 'Ce PDF ne contient aucune page.',

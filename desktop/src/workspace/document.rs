@@ -35,6 +35,7 @@ mod ocr;
 mod pages;
 #[path = "document_protected.rs"]
 mod protected;
+pub(crate) use pages::EXTRACTION_WAIT;
 pub use pages::Forgotten;
 pub use protected::{find_prepared, prepared};
 #[path = "document_scan.rs"]
@@ -527,13 +528,10 @@ impl SharedDocument {
     }
 
     /// Whether `grant` names this document: the file it opened, even if renamed since, or the one it
-    /// saves to. A file this app has just written is this document only if it opened those very bytes.
+    /// saves to. A file this app has just written is a new document.
     pub fn shows(&self, grant: &Grant) -> bool {
-        if !self.published_destination {
+        if !self.published_destination || grant.written().is_some() {
             return false;
-        }
-        if grant.is_just_written() {
-            return self.grant.as_ref().is_some_and(|own| own.serves(grant));
         }
         match &self.grant {
             Some(own) => own.same_document(grant),

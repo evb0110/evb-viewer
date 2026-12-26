@@ -129,10 +129,10 @@ impl PageReceipt {
         let unknown = Some(crate::engine::UserReason::PublicationUncertain);
         match written {
             Ok(_) => self.answer.send(Ok(self.payload.take())),
-            Err(error) if error.user_reason == unknown => self.answer.send(Err(
-                "Result unknown: the extraction did not end in time. Check the new file before retrying."
-                    .into(),
-            )),
+            Err(error) if error.user_reason == unknown => self.answer.send(Err(format!(
+                "Result unknown. {} Check the new file before retrying.",
+                error.message
+            ))),
             Err(_) => {}
         }
     }

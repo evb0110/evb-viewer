@@ -28,6 +28,9 @@ const EXTRACTION_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// How long a stopped extraction may take to say whether it had written its file.
 const EXTRACTION_ANSWER: Duration = Duration::from_secs(30);
 
+/// The longest that anybody waits for the worker of an extraction.
+pub(crate) const EXTRACTION_WAIT: Duration = EXTRACTION_LIMIT.saturating_add(EXTRACTION_ANSWER);
+
 /// What became of an extraction. The limit stops it, but only the worker knows whether its file was written
 /// by then.
 async fn extracted(
@@ -48,7 +51,7 @@ async fn extracted(
         // A read or a write that hangs may never answer the stop.
         Either::Right(_) => Err(Error::new(
             "extract",
-            "The extraction took too long. It is not known whether the file was written",
+            "The extraction took too long. It is not known whether the file was written.",
         )
         .with_reason(crate::engine::UserReason::PublicationUncertain)),
     }
