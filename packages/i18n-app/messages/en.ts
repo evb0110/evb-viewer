@@ -1265,6 +1265,7 @@ export default {
         completedTitle: 'Scan cleanup complete',
         completedPartialTitle: 'Selected pages cleaned',
         choicesNotStored: {
+            close: 'Closing “{name}” will discard its unsaved cleanup settings.',
             title: 'These cleanup settings are not saved',
             fileChanged: 'The file was changed after it was opened. Your settings apply until you close it.',
             tooManyPages: 'Settings for more than {max} pages cannot be saved. They apply until you close the file.',

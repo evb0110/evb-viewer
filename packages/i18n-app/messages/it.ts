@@ -499,6 +499,7 @@ export default {
         completedTitle: 'Pulizia delle scansioni completata',
         completedPartialTitle: 'Pagine selezionate pulite',
         choicesNotStored: {
+            close: 'Se chiudi «{name}», perderai le impostazioni di pulizia non salvate.',
             title: 'Queste impostazioni di pulizia non vengono salvate',
             fileChanged: 'Il file è stato modificato dopo l’apertura. Le tue impostazioni valgono finché non lo chiudi.',
             tooManyPages: 'Le impostazioni per più di {max} pagine non possono essere salvate. Valgono finché non chiudi il file.',
