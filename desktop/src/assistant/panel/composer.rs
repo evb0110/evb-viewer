@@ -229,7 +229,10 @@ pub(super) fn paste_image(owner: &DocumentTab, cx: &mut App) -> bool {
         return false;
     }
     let strings = cx.global::<Settings>().active.strings.clone();
-    let pasted: Vec<_> = pasted.into_iter().map(|image| (image, cx.focus_handle().tab_stop(true))).collect();
+    let pasted: Vec<_> = pasted
+        .into_iter()
+        .map(|image| (image, cx.focus_handle().tab_stop(true)))
+        .collect();
     let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) else {
         return true;
     };
@@ -267,7 +270,9 @@ pub(super) fn paste_image(owner: &DocumentTab, cx: &mut App) -> bool {
 
 pub(super) fn remove_image(owner: &DocumentTab, id: u64, window: &mut Window, cx: &mut App) {
     if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
-        if panel.expanded_image.is_some() { return; }
+        if panel.expanded_image.is_some() {
+            return;
+        }
         panel.images.retain(|i| i.attachment.id != id);
         panel.error = None;
     }
@@ -276,21 +281,35 @@ pub(super) fn remove_image(owner: &DocumentTab, id: u64, window: &mut Window, cx
     cx.refresh_windows();
 }
 
-pub(super) fn open_image_preview(owner: &DocumentTab, index: usize, window: &mut Window, cx: &mut App) {
+pub(super) fn open_image_preview(
+    owner: &DocumentTab,
+    index: usize,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let controls = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
     let close = controls[0].clone();
     if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner)
         && panel.expanded_image.is_none()
         && let Some(image) = panel.images.get(index)
     {
-        panel.expanded_image = Some(super::ImagePreview { index, opener: image.focus.clone(), controls });
+        panel.expanded_image = Some(super::ImagePreview {
+            index,
+            opener: image.focus.clone(),
+            controls,
+        });
         window.focus(&close, cx);
         cx.refresh_windows();
     }
 }
 
 pub(super) fn close_image_preview(owner: &DocumentTab, window: &mut Window, cx: &mut App) {
-    if let Some(preview) = cx.global_mut::<Assistant>().panels.get_mut(owner).and_then(|p| p.expanded_image.take()) {
+    if let Some(preview) = cx
+        .global_mut::<Assistant>()
+        .panels
+        .get_mut(owner)
+        .and_then(|p| p.expanded_image.take())
+    {
         window.focus(&preview.opener, cx);
         cx.refresh_windows();
     }
@@ -300,7 +319,8 @@ pub(super) fn step_image_preview(owner: &DocumentTab, step: isize, cx: &mut App)
     if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner)
         && let Some(preview) = &mut panel.expanded_image
     {
-        preview.index = (preview.index as isize + step).rem_euclid(panel.images.len() as isize) as usize;
+        preview.index =
+            (preview.index as isize + step).rem_euclid(panel.images.len() as isize) as usize;
         cx.refresh_windows();
     }
 }
@@ -774,7 +794,10 @@ pub(super) fn render_lightbox(
         let controls = controls.clone();
         move |backward: bool, window: &mut Window, cx: &mut App| {
             let count = if total > 1 { 3 } else { 1 };
-            let current = controls.iter().position(|handle| handle.is_focused(window)).unwrap_or(0);
+            let current = controls
+                .iter()
+                .position(|handle| handle.is_focused(window))
+                .unwrap_or(0);
             let next = (current + if backward { count - 1 } else { 1 }) % count;
             window.focus(&controls[next], cx);
         }
@@ -785,7 +808,9 @@ pub(super) fn render_lightbox(
         .key_context("AssistantPanel")
         .on_action(move |_: &super::PanelNext, window, cx| next(false, window, cx))
         .on_action(move |_: &super::PanelPrevious, window, cx| cycle(true, window, cx))
-        .on_action(move |_: &super::ClosePanel, window, cx| close_image_preview(&close_key, window, cx))
+        .on_action(move |_: &super::ClosePanel, window, cx| {
+            close_image_preview(&close_key, window, cx)
+        })
         .role(A11y::Dialog)
         .aria_label(SharedString::from(text(
             cx,
@@ -820,7 +845,7 @@ pub(super) fn render_lightbox(
         .child(
             div()
                 .id("assistant-lightbox-close")
-                    .track_focus(&controls[0])
+                .track_focus(&controls[0])
                 .role(A11y::Button)
                 .aria_label(SharedString::from(close_label.clone()))
                 .keyboard_control(theme)

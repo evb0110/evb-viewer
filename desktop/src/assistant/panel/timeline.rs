@@ -973,9 +973,14 @@ fn render_timeline_contents(
                                 div()
                                     .id(("assistant-notice", index))
                                     .debug_selector(move || format!("assistant-notice-{index}"))
-                                    .when_else(historical,
-                                    |row| row.role(A11y::Label).aria_label(SharedString::from(rendered.clone())),
-                                    |row| row.message(Voice::Status, rendered.clone()))
+                                    .when_else(
+                                        historical,
+                                        |row| {
+                                            row.role(A11y::Label)
+                                                .aria_label(SharedString::from(rendered.clone()))
+                                        },
+                                        |row| row.message(Voice::Status, rendered.clone()),
+                                    )
                                     .py(px(tokens::SPACE_3XL))
                                     .text_color(theme.muted)
                                     .text_size(px(tokens::TEXT_SIZE_KICKER))
@@ -2211,18 +2216,55 @@ mod tests {
             }
         }
 
+        // Switching away and back must not turn history into a new announcement.
+        let other = Key {
+            instance: "other".into(),
+            owner: owner.clone(),
+        };
+        visual.update(|_, cx| {
+            cx.global_mut::<Assistant>()
+                .chats
+                .as_mut()
+                .unwrap()
+                .open_for_test(&other, Driver::Codex);
+        });
+        for destination in [other, key.clone()] {
+            handle
+                .update(&mut visual, |host, _, cx| {
+                    host.key = destination;
+                    cx.notify();
+                })
+                .unwrap();
+            let nodes = draw_nodes(&mut visual);
+            assert!(!nodes.values().any(|n| n["aria"]["role"] == "Alert"));
+        }
+
         // Remount the same conversation, including its error and notice.
         let reopened = cx.open_window(size(px(380.), px(440.)), move |_, _| TimelineHarness {
-            owner, key, scroll: ScrollHandle::new(), force_released: false,
+            owner,
+            key,
+            scroll: ScrollHandle::new(),
+            force_released: false,
         });
         let mut reopened = VisualTestContext::from_window(reopened.into(), cx);
         reopened.simulate_accessibility_activation();
         let nodes = draw_nodes(&mut reopened);
-        for label in ["This provider instance is disabled", "Codex could not continue"] {
-            assert!(nodes.values().any(|n| n["aria"]["role"] == "Label" &&
-                n["aria"]["label"].as_str().is_some_and(|s| s.contains(label))));
-            assert!(!nodes.values().any(|n| matches!(n["aria"]["role"].as_str(), Some("Alert" | "Status")) &&
-                n["aria"]["label"].as_str().is_some_and(|s| s.contains(label))));
+        for label in [
+            "This provider instance is disabled",
+            "Codex could not continue",
+        ] {
+            assert!(nodes.values().any(|n| {
+                n["aria"]["role"] == "Label"
+                    && n["aria"]["label"]
+                        .as_str()
+                        .is_some_and(|s| s.contains(label))
+            }));
+            assert!(!nodes.values().any(|n| {
+                matches!(n["aria"]["role"].as_str(), Some("Alert" | "Status"))
+                    && n["aria"]["label"]
+                        .as_str()
+                        .is_some_and(|s| s.contains(label))
+            }));
         }
     }
 }

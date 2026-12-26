@@ -5101,7 +5101,10 @@ fn rotate_render_image(image: &RenderImage, delta_degrees: u16) -> Option<Arc<Re
 
 impl Viewer {
     fn can_select_page_text(&self) -> bool {
-        self.document.is_some() && !self.scan_open() && !self.converting() && self.dialog_kind().is_none()
+        self.document.is_some()
+            && !self.scan_open()
+            && !self.converting()
+            && self.dialog_kind().is_none()
     }
 
     fn select_page_text(
@@ -5116,7 +5119,8 @@ impl Viewer {
             && let Some(accesskit::ActionData::SetTextSelection(selection)) = data
             && let Some(doc) = &mut self.document
             && doc.id == doc_id
-            && let Some((anchor, focus)) = crate::selection::layer::resolve_text_selection(&doc.text, runs, selection)
+            && let Some((anchor, focus)) =
+                crate::selection::layer::resolve_text_selection(&doc.text, runs, selection)
             && doc.text.select_accessible(anchor, focus)
         {
             doc.text.leave_link();
@@ -5216,15 +5220,22 @@ impl Render for Viewer {
             .id("pages")
             .role(Role::Document)
             .aria_label(pages)
-            .when(reading && conversion.is_none(), |area| area.track_focus(&self.focus))
+            .when(reading && conversion.is_none(), |area| {
+                area.track_focus(&self.focus)
+            })
             .when(self.can_select_page_text(), |area| {
                 let text_runs = text_runs.clone();
                 let entity = entity.clone();
-                area.on_a11y_action(accesskit::Action::SetTextSelection, move |data, window, cx| {
-                    if let Some((doc_id, runs)) = text_runs.get() {
-                        entity.update(cx, |viewer, cx| viewer.select_page_text(*doc_id, runs, data, window, cx));
-                    }
-                })
+                area.on_a11y_action(
+                    accesskit::Action::SetTextSelection,
+                    move |data, window, cx| {
+                        if let Some((doc_id, runs)) = text_runs.get() {
+                            entity.update(cx, |viewer, cx| {
+                                viewer.select_page_text(*doc_id, runs, data, window, cx)
+                            });
+                        }
+                    },
+                )
             })
             .capture_any_mouse_down(cx.listener(|viewer, _, window, cx| {
                 if viewer.review_open() {

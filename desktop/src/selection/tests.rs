@@ -3056,34 +3056,63 @@ fn pages_expose_page_borders_and_image_only_scan_label(cx: &mut gpui::TestAppCon
 #[gpui::test]
 fn tagged_ranges_never_copy_unspoken_or_reordered_text(cx: &mut gpui::TestAppContext) {
     for (first, last) in [("c", "a"), ("a", "c")] {
-        let inv = marked_inventory(&[("a","Alpha",72.,720.), ("b","Secret",72.,690.), ("c","Gamma",72.,660.)]);
+        let inv = marked_inventory(&[
+            ("a", "Alpha", 72., 720.),
+            ("b", "Secret", 72., 690.),
+            ("c", "Gamma", 72., 660.),
+        ]);
         let mut layer = layer::Layer::default();
         layer.place([placed(1)].into_iter());
-        layer.request(1,1);
-        layer.receive(1,Some(layer::PageData::Text(inv)));
-        layer.request(2,1);
+        layer.request(1, 1);
+        layer.receive(1, Some(layer::PageData::Text(inv)));
+        layer.request(2, 1);
         layer.receive(2,layer::PageData::decode(json!({"kind":"structure","tree":{"role":"Root","children":[{"role":"P","children":[{"type":"content","id":first},{"type":"content","id":last}]}]}})));
         let probe = A11yProbeView::new(layer.clone(), Default::default());
         let runs = probe.runs.clone();
-        let (_, visual) = cx.add_window_view(move |_,_| probe);
+        let (_, visual) = cx.add_window_view(move |_, _| probe);
         visual.simulate_accessibility_activation();
-        visual.update(|window,cx| window.draw(cx).clear(cx));
+        visual.update(|window, cx| window.draw(cx).clear(cx));
         let runs = runs.borrow();
-        let position = |character_index| accesskit::TextPosition {node:runs[0].id,character_index};
-        for (start,end) in [(0,11),(11,0)] {
-            let range = accesskit::TextSelection {anchor:position(start),focus:position(end)};
+        let position = |character_index| accesskit::TextPosition {
+            node: runs[0].id,
+            character_index,
+        };
+        for (start, end) in [(0, 11), (11, 0)] {
+            let range = accesskit::TextSelection {
+                anchor: position(start),
+                focus: position(end),
+            };
             assert!(layer::resolve_text_selection(&layer, &runs, &range).is_none());
             assert_eq!(layer.copy_text(), "");
         }
-        let range = accesskit::TextSelection {anchor:position(0),focus:position(5)};
-        let (anchor,focus) = layer::resolve_text_selection(&layer, &runs, &range).unwrap();
-        assert!(layer.select_accessible(anchor,focus));
-        assert_eq!(layer.copy_text(),if first=="a" {"Alpha"} else {"Gamma"});
+        let range = accesskit::TextSelection {
+            anchor: position(0),
+            focus: position(5),
+        };
+        let (anchor, focus) = layer::resolve_text_selection(&layer, &runs, &range).unwrap();
+        assert!(layer.select_accessible(anchor, focus));
+        assert_eq!(
+            layer.copy_text(),
+            if first == "a" { "Alpha" } else { "Gamma" }
+        );
     }
 }
 
-pub(crate) fn first_character_action(id: accesskit::NodeId) -> (layer::PublishedRun, accesskit::ActionData) {
-    let run = layer::PublishedRun::from_untagged(1,id,0,&[1]);
-    let position = |character_index| accesskit::TextPosition {node:id,character_index};
-    (run, accesskit::ActionData::SetTextSelection(accesskit::TextSelection {anchor:position(0),focus:position(1)}))
+pub(crate) fn first_character_action(
+    id: accesskit::NodeId,
+) -> (layer::PublishedRun, accesskit::ActionData) {
+    let page = inventory("emoji");
+    let nodes = page.text_nodes(TURNS[0], 1., accesskit::Rect::ZERO, 100);
+    let run = layer::PublishedRun::from_untagged(1, id, 0, nodes[0].1.character_lengths());
+    let position = |character_index| accesskit::TextPosition {
+        node: id,
+        character_index,
+    };
+    (
+        run,
+        accesskit::ActionData::SetTextSelection(accesskit::TextSelection {
+            anchor: position(0),
+            focus: position(1),
+        }),
+    )
 }

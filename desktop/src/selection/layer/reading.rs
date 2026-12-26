@@ -151,7 +151,12 @@ impl PublishedRun {
             byte += usize::from(len);
             offsets.push(byte);
         }
-        Self { id, page, offsets, joins: Vec::new() }
+        Self {
+            id,
+            page,
+            offsets,
+            joins: Vec::new(),
+        }
     }
 
     pub(super) fn from_marked(
@@ -197,7 +202,11 @@ impl PublishedRun {
             id,
             page,
             offsets: resolved,
-            joins: spans.iter().skip(1).map(|span| span.run_char_prefix - 1).collect(),
+            joins: spans
+                .iter()
+                .skip(1)
+                .map(|span| span.run_char_prefix - 1)
+                .collect(),
         })
     }
 }
@@ -222,23 +231,35 @@ pub fn resolve_text_selection(
     let mut previous = None;
     for (i, run) in runs.iter().enumerate().take(last.0 + 1).skip(first.0) {
         let start = if i == first.0 { first.1 } else { 0 };
-        let end = if i == last.0 { last.1 } else { run.offsets.len() - 1 };
+        let end = if i == last.0 {
+            last.1
+        } else {
+            run.offsets.len() - 1
+        };
         let text = layer.resident(run.page)?.text();
         let begin = run.offsets[start];
         if let Some((page, byte)) = previous {
             let gap = if page == run.page {
                 text.get(byte..begin)?
             } else {
-                if page + 1 != run.page || !layer.resident(page)?.text().get(byte..)?.trim().is_empty() {
+                if page + 1 != run.page
+                    || !layer.resident(page)?.text().get(byte..)?.trim().is_empty()
+                {
                     return None;
                 }
                 text.get(..begin)?
             };
-            if !gap.trim().is_empty() { return None; }
+            if !gap.trim().is_empty() {
+                return None;
+            }
         }
         for &join in &run.joins {
             if (start..end).contains(&join)
-                && !text.get(run.offsets[join]..run.offsets[join+1])?.trim().is_empty() {
+                && !text
+                    .get(run.offsets[join]..run.offsets[join + 1])?
+                    .trim()
+                    .is_empty()
+            {
                 return None;
             }
         }

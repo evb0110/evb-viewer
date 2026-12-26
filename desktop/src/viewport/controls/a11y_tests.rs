@@ -89,6 +89,13 @@ fn every_document_screen_names_its_controls(cx: &mut TestAppContext) {
         }));
         let dialogs = cx.update(|window, _| {
             let nodes = ui::a11y_nodes(window);
+            assert!(
+                !nodes.values().any(|node| node["aria"]["role"] == "Document"
+                    && node["aria"]["on_action"]
+                        .as_array()
+                        .is_some_and(|actions| actions.iter().any(|a| a == "SetTextSelection"))),
+                "{surface} exposed a background selection action"
+            );
             let is_dialog = |node: &&serde_json::Value| node["aria"]["role"] == "Dialog";
             nodes.values().filter(is_dialog).count()
         });

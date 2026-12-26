@@ -920,9 +920,7 @@ fn streaming_message_seals_committed_blocks_without_copying_prior_paragraphs() {
 fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
     cx: &mut gpui::TestAppContext,
 ) {
-    use super::{
-        picker::{close_picker, open_picker, pick_model},
-    };
+    use super::picker::{close_picker, open_picker, pick_model};
     use crate::assistant::{
         providers::{Driver, Instance},
         runtime::Catalog,
@@ -1137,10 +1135,16 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
         cx.write_to_clipboard(clip);
         assert!(paste_image(&owner, cx));
         window.draw(cx).clear(cx);
-        let opener = cx.global::<Assistant>().panels[&owner].images[0].focus.clone();
+        let opener = cx.global::<Assistant>().panels[&owner].images[0]
+            .focus
+            .clone();
         window.focus(&opener, cx);
+        window.draw(cx).clear(cx);
     });
     visual.simulate_keystrokes("enter");
+    visual.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
     let check_preview = |visual: &mut gpui::VisualTestContext, image: usize, button: usize| {
         visual.run_until_parked();
         visual.update(|window, cx| {
