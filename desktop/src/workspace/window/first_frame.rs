@@ -66,7 +66,8 @@ pub(super) fn record(workspace: &Entity<WorkspaceWindow>, window: &mut Window, c
     if FRAMES.with_borrow(Option::is_some) {
         let workspace = workspace.clone();
         window.defer(cx, move |window, cx| {
-            let frame = Frame::new(drawn(window, cx), workspace.read(cx), cx);
+            let workspace = workspace.read(cx);
+            let frame = Frame::new(drawn(window, workspace, cx), workspace, cx);
             FRAMES.with_borrow_mut(|frames| frames.iter_mut().for_each(|f| f.push(frame.clone())));
         });
     }
@@ -84,7 +85,7 @@ fn place(workspace: &WorkspaceWindow, cx: &App) -> (String, [(f64, f64); 2]) {
 }
 
 /// The outlines of the frame, and what overlaps in its toolbars and tab strips.
-fn drawn(window: &Window, cx: &App) -> (Outlines, Vec<[[f32; 4]; 2]>) {
+fn drawn(window: &Window, workspace: &WorkspaceWindow, cx: &App) -> (Outlines, Vec<[[f32; 4]; 2]>) {
     let scale = window.scale_factor();
     let sides = |b: Bounds<gpui::ScaledPixels>| {
         [
@@ -122,10 +123,34 @@ fn drawn(window: &Window, cx: &App) -> (Outlines, Vec<[[f32; 4]; 2]>) {
     }
     // A clip is rounded outward, so what it leaves may pass its own box by one device pixel.
     let inside = |a: &[f32; 4], b: &[f32; 4]| covers_within(a, b, 1. / scale + 0.01);
+    let tab_rects: Vec<[f32; 4]> = if shell::fullscreen(window) {
+        Vec::new()
+    } else {
+        workspace
+            .shown_layout(window)
+            .panes()
+            .into_iter()
+            .filter_map(|pane_id| workspace.model.pane(&pane_id))
+            .flat_map(|pane| pane.tabs.iter())
+            .filter_map(|tab| workspace.tab_bounds.get(tab))
+            .map(|b| {
+                [
+                    f32::from(b.origin.x),
+                    f32::from(b.origin.y),
+                    f32::from(b.size.width),
+                    f32::from(b.size.height),
+                ]
+            })
+            .collect()
+    };
     let mut crowded = Vec::new();
     for (bar, _) in &shown {
         let is_toolbar = (bar[3] - toolbar).abs() <= 1.;
-        let is_strip = (bar[3] - height(crate::ui::tokens::TABBAR_HEIGHT)).abs() <= 1.;
+        // Only classify a TABBAR_HEIGHT row as a tab strip when it actually holds a shown tab;
+        // Start-page recent-file rows also contain 36 px `DOCUMENT_ICON_HEIGHT` name cells whose
+        // overhanging SVG-parity file-type badge is intentional.
+        let is_strip = (bar[3] - height(crate::ui::tokens::TABBAR_HEIGHT)).abs() <= 1.
+            && tab_rects.iter().any(|tab| meet(tab, bar));
         if bar[2] < 200. || !is_toolbar && !is_strip {
             continue;
         }
@@ -286,15 +311,14 @@ impl Rig {
         self.view.run_until_parked();
         let mut last = Frame::default();
         for _ in 0..6 {
-            let handle = self.handle;
             let frame = self.view.update(|window, cx| {
                 window.refresh();
                 window.draw(cx).clear(cx);
-                drawn(window, cx)
+                let root = window.root::<ui::Root>().flatten().unwrap();
+                let workspace = workspace(root.read(cx));
+                let workspace = workspace.read(cx);
+                Frame::new(drawn(window, workspace, cx), workspace, cx)
             });
-            let frame = self
-                .view
-                .read(|cx| Frame::new(frame, handle.read(cx).unwrap(), cx));
             self.view.run_until_parked();
             if frame.place == last.place
                 && missing(&frame, &last).is_empty()

@@ -43,6 +43,9 @@ const PROBE_COOLDOWN: Duration = Duration::from_secs(1);
 const ACTIVE_HOLD_RETRY: Duration = Duration::from_secs(1);
 /// Minimum age past `STUCK_AFTER` so `should_log_stall`'s strict `>` check matches on wake.
 const STALL_LOG_AFTER: Duration = Duration::from_millis(4_001);
+/// Minimum wait before running a due rest-watch check so a paint turn never
+/// mutates render health or drops tiles synchronously on the first frame.
+const DUE_REST_WATCH_FLOOR: Duration = Duration::from_millis(50);
 
 /// The view protocol reports errors for both reads and renders. Only a
 /// render of the same page, appearance and scale can reuse these answers.
@@ -215,6 +218,15 @@ impl Health {
         self.rest_watch_task = None;
         self.rest_watch_deadline = None;
     }
+
+    pub(super) fn clear_rest_watch(&mut self) {
+        self.cancel_rest_watch();
+        self.unrested_since = None;
+    }
+
+    pub(super) fn reset_unrested_since(&mut self, now: Instant) {
+        self.unrested_since = Some(now);
+    }
 }
 
 impl Viewer {
@@ -378,10 +390,7 @@ impl Viewer {
     /// or when hidden so idle tabs incur zero wakeups.
     pub(crate) fn sync_rest_watch(&mut self, cx: &mut Context<Self>) {
         if self.rested || self.document.is_none() || !self.pane_visible {
-            self.health.cancel_rest_watch();
-            if self.rested || self.document.is_none() {
-                self.health.unrested_since = None;
-            }
+            self.health.clear_rest_watch();
             return;
         }
         let now = Instant::now();
@@ -407,25 +416,24 @@ impl Viewer {
             now,
         ) else {
             self.health.cancel_rest_watch();
+            if self.health.problem.is_none() {
+                self.health.unrested_since = None;
+            }
             return;
         };
-        let needed_at = now + delay;
+        let wait = delay.max(DUE_REST_WATCH_FLOOR);
+        let needed_at = now + wait;
         if self.health.rest_watch_task.is_some()
-            && self.health.rest_watch_deadline.is_some_and(|existing| {
-                if delay.is_zero() {
-                    existing <= now
-                } else {
-                    existing <= needed_at + Duration::from_millis(50)
-                }
-            })
+            && self
+                .health
+                .rest_watch_deadline
+                .is_some_and(|existing| existing <= needed_at + DUE_REST_WATCH_FLOOR)
         {
             return;
         }
         self.health.rest_watch_deadline = Some(needed_at);
         self.health.rest_watch_task = Some(cx.spawn(async move |this, cx| {
-            if !delay.is_zero() {
-                cx.background_executor().timer(delay).await;
-            }
+            cx.background_executor().timer(wait).await;
             let _ = this.update(cx, |viewer, cx| {
                 viewer.health.cancel_rest_watch();
                 let stalled = viewer.should_log_stall(Instant::now());
@@ -1011,16 +1019,38 @@ mod tests {
             viewer.sync_rest_watch(cx);
             assert!(viewer.has_rest_watch_for_test());
 
+            // Hiding an unrested tab disarms and clears the stall clock so time spent
+            // hidden never counts as a render stall when the tab returns to screen.
+            viewer.health.unrested_since = Some(Instant::now() - STUCK_AFTER);
             viewer.set_pane_visible(false);
             assert!(!viewer.has_rest_watch_for_test());
+            assert!(viewer.health.unrested_since.is_none());
 
-            // Returning to screen past STUCK_AFTER fires stage-1 render-stall recovery.
             viewer.set_pane_visible(true);
+            viewer.health.last_paint = Some(Instant::now());
+            viewer.sync_rest_watch(cx);
+            assert!(viewer.has_rest_watch_for_test());
+        });
+        cx.executor().advance_clock(DUE_REST_WATCH_FLOOR);
+        cx.run_until_parked();
+
+        view.update(cx, |viewer, cx| {
+            assert!(!viewer.health.recovered);
+            assert!(viewer.health.problem.is_none());
+
+            // Staying visible past STUCK_AFTER fires stage-1 render-stall recovery
+            // after the due-watch floor rather than synchronously on the paint turn.
             viewer.health.unrested_since = Some(Instant::now() - STUCK_AFTER);
             viewer.health.last_paint = Some(Instant::now());
             viewer.sync_rest_watch(cx);
             assert!(viewer.has_rest_watch_for_test());
         });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, _| {
+            assert!(!viewer.health.recovered);
+            assert!(viewer.health.problem.is_none());
+        });
+        cx.executor().advance_clock(DUE_REST_WATCH_FLOOR);
         cx.run_until_parked();
 
         view.update(cx, |viewer, cx| {
@@ -1033,6 +1063,7 @@ mod tests {
             viewer.health.last_paint = Some(Instant::now());
             viewer.sync_rest_watch(cx);
         });
+        cx.executor().advance_clock(DUE_REST_WATCH_FLOOR);
         cx.run_until_parked();
 
         view.update(cx, |viewer, cx| {
