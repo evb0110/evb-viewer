@@ -35,7 +35,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -876,11 +876,21 @@ pub(crate) enum AnnotationEdit<'a> {
     Delete,
 }
 
+static NEXT_SAVE_AS_OPTIMIZE_ID: AtomicU64 = AtomicU64::new(1);
+
+const SAVE_AS_OPT_IDLE: u8 = 0;
+const SAVE_AS_OPT_ACTIVE: u8 = 1;
+const SAVE_AS_OPT_SKIPPED: u8 = 2;
+const SAVE_AS_OPT_ADOPTED: u8 = 3;
+const SAVE_AS_OPT_FINISHED: u8 = 4;
+
 /// Coordinates an in-flight Save As lossless optimization with the UI so a
 /// slow optimization can show progress and be skipped without aborting Save As.
+/// Uses one atomic state machine so Skip wins strictly until candidate adoption,
+/// and adoption wins thereafter.
 pub struct SaveAsOptimize {
-    active: AtomicBool,
-    skipped: AtomicBool,
+    id: u64,
+    state: AtomicU8,
     notify: Mutex<Option<futures::channel::mpsc::UnboundedSender<()>>>,
 }
 
@@ -889,39 +899,122 @@ impl SaveAsOptimize {
         let (tx, rx) = futures::channel::mpsc::unbounded();
         (
             Arc::new(Self {
-                active: AtomicBool::new(false),
-                skipped: AtomicBool::new(false),
+                id: NEXT_SAVE_AS_OPTIMIZE_ID.fetch_add(1, Ordering::Relaxed),
+                state: AtomicU8::new(SAVE_AS_OPT_IDLE),
                 notify: Mutex::new(Some(tx)),
             }),
             rx,
         )
     }
 
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     pub fn is_active(&self) -> bool {
-        self.active.load(Ordering::Acquire) && !self.is_skipped()
+        self.state.load(Ordering::Acquire) == SAVE_AS_OPT_ACTIVE
     }
 
     pub fn is_skipped(&self) -> bool {
-        self.skipped.load(Ordering::Acquire)
+        self.state.load(Ordering::Acquire) == SAVE_AS_OPT_SKIPPED
     }
 
-    pub fn skip(&self) {
-        self.skipped.store(true, Ordering::Release);
-        self.active.store(false, Ordering::Release);
+    #[cfg(test)]
+    pub fn is_adopted(&self) -> bool {
+        self.state.load(Ordering::Acquire) == SAVE_AS_OPT_ADOPTED
+    }
+
+    /// Requests Skip for this run. Returns `true` if Skip won (or had already
+    /// won), and `false` once candidate adoption or run completion already won.
+    pub fn skip(&self) -> bool {
+        loop {
+            match self.state.load(Ordering::Acquire) {
+                SAVE_AS_OPT_IDLE => {
+                    if self
+                        .state
+                        .compare_exchange(
+                            SAVE_AS_OPT_IDLE,
+                            SAVE_AS_OPT_SKIPPED,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        return true;
+                    }
+                }
+                SAVE_AS_OPT_ACTIVE => {
+                    if self
+                        .state
+                        .compare_exchange(
+                            SAVE_AS_OPT_ACTIVE,
+                            SAVE_AS_OPT_SKIPPED,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        self.ping();
+                        return true;
+                    }
+                }
+                SAVE_AS_OPT_SKIPPED => return true,
+                _ => return false,
+            }
+        }
     }
 
     fn enter(&self) -> bool {
-        if self.is_skipped() {
-            return false;
+        if self
+            .state
+            .compare_exchange(
+                SAVE_AS_OPT_IDLE,
+                SAVE_AS_OPT_ACTIVE,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            self.ping();
+            true
+        } else {
+            false
         }
-        self.active.store(true, Ordering::Release);
-        self.ping();
-        true
+    }
+
+    /// Atomically commits adoption of the verified candidate. Returns `false`
+    /// if Skip already won, in which case the candidate must be discarded.
+    fn try_adopt(&self) -> bool {
+        if self
+            .state
+            .compare_exchange(
+                SAVE_AS_OPT_ACTIVE,
+                SAVE_AS_OPT_ADOPTED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            self.ping();
+            true
+        } else {
+            false
+        }
     }
 
     fn leave(&self) {
-        self.active.store(false, Ordering::Release);
-        self.ping();
+        if self
+            .state
+            .compare_exchange(
+                SAVE_AS_OPT_ACTIVE,
+                SAVE_AS_OPT_FINISHED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            self.ping();
+        }
     }
 
     fn ping(&self) {
@@ -933,6 +1026,11 @@ impl SaveAsOptimize {
     #[cfg(test)]
     pub(crate) fn enter_for_test(&self) -> bool {
         self.enter()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn try_adopt_for_test(&self) -> bool {
+        self.try_adopt()
     }
 
     #[cfg(test)]
@@ -3574,16 +3672,59 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-fn save_as_optimize_available_space(store_dir: Option<&Path>) -> Option<u64> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct VolumeSpace {
+    pub(crate) volume_id: Option<u64>,
+    pub(crate) available_bytes: u64,
+}
+
+fn volume_space_for(path: &Path) -> Option<VolumeSpace> {
+    let target = if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    };
+    let existing = target.ancestors().find(|candidate| candidate.exists())?;
+    let available_bytes = store::installed::available_space(existing).ok()?;
+    #[cfg(unix)]
+    let volume_id = {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::metadata(existing).ok().map(|meta| meta.dev())
+    };
+    #[cfg(not(unix))]
+    let volume_id = None;
+    Some(VolumeSpace {
+        volume_id,
+        available_bytes,
+    })
+}
+
+fn save_as_optimize_volume_spaces(
+    store_dir: Option<&Path>,
+    dest_dir: Option<&Path>,
+) -> (
+    Option<VolumeSpace>,
+    Option<VolumeSpace>,
+    Option<VolumeSpace>,
+) {
     #[cfg(test)]
     if let Some(override_bytes) = SAVE_AS_OPTIMIZE_SPACE_OVERRIDE.get() {
-        return override_bytes;
+        let space = override_bytes.map(|available_bytes| VolumeSpace {
+            volume_id: None,
+            available_bytes,
+        });
+        return (space, space, space);
     }
-    let temp_free = store::installed::available_space(&std::env::temp_dir()).ok()?;
-    match store_dir {
-        Some(dir) => Some(temp_free.min(store::installed::available_space(dir).ok()?)),
-        None => Some(temp_free),
-    }
+    let temp = volume_space_for(&std::env::temp_dir());
+    let store = match store_dir {
+        Some(dir) => volume_space_for(dir),
+        None => temp,
+    };
+    let dest = match dest_dir {
+        Some(dir) => volume_space_for(dir),
+        None => temp,
+    };
+    (temp, store, dest)
 }
 
 /// Decides whether Save As runs lossless optimization:
@@ -3602,19 +3743,70 @@ pub(crate) fn should_optimize_save_as(
     !(tier == crate::jobs::HostTier::Low && source_bytes >= large_min_bytes)
 }
 
-/// Whether the temporary volume has enough free space to stage a Save As
-/// optimization candidate without risking the Save itself.
+/// Whether the temporary, store, and destination volumes each have enough free
+/// space for all simultaneously live Save As optimization copies landing on
+/// that volume (`temp` candidate, `store` revision, and `dest` staging copy)
+/// plus free headroom. Unknown volume IDs conservatively share space with all
+/// other locations.
+pub(crate) fn has_space_for_save_as_optimize_volumes(
+    temp: Option<VolumeSpace>,
+    store: Option<VolumeSpace>,
+    dest: Option<VolumeSpace>,
+    source_bytes: u64,
+) -> bool {
+    let (Some(temp), Some(store), Some(dest)) = (temp, store, dest) else {
+        return false;
+    };
+    let volumes = [temp, store, dest];
+    volumes.iter().enumerate().all(|(i, vol)| {
+        let copies = volumes
+            .iter()
+            .enumerate()
+            .filter(|(j, other)| {
+                i == *j
+                    || vol.volume_id.is_none()
+                    || other.volume_id.is_none()
+                    || vol.volume_id == other.volume_id
+            })
+            .count() as u64;
+        let needed = source_bytes
+            .saturating_mul(copies)
+            .saturating_add(SAVE_AS_OPTIMIZE_FREE_HEADROOM_BYTES);
+        vol.available_bytes >= needed
+    })
+}
+
+/// Convenience check when temp, store, and destination share one volume.
+#[cfg(test)]
 pub(crate) fn has_space_for_save_as_optimize(
     available_bytes: Option<u64>,
     source_bytes: u64,
 ) -> bool {
-    let Some(free) = available_bytes else {
-        return false;
-    };
-    let needed = source_bytes
-        .saturating_mul(2)
-        .saturating_add(SAVE_AS_OPTIMIZE_FREE_HEADROOM_BYTES);
-    free >= needed
+    let space = available_bytes.map(|available_bytes| VolumeSpace {
+        volume_id: None,
+        available_bytes,
+    });
+    has_space_for_save_as_optimize_volumes(space, space, space, source_bytes)
+}
+
+/// Whether a structure job report is clean (zero warnings and not missing pages).
+pub(crate) fn structure_report_is_clean(report: &Value) -> bool {
+    report["warnings"].as_array().is_some_and(Vec::is_empty)
+        && matches!(
+            report.get("pagesMissing"),
+            None | Some(Value::Null) | Some(Value::Bool(false))
+        )
+}
+
+/// Whether a document is excluded from automatic Save As optimization by the
+/// store's decrypted, protected-original, incomplete-copy, or in-flight
+/// repair/rebuild state.
+pub(crate) fn save_as_excluded_by_protection(document: &DocumentDirectory, rebuilt: bool) -> bool {
+    let snapshot = document.snapshot();
+    snapshot.opened_decrypted()
+        || snapshot.pages_missing()
+        || document.state().protected_original.is_some()
+        || rebuilt
 }
 
 /// Whether conformance facts allow lossless Save As optimization.
@@ -3633,20 +3825,23 @@ pub(crate) fn conformance_allows_lossless_save_as(facts: &Value) -> bool {
         )
 }
 
-/// Best-effort lossless rewrite for Save As: skips protected/decrypted, signed,
-/// encrypted, form (AcroForm/XFA), and archive (PDF/A) files, skips when free
-/// disk space is too low or on slow hosts for large files, supports user Skip
-/// cancellation, keeps the candidate only if strictly smaller and valid, and
-/// never fails Save As if optimization cannot shrink or validate the file.
+/// Best-effort strict lossless rewrite for Save As: skips protected/decrypted,
+/// incomplete, rebuilt, signed, encrypted, form (AcroForm/XFA), archive (PDF/A),
+/// incremental-history, and damaged files; budgets all three live copies across
+/// temp/store/destination volumes; requires clean rewrite and full semantic +
+/// raw-stream equivalence proof; atomically arbitrates Skip vs adoption; and
+/// never fails Save As if optimization cannot shrink or prove the file.
+#[allow(clippy::too_many_arguments)]
 fn try_optimize_save_as(
     input: &Path,
     expected_pages: usize,
     optimize_lossless: bool,
-    opened_decrypted: bool,
+    excluded: bool,
     store_dir: Option<&Path>,
+    dest_dir: Option<&Path>,
     control: Option<&SaveAsOptimize>,
 ) -> Option<(Scratch, PathBuf)> {
-    if opened_decrypted || control.is_some_and(SaveAsOptimize::is_skipped) {
+    if excluded || control.is_some_and(SaveAsOptimize::is_skipped) {
         return None;
     }
     let original_bytes = std::fs::metadata(input).ok()?.len();
@@ -3658,7 +3853,8 @@ fn try_optimize_save_as(
     ) {
         return None;
     }
-    if !has_space_for_save_as_optimize(save_as_optimize_available_space(store_dir), original_bytes)
+    let (temp_space, store_space, dest_space) = save_as_optimize_volume_spaces(store_dir, dest_dir);
+    if !has_space_for_save_as_optimize_volumes(temp_space, store_space, dest_space, original_bytes)
     {
         return None;
     }
@@ -3687,36 +3883,41 @@ fn try_optimize_save_as(
         return None;
     }
     let scratch = Scratch::create().ok()?;
-    let candidate = engine::run_cancellable(
+    let rewritten = engine::run_cancellable(
         &[input],
         &scratch,
-        json!({"kind": "pdf-structure", "options": {"kind": "lossless-rewrite"}}),
-        &stopped,
-        |_, _| (),
-    )
-    .ok()?
-    .output?;
-    if stopped() {
-        return None;
-    }
-    let candidate_bytes = std::fs::metadata(&candidate).ok()?.len();
-    if candidate_bytes == 0 || candidate_bytes >= original_bytes {
-        return None;
-    }
-    let check_scratch = Scratch::create().ok()?;
-    let checked = engine::run_cancellable(
-        &[&candidate],
-        &check_scratch,
-        json!({"kind": "pdf-structure", "options": {"kind": "check"}}),
+        json!({"kind": "pdf-structure", "options": {"kind": "strict-lossless-rewrite"}}),
         &stopped,
         |_, _| (),
     )
     .ok()?;
-    if stopped() {
+    if stopped() || !structure_report_is_clean(&rewritten.report) {
         return None;
     }
-    let page_count = usize::try_from(checked.report["pageCount"].as_u64()?).ok()?;
+    let candidate = rewritten.output?;
+    let candidate_bytes = std::fs::metadata(&candidate).ok()?.len();
+    if candidate_bytes == 0 || candidate_bytes >= original_bytes {
+        return None;
+    }
+    let verify_scratch = Scratch::create().ok()?;
+    let verified = engine::run_cancellable(
+        &[input, &candidate],
+        &verify_scratch,
+        json!({"kind": "pdf-structure", "options": {"kind": "verify-lossless-equivalence"}}),
+        &stopped,
+        |_, _| (),
+    )
+    .ok()?;
+    if stopped() || !structure_report_is_clean(&verified.report) {
+        return None;
+    }
+    let page_count = usize::try_from(verified.report["pageCount"].as_u64()?).ok()?;
     if page_count == 0 || (expected_pages > 0 && page_count != expected_pages) {
+        return None;
+    }
+    if let Some(control) = control
+        && !control.try_adopt()
+    {
         return None;
     }
     Some((scratch, candidate))
@@ -3855,18 +4056,26 @@ fn publish(
     } else {
         (None, output)
     };
-    // Save As runs lossless optimization when enabled, skipping protected/decrypted,
-    // signed, form, archive, low-disk-space, slow-host large, and user-skipped saves.
-    let (optimized, output) = if save_as.is_some() && !repair {
+    // Save As runs strict lossless optimization when enabled, skipping protected,
+    // decrypted, incomplete, rebuilt, signed, form, archive, incremental-history,
+    // damaged, low-disk-space, slow-host large, and user-skipped saves.
+    let (optimized, output) = if let Some(dest_path) = save_as
+        && !repair
+    {
         let candidate_source = output.as_deref().unwrap_or(&input);
-        let opened_decrypted = document.snapshot().opened_decrypted();
+        let excluded = save_as_excluded_by_protection(document, rebuilt.is_some());
         let store_dir = document.path("");
+        let dest_dir = dest_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
         match try_optimize_save_as(
             candidate_source,
             pages.len(),
             optimize_lossless,
-            opened_decrypted,
+            excluded,
             Some(&store_dir),
+            Some(dest_dir),
             optimize_control,
         ) {
             Some((opt_scratch, opt_path)) => (Some(opt_scratch), Some(opt_path)),
@@ -4864,27 +5073,146 @@ mod save_as_optimize_tests {
     }
 
     #[test]
-    fn save_as_optimization_requires_enough_free_disk_space() {
+    fn save_as_optimization_requires_enough_free_disk_space_per_volume() {
         let headroom = SAVE_AS_OPTIMIZE_FREE_HEADROOM_BYTES;
+        let gib = 1024 * 1024 * 1024u64;
+
+        // Shared volume (unknown or matching volume ID) requires 3 live copies + headroom.
         assert!(!has_space_for_save_as_optimize(None, 1024));
         assert!(!has_space_for_save_as_optimize(Some(headroom), 1));
         assert!(!has_space_for_save_as_optimize(
-            Some(headroom + 2 * 1024 - 1),
+            Some(headroom + 3 * 1024 - 1),
             1024
         ));
         assert!(has_space_for_save_as_optimize(
-            Some(headroom + 2 * 1024),
+            Some(headroom + 3 * 1024),
             1024
         ));
-        let scan_250_mib = 250 * 1024 * 1024;
-        assert!(!has_space_for_save_as_optimize(
-            Some(scan_250_mib * 2 + headroom - 1),
-            scan_250_mib
-        ));
+        assert!(
+            !has_space_for_save_as_optimize(Some(2 * gib + headroom), gib),
+            "2.25 GiB free must NOT admit a 1 GiB Save As optimization on a shared volume"
+        );
+        assert!(
+            !has_space_for_save_as_optimize(Some(3 * gib + headroom - 1), gib),
+            "just below 3 copies + headroom must not admit"
+        );
         assert!(has_space_for_save_as_optimize(
-            Some(scan_250_mib * 2 + headroom),
-            scan_250_mib
+            Some(3 * gib + headroom),
+            gib
         ));
+
+        // Two copies on volume 1 (temp + store), one copy on volume 2 (dest).
+        let v1_ok = Some(VolumeSpace {
+            volume_id: Some(1),
+            available_bytes: 2 * gib + headroom,
+        });
+        let v1_short = Some(VolumeSpace {
+            volume_id: Some(1),
+            available_bytes: 2 * gib + headroom - 1,
+        });
+        let v2_ok = Some(VolumeSpace {
+            volume_id: Some(2),
+            available_bytes: gib + headroom,
+        });
+        let v2_short = Some(VolumeSpace {
+            volume_id: Some(2),
+            available_bytes: gib + headroom - 1,
+        });
+        assert!(has_space_for_save_as_optimize_volumes(
+            v1_ok, v1_ok, v2_ok, gib
+        ));
+        assert!(!has_space_for_save_as_optimize_volumes(
+            v1_short, v1_ok, v2_ok, gib
+        ));
+        assert!(!has_space_for_save_as_optimize_volumes(
+            v1_ok, v1_ok, v2_short, gib
+        ));
+
+        // Three distinct volumes require 1 copy + headroom on each.
+        let v1_one = Some(VolumeSpace {
+            volume_id: Some(1),
+            available_bytes: gib + headroom,
+        });
+        let v2_one = Some(VolumeSpace {
+            volume_id: Some(2),
+            available_bytes: gib + headroom,
+        });
+        let v3_one = Some(VolumeSpace {
+            volume_id: Some(3),
+            available_bytes: gib + headroom,
+        });
+        assert!(has_space_for_save_as_optimize_volumes(
+            v1_one, v2_one, v3_one, gib
+        ));
+        assert!(!has_space_for_save_as_optimize_volumes(
+            v1_one, None, v3_one, gib
+        ));
+    }
+
+    #[test]
+    fn save_as_structure_report_cleanliness_and_protection_exclusion() {
+        assert!(structure_report_is_clean(&json!({
+            "pageCount": 1,
+            "warnings": []
+        })));
+        assert!(structure_report_is_clean(&json!({
+            "pageCount": 1,
+            "warnings": [],
+            "pagesMissing": false
+        })));
+        assert!(!structure_report_is_clean(&json!({"pageCount": 1})));
+        assert!(!structure_report_is_clean(&json!({
+            "pageCount": 1,
+            "warnings": ["PDF file is damaged, recovered cross-reference table"]
+        })));
+        assert!(!structure_report_is_clean(&json!({
+            "pageCount": 1,
+            "warnings": [],
+            "pagesMissing": true
+        })));
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("store")).unwrap();
+        let pdf = dir.path().join("orig.pdf");
+        std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+
+        let plain = DocumentDirectory::create(
+            &store,
+            Name::File("orig.pdf"),
+            None,
+            Init::Destination(&pdf),
+        )
+        .unwrap();
+        assert!(!save_as_excluded_by_protection(&plain, false));
+        assert!(save_as_excluded_by_protection(&plain, true));
+
+        let decrypted = DocumentDirectory::create(
+            &store,
+            Name::File("dec.pdf"),
+            None,
+            Init::Prepared(&pdf, crate::store::manifest::PreparedOpen::Decrypted),
+        )
+        .unwrap();
+        assert!(save_as_excluded_by_protection(&decrypted, false));
+
+        let incomplete = DocumentDirectory::create(
+            &store,
+            Name::File("inc.pdf"),
+            None,
+            Init::Prepared(&pdf, crate::store::manifest::PreparedOpen::Incomplete),
+        )
+        .unwrap();
+        assert!(save_as_excluded_by_protection(&incomplete, false));
+
+        let mut protected_signed = DocumentDirectory::create(
+            &store,
+            Name::File("signed.pdf"),
+            None,
+            Init::Destination(&pdf),
+        )
+        .unwrap();
+        protected_signed.protect_signed_original(&pdf).unwrap();
+        assert!(save_as_excluded_by_protection(&protected_signed, false));
     }
 
     #[test]
@@ -4929,11 +5257,12 @@ mod save_as_optimize_tests {
     }
 
     #[test]
-    fn save_as_optimize_control_tracks_activity_and_skip() {
+    fn save_as_optimize_control_atomically_arbitrates_skip_and_adoption() {
+        // Normal active -> finished lifecycle.
         let (control, mut rx) = SaveAsOptimize::new();
         assert!(!control.is_active());
         assert!(!control.is_skipped());
-
+        assert!(!control.is_adopted());
         {
             assert!(control.enter());
             let _guard = SaveAsOptimizeGuard(&control);
@@ -4942,11 +5271,47 @@ mod save_as_optimize_tests {
         }
         assert!(!control.is_active());
         assert!(rx.try_recv().is_ok());
+        assert!(!control.skip(), "finished run cannot transition to skipped");
 
-        control.skip();
-        assert!(control.is_skipped());
-        assert!(!control.is_active());
-        assert!(!control.enter(), "skipped control must not activate again");
+        // Skip before enter prevents activation and adoption.
+        let (pre_skip, _rx) = SaveAsOptimize::new();
+        assert!(pre_skip.skip());
+        assert!(pre_skip.is_skipped());
+        assert!(!pre_skip.enter(), "skipped control must not activate");
+        assert!(!pre_skip.try_adopt());
+
+        // Skip during active wins over subsequent try_adopt.
+        let (mid_skip, mut rx) = SaveAsOptimize::new();
+        assert!(mid_skip.enter());
+        assert!(rx.try_recv().is_ok());
+        assert!(mid_skip.skip());
+        assert!(mid_skip.is_skipped());
+        assert!(!mid_skip.is_active());
+        assert!(rx.try_recv().is_ok());
+        assert!(
+            !mid_skip.try_adopt(),
+            "once Skip wins, candidate adoption must fail"
+        );
+        assert!(mid_skip.is_skipped());
+
+        // Adoption wins over subsequent Skip and hides active state immediately.
+        let (adopted, mut rx) = SaveAsOptimize::new();
+        assert!(adopted.enter());
+        assert!(rx.try_recv().is_ok());
+        {
+            let _guard = SaveAsOptimizeGuard(&adopted);
+            assert!(adopted.try_adopt());
+            assert!(adopted.is_adopted());
+            assert!(!adopted.is_active());
+            assert!(rx.try_recv().is_ok());
+            assert!(
+                !adopted.skip(),
+                "once candidate is adopted, Skip must return false"
+            );
+            assert!(adopted.is_adopted());
+            assert!(!adopted.is_skipped());
+        }
+        assert!(adopted.is_adopted(), "Drop must preserve adopted state");
     }
 
     #[test]
@@ -4955,26 +5320,26 @@ mod save_as_optimize_tests {
         let pdf = dir.path().join("sample.pdf");
         std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
 
-        // Protected/decrypted original skips before activating progress.
+        // Protected/excluded original skips before activating progress.
         let (control, mut rx) = SaveAsOptimize::new();
-        assert!(try_optimize_save_as(&pdf, 1, true, true, None, Some(&control)).is_none());
+        assert!(try_optimize_save_as(&pdf, 1, true, true, None, None, Some(&control)).is_none());
         assert!(rx.try_recv().is_err());
 
         // Setting off skips before activating progress.
         let (control, mut rx) = SaveAsOptimize::new();
-        assert!(try_optimize_save_as(&pdf, 1, false, false, None, Some(&control)).is_none());
+        assert!(try_optimize_save_as(&pdf, 1, false, false, None, None, Some(&control)).is_none());
         assert!(rx.try_recv().is_err());
 
         // Pre-skipped control skips before activating progress.
         let (control, mut rx) = SaveAsOptimize::new();
-        control.skip();
-        assert!(try_optimize_save_as(&pdf, 1, true, false, None, Some(&control)).is_none());
+        assert!(control.skip());
+        assert!(try_optimize_save_as(&pdf, 1, true, false, None, None, Some(&control)).is_none());
         assert!(rx.try_recv().is_err());
 
         // Low free disk space skips before activating progress.
         let (control, mut rx) = SaveAsOptimize::new();
         SAVE_AS_OPTIMIZE_SPACE_OVERRIDE.set(Some(Some(1024)));
-        let result = try_optimize_save_as(&pdf, 1, true, false, None, Some(&control));
+        let result = try_optimize_save_as(&pdf, 1, true, false, None, None, Some(&control));
         SAVE_AS_OPTIMIZE_SPACE_OVERRIDE.set(None);
         assert!(result.is_none());
         assert!(rx.try_recv().is_err());
@@ -4983,7 +5348,7 @@ mod save_as_optimize_tests {
     #[test]
     #[ignore = "requires evb-engine beside the test executable"]
     fn real_engine_save_as_optimize_shrinks_plain_and_leaves_exempt_files_alone() {
-        fn build_pdf(objects: &[&[u8]], root: usize) -> Vec<u8> {
+        fn build_pdf(objects: &[&[u8]], root: usize, extra_trailer: &str) -> Vec<u8> {
             let mut out = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
             let mut offsets = vec![0usize];
             for (idx, body) in objects.iter().enumerate() {
@@ -5001,7 +5366,7 @@ mod save_as_optimize_tests {
             }
             out.extend_from_slice(
                 format!(
-                    "trailer\n<< /Size {} /Root {root} 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                    "trailer\n<< /Size {} /Root {root} 0 R {extra_trailer}>>\nstartxref\n{xref}\n%%EOF\n",
                     objects.len() + 1
                 )
                 .as_bytes(),
@@ -5015,7 +5380,8 @@ mod save_as_optimize_tests {
             "orphan-data-".repeat(200)
         );
 
-        // 1. Plain PDF with dead objects shrinks cleanly and keeps page count.
+        // 1. Plain PDF with dead objects and private trailer keys shrinks cleanly,
+        //    proves equivalence, preserves private trailer keys, and marks control adopted.
         let plain_path = dir.path().join("plain.pdf");
         let plain_bytes = build_pdf(
             &[
@@ -5023,57 +5389,103 @@ mod save_as_optimize_tests {
                 b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
                 b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
                 b"<< /Length 0 >>\nstream\n\nendstream",
+                b"<< /VendorKey (keep-me) /Ratio 0.1234567890123 >>",
                 dead_padding.as_bytes(),
             ],
             1,
+            "/VendorTag (direct-keep) /VendorObj 5 0 R ",
         );
         std::fs::write(&plain_path, &plain_bytes).unwrap();
         let (control, _rx) = SaveAsOptimize::new();
         let (_scratch, optimized) =
-            try_optimize_save_as(&plain_path, 1, true, false, None, Some(&control))
+            try_optimize_save_as(&plain_path, 1, true, false, None, None, Some(&control))
                 .expect("plain shrinkable PDF should optimize");
         let opt_bytes = std::fs::read(&optimized).unwrap();
         assert!(opt_bytes.len() < plain_bytes.len());
         assert!(
-            !control.is_active(),
-            "active flag clears when optimization finishes"
+            !control.is_active() && control.is_adopted(),
+            "control must transition atomically to adopted when candidate is selected"
         );
+        assert!(!control.skip(), "Skip after adoption must return false");
 
         // 2. Already-packed PDF does not shrink, so returns None (saved as it is).
         let packed_path = dir.path().join("packed.pdf");
         std::fs::write(&packed_path, &opt_bytes).unwrap();
         assert!(
-            try_optimize_save_as(&packed_path, 1, true, false, None, None).is_none(),
+            try_optimize_save_as(&packed_path, 1, true, false, None, None, None).is_none(),
             "already compact PDF must stay as it is"
         );
 
         // 3. Setting off leaves shrinkable PDF alone.
         assert!(
-            try_optimize_save_as(&plain_path, 1, false, false, None, None).is_none(),
+            try_optimize_save_as(&plain_path, 1, false, false, None, None, None).is_none(),
             "off must leave shrinkable PDF alone"
         );
 
-        // 4. Protected (opened decrypted) PDF is left alone.
+        // 4. Protected (excluded) PDF is left alone.
         assert!(
-            try_optimize_save_as(&plain_path, 1, true, true, None, None).is_none(),
-            "protected PDF opened decrypted must stay as it is"
+            try_optimize_save_as(&plain_path, 1, true, true, None, None, None).is_none(),
+            "excluded protected PDF must stay as it is"
         );
 
         // 5. Low disk space leaves shrinkable PDF alone.
         SAVE_AS_OPTIMIZE_SPACE_OVERRIDE.set(Some(Some(1024)));
-        let low_space = try_optimize_save_as(&plain_path, 1, true, false, None, None);
+        let low_space = try_optimize_save_as(&plain_path, 1, true, false, None, None, None);
         SAVE_AS_OPTIMIZE_SPACE_OVERRIDE.set(None);
         assert!(low_space.is_none(), "low free space must save as it is");
 
         // 6. Skipped control leaves shrinkable PDF alone.
         let (skipped, _rx) = SaveAsOptimize::new();
-        skipped.skip();
+        assert!(skipped.skip());
         assert!(
-            try_optimize_save_as(&plain_path, 1, true, false, None, Some(&skipped)).is_none(),
+            try_optimize_save_as(&plain_path, 1, true, false, None, None, Some(&skipped)).is_none(),
             "Skip must leave file as it is"
         );
 
-        // 7. AcroForm PDF is left alone even with dead objects.
+        // 7. Incremental PDF with /Prev history is left alone so history is never stripped.
+        let marker = b"startxref\n";
+        let at = plain_bytes
+            .windows(marker.len())
+            .rposition(|w| w == marker)
+            .unwrap();
+        let prev_xref: usize = std::str::from_utf8(&plain_bytes[at + marker.len()..])
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut incremental = plain_bytes.clone();
+        let inc_obj_off = incremental.len();
+        incremental.extend_from_slice(
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Rotate 90 >>\nendobj\n",
+        );
+        let inc_xref_off = incremental.len();
+        incremental.extend_from_slice(
+            format!(
+                "xref\n3 1\n{inc_obj_off:010} 00000 n \ntrailer\n<< /Size 7 /Root 1 0 R /Prev {prev_xref} >>\nstartxref\n{inc_xref_off}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let inc_path = dir.path().join("incremental.pdf");
+        std::fs::write(&inc_path, &incremental).unwrap();
+        assert!(
+            try_optimize_save_as(&inc_path, 1, true, false, None, None, None).is_none(),
+            "incremental PDF with /Prev history must stay as it is"
+        );
+
+        // 8. Damaged xref PDF is left alone (no silent repair fallback).
+        let mut damaged = plain_bytes[..at].to_vec();
+        damaged.extend_from_slice(b"startxref\n7\n%%EOF\n");
+        let damaged_path = dir.path().join("damaged.pdf");
+        std::fs::write(&damaged_path, &damaged).unwrap();
+        assert!(
+            try_optimize_save_as(&damaged_path, 1, true, false, None, None, None).is_none(),
+            "damaged xref PDF must not silently repair during Save As optimization"
+        );
+
+        // 9. AcroForm PDF is left alone even with dead objects.
         let form_path = dir.path().join("form.pdf");
         let form_bytes = build_pdf(
             &[
@@ -5085,14 +5497,15 @@ mod save_as_optimize_tests {
                 dead_padding.as_bytes(),
             ],
             1,
+            "",
         );
         std::fs::write(&form_path, &form_bytes).unwrap();
         assert!(
-            try_optimize_save_as(&form_path, 1, true, false, None, None).is_none(),
+            try_optimize_save_as(&form_path, 1, true, false, None, None, None).is_none(),
             "form PDF must stay as it is"
         );
 
-        // 8. PDF/A archive file is left alone even with dead objects.
+        // 10. PDF/A archive file is left alone even with dead objects.
         let xmp = br#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"><pdfaid:part>2</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>"#;
         let meta_obj = [
             format!(
@@ -5115,14 +5528,15 @@ mod save_as_optimize_tests {
                 dead_padding.as_bytes(),
             ],
             1,
+            "",
         );
         std::fs::write(&pdfa_path, &pdfa_bytes).unwrap();
         assert!(
-            try_optimize_save_as(&pdfa_path, 1, true, false, None, None).is_none(),
+            try_optimize_save_as(&pdfa_path, 1, true, false, None, None, None).is_none(),
             "archive PDF/A file must stay as it is"
         );
 
-        // 9. Signed PDF is left alone even with dead objects.
+        // 11. Signed PDF is left alone even with dead objects.
         let signed_path = dir.path().join("signed.pdf");
         let signed_bytes = build_pdf(
             &[
@@ -5135,56 +5549,55 @@ mod save_as_optimize_tests {
                 dead_padding.as_bytes(),
             ],
             1,
+            "",
         );
         std::fs::write(&signed_path, &signed_bytes).unwrap();
         assert!(
-            try_optimize_save_as(&signed_path, 1, true, false, None, None).is_none(),
+            try_optimize_save_as(&signed_path, 1, true, false, None, None, None).is_none(),
             "signed PDF must stay as it is"
         );
 
-        // 10. Full Save As path (`publish`) leaves a decrypted protected PDF untouched
-        //     even when optimize_lossless is true and the decrypted copy is shrinkable.
+        // 12. Full Save As path (`publish`) leaves decrypted AND incomplete prepared copies
+        //     untouched even when optimize_lossless is true.
         let store = Store::open(&dir.path().join("store")).unwrap();
-        let locked_orig = dir.path().join("locked.pdf");
-        std::fs::write(&locked_orig, &plain_bytes).unwrap();
-        let version = crate::store::witness::path_fact(&locked_orig).unwrap();
-        let mut decrypted = PilotEdit::from_prepared(
-            &locked_orig,
-            version,
-            &store,
-            &plain_path,
-            crate::store::manifest::PreparedOpen::Decrypted,
-        )
-        .unwrap();
-        let copy = dir.path().join("locked-copy.pdf");
-        let ticket = decrypted
-            .begin_save_with_options(
-                Some(&copy),
-                Expected::Missing,
-                "",
-                Arc::from([PageBox {
-                    view_box: [0.0, 0.0, 612.0, 792.0],
-                    rotation: 0,
-                    user_unit: 1.0,
-                }]),
-                false,
-                true,
-            )
-            .unwrap();
-        decrypted.finish_save(ticket.run()).unwrap();
-        assert_eq!(
-            std::fs::read(&copy).unwrap(),
-            plain_bytes,
-            "Save As on a decrypted protected PDF must write the bytes as they are"
-        );
-
-        // 11. Full Save As path (`publish`) on a plain shrinkable PDF shrinks when
-        //     optimize_lossless is true and preserves exact bytes when false.
         let one_page: Arc<[PageBox]> = Arc::from([PageBox {
             view_box: [0.0, 0.0, 612.0, 792.0],
             rotation: 0,
             user_unit: 1.0,
         }]);
+        for (name, kind) in [
+            ("locked", crate::store::manifest::PreparedOpen::Decrypted),
+            (
+                "incomplete",
+                crate::store::manifest::PreparedOpen::Incomplete,
+            ),
+        ] {
+            let orig = dir.path().join(format!("{name}.pdf"));
+            std::fs::write(&orig, &plain_bytes).unwrap();
+            let version = crate::store::witness::path_fact(&orig).unwrap();
+            let mut prepared =
+                PilotEdit::from_prepared(&orig, version, &store, &plain_path, kind).unwrap();
+            let copy = dir.path().join(format!("{name}-copy.pdf"));
+            let ticket = prepared
+                .begin_save_with_options(
+                    Some(&copy),
+                    Expected::Missing,
+                    "",
+                    one_page.clone(),
+                    false,
+                    true,
+                )
+                .unwrap();
+            prepared.finish_save(ticket.run()).unwrap();
+            assert_eq!(
+                std::fs::read(&copy).unwrap(),
+                plain_bytes,
+                "Save As on a {name} prepared PDF must write the bytes as they are"
+            );
+        }
+
+        // 13. Full Save As path (`publish`) on a plain shrinkable PDF shrinks when
+        //     optimize_lossless is true and preserves exact bytes when false.
         let rev = crate::engine::file_revision(&plain_path).unwrap();
         let mut plain_on = PilotEdit::new(plain_path.clone(), Some(store.clone()));
         plain_on.import(vec![], &rev).unwrap();
@@ -5207,7 +5620,7 @@ mod save_as_optimize_tests {
             copy_on_bytes.len() < plain_bytes.len(),
             "Save As with optimization on must write a smaller PDF"
         );
-        assert!(!control.is_active());
+        assert!(!control.is_active() && control.is_adopted());
 
         let mut plain_off = PilotEdit::new(plain_path.clone(), Some(store));
         plain_off.import(vec![], &rev).unwrap();

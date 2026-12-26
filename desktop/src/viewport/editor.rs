@@ -1931,13 +1931,6 @@ impl Viewer {
         self.publish_with_receipt(intent, None, cx);
     }
 
-    pub(super) fn skip_save_as_optimization(&mut self, cx: &mut Context<Self>) {
-        if let Some(opt) = &self.editor.save_as_optimize {
-            opt.skip();
-            cx.notify();
-        }
-    }
-
     pub(super) fn publish_with_receipt(
         &mut self,
         intent: FailedSave,

@@ -676,7 +676,7 @@ impl Preferences {
                 .as_str()
                 .and_then(PerformanceMode::from_json_str)
                 .unwrap_or_default(),
-            optimize_pdf_on_save_as: data["optimizePdfOnSaveAs"].as_bool().unwrap_or(true),
+            optimize_pdf_on_save_as: data["optimizePdfOnSaveAs"].as_bool().unwrap_or(false),
             assistant: data["assistantPanelEnabled"] == true,
             agent_mcp: consent::given(data),
             unprotected_silenced: unprotected_notice::read(data, consent::is_next()),
@@ -2202,7 +2202,7 @@ mod tests {
             assert!(!defaults.system_title_bar);
             assert_eq!(defaults.tab_memory_policy, TabMemoryPolicy::Conservative);
             assert_eq!(defaults.performance_mode, PerformanceMode::Auto);
-            assert!(defaults.optimize_pdf_on_save_as);
+            assert!(!defaults.optimize_pdf_on_save_as);
             assert!(!defaults.pen_tablet_mode);
             assert!(!defaults.annotation_keep_active);
             assert_eq!(defaults.pen_pressure, PenPressure::Strong);
@@ -2318,10 +2318,10 @@ mod tests {
     }
 
     #[test]
-    fn optimize_pdf_on_save_as_defaults_on_and_preserves_explicit_off() {
-        assert!(Preferences::from_json(&json!({})).optimize_pdf_on_save_as);
+    fn optimize_pdf_on_save_as_defaults_off_and_preserves_explicit_values() {
+        assert!(!Preferences::from_json(&json!({})).optimize_pdf_on_save_as);
         assert!(
-            Preferences::from_json(&json!({"optimizePdfOnSaveAs": "invalid"}))
+            !Preferences::from_json(&json!({"optimizePdfOnSaveAs": "invalid"}))
                 .optimize_pdf_on_save_as
         );
         assert!(
@@ -2339,6 +2339,7 @@ mod tests {
         .unwrap();
         let loaded = Settings::load(Some(dir.path()));
         assert!(!loaded.active.optimize_pdf_on_save_as);
+        assert_eq!(loaded.data["optimizePdfOnSaveAs"], false);
     }
 
     #[gpui::test]

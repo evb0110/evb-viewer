@@ -2510,12 +2510,13 @@ impl Viewer {
         }
 
         if self.visual_busy_shown(cx)
-            && self
+            && let Some(opt) = self
                 .editor
                 .save_as_optimize
                 .as_ref()
-                .is_some_and(|opt| opt.is_active())
+                .filter(|opt| opt.is_active())
         {
+            let run = opt.clone();
             let skip_viewer = weak.clone();
             let mut item = ToastItem::new(
                 format!("viewer-save-optimize-{tab_id}"),
@@ -2525,11 +2526,12 @@ impl Viewer {
             .lifetime(ToastLifetime::Persistent)
             .dismissible(false)
             .action(ToastAction::new(
-                "skip-save-optimize",
+                format!("skip-save-optimize-{}", run.id()),
                 text(cx, "common.skip"),
                 move |_, cx| {
-                    let _ = skip_viewer.update(cx, |viewer, cx| {
-                        viewer.skip_save_as_optimization(cx);
+                    let _ = run.skip();
+                    let _ = skip_viewer.update(cx, |_, cx| {
+                        cx.notify();
                     });
                 },
             ));
@@ -7400,11 +7402,12 @@ fn save_as_optimize_progress_toast_waits_for_delay_and_skip_writes_as_is(
         assert!(toast.spinning);
         assert!(!toast.dismissible);
         assert_eq!(toast.lifetime, ToastLifetime::Persistent);
+        let skip_id = format!("skip-save-optimize-{}", control.id());
         let skip = toast
             .actions
             .iter()
-            .find(|a| a.id.as_ref() == "skip-save-optimize")
-            .expect("progress toast must expose Skip action");
+            .find(|a| a.id.as_ref() == skip_id)
+            .expect("progress toast must expose run-bound Skip action");
         assert_eq!(skip.label.as_ref(), strings.text("common.skip"));
         skip.on_click.clone()
     });
@@ -7451,6 +7454,57 @@ fn save_as_optimize_progress_toast_waits_for_delay_and_skip_writes_as_is(
             "finishing optimization must hide the progress toast"
         );
     });
+
+    // Run-bound Skip callback: a stale Skip callback from Save run #1 must NOT skip Save run #2.
+    let (run1, _rx_run1) = SaveAsOptimize::new();
+    assert!(run1.enter_for_test());
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.editor.save_as_optimize = Some(run1.clone());
+            cx.notify();
+        });
+    });
+    let stale_skip_run1 = cx.read(|cx| {
+        let toasts = view.read(cx).notice_toasts("tab-1", &view, cx);
+        let toast = toasts
+            .iter()
+            .find(|t| t.id.as_ref() == "viewer-save-optimize-tab-1")
+            .expect("run1 toast must exist");
+        assert_eq!(
+            toast.actions[0].id.as_ref(),
+            format!("skip-save-optimize-{}", run1.id())
+        );
+        toast.actions[0].on_click.clone()
+    });
+    assert!(run1.try_adopt_for_test());
+    cx.read(|cx| {
+        let toasts = view.read(cx).notice_toasts("tab-1", &view, cx);
+        assert!(
+            toasts
+                .iter()
+                .all(|t| t.id.as_ref() != "viewer-save-optimize-tab-1"),
+            "candidate adoption must immediately hide the progress toast"
+        );
+    });
+    let (run2, _rx_run2) = SaveAsOptimize::new();
+    assert!(run2.enter_for_test());
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.editor.save_as_optimize = Some(run2.clone());
+            cx.notify();
+        });
+    });
+    cx.update(|window, cx| {
+        stale_skip_run1(window, cx);
+    });
+    assert!(
+        run1.is_adopted() && !run1.is_skipped(),
+        "stale Skip click after run #1 adoption must leave run #1 adopted"
+    );
+    assert!(
+        !run2.is_skipped() && run2.is_active(),
+        "stale Skip callback from run #1 must not skip run #2"
+    );
 
     let _ = std::fs::remove_dir_all(dir);
 }

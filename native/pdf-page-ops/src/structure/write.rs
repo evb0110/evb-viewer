@@ -48,7 +48,7 @@ pub(super) fn spellings(bytes: &[u8], doc: &Document) -> Result<Reals> {
         let mut copy = bytes.to_vec();
         copy.push(b'\n');
         let start = copy.len() as u64;
-        write_xref(doc, entries, doc.max_id, start, &mut copy)?;
+        write_xref(doc, entries, doc.max_id, start, None, &mut copy)?;
         repaired = copy;
         repaired.as_slice()
     } else {
@@ -122,7 +122,7 @@ pub(super) fn save(
         }
     }
     write_object_streams(&packed, &mut last, &mut entries, &mut out)?;
-    write_xref(doc, entries, last, out.offset, &mut out)
+    write_xref(doc, entries, last, out.offset, None, &mut out)
 }
 
 fn write_object_streams(
@@ -364,13 +364,14 @@ pub(crate) fn write_packed_document<'a, 's, S: ByteSource + 'a, W: Write>(
         packs.push(pack);
     }
     write_packs(&mut packs, &mut last, &mut entries, &mut out)?;
-    write_xref(document, entries, last, out.offset, &mut out)?;
+    write_xref(document, entries, last, out.offset, None, &mut out)?;
     Ok(out.sink)
 }
 
 pub(super) fn save_modern_indexed<S: ByteSource, W: Write>(
     doc: &Document,
     reals: &Reals,
+    trailer_reals: Option<&Reals>,
     source: &S,
     raw: impl Fn(ObjectId) -> Option<(u64, u64)>,
     recompress_streams: bool,
@@ -593,7 +594,7 @@ pub(super) fn save_modern_indexed<S: ByteSource, W: Write>(
         }
         flush_batch(&mut batch, &mut entries, &mut out)?;
         write_object_streams(&packed, &mut last, &mut entries, &mut out)?;
-        return write_xref(doc, entries, last, out.offset, &mut out);
+        return write_xref(doc, entries, last, out.offset, trailer_reals, &mut out);
     }
 
     for (&id, obj) in &doc.objects {
@@ -645,7 +646,30 @@ pub(super) fn save_modern_indexed<S: ByteSource, W: Write>(
         })?;
     }
     write_object_streams(&packed, &mut last, &mut entries, &mut out)?;
-    write_xref(doc, entries, last, out.offset, &mut out)
+    write_xref(doc, entries, last, out.offset, trailer_reals, &mut out)
+}
+
+/// Trailer dictionary keys owned by the cross-reference container or
+/// encryption metadata rather than document-level trailer payload.
+pub(super) const MECHANICAL_TRAILER_KEYS: &[&[u8]] = &[
+    b"Type",
+    b"Size",
+    b"Prev",
+    b"XRefStm",
+    b"W",
+    b"Index",
+    b"Filter",
+    b"DecodeParms",
+    b"Length",
+    b"F",
+    b"FFilter",
+    b"FDecodeParms",
+    b"DL",
+    b"Encrypt",
+];
+
+pub(super) fn is_mechanical_trailer_key(key: &[u8]) -> bool {
+    MECHANICAL_TRAILER_KEYS.contains(&key)
 }
 
 type XrefRow = (ObjectId, (u8, u64, u16));
@@ -655,6 +679,7 @@ fn write_xref(
     mut entries: Vec<XrefRow>,
     last: u32,
     start: u64,
+    trailer_reals: Option<&Reals>,
     out: &mut impl Write,
 ) -> Result<()> {
     let xref = last.checked_add(1).ok_or("PDF object id overflow")?;
@@ -672,15 +697,22 @@ fn write_xref(
             rows.extend(gen.to_be_bytes());
         }
     }
-    let mut trailer = dictionary! {"Type"=>"XRef","Size"=>i64::from(xref)+1,"W"=>vec![1.into(),8.into(),2.into()],"Index"=>index};
-    for key in [b"Root".as_slice(), b"Info", b"ID"] {
-        if let Ok(value) = doc.trailer.get(key) {
-            trailer.set(key, value.clone());
+    let mut trailer = dictionary! {
+        "Type" => "XRef",
+        "Size" => i64::from(xref) + 1,
+        "W" => vec![1.into(), 8.into(), 2.into()],
+        "Index" => index,
+    };
+    for (key, value) in doc.trailer.iter() {
+        if !is_mechanical_trailer_key(key) {
+            trailer.set(key.clone(), value.clone());
         }
     }
     let mut stream = Stream::new(trailer, rows);
     stream.compress()?;
-    crate::write_indirect_object(out, (xref, 0), &stream.into())?;
+    write_indirect_object_with_spelling(out, (xref, 0), &stream.into(), |path, value| {
+        trailer_reals.and_then(|reals| lookup_real_spelling(reals, (1, 0), path, value))
+    })?;
     writeln!(out, "startxref\n{start}\n%%EOF")?;
     out.flush()?;
     Ok(())
