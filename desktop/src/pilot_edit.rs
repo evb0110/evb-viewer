@@ -547,7 +547,7 @@ fn copy_version(
     room: fn(&Path, u64) -> bool,
     wanted: impl Fn() -> bool,
 ) -> Result<bool, Error> {
-    use std::io::{Read, Write};
+    use std::io::Read;
     /// How much waits for the disk at once: a close and other programs wait no longer than that.
     const SYNC_BYTES: usize = 16 << 20;
     let mut source = File::open(source)?;
@@ -556,9 +556,13 @@ fn copy_version(
             .is_ok_and(|fact| store::witness::is_version(&fact, baseline))
     };
     let folder = target.parent().unwrap_or(target);
-    if !same(&source) || !room(folder, source.metadata()?.len()) {
+    if !same(&source) {
         return Ok(false);
     }
+    let mut left = source.metadata()?.len();
+    let Some(mut space) = store::CopySpace::reserve(folder, left, room) else {
+        return Ok(false);
+    };
     let mut target = File::create_new(target)?;
     let mut buffer = vec![0; 1 << 20];
     let mut unsynced = 0;
@@ -570,15 +574,22 @@ fn copy_version(
         if read == 0 {
             break;
         }
-        target.write_all(&buffer[..read])?;
+        let Some(remaining) = left.checked_sub(read as u64) else {
+            return Ok(false);
+        };
+        left = remaining;
+        space.write(&mut target, &buffer[..read])?;
         unsynced += read;
         if unsynced >= SYNC_BYTES {
             store::fsio::sync_file(&target)?;
+            if !space.fits(folder, room) {
+                return Ok(false);
+            }
             unsynced = 0;
         }
     }
     store::fsio::sync_file(&target)?;
-    Ok(same(&source))
+    Ok(left == 0 && same(&source))
 }
 
 /// A fingerprint of the pages `page` finds: edits fit another version of the file while it is the same.
@@ -1529,6 +1540,23 @@ impl PilotEdit {
         }
     }
 
+    /// `opened_sha256` while a Save runs: with a handle of its own the Save never waits for it. `None` once
+    /// the file has been replaced.
+    pub fn sha256_beside_save(&self) -> impl FnOnce(&str) -> Option<String> + Send + 'static {
+        let (source, fact) = (self.source.clone(), self.document.fact.clone());
+        move |revision| {
+            let mut file = File::open(source).ok()?;
+            let is_opened = |file: &File| {
+                store::witness::metadata_fact(file).ok() == fact
+                    && engine::handle_revision(file).is_ok_and(|now| now == revision)
+            };
+            let sha256 = is_opened(&file)
+                .then(|| crate::preview_cache::hash_reader(&mut file).ok())
+                .flatten()?;
+            is_opened(&file).then_some(sha256)
+        }
+    }
+
     /// Keeps the opened bytes with the first stored edits: they tell a file another program only touched
     /// from one it changed, and after a crash the edits still have their pages. Where no copy can be, the
     /// directory describes the opened version instead. Copies or reads the whole file where the disk
@@ -1603,7 +1631,7 @@ impl PilotEdit {
     /// Reads the annotations the bytes at `path` hold; runs the engine, so call it on a worker.
     #[allow(dead_code)]
     pub fn read_annotations(path: &Path) -> Result<Vec<Entity>, Error> {
-        kinds::read(path, &Stop::default())
+        kinds::read_with_inventory(path, 0, &Stop::default()).map(|(entities, _, _)| entities)
     }
 
     pub(crate) fn inventory(&self) -> Option<&AnnotationInventory> {
@@ -1663,6 +1691,23 @@ impl PilotEdit {
     #[cfg(test)]
     pub fn import(&mut self, entities: Vec<Entity>, revision: &str) -> Result<(), Error> {
         self.import_with_pages(entities, revision, &[])
+    }
+
+    /// Records the PDF object references of parent annotations whose reply thread
+    /// contains a locked reply or unreadable reply `/F` flags.
+    pub fn set_locked_reply_refs(&mut self, refs: BTreeSet<String>) {
+        Arc::make_mut(&mut self.history).set_locked_reply_refs(refs);
+    }
+
+    /// Whether `entity` carries a locked reply in the source PDF.
+    pub(crate) fn has_locked_reply(&self, entity: &Entity) -> bool {
+        self.history.annotations().has_locked_reply(entity)
+    }
+
+    /// Whether the live annotation `id` carries a locked reply in the source PDF.
+    pub(crate) fn has_locked_reply_id(&self, id: &str) -> bool {
+        self.get(id)
+            .is_some_and(|entity| self.has_locked_reply(entity))
     }
 
     /// As `import`, using `pages` for PDF-rounding reconciliation at the file border (Borders 1 & 2).
@@ -2256,6 +2301,13 @@ impl PilotEdit {
     }
 
     fn check_thread_delete(&self, entity: &Entity) -> Result<(), Error> {
+        if self.has_locked_reply(entity) {
+            return Err(Error::new(
+                "read-only",
+                "This comment has a locked reply in the file, so it cannot be deleted.",
+            )
+            .with_reason(crate::engine::UserReason::LockedReply));
+        }
         if entity.identity.pdf_ref.is_some() && self.inventory().is_some_and(|read| !read.complete)
         {
             return Err(Error::new(
@@ -2394,16 +2446,12 @@ impl PilotEdit {
             let mut note = Arc::unwrap_or_clone(draft.base);
             // Finishing a recovered editor writes the text again, also after its box was removed.
             note.deleted = false;
-            let same = crate::history::semantic::same_field;
-            let changed = !same(
-                note.kind,
-                "text",
-                note.fields.get("text"),
-                Some(&Value::String(draft.text.clone())),
-            ) || draft
-                .style
-                .iter()
-                .any(|(key, value)| !same(note.kind, key, note.fields.get(key), Some(value)));
+            let keeps_paint = crate::history::semantic::keeps_label_paint;
+            let changed = !keeps_paint(&note, "text", &Value::String(draft.text.clone()))
+                || draft
+                    .style
+                    .iter()
+                    .any(|(key, value)| !keeps_paint(&note, key, value));
             if changed {
                 note.fields.remove("recoveryData");
             }

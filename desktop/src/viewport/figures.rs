@@ -859,10 +859,6 @@ impl Viewer {
             }
             _ => None,
         });
-        #[cfg(all(target_os = "macos", not(test)))]
-        let image = image.or_else(|| {
-            picture_beside_text(&item, &objc2_app_kit::NSPasteboard::generalPasteboard())
-        });
         let Some(bytes) = image else {
             return false;
         };
@@ -899,20 +895,6 @@ const PASTED: [gpui::ImageFormat; 8] = [
     gpui::ImageFormat::Svg,
     gpui::ImageFormat::Ico,
 ];
-
-/// GPUI reads only the text when a picture was copied with its address or caption, as
-/// browsers and office apps do. Copied files are left alone: Finder adds their icon.
-#[cfg(target_os = "macos")]
-fn picture_beside_text(
-    item: &gpui::ClipboardItem,
-    pasteboard: &objc2_app_kit::NSPasteboard,
-) -> Option<Vec<u8>> {
-    item.entries()
-        .iter()
-        .all(|entry| matches!(entry, gpui::ClipboardEntry::String(_)))
-        .then(|| gpui_platform_macos::pasteboard_image(pasteboard, &PASTED))?
-        .map(|image| image.bytes)
-}
 
 struct PictureRequest {
     lease: std::sync::Weak<()>,
@@ -1516,39 +1498,51 @@ mod tests {
         assert_eq!(sample(0.65, 0.30), [0, 0, 255, 255]);
     }
 
-    /// Safari's Copy Image puts the address on the clipboard beside the picture.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_picture_copied_with_its_address_is_found_and_a_copied_file_is_not() {
-        use gpui::{ClipboardEntry, ClipboardItem, ExternalPaths};
-        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSPasteboardTypeTIFF};
-        use objc2_foundation::{NSArray, NSData, NSString};
-        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
-        // SAFETY: AppKit's type names are constants, and no owner has to outlive the call.
-        let (text, tiff) = unsafe {
-            let kinds = (NSPasteboardTypeString, NSPasteboardTypeTIFF);
-            pasteboard.declareTypes_owner(&NSArray::from_slice(&[kinds.0, kinds.1]), None);
-            kinds
-        };
-        let address = "https://example.com/figure.png";
-        assert!(pasteboard.setString_forType(&NSString::from_str(address), text));
-        assert!(pasteboard.setData_forType(Some(&NSData::with_bytes(b"picture")), tiff));
-        let copied = ClipboardItem::new_string(address.into());
-        assert_eq!(
-            picture_beside_text(&copied, &pasteboard).as_deref(),
-            Some(b"picture".as_slice())
-        );
+    /// A clipboard carrying both text and a picture pastes the picture onto the page,
+    /// whereas a copied file without an image entry is ignored.
+    #[gpui::test]
+    fn paste_image_places_picture_when_clipboard_also_has_text_and_ignores_files(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image};
+
+        let (dir, view, cx) = editable_tab("paste-image-beside-text", cx);
         let file = ClipboardItem {
-            entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths(
-                [std::path::PathBuf::from("/figure.pdf")]
-                    .into_iter()
-                    .collect(),
-            ))],
+            entries: vec![
+                ClipboardEntry::ExternalPaths(ExternalPaths(
+                    [std::path::PathBuf::from("/figure.pdf")]
+                        .into_iter()
+                        .collect(),
+                )),
+                ClipboardEntry::String(ClipboardString::new("/figure.pdf".into())),
+            ],
         };
-        assert_eq!(picture_beside_text(&file, &pasteboard), None);
-        pasteboard.clearContents();
-        assert_eq!(picture_beside_text(&copied, &pasteboard), None);
-        // SAFETY: The pasteboard is this test's own and is not used again.
-        let _: () = unsafe { objc2::msg_send![&pasteboard, releaseGlobally] };
+        cx.write_to_clipboard(file);
+        let pasted_file = cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.paste_image(cx)));
+        assert!(!pasted_file, "copied files must not paste onto the page");
+
+        let both = ClipboardItem {
+            entries: vec![
+                ClipboardEntry::String(ClipboardString::new(
+                    "https://example.com/figure.png".into(),
+                )),
+                ClipboardEntry::Image(Image::from_bytes(gpui::ImageFormat::Png, test_png())),
+            ],
+        };
+        cx.write_to_clipboard(both);
+        let pasted_picture =
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.paste_image(cx)));
+        assert!(
+            pasted_picture,
+            "picture beside text must start image placement on the page"
+        );
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(
+                view.read(cx).editor.image.is_some(),
+                "pasted picture beside text must create a placement draft"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

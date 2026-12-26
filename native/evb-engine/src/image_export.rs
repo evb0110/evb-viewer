@@ -257,23 +257,6 @@ impl RasterSize {
     }
 }
 
-/// Streams already-encoded bytes for one 1-based page at a time into the output container.
-pub(super) fn export_encoded(
-    host: &impl Host,
-    options: &ExportOptions,
-    pages: &[u32],
-    mut encode_page: impl FnMut(u32) -> Result<Vec<u8>>,
-) -> Result<ExportReport> {
-    export_encoded_batched(
-        host,
-        options,
-        pages,
-        1,
-        |page| Ok((encode_page(page)?, 0)),
-        |_, bytes| Ok(bytes),
-    )
-}
-
 fn sendable(error: Box<dyn std::error::Error>) -> NativeError {
     let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
     NativeError::new(code, message)
@@ -301,6 +284,12 @@ pub(super) fn export_encoded_batched<T: Send>(
     let mut report = ExportReport::default();
     let persist_checkpoints = !options.is_print();
     let budget_bytes = decoded_batch_budget(host.memory_mb());
+    let cancel = host.cancel_flag();
+    let cancelled = || {
+        cancel
+            .as_deref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+    };
     type WritePage<'a> = dyn FnMut(String, String, &[u8]) -> Result<()> + 'a;
     let mut visit = |write: &mut WritePage<'_>| -> Result<()> {
         run_ordered_batch(
@@ -308,6 +297,9 @@ pub(super) fn export_encoded_batched<T: Send>(
             max_workers,
             budget_bytes,
             |(index, page)| {
+                if cancelled() {
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+                }
                 let name = format!("image-{page}");
                 let suffix = options.suffix(index, page, pages.len());
                 if let Some(bytes) = host.scratch(&name)? {
@@ -320,6 +312,11 @@ pub(super) fn export_encoded_batched<T: Send>(
                 })
             },
             |(index, page, name, suffix, prepared), _| {
+                if cancelled() {
+                    return Err(sendable(
+                        std::io::Error::from(std::io::ErrorKind::Interrupted).into(),
+                    ));
+                }
                 let bytes = encode_page(page, prepared).map_err(sendable)?;
                 Ok::<_, NativeError>((index, name, suffix, bytes))
             },
@@ -340,6 +337,13 @@ pub(super) fn export_encoded_batched<T: Send>(
                 Ok(())
             },
         )
+        .map_err(|error| {
+            if cancelled() {
+                std::io::Error::from(std::io::ErrorKind::Interrupted).into()
+            } else {
+                error
+            }
+        })
     };
     match options.format {
         ExportFormat::Zip => {
@@ -686,4 +690,149 @@ fn export_encoded_batched_runs_parallel_and_preserves_order() {
         "expected parallel page encoding (>= 2 concurrent), observed {peak_concurrent}"
     );
     assert_eq!(*par_out.lock().unwrap(), *seq_out.lock().unwrap());
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn export_encoded_batched_stops_preparing_and_encoding_when_cancelled() {
+    use std::{
+        io,
+        sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc, Mutex,
+        },
+    };
+
+    struct CancelHost {
+        workers: usize,
+        cancelled: Arc<AtomicBool>,
+        output: Arc<Mutex<Vec<u8>>>,
+    }
+
+    struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+    impl Write for SharedWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Host for CancelHost {
+        fn input_len(&self, _index: usize) -> io::Result<u64> {
+            Err(io::ErrorKind::NotFound.into())
+        }
+        fn read_at(&self, _index: usize, _offset: u64, _buffer: &mut [u8]) -> io::Result<()> {
+            Err(io::ErrorKind::NotFound.into())
+        }
+        fn create(&self, _name: &str) -> io::Result<Box<dyn Write + '_>> {
+            Ok(Box::new(SharedWriter(self.output.clone())))
+        }
+        fn scratch(&self, _name: &str) -> io::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn scratch_len(&self, _name: &str) -> io::Result<Option<u64>> {
+            Ok(None)
+        }
+        fn read_scratch_at(&self, _name: &str, _offset: u64, _buffer: &mut [u8]) -> io::Result<()> {
+            Err(io::ErrorKind::NotFound.into())
+        }
+        fn rename(&self, _from: &str, _to: &str) -> io::Result<()> {
+            Ok(())
+        }
+        fn remove(&self, _name: &str) -> io::Result<()> {
+            Ok(())
+        }
+        fn progress(&self, _completed: u32, _total: u32) -> io::Result<()> {
+            if self.cancelled.load(Ordering::Relaxed) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        }
+        fn workers(&self) -> usize {
+            self.workers
+        }
+        fn cancel_flag(&self) -> Option<Arc<AtomicBool>> {
+            Some(self.cancelled.clone())
+        }
+    }
+
+    let options: ExportOptions = serde_json::from_value(serde_json::json!({
+        "source": "pdf",
+        "format": "png",
+        "desktop": true,
+        "print": true
+    }))
+    .unwrap();
+    let pages = [1u32, 2, 3, 4];
+
+    // Cancel during prepare stops before preparing the rest of the wave or encoding anything.
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let host = CancelHost {
+        workers: 4,
+        cancelled: cancelled.clone(),
+        output: Arc::new(Mutex::new(Vec::new())),
+    };
+    let prepared = AtomicUsize::new(0);
+    let encoded = AtomicUsize::new(0);
+    let err = export_encoded_batched(
+        &host,
+        &options,
+        &pages,
+        4,
+        |page| {
+            prepared.fetch_add(1, Ordering::SeqCst);
+            cancelled.store(true, Ordering::Relaxed);
+            Ok((page, 1024))
+        },
+        |page, _| {
+            encoded.fetch_add(1, Ordering::SeqCst);
+            Ok(format!("page-{page}").into_bytes())
+        },
+    )
+    .err()
+    .expect("expected interrupted error");
+    assert_eq!(
+        err.downcast_ref::<io::Error>().map(io::Error::kind),
+        Some(io::ErrorKind::Interrupted)
+    );
+    assert_eq!(prepared.load(Ordering::SeqCst), 1);
+    assert_eq!(encoded.load(Ordering::SeqCst), 0);
+
+    // Cancel mid-wave skips remaining queued pages inside the parallel batch.
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let host = CancelHost {
+        workers: 4,
+        cancelled: cancelled.clone(),
+        output: Arc::new(Mutex::new(Vec::new())),
+    };
+    let encoded = AtomicUsize::new(0);
+    let err_kind = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(|| {
+            export_encoded_batched(
+                &host,
+                &options,
+                &pages,
+                4,
+                |page| Ok((page, 1024)),
+                |page, _| {
+                    encoded.fetch_add(1, Ordering::SeqCst);
+                    cancelled.store(true, Ordering::Relaxed);
+                    Ok(format!("page-{page}").into_bytes())
+                },
+            )
+            .err()
+            .and_then(|err| err.downcast_ref::<io::Error>().map(io::Error::kind))
+        });
+    assert_eq!(err_kind, Some(io::ErrorKind::Interrupted));
+    assert_eq!(
+        encoded.load(Ordering::SeqCst),
+        1,
+        "mid-wave cancel must skip unstarted pages in the active wave"
+    );
 }

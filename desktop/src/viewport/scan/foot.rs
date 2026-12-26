@@ -7,7 +7,7 @@ use crate::{
     jobs::eta,
     ocr::session::fill,
     scan::{
-        preferences::{DOCUMENT_MAX_PAGES, NotStored},
+        preferences::DOCUMENT_MAX_PAGES,
         review::{Ended, RunEnd},
     },
     shell::{
@@ -526,13 +526,8 @@ impl Viewer {
             self.shared()
                 .and_then(|shared| shared.read(cx).scan.not_stored),
             |lines, reason| {
-                let key = match reason {
-                    NotStored::FileChanged => "scanCleanup.choicesNotStored.fileChanged",
-                    NotStored::TooManyPages => "scanCleanup.choicesNotStored.tooManyPages",
-                    NotStored::Failed => "scanCleanup.choicesNotStored.failed",
-                };
                 let detail = fill(
-                    strings.text(key),
+                    strings.text(reason.detail_key()),
                     &[("max", DOCUMENT_MAX_PAGES.to_string())],
                 );
                 lines.child(

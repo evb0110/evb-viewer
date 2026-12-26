@@ -255,9 +255,16 @@ fn import<S: ByteSource>(
             }
         }
     }
+    let inherited_pages = crate::page_geometry::PageTreeInheritedMap::build(doc).ok();
+    let mut geometry_cache = crate::page_geometry::PageGeometryCache::default();
     for (&id, &new) in &pages {
         let mut page = doc.get_dictionary(id)?.clone();
-        materialize_inherited_page_properties(doc, id, &mut page, None)?;
+        match &inherited_pages {
+            Some(map) => {
+                map.materialize_page_properties(doc, id, &mut page, &mut geometry_cache)?;
+            }
+            None => materialize_inherited_page_properties(doc, id, &mut page, None)?,
+        }
         page.remove(b"Parent");
         let merge = coalesce
             && page
@@ -278,9 +285,11 @@ fn import<S: ByteSource>(
         if !source_reals.is_empty() {
             let mut values = source_reals.get(&id).cloned().unwrap_or_default();
             for key in crate::INHERITABLE_PAGE_KEYS {
-                if let Some(owner) =
-                    crate::inherited_owner(doc, id, key, None)?.filter(|owner| *owner != id)
-                {
+                let owner = match &inherited_pages {
+                    Some(map) => map.inherited_owner(doc, id, key)?,
+                    None => crate::inherited_owner(doc, id, key, None)?,
+                };
+                if let Some(owner) = owner.filter(|owner| *owner != id) {
                     if let Some(tokens) = source_reals.get(&owner) {
                         for (path, value) in tokens {
                             if crate::path_first_key(path) == Some(key) {
