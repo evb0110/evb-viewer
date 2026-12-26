@@ -619,6 +619,7 @@ mod tests {
             for (kind, key) in [
                 (SaveKind::Save, "toolbar.save"),
                 (SaveKind::SaveAs, "toolbar.saveAs"),
+                (SaveKind::NewCopy, "toolbar.saveAs"),
                 (SaveKind::Repair, "menu.repairAndSave"),
             ] {
                 let (_, label, aria, tip) =
