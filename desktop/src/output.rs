@@ -16,7 +16,10 @@ pub(crate) use publication::tests::{Cut, Interrupted};
 pub(crate) use publication::{Recovered, recover};
 
 use publication::{Destination, Part};
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -25,6 +28,19 @@ pub enum Format {
     Tiff,
     MultipageTiff,
     Pdf,
+}
+
+/// The folder a dialog proposes for something made from `document`: its own one, or the reader's documents while
+/// it has none. The current folder of an app the system started is the top of the disk on macOS.
+pub fn folder(document: &Path) -> PathBuf {
+    folder_or(document, || dirs::document_dir().or_else(dirs::home_dir))
+}
+
+fn folder_or(document: &Path, reader: impl FnOnce() -> Option<PathBuf>) -> PathBuf {
+    let own = document.parent().filter(|own| !own.as_os_str().is_empty());
+    own.map(Path::to_owned)
+        .or_else(reader)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn extension(path: &Path) -> Option<Format> {
@@ -122,7 +138,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 pub use snapshot::Source;
-use std::{fs, path::PathBuf};
+use std::fs;
 
 /// DjVu-to-PDF conversion presets matching Stable (`djvuConvertDialogPresets.ts`, §7):
 /// - Compact presets use `compact-djvu-aware` at subsample 4 (small), 2 (balanced/default), 1 (archival).
@@ -551,6 +567,7 @@ impl publication::Failure {
             io::ErrorKind::PermissionDenied => "errors.export.permissionDenied",
             io::ErrorKind::StorageFull => "errors.export.diskFull",
             io::ErrorKind::ResourceBusy => "errors.export.fileBusy",
+            io::ErrorKind::WouldBlock => "errors.export.alreadyRunning",
             _ => "errors.export.writeFailed",
         };
         OutputNotice::diagnostic(

@@ -1959,6 +1959,40 @@ fn an_export_replaced_before_it_is_done_is_no_success() {
     }
 }
 
+/// A crash left the export under two names. Only the target that is the export goes with the rollback, not a file
+/// of another program with the same bytes.
+#[test]
+fn a_file_with_the_bytes_of_the_export_that_took_its_place_stays() {
+    for replaced in [false, true] {
+        let b = Batch::new();
+        let target = b.path("new.png");
+        let mut entry = Entry::reserve(b.select("new.png")).unwrap();
+        entry
+            .stage(&mut File::open(&b.output).unwrap(), 5, &mut [0; 3], &|| {
+                Ok(())
+            })
+            .unwrap();
+        // The second link is still counted when the target is another file already.
+        let second = if replaced {
+            b.path("second")
+        } else {
+            target.clone()
+        };
+        if fs::hard_link(&entry.temp, second).is_err() {
+            return;
+        }
+        if replaced {
+            fs::write(&target, b"first").unwrap();
+        }
+        let installed = entry
+            .settle(&Looks::default(), false, &mut Vec::new())
+            .unwrap();
+        assert_eq!(installed, !replaced);
+        assert!(!entry.temp.exists());
+        assert_eq!(target.exists(), replaced);
+    }
+}
+
 /// Another program writes into the staged export, and puts its size and time back.
 #[test]
 fn a_staged_export_changed_without_a_trace_is_not_removed() {
