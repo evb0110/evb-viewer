@@ -594,22 +594,24 @@ fn resolved_object<'a>(document: &'a Document, object: &'a Object) -> Result<&'a
     Err("PDF reference chain exceeded the conformance dereference limit".into())
 }
 
+pub(crate) fn is_signature_value_dictionary(document: &Document, candidate: &Dictionary) -> bool {
+    candidate
+        .get(b"Type")
+        .ok()
+        .and_then(|value| resolved_object(document, value).ok())
+        .and_then(|value| value.as_name().ok())
+        .is_some_and(|value| value == b"Sig")
+        || (candidate.has(b"ByteRange") && candidate.has(b"Contents"))
+}
+
 pub(crate) fn dictionary_is_signature(document: &Document, dictionary: &Dictionary) -> bool {
-    let is_signature_dictionary = |candidate: &Dictionary| {
-        candidate
-            .get(b"Type")
-            .ok()
-            .and_then(|value| value.as_name().ok())
-            .is_some_and(|value| value == b"Sig")
-            || (candidate.has(b"ByteRange") && candidate.has(b"Contents"))
-    };
-    is_signature_dictionary(dictionary)
+    is_signature_value_dictionary(document, dictionary)
         || dictionary
             .get(b"V")
             .ok()
             .and_then(|value| resolved_object(document, value).ok())
             .and_then(|value| value.as_dict().ok())
-            .is_some_and(is_signature_dictionary)
+            .is_some_and(|candidate| is_signature_value_dictionary(document, candidate))
 }
 
 fn required_dictionary<'a>(

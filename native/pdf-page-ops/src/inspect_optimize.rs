@@ -432,7 +432,13 @@ fn inspect_pdf_optimize_in<S: ByteSource>(
         }
         #[cfg(not(target_family = "wasm"))]
         {
-            (!has_oversize_stream).then_some(OptimizePreset::Lossless)
+            (!has_oversize_stream).then(|| {
+                breakdown.recommend(
+                    page_count,
+                    summary.image_count,
+                    pages.scanned_eligible_pages,
+                )
+            })
         }
     } else {
         Some(breakdown.recommend(
@@ -709,5 +715,45 @@ mod tests {
             assert!(MAX_INSPECT_PAGES >= 20_000);
             assert!(MAX_INSPECT_STREAMS >= 1_000_000);
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn large_scanned_pdf_above_512_mib_recommends_scanned_preset_on_desktop() {
+        let mut document = Document::with_version("1.7");
+        let pages = document.new_object_id();
+        let img = document.add_object(jpeg_image(400, 500));
+        let contents = document.add_object(raw_stream(
+            dictionary! {},
+            b"q 96 0 0 120 0 0 cm /A Do Q".to_vec(),
+        ));
+        let page = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 96.into(), 120.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "A" => img } },
+            "Contents" => contents,
+        });
+        document.set_object(
+            pages,
+            dictionary! { "Type" => "Pages", "Count" => 1, "Kids" => vec![Object::Reference(page)] },
+        );
+        let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        document.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+
+        let virtual_pdf =
+            crate::padded_pdf::PaddedPdf::new(&bytes, MAX_ENCODED_PDF_BYTES as u64 + 1024 * 1024);
+        let virtual_len = virtual_pdf.total_len();
+        assert!(virtual_len > MAX_ENCODED_PDF_BYTES as u64);
+
+        let report: serde_json::Value = serde_json::from_slice(
+            &inspect_pdf_optimize_from_source(virtual_pdf, virtual_len).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(report["pageCount"], 1);
+        assert_eq!(report["pageSummary"]["scannedEligiblePages"], 1);
+        assert_eq!(report["recommendedPreset"], "balancedScanned");
     }
 }

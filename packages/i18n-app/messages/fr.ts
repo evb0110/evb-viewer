@@ -1162,6 +1162,9 @@ export default {
         inventoryIncompleteTitle: 'Liste d’annotations incomplète',
         inventoryIncompleteDocumentParseFailure: 'Les annotations existantes n’ont pas pu être lues dans ce PDF.',
         inventoryIncompleteUnreadablePages: 'Certaines pages n’ont pas pu être lues, leurs annotations sont donc absentes de cette liste.',
+        incompleteThread: 'Impossible de supprimer ce commentaire car des réponses pourraient manquer.',
+        inventoryIncompleteUnreadablePageAt: 'Certaines annotations de la page {pages} n’ont pas pu être lues.',
+        inventoryIncompleteUnreadablePagesAt: 'Certaines annotations des pages {pages} n’ont pas pu être lues.',
         inventoryIncompleteScanLimit:
             'Ce document est trop volumineux pour être analysé entièrement, certaines annotations sont donc absentes de cette liste.',
         noAnnotationsFound: 'Aucune annotation trouvée.',
@@ -1483,15 +1486,28 @@ export default {
         orientationAuto: 'Auto',
         orientationPortrait: 'Portrait',
         orientationLandscape: 'Paysage',
+        scalingLabel: 'Échelle',
+        scalingShrinkToFit: 'Réduire les pages trop grandes',
+        scalingFit: 'Ajuster à la page',
+        scalingActualSize: 'Taille réelle',
         summary: plural({
             one: 'Impression de {count} page avec {layout} et l’orientation {orientation}.',
             other: 'Impression de {count} pages avec {layout} et l’orientation {orientation}.',
+        }),
+        actualSizeHint:
+            'En taille réelle, les pages sont centrées dans la zone imprimable. Si elles risquent d’être coupées, l’impression s’arrête.',
+        actualSizeTooLarge: 'La page serait coupée. Choisissez un papier plus grand ou réduisez les grandes pages.',
+        paperChanged: 'L’imprimante a modifié les réglages du papier. Vérifiez le papier et relancez l’impression.',
+        summaryWithScaling: plural({
+            one: 'Impression de {count} page avec {layout}, orientation {orientation} et {scaling}.',
+            other: 'Impression de {count} pages avec {layout}, orientation {orientation} et {scaling}.',
         }),
         systemDialogHint:
             'L’imprimante, le format de papier, les copies, le recto verso, les marges et la destination se règlent dans la boîte de dialogue du système.',
         preparing: 'Préparation de l’impression...',
         waitingForSystem: 'En attente du service d’impression…',
         submitted: 'Tâche d’impression envoyée.',
+        reducedResolution: 'Feuilles à résolution réduite : {count}. Résolution minimale : {dpi} ppp.',
         unconfirmed: 'Le service d’impression n’a pas confirmé la réception de la tâche. Vérifiez la file d’attente avant de réessayer.',
         cancelled: 'Impression annulée.',
         noService: 'Aucune boîte de dialogue d’impression ni imprimante disponible.',
@@ -2291,6 +2307,17 @@ export default {
         canceled: 'Opération sur les pages annulée. Le document n’a pas été modifié.',
         elapsed: 'Temps écoulé : {time}',
         exportPages: 'Exporter les pages',
+        extractUnknown: 'Impossible de vérifier les pièces jointes et les métadonnées. Choisissez les éléments à exclure.',
+        extractPageItems: 'Les éléments propres à chaque page sont conservés.',
+        extractShared: 'Une page ou un autre élément utilise les données à exclure. Aucun PDF n’a été créé.',
+        extractIncludesBoth:
+            'Les pièces jointes du document et ses métadonnées restent dans le nouveau PDF, sauf si vous choisissez de les exclure.',
+        extractIncludesAttachments: 'Les pièces jointes du document restent dans le nouveau PDF, sauf si vous choisissez de les exclure.',
+        extractIncludesMetadata:
+            'Les métadonnées du document (comme le titre, l’auteur et les dates) restent dans le nouveau PDF, sauf si vous choisissez de les exclure.',
+        extractOmitAttachments: 'Exclure les pièces jointes du document',
+        extractOmitMetadata: 'Exclure les métadonnées du document',
+        extractAction: 'Extraire…',
     },
     activity: {
         regionLabel: 'Tâches en cours',
@@ -2323,6 +2350,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Avis sur les composants tiers',
         privacyPolicyLinkLabel: 'Politique de confidentialité',
         backToViewer: 'Retour au lecteur',
+        backTo: 'Retour à « {name} »',
     },
     settings: {
         search: 'Rechercher dans les paramètres',

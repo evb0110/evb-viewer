@@ -47,13 +47,42 @@ fn rect_of(value: Option<&Value>) -> Option<Rect> {
     serde_json::from_value(value?.clone()).ok()
 }
 
-/// Maximum annotation entities imported during background annotation import on open (ED-36).
-pub const MAX_ANNOTATION_RECORDS: usize = 10_000;
+/// Bound the number of rows the annotation UI must index.
+pub const MAX_ANNOTATION_RECORDS: usize = 100_000;
+/// Bound the retained annotation payload in RAM before history and UI copies.
+/// Charge owned strings and collection slots, including nested replies and
+/// image metadata. Allocator overhead and temporary parse buffers are separate.
+const MAX_ANNOTATION_BYTES: usize = 128 * 1024 * 1024;
+
+fn retained_bytes(entity: &Entity) -> usize {
+    fn map_bytes(fields: &Map<String, Value>) -> usize {
+        fields
+            .iter()
+            .map(|(key, value)| size_of::<(String, Value)>() + key.capacity() + heap_bytes(value))
+            .sum()
+    }
+    fn heap_bytes(value: &Value) -> usize {
+        match value {
+            Value::String(text) => text.capacity(),
+            Value::Array(items) => {
+                items.capacity() * size_of::<Value>() + items.iter().map(heap_bytes).sum::<usize>()
+            }
+            Value::Object(fields) => map_bytes(fields),
+            _ => 0,
+        }
+    }
+    size_of::<Entity>()
+        + entity.identity.id.capacity()
+        + entity.identity.pdf_ref.as_ref().map_or(0, String::capacity)
+        + entity.author.as_ref().map_or(0, String::capacity)
+        + map_bytes(&entity.fields)
+}
 
 /// Why a background annotation import stopped short of the whole document (`TAnnotationInventoryOmission`, ED-36).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InventoryOmission {
     RecordCap,
+    UnreadablePages,
     DocumentParseFailure,
     Cancelled,
 }
@@ -62,6 +91,7 @@ impl InventoryOmission {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::RecordCap => "record-cap",
+            Self::UnreadablePages => "unreadable-pages",
             Self::DocumentParseFailure => "document-parse-failure",
             Self::Cancelled => "cancelled",
         }
@@ -76,6 +106,8 @@ pub struct AnnotationInventory {
     pub scanned_page_count: usize,
     pub total_page_count: usize,
     pub total_records: usize,
+    /// Zero-based page indices whose annotations could not be read.
+    pub unreadable_pages: Vec<u32>,
 }
 
 impl AnnotationInventory {
@@ -86,31 +118,62 @@ impl AnnotationInventory {
             scanned_page_count: 0,
             total_records: 0,
             total_page_count,
+            unreadable_pages: Vec::new(),
         }
     }
 
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut value = json!({
             "complete": self.complete,
             "omissions": self.omissions.iter().map(|o| o.as_str()).collect::<Vec<_>>(),
             "scannedPageCount": self.scanned_page_count,
             "totalPageCount": self.total_page_count,
             "totalRecords": self.total_records,
-        })
+        });
+        if !self.unreadable_pages.is_empty() {
+            value["unreadablePages"] = json!(self.unreadable_pages);
+        }
+        value
     }
 }
 
 /// Every annotation the bytes at `path` hold that an editor can take, in page order. Foreign records
 /// (widgets, links, unsupported subtypes) are not read; the writers leave them as they are.
 pub(super) fn read(path: &Path, stop: &Stop) -> Result<Vec<Entity>, Error> {
+    let (entities, inventory) = read_with_inventory(path, 0, stop)?;
+    if !inventory.complete {
+        return Err(Error::new(
+            "invalid-pdf",
+            "Some annotations could not be read.",
+        ));
+    }
+    Ok(entities)
+}
+
+pub(super) fn read_with_inventory(
+    path: &Path,
+    total_pages: usize,
+    stop: &Stop,
+) -> Result<(Vec<Entity>, AnnotationInventory), Error> {
     let scratch = Scratch::create()?;
     let stopped = || stop.stopped();
     let result = engine::run_cancellable(&[path], &scratch, annotation_job(), &stopped, |_, _| {})?;
     let output = result
         .output
         .ok_or_else(|| Error::new("protocol", "Missing annotation parse"))?;
-    parse_bounded_stream(BufReader::new(File::open(output)?), 0, usize::MAX, stop)
-        .map(|(entities, _)| entities)
+    let (entities, inventory) = parse_bounded_stream(
+        BufReader::new(File::open(output)?),
+        total_pages,
+        usize::MAX,
+        stop,
+    )?;
+    if inventory.omissions.contains(&InventoryOmission::RecordCap) {
+        return Err(Error::new(
+            "too-large",
+            "The annotations use too much memory to load them all.",
+        ));
+    }
+    Ok((entities, inventory))
 }
 
 fn annotation_job() -> Value {
@@ -136,6 +199,7 @@ pub(crate) fn blank_inventory(pages: usize) -> Inventoried {
             scanned_page_count: pages,
             total_page_count: pages,
             total_records: 0,
+            unreadable_pages: Vec::new(),
         },
         Metadata::from_catalog(&catalog, pages as u32),
     )
@@ -199,7 +263,7 @@ pub(crate) fn read_inventory_in(
     Ok((entities, inventory, metadata))
 }
 
-fn parse_bounded_stream(
+pub(crate) fn parse_bounded_stream(
     reader: impl BufRead,
     total_page_count: usize,
     max_records: usize,
@@ -214,8 +278,25 @@ fn parse_bounded_stream(
     if header["format"] != "evb-pdf-annotation-parse" || header["schemaVersion"] != 1 {
         return Err(Error::new("protocol", "Unknown annotation parse format"));
     }
+    let mut unreadable_pages: Vec<u32> = header
+        .get("unreadablePages")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(|e| Error::new("protocol", e))?
+        .unwrap_or_default();
+    let count = header["pageCount"]
+        .as_u64()
+        .unwrap_or(total_page_count as u64);
+    if unreadable_pages.iter().any(|&page| {
+        u64::from(page) >= count || (total_page_count != 0 && page as usize >= total_page_count)
+    }) {
+        return Err(Error::new("protocol", "Invalid unreadable page index"));
+    }
+    unreadable_pages.sort_unstable();
+    unreadable_pages.dedup();
     let mut entities = Vec::new();
     let mut total_records = 0;
+    let mut bytes_left = MAX_ANNOTATION_BYTES;
     for line in lines {
         if stop.stopped() {
             return Err(cancelled());
@@ -226,22 +307,42 @@ fn parse_bounded_stream(
         };
         for entity in entries.iter().filter_map(from_parse) {
             total_records += 1;
-            if entities.len() < max_records {
-                entities.push(entity);
+            // Keep a prefix, but scan the rest for an accurate omission count.
+            if entities.len() < max_records && bytes_left != 0 {
+                if let Some(left) = bytes_left.checked_sub(retained_bytes(&entity)) {
+                    bytes_left = left;
+                    entities.push(entity);
+                } else {
+                    bytes_left = 0;
+                }
             }
         }
     }
-    let complete = total_records <= max_records;
+    // History keys are unique after normalization. Refuse here, before a
+    // page operation can commit the new bytes to the document directory.
+    let mut names = std::collections::HashSet::new();
+    if entities
+        .iter()
+        .any(|entity| !names.insert(&entity.identity.id))
+    {
+        return Err(Error::new("protocol", "Duplicate PDF annotation name"));
+    }
+    let mut omissions = Vec::new();
+    if !unreadable_pages.is_empty() {
+        omissions.push(InventoryOmission::UnreadablePages);
+    }
+    if entities.len() < total_records {
+        omissions.push(InventoryOmission::RecordCap);
+    }
+    let complete = omissions.is_empty();
+    let scanned_page_count = total_page_count.saturating_sub(unreadable_pages.len());
     let inventory = AnnotationInventory {
         complete,
-        omissions: if complete {
-            Vec::new()
-        } else {
-            vec![InventoryOmission::RecordCap]
-        },
-        scanned_page_count: total_page_count,
+        omissions,
+        scanned_page_count,
         total_page_count,
         total_records,
+        unreadable_pages,
     };
     Ok((entities, inventory))
 }
@@ -260,11 +361,27 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
         _ => return None,
     };
     let name = entry.get("name")?.as_str()?.trim();
-    let object_number = entry.get("objectNumber")?.as_u64()?;
-    let generation = entry.get("generationNumber")?.as_u64()?;
-    if name.is_empty() || object_number == 0 {
+    if name.is_empty() {
         return None;
     }
+    let pdf_ref = if let Some(inline_key) = entry.get("inlineKey").and_then(Value::as_str) {
+        if kind != Kind::Note
+            || !inline_key.starts_with("inline:")
+            || entry.get("readOnly") != Some(&Value::Bool(true))
+            || entry.get("objectNumber").is_some()
+            || entry.get("generationNumber").is_some()
+        {
+            return None;
+        }
+        None
+    } else {
+        let object_number = entry.get("objectNumber")?.as_u64()?;
+        let generation = entry.get("generationNumber")?.as_u64()?;
+        if object_number == 0 {
+            return None;
+        }
+        Some(format!("{object_number} {generation} R"))
+    };
     let take = |key: &str| entry.get(key).cloned().unwrap_or(Value::Null);
     let mut fields = Map::new();
     let mut put = |key: &str, value: Value| {
@@ -361,7 +478,7 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
         kind,
         identity: Identity {
             id: name.to_owned(),
-            pdf_ref: Some(format!("{object_number} {generation} R")),
+            pdf_ref,
         },
         page_index: u32::try_from(entry.get("pageIndex")?.as_u64()?).ok()?,
         revision: 0,
@@ -1740,5 +1857,81 @@ mod tests {
             "cancelled"
         );
         assert_eq!(rec_inv.omissions, vec![InventoryOmission::RecordCap]);
+    }
+
+    #[test]
+    fn annotation_inventory_imports_more_than_10_000_records_completely() {
+        let header = json!({"format": "evb-pdf-annotation-parse", "schemaVersion": 1});
+        let count = 50_000usize;
+        let scratch = Scratch::create().unwrap();
+        let path = scratch.path().join("notes.jsonl");
+        let mut file = std::io::BufWriter::new(File::create(&path).unwrap());
+        writeln!(file, "{header}").unwrap();
+        let text = "Review this passage against the next section. ".repeat(6);
+        for page in 0..500 {
+            let entries: Vec<Value> = (1..=100).map(|index| {
+                let i = page * 100 + index;
+                json!({
+                    "kind": "note", "name": format!("note-{i}"), "pageIndex": page,
+                    "objectNumber": i, "generationNumber": 0, "contents": text,
+                    "replies": [{"contents": "Checked the cross-reference.", "author": "Reader"}],
+                    "position": {"left": 0.1, "top": 0.2, "width": 0.1, "height": 0.1},
+                    "color": "#ffdd00", "open": false
+                })
+            }).collect();
+            writeln!(file, "{}", json!({"entries": entries})).unwrap();
+        }
+        drop(file);
+        let (entities, inventory) = parse_bounded_stream(
+            BufReader::new(File::open(path).unwrap()),
+            500,
+            MAX_ANNOTATION_RECORDS,
+            &Stop::default(),
+        )
+        .unwrap();
+        eprintln!(
+            "retained annotation payload: {} bytes",
+            entities.iter().map(retained_bytes).sum::<usize>()
+        );
+        assert_eq!(entities.len(), count);
+        assert_eq!(entities[count - 1].fields["contents"], text);
+        assert!(inventory.complete);
+        assert_eq!(inventory.total_records, count);
+        assert!(inventory.omissions.is_empty());
+    }
+
+    #[test]
+    fn annotation_inventory_limits_nested_payload_before_record_count() {
+        use std::io::Read;
+        let header = b"{\"format\":\"evb-pdf-annotation-parse\",\"schemaVersion\":1}\n";
+        let chunk = format!(
+            "{}\n",
+            json!({"entries": [
+                {"kind":"note","name":"note-unique-id","objectNumber":1,"generationNumber":0,"pageIndex":0,
+                 "replies":[{"contents":"a".repeat(512 * 1024)}]},
+                {"kind":"stamp","name":"stamp-unique-id","objectNumber":2,"generationNumber":0,"pageIndex":0,
+                 "image":{"dataBase64":"b".repeat(512 * 1024)}}
+            ]})
+        );
+        let scratch = Scratch::create().unwrap();
+        let path = scratch.path().join("payload.jsonl");
+        let mut file = File::create(&path).unwrap();
+        for index in 0..130 {
+            file.write_all(chunk.replace("unique-id", &index.to_string()).as_bytes())
+                .unwrap();
+        }
+        drop(file);
+        let stream = header.as_slice().chain(File::open(path).unwrap());
+        let (entities, inventory) = parse_bounded_stream(
+            BufReader::new(stream),
+            1,
+            MAX_ANNOTATION_RECORDS,
+            &Stop::default(),
+        )
+        .unwrap();
+        assert_eq!(inventory.total_records, 260);
+        assert!(!inventory.complete);
+        assert_eq!(inventory.omissions, [InventoryOmission::RecordCap]);
+        assert!(!entities.is_empty() && entities.len() < 256);
     }
 }

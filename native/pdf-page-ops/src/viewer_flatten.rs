@@ -35,6 +35,7 @@ pub(crate) fn flatten_viewer_appearances<S: ByteSource + ?Sized>(
         &mut omitted,
         &mut anchors,
         WidgetMode::Projected,
+        Some(source_streams),
     )?;
     fonts.embed(document)?;
     let page = document.get_dictionary(page_id)?;

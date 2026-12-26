@@ -126,7 +126,7 @@ export default {
             mixedNote: 'As zonas de imagem funcionam no modo de saída “Texto + imagens”.',
             useMixedOutput: 'Usar saída mista',
             delete: 'Excluir a zona selecionada',
-            resizeHandle: 'Redimensionar a zona a partir do {direction}',
+            resizeHandle: 'Redimensionar a zona ({direction})',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'canto superior esquerdo',
@@ -1156,6 +1156,9 @@ export default {
         inventoryIncompleteTitle: 'Lista de anotações incompleta',
         inventoryIncompleteDocumentParseFailure: 'Não foi possível ler as anotações existentes deste PDF.',
         inventoryIncompleteUnreadablePages: 'Algumas páginas não puderam ser lidas, portanto suas anotações não aparecem nesta lista.',
+        incompleteThread: 'Não é possível excluir este comentário porque podem faltar respostas.',
+        inventoryIncompleteUnreadablePageAt: 'Não foi possível ler algumas anotações da página {pages}.',
+        inventoryIncompleteUnreadablePagesAt: 'Não foi possível ler algumas anotações das páginas {pages}.',
         inventoryIncompleteScanLimit:
             'Este documento é grande demais para ser verificado por completo, portanto faltam algumas anotações nesta lista.',
         noAnnotationsFound: 'Nenhuma anotação encontrada.',
@@ -1477,15 +1480,27 @@ export default {
         orientationAuto: 'Automático',
         orientationPortrait: 'Retrato',
         orientationLandscape: 'Paisagem',
+        scalingLabel: 'Escala',
+        scalingShrinkToFit: 'Reduzir páginas grandes demais',
+        scalingFit: 'Ajustar à página',
+        scalingActualSize: 'Tamanho real',
         summary: plural({
             one: 'Imprimindo {count} página com layout {layout} e orientação {orientation}.',
             other: 'Imprimindo {count} páginas com layout {layout} e orientação {orientation}.',
+        }),
+        actualSizeHint: 'No tamanho real, as páginas ficam centralizadas na área de impressão. Se houver cortes, a impressão para.',
+        actualSizeTooLarge: 'A página seria cortada. Escolha um papel maior ou reduza as páginas grandes.',
+        paperChanged: 'A impressora mudou as configurações do papel. Verifique o papel e imprima novamente.',
+        summaryWithScaling: plural({
+            one: 'Imprimindo {count} página com layout {layout}, orientação {orientation} e {scaling}.',
+            other: 'Imprimindo {count} páginas com layout {layout}, orientação {orientation} e {scaling}.',
         }),
         systemDialogHint:
             'Impressora, tamanho do papel, cópias, frente e verso, margens e destino continuam na caixa de diálogo do sistema.',
         preparing: 'Preparando impressão...',
         waitingForSystem: 'Aguardando o serviço de impressão…',
         submitted: 'Trabalho de impressão enviado.',
+        reducedResolution: 'Folhas com resolução reduzida: {count}. Resolução mínima: {dpi} dpi.',
         unconfirmed: 'O serviço de impressão não confirmou o recebimento do trabalho. Confira a fila antes de tentar de novo.',
         cancelled: 'Impressão cancelada.',
         noService: 'Nenhuma caixa de diálogo de impressão ou impressora disponível.',
@@ -2276,6 +2291,17 @@ export default {
         canceled: 'Operação de páginas cancelada. O documento não foi alterado.',
         elapsed: '{time} decorridos',
         exportPages: 'Exportar páginas',
+        extractUnknown: 'Não foi possível verificar os anexos ou os metadados. Escolha o que omitir.',
+        extractPageItems: 'Os itens exclusivos de cada página são mantidos.',
+        extractShared: 'Uma página ou outro item usa os dados a omitir. Nenhum PDF foi criado.',
+        extractIncludesBoth:
+            'Os anexos de todo o documento e os metadados do documento permanecem no novo PDF, a menos que você escolha deixá-los de fora.',
+        extractIncludesAttachments: 'Os anexos de todo o documento permanecem no novo PDF, a menos que você escolha deixá-los de fora.',
+        extractIncludesMetadata:
+            'Os metadados do documento (como título, autor e datas) permanecem no novo PDF, a menos que você escolha deixá-los de fora.',
+        extractOmitAttachments: 'Deixar de fora os anexos de todo o documento',
+        extractOmitMetadata: 'Deixar de fora os metadados do documento',
+        extractAction: 'Extrair…',
     },
     activity: {
         regionLabel: 'Tarefas em andamento',
@@ -2308,6 +2334,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Avisos de terceiros',
         privacyPolicyLinkLabel: 'Política de privacidade',
         backToViewer: 'Voltar ao visualizador',
+        backTo: 'Voltar para “{name}”',
     },
     settings: {
         search: 'Pesquisar nas configurações',

@@ -546,7 +546,8 @@ fn l38_l39_l40_l43_markups_widgets_rect_dangling_flags_and_omission_report() {
         let _ = remove_file(p);
     }
 
-    // 2. L-40: dangling /Annots exits 0 with empty report.
+    // 2. L-40: null means no annotations. A dangling list cannot be
+    // flattened safely, so printing must fail without publishing a PDF.
     let mut dangling_doc = Document::with_version("1.7");
     let pages_id = dangling_doc.new_object_id();
     let content = dangling_doc.add_object(Stream::new(dictionary! {}, Vec::new()));
@@ -566,9 +567,24 @@ fn l38_l39_l40_l43_markups_widgets_rect_dangling_flags_and_omission_report() {
     let in_dangling = save_temp_pdf("l40-dangling", &mut dangling_doc);
     let out_dangling = temp_path("l40-dangling-out", "pdf");
     let res = run_print_layout(&in_dangling, &out_dangling, "single", "landscape");
-    assert!(res.is_ok(), "{}", String::from_utf8_lossy(&res.error));
+    assert!(!res.is_ok());
+    assert!(String::from_utf8_lossy(&res.error).contains("999R0"));
+    assert!(!out_dangling.exists());
     let _ = remove_file(in_dangling);
-    let _ = remove_file(out_dangling);
+
+    dangling_doc
+        .get_dictionary_mut(page_id)
+        .unwrap()
+        .set("Annots", Object::Null);
+    let in_null = save_temp_pdf("l40-null", &mut dangling_doc);
+    let out_null = temp_path("l40-null-out", "pdf");
+    let res = run_print_layout(&in_null, &out_null, "single", "landscape");
+    assert!(res.is_ok(), "{}", String::from_utf8_lossy(&res.error));
+    let report: serde_json::Value = serde_json::from_slice(&res.data).unwrap();
+    assert_eq!(report["omittedAnnotationCount"], 0);
+    assert_eq!(Document::load(&out_null).unwrap().get_pages().len(), 1);
+    let _ = remove_file(in_null);
+    let _ = remove_file(out_null);
 
     // 3. L-43: standard subtype Invisible+Print (F=5) and NoView+Print (F=36) paint; Hidden+Print (F=6) stays blank.
     for (flags, expect_red) in [(5, true), (36, true), (6, false)] {

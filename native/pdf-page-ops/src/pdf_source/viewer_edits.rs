@@ -22,12 +22,18 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 
+// Caps ordinary non-edit viewer slice JSON options tail in IPC/RAM (4 MiB).
 pub(super) const MAX_ORDINARY_TAIL_BYTES: usize = 4 * 1024 * 1024;
-pub(super) const MAX_EDITS_TAIL_BYTES: usize = 52 * 1024 * 1024;
-pub(super) const MAX_EDIT_DOCUMENTS: usize = 256;
+// Caps viewer slice JSON options tail with base64 edit appearances (64 MiB binary -> ~85.3 MiB base64 + JSON entries).
+pub(super) const MAX_EDITS_TAIL_BYTES: usize = 96 * 1024 * 1024;
+// Caps distinct unsaved appearance documents per page slice; matches MAX_EDIT_ENTRIES while aggregate bytes stay bounded below.
+pub(super) const MAX_EDIT_DOCUMENTS: usize = MAX_EDIT_ENTRIES;
+// Caps live edit entries per page slice to bound per-page index and JSON work.
 pub(super) const MAX_EDIT_ENTRIES: usize = 16_384;
+// Caps one decoded writer appearance PDF to bound single-document parse memory.
 pub(super) const MAX_EDIT_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
-pub(super) const MAX_EDIT_AGGREGATE_BYTES: usize = 32 * 1024 * 1024;
+// Caps total decoded appearance PDFs per page slice to match evb-pdf-tile MAX_PDF_BYTES / MAX_SLICE_BYTES (64 MiB).
+pub(super) const MAX_EDIT_AGGREGATE_BYTES: usize = 64 * 1024 * 1024;
 
 const MAX_ANNOTATION_ID_BYTES: usize = 128;
 const MIN_BYTES_PER_INDIRECT_OBJECT: usize = 16;
@@ -242,7 +248,7 @@ fn slice_too_large(max_bytes: usize) -> Box<dyn Error> {
     )
 }
 
-pub(super) fn prepare_slice_edits(edits: &SliceEdits) -> Result<PreparedSliceEdits> {
+pub(super) fn prepare_slice_edits(edits: SliceEdits) -> Result<PreparedSliceEdits> {
     if edits.documents.len() > MAX_EDIT_DOCUMENTS {
         return Err(edit_too_large(
             "Viewer edit appearance document count exceeds its limit",
@@ -252,6 +258,7 @@ pub(super) fn prepare_slice_edits(edits: &SliceEdits) -> Result<PreparedSliceEdi
         return Err(edit_too_large("Viewer edit entry count exceeds its limit"));
     }
 
+    let document_count = edits.documents.len();
     let mut seen_ids = HashSet::with_capacity(edits.entries.len());
     let mut referenced_by_doc: BTreeMap<usize, HashSet<usize>> = BTreeMap::new();
     for entry in &edits.entries {
@@ -273,7 +280,7 @@ pub(super) fn prepare_slice_edits(edits: &SliceEdits) -> Result<PreparedSliceEdi
             ..
         } = entry
         {
-            if *appearance_document >= edits.documents.len() {
+            if *appearance_document >= document_count {
                 return Err(invalid_edit(
                     "Viewer edit appearance document index is out of bounds",
                 ));
@@ -286,17 +293,20 @@ pub(super) fn prepare_slice_edits(edits: &SliceEdits) -> Result<PreparedSliceEdi
     }
 
     let max_doc_base64_bytes = MAX_EDIT_DOCUMENT_BYTES.div_ceil(3) * 4;
-    let mut decoded_documents = Vec::with_capacity(edits.documents.len());
+    let mut decoded_documents = Vec::with_capacity(document_count);
     let mut aggregate_bytes = 0usize;
-    for encoded in &edits.documents {
+    // Consume base64 strings as they decode so peak RAM stays near one copy
+    // instead of holding full base64 + decoded bytes simultaneously.
+    for encoded in edits.documents {
         if encoded.len() > max_doc_base64_bytes {
             return Err(edit_too_large(
                 "Viewer edit appearance document exceeds the 16 MiB ceiling",
             ));
         }
         let decoded = base64::engine::general_purpose::STANDARD
-            .decode(encoded)
+            .decode(&encoded)
             .map_err(|_| invalid_edit("Invalid base64 in viewer edit appearance document"))?;
+        drop(encoded);
         if decoded.len() > MAX_EDIT_DOCUMENT_BYTES {
             return Err(edit_too_large(
                 "Viewer edit appearance document exceeds the 16 MiB ceiling",
@@ -306,9 +316,10 @@ pub(super) fn prepare_slice_edits(edits: &SliceEdits) -> Result<PreparedSliceEdi
             .checked_add(decoded.len())
             .filter(|&total| total <= MAX_EDIT_AGGREGATE_BYTES)
             .ok_or_else(|| {
-                edit_too_large(
-                    "Aggregate viewer edit appearance documents exceed the 32 MiB ceiling",
-                )
+                edit_too_large(format!(
+                    "Aggregate viewer edit appearance documents exceed the {} MiB ceiling",
+                    MAX_EDIT_AGGREGATE_BYTES >> 20
+                ))
             })?;
         decoded_documents.push(decoded);
     }

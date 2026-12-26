@@ -1418,12 +1418,19 @@ impl Viewer {
                     Ok(report) => {
                         let unconfirmed = report["confirmed"] == false;
                         let key = if unconfirmed { "print.unconfirmed" } else { "print.submitted" };
+                        let strings = &cx.global::<Settings>().active.strings;
+                        let description = report.get("reducedResolution").map(|limit| {
+                            fill(strings.text("print.reducedResolution"), &[
+                                ("count", limit["sheets"].to_string()),
+                                ("dpi", limit["lowestDpi"].to_string()),
+                            ])
+                        });
                         viewer.record(serde_json::json!({"event":"print-finished","route":report["route"],"outcome":if unconfirmed {"unconfirmed"} else {"submitted"}}));
                         viewer.export.outcome = Some(ExportOutcome {
                             seq: next_export_outcome_seq(),
-                            description: None,
+                            description,
                             detail: None,
-                            line: cx.global::<Settings>().active.strings.text(key).to_owned(),
+                            line: strings.text(key).to_owned(),
                             warn: unconfirmed,
                             retry: None,
                             reveal: None,
@@ -1465,6 +1472,8 @@ impl Viewer {
         );
         let strings = &cx.global::<Settings>().active.strings;
         let message = match error.code.as_str() {
+            "paper-changed" => strings.text("print.paperChanged").to_owned(),
+            "actual-size" => strings.text("print.actualSizeTooLarge").to_owned(),
             "no-service" => strings.text("print.noService").to_owned(),
             "denied" => strings.text("print.denied").to_owned(),
             _ => strings.text("print.failed").to_owned(),
