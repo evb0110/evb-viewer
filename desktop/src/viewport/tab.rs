@@ -1838,16 +1838,7 @@ impl Viewer {
             return;
         };
         self.wheel.fence();
-        self.hold_for_jump(target.page);
-        self.page = target.page;
-        let geometry = self.layout(self.viewport, self.scale_factor);
-        let anchor = Anchor {
-            page: self.geometry_page(target.page),
-            ..target
-        };
-        self.scroll = geometry.scroll_for_anchor(&anchor, None);
-        self.geometry = Some(geometry);
-        self.rested = false;
+        self.position_anchor(target);
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
             "pageY": target.page_y_fraction}),
