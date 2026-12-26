@@ -22,6 +22,7 @@ use crate::{
 };
 use evb_desktop::updates::HANDOVER_FILE;
 use evb_updater::successor::NextApp;
+use futures::channel::oneshot;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -1193,13 +1194,6 @@ fn place(staged: &Path, root: &Path, placed: &mut Vec<(PathBuf, PathBuf)>) -> io
 
 /// After the start, because it can take long: removes the page previews from the profiles that were
 /// set aside, also by an earlier version. Older versions of Next stored those of protected PDFs.
-pub(crate) fn remove_previews(profile: &Path) {
-    let removed = next_profile().and_then(|next| remove_previews_beside(&next, profile));
-    if let Err(error) = removed {
-        log::warn!("page previews of EVB Viewer Next stay until the next start: {error}");
-    }
-}
-
 pub(super) fn remove_previews_beside(next: &Path, profile: &Path) -> io::Result<()> {
     let mut removed = Ok(());
     for receipt in receipts(profile)? {
@@ -1214,17 +1208,11 @@ pub(super) fn remove_previews_beside(next: &Path, profile: &Path) -> io::Result<
 }
 
 /// After the start, because it can take long: moves the OCR models that are missing here.
-pub(crate) fn take_models(profile: &Path) {
-    let moved = next_profile().and_then(|next| take_models_from(&next, profile));
-    if let Err(error) = moved {
-        log::warn!("the OCR models of EVB Viewer Next wait for the next start: {error}");
-    }
-}
-
 pub(super) fn take_models_from(next: &Path, profile: &Path) -> io::Result<()> {
     for mut receipt in receipts(profile)? {
         let folder = aside(next, &receipt.id);
         if receipt.placed && !receipt.models && is_folder(&folder)? {
+            drill::point("next-models")?;
             stable_import::move_ocr_models(&folder, profile)?;
             receipt.models = true;
             receipt.write(profile)?;
@@ -1272,48 +1260,80 @@ fn installed_next(_profile: &Path) -> Option<NextApp> {
     None
 }
 
-/// After a usable start. A pending import or missing older work can veto
-/// advice about Next without silencing a newer successful move.
-pub(crate) fn completion(profile: &Path, root: &Path, tell: impl FnMut(Notice)) {
-    if let Err(error) = next_profile()
-        .and_then(|next| completion_at(&next, profile, root, || installed_next(profile), tell))
+/// After a usable start, only the receipt in this profile is needed to confirm a move.
+/// All access to the old profile, even resolving its location, can wait.
+pub(crate) async fn completion(
+    profile: &Path,
+    root: &Path,
+    folders_read: Option<oneshot::Receiver<()>>,
+    tell: impl FnMut(Notice),
+) {
+    if let Err(error) = completion_at(
+        next_profile,
+        profile,
+        root,
+        folders_read,
+        || installed_next(profile),
+        tell,
+    )
+    .await
     {
         log::warn!("cannot check what moved from EVB Viewer Next: {error}");
     }
 }
 
-pub(super) fn completion_at(
-    next: &Path,
+pub(super) async fn completion_at(
+    next: impl FnOnce() -> io::Result<PathBuf>,
     profile: &Path,
     root: &Path,
+    folders_read: Option<oneshot::Receiver<()>>,
     discover: impl FnOnce() -> Option<NextApp>,
     mut tell: impl FnMut(Notice),
 ) -> io::Result<()> {
-    let records = receipts(profile)?;
+    let imported = |record: &Receipt| record.placed && record.has_work();
     let mut marks = Vec::new();
-    let mut pending = Vec::new();
-    for receipt in records
-        .iter()
-        .filter(|record| record.placed && record.has_work())
+    for receipt in receipts(profile)?
+        .into_iter()
+        .filter(|record| imported(record) && record.left.is_empty())
     {
-        if receipt.left.is_empty() && is_missing(&receipt.told(profile))? {
-            marks.push(receipt.told(profile));
-        }
-        let advised = receipt.path(profile).with_extension("advised");
-        if is_missing(&advised)? {
-            pending.push(advised);
+        let told = receipt.told(profile);
+        match is_missing(&told) {
+            Ok(true) => marks.push(told),
+            Ok(false) => {}
+            Err(error) => log::warn!("cannot check the migration notice: {error}"),
         }
     }
-    // A registered installation can be on a drive which never responds.
-    // Deliver the move before checking even the older imports.
     if !marks.is_empty() {
         tell(Notice::Complete {
             advice: None,
             marks,
         });
     }
+
+    let next = next()?;
+    if let Err(error) = remove_previews_beside(&next, profile) {
+        log::warn!("page previews of EVB Viewer Next stay until the next start: {error}");
+    }
+    if let Err(error) = take_models_from(&next, profile) {
+        log::warn!("the OCR models of EVB Viewer Next wait for the next start: {error}");
+    }
+    if let Some(read) = folders_read
+        && read.await.is_err()
+    {
+        return Ok(());
+    }
+
+    // The model transfer rewrites receipts and the reader can take time to respond.
+    let records = receipts(profile)?;
+    let mut pending = Vec::new();
+    for receipt in records.iter().filter(|record| imported(record)) {
+        let advised = receipt.path(profile).with_extension("advised");
+        if is_missing(&advised)? {
+            pending.push(advised);
+        }
+    }
     if !pending.is_empty()
-        && complete_at(next, profile, root, &records)?
+        && complete_at(&next, profile, root, &records)?
         && let Some(app) = discover()
         && app != NextApp::Missing
     {

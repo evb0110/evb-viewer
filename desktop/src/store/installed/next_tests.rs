@@ -20,6 +20,7 @@ use crate::{
     },
 };
 use evb_updater::{ReleaseTag, successor::NextApp};
+use futures::{FutureExt, executor::block_on};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1948,12 +1949,15 @@ fn a_large_whiteboard_recovers_from_its_interrupted_save_after_the_move() {
 fn next_notes(pair: &Pair) -> io::Result<Vec<Notice>> {
     let mut notes = Vec::new();
     completion_at(
-        &pair.next,
+        || Ok(pair.next.clone()),
         &pair.profile,
         &pair.root,
+        None,
         || Some(NextApp::Installed(pair.base.join("Next"))),
         |notice| notes.push(notice),
-    )?;
+    )
+    .now_or_never()
+    .unwrap()?;
     Ok(notes)
 }
 
@@ -1985,13 +1989,14 @@ fn a_missing_installation_gets_only_the_move_notice() {
     let pair = Pair::filled();
     pair.run_with(plenty).unwrap();
     let mut notes = Vec::new();
-    completion_at(
-        &pair.next,
+    block_on(completion_at(
+        || Ok(pair.next.clone()),
         &pair.profile,
         &pair.root,
+        None,
         || Some(NextApp::Missing),
         |note| notes.push(note),
-    )
+    ))
     .unwrap();
     assert!(matches!(
         notes.as_slice(),
@@ -2010,10 +2015,11 @@ fn a_blocked_installation_check_does_not_hold_back_the_move() {
         let (release, wait) = mpsc::channel::<()>();
         let work = &pair;
         scope.spawn(move || {
-            completion_at(
-                &work.next,
+            block_on(completion_at(
+                || Ok(work.next.clone()),
                 &work.profile,
                 &work.root,
+                None,
                 || {
                     // This drive gives no answer until the reader has seen the notice.
                     checking.send(()).unwrap();
@@ -2021,7 +2027,7 @@ fn a_blocked_installation_check_does_not_hold_back_the_move() {
                     None
                 },
                 |note| send.send(note).unwrap(),
-            )
+            ))
             .unwrap();
         });
         started.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -2042,6 +2048,98 @@ fn a_blocked_installation_check_does_not_hold_back_the_move() {
         ));
         drop(release);
     });
+}
+
+#[test]
+fn a_held_model_transfer_delays_only_the_advice() {
+    use std::sync::mpsc;
+    let pair = Pair::filled();
+    pair.run_with(plenty).unwrap();
+    std::thread::scope(|scope| {
+        let (send, notices) = mpsc::channel();
+        let (copying, started) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let work = &pair;
+        let worker = scope.spawn(move || {
+            hooks::on("next-models", move || {
+                copying.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(30)).unwrap();
+                Ok(())
+            });
+            block_on(completion_at(
+                || Ok(work.next.clone()),
+                &work.profile,
+                &work.root,
+                None,
+                || Some(NextApp::Installed(work.base.join("Next"))),
+                |note| send.send(note).unwrap(),
+            ))
+            .unwrap();
+        });
+        started.recv_timeout(Duration::from_secs(10)).unwrap();
+        let Notice::Complete {
+            advice: None,
+            marks,
+        } = notices.try_recv().unwrap()
+        else {
+            panic!("the move must be confirmed before the models arrive")
+        };
+        completion_shown(&marks);
+        assert!(notices.try_recv().is_err());
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        let Notice::Complete {
+            advice: Some(NextApp::Installed(_)),
+            marks,
+        } = notices.try_recv().unwrap()
+        else {
+            panic!("only the advice should follow the transfer")
+        };
+        completion_shown(&marks);
+        assert!(notices.try_recv().is_err());
+    });
+    assert!(next_notes(&pair).unwrap().is_empty());
+}
+
+#[test]
+fn an_unread_folder_from_an_older_import_does_not_silence_a_clean_move() {
+    let pair = Pair::filled();
+    write(&pair.next.join("diary.txt"), b"mine");
+    let Some(Notice::Moved(folders)) = pair.run_with(plenty).unwrap() else {
+        panic!("expected a folder notice")
+    };
+    assert_eq!(folders, pair.asides());
+    write(&pair.next.join("Whiteboards/new.pdf"), b"%PDF-1.7 new");
+    assert_eq!(
+        pair.run_with(plenty).unwrap(),
+        Some(Notice::Moved(folders.clone()))
+    );
+    let (read, wait) = futures::channel::oneshot::channel();
+    let (send, notices) = std::sync::mpsc::channel();
+    let mut finish = std::pin::pin!(completion_at(
+        || Ok(pair.next.clone()),
+        &pair.profile,
+        &pair.root,
+        Some(wait),
+        || Some(NextApp::Installed(pair.base.join("Next"))),
+        |note| send.send(note).unwrap(),
+    ));
+    assert!(finish.as_mut().now_or_never().is_none());
+    assert!(matches!(
+        notices.try_recv(),
+        Ok(Notice::Complete { advice: None, .. })
+    ));
+    assert!(notices.try_recv().is_err());
+    acknowledge(&pair.profile, &folders);
+    read.send(()).unwrap();
+    finish.now_or_never().unwrap().unwrap();
+    assert!(matches!(
+        notices.try_recv(),
+        Ok(Notice::Complete {
+            advice: Some(_),
+            ..
+        })
+    ));
 }
 
 #[test]

@@ -974,16 +974,15 @@ pub fn run(
                 let (send, mut notices) = mpsc::unbounded();
                 cx.background_executor()
                     .spawn(async move {
-                        crate::store::installed::next::remove_previews(&profile);
-                        crate::store::installed::next::take_models(&profile);
-                        if let Some(read) = folders_read
-                            && read.await.is_err()
-                        {
-                            return;
-                        }
-                        crate::store::installed::next::completion(&profile, &root, |notice| {
-                            let _ = send.unbounded_send(notice);
-                        });
+                        crate::store::installed::next::completion(
+                            &profile,
+                            &root,
+                            folders_read,
+                            |notice| {
+                                let _ = send.unbounded_send(notice);
+                            },
+                        )
+                        .await;
                     })
                     .detach();
                 cx.spawn(async move |cx| {
