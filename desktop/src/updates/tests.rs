@@ -33,6 +33,13 @@ fn none_eligible() -> Response {
 const COHORT: &str = "0f3c-11aa-22bb-33cc";
 const LATEST: &str = "/landing/api/releases/next";
 const ARTIFACT: &str = "EVB-Viewer-Next-0.1.631-nightly.20261220.2-x64-setup.exe";
+/// The name of `installer` with [`BYTES`] in the stage.
+fn staged(installer: &str) -> String {
+    let digest = Sha256::digest(BYTES);
+    let digits: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{digits}-{installer}")
+}
+
 const TEAM: &str = "TEST000001";
 const BYTES: &[u8] = b"non-executable fixture";
 
@@ -517,8 +524,8 @@ fn a_release_replaced_during_its_transfer_is_followed_too() {
         .unwrap();
     assert_eq!(app.finish(download.run()), Event::Ready);
     assert_eq!(app.state(), &State::Ready(release(NEWER)));
-    assert!(!probe.dir.join(ARTIFACT).exists());
-    assert!(probe.dir.join(installer(NEWER)).exists());
+    assert!(!probe.dir.join(staged(ARTIFACT)).exists());
+    assert!(probe.dir.join(staged(&installer(NEWER))).exists());
 }
 
 #[test]
@@ -559,7 +566,7 @@ fn a_replacement_is_still_authenticated() {
         app.finish(download.run()),
         Event::Refused(Refusal::Integrity(_))
     ));
-    assert!(!probe.dir.join(installer(NEWER)).exists());
+    assert!(!probe.dir.join(staged(&installer(NEWER))).exists());
     probe.uncharged();
 }
 
@@ -1100,7 +1107,7 @@ fn withdrawal_and_corruption_after_download_block_handoff() {
         if withdraw {
             server.set(LATEST, none_eligible());
         } else {
-            fs::write(probe.dir.join(ARTIFACT), b"changed").unwrap();
+            fs::write(probe.dir.join(staged(ARTIFACT)), b"changed").unwrap();
         }
         let result = preserved(&mut app, ticket).run();
         let event = app.finish(result);
@@ -1109,7 +1116,7 @@ fn withdrawal_and_corruption_after_download_block_handoff() {
         } else {
             assert!(matches!(event, Event::Refused(Refusal::Integrity(_))));
         }
-        assert!(app.accepts_mutations() && !probe.dir.join(ARTIFACT).exists());
+        assert!(app.accepts_mutations() && !probe.dir.join(staged(ARTIFACT)).exists());
         probe.uncharged();
     }
 }
@@ -1288,7 +1295,7 @@ fn old_version_yields_to_launcher_then_suppresses_three_failed_starts() {
         br#"{"outcome":"deferred","relaunched":true}"#,
     )
     .unwrap();
-    fs::write(probe.dir.join(ARTIFACT), BYTES).unwrap();
+    fs::write(probe.dir.join(staged(ARTIFACT)), BYTES).unwrap();
     for count in 1..=3 {
         let Launch::Run(mut app) = start() else {
             panic!("unexpected yield")
@@ -1310,7 +1317,7 @@ fn old_version_yields_to_launcher_then_suppresses_three_failed_starts() {
         if count == 3 {
             let job = app.check().unwrap();
             assert_eq!(app.finish(job.run()), Event::Suppressed);
-            assert!(app.begin_install().is_none() && !probe.dir.join(ARTIFACT).exists());
+            assert!(app.begin_install().is_none() && !probe.dir.join(staged(ARTIFACT)).exists());
         }
     }
 }
@@ -1586,7 +1593,7 @@ fn candidate_acknowledges_only_once_usable_and_can_check_after_helper_finalizes(
         "old_version":"0.1.630","new_version":"0.1.631-nightly.20261220.2","phase":"launched"
     });
     fs::write(dir.join(JOURNAL_FILE), journal.to_string()).unwrap();
-    fs::write(dir.join(ARTIFACT), BYTES).unwrap();
+    fs::write(dir.join(staged(ARTIFACT)), BYTES).unwrap();
     let launch = Updates::assemble(
         admit(
             Some("direct"),
@@ -1619,7 +1626,7 @@ fn candidate_acknowledges_only_once_usable_and_can_check_after_helper_finalizes(
             assert!(Instant::now() < deadline, "missing launch acknowledgement");
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(dir.join(ARTIFACT).exists());
+        assert!(dir.join(staged(ARTIFACT)).exists());
         journal["phase"] = "installed".into();
         fs::write(dir.join(JOURNAL_FILE), journal.to_string()).unwrap();
         drop(lock);
@@ -1631,7 +1638,7 @@ fn candidate_acknowledges_only_once_usable_and_can_check_after_helper_finalizes(
         Some(PreviousHandoff::Mac(Outcome::Installed { .. }))
     ));
     assert_eq!(confirm(), Ok(None));
-    assert!(!probe.dir.join(ARTIFACT).exists());
+    assert!(!probe.dir.join(staged(ARTIFACT)).exists());
     let job = app.check().unwrap();
     assert!(matches!(app.finish(job.run()), Event::UpToDate(_)));
 }
@@ -1654,7 +1661,7 @@ fn unresolved_mac_lock_keeps_stage_and_defers_checks_only_until_finalization() {
         .unwrap();
     let lock = File::create(probe.dir.join(LOCK_FILE)).unwrap();
     let lock = StageLock::try_lock(lock).unwrap();
-    fs::write(probe.dir.join(ARTIFACT), BYTES).unwrap();
+    fs::write(probe.dir.join(staged(ARTIFACT)), BYTES).unwrap();
     let launch = Updates::assemble(
         admit(
             Some("direct"),
@@ -1674,7 +1681,7 @@ fn unresolved_mac_lock_keeps_stage_and_defers_checks_only_until_finalization() {
     let job = app.check().unwrap();
     assert_eq!(app.finish(job.run()), Event::Refused(Refusal::Busy));
     assert!(server.requests().is_empty());
-    assert_eq!(fs::read(probe.dir.join(ARTIFACT)).unwrap(), BYTES);
+    assert_eq!(fs::read(probe.dir.join(staged(ARTIFACT))).unwrap(), BYTES);
     drop(lock);
     let job = app.check().unwrap();
     assert!(matches!(app.finish(job.run()), Event::UpToDate(_)));
@@ -1795,7 +1802,7 @@ fn cancelling_a_restart_ends_its_stalled_recheck_and_keeps_the_download() {
     assert!(!app.stopping() && !lock_held(&probe.dir.join(".lock")));
     assert_eq!(app.finish(completion), Event::Stale);
     assert_eq!(
-        fs::read(probe.dir.join(ARTIFACT)).unwrap(),
+        fs::read(probe.dir.join(staged(ARTIFACT))).unwrap(),
         BYTES,
         "a cancelled restart must not discard the update"
     );
@@ -1934,11 +1941,14 @@ fn cancel_check_aborts_in_flight_download_and_removes_partial() {
         max_percent.load(Ordering::SeqCst) < 100,
         "cancelled download must abort before reading 100% of bytes"
     );
+    let left = fs::read_dir(&probe.dir).unwrap();
+    let left: Vec<_> = left.map(|it| it.unwrap().file_name()).collect();
     assert!(
-        !probe.dir.join(format!("{ARTIFACT}.partial")).exists(),
-        ".partial file must be cleaned up when cancelled"
+        !left
+            .iter()
+            .any(|it| it.to_string_lossy().contains(ARTIFACT)),
+        "a cancelled download must leave nothing: {left:?}"
     );
-    assert!(!probe.dir.join(ARTIFACT).exists());
     probe.uncharged();
 }
 
@@ -3184,7 +3194,7 @@ fn nothing_is_staged_or_handed_over_beside_a_windows_setup() {
     let job = app.download(|_| {}).unwrap();
     runs(true);
     assert_eq!(app.finish(job.run()), Event::Refused(Refusal::Busy));
-    assert!(!probe.dir.join(ARTIFACT).exists());
+    assert!(!probe.dir.join(staged(ARTIFACT)).exists());
 
     // It starts after the download.
     runs(false);

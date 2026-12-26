@@ -42,6 +42,8 @@ pub const STAGE_LOCK_FILE: &str = ".lock";
 const SCRATCH: &str = "scratch";
 /// Both product lines. A staging directory belongs to one of them.
 const ARTIFACT_PREFIX: &str = "EVB-Viewer-";
+/// How much of its SHA-256 the name of a staged installer for Windows begins with.
+const DIGITS: usize = 16;
 
 /// One check. `running` is the installed version; `cohort` is the persisted
 /// rollout cookie the previous selection returned, if any.
@@ -500,10 +502,11 @@ impl Updater {
             if !self.holds(dir, candidate)? {
                 // An offer can be hours old. Do not fetch what was replaced.
                 self.still_selected(&request, &candidate.tag)?;
-                clear_stage(dir)?;
-                if let Some(target) = place(dir, &candidate.artifact)? {
-                    make_sure_of_room(dir, candidate.artifact.size)?;
-                    self.download(candidate, &target, &mut progress)?;
+                let kept = clear_stage(dir)?;
+                let target = staged(dir, &candidate.artifact);
+                if !candidate.artifact.is_at(&target)? {
+                    let room = room(dir, candidate.artifact.size, kept)?;
+                    self.download(candidate, &target, room, &mut progress)?;
                 }
                 write_receipt(dir, candidate)?;
             }
@@ -593,7 +596,7 @@ impl Updater {
             });
         }
         let fresh = self.reselect(request, tag)?;
-        let mut file = File::create_new(dir.join(&fresh.artifact.name)).map_err(storage)?;
+        let mut file = File::create_new(staged(dir, &fresh.artifact)).map_err(storage)?;
         let mut left = fresh.artifact.size;
         let mut buffer = vec![0_u8; 256 * 1024];
         while left > 0 {
@@ -618,7 +621,7 @@ impl Updater {
     /// Removes the staged update, for example when health suppresses it.
     pub fn discard(dir: &Path) -> Result<(), Refusal> {
         let _lock = StageLock::acquire(dir)?;
-        clear_stage(dir)
+        clear_stage(dir).map(drop)
     }
 
     /// Removes what is staged in `dir` once `running` is no older, for a release
@@ -875,6 +878,7 @@ impl Updater {
         &self,
         candidate: &Candidate,
         target: &Path,
+        room: Room,
         mut progress: impl FnMut(Option<u8>) -> ControlFlow<()>,
     ) -> Result<(), Refusal> {
         let reported = Cell::new(0_u8);
@@ -912,7 +916,7 @@ impl Updater {
                 }
                 result
             };
-        let pace = if mirror.is_some() {
+        let pace = if mirror.is_some() && room == Room::ForTwo {
             Pace::primary(&mut try_mirror)
         } else {
             Pace::Unlimited
@@ -1658,35 +1662,27 @@ fn read_receipt(dir: &Path) -> Result<Option<Receipt>, Refusal> {
     Ok(Some(receipt))
 }
 
-/// The name of a copy that may not take the usual one, because an installer that is still
-/// awaited has it: a release can be replaced under the same name.
-fn other_place(dir: &Path, asset: &Asset) -> PathBuf {
-    let digest = &hex(&asset.sha256)[..16];
-    let (stem, extension) = asset.name.rsplit_once('.').unwrap_or((&asset.name, "bin"));
-    dir.join(format!("{stem}.{digest}.{extension}"))
-}
-
-/// Where the copy of `asset` in `dir` is, if there is one.
+/// Where the copy of `asset` in `dir` belongs. Windows can start an installer from there
+/// long after it was staged, with the arguments of its time, and also by a short name. So
+/// the name says which bytes it has: no other release takes it, whether the installer is
+/// still there or not. The digest comes first because a short name keeps only the start.
 fn staged(dir: &Path, asset: &Asset) -> PathBuf {
-    let other = other_place(dir, asset);
-    if fs::symlink_metadata(&other).is_ok() {
-        other
+    if asset.name.ends_with(".exe") {
+        dir.join(format!("{}-{}", &hex(&asset.sha256)[..DIGITS], asset.name))
     } else {
         dir.join(&asset.name)
     }
 }
 
-/// Where to download `asset` to in a stage that was just cleared, or `None` if an
-/// awaited installer has the same bytes.
-fn place(dir: &Path, asset: &Asset) -> Result<Option<PathBuf>, Refusal> {
-    let usual = dir.join(&asset.name);
-    match fs::symlink_metadata(&usual) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(usual)),
-        _ if asset.is_at(&usual)? => return Ok(None),
-        _ => {}
-    }
-    let other = other_place(dir, asset);
-    Ok((!asset.is_at(&other)?).then_some(other))
+/// Whether the stage gives an installer or a part of one this name. Versions up to 0.2.0
+/// put no digest before it.
+fn names_artifact(name: &str) -> bool {
+    let digits = name.bytes().take_while(u8::is_ascii_hexdigit).count();
+    let name = match name[digits..].strip_prefix('-') {
+        Some(rest) if digits == DIGITS => rest,
+        _ => name,
+    };
+    name.starts_with(ARTIFACT_PREFIX)
 }
 
 fn beside(target: &Path, ending: &str) -> PathBuf {
@@ -1712,20 +1708,33 @@ fn awaited_setups() -> io::Result<Vec<PathBuf>> {
     Ok(Vec::new())
 }
 
+/// How many copies of the installer the disk takes at the same time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Room {
+    ForOne,
+    ForTwo,
+}
+
 /// As long as nobody can say which installers are awaited, every one stays, and each
-/// release adds another. The disk must not fill up with them.
-fn make_sure_of_room(dir: &Path, size: u64) -> Result<(), Refusal> {
+/// release adds another. The disk must not fill up with them. `kept` comes from the
+/// cleaning itself, because a second question can have another answer.
+fn room(dir: &Path, size: u64, kept: Option<Unknown>) -> Result<Room, Refusal> {
     const SPARE: u64 = 2 * 1024 * 1024 * 1024;
-    let Err(unknown) = awaited_setups() else {
-        return Ok(());
+    let Some(Unknown(reason)) = kept else {
+        return Ok(Room::ForTwo);
     };
     let free = free_space(dir).map_err(storage)?;
-    if free < size.saturating_add(SPARE) {
+    let one = size.saturating_add(SPARE);
+    if free < one {
         return Err(Refusal::Storage(format!(
-            "old installers have to stay ({unknown}), and the disk has only {free} bytes left"
+            "old installers have to stay ({reason}), and the disk has only {free} bytes left"
         )));
     }
-    Ok(())
+    Ok(if free < one.saturating_add(size) {
+        Room::ForOne
+    } else {
+        Room::ForTwo
+    })
 }
 
 fn free_space(dir: &Path) -> io::Result<u64> {
@@ -1742,14 +1751,20 @@ fn free_space(dir: &Path) -> io::Result<u64> {
     }
 }
 
+/// Why nobody can say which installers are awaited, so that some may stay for nothing.
+struct Unknown(String);
+
 /// Removes only what the selector writes. The lock file stays with its holder.
-fn clear_stage(dir: &Path) -> Result<(), Refusal> {
+fn clear_stage(dir: &Path) -> Result<Option<Unknown>, Refusal> {
     clear_stage_except(dir, awaited_setups())
 }
 
 /// A setup that was cut off runs again from here at the next sign-in, so its file
 /// stays until then. If nobody can say which one that is, every installer stays.
-fn clear_stage_except(dir: &Path, awaited: io::Result<Vec<PathBuf>>) -> Result<(), Refusal> {
+fn clear_stage_except(
+    dir: &Path,
+    awaited: io::Result<Vec<PathBuf>>,
+) -> Result<Option<Unknown>, Refusal> {
     // Windows can start it by its short name.
     let real = |path: &Path| match fs::canonicalize(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -1759,25 +1774,18 @@ fn clear_stage_except(dir: &Path, awaited: io::Result<Vec<PathBuf>>) -> Result<(
         let setups = setups.iter().filter_map(|setup| real(setup).transpose());
         setups.collect::<io::Result<Vec<_>>>()
     });
-    let stays = |path: &Path| match &awaited {
-        Ok(setups) => match real(path) {
-            Ok(path) => path.is_some_and(|path| setups.contains(&path)),
-            Err(_) => !setups.is_empty(),
-        },
-        Err(_) => path.extension().is_some_and(|extension| extension == "exe"),
-    };
+    let mut unknown = awaited.as_ref().err().map(|why| Unknown(why.to_string()));
     let entries = match fs::read_dir(dir) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(unknown),
         entries => entries.map_err(storage)?,
     };
     for entry in entries {
         let entry = entry.map_err(storage)?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let owned = name.starts_with(ARTIFACT_PREFIX)
-            || name == RECEIPT
-            || name == format!("{RECEIPT}.partial")
-            || name == SCRATCH;
+        let artifact = names_artifact(&name);
+        let owned =
+            artifact || name == RECEIPT || name == format!("{RECEIPT}.partial") || name == SCRATCH;
         if !owned {
             continue;
         }
@@ -1785,11 +1793,26 @@ fn clear_stage_except(dir: &Path, awaited: io::Result<Vec<PathBuf>>) -> Result<(
         // file_type() does not follow symlinks, so a planted link is unlinked, not followed.
         if entry.file_type().map_err(storage)?.is_dir() {
             fs::remove_dir_all(&path).map_err(storage)?;
-        } else if !(name.starts_with(ARTIFACT_PREFIX) && stays(&path)) {
+            continue;
+        }
+        let stays = artifact
+            && match &awaited {
+                Ok(setups) => match real(&path) {
+                    Ok(path) => path.is_some_and(|path| setups.contains(&path)),
+                    Err(_) if setups.is_empty() => false,
+                    Err(why) => {
+                        unknown.get_or_insert(Unknown(why.to_string()));
+                        true
+                    }
+                },
+                Err(_) => path.extension().is_some_and(|extension| extension == "exe"),
+            };
+        if !stays {
             fs::remove_file(&path).map_err(storage)?;
         }
     }
-    sync_dir(dir)
+    sync_dir(dir)?;
+    Ok(unknown)
 }
 
 /// Opens a staged file for reading. On Windows the handle shares read access
@@ -1995,15 +2018,36 @@ releaseDate: '2026-12-19T13:32:32.386Z'
     }
 
     #[test]
+    fn the_stage_owns_installers_with_and_without_a_digest() {
+        for (name, ours) in [
+            ("EVB-Viewer-0.2.0-x64-setup.exe", true),
+            ("0123456789abcdef-EVB-Viewer-0.2.1-x64-setup.exe", true),
+            (
+                "0123456789abcdef-EVB-Viewer-0.2.1-x64-setup.exe.partial",
+                true,
+            ),
+            ("0123456789abcde-EVB-Viewer-0.2.1-x64-setup.exe", false),
+            ("0123456789abcdef-Another-1-setup.exe", false),
+            ("0123456789abcdef", false),
+            ("é-EVB-Viewer-1.exe", false),
+        ] {
+            assert_eq!(names_artifact(name), ours, "{name}");
+        }
+    }
+
+    #[test]
     fn a_setup_that_runs_again_at_the_next_sign_in_stays_staged() {
         let folder = tempfile::tempdir().unwrap();
         let dir = folder.path();
         let [awaited, newer] = [
             "EVB-Viewer-0.2.1-x64-setup.exe",
-            "EVB-Viewer-0.2.2-x64-setup.exe",
+            "0123456789abcdef-EVB-Viewer-0.2.2-x64-setup.exe",
         ]
         .map(|name| dir.join(name));
-        let rest = ["EVB-Viewer-0.2.2-x64-setup.exe.partial", RECEIPT];
+        let rest = [
+            "0123456789abcdef-EVB-Viewer-0.2.2-x64-setup.exe.partial",
+            RECEIPT,
+        ];
         let fill = || {
             for path in [&awaited, &newer] {
                 fs::write(path, "setup").unwrap();
@@ -2016,13 +2060,15 @@ releaseDate: '2026-12-19T13:32:32.386Z'
 
         // The next release was asked for and did not arrive.
         fill();
-        clear_stage_except(dir, Ok(vec![awaited.clone(), dir.join("gone.exe")])).unwrap();
+        let kept =
+            clear_stage_except(dir, Ok(vec![awaited.clone(), dir.join("gone.exe")])).unwrap();
+        assert!(kept.is_none());
         assert!(awaited.exists() && !newer.exists() && gone());
         // Nobody can say which file it is: the entries or the path cannot be read.
         let unreadable = Ok(vec![PathBuf::from("a\0b")]);
         for unknown in [Err(io::Error::other("unreadable")), unreadable] {
             fill();
-            clear_stage_except(dir, unknown).unwrap();
+            assert!(clear_stage_except(dir, unknown).unwrap().is_some());
             assert!(awaited.exists() && newer.exists() && gone());
         }
         // Once nothing starts it any more it goes like any other.

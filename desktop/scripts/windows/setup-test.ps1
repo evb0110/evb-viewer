@@ -1745,7 +1745,7 @@ switch ($Part) {
         # The next setup is cut while it unpacks.
         Stop-Setup '--updated /S /currentuser' $app 'new'
         Assert ((Value $mine Folder) -eq $app) 'a cut setup has no record'
-        Assert ($null -eq (Value $mine Whole)) 'the record of a cut setup calls the version whole'
+        Assert ((Value $mine Whole) -ceq (Value $mine Id)) 'the record of a cut setup calls the version whole'
         Invoke-Setup $Setup '--updated /S /currentuser'
         Assert-Installed $app 'The setup after a cut'
         Assert-UserFiles $app 'The setup after a cut'
@@ -1774,25 +1774,31 @@ switch ($Part) {
         Set-ItemProperty -LiteralPath $machine -Name Folder -Value $shared
         Set-ItemProperty -LiteralPath $machine -Name Since -Value '5'
         Set-ItemProperty -LiteralPath $machine -Name Id -Value '5-{a}'
+        Set-ItemProperty -LiteralPath $machine -Name Whole -Value '5-{a}'
         Set-ItemProperty -LiteralPath $runOnce -Name "!$id-setup-all" -Value 'cmd.exe /c exit'
         Edit-Rights $record 'AddAccessRule' 'LocalMachine'
         # The answer comes while the own record is still there, and a cut leaves both proofs.
         $process = Start-Launched $Setup "--updated /S /currentuser /D=$shared"
         $answer = $folder = $null
         while (-not $answer -and -not $process.HasExited) {
-            $answer = [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$record", 'AnswerAt', $null)
+            $answer = [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$record", 'Answer', $null)
             if ($answer) { $folder = [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$record", 'Folder', $null) }
         }
         $process.Kill($true)
         $process.WaitForExit()
         Assert ($folder -eq $shared) 'the own record went before the answer was there'
-        Assert ($answer -ceq '5-{a}' -and (Value $mine Answer) -ceq $shared) 'a cut after the answer lost it'
+        Assert ($answer -ceq '5-{a}' -and (Value $mine Answer) -ceq '5-{a}') 'a cut after the answer lost it'
         Assert ((Value $mine Whole) -ceq $shared) 'the answer took the own proof away'
         Assert ((Value $mine WholeId) -and (Value $mine WholeId) -ceq (Value $mine Id)) 'the answer changed the own proof'
+        # The next setup of the user is cut too. That the record for all users is settled
+        # stays true, whatever becomes of this one.
+        Stop-Setup "--updated /S /currentuser /D=$shared" $shared 'new'
+        Assert ((Value $mine Folder) -eq $shared -and (Value $mine Whole) -ceq (Value $mine Id)) 'the next setup has no record of its own'
+        Assert ((Value $mine Answer) -ceq '5-{a}') 'the next setup took the answer away before it had proven anything'
         Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
         Edit-Rights $record 'RemoveAccessRule' 'LocalMachine'
         Assert ((Value $machine Folder) -eq $shared) 'the test did not protect the record for all users'
-        Assert ((Value $mine Answer) -ceq $shared -and (Value $mine AnswerAt) -ceq '5-{a}') 'nothing says that the folder is whole'
+        Assert ((Value $mine Answer) -ceq '5-{a}') 'nothing says that the folder is whole'
         Assert ($null -eq (Value $mine Folder) -and $null -eq (Value $mine Whole)) 'the setup for the user left its own record'
         Assert-NoEntry 'A setup without the right to change the other record'
         Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
@@ -1834,13 +1840,13 @@ switch ($Part) {
             Set-Unjudged '/allusers' $machine
             if (-not (Test-Path -LiteralPath $mine)) { New-Item $mine | Out-Null }
             $since = [long](Value $machine Since)
-            $names = $proof -eq 'only a time' ? ('Whole', 'WholeAt') : ('Answer', 'AnswerAt')
-            Set-ItemProperty -LiteralPath $mine -Name $names[0] -Value $shared
-            Set-ItemProperty -LiteralPath $mine -Name $names[1] -Value (@{
-                'this record' = Value $machine Id
-                'another record' = "$($since + 1)-{b}"
-                'only a time' = "$($since - 1)"
-            }[$proof])
+            if ($proof -eq 'only a time') {
+                Set-ItemProperty -LiteralPath $mine -Name Whole -Value $shared
+                Set-ItemProperty -LiteralPath $mine -Name WholeAt -Value "$($since - 1)"
+            } else {
+                $answer = $proof -eq 'this record' ? (Value $machine Id) : "$($since + 1)-{b}"
+                Set-ItemProperty -LiteralPath $mine -Name Answer -Value $answer
+            }
             # Written later, and no proof of anything.
             Set-ItemProperty -LiteralPath $machine -Name Tries -Value '1'
             if ($proof -eq 'only a time') {
@@ -1906,10 +1912,16 @@ switch ($Part) {
             @{ Whole = $short; WholeAt = "$([long]$since + 1)" },
             # The clock went back, for both scopes.
             @{ Whole = $short; WholeAt = "$([long]$since - 1)" },
-            # Cut between the two values, and a record of the same time.
-            @{ Answer = $short },
-            @{ Answer = $short; AnswerAt = $since }
+            # An answer that names only the time of the record.
+            @{ Answer = "?$since" },
+            # An answer to the record before. A setup of 0.2.0 began again at the same time:
+            # it left that Id and removed only the value that ties it to its record.
+            @{ Answer = (Value $mine Id); Loose = 'yes' }
         )) {
+            if ($proof.Loose) {
+                $proof.Remove('Loose')
+                Remove-ItemProperty -LiteralPath $mine -Name Whole
+            }
             New-Item -Force $machine | Out-Null
             foreach ($name in $proof.Keys) { Set-ItemProperty -LiteralPath $machine -Name $name -Value $proof[$name] }
             $what = "a repair beside $($proof.Keys -join ' and ')"
@@ -1918,7 +1930,8 @@ switch ($Part) {
             Assert (Test-Path -LiteralPath "$older\ffmpeg.dll") "$what cleared the older version"
             Assert ([IO.File]::ReadAllBytes($engine)[0] -eq 0) "$what replaced the version there"
         }
-        Set-ItemProperty -LiteralPath $machine -Name AnswerAt -Value (Value $mine Id)
+        Set-ItemProperty -LiteralPath $mine -Name Whole -Value (Value $mine Id)
+        Set-ItemProperty -LiteralPath $machine -Name Answer -Value (Value $mine Id)
         Invoke-Setup $repair $arguments
         Assert ((Get-Item -LiteralPath $engine).Length -gt 0 -and [IO.File]::ReadAllBytes($engine)[0] -eq 0) 'the repair replaced a version that is proven'
         Assert (-not (Test-Path -LiteralPath "$shared\ffmpeg.dll")) 'the repair brought the older version back'

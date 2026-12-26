@@ -109,11 +109,11 @@ enum Record {
 }
 
 /// A proof names the record that it settles by its `Id`: `WholeId` in the same record,
-/// which setup removes before it begins again, and `AnswerAt` in the record of the other
+/// which setup removes before it begins again, and `Answer` in the record of the other
 /// scope, because only an administrator may change the one for all users. Setups up to
 /// 0.2.0 write no `Id`, only times, and a clock can be set back. So their time counts
-/// only in the own record, and any other proof for this folder leaves doubt, unless it
-/// names another record in full: that one was there before.
+/// only in the own record, and any other proof for this folder leaves doubt. So does an
+/// answer that names only the time of a record, or `*`, any record.
 fn record(install_dir: &Path, root: HKEY, other: HKEY, key: &str) -> io::Result<Record> {
     let Some(folder) = registry_value(root, key, "Folder")? else {
         return Ok(Record::Settled);
@@ -135,37 +135,43 @@ fn record(install_dir: &Path, root: HKEY, other: HKEY, key: &str) -> io::Result<
     };
     let since = text(root, "Since")?;
     let id = record_id(root, key)?;
-    let own = || -> io::Result<bool> {
+    let own = || -> io::Result<Record> {
         if text(root, "Whole")? != folder {
-            return Ok(false);
+            return Ok(Record::Open);
         }
-        if let Some(id) = &id {
-            return Ok(text(root, "WholeId")? == *id);
+        if let Some(RecordId { id, .. }) = &id {
+            // Another one than its own is from a setup of 0.2.0 at the same time.
+            return Ok(if text(root, "WholeId")? == *id {
+                Record::Settled
+            } else {
+                Record::Doubtful
+            });
         }
         let times = (text(root, "WholeAt")?.parse::<u64>(), since.parse::<u64>());
-        Ok(matches!(times, (Ok(proof), Ok(since)) if proof > since))
+        Ok(match times {
+            (Ok(proof), Ok(since)) if proof > since => Record::Settled,
+            _ => Record::Open,
+        })
     };
-    // What the other scope says of this folder: its proof, and the record it names.
-    let answer = (text(other, "Answer"), text(other, "AnswerAt"));
-    let answered = matches!((&answer, &id), ((Ok(at), Ok(named)), Some(id))
-        if *at == folder && named == id);
     // One proof is enough, whatever cannot be read elsewhere.
-    let own = own();
-    if answered || matches!(own, Ok(true)) {
+    let (own, answer) = (own(), text(other, "Answer"));
+    let named = matches!((&answer, &id), (Ok(answer), Some(it)) if *answer == it.id);
+    let bound = id.as_ref().is_some_and(|it| it.bound);
+    if (named && bound) || matches!(own, Ok(Record::Settled)) {
         return Ok(Record::Settled);
     }
-    own?;
-    let about = |folder: &str, time: &str| {
-        if folder.is_empty() {
-            Ok(!time.is_empty())
-        } else {
-            names_it(folder)
-        }
+    if matches!(own?, Record::Doubtful) {
+        return Ok(Record::Doubtful);
+    }
+    let answer = answer?;
+    let (whole, at) = (text(other, "Whole")?, text(other, "WholeAt")?);
+    let about_here = if whole.is_empty() {
+        !at.is_empty()
+    } else {
+        // As long as nothing is proven it is the `Id` of that record.
+        whole != text(other, "Id")? && names_it(&whole)?
     };
-    let (at, named) = (answer.0?, answer.1?);
-    let another = !at.is_empty() && !named.is_empty() && named != since;
-    let doubt = (!another && about(&at, &named)?)
-        || about(&text(other, "Whole")?, &text(other, "WholeAt")?)?;
+    let doubt = named || answer == "*" || answer.strip_prefix('?') == Some(&since) || about_here;
     Ok(if doubt {
         Record::Doubtful
     } else {
@@ -173,17 +179,31 @@ fn record(install_dir: &Path, root: HKEY, other: HKEY, key: &str) -> io::Result<
     })
 }
 
-/// The `Id` of the record under `root`. A setup of 0.2.0 leaves the one of an earlier
-/// record behind, but not its `Since`, which the `Id` begins with.
-pub(super) fn record_id(root: HKEY, key: &str) -> io::Result<Option<String>> {
-    let (id, since) = (
-        registry_value(root, key, "Id")?,
-        registry_value(root, key, "Since")?,
-    );
-    Ok(id.zip(since).and_then(|(id, since)| {
-        let rest = id.strip_prefix(&since)?;
-        (!since.is_empty() && rest.starts_with('-')).then_some(id)
-    }))
+/// The `Id` of a record, which begins with its `Since`.
+pub(super) struct RecordId {
+    id: String,
+    /// Whether it belongs to this very record. A setup of 0.2.0 that begins again leaves
+    /// the one from before, even if its `Since` is the same, but it removes `Whole`: that
+    /// is the `Id` until the version is proven, and then `WholeId` is.
+    pub(super) bound: bool,
+}
+
+pub(super) fn record_id(root: HKEY, key: &str) -> io::Result<Option<RecordId>> {
+    let text =
+        |name| -> io::Result<String> { Ok(registry_value(root, key, name)?.unwrap_or_default()) };
+    let (id, since) = (text("Id")?, text("Since")?);
+    let belongs = id
+        .strip_prefix(&since)
+        .is_some_and(|rest| !since.is_empty() && rest.starts_with('-'));
+    if !belongs {
+        return Ok(None);
+    }
+    // What cannot be read binds nothing. The caller reads it too if it matters there.
+    let (whole, whole_id) = (text("Whole"), text("WholeId"));
+    let is_id = |text: &io::Result<String>| text.as_ref().is_ok_and(|text| *text == id);
+    let proven = is_id(&whole_id) && whole.as_ref().is_ok_and(|whole| !whole.is_empty());
+    let bound = is_id(&whole) || proven;
+    Ok(Some(RecordId { id, bound }))
 }
 
 /// Whether a setup of this app runs in this session. It holds a mutex with the

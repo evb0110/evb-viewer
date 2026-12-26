@@ -380,8 +380,9 @@ pub mod fixture {
     /// What the stage learns from the computer it is on, for the thread of one test.
     #[derive(Clone)]
     pub struct Computer {
-        /// The installers that unfinished setups need. `None` if nobody can say.
-        pub awaited: Option<Vec<PathBuf>>,
+        /// The installers that unfinished setups need, for each time that the stage asks,
+        /// and the last one from then on. `None` if nobody can say.
+        pub awaited: Vec<Option<Vec<PathBuf>>>,
         pub free_space: u64,
     }
 
@@ -394,8 +395,13 @@ pub mod fixture {
     }
 
     pub(crate) fn awaited_setups() -> Option<io::Result<Vec<PathBuf>>> {
-        COMPUTER.with_borrow(|it| {
-            let awaited = it.as_ref()?.awaited.clone();
+        COMPUTER.with_borrow_mut(|it| {
+            let answers = &mut it.as_mut()?.awaited;
+            let awaited = if answers.len() > 1 {
+                answers.remove(0)
+            } else {
+                answers.first()?.clone()
+            };
             Some(awaited.ok_or_else(|| io::Error::other("an entry that nobody understands")))
         })
     }
