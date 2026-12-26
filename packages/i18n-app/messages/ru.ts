@@ -2492,7 +2492,8 @@ export default {
         agentMcpInvalid: 'Исправьте ошибки в config.toml и повторите попытку.',
         agentMcpReadOnly: 'Файл config.toml доступен только для чтения.',
         agentMcpLinked: 'У файла config.toml есть жёсткие ссылки. Измените его вручную.',
-        agentMcpConflict: 'EVB сохранил {file} в папке настроек. Проверьте файл и перенесите его в другую папку, прежде чем менять config.toml.',
+        agentMcpConflict:
+            'EVB сохранил {file} в папке настроек. Проверьте файл и перенесите его в другую папку, прежде чем менять config.toml.',
         agentMcpRecovery: 'Файл config.toml отсутствует. Восстановите его из {file}, только если вы не удаляли config.toml намеренно.',
         agentMcpRestore: 'Восстановить config.toml',
         agentMcpManual: 'EVB не может безопасно заменить config.toml. Измените файл вручную.',

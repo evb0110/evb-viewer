@@ -2421,7 +2421,8 @@ export default {
         agentMcpInvalid: 'Herstel de fouten in config.toml en probeer het opnieuw.',
         agentMcpReadOnly: 'config.toml is alleen-lezen.',
         agentMcpLinked: 'config.toml heeft harde koppelingen. Bewerk het bestand handmatig.',
-        agentMcpConflict: 'EVB heeft {file} bewaard in de map met instellingen. Controleer het bestand en verplaats het voordat u config.toml bewerkt.',
+        agentMcpConflict:
+            'EVB heeft {file} bewaard in de map met instellingen. Controleer het bestand en verplaats het voordat u config.toml bewerkt.',
         agentMcpRecovery: 'config.toml ontbreekt. Herstel {file} alleen als u config.toml niet bewust hebt verwijderd.',
         agentMcpRestore: 'config.toml herstellen',
         agentMcpManual: 'EVB kan config.toml niet veilig vervangen. Bewerk het bestand handmatig.',

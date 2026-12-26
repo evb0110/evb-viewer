@@ -2437,7 +2437,8 @@ export default {
         agentMcpInvalid: 'Korrigieren Sie die Fehler in config.toml und versuchen Sie es erneut.',
         agentMcpReadOnly: 'config.toml ist schreibgeschützt.',
         agentMcpLinked: 'config.toml hat harte Links. Bearbeiten Sie die Datei von Hand.',
-        agentMcpConflict: 'EVB hat {file} im Einstellungsordner behalten. Prüfen und verschieben Sie die Datei, bevor Sie config.toml bearbeiten.',
+        agentMcpConflict:
+            'EVB hat {file} im Einstellungsordner behalten. Prüfen und verschieben Sie die Datei, bevor Sie config.toml bearbeiten.',
         agentMcpRecovery: 'config.toml fehlt. Stellen Sie {file} nur wieder her, wenn Sie config.toml nicht absichtlich gelöscht haben.',
         agentMcpRestore: 'config.toml wiederherstellen',
         agentMcpManual: 'EVB kann config.toml nicht sicher ersetzen. Bearbeiten Sie die Datei von Hand.',

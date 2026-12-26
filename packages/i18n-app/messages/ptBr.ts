@@ -2411,8 +2411,10 @@ export default {
         agentMcpInvalid: 'Corrija os erros em config.toml e tente novamente.',
         agentMcpReadOnly: 'O arquivo config.toml é somente leitura.',
         agentMcpLinked: 'O arquivo config.toml tem links físicos. Edite-o manualmente.',
-        agentMcpConflict: 'O EVB manteve {file} na pasta de configurações. Confira o arquivo e mova-o para outra pasta antes de editar config.toml.',
-        agentMcpRecovery: 'O arquivo config.toml não foi encontrado. Restaure {file} apenas se não tiver excluído config.toml de propósito.',
+        agentMcpConflict:
+            'O EVB manteve {file} na pasta de configurações. Confira o arquivo e mova-o para outra pasta antes de editar config.toml.',
+        agentMcpRecovery:
+            'O arquivo config.toml não foi encontrado. Restaure {file} apenas se não tiver excluído config.toml de propósito.',
         agentMcpRestore: 'Restaurar config.toml',
         agentMcpManual: 'O EVB não pode substituir config.toml com segurança. Edite o arquivo manualmente.',
         agentMcpDisabled: 'Este servidor está desativado em config.toml. Ative-o primeiro nesse arquivo.',
