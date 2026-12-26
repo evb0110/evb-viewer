@@ -534,6 +534,44 @@ describe('desktop document store', () => {
         },
     );
 
+    it('removes a saved working copy on graceful quit but keeps an interrupted Save for recovery', async () => {
+        const { pdf, entry } = await openPdf();
+        const edited = await writeTemp('edited.pdf', EDITED);
+        const saved = await store.saveOpenDocument(entry, store.documentRevisionToken(entry), {
+            commit: { kind: 'rewrite', source: edited },
+        });
+        expect(saved.status).toBe('saved');
+
+        const other = await writeTemp('other.pdf', ORIGINAL);
+        const interrupted = await store.openDocumentFromFile(other, { ownerWebContentsId: 7 });
+        await crashDuringPublish(interrupted, await writeTemp('other-edited.pdf', EDITED));
+        await rename(other, displaced(other));
+
+        await store.settleOpenDocuments();
+        await store.clearAllWorkingCopies();
+
+        expect(await readFile(pdf)).toEqual(Buffer.from(EDITED));
+        expect(await store.getDocumentStore().port.list('documents')).toEqual([interrupted.doc.id]);
+        await restart();
+        await store.collectStaleDocuments();
+        expect(await readFile(other)).toEqual(Buffer.from(ORIGINAL));
+    });
+
+    it('restores an unsaved edit kept through graceful quit after the document was closed', async () => {
+        const { pdf, entry } = await openPdf();
+        await store.rewriteDocument(entry, async (_input, output) => writeFile(output, EDITED), 'page-ops');
+
+        await store.settleOpenDocuments();
+        await checkpoints.clearWorkspaceCheckpoint();
+        await store.clearAllWorkingCopies({ skipPaths: new Set([entry.ref]) });
+        await restart();
+
+        const claimed = await checkpoints.claimWorkspaceCheckpoint(9);
+        expect(claimed?.tabs).toMatchObject([{ workingCopyRef: entry.ref, isDirty: true }]);
+        expect(await readAll(store.requireOpenDocument(entry.ref, 9))).toEqual(EDITED);
+        expect(await readFile(pdf)).toEqual(Buffer.from(ORIGINAL));
+    });
+
     it('keeps the interrupted publication journal while the destination is inaccessible', async () => {
         const { pdf, entry } = await openPdf();
         await crashDuringPublish(entry, await writeTemp('edited.pdf', EDITED));

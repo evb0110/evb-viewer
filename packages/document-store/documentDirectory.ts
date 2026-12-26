@@ -220,6 +220,8 @@ const extensionOf = (name: string) => /\.([A-Za-z0-9]{1,16})$/u.exec(name)?.[1]?
  */
 export class DamagedDocumentError extends Error {}
 
+class ClosedDocumentError extends Error {}
+
 /**
  * Publication failure carrying what the publication owner knows about the destination:
  * `false` when failure happened before staging completed, `null` when the write outcome is unverified
@@ -671,7 +673,7 @@ export class DocumentDirectory {
 
     close() {
         const closed = this.tail.then(async () => {
-            this.refusal ??= new Error(`Document ${this.id} is closed`);
+            this.refusal ??= new ClosedDocumentError(`Document ${this.id} is closed`);
             await Promise.all([this.file?.close(), this.openedSource?.close()]);
             this.file = null;
             delete this.openedSource;
@@ -1175,6 +1177,11 @@ export class DocumentDirectory {
     /** A discarded document must not forget a displaced file. Retire publication records
      * conservatively, without authorizing removal of any displaced version. */
     settleForDiscard() {
+        // Normal quit closes the directory before cleanup. Its final manifest can be inspected
+        // without reopening it. Leave any interrupted Save intact for the next start.
+        if (this.refusal instanceof ClosedDocumentError && !this.damaged) {
+            return Promise.resolve(!this.manifest.pendingPublish && !this.manifest.unsettled?.length);
+        }
         return this.run(async () => {
             const { pendingPublish, unsettled = [] } = this.manifest;
             if (!pendingPublish && unsettled.length === 0) {
