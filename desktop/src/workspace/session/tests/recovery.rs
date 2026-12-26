@@ -1136,7 +1136,7 @@ fn a_held_quit_warns_about_edits_only_while_they_are_not_on_the_disk(cx: &mut Te
     let (title, text) = held_on_a_full_disk(Confirmations::default(), cx);
     assert_eq!(title, "Latest edits are not protected");
     assert!(
-        text.contains("your edits cannot be saved or protected"),
+        text.contains("the app cannot save or protect your edits"),
         "{text}"
     );
 
@@ -1237,24 +1237,31 @@ fn place_picture(
     })
 }
 
+/// The title of a Quit held while a picture is being placed beside a stored note.
+fn held_with_a_picture(refused: bool, cx: &mut TestAppContext) -> String {
+    let root = crate::store::testing::scratch(&format!("quit-held-picture-{refused}"));
+    let disk = Disk::open(&root, cx);
+    let (_, document) = stored_note(&disk, "kept", cx);
+    let _placing = place_picture(&document, refused, cx);
+    disk.settle(cx);
+    // The write itself did not fail: the note is safe.
+    document.read_with(cx, |document, _| {
+        assert!(document.recovery_failure().is_none());
+    });
+    let (title, _) = held_on_a_full_disk(Confirmations::default(), cx);
+    std::fs::remove_dir_all(root).unwrap();
+    title
+}
+
 /// The record is written, but without the picture: the reader must know before Quit anyway.
 #[gpui::test]
 fn a_held_quit_warns_about_a_picture_that_its_record_left_out(cx: &mut TestAppContext) {
-    for refused in [false, true] {
-        let cx = &mut cx.new_app();
-        let root = crate::store::testing::scratch(&format!("quit-held-picture-{refused}"));
-        let disk = Disk::open(&root, cx);
-        let (_, document) = stored_note(&disk, "kept", cx);
-        let _placing = place_picture(&document, refused, cx);
-        disk.settle(cx);
-        // The write itself did not fail: the note is safe.
-        document.read_with(cx, |document, _| {
-            assert!(document.recovery_failure().is_none());
-        });
-        let (title, _) = held_on_a_full_disk(Confirmations::default(), cx);
-        assert_eq!(title, if refused { PROTECT } else { TABS }, "{refused}");
-        std::fs::remove_dir_all(root).unwrap();
-    }
+    assert_eq!(held_with_a_picture(true, cx), PROTECT);
+}
+
+#[gpui::test]
+fn a_held_quit_calls_a_picture_in_its_record_safe(cx: &mut TestAppContext) {
+    assert_eq!(held_with_a_picture(false, cx), TABS);
 }
 
 /// The same picture, placed while a Save runs and still there when it is over.
