@@ -1457,11 +1457,14 @@ fn send_and_preset_wait_for_hidden_check_then_deliver_or_show_failure(
     };
     let viewer_options = options.clone();
     cx.update(|cx| {
+        crate::field::install(cx);
         cx.set_global(Settings::load(None));
         Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
         crate::ui::install(cx);
+        crate::application::install_test_workspace(cx);
         let recent = crate::workspace::recent::Recent::load(None, false).unwrap();
         crate::workspace::session::install(None, None, recent, options, (800., 600.), cx);
+        crate::shell::install(cx);
         runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
         let assistant = cx.global_mut::<Assistant>();
         assistant.instances = Some(vec![Instance {
@@ -1660,14 +1663,17 @@ fn start_screen_presets_wrap_at_320_in_german_and_expose_do_both_accessible_name
     };
     let viewer_options = options.clone();
     cx.update(|cx| {
+        crate::field::install(cx);
         cx.set_global(Settings::load(None));
         Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
         Settings::set_preference(PreferenceEdit::AssistantWidth(320.0), cx);
-        let de = crate::shell::catalog::language("de");
-        Settings::set_preference(PreferenceEdit::Locale(de), cx);
         crate::ui::install(cx);
+        crate::application::install_test_workspace(cx);
         let recent = crate::workspace::recent::Recent::load(None, false).unwrap();
         crate::workspace::session::install(None, None, recent, options, (1000., 700.), cx);
+        crate::shell::install(cx);
+        let de = crate::shell::catalog::language("de");
+        Settings::set_preference(PreferenceEdit::Locale(de), cx);
         runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
         let assistant = cx.global_mut::<Assistant>();
         assistant.instances = Some(vec![Instance {

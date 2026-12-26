@@ -1454,6 +1454,24 @@ fn saved(
         assistant.catalogs.remove(id);
         assistant.probes.remove(id);
         assistant.statuses.remove(id);
+        let default = assistant.default_instance();
+        for panel in assistant.panels.values_mut() {
+            let selected = if panel.choose_again {
+                None
+            } else {
+                panel.instance.as_deref().or(default.as_deref())
+            };
+            if selected == Some(id) {
+                panel.checking_requested = false;
+            }
+            if panel
+                .pending_send
+                .as_ref()
+                .is_some_and(|p| p.instance == id)
+            {
+                panel.pending_send = None;
+            }
+        }
         if let Some(chats) = assistant.chats.as_mut() {
             chats.retire_instance(id, instance.is_none());
         }

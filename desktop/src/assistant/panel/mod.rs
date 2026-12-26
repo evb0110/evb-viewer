@@ -96,6 +96,17 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
     if cx.global::<Assistant>().panels.contains_key(owner) {
         return;
     }
+    let inherited_open = if owner.document.is_some() {
+        cx.global_mut::<Assistant>()
+            .panels
+            .get_mut(&DocumentTab {
+                tab: owner.tab.clone(),
+                document: None,
+            })
+            .is_some_and(|panel| std::mem::take(&mut panel.open))
+    } else {
+        false
+    };
     let width = cx.global::<Settings>().active.assistant_width as f32;
     let field = cx.new(|cx| Field::composer(composer::composer_field_width(width), cx));
     let search_label = text(cx, "assistant.searchModels");
@@ -103,7 +114,7 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
     let popover = crate::ui::Popover::new(cx);
     let picker_state = picker::PickerState::new(cx);
     let panel = Panel {
-        open: false,
+        open: inherited_open,
         field,
         scroll: ScrollHandle::new(),
         buttons: (0..4).map(|_| cx.focus_handle().tab_stop(true)).collect(),
@@ -130,9 +141,20 @@ pub fn is_open(tab: &str, viewer: &Viewer, cx: &App) -> bool {
         return false;
     }
     let owner = DocumentTab::of(tab.to_owned(), viewer, cx);
-    cx.try_global::<Assistant>()
-        .and_then(|assistant| assistant.panels.get(&owner))
-        .is_some_and(|panel| panel.open)
+    let Some(assistant) = cx.try_global::<Assistant>() else {
+        return false;
+    };
+    if let Some(panel) = assistant.panels.get(&owner) {
+        return panel.open;
+    }
+    owner.document.is_some()
+        && assistant
+            .panels
+            .get(&DocumentTab {
+                tab: owner.tab,
+                document: None,
+            })
+            .is_some_and(|panel| panel.open)
 }
 
 /// Keeps the panel open for `tab` without moving keyboard focus, e.g. when

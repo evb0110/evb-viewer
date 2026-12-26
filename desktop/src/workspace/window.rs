@@ -2626,9 +2626,7 @@ impl WorkspaceWindow {
             && let Some((tab, viewer)) = self.pane_viewer(pane)
             && viewer.read(cx).can_reuse_for_open()
         {
-            let was_open = crate::assistant::panel::is_open(&tab, viewer.read(cx), cx);
             viewer.update(cx, |viewer, cx| viewer.open_path(path, cx));
-            self.carry_assistant_open(was_open, &tab, cx);
             self.activate(&tab, window, cx);
             return;
         }
@@ -2677,9 +2675,7 @@ impl WorkspaceWindow {
             && let Some((tab, viewer)) = self.pane_viewer(pane)
             && viewer.read(cx).can_reuse_for_open()
         {
-            let was_open = crate::assistant::panel::is_open(&tab, viewer.read(cx), cx);
             viewer.update(cx, |viewer, cx| viewer.accept(opened, cx));
-            self.carry_assistant_open(was_open, &tab, cx);
             self.activate(&tab, window, cx);
             return;
         }

@@ -923,12 +923,14 @@ pub(super) fn render_composer(
 
     if presets_el.is_some() || provider_notice.is_some() {
         div()
-            .flex_none()
+            .min_h_0()
+            .flex_shrink(1.)
             .flex()
             .flex_col()
             .when_some(presets_el, |el, presets| {
                 el.child(
                     div()
+                        .flex_none()
                         .px(px(tokens::SPACE_9XL))
                         .pt(px(tokens::SPACE_LG))
                         .child(presets),

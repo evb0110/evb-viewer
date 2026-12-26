@@ -76,9 +76,10 @@ pub(super) fn refresh_status(owner: &DocumentTab, cx: &mut App) {
         panel.dismissed_banner = None;
     }
     if let Some(instance) = selected_instance(owner, cx) {
-        // Clear any failed/ready catalog entry so Try again re-probes cleanly.
+        // Clear any stale auth/catalog entry so Try again re-probes cleanly.
         let assistant = cx.global_mut::<Assistant>();
         assistant.catalogs.remove(&instance.id);
+        assistant.statuses.remove(&instance.id);
         if let Some(panel) = assistant.panels.get_mut(owner) {
             panel.checking_requested = true;
         }
@@ -97,17 +98,15 @@ pub(super) fn refresh_status(owner: &DocumentTab, cx: &mut App) {
 }
 
 pub(super) fn open_assistant_settings(window: &mut Window, cx: &mut App) {
-    let window_id = window.window_handle().window_id();
-    let target = crate::workspace::session::workspaces(cx)
-        .into_iter()
-        .find(|handle| handle.window_id() == window_id);
-    if let Some(handle) = target {
-        window.defer(cx, move |_window, cx| {
-            let _ = handle.update(cx, |workspace, window, cx| {
-                workspace.show_assistant_settings(window, cx);
-            });
+    let Some(handle) = crate::workspace::window::WorkspaceHandle::of(window.window_handle()) else {
+        return;
+    };
+    // Defer out of `Window::update` so the window is no longer borrowed when updated.
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.show_assistant_settings(window, cx);
         });
-    }
+    });
 }
 
 /// One secret field of the selected instance. A value comes from the
