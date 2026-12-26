@@ -519,6 +519,42 @@ fn a_failed_image_conversion_at_launch_shows_one_window_with_no_document_to_rest
 }
 
 #[gpui::test]
+fn a_failed_image_open_names_the_file_and_page_without_showing_the_protocol(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (reporter, events) = combine_progress::reports(cx.executor());
+    cx.update(|cx| {
+        test_session(cx);
+        follow_image(PathBuf::from("scan.tif"), None, Stop::default(), events, cx);
+    });
+    let message = format!(
+        "EVB_COMBINE_INPUT\n{}",
+        json!({"input":0,"name":"scan.tif","page":12,"detail":"bad strip"})
+    );
+    reporter.done(Err(Some(Error::new("native-failure", message))));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let toasts = toasts_of(workspaces(cx)[0], cx).unwrap();
+        let host = toasts.read(cx);
+        let id = host
+            .ids()
+            .into_iter()
+            .find(|id| id.starts_with("open-failure-"))
+            .unwrap();
+        let toast = host.item_for_test(&id).unwrap();
+        let description = toast.description.as_deref().unwrap();
+        assert!(
+            description.contains("scan.tif\u{2069} (Page 12)"),
+            "{description}"
+        );
+        let details = toast.details.as_deref().unwrap();
+        assert!(details.contains("bad strip"));
+        assert!(!details.contains("EVB_COMBINE_INPUT"));
+        assert!(recent_files(cx).is_empty());
+    });
+}
+
+#[gpui::test]
 fn a_long_image_opened_at_launch_shows_its_pages_and_cancels(cx: &mut gpui::TestAppContext) {
     let (reporter, events) = combine_progress::reports(cx.executor());
     let stop = Stop::default();

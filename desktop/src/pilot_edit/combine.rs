@@ -167,14 +167,6 @@ fn original_input(mut error: Error, inputs: &[PathBuf]) -> Error {
     error
 }
 
-/// The plain reason, for a caller that says itself which file it was reading.
-fn unnamed(error: Error) -> Error {
-    match input_failure(&error) {
-        Some(found) => Error::new(&error.code, found.detail),
-        None => error,
-    }
-}
-
 pub struct Combined {
     pub output: jobs::Output,
     pub pages: u64,
@@ -331,7 +323,7 @@ pub fn one_pdf_reporting(
                 &stopped,
                 |event| progress(place.engine(&event, Instant::now())),
             )
-            .map_err(|error| ended(unnamed(error)))?;
+            .map_err(|error| ended(original_input(error, sources)))?;
             progress(place.opening());
             let output = result.output.ok_or_else(no_pdf)?;
             checked(&output, &result.report, &stopped).map_err(ended)?;

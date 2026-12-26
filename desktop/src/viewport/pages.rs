@@ -542,19 +542,35 @@ impl Viewer {
                 .editor
                 .feedback_error("errors.save.publicationUncertain", error),
             // Every other refusal comes before the store took the new pages.
-            _ => self.editor.feedback_unchanged(
-                match name {
-                    "rotate" => "errors.pageOps.rotate",
-                    "delete" => "errors.pageOps.delete",
-                    "reorder" => "errors.pageOps.reorder",
-                    "insert" => "errors.pageOps.insertFile",
-                    "crop" => "errors.pageOps.crop",
-                    "removeCrop" => "errors.pageOps.removeCrop",
-                    "equalizeSizes" => "errors.pageOps.equalizeSizes",
-                    _ => "errors.pageOps.extract",
-                },
-                Some(detail),
-            ),
+            _ => {
+                if name == "insert"
+                    && let Some(input) = crate::pilot_edit::combine::input_failure(error)
+                {
+                    self.editor.feedback_notice(
+                        crate::shell::catalog::NoticeText::UnchangedInput(
+                            "errors.pageOps.insertFile",
+                            input.name,
+                            input.page,
+                        ),
+                        Some(input.detail),
+                        false,
+                    );
+                } else {
+                    self.editor.feedback_unchanged(
+                        match name {
+                            "rotate" => "errors.pageOps.rotate",
+                            "delete" => "errors.pageOps.delete",
+                            "reorder" => "errors.pageOps.reorder",
+                            "insert" => "errors.pageOps.insertFile",
+                            "crop" => "errors.pageOps.crop",
+                            "removeCrop" => "errors.pageOps.removeCrop",
+                            "equalizeSizes" => "errors.pageOps.equalizeSizes",
+                            _ => "errors.pageOps.extract",
+                        },
+                        Some(detail),
+                    );
+                }
+            }
         }
         self.record(json!({"event": "page-operation-refused", "operation": name,
             "code": error.code}));
@@ -1361,6 +1377,26 @@ mod tests {
             assert!(detail.contains(refused), "{detail}");
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn insert_names_the_bad_source_and_page_and_keeps_the_document(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let message = format!(
+                "EVB_COMBINE_INPUT\n{}",
+                json!({"input":1,"name":"كتاب.tif","page":7,"detail":"bad strip"})
+            );
+            viewer.page_op_failed("insert", &Error::new("native-failure", message), cx);
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|toast| toast.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            assert!(toast.title.contains("\u{2068}كتاب.tif\u{2069} (Page 7)"));
+            assert!(toast.title.contains("The document is unchanged."));
+            assert!(!toast.title.contains("bad strip"));
+            assert!(!toast.details.unwrap().contains("EVB_COMBINE_INPUT"));
+        });
     }
 
     #[gpui::test]

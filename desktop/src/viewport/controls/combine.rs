@@ -773,14 +773,7 @@ impl Viewer {
                         let input = combine::input_failure(&error);
                         let file = input.as_ref().map(|failure| {
                             let strings = &cx.global::<Settings>().active.strings;
-                            if let Some(page) = failure.page {
-                                let label = strings
-                                    .text("searchResults.page")
-                                    .replace("{page}", &strings.format_uint(u64::from(page)));
-                                format!("{} ({label})", failure.name)
-                            } else {
-                                failure.name.clone()
-                            }
+                            strings.file_page(&failure.name, failure.page)
                         });
                         let size = (error.code == "too-large").then(|| {
                             input
@@ -2621,7 +2614,7 @@ mod tests {
                 assert_eq!(
                     page.notice.as_ref().unwrap().message,
                     format!(
-                        "{} broken.tif ({label})",
+                        "{} \u{2068}broken.tif\u{2069} ({label})",
                         text(cx, "combinePdf.combineFailed")
                     )
                 );
