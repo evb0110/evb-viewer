@@ -1527,6 +1527,7 @@ impl Viewer {
                 });
                 body = body.child(
                     div()
+                        .id("ocr-retry-alert")
                         .message(Voice::Alert, message.clone())
                         .whitespace_normal()
                         .child(message),
