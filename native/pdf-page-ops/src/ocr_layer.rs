@@ -2243,23 +2243,34 @@ fn find_enclosing_indirect_object_id(prefix: &[u8], window_start: u64) -> Option
     if prefix.len() < 3 {
         return None;
     }
+    let mut found = None;
     let mut pos = prefix.len() - 3;
     loop {
         if prefix[pos..].starts_with(b"endobj")
             && (pos == 0 || is_pdf_ws_or_delim(prefix[pos - 1]))
             && (pos + 6 == prefix.len() || is_pdf_ws_or_delim(prefix[pos + 6]))
         {
-            return None;
+            return found;
+        }
+        if prefix[pos..].starts_with(b"%%EOF")
+            && (pos == 0 || prefix[pos - 1] == b'\n' || prefix[pos - 1] == b'\r')
+        {
+            return found;
         }
         if prefix[pos..].starts_with(b"obj")
             && (pos + 3 == prefix.len() || is_pdf_ws_or_delim(prefix[pos + 3]))
         {
             if let Some(id) = parse_obj_header_before(prefix, pos, window_start) {
-                return Some(id);
+                if found.is_some() {
+                    // Multiple `N G obj` headers before the preceding object/EOF boundary
+                    // (for example inside a string or comment); fall back to full load.
+                    return None;
+                }
+                found = Some(id);
             }
         }
         if pos == 0 {
-            return None;
+            return (window_start == 0).then_some(found).flatten();
         }
         pos -= 1;
     }
@@ -7478,5 +7489,573 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             normalize_pdf_ids_for_parity(&actual_xref),
             normalize_pdf_ids_for_parity(&expected_xref)
         );
+    }
+
+    #[test]
+    fn ocr_sparse_raw_scan_falls_back_on_embedded_obj_header_and_reuses_font() {
+        // A literal string or comment containing `99 0 obj` inside a pre-existing
+        // Type0 GlyphLessFont dictionary must not fool the raw scanner into
+        // skipping the real enclosing font object and duplicating the font.
+        let mut rev1_doc = Document::load_mem(&write_layers(
+            &blank_target_pdf(4),
+            &[(1, word_layer("One"))],
+        ))
+        .unwrap();
+        let type0_id = rev1_doc
+            .objects
+            .iter()
+            .find_map(|(&id, obj)| {
+                obj.as_dict()
+                    .ok()
+                    .filter(|d| {
+                        font_dict_name(d, b"Subtype") == Some(b"Type0".as_slice())
+                            && font_dict_name(d, b"BaseFont") == Some(b"GlyphLessFont".as_slice())
+                    })
+                    .map(|_| id)
+            })
+            .expect("expected Type0 GlyphLessFont");
+        // Splice a valid PDF comment `% 99 0 obj` before `/BaseFont /GlyphLessFont`
+        // inside the Type0 indirect object and adjust xref offsets so the font
+        // dictionary stays bit-for-bit identical for full fingerprint reuse while
+        // the raw byte scanner sees an ambiguous nested `N G obj` header.
+        let mut raw = Vec::new();
+        rev1_doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
+        rev1_doc.save_to(&mut raw).unwrap();
+        let obj_header = format!("{} {} obj", type0_id.0, type0_id.1);
+        let obj_pos = raw
+            .windows(obj_header.len())
+            .enumerate()
+            .find_map(|(i, w)| {
+                (w == obj_header.as_bytes() && (i == 0 || matches!(raw[i - 1], b'\n' | b'\r')))
+                    .then_some(i)
+            })
+            .expect("serialized PDF must contain Type0 indirect object header");
+        let after_obj = &raw[obj_pos..];
+        let basefont_rel = after_obj
+            .windows(b"/BaseFont".len())
+            .position(|w| w == b"/BaseFont")
+            .expect("Type0 object must contain /BaseFont");
+        let endobj_rel = after_obj
+            .windows(b"endobj".len())
+            .position(|w| w == b"endobj")
+            .expect("Type0 object must end with endobj");
+        assert!(basefont_rel < endobj_rel);
+        let insert_pos = obj_pos + basefont_rel;
+        let comment = b"\n% 99 0 obj\n";
+        let mut base = Vec::with_capacity(raw.len() + comment.len());
+        base.extend_from_slice(&raw[..insert_pos]);
+        base.extend_from_slice(comment);
+        base.extend_from_slice(&raw[insert_pos..]);
+        let xref_pos = base
+            .windows(b"xref".len())
+            .enumerate()
+            .rev()
+            .find_map(|(i, w)| {
+                (w == b"xref"
+                    && (i == 0 || matches!(base[i - 1], b'\n' | b'\r'))
+                    && matches!(base.get(i + 4), Some(b'\n' | b'\r' | b' ')))
+                .then_some(i)
+            })
+            .expect("serialized PDF must contain xref table");
+        let trailer_pos = base[xref_pos..]
+            .windows(b"trailer".len())
+            .position(|w| w == b"trailer")
+            .map(|rel| xref_pos + rel)
+            .expect("serialized PDF must contain trailer");
+        let mut cursor = xref_pos;
+        while cursor < trailer_pos {
+            let line_end = base[cursor..trailer_pos]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(trailer_pos, |rel| cursor + rel);
+            if line_end - cursor >= 18
+                && base[cursor + 10] == b' '
+                && &base[cursor + 16..cursor + 18] == b" n"
+            {
+                if let Some(off) = std::str::from_utf8(&base[cursor..cursor + 10])
+                    .ok()
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    if off > insert_pos {
+                        let updated = format!("{:010}", off + comment.len());
+                        base[cursor..cursor + 10].copy_from_slice(updated.as_bytes());
+                    }
+                }
+            }
+            cursor = line_end + 1;
+        }
+        let startxref_pos = base[trailer_pos..]
+            .windows(b"startxref".len())
+            .position(|w| w == b"startxref")
+            .map(|rel| trailer_pos + rel)
+            .expect("serialized PDF must contain startxref");
+        base.truncate(startxref_pos);
+        base.extend_from_slice(format!("startxref\n{xref_pos}\n%%EOF\n").as_bytes());
+        assert!(
+            Document::load_mem(&base).is_ok(),
+            "mutated PDF with comment in Type0 object must remain valid"
+        );
+        let fake_pos = base
+            .windows(b"% 99 0 obj".len())
+            .position(|w| w == b"% 99 0 obj")
+            .expect("serialized PDF must contain % 99 0 obj");
+        let after_fake = &base[fake_pos..];
+        let font_rel = after_fake
+            .windows(b"GlyphLessFont".len())
+            .position(|w| w == b"GlyphLessFont")
+            .expect("GlyphLessFont must follow % 99 0 obj in the Type0 font object");
+        let endobj_rel = after_fake
+            .windows(b"endobj".len())
+            .position(|w| w == b"endobj")
+            .expect("Type0 font object must end with endobj");
+        assert!(
+            font_rel < endobj_rel,
+            "% 99 0 obj must precede GlyphLessFont within the same indirect object"
+        );
+
+        assert!(
+            scan_raw_pdf_for_ocr_fonts(&base.as_slice(), base.len() as u64).is_none(),
+            "ambiguous nested `N G obj` inside a GlyphLessFont object must fall back safely"
+        );
+
+        let layer_p3 = word_layer("Three");
+        let expected =
+            write_layer_full_reference(&base, &[(3, layer_p3.clone())], StripHiddenText::All);
+        let mut actual = base.clone();
+        ocr_text_layer_to_source(
+            base.as_slice(),
+            base.len() as u64,
+            br#"{"pages":[{"pageNumber":3,"source":0}]}"#,
+            |_| Ok(layer_p3.clone()),
+            |rev| {
+                actual.extend_from_slice(rev);
+                Ok(rev.to_vec())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            normalize_pdf_ids_for_parity(&actual),
+            normalize_pdf_ids_for_parity(&expected),
+            "fallback must reuse the existing font and match full load byte-for-byte"
+        );
+        let actual_doc = Document::load_mem(&actual).unwrap();
+        assert_eq!(count_font_objects(&actual_doc), (1, 1, 1));
+    }
+
+    #[test]
+    fn ocr_strip_increment_loads_inherited_indirect_resources_without_parent_pointer() {
+        // Page 1 omits `/Parent` and inherits an indirect `/Resources` dictionary
+        // containing an opaque full-page raster scan covering foreign hidden text.
+        // Sparse strip must pass the resolved `/Kids` ancestors so `PageCover`
+        // loads the inherited indirect `/Resources` and matches full load.
+        let mut doc = Document::with_version("1.5");
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let image_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 200,
+                "Height" => 200,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![128u8; 200 * 200],
+        ));
+        let inherited_res_id = doc.add_object(dictionary! {
+            "Font" => dictionary! { "F1" => font_id },
+            "XObject" => dictionary! { "Im0" => image_id },
+        });
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"BT /F1 12 Tf 3 Tr 72 720 Td (HiddenUnderScan) Tj ET\nq 612 0 0 792 0 0 cm /Im0 Do Q"
+                .to_vec(),
+        ));
+        // Deliberately omit `/Parent` on the page leaf so only `/Kids` links it.
+        let page1_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => content_id,
+        });
+        let pages_id = doc.add_object(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page1_id.into()],
+            "Count" => 1,
+            "Resources" => inherited_res_id,
+        });
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut base = Vec::new();
+        doc.save_to(&mut base).unwrap();
+
+        // Full reference strip increment.
+        let mut full_source = SourcePdf::open(base.as_slice(), base.len() as u64).unwrap();
+        let mut full_inc = full_source.take_append_base().unwrap();
+        let resolver = PageTreeResolver::validated(&full_inc.previous_document).unwrap();
+        let full_page_id = resolver.page_id(&full_inc.previous_document, 1).unwrap();
+        full_inc
+            .opt_clone_object_to_new_document(full_page_id)
+            .unwrap();
+        crate::ocr_layer_contents::strip_previous_ocr_text(
+            &mut full_inc,
+            Some(&full_source as StructuralSource),
+            full_page_id,
+            StripHiddenText::All,
+        )
+        .unwrap();
+        let expected_rev = appended_revision_bytes(&mut full_inc).unwrap();
+
+        crate::pdf_source::reset_source_pdf_open_count();
+        let strip_json = visibility::evb_ocr_strip_increment_json_from_source(
+            base.as_slice(),
+            base.len() as u64,
+            &[1],
+            StripHiddenText::All,
+        )
+        .unwrap();
+        assert_eq!(
+            crate::pdf_source::source_pdf_open_count(),
+            0,
+            "expected sparse strip path without full SourcePdf::open fallback"
+        );
+        let report: serde_json::Value = serde_json::from_slice(&strip_json).unwrap();
+        let b64 = report["stripIncrementBase64"]
+            .as_str()
+            .expect("stripIncrementBase64 must be present");
+        let actual_rev =
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64).unwrap();
+        assert_eq!(
+            normalize_pdf_ids_for_parity(&actual_rev),
+            normalize_pdf_ids_for_parity(&expected_rev),
+            "sparse strip with missing /Parent + inherited indirect /Resources must match full load"
+        );
+    }
+
+    #[test]
+    fn ocr_sparse_handles_encrypted_damaged_objstm_incremental_clashes_and_ocg() {
+        // 1. Encrypted PDF (indirect /Encrypt) is refused identically on both
+        //    write and strip paths.
+        {
+            let mut doc = Document::load_mem(&blank_target_pdf(2)).unwrap();
+            let encrypt_id = doc.add_object(dictionary! {
+                "Filter" => "Standard",
+                "V" => 2,
+                "R" => 3,
+                "Length" => 128,
+                "P" => -4,
+                "O" => Object::string_literal(vec![0u8; 32]),
+                "U" => Object::string_literal(vec![0u8; 32]),
+            });
+            doc.trailer.set("Encrypt", encrypt_id);
+            let mut encrypted = Vec::new();
+            doc.save_to(&mut encrypted).unwrap();
+
+            let write_err = ocr_text_layer_to_source(
+                encrypted.as_slice(),
+                encrypted.len() as u64,
+                br#"{"pages":[{"pageNumber":1,"source":0}]}"#,
+                |_| Ok(word_layer("Secret")),
+                |rev| Ok(rev.to_vec()),
+            )
+            .expect_err("encrypted PDF must be rejected by ocr_text_layer_to_source");
+            assert_eq!(
+                write_err
+                    .downcast_ref::<evb_native_support::NativeError>()
+                    .map(|e| e.code),
+                Some(evb_native_support::NativeErrorCode::Encrypted)
+            );
+
+            let strip_err = visibility::evb_ocr_strip_increment_json_from_source(
+                encrypted.as_slice(),
+                encrypted.len() as u64,
+                &[1],
+                StripHiddenText::All,
+            )
+            .expect_err(
+                "encrypted PDF must be rejected by evb_ocr_strip_increment_json_from_source",
+            );
+            assert_eq!(
+                strip_err
+                    .downcast_ref::<evb_native_support::NativeError>()
+                    .map(|e| e.code),
+                Some(evb_native_support::NativeErrorCode::NeedsPassword)
+            );
+        }
+
+        // 2. Damaged xref and bytes before %PDF- header fall back cleanly and fail
+        //    identically to full open_append_base.
+        {
+            let valid = blank_target_pdf(2);
+            let mut garbage_prefix = b"JUNK".to_vec();
+            garbage_prefix.extend_from_slice(&valid);
+            assert!(ocr_text_layer_to_source(
+                garbage_prefix.as_slice(),
+                garbage_prefix.len() as u64,
+                br#"{"pages":[{"pageNumber":1,"source":0}]}"#,
+                |_| Ok(word_layer("Prefix")),
+                |rev| Ok(rev.to_vec()),
+            )
+            .is_err());
+
+            let mut damaged_xref = valid.clone();
+            if let Some(pos) = damaged_xref.windows(9).position(|w| w == b"startxref") {
+                damaged_xref.truncate(pos + 10);
+                damaged_xref.extend_from_slice(b"99999999\n%%EOF\n");
+            }
+            assert!(ocr_text_layer_to_source(
+                damaged_xref.as_slice(),
+                damaged_xref.len() as u64,
+                br#"{"pages":[{"pageNumber":1,"source":0}]}"#,
+                |_| Ok(word_layer("Corrupt")),
+                |rev| Ok(rev.to_vec()),
+            )
+            .is_err());
+        }
+
+        // 3. Object stream (/ObjStm) PDF with an OCR font stored inside an object
+        //    stream falls back cleanly and reuses the font byte-for-byte identically.
+        {
+            let rev1 = write_layers(&blank_target_pdf(4), &[(1, word_layer("ObjStmOne"))]);
+            let mut doc = Document::load_mem(&rev1).unwrap();
+            let mut objstm_pdf = Vec::new();
+            doc.save_modern(&mut objstm_pdf).unwrap();
+            assert!(
+                objstm_pdf.windows(7).any(|w| w == b"/ObjStm"),
+                "save_modern should produce /ObjStm"
+            );
+
+            let layer_p3 = word_layer("ObjStmThree");
+            let expected = write_layer_full_reference(
+                &objstm_pdf,
+                &[(3, layer_p3.clone())],
+                StripHiddenText::All,
+            );
+            let mut actual = objstm_pdf.clone();
+            ocr_text_layer_to_source(
+                objstm_pdf.as_slice(),
+                objstm_pdf.len() as u64,
+                br#"{"pages":[{"pageNumber":3,"source":0}]}"#,
+                |_| Ok(layer_p3.clone()),
+                |rev| {
+                    actual.extend_from_slice(rev);
+                    Ok(rev.to_vec())
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                normalize_pdf_ids_for_parity(&actual),
+                normalize_pdf_ids_for_parity(&expected),
+                "object-stream PDF must match full load byte-for-byte"
+            );
+            assert_eq!(
+                count_font_objects(&Document::load_mem(&actual).unwrap()),
+                (1, 1, 1)
+            );
+        }
+
+        // 4. Incremental PDF with astral companion font reuse + repeat OCR on
+        //    the same page and another page matches full load byte-for-byte.
+        {
+            let astral = word_layer("Hi \u{1F600}");
+            let rev1 = write_layers(&blank_target_pdf(4), &[(1, astral.clone())]);
+            let expected_rev2 =
+                write_layer_full_reference(&rev1, &[(3, astral.clone())], StripHiddenText::All);
+            let mut actual_rev2 = rev1.clone();
+            ocr_text_layer_to_source(
+                rev1.as_slice(),
+                rev1.len() as u64,
+                br#"{"pages":[{"pageNumber":3,"source":0}]}"#,
+                |_| Ok(astral.clone()),
+                |rev| {
+                    actual_rev2.extend_from_slice(rev);
+                    Ok(rev.to_vec())
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                normalize_pdf_ids_for_parity(&actual_rev2),
+                normalize_pdf_ids_for_parity(&expected_rev2),
+                "sparse astral companion font reuse across incremental revisions must match full load"
+            );
+        }
+
+        // 5. Font name clash (`/EVBOcr_f_0_0` already in page's indirect `/Font`
+        //    and on an unread page with high object IDs) + Catalog `/OCProperties`
+        //    with `/OC` XObject on a PDF 1.4 file upgraded to 1.5 for ActualText.
+        {
+            let mut doc = Document::with_version("1.4");
+            let pages_id = doc.new_object_id();
+            let existing_font_id = doc.add_object(dictionary! {
+                "Type" => "Font",
+                "Subtype" => "Type1",
+                "BaseFont" => "Helvetica",
+            });
+            let p1_fonts_id = doc.add_object(dictionary! {
+                "EVBOcr_f_0_0" => existing_font_id,
+            });
+            let ocg_id = doc.add_object(dictionary! {
+                "Type" => "OCG",
+                "Name" => Object::string_literal("Watermark"),
+            });
+            let oc_props_id = doc.add_object(dictionary! {
+                "OCGs" => vec![ocg_id.into()],
+                "D" => dictionary! { "BaseState" => "ON" },
+            });
+            let oc_image_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 200,
+                    "Height" => 200,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 8,
+                    "OC" => ocg_id,
+                },
+                vec![128u8; 200 * 200],
+            ));
+            let p1_content_id = doc.add_object(Stream::new(
+                Dictionary::new(),
+                b"BT /EVBOcr_f_0_0 12 Tf 72 720 Td (KeepVisible) Tj ET\nq 612 0 0 792 0 0 cm /ImOC Do Q"
+                    .to_vec(),
+            ));
+            let p1_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                "Resources" => dictionary! {
+                    "Font" => p1_fonts_id,
+                    "XObject" => dictionary! { "ImOC" => oc_image_id },
+                },
+                "Contents" => p1_content_id,
+            });
+            // Unread page 2 with a high object ID font using the same resource name.
+            let unread_high_font_id = (500u32, 0u16);
+            doc.max_id = 500;
+            doc.objects.insert(
+                unread_high_font_id,
+                Object::Dictionary(dictionary! {
+                    "Type" => "Font",
+                    "Subtype" => "Type1",
+                    "BaseFont" => "Courier",
+                }),
+            );
+            let p2_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                "Resources" => dictionary! {
+                    "Font" => dictionary! { "EVBOcr_f_0_0" => unread_high_font_id },
+                },
+            });
+            doc.objects.insert(
+                pages_id,
+                Object::Dictionary(dictionary! {
+                    "Type" => "Pages",
+                    "Kids" => vec![p1_id.into(), p2_id.into()],
+                    "Count" => 2,
+                }),
+            );
+            let catalog_id = doc.add_object(dictionary! {
+                "Type" => "Catalog",
+                "Pages" => pages_id,
+                "OCProperties" => oc_props_id,
+            });
+            doc.trailer.set("Root", catalog_id);
+            doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
+            let mut base = Vec::new();
+            doc.save_to(&mut base).unwrap();
+            assert!(base.starts_with(b"%PDF-1.4"));
+
+            // BMP word clashes with /EVBOcr_f_0_0 while RTL astral word emits
+            // /ActualText and upgrades the PDF 1.4 catalog to /Version /1.5.
+            let layer_p1 = serde_json::to_vec(&serde_json::json!({
+                "rasterWidthPx": 612,
+                "rasterHeightPx": 792,
+                "blocks": [{"lines": [{
+                    "bbox": [20, 80, 260, 100],
+                    "direction": "ltr",
+                    "words": [
+                        {"text": "Hello", "bbox": [20, 80, 120, 100], "direction": "ltr", "spaceAfter": true},
+                        {"text": "A\u{10900}\u{1F600}Z", "bbox": [130, 80, 260, 100], "direction": "rtl", "spaceAfter": false}
+                    ],
+                }]}],
+            }))
+            .unwrap();
+            let expected =
+                write_layer_full_reference(&base, &[(1, layer_p1.clone())], StripHiddenText::All);
+            let mut actual = base.clone();
+            ocr_text_layer_to_source(
+                base.as_slice(),
+                base.len() as u64,
+                br#"{"pages":[{"pageNumber":1,"source":0}]}"#,
+                |_| Ok(layer_p1.clone()),
+                |rev| {
+                    actual.extend_from_slice(rev);
+                    Ok(rev.to_vec())
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                normalize_pdf_ids_for_parity(&actual),
+                normalize_pdf_ids_for_parity(&expected),
+                "sparse write with /EVBOcr_f_0_0 clash, unread high IDs, and catalog /OCProperties must match full load"
+            );
+            let out_doc = Document::load_mem(&actual).unwrap();
+            // Catalog /OCProperties and /Version /1.5 are both intact.
+            let out_catalog = out_doc.catalog().unwrap();
+            assert_eq!(
+                out_catalog.get(b"Version").and_then(Object::as_name).ok(),
+                Some(b"1.5".as_slice())
+            );
+            assert_eq!(
+                out_catalog
+                    .get(b"OCProperties")
+                    .and_then(Object::as_reference)
+                    .ok(),
+                Some(oc_props_id)
+            );
+            // Existing /EVBOcr_f_0_0 on page 1 was preserved, and unread high-ID font on page 2 was untouched.
+            let out_p1_res = out_doc
+                .dereference(
+                    out_doc
+                        .get_dictionary(p1_id)
+                        .unwrap()
+                        .get(b"Resources")
+                        .unwrap(),
+                )
+                .unwrap()
+                .1
+                .as_dict()
+                .unwrap();
+            let out_p1_fonts = out_doc
+                .dereference(out_p1_res.get(b"Font").unwrap())
+                .unwrap()
+                .1
+                .as_dict()
+                .unwrap();
+            assert_eq!(
+                out_p1_fonts
+                    .get(b"EVBOcr_f_0_0")
+                    .and_then(Object::as_reference)
+                    .ok(),
+                Some(existing_font_id)
+            );
+            assert!(out_p1_fonts.has(b"EVBOcr_f_0_0_1"));
+            assert_eq!(
+                out_doc
+                    .get_dictionary(unread_high_font_id)
+                    .unwrap()
+                    .get(b"BaseFont")
+                    .and_then(Object::as_name)
+                    .ok(),
+                Some(b"Courier".as_slice())
+            );
+        }
     }
 }

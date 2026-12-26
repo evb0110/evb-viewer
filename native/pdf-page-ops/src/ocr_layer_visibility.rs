@@ -1292,25 +1292,52 @@ pub(crate) fn evb_ocr_strip_increment_json_from_source<S: ByteSource>(
                     target.load_trailer_id();
                     if target.load_page_tree_all(true).is_ok() {
                         if let Ok(resolver) = target.validate_full_page_tree() {
-                            let mut loaded_pages = HashSet::with_capacity(page_numbers.len());
-                            let mut page_entries = Vec::with_capacity(page_numbers.len());
-                            let mut load_ok = true;
-                            for &page_number in page_numbers {
-                                let Ok(page_id) = resolver.page_id(&target.document, page_number)
-                                else {
-                                    load_ok = false;
-                                    break;
-                                };
-                                if loaded_pages.insert(page_id)
-                                    && load_page_visibility_objects(&mut target, page_id, &[])
+                            let requested: HashSet<u32> = page_numbers.iter().copied().collect();
+                            let mut resolved_pages: HashMap<u32, (ObjectId, Vec<ObjectId>)> =
+                                HashMap::with_capacity(requested.len());
+                            let mut current_page = 0u32;
+                            let walked = resolver.for_each_page_id_with_ancestors_and_count(
+                                &target.document,
+                                |page_id, ancestors| {
+                                    current_page = current_page
+                                        .checked_add(1)
+                                        .ok_or("PDF page count exceeds the response range")?;
+                                    if requested.contains(&current_page) {
+                                        resolved_pages
+                                            .insert(current_page, (page_id, ancestors.to_vec()));
+                                    }
+                                    Ok(())
+                                },
+                            );
+                            if walked.is_ok() {
+                                let mut loaded_pages = HashSet::with_capacity(page_numbers.len());
+                                let mut page_entries = Vec::with_capacity(page_numbers.len());
+                                let mut load_ok = true;
+                                for &page_number in page_numbers {
+                                    let Some((page_id, ancestors)) =
+                                        resolved_pages.get(&page_number)
+                                    else {
+                                        load_ok = false;
+                                        break;
+                                    };
+                                    let page_id = *page_id;
+                                    if loaded_pages.insert(page_id)
+                                        && load_page_visibility_objects(
+                                            &mut target,
+                                            page_id,
+                                            ancestors,
+                                        )
                                         .is_err()
-                                {
-                                    load_ok = false;
-                                    break;
+                                    {
+                                        load_ok = false;
+                                        break;
+                                    }
+                                    page_entries.push((page_number, page_id));
                                 }
-                                page_entries.push((page_number, page_id));
+                                load_ok.then(|| (target.into_parts(), page_entries))
+                            } else {
+                                None
                             }
-                            load_ok.then(|| (target.into_parts(), page_entries))
                         } else {
                             None
                         }
