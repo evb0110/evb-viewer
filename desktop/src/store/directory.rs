@@ -951,11 +951,23 @@ impl DocumentDirectory {
         expected: Option<u64>,
         mutation: Mutation<'_>,
     ) -> Result<MutationResult, StoreError> {
-        self.write_mutation(expected, mutation)
-            .map_err(|error| match error {
-                StoreError::Io(error) => fsio::name_full_disk(&self.root, error).into(),
-                error => error,
-            })
+        let previous = self.drafts_seen.clone();
+        let result = self.write_mutation(expected, mutation);
+        // A rewrite can fail between writing new drafts and reaching the
+        // manifest. Keep both versions only while either could be current.
+        if result.is_err()
+            && self.lost.is_none()
+            && self.drafts_seen != previous
+            && let Some((name, _)) = &self.drafts_seen
+            && self.manifest.drafts.as_ref() != Some(name)
+        {
+            self.discard_copy(name);
+            self.drafts_seen = previous;
+        }
+        result.map_err(|error| match error {
+            StoreError::Io(error) => fsio::name_full_disk(&self.root, error).into(),
+            error => error,
+        })
     }
 
     fn write_mutation(
@@ -974,7 +986,7 @@ impl DocumentDirectory {
         } else {
             self.manifest.current.clone()
         };
-        // Drafts first: a failure leaves no revision file, only a drafts file recovery deletes.
+        // Drafts first. A failed write must leave the previous drafts intact.
         // A running Save gives all of it, or nothing.
         let has_all_unsaved_work = matches!(mutation.drafts, DraftsAfter::Replace(_));
         let drafts = self.write_drafts(mutation.drafts)?;
@@ -1595,7 +1607,9 @@ impl DocumentDirectory {
             return Ok(Reconciled::Applied(id));
         }
         if on_disk.as_deref() == Some(manifest::encode_bytes(&self.manifest).as_slice()) {
+            let previous = self.check_drafts(&self.manifest)?;
             let lost = self.lost.take().expect("checked");
+            self.drafts_seen = previous;
             for file in lost
                 .next
                 .named_files()
