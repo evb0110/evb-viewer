@@ -58,8 +58,10 @@ fn is_windows_transient(error: &io::Error) -> bool {
 pub fn retry_windows<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut delays = WINDOWS_RETRY_DELAYS_MS.iter();
     loop {
-        super::reach::still_wanted()?;
-        match operation() {
+        let change = super::reach::change()?;
+        let done = operation();
+        drop(change);
+        match done {
             Err(error) if is_windows_transient(&error) => match delays.next() {
                 Some(delay) => std::thread::sleep(Duration::from_millis(*delay)),
                 None => return Err(error),
@@ -208,6 +210,7 @@ pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
 }
 
 fn copy_to(source: &Path, target: &Path) -> io::Result<()> {
+    let _change = super::reach::change()?;
     match fs::symlink_metadata(target) {
         Ok(_) => {
             return Err(io::Error::new(
@@ -242,6 +245,7 @@ pub fn clone_new_working(source: &Path, target: &Path) -> io::Result<()> {
         return Err(io::ErrorKind::Unsupported.into());
     }
     place_copy(target, |target| {
+        let _change = super::reach::change()?;
         reflink_copy::reflink(source, target)?;
         own(target)
     })
@@ -334,6 +338,7 @@ pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
 
 /// Renames `source` in one step, unless something is at `target`. A volume may have no such call.
 pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
+    let _change = super::reach::change()?;
     #[cfg(unix)]
     let moved = {
         use std::ffi::CString;
@@ -413,7 +418,7 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
 
 /// Removes a file or a directory tree; a missing path is not an error.
 pub fn remove(path: &Path) -> io::Result<()> {
-    super::reach::still_wanted()?;
+    let _change = super::reach::change()?;
     let result = match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
         Ok(_) => retry_windows(|| fs::remove_file(path)),

@@ -445,6 +445,9 @@ pub(crate) enum Exchange {
 
 /// Swaps two names in one step.
 pub(crate) fn exchange(temp: &Path, destination: &Path) -> Exchange {
+    let Ok(_change) = super::reach::change() else {
+        return Exchange::Refused;
+    };
     let staged = witness::path_fact(temp).ok().flatten();
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     {

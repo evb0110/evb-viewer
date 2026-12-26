@@ -154,11 +154,15 @@ static OWNED: Mutex<Weak<Ownership>> = Mutex::new(Weak::new());
 /// Gives the store and the profile back as the last step of every exit. Work that hangs in a dead drive
 /// keeps its share of the ownership, and on Unix the process with all its files, until the drive answers;
 /// the next start must not wait for that. Waits at most a second for this computer's own disk.
+///
+/// The other threads run on until the process is gone, and an update starts the app again at once. None of
+/// them can write into what the next start has: `end_changes` comes first.
 pub(crate) fn release_owned() {
     let owned = OWNED.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let Some(owned) = owned.upgrade() else {
         return;
     };
+    reach::end_changes(std::time::Duration::from_millis(500));
     let (done, released) = std::sync::mpsc::channel();
     let _ = std::thread::Builder::new()
         .name("evb-release".into())

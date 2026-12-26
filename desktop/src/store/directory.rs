@@ -576,6 +576,7 @@ impl DocumentDirectory {
                 .unwrap_or(current.length);
             let path = self.dir.join(&current.file);
             if file_len(&path)? > named {
+                let _change = reach::change()?;
                 let file = open_rw(&path)?;
                 file.set_len(named)?;
                 fsio::sync_file(&file)?;
@@ -840,6 +841,7 @@ impl DocumentDirectory {
         let revision = match (mutation.change, extended) {
             (Change::Append(bytes), Some(extended)) => {
                 let path = self.dir.join(&extended.file);
+                let _change = reach::change()?;
                 let mut file = open_rw(&path)?;
                 file.seek(SeekFrom::Start(extended.length))?;
                 file.write_all(bytes)?;
@@ -1126,6 +1128,7 @@ impl DocumentDirectory {
         let current = self.manifest.current.clone().unwrap_or(current);
         let path = self.dir.join(&current.file);
         if file_len(&path)? > current.length {
+            let _change = reach::change()?;
             open_rw(&path)?.set_len(current.length)?;
             self.see_file(current.file.clone());
         }
@@ -2635,6 +2638,7 @@ impl DocumentDirectory {
         self.may_replace_taken_copy(name)?;
         let path = self.dir.join(name);
         let created = (|| -> io::Result<Created> {
+            let _change = reach::change()?;
             fsio::ensure_dir(&self.dir)?;
             if self.manifest.has_taking_note() && !self.manifest.named_files().contains(name) {
                 // What a takeover left here is cut short or not the destination's bytes any more.

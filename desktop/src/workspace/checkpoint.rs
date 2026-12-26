@@ -336,10 +336,7 @@ impl Checkpoints {
 
     fn delete(path: &Path) -> io::Result<()> {
         crate::store::drill::point("workspace-remove")?;
-        match fs::remove_file(path) {
-            Err(error) if !fsio::is_missing(&error) => Err(error),
-            _ => Ok(()),
-        }
+        fsio::remove(path)
     }
 
     pub fn read_all(&self) -> io::Result<Vec<Found>> {

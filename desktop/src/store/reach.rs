@@ -23,7 +23,7 @@ use std::{
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, PoisonError, Weak,
+        Arc, Condvar, Mutex, PoisonError, Weak,
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
@@ -85,15 +85,52 @@ pub(crate) fn may_stay_behind() -> bool {
     WANTED.with_borrow(Option::is_some)
 }
 
-/// Fails on a thread that stayed behind, which must not change anything.
+/// Fails on a thread that stayed behind, which must not change anything, and on every thread once the app
+/// gives its files to the next start.
 pub(crate) fn still_wanted() -> io::Result<()> {
+    change().map(drop)
+}
+
+/// The changes of files that are under way, and whether another one may begin.
+static CHANGES: Mutex<(usize, bool)> = Mutex::new((0, false));
+static CHANGED: Condvar = Condvar::new();
+
+fn changes() -> std::sync::MutexGuard<'static, (usize, bool)> {
+    CHANGES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One change of a file is under way until it is dropped.
+pub(crate) struct Change(());
+
+/// As `still_wanted`, for a change that the end of the app waits for.
+pub(crate) fn change() -> io::Result<Change> {
+    let refused = |why| Err(io::Error::new(io::ErrorKind::TimedOut, why));
     if waiter().is_left() {
-        return Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "the start has gone on without this drive",
-        ));
+        return refused("the start has gone on without this drive");
     }
-    Ok(())
+    let mut changes = changes();
+    if changes.1 {
+        return refused("the app has ended");
+    }
+    changes.0 += 1;
+    Ok(Change(()))
+}
+
+impl Drop for Change {
+    fn drop(&mut self) {
+        changes().0 -= 1;
+        CHANGED.notify_all();
+    }
+}
+
+/// From here on no thread of this process changes a file (`change`): the exit gives them to the next start,
+/// and threads still run until the process is gone. What is stopped looks to that start like a crash. A change
+/// under way may end first. One that takes longer than `limit` waits for a drive of the user, or writes a
+/// file that no manifest names.
+pub(crate) fn end_changes(limit: Duration) {
+    let mut changes = changes();
+    changes.1 = true;
+    let _ended = CHANGED.wait_timeout_while(changes, limit, |changes| changes.0 > 0);
 }
 
 /// Those of `files` whose drive does not answer. A missing file and one that may not be read answer.
@@ -522,7 +559,7 @@ fn limit() -> Duration {
 #[cfg(test)]
 pub(crate) mod drills {
     use super::*;
-    use std::{cell::Cell, sync::Condvar};
+    use std::cell::Cell;
 
     /// What a drive does not do: tell whether the file is there, deliver its bytes, or do so once a copy
     /// of them is under way.

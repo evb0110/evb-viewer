@@ -2578,3 +2578,91 @@ fn the_next_start_has_the_store_although_work_hangs_past_the_exit() {
     store.unwrap();
     fs::remove_dir_all(profile).unwrap();
 }
+
+/// An update starts the app again at once, while the threads of the old process still run. A child stands for
+/// that process: once it has given the store back, no thread of it changes a file any more.
+#[cfg(unix)]
+#[test]
+fn a_thread_that_outlives_the_release_writes_nothing_into_the_store() {
+    const CHILD: &str = "EVB_TEST_WRITE_AFTER_RELEASE";
+    if let Some(base) = std::env::var_os(CHILD).map(PathBuf::from) {
+        let fixture = Fixture::at(base);
+        let profile = fixture.base.join("profile-copy");
+        let owned = super::Ownership {
+            store: Some(super::installed::lock::StoreLock::new(&profile).unwrap()),
+            instance: crate::application::Instance::claim_for_test(&profile)
+                .unwrap()
+                .unwrap(),
+            activation: None,
+        };
+        let _owned = owned.until_exit();
+        let book = fixture.files.join("book.pdf");
+        fs::write(&book, ORIGINAL).unwrap();
+        let mut doc = DocumentDirectory::create(
+            &fixture.store,
+            Name::File("book.pdf"),
+            None,
+            Init::Destination(&book),
+        )
+        .unwrap();
+        doc.mutate(None, Mutation::new(Change::Append(EDIT_A)))
+            .unwrap();
+        let dir = doc.path("");
+        let listed = || {
+            let names = super::fsio::list(&dir).unwrap();
+            names
+                .into_iter()
+                .map(|name| (name.clone(), fs::read(dir.join(name)).unwrap()))
+                .collect::<Vec<_>>()
+        };
+        // Its write is under way when the release begins, and its commit comes after that.
+        let (begins, begun) = std::sync::mpsc::channel();
+        let target = book.clone();
+        let late = std::thread::spawn(move || {
+            hooks::on("s2-appended", move || {
+                begins.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+                Ok(())
+            });
+            let refused = doc.mutate(Some(2), Mutation::new(Change::Append(EDIT_B)));
+            assert!(refused.is_err());
+            // Neither does a new Save, nor the end of the document.
+            assert!(save_as(&mut doc, &target).is_err());
+            assert!(doc.clean_up().is_err());
+        });
+        begun.recv().unwrap();
+        super::release_owned();
+        let next = listed();
+        assert!(next.iter().any(|(_, bytes)| bytes.ends_with(EDIT_B)));
+        let late = late.join();
+        assert!(listed() == next && late.is_ok());
+        assert!(super::fsio::write_atomic(&dir.join("manifest.json"), b"late").is_err());
+        assert!(super::fsio::remove(&dir).is_err());
+        assert!(
+            super::replace::exchange(&book, &dir.join("manifest.json"))
+                == replace::Exchange::Refused
+        );
+        assert!(listed() == next);
+        assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+        return;
+    }
+    let base = testing::scratch("write-after-release");
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "store::tests::a_thread_that_outlives_the_release_writes_nothing_into_the_store",
+        ])
+        .env(CHILD, &base)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    // The next start has the edit that was committed, and not the other.
+    let fixture = Fixture::at(base.clone());
+    let id = fixture.store.document_ids().unwrap().pop().unwrap();
+    let doc = DocumentDirectory::open(&fixture.store, &id).unwrap();
+    let current = doc.snapshot().current.clone().unwrap();
+    let bytes = fs::read(doc.path(&current.file)).unwrap();
+    assert_eq!(bytes, [ORIGINAL, EDIT_A].concat());
+    drop(doc);
+    fs::remove_dir_all(base).unwrap();
+}
