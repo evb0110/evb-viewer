@@ -1056,7 +1056,8 @@ impl Viewer {
         if shared.saving
             || shared.paging
             || shared.correcting
-            || shared.view_path() != view.grant.path
+            || self.reopening()
+            || self.shown_generation() != shared.generation
         {
             return None;
         }
@@ -1077,6 +1078,11 @@ impl Viewer {
                 .clone()?,
             components,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_output_source_for_test(&self, cx: &gpui::App) -> bool {
+        self.output_source(cx).is_some()
     }
 
     pub(super) fn output_source(&self, cx: &gpui::App) -> Option<output::Source> {
