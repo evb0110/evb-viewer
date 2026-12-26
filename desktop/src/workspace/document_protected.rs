@@ -4,9 +4,10 @@
 //! (`unencryptedSaveNoticeGate`), unless the reader turned the notice off.
 use super::{SharedDocument, session};
 use crate::{
+    application::grant::{Grant, one_file},
     pilot_edit::PilotEdit,
     shell::settings::Settings,
-    store::{fsio, publication::name_with_suffix, signed, witness},
+    store::{publication::name_with_suffix, reach, signed, witness},
 };
 use gpui::{App, AppContext, Entity};
 use std::path::{Path, PathBuf};
@@ -15,11 +16,17 @@ use std::path::{Path, PathBuf};
 /// The file can have been opened elsewhere while the engine made this copy (a second password
 /// question, a second repair): a document of the same version, or of the one a Save put there since,
 /// wins and this copy goes. A copy of a newer version is a document of its own.
-pub fn prepared(path: PathBuf, edits: PilotEdit, cx: &mut App) -> Entity<SharedDocument> {
+///
+/// `now` is the fact of the file at `path` when the copy was made.
+pub fn prepared(
+    path: PathBuf,
+    now: Option<&str>,
+    edits: PilotEdit,
+    cx: &mut App,
+) -> Entity<SharedDocument> {
     let version = edits.projection().version;
-    let open = find_prepared(&path, cx).or_else(|| {
-        session::documents(cx).find(|document| document.read(cx).opened(&path, version.as_deref()))
-    });
+    let open = session::documents(cx)
+        .find(|document| document.read(cx).opened(&path, version.as_deref(), now));
     if let Some(open) = open {
         let _ = edits.retire(true);
         return open;
@@ -29,10 +36,10 @@ pub fn prepared(path: PathBuf, edits: PilotEdit, cx: &mut App) -> Entity<SharedD
     entity
 }
 
-/// The open document of the file now at `path`: another view of the file joins it instead of
+/// The open document of the file `grant` was given for: another view of the file joins it instead of
 /// preparing it again.
-pub fn find_prepared(path: &Path, cx: &App) -> Option<Entity<SharedDocument>> {
-    session::documents(cx).find(|document| document.read(cx).holds_file(path))
+pub fn find_prepared(grant: &Grant, cx: &App) -> Option<Entity<SharedDocument>> {
+    session::documents(cx).find(|document| document.read(cx).holds_file(grant))
 }
 
 /// Save As writes a PDF. Preserve an unfamiliar ending as part of the name.
@@ -79,36 +86,43 @@ fn may_be_one_file(own: Option<&str>, fact: &str) -> bool {
 }
 
 impl SharedDocument {
-    fn names(&self, path: &Path) -> bool {
-        self.published_path()
-            .is_some_and(|source| fsio::leads_to_one_file(source, path))
-    }
-
-    /// Whether the file at `path` is this document's and still the version it was opened from or
+    /// Whether the file of `grant` is this document's and still the version it was opened from or
     /// saved as: another program can have replaced it. Only exactly the same version is shared: at worst
     /// a file its volume renumbered gets a second document, but a new file never shows the old one.
-    pub fn holds_file(&self, path: &Path) -> bool {
-        self.names(path)
-            && self.version.as_deref().is_none_or(|version| {
-                matches!(witness::path_fact(path), Ok(fact) if witness::same(fact.as_deref(), Some(version)))
-            })
+    pub fn holds_file(&self, grant: &Grant) -> bool {
+        let version = self.version.as_deref();
+        self.published_path()
+            .is_some_and(|path| grant.names(path, version))
+            && version.is_none_or(|version| witness::same(Some(&grant.fact()), Some(version)))
     }
 
-    /// Whether this document was opened from `version` of the file at `path`.
-    fn opened(&self, path: &Path, version: Option<&str>) -> bool {
-        self.names(path) && witness::same(self.version.as_deref(), version)
+    /// Whether this document was opened from `version` of the file at `path`, or has the one there `now`.
+    fn opened(&self, path: &Path, version: Option<&str>, now: Option<&str>) -> bool {
+        let own = self.version.as_deref();
+        self.published_path().is_some_and(|source| {
+            [version, now].into_iter().any(|version| {
+                one_file(source, own, path, version)
+                    && (own.is_none() || witness::same(own, version))
+            })
+        })
     }
 
     /// Whether the file picked at `path`, `fact` as the reader approved it, is this document's own: under
     /// any spelling of its name, or moved since it was opened. The Save writes over exactly that `fact`.
+    /// Only asked of a protected PDF. When its drive does not answer, the file may be its own.
     pub fn is_own_file(&self, path: &Path, fact: Option<&str>) -> bool {
         // Without a fact nothing is there to lose.
-        fact.is_some_and(|fact| {
-            may_be_one_file(self.version.as_deref(), fact)
-                || self
-                    .published_path()
-                    .is_some_and(|own| signed::is_same(path, &signed::capture(own)))
-        })
+        self.protected
+            && fact.is_some_and(|fact| {
+                may_be_one_file(self.version.as_deref(), fact)
+                    || self.published_path().is_some_and(|own| {
+                        let (path, own) = (path.to_owned(), own.to_owned());
+                        reach::within(&own.clone(), reach::BRIEF, move || {
+                            signed::is_same(&path, &signed::capture(&own))
+                        })
+                        .unwrap_or(true)
+                    })
+            })
     }
 
     /// The name Save As proposes: the document's own, except where that would invite writing over a file
@@ -119,7 +133,11 @@ impl SharedDocument {
         let other = if self.pages_missing {
             name_with_suffix(&name, "-repaired").ok()
         } else if self.protected {
-            self.published_path().and_then(copy_name)
+            self.published_path().and_then(|path| {
+                let own = path.to_owned();
+                reach::within(path, reach::BRIEF, move || copy_name(&own))
+                    .unwrap_or_else(|| name_with_suffix(&name, " (copy)").ok())
+            })
         } else {
             None
         };

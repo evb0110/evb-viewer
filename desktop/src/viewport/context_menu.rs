@@ -1614,4 +1614,75 @@ mod tests {
         }
         let _ = fs::remove_dir_all(dir);
     }
+
+    #[gpui::test]
+    fn annotation_context_menu_colour_recolors_clicked_mark_without_changing_armed_tool(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("style-menu-armed-tool", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = viewer.document.as_ref().expect("document").pages[0];
+                let draft = crate::pilot_edit::NoteDraft::sticky(0, page, [120., 620.], "#f59e0b");
+                viewer.open_draft(draft, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let at = cx.debug_bounds("note-draft-pin").expect("pin").center();
+        cx.simulate_input("note");
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.commit_note(window, cx)));
+        cx.run_until_parked();
+
+        // Arm the pen and give it a distinct blue colour before right-clicking the existing note.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.arm(crate::viewport::editor::Tool::Draw, cx);
+                assert!(viewer.pick_color("#3b82f6", cx));
+            });
+        });
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.canvas_context_menu(at, window, cx))
+        });
+        cx.run_until_parked();
+
+        let bounds = cx.debug_bounds("menu-swatch-4").expect("green swatch");
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let edits = viewer
+                .document
+                .as_ref()
+                .and_then(|d| d.edits.as_ref())
+                .expect("edits");
+            let note_color = edits.live().find_map(annotation_color);
+            assert_eq!(
+                note_color.as_deref(),
+                Some("#22c55e"),
+                "context-menu swatch must recolour the clicked annotation even while a tool is armed"
+            );
+            assert_eq!(
+                viewer.editor.tool,
+                Some(crate::viewport::editor::Tool::Draw),
+                "context-menu recolour must leave the armed tool in hand"
+            );
+            let styles = &cx.global::<Settings>().active.annotation_styles;
+            assert_eq!(
+                styles.ink_color.as_deref(),
+                Some("#3b82f6"),
+                "context-menu recolour must not overwrite the armed pen colour"
+            );
+            assert_eq!(
+                styles.shape_color.as_deref(),
+                Some("#3b82f6"),
+                "context-menu recolour must not overwrite the shared shape colour"
+            );
+            assert!(viewer.menu_open(cx));
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
 }

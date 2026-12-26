@@ -14,7 +14,7 @@ const FILE_NAME: &str = "native-store.lock";
 pub(in crate::store) struct StoreLock(File);
 
 impl StoreLock {
-    pub(super) fn new(namespace: &Path) -> io::Result<Self> {
+    pub(in crate::store) fn new(namespace: &Path) -> io::Result<Self> {
         let path = namespace.join(FILE_NAME);
         fsio::assert_no_symlink(&path)?;
         let file = OpenOptions::new()
@@ -44,11 +44,21 @@ impl StoreLock {
             lock => lock.map(Some),
         }
     }
+
+    /// Lets the next start have the store, also while something here still has the file open: a fork in
+    /// another thread until exec, or a thread that hangs in a drive while the process ends.
+    pub(in crate::store) fn release(&self) {
+        let _ = self.0.unlock();
+    }
+
+    #[cfg(all(test, unix))]
+    pub(in crate::store) fn share_for_test(&self) {
+        crate::store::testing::share_with_children(&self.0);
+    }
 }
 
 impl Drop for StoreLock {
     fn drop(&mut self) {
-        // A fork in another thread can keep the file open until exec.
-        let _ = self.0.unlock();
+        self.release();
     }
 }

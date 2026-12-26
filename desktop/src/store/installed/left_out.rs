@@ -30,7 +30,7 @@ use crate::{
     bounded_json::shown,
     shell::catalog::Strings,
     store::{
-        drill, fsio, kept_notices,
+        drill, fsio, gate, kept_notices,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
         signed,
     },
@@ -492,6 +492,8 @@ fn mark_folder(place: &Path) -> io::Result<()> {
         return Ok(());
     }
     drill::point("left-out-mark")?;
+    // `protect` comes here during the session, which can end meanwhile.
+    let _write = gate::write()?;
     let mut options = std::fs::File::options();
     // A manifest that comes back meanwhile stays as it is.
     options.write(true).create(true).truncate(false);
@@ -803,7 +805,10 @@ fn durable_copy(root: &Path, name: &str, expected: Option<&[u8]>) -> io::Result<
 }
 
 /// Only verified bytes get a visible copy name. Never replace a file that arrived meanwhile.
+/// The start and a worker of the session come here, and the session can end meanwhile: the exit waits for this
+/// change or it does not begin.
 fn publish_copy(root: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let _write = gate::write()?;
     let folder = dir(root);
     std::fs::create_dir_all(&folder)?;
     // A previous attempt may have made the folder without syncing its entry.

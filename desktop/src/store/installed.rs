@@ -307,6 +307,13 @@ impl Activation {
     }
 }
 
+/// The user's files that the document in `dir` belongs to.
+pub(super) fn files_of(dir: &Path) -> Vec<PathBuf> {
+    inspection::destinations(dir)
+}
+
+pub(super) use inspection::waits_for_drive;
+
 /// Creates the namespace if needed and keeps other users out of it.
 fn private(namespace: &Path) -> io::Result<()> {
     fsio::ensure_dir(namespace)?;

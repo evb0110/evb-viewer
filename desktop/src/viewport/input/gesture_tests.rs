@@ -978,8 +978,12 @@ fn choosing_the_same_tool_without_moving_the_mouse_after_a_pen_touch(
 
 #[gpui::test]
 fn a_pen_changes_nothing_for_the_mouse_without_tablet_mode(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::{PreferenceEdit, Settings};
     let (dir, view, cx) = editable_tab("tablet-off", cx);
-    view.update_in(cx, |viewer, _, cx| viewer.arm(Tool::Draw, cx));
+    cx.update(|_, cx| {
+        Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
+        view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx));
+    });
     cx.run_until_parked();
     let blank = at(&view, cx, 0.45, 0.2);
     evb_pointer::PointerSample::new(evb_pointer::Source::Pen)
@@ -2600,7 +2604,7 @@ fn presets_and_figure_styles_survive_a_reload_independently(cx: &mut gpui::TestA
     clean(&view, cx);
     let settings = Settings::load(Some(&dir));
     let styles = &settings.active.annotation_styles;
-    assert_eq!(styles.ink_color.as_deref(), Some("#ef4444"));
+    assert_eq!(styles.ink_color.as_deref(), Some("#3b82f6"));
     assert_eq!((styles.ink_thickness, styles.ink_opacity), (6., 0.42));
     assert_eq!(styles.shape_color.as_deref(), Some("#3b82f6"));
     assert_eq!(styles.shape_fill_color.as_deref(), Some("#22c55e"));
@@ -2622,9 +2626,13 @@ fn presets_and_figure_styles_survive_a_reload_independently(cx: &mut gpui::TestA
 
 #[gpui::test]
 fn the_three_draw_presets_set_the_next_stroke_width_and_opacity(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::{PreferenceEdit, Settings};
     let (dir, view, cx) = editable_tab("draw-presets", cx);
     open_annotations_panel(&view, cx);
-    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx)));
+    cx.update(|_, cx| {
+        Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
+        view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx));
+    });
     cx.run_until_parked();
     for (id, width, opacity) in [
         ("style-pen", 2., 0.95),
@@ -2704,8 +2712,12 @@ fn zoomed_ink_keeps_visible_small_pointer_movements(cx: &mut gpui::TestAppContex
 
 #[gpui::test]
 fn a_tap_or_a_tiny_stroke_draws_a_dot_without_a_notice(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::{PreferenceEdit, Settings};
     let (dir, view, cx) = editable_tab("ink-dot", cx);
-    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx)));
+    cx.update(|_, cx| {
+        Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
+        view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx));
+    });
     cx.run_until_parked();
     for (drawn, (x, moved)) in [(0.2, 0.), (0.4, 0.4), (0.9999, 0.)]
         .into_iter()
@@ -3140,4 +3152,458 @@ fn unselected_unfilled_shapes_and_diagonal_lines_hit_and_hover_only_on_stroke_wh
     cx.read(|cx| assert_eq!(view.read(cx).editor.selected, vec![filled_circle.clone()]));
 
     let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn pen_and_shape_tools_share_one_line_colour_while_other_tools_and_existing_marks_stay_separate(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::shell::settings::Settings;
+    let (dir, view, cx) = editable_tab("one-line-colour", cx);
+    cx.update(|_, cx| cx.set_global(Settings::load(Some(&dir))));
+    open_annotations_panel(&view, cx);
+    let square_pt = saved_square(&view, cx);
+
+    // Give highlight its own yellow colour before touching the line colour.
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.arm(Tool::Highlight, cx);
+            viewer.pick_color("#ffd400", cx);
+            viewer.arm(Tool::Draw, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    // Pick green on the pen (and switch pen type): rectangle and arrow draw green too.
+    style_button(&view, cx, "style-marker");
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            assert!(viewer.pick_color("#22c55e", cx));
+        });
+    });
+    cx.run_until_parked();
+
+    let p = at(&view, cx, 0.45, 0.15);
+    let q = p + point(px(70.), px(20.));
+    cx.simulate_mouse_down(p, Left, Modifiers::none());
+    cx.simulate_mouse_move(q, Left, Modifiers::none());
+    cx.simulate_mouse_up(q, Left, Modifiers::none());
+    cx.run_until_parked();
+
+    for (figure, y_frac) in [(Figure::Rectangle, 0.30), (Figure::Arrow, 0.48)] {
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.arm(Tool::Shape(figure), cx);
+                assert_eq!(viewer.current_color(cx), Some("#22c55e"), "{figure:?}");
+            });
+        });
+        cx.run_until_parked();
+        let start = at(&view, cx, 0.45, y_frac);
+        let end = start + point(px(80.), px(35.));
+        cx.simulate_mouse_down(start, Left, Modifiers::none());
+        cx.simulate_mouse_move(end, Left, Modifiers::none());
+        cx.simulate_mouse_up(end, Left, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        let draw = edits
+            .live()
+            .find(|e| e.fields["tool"] == "draw")
+            .expect("drawn ink stroke");
+        let rect = edits
+            .live()
+            .find(|e| e.identity.id != ID && e.fields["tool"] == "rectangle")
+            .expect("drawn rectangle");
+        let arrow = edits
+            .live()
+            .find(|e| e.fields["tool"] == "arrow")
+            .expect("drawn arrow");
+        assert_eq!(draw.fields["strokeColor"], "#22c55e");
+        assert_eq!(rect.fields["strokeColor"], "#22c55e");
+        assert_eq!(arrow.fields["strokeColor"], "#22c55e");
+        // Every shape type shares the green colour; markup, text and note keep their own.
+        assert_eq!(
+            viewer
+                .tool_style(Tool::Shape(Figure::Circle).action(), cx)
+                .0,
+            "#22c55e"
+        );
+        assert_eq!(
+            viewer.tool_style(Tool::Shape(Figure::Line).action(), cx).0,
+            "#22c55e"
+        );
+        assert_eq!(viewer.tool_style(Tool::Highlight.action(), cx).0, "#ffd400");
+        assert_ne!(viewer.tool_style(Tool::Underline.action(), cx).0, "#22c55e");
+        assert_ne!(viewer.tool_style(Tool::StrikeOut.action(), cx).0, "#22c55e");
+        assert_ne!(viewer.tool_style(Tool::Squiggly.action(), cx).0, "#22c55e");
+        assert_ne!(viewer.tool_style(Tool::Text.action(), cx).0, "#22c55e");
+        assert_ne!(viewer.tool_style(Tool::Note.action(), cx).0, "#22c55e");
+    });
+
+    // Picking yellow on highlight must not turn rectangle or pen yellow.
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.arm(Tool::Highlight, cx);
+            viewer.pick_color("#f59e0b", cx);
+        });
+    });
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.tool_style(Tool::Highlight.action(), cx).0, "#f59e0b");
+        assert_eq!(viewer.tool_style(Tool::Draw.action(), cx).0, "#22c55e");
+        assert_eq!(
+            viewer
+                .tool_style(Tool::Shape(Figure::Rectangle).action(), cx)
+                .0,
+            "#22c55e"
+        );
+    });
+
+    // Choosing a custom colour on ellipse sets the colour for pen and every shape too,
+    // while keeping thickness, opacity and fill per tool.
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.arm(Tool::Shape(Figure::Circle), cx);
+        });
+    });
+    cx.run_until_parked();
+    style_button(&view, cx, "style-color-custom");
+    cx.simulate_input("#06b6d4");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let styles = &cx.global::<Settings>().active.annotation_styles;
+        assert_eq!(viewer.tool_style(Tool::Draw.action(), cx).0, "#06b6d4");
+        assert_eq!(
+            viewer
+                .tool_style(Tool::Shape(Figure::Rectangle).action(), cx)
+                .0,
+            "#06b6d4"
+        );
+        assert_eq!((styles.ink_thickness, styles.ink_opacity), (6., 0.42));
+        assert_eq!((styles.shape_stroke_width, styles.shape_opacity), (2., 1.));
+        assert_eq!(styles.shape_fill_color, None);
+    });
+
+    // Recolouring an existing annotation changes only that one, leaving the tool colour untouched.
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, _| viewer.editor.disarm());
+    });
+    cx.simulate_click(square_pt, Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            assert_eq!(viewer.editor.selected, vec![ID.to_owned()]);
+            assert!(viewer.pick_color("#8b5cf6", cx));
+        });
+    });
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        assert_eq!(edits.get(ID).unwrap().fields["strokeColor"], "#8b5cf6");
+        assert_eq!(viewer.tool_style(Tool::Draw.action(), cx).0, "#06b6d4");
+        assert_eq!(
+            viewer
+                .tool_style(Tool::Shape(Figure::Rectangle).action(), cx)
+                .0,
+            "#06b6d4"
+        );
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn shared_line_colour_updates_second_window_and_survives_restart(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        application::grant::Grant,
+        pilot_edit::PilotEdit,
+        shell::settings::Settings,
+        viewport::tab::tests::{install, test_tab},
+        workspace::document::SharedDocument,
+    };
+    use gpui::AppContext;
+    let dir = crate::store::testing::scratch("one-line-colour-two-windows");
+    let path = dir.join("sample.pdf");
+    fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let grant = Grant::acquire(path.clone()).unwrap();
+    install(cx, Some(dir.clone()), None);
+    cx.update(|cx| cx.set_global(Settings::load(Some(&dir))));
+    cx.update(crate::field::install);
+
+    let open_window = |tab_id: &'static str, cx: &mut gpui::TestAppContext| {
+        let mut edits = PilotEdit::new(path.clone(), None);
+        edits.import(vec![], "rev-1").unwrap();
+        let handle = cx.add_window(|window, cx| {
+            let shared =
+                cx.new(|cx| SharedDocument::new(path.clone(), "rev-1".into(), Some(edits), cx));
+            let viewer = cx.new(|cx| test_tab(tab_id, shared, &grant, window, cx));
+            crate::viewport::chrome::ChromeViewerHost::new(viewer, window, cx)
+        });
+        let view = cx.read(|cx| handle.read(cx).unwrap().viewer());
+        (handle, view)
+    };
+
+    let (h1, win1) = open_window("win-1", cx);
+    let (h2, win2) = open_window("win-2", cx);
+    let mut cx1 = VisualTestContext::from_window(h1.into(), cx);
+    let mut cx2 = VisualTestContext::from_window(h2.into(), cx);
+    cx1.refresh().unwrap();
+    cx2.refresh().unwrap();
+    cx1.run_until_parked();
+    cx2.run_until_parked();
+
+    // Arm pen in window 1 and rectangle in window 2; choose green in window 1.
+    cx1.update(|_, cx| {
+        win1.update(cx, |viewer, cx| {
+            viewer.arm(Tool::Draw, cx);
+            assert!(viewer.pick_color("#22c55e", cx));
+        });
+    });
+    cx1.run_until_parked();
+    cx2.update(|_, cx| {
+        win2.update(cx, |viewer, cx| {
+            viewer.arm(Tool::Shape(Figure::Rectangle), cx);
+            assert_eq!(viewer.current_color(cx), Some("#22c55e"));
+        });
+    });
+    cx2.run_until_parked();
+
+    let start = at(&win2, &cx2, 0.25, 0.25);
+    let end = start + point(px(90.), px(40.));
+    cx2.simulate_mouse_down(start, Left, Modifiers::none());
+    cx2.simulate_mouse_move(end, Left, Modifiers::none());
+    cx2.simulate_mouse_up(end, Left, Modifiers::none());
+    cx2.run_until_parked();
+    cx2.read(|cx| {
+        let (_, edits) = win2.read(cx).edit_snapshot().unwrap();
+        let rect = edits.live().next().expect("rectangle drawn in window 2");
+        assert_eq!(rect.fields["strokeColor"], "#22c55e");
+    });
+
+    // Restart: reload settings from disk and verify both keys were written together.
+    let raw: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(raw["annotationStyles"]["inkColor"], "#22c55e");
+    assert_eq!(raw["annotationStyles"]["shapeColor"], "#22c55e");
+
+    cx1.update(|_, cx| cx.set_global(Settings::load(Some(&dir))));
+    cx1.read(|cx| {
+        let viewer = win1.read(cx);
+        assert_eq!(viewer.tool_style(Tool::Draw.action(), cx).0, "#22c55e");
+        assert_eq!(
+            viewer.tool_style(Tool::Shape(Figure::Arrow).action(), cx).0,
+            "#22c55e"
+        );
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn old_settings_with_distinct_ink_and_shape_colours_open_without_jump_then_join_on_first_pick(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::shell::settings::Settings;
+    let (dir, view, cx) = editable_tab("old-line-colours", cx);
+    fs::write(
+        dir.join("settings.json"),
+        br##"{"annotationStyles":{"inkColor":"#ef4444","shapeColor":"#3b82f6"}}"##,
+    )
+    .unwrap();
+    cx.update(|_, cx| cx.set_global(Settings::load(Some(&dir))));
+    cx.run_until_parked();
+
+    // Opening an old settings file keeps both distinct values without a jump.
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.tool_style(Tool::Draw.action(), cx).0, "#ef4444");
+        assert_eq!(
+            viewer
+                .tool_style(Tool::Shape(Figure::Rectangle).action(), cx)
+                .0,
+            "#3b82f6"
+        );
+    });
+
+    // First new colour choice joins them together and persists both keys.
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.arm(Tool::Draw, cx);
+            assert!(viewer.pick_color("#22c55e", cx));
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.tool_style(Tool::Draw.action(), cx).0, "#22c55e");
+        assert_eq!(
+            viewer
+                .tool_style(Tool::Shape(Figure::Rectangle).action(), cx)
+                .0,
+            "#22c55e"
+        );
+    });
+    let reloaded = Settings::load(Some(&dir));
+    assert_eq!(
+        reloaded.active.annotation_styles.ink_color.as_deref(),
+        Some("#22c55e")
+    );
+    assert_eq!(
+        reloaded.active.annotation_styles.shape_color.as_deref(),
+        Some("#22c55e")
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn keep_active_menu_state(view: &Entity<Viewer>, cx: &mut VisualTestContext) -> (bool, bool) {
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer
+                .annotations_more_entries(cx)
+                .into_iter()
+                .find_map(|entry| match entry {
+                    crate::ui::MenuEntry::Item(item)
+                        if item.value
+                            == crate::viewport::controls::Choice::ToggleKeepToolActive =>
+                    {
+                        Some((item.checked == Some(true), item.disabled))
+                    }
+                    _ => None,
+                })
+                .expect("Keep selected tool active menu item")
+        })
+    })
+}
+
+#[gpui::test]
+fn pen_follows_keep_tool_active_off_selects_stroke_and_undoes_cleanly(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("pen-keep-active-off", cx);
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        keep_active_menu_state(&view, cx),
+        (false, false),
+        "box is off and enabled for the pen by default"
+    );
+
+    let start = at(&view, cx, 0.2, 0.2);
+    let end = start + point(px(90.), px(25.));
+    cx.simulate_mouse_down(start, Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Left, Modifiers::none());
+    cx.simulate_mouse_up(end, Left, Modifiers::none());
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        let stroke = edits.live().next().expect("one stroke drawn");
+        assert_eq!(edits.live().count(), 1);
+        assert_eq!(
+            viewer.editor.tool, None,
+            "pen returns to the pointer when Keep tool on is off"
+        );
+        assert!(!viewer.hand);
+        assert_eq!(
+            viewer.editor.selected,
+            vec![stroke.identity.id.clone()],
+            "the drawn stroke is selected, matching a rectangle"
+        );
+    });
+
+    // Undo removes the single stroke and clears its selection.
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.history(false, cx)));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        assert_eq!(edits.live().count(), 0);
+        assert!(!edits.dirty());
+        assert_eq!(viewer.editor.tool, None);
+        assert!(viewer.editor.selected.is_empty());
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn pen_stays_active_when_keep_tool_active_is_on_and_in_whiteboard_and_tablet_mode(
+    cx: &mut gpui::TestAppContext,
+) {
+    use evb_pointer::{PointerSample, Source};
+
+    let draw_two = |view: &Entity<Viewer>, cx: &mut VisualTestContext, source: Option<Source>| {
+        for y in [0.2, 0.35] {
+            let p = at(view, cx, 0.2, y);
+            let q = p + point(px(80.), px(15.));
+            let mut step = || {
+                cx.simulate_mouse_down(p, Left, Modifiers::none());
+                cx.simulate_mouse_move(q, Left, Modifiers::none());
+                cx.simulate_mouse_up(q, Left, Modifiers::none());
+            };
+            if let Some(src) = source {
+                PointerSample::new(src).dispatch(step);
+            } else {
+                step();
+            }
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert_eq!(viewer.editor.tool, Some(Tool::Draw));
+                assert!(viewer.editor.selected.is_empty());
+            });
+        }
+    };
+
+    // 1. Box on: pen stays active across strokes.
+    {
+        let (dir, view, wcx) = editable_tab("pen-keep-active-on", cx);
+        wcx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.set_keep_tool_active(true, cx));
+                viewer.arm(Tool::Draw, cx);
+            });
+        });
+        wcx.run_until_parked();
+        assert_eq!(keep_active_menu_state(&view, wcx), (true, false));
+        draw_two(&view, wcx, None);
+        wcx.read(|cx| assert_eq!(view.read(cx).edit_snapshot().unwrap().1.live().count(), 2));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    // 2. Whiteboard: box is ticked and disabled, pen stays active across strokes.
+    {
+        let (dir, view, wcx) = editable_tab("pen-keep-active-whiteboard", cx);
+        let board = crate::whiteboard::create_whiteboard_file(&dir).unwrap();
+        wcx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.shared()
+                    .unwrap()
+                    .clone()
+                    .update(cx, |shared, _| shared.set_test_destination(board.clone()));
+                v.document.as_mut().unwrap().grant =
+                    crate::application::grant::Grant::acquire(board).unwrap();
+                v.attach(cx);
+                cx.notify();
+            });
+        });
+        wcx.run_until_parked();
+        assert_eq!(keep_active_menu_state(&view, wcx), (true, true));
+        draw_two(&view, wcx, None);
+        wcx.read(|cx| assert_eq!(view.read(cx).edit_snapshot().unwrap().1.live().count(), 2));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    // 3. Pen tablet mode: box is ticked and disabled, pen stays active across strokes.
+    {
+        let (dir, view, wcx) = editable_tab("pen-keep-active-tablet", cx);
+        tablet_mode(&view, wcx, Tool::Draw);
+        assert_eq!(keep_active_menu_state(&view, wcx), (true, true));
+        draw_two(&view, wcx, Some(Source::Pen));
+        wcx.read(|cx| assert_eq!(view.read(cx).edit_snapshot().unwrap().1.live().count(), 2));
+        let _ = fs::remove_dir_all(dir);
+    }
 }
