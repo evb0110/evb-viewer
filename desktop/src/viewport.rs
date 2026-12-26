@@ -475,7 +475,7 @@ impl Opened {
         lease: Option<Arc<crate::store::lease::ReadLease>>,
     ) -> Result<Self, Error> {
         let path = grant.path.clone();
-        if grant.is_empty() && !djvu::is_djvu(&path) {
+        if grant.is_empty() && !grant.is_djvu() {
             return Err(Error::new("empty-pdf", "PDF is empty"));
         }
         // Pin the session to the length and modification time at open.
@@ -483,7 +483,7 @@ impl Opened {
         let revision = engine::file_revision(&path)?;
         let slice = match edits {
             None => json!({"intent": "display"}),
-            Some(_) if djvu::is_djvu(&path) => {
+            Some(_) if grant.is_djvu() => {
                 return Err(Error::new("edits", "Edits require a PDF"));
             }
             Some(file) => {
@@ -494,7 +494,7 @@ impl Opened {
         let reader = if let Some(reader) = readers.find(&grant, &revision) {
             reader
         } else {
-            let (djvu, pages, viewport_pages, catalog, session) = if djvu::is_djvu(&path) {
+            let (djvu, pages, viewport_pages, catalog, session) = if grant.is_djvu() {
                 let opened = djvu::open(path.clone(), revision.clone(), Duration::from_secs(60))?;
                 let (mut view, pages) = Djvu::new(opened.document)?;
                 view.components = opened

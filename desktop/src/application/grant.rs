@@ -24,6 +24,8 @@ pub struct Grant {
     /// open serves such a grant: it can hold other bytes, and no name, size, time or file id proves that it
     /// does not. A later open of the name has an ordinary grant and joins the last reader again.
     written: Option<Arc<str>>,
+    /// The kind of this open file, even if its name has no recognized ending.
+    pub(crate) format: Option<&'static str>,
 }
 
 impl Grant {
@@ -51,6 +53,10 @@ impl Grant {
         let source = witness::stat(&handle)?;
         let version = witness::approval_of(&handle, &source);
         Ok(Self {
+            format: match super::ending(&path) {
+                Some(ending) => Some(ending),
+                None => super::read_format(&handle).map_err(acquire_error)?,
+            },
             path,
             handle,
             source,
@@ -67,6 +73,10 @@ impl Grant {
 
     pub(crate) fn written(&self) -> Option<&str> {
         self.written.as_deref()
+    }
+
+    pub(crate) fn is_djvu(&self) -> bool {
+        matches!(self.format, Some("djvu" | "djv"))
     }
 
     pub(crate) fn is_empty(&self) -> bool {

@@ -9902,6 +9902,31 @@ fn a_crash_is_asked_about_once_and_the_answer_is_kept(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn explorer_adds_to_the_same_list_while_an_earlier_picture_is_being_identified(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("1");
+    let second = dir.path().join("2.jpg");
+    std::fs::write(&first, b"\x89PNG\r\n\x1a\n").unwrap();
+    std::fs::write(&second, b"picture").unwrap();
+    let options = cx.update(test_session);
+    cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    // Both deferred deliveries run before the foreground task can finish the first probe.
+    cx.update(|cx| {
+        combine(vec![first], cx);
+        combine(vec![second], cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let tabs = workspaces(cx)[0].read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].3.read(cx).combine_names_for_test(), ["1", "2.jpg"]);
+    });
+}
+
+#[gpui::test]
 fn pictures_from_explorer_join_one_combine_list(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let pictures: Vec<_> = ["10.png", "2.jpg", "1.tif"]

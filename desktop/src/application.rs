@@ -35,6 +35,7 @@ use grant::Grant;
 use std::{
     collections::VecDeque,
     ffi::OsString,
+    io::Read as _,
     path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
@@ -131,6 +132,8 @@ struct Request<G, T> {
     path: PathBuf,
     started: bool,
     skippable: bool,
+    /// First request of a selection that may consist entirely of pictures.
+    pictures: Option<u64>,
     /// Opens in another tab, even when the one in front is empty.
     new_tab: bool,
     /// Explicit destination window and pane when initiated from a pane action.
@@ -209,6 +212,14 @@ impl<G, T> Queue<G, T> {
         for index in duplicates {
             self.items[index].external = true;
         }
+        // Keep a selection together until the normal, bounded probes have identified
+        // unfamiliar names. A document or a failed probe releases it to ordinary opening.
+        let pictures = (target.is_none()
+            && paths.len() > 1
+            && paths
+                .iter()
+                .all(|path| ending(path).is_none_or(crate::pilot_edit::combine::image_format)))
+        .then_some(self.next + 1);
         for path in paths {
             self.next += 1;
             self.items.push_back(Request {
@@ -216,6 +227,7 @@ impl<G, T> Queue<G, T> {
                 path,
                 started: false,
                 skippable: false,
+                pictures,
                 new_tab,
                 target: target.clone(),
                 external,
@@ -257,6 +269,7 @@ impl<G, T> Queue<G, T> {
         let jobs: Vec<_> = self
             .items
             .iter_mut()
+            .filter(|item| item.pictures.is_none())
             .filter_map(|item| item.grant.take().map(|grant| (item.id, grant)))
             .take(PARALLEL - occupied)
             .collect();
@@ -295,6 +308,50 @@ impl<G, T> Queue<G, T> {
         if let Some(request) = self.items.iter_mut().find(|r| r.id == id) {
             request.result = Some(result);
         }
+    }
+}
+
+impl<T> Queue<Result<Grant, Error>, T> {
+    fn identified(&mut self, id: u64, result: Result<Grant, Error>) {
+        if !matches!(&result, Err(error) if error.code == "image")
+            && let Some(group) = self
+                .items
+                .iter()
+                .find(|r| r.id == id)
+                .and_then(|r| r.pictures)
+        {
+            for request in &mut self.items {
+                if request.pictures == Some(group) {
+                    request.pictures = None;
+                }
+            }
+        }
+        self.probed(id, result);
+    }
+
+    fn ready_pictures(&self) -> Option<u64> {
+        self.items.iter().find_map(|item| {
+            let group = item.pictures?;
+            (item.id == group
+                && self
+                    .items
+                    .iter()
+                    .filter(|r| r.pictures == Some(group))
+                    .all(|r| r.grant.is_some()))
+            .then_some(group)
+        })
+    }
+
+    fn take_pictures(&mut self, group: u64) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        self.items.retain(|item| {
+            if item.pictures == Some(group) {
+                paths.push(item.path.clone());
+                return false;
+            }
+            true
+        });
+        paths
     }
 }
 
@@ -555,28 +612,68 @@ fn submit_with(
     true
 }
 
-/// Only the format check ignores trailing quotes and whitespace. The path used for
-/// grants, history and opening must retain every character of the user's name.
-pub(crate) fn extension(path: &Path) -> &str {
-    path.extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default()
-        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\u{feff}'))
+/// The document ending of a name, in lower case. Only this check ignores trailing quotes and
+/// whitespace. The path used for grants, history and opening must retain every character of the
+/// user's name.
+pub(crate) fn ending(path: &Path) -> Option<&'static str> {
+    let ending = path
+        .extension()?
+        .to_str()?
+        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\u{feff}'));
+    crate::pilot_edit::combine::COMBINABLE
+        .into_iter()
+        .find(|known| ending.eq_ignore_ascii_case(known))
 }
 
-fn supported(path: &Path) -> bool {
-    extension(path).eq_ignore_ascii_case("pdf")
-        || crate::djvu::is_djvu(path)
-        || crate::pilot_edit::combine::is_image(path)
+/// What a file opens as, named by its usual ending: what its name says, or, when the name says
+/// nothing the app knows, what its first bytes are. Mail and archives hand out such names.
+pub(crate) fn format(path: &Path) -> Option<&'static str> {
+    ending(path).or_else(|| {
+        // Opening a pipe would wait for a writer.
+        if !std::fs::metadata(path).ok()?.is_file() {
+            return None;
+        }
+        read_format(&std::fs::File::open(path).ok()?).ok()?
+    })
+}
+
+fn read_format(file: &std::fs::File) -> std::io::Result<Option<&'static str>> {
+    let mut head = Vec::new();
+    file.take(1024).read_to_end(&mut head)?;
+    Ok(signature(&head))
+}
+
+fn signature(head: &[u8]) -> Option<&'static str> {
+    let starts = |magic: &[u8]| head.starts_with(magic);
+    if starts(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if starts(b"\xff\xd8\xff") {
+        Some("jpg")
+    } else if [b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"]
+        .iter()
+        .any(|magic| starts(*magic))
+    {
+        Some("tif")
+    } else if starts(b"AT&TFORM") && matches!(head.get(12..16), Some(b"DJVU" | b"DJVM")) {
+        Some("djvu")
+    } else if head.windows(5).any(|bytes| bytes == b"%PDF-") {
+        // Readers take the header anywhere in the first kilobyte.
+        Some("pdf")
+    } else {
+        None
+    }
 }
 
 fn probe(path: PathBuf) -> Result<Grant, Error> {
-    if !supported(&path) {
+    let grant = Grant::acquire(path)?;
+    if grant.format.is_none() {
         return Err(Error::new("file-type", "Unsupported document type"));
     }
-    let grant = Grant::acquire(path)?;
     // M18: an image opens as a new PDF of its pages (`openCombinedInputPaths`).
-    if crate::pilot_edit::combine::is_image(&grant.path) {
+    if grant
+        .format
+        .is_some_and(crate::pilot_edit::combine::image_format)
+    {
         return Err(Error::new("image", "An image opens as a new PDF"));
     }
     Ok(grant)
@@ -731,7 +828,7 @@ fn pump(cx: &mut App) {
                 Err(error) => Err(error.into()),
             };
             cx.update(|cx| {
-                cx.global_mut::<Workspace>().queue.probed(id, result);
+                cx.global_mut::<Workspace>().queue.identified(id, result);
                 pump(cx);
             });
         })
@@ -756,17 +853,27 @@ fn pump(cx: &mut App) {
     cx.refresh_windows();
     let workspace = cx.global_mut::<Workspace>();
     if workspace.presenting {
-        if workspace
-            .queue
-            .items
-            .front()
-            .is_some_and(|r| r.skippable || r.result.is_some())
+        if (workspace.queue.ready_pictures().is_some()
+            || workspace
+                .queue
+                .items
+                .front()
+                .is_some_and(|r| r.skippable || r.result.is_some()))
             && let Some(ready) = workspace.initial_frame.take()
         {
             let _ = ready.send(());
         }
         return;
     }
+    while let Some(group) = cx.global::<Workspace>().queue.ready_pictures() {
+        let workspace = cx.global_mut::<Workspace>();
+        let paths = workspace.queue.take_pictures(group);
+        for path in &paths {
+            workspace.ahead.settled(path);
+        }
+        session::combine(paths, cx);
+    }
+    let workspace = cx.global_mut::<Workspace>();
     if let Some((path, result, new_tab, target, external)) = workspace.queue.ready() {
         workspace.presenting = true;
         workspace.ahead.settled(&path);
@@ -1344,6 +1451,43 @@ mod tests {
     }
 
     #[test]
+    fn one_selection_of_pictures_waits_for_its_headers_but_a_pdf_opens_separately() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("picture");
+        let jpg = dir.path().join("two.jpg");
+        let pdf = dir.path().join("report.2024");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::write(&jpg, b"\xff\xd8\xff").unwrap();
+        std::fs::write(&pdf, b"%PDF-1.7").unwrap();
+        for (paths, mixed) in [
+            ([&png, &jpg], false),
+            ([&jpg, &png], false),
+            ([&jpg, &pdf], true),
+        ] {
+            let mut queue = Queue::<_, ()>::default();
+            let files = paths.map(PathBuf::clone).to_vec();
+            queue.enqueue(files.clone()).unwrap();
+            let mut probes = queue.start_probes();
+            let (id, path) = probes.pop().unwrap();
+            queue.identified(id, probe(path));
+            assert!(queue.ready_pictures().is_none());
+            if !mixed {
+                assert!(queue.start().is_empty());
+            }
+            let (id, path) = probes.pop().unwrap();
+            queue.identified(id, probe(path));
+            if mixed {
+                assert!(queue.ready_pictures().is_none());
+                assert_eq!(queue.start().len(), 2);
+            } else {
+                let group = queue.ready_pictures().unwrap();
+                assert_eq!(queue.take_pictures(group), files);
+                assert!(queue.items.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn a_readable_fifth_path_can_start_while_four_grants_are_stalled() {
         let mut queue = Queue::default();
         let last = queue
@@ -1525,9 +1669,58 @@ mod tests {
         for name in ["\"quoted.pdf\"", "'book.DjVu'\u{a0}", "scan.PNG \u{feff}\""] {
             let path = argument(name.into(), &cwd);
             assert_eq!(path, cwd.join(name));
-            assert!(supported(&path));
+            assert!(ending(&path).is_some());
         }
-        assert!(!supported(Path::new("\"book.pdf.exe\"")));
+        assert!(ending(Path::new("\"book.pdf.exe\"")).is_none());
+    }
+
+    #[test]
+    fn a_name_that_says_nothing_opens_as_what_the_file_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let written = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let djvu = b"AT&TFORM\0\0\0\x20DJVUINFO";
+        for (name, bytes, expected) in [
+            ("attachment", &b"%PDF-1.7\n"[..], "pdf"),
+            ("Invoice 12.2024", b"\r\n%PDF-1.4\n", "pdf"),
+            ("scan", b"II*\0\x08\0\0\0", "tif"),
+            ("scan.part", b"MM\0*\0\0\0\x08", "tif"),
+            ("picture", b"\x89PNG\r\n\x1a\n\0\0", "png"),
+            ("photo", b"\xff\xd8\xff\xe0\0\x10JFIF", "jpg"),
+            ("book", djvu, "djvu"),
+        ] {
+            let path = written(name, bytes);
+            assert_eq!(format(&path), Some(expected), "{name}");
+            match expected {
+                "pdf" | "djvu" => {
+                    let grant = probe(path.clone()).unwrap();
+                    assert_eq!(grant.path, path);
+                    assert_eq!(grant.is_djvu(), expected == "djvu");
+                }
+                _ => assert_eq!(probe(path).err().unwrap().code, "image", "{name}"),
+            }
+        }
+        // A known ending is believed: the engine names what is wrong with the file.
+        assert_eq!(format(&written("a.djvu", b"%PDF-1.7")), Some("djvu"));
+        for (name, bytes) in [
+            ("letter.docx", &b"PK\x03\x04"[..]),
+            ("notes", b"text"),
+            ("nothing", b""),
+        ] {
+            let error = probe(written(name, bytes)).err().unwrap();
+            assert_eq!(
+                open_error_key(&error.code, None),
+                "errors.file.unsupportedFileType",
+                "{name}"
+            );
+        }
+        assert_eq!(
+            probe(dir.path().join("gone")).err().unwrap().code,
+            "not-found"
+        );
     }
 
     #[test]
