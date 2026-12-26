@@ -15,14 +15,16 @@ use std::{
 };
 
 use crate::annotation_index::JsonlChunk;
-use crate::page_geometry::inherited_owner;
+use crate::page_geometry::{PageGeometryCache, PageTreeInheritanceStack, PageTreeInheritedState};
 use crate::text_layer::decode_stream_strict;
 use crate::{
     classify_pdf_load_error, domain_error, intersect_rect, reclassify_domain_error,
-    resolve_inherited_box, resolve_page_rotation_with_ancestors, resolve_page_user_unit,
-    resolve_page_view, resolve_poppler_page_rotation, ByteSource, NativeErrorCode,
-    PageTreeResolver, PdfObjectSource, PdfRect, Result, SourcePdf,
-    MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+    resolve_inherited_box, resolve_page_user_unit, ByteSource, NativeErrorCode, PageTreeResolver,
+    PdfObjectSource, PdfRect, Result, SourcePdf, MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+};
+#[cfg(test)]
+use crate::{
+    resolve_page_rotation_with_ancestors, resolve_page_view, resolve_poppler_page_rotation,
 };
 
 pub(crate) const PAGE_SIZES_SIDECAR_FORMAT: &str = "evb-pdf-page-sizes";
@@ -223,6 +225,100 @@ fn page_xobjects(document: &Document, page_id: ObjectId) -> Result<HashMap<Vec<u
         collect_xobjects(document, resources, &mut xobjects);
     }
     Ok(xobjects)
+}
+
+/// Caches the active parent's `/XObject` map (bounded to one parent at a time)
+/// so top-down DFS sidecar scans avoid per-page `/Parent` walks via
+/// `lopdf::Document::get_page_resources`.
+#[derive(Default)]
+struct PageXObjectCache {
+    empty: HashMap<Vec<u8>, PageXObject>,
+    last_indirects: Option<(ObjectId, HashMap<Vec<u8>, PageXObject>)>,
+    last_full: Option<(ObjectId, HashMap<Vec<u8>, PageXObject>)>,
+}
+
+impl PageXObjectCache {
+    fn indirects(
+        &mut self,
+        doc: &Document,
+        parent_id: Option<ObjectId>,
+        anc_indirects: &[ObjectId],
+    ) -> &HashMap<Vec<u8>, PageXObject> {
+        let Some(parent_id) = parent_id.filter(|_| !anc_indirects.is_empty()) else {
+            return &self.empty;
+        };
+        let hit = self
+            .last_indirects
+            .as_ref()
+            .is_some_and(|(id, _)| *id == parent_id);
+        if !hit {
+            let mut map = HashMap::new();
+            for &id in anc_indirects {
+                if let Ok(res) = doc.get_dictionary(id) {
+                    collect_xobjects(doc, res, &mut map);
+                }
+            }
+            self.last_indirects = Some((parent_id, map));
+        }
+        &self.last_indirects.as_ref().expect("populated above").1
+    }
+
+    fn resolve<'c>(
+        &'c mut self,
+        doc: &Document,
+        page_id: ObjectId,
+        ancestors: &[ObjectId],
+        state: PageTreeInheritedState,
+        anc_indirects: &[ObjectId],
+    ) -> Result<std::borrow::Cow<'c, HashMap<Vec<u8>, PageXObject>>> {
+        if !state.parent_matches_ancestors || ancestors.len() >= 99 {
+            return page_xobjects(doc, page_id).map(std::borrow::Cow::Owned);
+        }
+        let Ok(page) = doc.get_dictionary(page_id) else {
+            return Ok(std::borrow::Cow::Borrowed(&self.empty));
+        };
+        let parent_id = ancestors.last().copied();
+        match page.get(b"Resources") {
+            Ok(Object::Reference(id)) => {
+                let mut map = self.indirects(doc, parent_id, anc_indirects).clone();
+                if let Ok(res) = doc.get_dictionary(*id) {
+                    collect_xobjects(doc, res, &mut map);
+                }
+                Ok(std::borrow::Cow::Owned(map))
+            }
+            Ok(Object::Dictionary(res)) => {
+                let mut map = self.indirects(doc, parent_id, anc_indirects).clone();
+                collect_xobjects(doc, res, &mut map);
+                Ok(std::borrow::Cow::Owned(map))
+            }
+            _ => {
+                let Some(parent_id) = parent_id.filter(|_| {
+                    !anc_indirects.is_empty() || state.direct_resources_owner.is_some()
+                }) else {
+                    return Ok(std::borrow::Cow::Borrowed(&self.empty));
+                };
+                let hit = self
+                    .last_full
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == parent_id);
+                if !hit {
+                    let mut map = self.indirects(doc, Some(parent_id), anc_indirects).clone();
+                    if let Some(res) = state.direct_resources_owner.and_then(|owner| {
+                        doc.get_dictionary(owner)
+                            .and_then(|d| d.get(b"Resources"))
+                            .and_then(Object::as_dict)
+                            .ok()
+                    }) {
+                        collect_xobjects(doc, res, &mut map);
+                    }
+                    self.last_full = Some((parent_id, map));
+                }
+                Ok(std::borrow::Cow::Borrowed(
+                    &self.last_full.as_ref().expect("populated above").1,
+                ))
+            }
+        }
+    }
 }
 
 pub(crate) fn object_number(object: &Object) -> Option<f64> {
@@ -550,15 +646,14 @@ fn scan_operations_for_dominant_image<'d>(
     Ok(())
 }
 
-pub(crate) fn dominant_full_page_image_with_limit<'d>(
+fn dominant_full_page_image_with_xobjects<'d>(
     document: &'d Document,
     page_id: ObjectId,
     page_view: PdfRect,
+    xobjects: &HashMap<Vec<u8>, PageXObject>,
     max_decompressed_bytes: usize,
     read: impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<std::borrow::Cow<'d, Stream>>,
 ) -> Result<Option<FullPageImage>> {
-    let xobjects = page_xobjects(document, page_id)
-        .map_err(|error| reclassify_domain_error(error, NativeErrorCode::CorruptXref))?;
     if xobjects.is_empty() {
         return Ok(None);
     }
@@ -571,8 +666,8 @@ pub(crate) fn dominant_full_page_image_with_limit<'d>(
     scan_operations_for_dominant_image(
         document,
         &content.operations,
-        &xobjects,
-        &xobjects,
+        xobjects,
+        xobjects,
         page_view,
         Matrix::IDENTITY,
         max_decompressed_bytes,
@@ -587,6 +682,25 @@ pub(crate) fn dominant_full_page_image_with_limit<'d>(
         image.all_images_page_aligned = aligned;
     }
     Ok(dominant)
+}
+
+pub(crate) fn dominant_full_page_image_with_limit<'d>(
+    document: &'d Document,
+    page_id: ObjectId,
+    page_view: PdfRect,
+    max_decompressed_bytes: usize,
+    read: impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<std::borrow::Cow<'d, Stream>>,
+) -> Result<Option<FullPageImage>> {
+    let xobjects = page_xobjects(document, page_id)
+        .map_err(|error| reclassify_domain_error(error, NativeErrorCode::CorruptXref))?;
+    dominant_full_page_image_with_xobjects(
+        document,
+        page_id,
+        page_view,
+        &xobjects,
+        max_decompressed_bytes,
+        read,
+    )
 }
 #[cfg(test)]
 pub(crate) fn dominant_full_page_image(
@@ -607,21 +721,44 @@ pub(crate) fn dominant_full_page_image(
 pub(crate) fn collect_page_sizes(document: &Document) -> Result<PageSizesOutput> {
     let page_resolver = PageTreeResolver::new(document)?;
     let mut pages = Vec::new();
+    let mut inheritance = PageTreeInheritanceStack::default();
+    let mut geometry_cache = PageGeometryCache::default();
+    let mut xobject_cache = PageXObjectCache::default();
     page_resolver.for_each_page_id_with_ancestors_and_count(document, |page_id, ancestors| {
         let page_number = u32::try_from(pages.len())
             .ok()
             .and_then(|number| number.checked_add(1))
             .ok_or("Page-size page number overflow")?;
-        let page_view = resolve_page_view(document, page_id)?;
-        let rotation = resolve_page_rotation_with_ancestors(document, page_id, Some(ancestors))?;
-        let poppler_rotation = resolve_poppler_page_rotation(document, page_id, Some(ancestors));
-        let dominant_image = dominant_full_page_image(document, page_id, page_view)?;
-        pages.push(page_size_entry(
+        let state = inheritance.page_state(document, page_id, ancestors);
+        let (media_box, crop_box, page_view) =
+            geometry_cache.resolve_page_boxes(document, page_id, state)?;
+        let rotation = geometry_cache.resolve_rotation(document, page_id, state, true)?;
+        let poppler_rotation = state.poppler_rotation();
+        let xobjects = xobject_cache
+            .resolve(
+                document,
+                page_id,
+                ancestors,
+                state,
+                inheritance.ancestor_indirect_resources(),
+            )
+            .map_err(|error| reclassify_domain_error(error, NativeErrorCode::CorruptXref))?;
+        let dominant_image = dominant_full_page_image_with_xobjects(
+            document,
+            page_id,
+            page_view,
+            &xobjects,
+            MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+            borrowed_stream,
+        )?;
+        pages.push(page_size_entry_with_boxes(
             document,
             page_number,
             page_id,
             rotation,
             poppler_rotation,
+            media_box,
+            crop_box,
             page_view,
             dominant_image,
         )?);
@@ -631,19 +768,18 @@ pub(crate) fn collect_page_sizes(document: &Document) -> Result<PageSizesOutput>
     Ok(PageSizesOutput { pages })
 }
 
-pub(crate) fn page_size_entry(
+#[allow(clippy::too_many_arguments)]
+fn page_size_entry_with_boxes(
     document: &impl PdfObjectSource,
     page_number: u32,
     page_id: ObjectId,
     rotation: i64,
     poppler_rotation: Option<i64>,
+    media_box: PdfRect,
+    crop_box: Option<PdfRect>,
     page_view: PdfRect,
     dominant_image: Option<FullPageImage>,
 ) -> Result<PageSizeEntry> {
-    let media_box = resolve_inherited_box(document, page_id, b"MediaBox")?;
-    let crop_box = resolve_inherited_box(document, page_id, b"CropBox")
-        .ok()
-        .and_then(|crop_box| intersect_rect(crop_box, media_box));
     Ok(PageSizeEntry {
         page_number,
         x_points: page_view.x1,
@@ -666,6 +802,32 @@ pub(crate) fn page_size_entry(
         has_viewport: page_has_measurement_viewport(document, page_id),
         dominant_image,
     })
+}
+
+pub(crate) fn page_size_entry(
+    document: &impl PdfObjectSource,
+    page_number: u32,
+    page_id: ObjectId,
+    rotation: i64,
+    poppler_rotation: Option<i64>,
+    page_view: PdfRect,
+    dominant_image: Option<FullPageImage>,
+) -> Result<PageSizeEntry> {
+    let media_box = resolve_inherited_box(document, page_id, b"MediaBox")?;
+    let crop_box = resolve_inherited_box(document, page_id, b"CropBox")
+        .ok()
+        .and_then(|crop_box| intersect_rect(crop_box, media_box));
+    page_size_entry_with_boxes(
+        document,
+        page_number,
+        page_id,
+        rotation,
+        poppler_rotation,
+        media_box,
+        crop_box,
+        page_view,
+        dominant_image,
+    )
 }
 
 /// Reports whether `page_id` carries a non-empty `/VP` measurement viewport
@@ -984,7 +1146,7 @@ impl<'a, S: ByteSource> PageMarks<'a, S> {
     /// that share one resource dictionary all get other marks when anything in it changes, and so do all
     /// pages when the layers change. `None` where the page has no content but white space, or not all it
     /// paints from is known. Annotations and the colour profile of the document have no part in it.
-    fn mark(&mut self, page_id: ObjectId) -> Option<String> {
+    fn mark(&mut self, page_id: ObjectId, state: PageTreeInheritedState) -> Option<String> {
         let source = self.source;
         let page = source.document.get_dictionary(page_id).ok()?;
         let contents = page.get(b"Contents").ok()?;
@@ -1007,7 +1169,10 @@ impl<'a, S: ByteSource> PageMarks<'a, S> {
         if is_empty {
             return None;
         }
-        if let Some(owner) = inherited_owner(source, page_id, b"Resources", None).ok()? {
+        if let Some(owner) = state
+            .inherited_owner_for(source, page_id, b"Resources", false)
+            .ok()?
+        {
             let digest = match self.resources.get(&owner) {
                 Some(digest) => *digest,
                 None => {
@@ -1100,8 +1265,10 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(
         .map_err(|_| "Page-geometry table exceeds available memory")?;
     let mut page_number = 0_u32;
     let mut page_marks = marks.then(|| PageMarks::new(&document));
+    let mut inheritance = PageTreeInheritanceStack::default();
+    let mut geometry_cache = PageGeometryCache::default();
     page_resolver
-        .for_each_page_id_with_count(&document, |page_id| {
+        .for_each_page_id_with_ancestors_and_count(&document, |page_id, ancestors| {
             page_number = page_number
                 .checked_add(1)
                 .ok_or("Page-size page number overflow")?;
@@ -1113,8 +1280,10 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(
                     ),
                 ));
             }
-            let page_view = resolve_page_view(&document, page_id)?;
-            let rotation = resolve_page_rotation_with_ancestors(&document, page_id, None)?;
+            let state = inheritance.page_state(&document, page_id, ancestors);
+            let (_, _, page_view) =
+                geometry_cache.resolve_page_boxes(&document, page_id, state)?;
+            let rotation = geometry_cache.resolve_rotation(&document, page_id, state, false)?;
             let user_unit = resolve_page_user_unit(&document, page_id)?;
             pages.push(ExactPageGeometryEntry {
                 page_number,
@@ -1125,7 +1294,9 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(
                 rotation,
                 user_unit,
                 has_viewport: page_has_measurement_viewport(&document, page_id),
-                mark: page_marks.as_mut().and_then(|marks| marks.mark(page_id)),
+                mark: page_marks
+                    .as_mut()
+                    .and_then(|marks| marks.mark(page_id, state)),
             });
             Ok(())
         })
@@ -1188,6 +1359,9 @@ pub(crate) fn write_page_sizes_sidecar_to_sink<S: ByteSource>(
     let mut chunk: Option<JsonlChunk> = None;
     let mut next_chunk_index = 0_u64;
     let mut page_number = 0_u32;
+    let mut inheritance = PageTreeInheritanceStack::default();
+    let mut geometry_cache = PageGeometryCache::default();
+    let mut xobject_cache = PageXObjectCache::default();
     let reachable_page_count = page_resolver
         .for_each_page_id_with_ancestors_and_count(&source, |page_id, ancestors| {
             page_number = page_number
@@ -1201,26 +1375,40 @@ pub(crate) fn write_page_sizes_sidecar_to_sink<S: ByteSource>(
                     ),
                 ));
             }
-            let page_view = resolve_page_view(&source, page_id)?;
-            let rotation = resolve_page_rotation_with_ancestors(&source, page_id, Some(ancestors))?;
-            let poppler_rotation = resolve_poppler_page_rotation(&source, page_id, Some(ancestors));
+            let state = inheritance.page_state(&source, page_id, ancestors);
+            let (media_box, crop_box, page_view) =
+                geometry_cache.resolve_page_boxes(&source, page_id, state)?;
+            let rotation = geometry_cache.resolve_rotation(&source, page_id, state, true)?;
+            let poppler_rotation = state.poppler_rotation();
             let dominant_image = if metadata_only {
                 None
             } else {
-                dominant_full_page_image_with_limit(
+                let xobjects = xobject_cache
+                    .resolve(
+                        &source.document,
+                        page_id,
+                        ancestors,
+                        state,
+                        inheritance.ancestor_indirect_resources(),
+                    )
+                    .map_err(|error| reclassify_domain_error(error, NativeErrorCode::CorruptXref))?;
+                dominant_full_page_image_with_xobjects(
                     &source.document,
                     page_id,
                     page_view,
+                    &xobjects,
                     MAX_DECOMPRESSED_PDF_STREAM_BYTES,
                     |id, stream, max_bytes| source.with_bytes(id, stream, max_bytes),
                 )?
             };
-            let entry = page_size_entry(
+            let entry = page_size_entry_with_boxes(
                 &source,
                 page_number,
                 page_id,
                 rotation,
                 poppler_rotation,
+                media_box,
+                crop_box,
                 page_view,
                 dominant_image,
             )?;
@@ -2610,5 +2798,323 @@ pub(crate) mod tests {
         let json = serde_json::to_value(&output.pages[0]).unwrap();
         assert_eq!(json["dominantImageWidthPx"], 1000);
         assert_eq!(json["dominantImageHeightPx"], 1400);
+    }
+
+    fn assert_single_pass_matches_oracle(doc: &Document, label: &str) {
+        let resolver = PageTreeResolver::new(doc).unwrap();
+        let mut stack = PageTreeInheritanceStack::default();
+        let mut geom_cache = PageGeometryCache::default();
+        let mut xobj_cache = PageXObjectCache::default();
+        let map = crate::page_geometry::PageTreeInheritedMap::build(doc).unwrap();
+        let mut mat_cache = PageGeometryCache::default();
+
+        resolver
+            .for_each_page_id_with_ancestors_and_count(doc, |page_id, ancestors| {
+                let state = stack.page_state(doc, page_id, ancestors);
+
+                let got_boxes = geom_cache.resolve_page_boxes(doc, page_id, state);
+                let exp_media = resolve_inherited_box(doc, page_id, b"MediaBox");
+                match (got_boxes, exp_media) {
+                    (Ok((m, c, v)), Ok(em)) => {
+                        let ec = resolve_inherited_box(doc, page_id, b"CropBox")
+                            .ok()
+                            .and_then(|crop| intersect_rect(crop, em));
+                        let ev = ec.unwrap_or(em);
+                        assert!(
+                            crate::pdf_rects_equal(m, em)
+                                && crate::pdf_rects_equal(v, ev)
+                                && c.is_some() == ec.is_some()
+                                && c.zip(ec).is_none_or(|(a, b)| crate::pdf_rects_equal(a, b)),
+                            "{label}: box mismatch on {page_id:?}"
+                        );
+                    }
+                    (Err(_), Err(_)) => {}
+                    (g, e) => panic!(
+                        "{label}: box err mismatch on {page_id:?}: {} vs {}",
+                        g.is_ok(),
+                        e.is_ok()
+                    ),
+                }
+
+                for use_anc in [false, true] {
+                    let got_rot = geom_cache.resolve_rotation(doc, page_id, state, use_anc);
+                    let exp_rot = resolve_page_rotation_with_ancestors(
+                        doc,
+                        page_id,
+                        use_anc.then_some(ancestors),
+                    );
+                    assert_eq!(
+                        got_rot.ok(),
+                        exp_rot.ok(),
+                        "{label}: rot(anc={use_anc}) mismatch on {page_id:?}"
+                    );
+                }
+
+                assert_eq!(
+                    state.poppler_rotation(),
+                    resolve_poppler_page_rotation(doc, page_id, Some(ancestors)),
+                    "{label}: poppler rotation mismatch on {page_id:?}"
+                );
+
+                assert_eq!(
+                    state
+                        .inherited_owner_for(doc, page_id, b"Resources", false)
+                        .ok(),
+                    crate::page_geometry::inherited_owner(doc, page_id, b"Resources", None).ok(),
+                    "{label}: resources owner mismatch on {page_id:?}"
+                );
+
+                let got_xobj = xobj_cache.resolve(
+                    doc,
+                    page_id,
+                    ancestors,
+                    state,
+                    stack.ancestor_indirect_resources(),
+                );
+                let exp_xobj = page_xobjects(doc, page_id);
+                match (got_xobj, exp_xobj) {
+                    (Ok(g), Ok(e)) => {
+                        assert_eq!(
+                            g.len(),
+                            e.len(),
+                            "{label}: xobj len mismatch on {page_id:?}"
+                        );
+                        for (k, ev) in &e {
+                            match (g.get(k), ev) {
+                                (Some(PageXObject::Image(w1, h1)), PageXObject::Image(w2, h2)) => {
+                                    assert_eq!((w1, h1), (w2, h2), "{label}: image xobj mismatch");
+                                }
+                                (Some(PageXObject::Form(f1)), PageXObject::Form(f2)) => {
+                                    assert_eq!(f1, f2, "{label}: form xobj mismatch");
+                                }
+                                _ => panic!("{label}: xobj variant mismatch for {k:?}"),
+                            }
+                        }
+                    }
+                    (Err(_), Err(_)) => {}
+                    (g, e) => panic!(
+                        "{label}: xobj err mismatch on {page_id:?}: {} vs {}",
+                        g.is_ok(),
+                        e.is_ok()
+                    ),
+                }
+
+                let mut got_page = doc.get_dictionary(page_id)?.clone();
+                let mut exp_page = got_page.clone();
+                let gr =
+                    map.materialize_page_properties(doc, page_id, &mut got_page, &mut mat_cache);
+                let er =
+                    crate::materialize_inherited_page_properties(doc, page_id, &mut exp_page, None);
+                assert_eq!(gr.is_ok(), er.is_ok(), "{label}: materialize err mismatch");
+                if gr.is_ok() {
+                    assert_eq!(
+                        got_page, exp_page,
+                        "{label}: materialized dict mismatch on {page_id:?}"
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn single_pass_inheritance_matches_oracle_on_deep_overrides_nulls_and_broken_parent() {
+        let mut doc = Document::with_version("1.7");
+        let img_a = doc.add_object(Stream::new(
+            dictionary! { "Type" => "XObject", "Subtype" => "Image", "Width" => 100, "Height" => 200 },
+            vec![0; 4],
+        ));
+        let img_b = doc.add_object(Stream::new(
+            dictionary! { "Type" => "XObject", "Subtype" => "Image", "Width" => 300, "Height" => 400 },
+            vec![0; 4],
+        ));
+        let res_root = doc.add_object(dictionary! { "XObject" => dictionary! { "Im0" => img_a } });
+        let res_mid = doc.add_object(dictionary! { "XObject" => dictionary! { "Im0" => img_b } });
+
+        let root_id = doc.new_object_id();
+        let mut chain = vec![root_id];
+        for _ in 1..95 {
+            chain.push(doc.new_object_id());
+        }
+        let leaf_a = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => *chain.last().unwrap(),
+            "CropBox" => Object::Null,
+            "Resources" => Object::Reference((99999, 0)),
+        });
+        let leaf_b = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => root_id, // intentionally disagrees with its immediate /Kids parent
+            "Rotate" => Object::Real(270.0),
+        });
+        let leaf_c = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => *chain.last().unwrap(),
+            "MediaBox" => vec![0.into(), 0.into(), 0.into(), 0.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "ImDirect" => img_a } },
+        });
+        for i in 0..chain.len() {
+            let mut d = dictionary! { "Type" => "Pages", "Count" => 3 };
+            if i == 0 {
+                d.set("MediaBox", vec![0.into(), 0.into(), 612.into(), 792.into()]);
+                d.set(
+                    "CropBox",
+                    vec![10.into(), 20.into(), 600.into(), 780.into()],
+                );
+                d.set("Rotate", 90);
+                d.set("Resources", res_root);
+            } else {
+                d.set("Parent", chain[i - 1]);
+            }
+            if i == 30 {
+                d.set("Rotate", Object::Real(180.0)); // Poppler ignores Real, EVB honors 180
+                d.set(
+                    "Resources",
+                    dictionary! { "XObject" => dictionary! { "ImMid" => img_a } },
+                );
+            }
+            if i == 60 {
+                d.set("Resources", res_mid); // masks ancestor direct dict per lopdf
+            }
+            if i + 1 < chain.len() {
+                d.set("Kids", vec![chain[i + 1].into()]);
+            } else {
+                d.set("Kids", vec![leaf_a.into(), leaf_b.into(), leaf_c.into()]);
+            }
+            doc.objects.insert(chain[i], Object::Dictionary(d));
+        }
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root_id });
+        doc.trailer.set("Root", catalog_id);
+
+        assert_single_pass_matches_oracle(&doc, "synthetic-deep-overrides");
+
+        // Verify linear O(pages + depth) dictionary reads on a 100-deep, 100-page tree.
+        struct CountingSource<'a>(&'a Document, std::cell::Cell<usize>);
+        impl PdfObjectSource for CountingSource<'_> {
+            fn root_id(&self) -> Result<ObjectId> {
+                self.0.root_id()
+            }
+            fn stored_object(&self, id: ObjectId) -> Option<&Object> {
+                self.1.set(self.1.get() + 1);
+                self.0.stored_object(id)
+            }
+            fn dictionary(&self, id: ObjectId) -> Result<&Dictionary> {
+                self.1.set(self.1.get() + 1);
+                self.0.dictionary(id)
+            }
+            fn page_ids(&self) -> std::collections::BTreeMap<u32, ObjectId> {
+                self.0.page_ids()
+            }
+        }
+        let mut deep = Document::with_version("1.7");
+        let root_id = deep.new_object_id();
+        let mut nodes = vec![root_id];
+        for _ in 1..100 {
+            nodes.push(deep.new_object_id());
+        }
+        let leaf_parent = *nodes.last().unwrap();
+        let mut kids = Vec::new();
+        for _ in 0..100 {
+            let p = deep.add_object(dictionary! { "Type" => "Page", "Parent" => leaf_parent });
+            kids.push(p.into());
+        }
+        for i in 0..nodes.len() {
+            let mut d = dictionary! { "Type" => "Pages", "Count" => 100 };
+            if i == 0 {
+                d.set("MediaBox", vec![0.into(), 0.into(), 612.into(), 792.into()]);
+                d.set("Rotate", 90);
+            } else {
+                d.set("Parent", nodes[i - 1]);
+            }
+            d.set(
+                "Kids",
+                if i + 1 < nodes.len() {
+                    vec![nodes[i + 1].into()]
+                } else {
+                    kids.clone()
+                },
+            );
+            deep.objects.insert(nodes[i], Object::Dictionary(d));
+        }
+        let catalog_id = deep.add_object(dictionary! { "Type" => "Catalog", "Pages" => root_id });
+        deep.trailer.set("Root", catalog_id);
+
+        let counted = CountingSource(&deep, std::cell::Cell::new(0));
+        let resolver = PageTreeResolver::new(&counted).unwrap();
+        let mut stack = PageTreeInheritanceStack::default();
+        let mut cache = PageGeometryCache::default();
+        let mut seen = 0usize;
+        resolver
+            .for_each_page_id_with_ancestors_and_count(&counted, |page_id, ancestors| {
+                let state = stack.page_state(&counted, page_id, ancestors);
+                let (media, _, _) = cache.resolve_page_boxes(&counted, page_id, state)?;
+                let rot = cache.resolve_rotation(&counted, page_id, state, true)?;
+                assert_eq!(media.width(), 612.0);
+                assert_eq!(rot, 90);
+                assert_eq!(state.poppler_rotation(), Some(90));
+                seen += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(seen, 100);
+        // O(pages * depth) previously needed >30,000 reads; single-pass needs ~600.
+        assert!(
+            counted.1.get() < 2_000,
+            "single-pass inheritance read too many page-tree objects: {}",
+            counted.1.get()
+        );
+    }
+
+    #[test]
+    fn single_pass_inheritance_matches_oracle_across_all_public_fixtures() {
+        fn collect_pdfs(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    collect_pdfs(&path, out);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("pdf") {
+                    out.push(path);
+                }
+            }
+        }
+        let fixtures_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+        let mut pdfs = Vec::new();
+        collect_pdfs(&fixtures_dir, &mut pdfs);
+        pdfs.sort();
+        assert!(
+            pdfs.len() >= 60,
+            "expected at least 60 public PDF fixtures, found {}",
+            pdfs.len()
+        );
+
+        let mut verified = 0usize;
+        for path in &pdfs {
+            let Ok(doc) = Document::load(path) else {
+                continue;
+            };
+            if doc.is_encrypted() {
+                continue;
+            }
+            let Ok(resolver) = PageTreeResolver::new(&doc) else {
+                continue;
+            };
+            if crate::page_geometry::PageTreeInheritedMap::build(&doc).is_err() {
+                assert!(
+                    resolver
+                        .for_each_page_id_with_ancestors_and_count(&doc, |_, _| Ok(()))
+                        .is_err(),
+                    "{}: inherited map failed on a walkable page tree",
+                    path.display()
+                );
+                continue;
+            }
+            assert_single_pass_matches_oracle(&doc, &path.display().to_string());
+            verified += 1;
+        }
+        assert!(
+            verified >= 50,
+            "expected at least 50 readable public PDF fixtures verified, got {verified}/{}",
+            pdfs.len()
+        );
     }
 }
