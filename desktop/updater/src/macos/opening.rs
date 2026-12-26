@@ -19,10 +19,58 @@ const LIMIT: u32 = 10 * 60;
 /// Waits for the end of `$1`, opens `$3` with `$2` and leaves in `$4` what went
 /// wrong. `open` ends before macOS has done its part, so that is looked for as
 /// well, for `$left` seconds. After a failure it opens the app `$6`, if there is one.
+/// Both the wait for `$1` and each invocation of `$2` are bounded by `$5` seconds.
 const OPEN: &str = r#"rm -f "$4"
-while kill -0 "$1"; do sleep 0.1; done
-if failed=$("$2" "$3" 2>&1); then
-  left=$5
+opener=$2
+record=$4
+patience=$5
+run_open() {
+  out="$record.out"
+  timed_out="$record.timeout"
+  rm -f "$out" "$timed_out"
+  "$opener" "$1" >"$out" 2>&1 </dev/null &
+  pid=$!
+  (
+    sleeper=
+    trap '[ -n "$sleeper" ] && kill "$sleeper" 2>/dev/null; exit 0' TERM
+    sleep "$patience" </dev/null >/dev/null 2>&1 &
+    sleeper=$!
+    wait "$sleeper" 2>/dev/null
+    trap - TERM
+    : >"$timed_out"
+    kill "$pid" 2>/dev/null
+    sleep 0.2
+    kill -9 "$pid" 2>/dev/null
+  ) </dev/null >/dev/null 2>&1 &
+  watcher=$!
+  wait "$pid"
+  status=$?
+  kill "$watcher" 2>/dev/null
+  wait "$watcher" 2>/dev/null
+  if [ -e "$timed_out" ]; then
+    rm -f "$out" "$timed_out"
+    failed="macOS did not answer in time"
+    return 1
+  fi
+  if [ "$status" -eq 0 ]; then
+    rm -f "$out"
+    return 0
+  fi
+  failed=$(cat "$out" 2>/dev/null)
+  rm -f "$out"
+  return 1
+}
+wait_left=$((patience * 10))
+while kill -0 "$1" 2>/dev/null; do
+  if [ "$wait_left" -le 0 ]; then
+    printf '%s: %s\n' "$3" "the running app did not exit in time" >"$record"
+    exit 1
+  fi
+  wait_left=$((wait_left - 1))
+  sleep 0.1
+done
+if run_open "$3"; then
+  left=$patience
   failed=$missing
   while [ "$left" -gt 0 ]; do
     if opened "$3"; then exit; fi
@@ -30,8 +78,8 @@ if failed=$("$2" "$3" 2>&1); then
     sleep 1
   done
 fi
-printf '%s: %s\n' "$3" "$failed" >"$4"
-if [ -n "$6" ]; then "$2" "$6"; fi
+printf '%s: %s\n' "$3" "$failed" >"$record"
+if [ -n "$6" ]; then run_open "$6"; fi
 "#;
 
 const IMAGE_OPENED: &str = r#"missing="macOS did not mount it"
@@ -333,5 +381,77 @@ main=$1/Contents/MacOS/viewer
             assert_eq!(asked(&root), std::slice::from_ref(&copies.own));
             assert_eq!(copies.mark.exists(), waits);
         }
+    }
+
+    #[test]
+    fn an_app_that_does_not_exit_stops_waiting_and_tells_the_next_start() {
+        let (_root, root) = root();
+        let copies = Copies::new(&root);
+        let staging = root.join("staging");
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(&copies.mark, "").unwrap();
+        let opener = root.join("opener");
+        executable(&opener, "printf '%s\\n' \"$1\" >>\"$0.log\"\nexit 0");
+
+        let mut app = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        open_after(app.id(), &opener, copies.item(), &staging, [1, 12]).unwrap();
+        let failed = within(10, || take_failure(&staging)).unwrap();
+        app.kill().unwrap();
+        app.wait().unwrap();
+
+        assert!(failed.contains("did not exit in time"), "{failed}");
+        assert!(failed.contains(&*copies.own.to_string_lossy()), "{failed}");
+        assert!(asked(&root).is_empty());
+    }
+
+    #[test]
+    fn a_hanging_opener_is_stopped_and_still_opens_the_other_copy() {
+        let (_root, root) = root();
+        let copies = Copies::new(&root);
+        let staging = root.join("staging");
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(&copies.mark, "").unwrap();
+        let opener = root.join("opener");
+        let fallback_pid = root.join("fallback.pid");
+        executable(
+            &opener,
+            &format!(
+                "printf '%s\\n' \"$1\" >>\"$0.log\"\n\
+                 if [ \"$1\" = '{}' ]; then printf '%s\\n' \"$$\" >'{}'; fi\n\
+                 trap '' TERM\n\
+                 exec /bin/sleep 60",
+                copies.shared.display(),
+                fallback_pid.display(),
+            ),
+        );
+
+        let mut app = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        open_after(app.id(), &opener, copies.item(), &staging, [1, 12]).unwrap();
+        app.kill().unwrap();
+        app.wait().unwrap();
+
+        let failed = within(10, || take_failure(&staging)).unwrap();
+        assert!(failed.contains("did not answer in time"), "{failed}");
+        assert!(failed.contains(&*copies.own.to_string_lossy()), "{failed}");
+        within(10, || (asked(&root).len() == 2).then_some(())).unwrap();
+        assert_eq!(asked(&root), [copies.own.clone(), copies.shared.clone()]);
+        let pid = within(10, || {
+            fs::read_to_string(&fallback_pid)
+                .ok()
+                .filter(|pid| pid.ends_with('\n'))
+        })
+        .unwrap()
+        .trim()
+        .to_owned();
+        within(10, || {
+            Command::new("/bin/kill")
+                .args(["-0", &pid])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .ok()
+                .filter(|status| !status.success())
+        })
+        .expect("the hanging fallback opener was stopped");
     }
 }
