@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Orientation {
     #[default]
     Auto,
@@ -21,10 +21,42 @@ pub enum Orientation {
     Landscape,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+impl Orientation {
+    pub(crate) fn wire_name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Portrait => "portrait",
+            Self::Landscape => "landscape",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scaling {
+    /// Shrink oversized pages to fit the paper; never enlarge small pages.
+    #[default]
+    ShrinkToFit,
+    /// Scale pages up or down to fit the paper.
+    Fit,
+    /// Print at 1:1 physical size (100%).
+    ActualSize,
+}
+
+impl Scaling {
+    pub(crate) fn wire_name(self) -> &'static str {
+        match self {
+            Self::ShrinkToFit => "shrink-to-fit",
+            Self::Fit => "fit",
+            Self::ActualSize => "actual-size",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Print {
     pub layout: ViewMode,
     pub orientation: Orientation,
+    pub scaling: Scaling,
 }
 
 /// Keep the backing lease until the helper or spooler consumes the file.
@@ -88,6 +120,8 @@ pub(crate) fn remap_warnings(data: &Value, selected_pages: &[u32]) -> Vec<Warnin
 pub struct Prepared {
     pdf: Pdf,
     title: PathBuf,
+    #[cfg(any(target_os = "macos", windows))]
+    options: Print,
     pub sheets: u32,
     pub omitted: u32,
     pub warnings: Vec<Warning>,
@@ -99,6 +133,8 @@ impl Prepared {
         Self {
             pdf: Pdf::Test(PathBuf::from("test.pdf")),
             title: PathBuf::from("test.pdf"),
+            #[cfg(any(target_os = "macos", windows))]
+            options: Print::default(),
             sheets: 1,
             omitted,
             warnings,
@@ -108,13 +144,13 @@ impl Prepared {
     pub fn deliver(
         self,
         printer: Option<String>,
-        #[cfg(windows)] stop: Stop,
+        #[cfg(any(target_os = "linux", windows))] stop: Stop,
         #[cfg(any(target_os = "linux", windows))] parent: print::DialogParent,
     ) -> Result<Value, Error> {
         #[cfg(test)]
         if matches!(self.pdf, Pdf::Test(_)) {
             #[cfg(any(target_os = "linux", windows))]
-            let _ = parent;
+            let _ = (stop, parent);
             return Ok(json!({
                 "route": "test",
                 "printer": printer,
@@ -125,9 +161,11 @@ impl Prepared {
             self.pdf.path(),
             self.title,
             printer,
+            #[cfg(any(target_os = "macos", windows))]
+            self.options,
             #[cfg(windows)]
             self.sheets,
-            #[cfg(windows)]
+            #[cfg(any(target_os = "linux", windows))]
             stop,
             #[cfg(any(target_os = "linux", windows))]
             parent,
@@ -136,18 +174,20 @@ impl Prepared {
 }
 
 impl Print {
-    fn payload(self) -> String {
+    pub const SUPPORTS_SCALING: bool = cfg!(any(target_os = "macos", windows));
+
+    fn payload(self, supports_scaling: bool) -> Value {
         let layout = match self.layout {
             ViewMode::Single => "single",
             ViewMode::Facing => "facing",
             ViewMode::FacingFirstSingle => "facing-first-single",
         };
-        let orientation = match self.orientation {
-            Orientation::Auto => "auto",
-            Orientation::Portrait => "portrait",
-            Orientation::Landscape => "landscape",
-        };
-        format!("{layout} {orientation}")
+        let orientation = self.orientation.wire_name();
+        // The legacy string keeps Linux imposition and the range-backed single-auto path.
+        if !supports_scaling || self == Self::default() {
+            return json!(format!("{layout} {orientation}"));
+        }
+        json!({"viewMode":layout, "orientation":orientation, "scaling":self.scaling.wire_name(), "target":{"kind":"natural"}})
     }
 
     pub fn sheets(self, pages: u32) -> u32 {
@@ -195,7 +235,13 @@ impl Print {
             Pdf::Original(snapshot)
         };
         let sheets = self.sheets(count);
-        let job = json!({"kind":"pdf-operation","options":{"operation":"printLayoutFile","payload":self.payload()}});
+        let job = json!({
+            "kind": "pdf-operation",
+            "options": {
+                "operation": "printLayoutFile",
+                "payload": self.payload(Self::SUPPORTS_SCALING),
+            },
+        });
         let (output, report) = process(
             source.owner,
             vec![pdf.path().to_owned()],
@@ -217,10 +263,15 @@ impl Print {
             Some(file) if report["bytes"] == fs::metadata(&file.path)?.len() => {
                 Pdf::Generated(file)
             }
-            None if self == Self::default() && report["bytes"] == 0 => pdf,
+            None if self.layout == ViewMode::Single
+                && (Self::SUPPORTS_SCALING || self.orientation == Orientation::Auto)
+                && report["bytes"] == 0 =>
+            {
+                pdf
+            }
             _ => return Err(invalid()),
         };
-        let sizes = engine::read_page_sizes(pdf.path())?;
+        let sizes = engine::read_page_sizes_cancellable(pdf.path(), &|| stop.stopped())?;
         if sizes.page_count != sheets
             || sizes.pages.len() != sheets as usize
             || sizes.pages.iter().enumerate().any(|(i, p)| {
@@ -237,6 +288,8 @@ impl Print {
         Ok(Prepared {
             pdf,
             title: source.destination.clone(),
+            #[cfg(any(target_os = "macos", windows))]
+            options: self,
             sheets,
             omitted,
             warnings,
@@ -293,6 +346,19 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_books_keep_append_and_linux_keeps_legacy_imposition() {
+        assert_eq!(Print::default().payload(true), "single auto");
+        let facing = Print {
+            layout: ViewMode::Facing,
+            orientation: Orientation::Landscape,
+            scaling: Scaling::ActualSize,
+        };
+        assert_eq!(facing.payload(false), "facing landscape");
+        assert_eq!(facing.payload(true)["target"]["kind"], "natural");
+        assert_eq!(facing.payload(true)["scaling"], "actual-size");
+    }
+
+    #[test]
     #[ignore = "requires evb-engine beside the test executable"]
     fn selections_preserve_geometry_and_composed_sheets_have_the_chosen_orientation() {
         let temp = tempfile::tempdir().unwrap();
@@ -307,6 +373,7 @@ mod tests {
                 Print {
                     layout,
                     orientation,
+                    ..Print::default()
                 }
                 .prepare(&source, pages, &Stop::default(), &mut |_, _| {})
                 .unwrap()
@@ -329,6 +396,29 @@ mod tests {
                 let output = prepare(layout, orientation, vec![1, 2]);
                 let sizes = engine::read_page_sizes(output.pdf.path()).unwrap();
                 assert_eq!(sizes.page_count, expected);
+                if Print::SUPPORTS_SCALING {
+                    let displayed = |page: &engine::PageSize| {
+                        let w = page.width_points * page.user_unit;
+                        let h = page.height_points * page.user_unit;
+                        if page.rotation.rem_euclid(180) == 0 {
+                            (w, h)
+                        } else {
+                            (h, w)
+                        }
+                    };
+                    let (w1, h1) = displayed(&pair.pages[0]);
+                    let (w2, h2) = displayed(&pair.pages[1]);
+                    let natural = if layout == ViewMode::Facing {
+                        vec![(w1 + w2, h1.max(h2))]
+                    } else {
+                        vec![(2. * w1, h1), (2. * w2, h2)]
+                    };
+                    for (sheet, (width, height)) in sizes.pages.iter().zip(natural) {
+                        assert!((sheet.width_points - width).abs() < 0.01);
+                        assert!((sheet.height_points - height).abs() < 0.01);
+                    }
+                    continue;
+                }
                 assert!(
                     sizes
                         .pages

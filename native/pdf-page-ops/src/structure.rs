@@ -1555,7 +1555,7 @@ fn inflate_from_source<S: ByteSource + ?Sized>(
 
 // lopdf's permissive decoder can return an empty or partial buffer on
 // corruption. Never certify or recompress a truncated Flate payload.
-fn inflate(data: &[u8], output: &mut impl Write) -> Result<()> {
+pub(crate) fn inflate(data: &[u8], output: &mut impl Write) -> Result<()> {
     inflate_from_source(data, 0, data.len() as u64, output)
 }
 
