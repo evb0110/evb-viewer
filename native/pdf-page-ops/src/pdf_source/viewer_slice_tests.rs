@@ -2849,13 +2849,16 @@ fn short_length_with_marker_like_bytes_never_renders_missing_drawing() {
     let blue_prefix = b"0 0 1 rg 10 10 80 80 re f\n";
     let red_suffix = b"1 0 0 rg 110 110 80 80 re f\n";
 
-    // 1. Short /Length landing right before bare embedded `endstream` (no `endobj` / boundary):
-    //    viewer must NOT truncate before the red rectangle; it recovers the full stream and draws both.
+    // 1. Short /Length landing right before bare embedded `endstream` inside a string literal
+    //    (no `endobj` / boundary): viewer must NOT truncate before the red rectangle; it recovers
+    //    the full stream and draws both.
     let mut bare_marker = Vec::new();
     bare_marker.extend_from_slice(blue_prefix);
-    bare_marker.extend_from_slice(b"% endstream\nendstream\n");
+    let marker_prefix = b"/P << /Note (";
+    bare_marker.extend_from_slice(marker_prefix);
+    bare_marker.extend_from_slice(b"\nendstream\n) >> BDC EMC\n");
     bare_marker.extend_from_slice(red_suffix);
-    let short_to_bare = blue_prefix.len() + b"% endstream".len();
+    let short_to_bare = blue_prefix.len() + marker_prefix.len();
     let bare_pdf = build_raw_pdf(short_to_bare, &bare_marker, b"\nendstream\nendobj\n");
     let (blue, red) = render_center_pixels(&bare_pdf).unwrap();
     assert!(
@@ -2871,9 +2874,10 @@ fn short_length_with_marker_like_bytes_never_renders_missing_drawing() {
     //    ambiguous/non-boundary end must be refused, NEVER rendered with the red rect silently missing.
     let mut fake_endobj = Vec::new();
     fake_endobj.extend_from_slice(blue_prefix);
-    fake_endobj.extend_from_slice(b"\nendstream\nendobj\n");
+    fake_endobj.extend_from_slice(marker_prefix);
+    fake_endobj.extend_from_slice(b"\nendstream\nendobj\n) >> BDC EMC\n");
     fake_endobj.extend_from_slice(red_suffix);
-    let fake_endobj_pdf = build_raw_pdf(blue_prefix.len(), &fake_endobj, b"\nendstream\nendobj\n");
+    let fake_endobj_pdf = build_raw_pdf(short_to_bare, &fake_endobj, b"\nendstream\nendobj\n");
     assert!(
         render_center_pixels(&fake_endobj_pdf).is_err(),
         "short /Length with embedded endstream+endobj before later drawing must be refused"
