@@ -3403,7 +3403,7 @@ fn wait_for(file: &Path) {
 #[cfg(unix)]
 const LATE_STEP: &str = "EVB_TEST_LATE_STEP";
 
-/// The old process of the two tests below. It gives the store away while the system has the call after the
+/// The old process of the tests below. It gives the store away while the system has the call after the
 /// point `step` of its Save, which happens only once the file `opened` is there.
 #[cfg(unix)]
 #[test]
@@ -3427,8 +3427,16 @@ fn late_step_child() {
     let mut doc = fixture.open_from(&fixture.file("Book.pdf", ORIGINAL));
     append(&mut doc, EDIT_A);
     let (waits, waiting) = std::sync::mpsc::channel();
+    let blocks = fs::read_to_string(base.join("claims-blocked")).unwrap_or_default();
     let late = std::thread::spawn(move || {
+        let claims = profile.join(super::claims::FOLDER);
+        if blocks == "for the start" {
+            fs::write(&claims, b"in the way").unwrap();
+        }
         super::claims::begin(&profile);
+        if blocks == "for the Save" {
+            fs::write(&claims, b"in the way").unwrap();
+        }
         if step != "s4-swap" {
             hooks::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
         }
@@ -3448,7 +3456,17 @@ fn late_step_child() {
 /// Starts the process above and takes the store after it.
 #[cfg(unix)]
 fn after_a_late_step(label: &str, step: &str) -> (Fixture, std::process::Child) {
-    let fixture = Fixture::new(label);
+    let (fixture, child) = a_late_step(Fixture::new(label), step);
+    let profile = fixture.base.join("profile-copy");
+    let next = crate::application::Instance::claim_for_test(&profile);
+    assert!(next.unwrap().is_some());
+    super::installed::lock::StoreLock::new(&profile).unwrap();
+    (fixture, child)
+}
+
+/// Starts the process above and waits until it has done all of its exit but the last call.
+#[cfg(unix)]
+fn a_late_step(fixture: Fixture, step: &str) -> (Fixture, std::process::Child) {
     fs::write(fixture.base.join("step"), step).unwrap();
     let child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "store::tests::late_step_child"])
@@ -3456,11 +3474,34 @@ fn after_a_late_step(label: &str, step: &str) -> (Fixture, std::process::Child) 
         .spawn()
         .unwrap();
     wait_for(&fixture.base.join("released"));
-    let profile = fixture.base.join("profile-copy");
-    let next = crate::application::Instance::claim_for_test(&profile);
-    assert!(next.unwrap().is_some());
-    super::installed::lock::StoreLock::new(&profile).unwrap();
     (fixture, child)
+}
+
+/// Nothing tells the next start of such a Save, so there is none until the call has ended.
+#[cfg(unix)]
+#[test]
+fn a_late_step_without_a_claim_keeps_the_store_until_it_has_ended() {
+    for blocked in ["for the start", "for the Save"] {
+        let fixture = Fixture::new(&format!("unclaimed-{}", blocked.replace(' ', "-")));
+        fs::write(fixture.base.join("claims-blocked"), blocked).unwrap();
+        let (fixture, mut child) = a_late_step(fixture, "s4-displace");
+        let profile = fixture.base.join("profile-copy");
+        let refused = crate::application::Instance::claim_for_test(&profile);
+        let refused = refused.err().map(|error| error.kind());
+        assert_eq!(refused, Some(io::ErrorKind::WouldBlock), "{blocked}");
+        assert!(super::installed::lock::StoreLock::new(&profile).is_err());
+
+        fs::write(fixture.base.join("opened"), b"").unwrap();
+        assert!(child.wait().unwrap().success(), "{blocked}");
+        let next = crate::application::Instance::claim_for_test(&profile);
+        assert!(next.unwrap().is_some(), "{blocked}");
+        super::installed::lock::StoreLock::new(&profile).unwrap();
+        let mut doc = fixture.reopen();
+        assert!(doc.snapshot().pending_publish.is_none(), "{blocked}");
+        assert_saved(&save(&mut doc));
+        let book = fs::read(fixture.files.join("Book.pdf")).unwrap();
+        assert_eq!(book, concat(&[ORIGINAL, EDIT_A]), "{blocked}");
+    }
 }
 
 /// The old process is past its last question and the system has its call, but the drive has not done it yet.
@@ -3470,19 +3511,26 @@ fn after_a_late_step(label: &str, step: &str) -> (Fixture, std::process::Child) 
 #[test]
 fn a_step_still_under_way_after_the_release_keeps_its_record_and_its_file() {
     use super::{claims, lease};
-    for (step, tries_to_save) in [
-        ("s4-swap", false),
-        ("s4-swap", true),
-        ("s4-displace", false),
-        ("s4-displace", true),
-    ] {
+    let ways = [false, true].into_iter().flat_map(|step| {
+        [(false, false), (true, false), (false, true)].map(|(tries_to_save, is_next)| {
+            let step = if step { "s4-swap" } else { "s4-displace" };
+            (step, tries_to_save, is_next)
+        })
+    });
+    for (step, tries_to_save, is_next) in ways {
         if step == "s4-swap" && !exchange_supported() {
             continue;
         }
         let (fixture, mut child) =
-            after_a_late_step(&format!("under-way-{step}-{tries_to_save}"), step);
+            after_a_late_step(&format!("under-way-{step}-{tries_to_save}-{is_next}"), step);
         let profile = fixture.base.join("profile-copy");
-        claims::begin(&profile);
+        if is_next {
+            // The app that took the work of that profile over.
+            claims::begin(&fixture.base.join("own"));
+            claims::join(&profile);
+        } else {
+            claims::begin(&profile);
+        }
         let book = fixture.files.join("Book.pdf");
         let edited = concat(&[ORIGINAL, EDIT_A]);
 
@@ -3523,48 +3571,83 @@ fn a_step_still_under_way_after_the_release_keeps_its_record_and_its_file() {
             assert_eq!(fs::read(&book).unwrap(), saved);
         }
         // Neither process leaves a claim.
-        let left = super::fsio::list(&profile.join(claims::FOLDER)).unwrap();
-        assert!(left.is_empty(), "{left:?}");
+        for profile in [profile, fixture.base.join("own")] {
+            let left = super::fsio::list(&profile.join(claims::FOLDER)).unwrap();
+            assert!(left.is_empty(), "{left:?}");
+        }
     }
 }
 
-/// The app that takes the work over from EVB Viewer Next does not see the claims beside the store of Next. So
-/// the late call can hit a file it has settled or saved by then. No bytes go: the file can be under its hidden
-/// name, and the next Save puts it back.
-#[cfg(unix)]
+/// The first one can hang, and nobody has given it up: the reader looks at the other one.
 #[test]
-fn a_late_step_that_nobody_knows_of_loses_no_bytes() {
-    for (step, saves_before) in [
-        ("s4-swap", false),
-        ("s4-swap", true),
-        ("s4-displace", false),
-        ("s4-displace", true),
-    ] {
-        if step == "s4-swap" && !exchange_supported() {
-            continue;
-        }
-        let label = format!("{step}-{saves_before}");
-        let (fixture, mut child) = after_a_late_step(&format!("unknown-{label}"), step);
-        let book = fixture.files.join("Book.pdf");
-        let mut doc = fixture.reopen();
-        assert!(doc.snapshot().pending_publish.is_none(), "{label}");
-        let mut on_drive = ORIGINAL.to_vec();
-        if saves_before {
-            append(&mut doc, EDIT_B);
-            assert_saved(&save(&mut doc));
-            on_drive = concat(&[ORIGINAL, EDIT_A, EDIT_B]);
-        }
-        fs::write(fixture.base.join("opened"), b"").unwrap();
-        assert!(child.wait().unwrap().success(), "{label}");
-        let hidden = publication::displaced_path(&book);
-        let there = if step == "s4-swap" { &book } else { &hidden };
-        assert_eq!(fs::read(there).unwrap(), on_drive, "{label}");
-        append(&mut doc, EDIT_B);
-        let all = current_bytes(&doc);
-        assert_saved(&save(&mut doc));
-        assert_eq!(fs::read(&book).unwrap(), all, "{label}");
-        assert_eq!(fixture.beside(), ["Book.pdf"], "{label}");
+fn a_second_step_on_a_file_is_refused_when_the_first_does_not_end() {
+    use super::{lease, reach::drills};
+    let fixture = Fixture::new("second-step");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let first = lease::lock_destination(&book).unwrap();
+    let (done, second) = std::sync::mpsc::channel();
+    let asked = book.clone();
+    std::thread::spawn(move || {
+        // Only for its short limit.
+        let _drive = drills::Dead::new(&asked.with_file_name("Elsewhere.pdf"));
+        let refused = lease::lock_destination(&asked).err();
+        let _ = done.send(refused.map(|error| error.kind()));
+    });
+    let refused = second.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(refused, Some(io::ErrorKind::TimedOut));
+    drop(first);
+    lease::lock_destination(&book).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+const TWO_MOUNTS: &str = "EVB_TEST_TWO_MOUNTS";
+
+/// One folder under two mounts, where no path tells that a file is the same. The mount is made in a namespace of
+/// a child, which not every system lets a user do.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_is_the_same_one_under_another_mount() {
+    use super::{claims, lease, reach::drills};
+    if let Some(base) = std::env::var_os(TWO_MOUNTS).map(PathBuf::from) {
+        let [one, other] = ["one", "other"].map(|dir| base.join(dir).join("Book.pdf"));
+        assert!(other.exists(), "the folder is not mounted");
+        let _drive = drills::Dead::new(&base.join("unused"));
+        let first = lease::lock_destination(&one).unwrap();
+        assert!(lease::lock_destination(&other).is_err());
+        lease::lock_destination(&other.with_file_name("Other.pdf")).unwrap();
+        drop(first);
+        let left = claims::testing::left(&base.join("before"), &one);
+        claims::begin(&base.join("before"));
+        assert!(lease::is_left_locked(&other));
+        assert!(lease::lock_destination(&other).is_err());
+        drop(left);
+        lease::lock_destination(&other).unwrap();
+        fs::write(base.join("proved"), b"").unwrap();
+        return;
     }
+    let base = testing::scratch("two-mounts");
+    for dir in ["one", "other"] {
+        fs::create_dir(base.join(dir)).unwrap();
+    }
+    fs::write(base.join("one/Book.pdf"), ORIGINAL).unwrap();
+    let test = std::env::current_exe().unwrap();
+    let child = Command::new("unshare")
+        .args(["--user", "--map-root-user", "--mount", "sh", "-c"])
+        .arg(r#"mount --bind "$1" "$2" || exit 77; shift 2; exec "$@""#)
+        .arg("sh")
+        .args([base.join("one"), base.join("other"), test])
+        .args([
+            "--exact",
+            "store::tests::a_file_is_the_same_one_under_another_mount",
+        ])
+        .env(TWO_MOUNTS, &base)
+        .output();
+    // Without the right to mount the child never gets to the test.
+    let ran = child.map(|child| String::from_utf8_lossy(&child.stdout).into_owned());
+    if let Some(ran) = ran.ok().filter(|ran| ran.contains("running 1 test")) {
+        assert!(base.join("proved").exists(), "{ran}");
+    }
+    fs::remove_dir_all(base).unwrap();
 }
 
 /// A Save to another disk can be the reader's only way out when the disk of the profile is full.

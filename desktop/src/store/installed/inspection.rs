@@ -72,8 +72,8 @@ pub(super) struct Checked {
     pub unread_windows: Vec<PathBuf>,
     /// Folders of the store that cannot be read, or the store itself.
     pub unread_folders: Vec<PathBuf>,
-    /// Folders set aside earlier that keep a document until it can be marked (`left_out::take_back`).
-    pub unmarked: Vec<PathBuf>,
+    /// Folders set aside earlier that did not return, or not whole (`left_out::take_back`).
+    pub still_aside: Vec<PathBuf>,
     /// Documents whose signed-original record cannot be read, and the original each one protects.
     pub unread_originals: BTreeMap<String, PathBuf>,
     /// The publishes of each document to a place that cannot be told, which may have left a version of the file.
@@ -470,7 +470,7 @@ pub(super) fn inspect(root: &Path) -> Checked {
         left_out: BTreeMap::new(),
         unread_windows: Vec::new(),
         unread_folders: Vec::new(),
-        unmarked: Vec::new(),
+        still_aside: Vec::new(),
         unread_originals: BTreeMap::new(),
         publishes: BTreeMap::new(),
         unclaimed: BTreeSet::new(),

@@ -2664,6 +2664,8 @@ export default {
                 'Questo PDF è di sola lettura o bloccato, quindi EVB Viewer non è riuscito a salvarlo. Togli al file l’attributo di sola lettura o il blocco e salva di nuovo, oppure scegli «Salva con nome» per salvare le modifiche in un nuovo file.',
             takesLong:
                 'Il salvataggio di {fileName} sta richiedendo molto tempo. Forse la sua unità non risponde. Fino ad allora questa scheda non può salvare, nemmeno con un altro nome. Per continuare, chiudi l’app e riavviala: le tue modifiche sono conservate su questo computer e torneranno.',
+            takesLongAndHoldsApp:
+                'Il salvataggio di {fileName} sta richiedendo molto tempo. Forse la sua unità non risponde. Fino ad allora questa scheda non può salvare, nemmeno con un altro nome, e se chiudi l’app non potrà riavviarsi. Salva prima gli altri documenti. Se l’unità non torna, riavvia il computer: le tue modifiche sono conservate lì e torneranno.',
             driveSilent:
                 'L’unità di questo file non risponde, quindi non è stato scritto nulla. Le modifiche sono ancora aperte. Riprova quando risponde o usa «Salva con nome» su un altro disco.',
             fileBusy:
@@ -2928,7 +2930,8 @@ export default {
             startupDescription: 'L’app non è riuscita a completare l’avvio. Ricaricala e riprova.',
             startupFailed:
                 'Non è stato possibile avviare l’app. Avviala di nuovo. Se non basta, riavvia il computer. I tuoi documenti e il lavoro non salvato restano su questo computer.',
-            startupInUse: 'L’app è già aperta ma non risponde. Chiudila e avviala di nuovo. Se non la vedi, riavvia il computer.',
+            startupInUse:
+                'L’app è già aperta ma non risponde. Chiudila e avviala di nuovo. Se non la vedi, forse attende ancora l’unità di un file che stava salvando. Ricollega quell’unità o riavvia il computer.',
             startupDiskFull:
                 'Sul disco non c’è abbastanza spazio libero per avviare l’app. Libera spazio e avviala di nuovo. Il lavoro non salvato viene conservato.',
             startupNoAccess:

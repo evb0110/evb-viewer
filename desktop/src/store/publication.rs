@@ -10,7 +10,7 @@
 use super::lease;
 use super::manifest::PendingPublish;
 use super::replace::{self, PathState, Target};
-use super::{StoreError, access, attributes, drill, fsio, witness};
+use super::{StoreError, access, attributes, drill, fsio, reach, witness};
 use crate::bounded_json::is_place;
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
@@ -314,9 +314,18 @@ pub(super) fn may_have_left(destination: &str, temp: Option<&str>) -> bool {
     let Some(folder) = folder.filter(|folder| folder.to_str().is_some_and(is_place)) else {
         return true;
     };
+    let folder = folder.to_owned();
+    let temp = temp.filter(|temp| is_place(temp)).map(PathBuf::from);
+    let mut asked = vec![folder.clone()];
+    asked.extend(temp.clone());
+    // A drive that does not answer says nothing either.
+    reach::work(&asked, move || holds_left(&folder, temp.as_deref())).unwrap_or(true)
+}
+
+fn holds_left(folder: &Path, temp: Option<&Path>) -> bool {
     let is_left =
-        |path: &str| !fs::symlink_metadata(path).is_err_and(|error| fsio::is_missing(&error));
-    if temp.is_some_and(|temp| is_place(temp) && is_left(temp)) {
+        |path: &Path| !fs::symlink_metadata(path).is_err_and(|error| fsio::is_missing(&error));
+    if temp.is_some_and(is_left) {
         return true;
     }
     let is_moved_aside = |name: &str| {

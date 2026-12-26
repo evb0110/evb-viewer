@@ -491,6 +491,15 @@ fn leave_in_the_cloud() {
     };
 }
 
+/// How long work that shows no progress may take before the app calls its drive silent.
+pub(crate) fn patience() -> Duration {
+    #[cfg(test)]
+    if let Some(limit) = drills::limit() {
+        return limit;
+    }
+    SILENCE
+}
+
 #[cfg(not(test))]
 fn limit() -> Duration {
     after(!lock().is_empty())

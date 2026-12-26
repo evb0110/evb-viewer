@@ -2671,6 +2671,8 @@ export default {
                 'Este PDF é somente leitura ou está bloqueado, por isso o EVB Viewer não conseguiu salvá-lo. Desative a opção somente leitura ou o bloqueio do arquivo e salve novamente, ou escolha “Salvar como” para salvar as alterações em um novo arquivo.',
             takesLong:
                 'Salvar {fileName} está demorando. A unidade pode não estar respondendo. Até lá, esta aba não pode salvar, nem com outro nome. Para continuar, saia do aplicativo e inicie-o novamente: suas alterações estão guardadas neste computador e voltarão.',
+            takesLongAndHoldsApp:
+                'Salvar {fileName} está demorando. A unidade pode não estar respondendo. Até lá, esta aba não pode salvar, nem com outro nome, e se você sair do aplicativo, ele não poderá iniciar de novo. Salve antes seus outros documentos. Se a unidade não voltar, reinicie o computador: suas alterações estão guardadas nele e voltarão.',
             driveSilent:
                 'A unidade deste arquivo não responde, por isso nada foi gravado. Suas alterações continuam abertas. Tente novamente quando ela responder ou use “Salvar como” em outro disco.',
             fileBusy:
@@ -2931,7 +2933,7 @@ export default {
             startupFailed:
                 'Não foi possível iniciar o aplicativo. Abra-o novamente. Se não funcionar, reinicie o computador. Seus documentos e o trabalho não salvo continuam neste computador.',
             startupInUse:
-                'O aplicativo já está aberto, mas não responde. Feche-o e abra-o novamente. Se ele não aparecer, reinicie o computador.',
+                'O aplicativo já está aberto, mas não responde. Feche-o e abra-o novamente. Se ele não aparecer, talvez ainda espere a unidade de um arquivo que estava salvando. Conecte essa unidade de novo ou reinicie o computador.',
             startupDiskFull:
                 'Não há espaço livre suficiente no disco para iniciar o aplicativo. Libere espaço e abra-o novamente. O trabalho não salvo é mantido.',
             startupNoAccess:

@@ -1077,12 +1077,19 @@ fn an_interrupted_save_to_a_name_with_half_a_character_touches_nothing_beside_it
 /// A crash between the exchange and its cleanup leaves the version before the Save only in a hidden file.
 #[test]
 fn a_hidden_file_of_an_interrupted_save_to_an_unknown_place_is_named_once() {
-    for (folder, hidden, named) in [
-        ("files", Some(".half \u{fffd}.pdf.evb-replaced"), true),
-        ("files", Some(".0123456789abcdef.tmp"), true),
-        ("files", None, false),
-        // Nothing can tell what is in this one.
-        ("half \u{fffd}", None, true),
+    use crate::store::reach::drills;
+    for (folder, hidden, is_silent, named) in [
+        (
+            "files",
+            Some(".half \u{fffd}.pdf.evb-replaced"),
+            false,
+            true,
+        ),
+        ("files", Some(".0123456789abcdef.tmp"), false, true),
+        ("files", None, false, false),
+        // Nothing can tell what is in these. The second one does not hold the start.
+        ("half \u{fffd}", None, false, true),
+        ("files", None, true, true),
     ] {
         let copy = Copy::new();
         let dir = copy.document("book");
@@ -1101,7 +1108,10 @@ fn a_hidden_file_of_an_interrupted_save_to_an_unknown_place_is_named_once() {
         });
         let text = String::from_utf8(manifest::encode_bytes(&manifest)).unwrap();
         fs::write(&original, text.replace('\u{fffd}', r"\ud83d")).unwrap();
+        let drive = is_silent.then(|| drills::Dead::new(&files));
         assert!(copy.start().unwrap().0.is_empty());
+        drop(drive);
+        drills::next_start(&files);
         // Nothing of the document is left when the reader is told.
         let store = Store {
             root: copy.root.clone(),
@@ -1585,7 +1595,8 @@ fn an_unreadable_folder_of_the_store_is_kept_beside_it_and_returns() {
         fs::create_dir(&place).unwrap();
         fs::write(place.join(".DS_Store"), b"new").unwrap();
         copy.start().unwrap();
-        assert!(left_out::untold(&copy.root).is_empty());
+        // It is told at every start until it can be read.
+        assert_eq!(told_folders(&copy), notices);
         mode(&copy.root.join(&aside), 0o755);
         let (refused, _) = copy.start().unwrap();
         assert!(!copy.root.join(&aside).exists());

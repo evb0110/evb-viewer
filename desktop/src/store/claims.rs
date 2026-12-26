@@ -5,16 +5,21 @@
 //! next owner away from the user's file until the call has ended. The next start opens the document from its
 //! private copy, but it neither settles the interrupted Save nor writes to that file while the claim is held.
 //!
-//! A claim is two files beside the store: a list of the names, and a lock that the system gives back when
+//! A claim is two files beside the store: a list of the places, and a lock that the system gives back when
 //! the last thread of the process is gone. The list is whole before the lock is taken, and the lock is
 //! taken before anything of the user changes. Only the owner of the store makes claims (`gate`), so whoever
-//! starts sees all of those before it. Within one process `lease` does the same without files.
-use super::{fsio, gate};
+//! starts sees all of those before it. Whoever takes the work of another profile over reads its claims too
+//! (`join`). Within one process `lease` does the same without files.
+//!
+//! Where no claim can be made the Save goes on, because it can be the reader's only way out. Then nothing would
+//! tell the next start of it, so this process keeps the store until the Save has ended.
+use super::{fsio, gate, place::Place};
 use std::{
     collections::BTreeSet,
     fs::{self, File, OpenOptions, TryLockError},
     io,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 pub(crate) const FOLDER: &str = "native-save-claims";
@@ -24,11 +29,13 @@ const NAMES: &str = "json";
 struct Earlier {
     lock: PathBuf,
     /// None where the list cannot be read: it could name any file.
-    names: Option<BTreeSet<String>>,
+    places: Option<Vec<Place>>,
 }
 
 struct Claims {
     dir: PathBuf,
+    /// Its claims are not known yet, and the next start may not be able to read any of this one either.
+    is_unread: bool,
     /// Those of processes that have given the store away and are not gone yet.
     earlier: Vec<Earlier>,
 }
@@ -57,39 +64,86 @@ fn with<T>(work: impl FnOnce(&mut Option<Claims>) -> T) -> T {
 }
 
 /// Reads the claims beside the store in `namespace` and makes those of this process there. For the owner of
-/// the store, before it settles or writes anything. A folder that cannot be read stops no start: there are no
-/// claims then.
+/// the store, before it settles or writes anything. A folder that cannot be read stops no start: it is tried
+/// again at each Save.
 pub(crate) fn begin(namespace: &Path) {
-    let read = read(namespace.join(FOLDER));
-    let read = read.inspect_err(|error| {
-        stderr_line!("evb-viewer-next: the claims of earlier Saves cannot be read: {error}");
-    });
-    with(|claims| *claims = read.ok());
+    let mut claims = Claims {
+        dir: namespace.join(FOLDER),
+        is_unread: true,
+        earlier: Vec::new(),
+    };
+    claims.read_own();
+    with(|current| *current = Some(claims));
 }
 
-fn read(dir: PathBuf) -> io::Result<Claims> {
-    fsio::assert_no_symlink(&dir)?;
-    let mut earlier = Vec::new();
-    let mut held = BTreeSet::new();
-    let files = fsio::list(&dir)?;
-    for name in files.iter().filter(|name| is(name, LOCK)) {
-        let lock = dir.join(name);
-        if is_held(&lock) {
-            let names = fs::read(lock.with_extension(NAMES)).ok();
-            let names = names.and_then(|names| serde_json::from_slice(&names).ok());
-            held.insert(lock.with_extension(NAMES));
-            earlier.push(Earlier { lock, names });
-        } else {
-            let _ = fsio::remove(&lock);
+/// Adds the claims of the processes that used `profile`, whose work this one takes over. Only reads there.
+pub(crate) fn join(profile: &Path) {
+    let found = earlier_in(&profile.join(FOLDER)).inspect_err(|error| {
+        stderr_line!("evb-viewer-next: the claims in another profile cannot be read: {error}");
+    });
+    with(|claims| {
+        if let (Some(claims), Ok(found)) = (claims, found) {
+            claims.earlier.extend(found);
+        }
+    });
+}
+
+/// A joined profile has another name now.
+pub(crate) fn follow(from: &Path, to: &Path) {
+    with(|claims| {
+        for claim in claims.iter_mut().flat_map(|claims| &mut claims.earlier) {
+            if let Ok(rest) = claim.lock.strip_prefix(from) {
+                claim.lock = to.join(rest);
+            }
+        }
+    });
+}
+
+impl Claims {
+    fn read_own(&mut self) {
+        if !self.is_unread {
+            return;
+        }
+        match earlier_in(&self.dir) {
+            Ok(found) => {
+                sweep(&self.dir, &found);
+                self.earlier.extend(found);
+                self.is_unread = false;
+            }
+            Err(error) => {
+                stderr_line!("evb-viewer-next: the claims of earlier Saves cannot be read: {error}")
+            }
         }
     }
-    for name in files.iter().filter(|name| !is(name, LOCK)) {
-        let list = dir.join(name);
-        if !held.contains(&list) {
-            let _ = fsio::remove(&list);
+}
+
+fn earlier_in(dir: &Path) -> io::Result<Vec<Earlier>> {
+    fsio::assert_no_symlink(dir)?;
+    let locks = fsio::list(dir)?.into_iter().filter(|name| is(name, LOCK));
+    let held = locks
+        .map(|name| dir.join(name))
+        .filter(|lock| is_held(lock));
+    Ok(held
+        .map(|lock| {
+            let places = fs::read(lock.with_extension(NAMES)).ok();
+            let places = places.and_then(|places| serde_json::from_slice(&places).ok());
+            Earlier { lock, places }
+        })
+        .collect())
+}
+
+/// Removes what processes that are gone left in our own folder.
+fn sweep(dir: &Path, held: &[Earlier]) {
+    let held: BTreeSet<_> = held
+        .iter()
+        .flat_map(|claim| [claim.lock.clone(), claim.lock.with_extension(NAMES)])
+        .collect();
+    for name in fsio::list(dir).unwrap_or_default() {
+        let file = dir.join(name);
+        if !held.contains(&file) {
+            let _ = fsio::remove(&file);
         }
     }
-    Ok(Claims { dir, earlier })
 }
 
 fn is(name: &str, extension: &str) -> bool {
@@ -116,63 +170,113 @@ fn is_held(lock: &Path) -> bool {
     }
 }
 
-/// Whether a process before this one can still change a file of one of `names`.
-pub(super) fn is_left(names: &BTreeSet<String>) -> bool {
+/// Whether a process before this one can still change one of `places`.
+pub(super) fn is_left(places: &[Place]) -> bool {
     with(|claims| {
         let Some(claims) = claims else {
             return false;
         };
+        claims.read_own();
         claims.earlier.retain(|claim| is_held(&claim.lock));
-        claims
-            .earlier
-            .iter()
-            .any(|claim| (claim.names.as_ref()).is_none_or(|its| !its.is_disjoint(names)))
+        claims.earlier.iter().any(|claim| {
+            (claim.places.as_ref()).is_none_or(|its| {
+                its.iter()
+                    .any(|its| places.iter().any(|place| its.may_be(place)))
+            })
+        })
     })
 }
 
+/// How many Saves are under way that the next start would not know of.
+static UNPROTECTED: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn has_unprotected() -> bool {
+    UNPROTECTED.load(Ordering::SeqCst) > 0
+}
+
 /// Held until this is dropped or the process is gone.
-pub(super) struct Claim {
+pub(super) enum Claim {
+    Held(#[allow(dead_code, reason = "held, never read")] Files),
+    Unprotected(#[allow(dead_code, reason = "held, never read")] Unprotected),
+}
+
+pub(super) struct Unprotected;
+
+impl Unprotected {
+    fn new() -> Self {
+        UNPROTECTED.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for Unprotected {
+    fn drop(&mut self) {
+        UNPROTECTED.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub(super) struct Files {
     lock: PathBuf,
     file: File,
 }
 
-/// None in a session without a store of its own, and where the claim cannot be written: it guards against a
-/// call that hangs beyond the exit, which is rare, and a Save to another disk can be the reader's only way out.
-/// Fails only once the store is given away.
-pub(super) fn take(names: &BTreeSet<String>) -> io::Result<Option<Claim>> {
-    let Some(dir) = with(|claims| claims.as_ref().map(|claims| claims.dir.clone())) else {
+/// None in a session without a store of its own. Fails only once the store is given away.
+pub(super) fn take(places: &[Place]) -> io::Result<Option<Claim>> {
+    let own = with(|claims| {
+        let claims = claims.as_mut()?;
+        claims.read_own();
+        Some((claims.dir.clone(), claims.is_unread))
+    });
+    let Some((dir, is_unread)) = own else {
         return Ok(None);
     };
+    // The exit counts the unprotected ones after this gate is closed and has drained.
     let _write = gate::write()?;
-    let claim = make(&dir, names).inspect_err(|error| {
-        stderr_line!("evb-viewer-next: a Save goes on without its claim: {error}");
-    });
-    Ok(claim.ok())
+    let made = if is_unread {
+        Err(fsio::invalid("its folder cannot be read"))
+    } else {
+        make(&dir, places)
+    };
+    Ok(Some(match made {
+        Ok(files) => Claim::Held(files),
+        Err(error) => {
+            stderr_line!("evb-viewer-next: a Save goes on without its claim: {error}");
+            Claim::Unprotected(Unprotected::new())
+        }
+    }))
 }
 
 /// Leaves nothing behind when it fails.
-fn make(dir: &Path, names: &BTreeSet<String>) -> io::Result<Claim> {
+fn make(dir: &Path, places: &[Place]) -> io::Result<Files> {
     fsio::ensure_dir(dir)?;
     let lock = dir.join(format!("{}.{LOCK}", fsio::random_hex(16)));
     // Another process reads it while this one lives, so it need not be on the disk for good.
-    let file = fs::write(lock.with_extension(NAMES), serde_json::to_vec(names)?)
+    let file = fs::write(lock.with_extension(NAMES), serde_json::to_vec(places)?)
         .and_then(|()| OpenOptions::new().write(true).create_new(true).open(&lock))
         .inspect_err(|_| {
             let _ = fs::remove_file(lock.with_extension(NAMES));
         })?;
-    let claim = Claim { lock, file };
-    match claim.file.try_lock() {
-        Ok(()) => Ok(claim),
-        Err(TryLockError::Error(error)) if error.kind() == io::ErrorKind::Unsupported => Ok(claim),
-        Err(error) => Err(error.into()),
-    }
+    let files = Files { lock, file };
+    // Without a lock the next start would take it for one that is gone.
+    files.file.try_lock()?;
+    Ok(files)
 }
 
-impl Drop for Claim {
+impl Drop for Files {
     /// The names are random, so nobody else has files of them, also after the store has another owner.
     fn drop(&mut self) {
         let _ = self.file.unlock();
         let _ = fs::remove_file(&self.lock);
         let _ = fs::remove_file(self.lock.with_extension(NAMES));
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// As another process leaves it, which can still change `file`. Until it is dropped.
+    pub(crate) fn left(profile: &Path, file: &Path) -> impl Drop + use<> {
+        make(&profile.join(FOLDER), &[Place::of(file)]).unwrap()
     }
 }

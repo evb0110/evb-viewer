@@ -4,7 +4,7 @@
 //! then no document opens and no window draws. Here each piece of work has a thread of its own, and their
 //! number is limited. What waits in one folder never takes the places of another one: a folder cannot
 //! have all of them, and work that takes long gives its place up while it goes on.
-mod volume;
+pub(crate) mod volume;
 
 use crate::store::gate;
 use futures::{FutureExt as _, channel::oneshot};

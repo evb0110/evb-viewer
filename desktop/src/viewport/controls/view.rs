@@ -2247,7 +2247,13 @@ impl Viewer {
         }
 
         if self.save_hangs(cx) {
-            let notice = text(cx, "errors.save.takesLong").replace("{fileName}", &self.title(cx));
+            // Without a claim the next start has to wait for this Save too.
+            let key = if crate::store::claims::has_unprotected() {
+                "errors.save.takesLongAndHoldsApp"
+            } else {
+                "errors.save.takesLong"
+            };
+            let notice = text(cx, key).replace("{fileName}", &self.title(cx));
             let id = format!("viewer-long-save-{tab_id}");
             let item = ToastItem::new(id, ToastTone::Warning, notice);
             items.push(item.lifetime(ToastLifetime::Persistent).dismissible(false));

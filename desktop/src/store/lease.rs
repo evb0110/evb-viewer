@@ -7,15 +7,15 @@
 //! view session, a print job, a transfer) until it is released: a change that stops naming the file retires
 //! it only once no lease holds it.
 
-use super::{claims, reach};
+use super::{claims, place::Place, reach};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 struct Held {
-    names: BTreeSet<String>,
+    place: Place,
     holder: Arc<reach::Waiter>,
 }
 
@@ -56,7 +56,7 @@ fn folded(path: &Path) -> String {
 }
 
 /// A drive that does not answer cannot resolve a folder any more, so the spelling counts too.
-fn names(destination: &Path) -> BTreeSet<String> {
+pub(super) fn spellings(destination: &Path) -> BTreeSet<String> {
     [folded(destination), lookup_key(destination)].into()
 }
 
@@ -78,7 +78,7 @@ fn held() -> MutexGuard<'static, Vec<Held>> {
 }
 
 /// Waits until no other publish holds `destination`, then holds it until the guard drops. Fails while one
-/// that stayed behind holds it.
+/// that stayed behind holds it, and when another does not let go of it in time: its drive may not answer.
 pub fn lock_destination(destination: &Path) -> io::Result<DestinationLock> {
     lock_destinations([destination])
 }
@@ -92,16 +92,14 @@ pub fn lock_destinations<'a>(
         holder: Arc::new(reach::waiter()),
         claim: None,
     };
-    let mut all = BTreeSet::new();
-    for destination in destinations {
-        let names = names(destination);
-        hold(&names, &lock.holder)?;
-        all.extend(names);
+    let places = Place::all(destinations);
+    for place in &places {
+        hold(place, &lock.holder)?;
     }
-    if claims::is_left(&all) {
+    if claims::is_left(&places) {
         return Err(still_waits());
     }
-    lock.claim = claims::take(&all)?;
+    lock.claim = claims::take(&places)?;
     Ok(lock)
 }
 
@@ -112,23 +110,25 @@ fn still_waits() -> io::Error {
     )
 }
 
-fn hold(names: &BTreeSet<String>, holder: &Arc<reach::Waiter>) -> io::Result<()> {
+fn hold(place: &Place, holder: &Arc<reach::Waiter>) -> io::Result<()> {
+    let since = Instant::now();
     let mut held = held();
-    while let Some(other) = (held.iter())
-        .find(|held| !Arc::ptr_eq(&held.holder, holder) && !held.names.is_disjoint(names))
+    while let Some(other) =
+        (held.iter()).find(|held| !Arc::ptr_eq(&held.holder, holder) && held.place.may_be(place))
     {
-        if other.holder.is_left() {
+        let left = reach::patience().saturating_sub(since.elapsed());
+        if other.holder.is_left() || left.is_zero() {
             return Err(still_waits());
         }
         // Nothing tells when a holder is left behind.
         held = locks()
             .released
-            .wait_timeout(held, Duration::from_secs(1))
+            .wait_timeout(held, left.min(Duration::from_secs(1)))
             .unwrap_or_else(PoisonError::into_inner)
             .0;
     }
     held.push(Held {
-        names: names.clone(),
+        place: place.clone(),
         holder: holder.clone(),
     });
     Ok(())
@@ -136,11 +136,11 @@ fn hold(names: &BTreeSet<String>, holder: &Arc<reach::Waiter>) -> io::Result<()>
 
 /// Whether a step that stayed behind, here or in the process before, can still change the file at `destination`.
 pub fn is_left_locked(destination: &Path) -> bool {
-    let names = names(destination);
+    let place = Place::of(destination);
     held()
         .iter()
-        .any(|held| held.holder.is_left() && !held.names.is_disjoint(&names))
-        || claims::is_left(&names)
+        .any(|held| held.holder.is_left() && held.place.may_be(&place))
+        || claims::is_left(std::slice::from_ref(&place))
 }
 
 #[derive(Default)]
