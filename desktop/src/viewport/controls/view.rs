@@ -2229,6 +2229,67 @@ impl Viewer {
             );
         }
 
+        if let Some(notice) = self.controls.annotation_removed
+            && self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.edits.as_ref())
+                .is_some_and(|edits| edits.generation() == notice.generation && edits.can_undo())
+        {
+            let seq = notice.seq;
+            let undo_viewer = weak.clone();
+            let dismiss_viewer = weak.clone();
+            let expire_viewer = weak.clone();
+            items.push(
+                ToastItem::new(
+                    format!("viewer-annotation-removed-{tab_id}"),
+                    ToastTone::Info,
+                    text(cx, "annotations.removed"),
+                )
+                .revision(seq)
+                .lifetime(ToastLifetime::SavedFile)
+                .action(
+                    ToastAction::new("undo", text(cx, "menu.undo"), move |_, cx| {
+                        let _ = undo_viewer.update(cx, |viewer, cx| {
+                            if viewer
+                                .controls
+                                .annotation_removed
+                                .is_some_and(|n| n.seq == seq)
+                            {
+                                viewer.controls.annotation_removed = None;
+                                viewer.history(false, cx);
+                            }
+                        });
+                    })
+                    .primary(),
+                )
+                .on_dismiss(move |_, cx| {
+                    let _ = dismiss_viewer.update(cx, |viewer, cx| {
+                        if viewer
+                            .controls
+                            .annotation_removed
+                            .is_some_and(|n| n.seq == seq)
+                        {
+                            viewer.controls.annotation_removed = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_expire(move |cx| {
+                    let _ = expire_viewer.update(cx, |viewer, cx| {
+                        if viewer
+                            .controls
+                            .annotation_removed
+                            .is_some_and(|n| n.seq == seq)
+                        {
+                            viewer.controls.annotation_removed = None;
+                            cx.notify();
+                        }
+                    });
+                }),
+            );
+        }
+
         if let Some((reason, detail)) = self.controls.copy_notice.clone() {
             let dismiss_viewer = weak.clone();
             let expire_viewer = weak.clone();

@@ -74,6 +74,9 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &commands::NewTab, cx| {
         session::reopen(cx);
     });
+    cx.on_action(|_: &commands::NewWhiteboard, cx| {
+        session::run_in_window(commands::Action::NewWhiteboard, cx)
+    });
     cx.on_action(|_: &commands::ReopenClosedTab, cx| {
         session::run_in_window(commands::Action::ReopenClosedTab, cx)
     });

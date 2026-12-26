@@ -29,6 +29,16 @@ use gpui::{
 };
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ANNOTATION_REMOVED_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Transient Undo notice emitted after removing an annotation from the list.
+#[derive(Clone, Copy)]
+pub(super) struct AnnotationRemovedNotice {
+    pub(super) seq: u64,
+    pub(super) generation: u64,
+}
 
 #[cfg(test)]
 mod a11y_tests;
@@ -95,6 +105,8 @@ pub(super) enum Choice {
     Bookmark(BookmarkIdentity, BookmarkChoice),
     SelectAllPages,
     InvertPageSelection,
+    /// Toggle "Keep tool on" from the Annotations panel's `"…"` menu.
+    ToggleKeepToolActive,
     /// Copy or save the annotations the list shows.
     TakeOut(TakeOut),
 }
@@ -234,7 +246,7 @@ pub(super) struct Controls {
     /// The view's one anchored menu: the application, tab and page menus (C3).
     menu: Option<(Entity<ui::Menu<Choice>>, gpui::Subscription)>,
     /// The button the open menu belongs to, so a second press on it only closes the menu.
-    menu_trigger: Option<&'static str>,
+    pub(super) menu_trigger: Option<&'static str>,
     /// Focus captured before opening the anchored menu, restored before dispatching OS text actions.
     menu_focus: Option<FocusHandle>,
     /// Set when the document's page set changes while a menu may be open; cleared and closed on
@@ -260,6 +272,8 @@ pub(super) struct Controls {
     task_manager_page: Option<task_manager_page::TaskManagerPage>,
     /// Completion toast state for D49 Make Pages the Same Size.
     equalize_notice: Option<equalize::EqualizeNotice>,
+    /// Transient Undo toast state after deleting an annotation from the list.
+    pub(super) annotation_removed: Option<AnnotationRemovedNotice>,
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
     recent_scroll: gpui::ScrollHandle,
@@ -317,6 +331,7 @@ impl Controls {
             combine_page: None,
             task_manager_page: None,
             equalize_notice: None,
+            annotation_removed: None,
             recent_search: None,
             recent_scroll: gpui::ScrollHandle::new(),
             start_page_shown: false,
@@ -469,6 +484,7 @@ impl Choice {
             Self::Bookmark(_, choice) => choice.name(),
             Self::SelectAllPages => "select-all-pages",
             Self::InvertPageSelection => "invert-page-selection",
+            Self::ToggleKeepToolActive => "annotation-keep-active",
             Self::TakeOut(form) => form.name(),
         }
     }
@@ -634,10 +650,18 @@ impl Viewer {
         self.vacant() && !matches!(self.status, Status::Opening)
     }
 
+    pub(super) fn record_annotation_removed(&mut self, generation: u64) {
+        self.controls.annotation_removed = Some(AnnotationRemovedNotice {
+            seq: ANNOTATION_REMOVED_SEQ.fetch_add(1, Ordering::Relaxed),
+            generation,
+        });
+    }
+
     pub(crate) fn accept(&mut self, opened: Opened, cx: &mut Context<Self>) {
         self.controls.error = None;
         self.controls.copy_notice = None;
         self.controls.copy_task = None;
+        self.controls.annotation_removed = None;
         self.controls.settings_page = None;
         self.controls.combine_page = None;
         self.controls.task_manager_page = None;
@@ -1592,6 +1616,24 @@ impl Viewer {
                 }
                 self.rested = false;
                 cx.notify();
+            }
+            Choice::ToggleKeepToolActive => {
+                if let Some(previous) = previous {
+                    window.focus(&previous, cx);
+                }
+                if self.editor.tool != Some(super::editor::Tool::Note) && !self.keep_every_tool(cx)
+                {
+                    let next = !cx.global::<Settings>().active.annotation_keep_active;
+                    Settings::set_preference(
+                        crate::shell::settings::PreferenceEdit::AnnotationKeepActive(next),
+                        cx,
+                    );
+                    self.record(json!({
+                        "event": "annotation-keep-active",
+                        "enabled": next,
+                    }));
+                    cx.notify();
+                }
             }
             Choice::TakeOut(form) => {
                 if let Some(previous) = previous {
@@ -2569,6 +2611,7 @@ impl Viewer {
                     crate::shell::settings::PreferenceEdit::PenTabletMode(next),
                     cx,
                 );
+                cx.notify();
             }
             Reader(DragMode | TextSelect) => {
                 self.hand = action == Reader(DragMode);

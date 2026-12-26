@@ -20,6 +20,7 @@ use crate::{
     selection::layer::Remark,
     shell::{
         catalog::Strings,
+        commands::Action,
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
@@ -27,8 +28,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Focusable, FontWeight, HighlightStyle, ListAlignment,
-    ListState, Pixels, Role, StrikethroughStyle, StyledText, TextStyleRefinement, UnderlineStyle,
-    canvas, div, list, prelude::*, px, rgba,
+    ListState, MouseDownEvent, Pixels, Role, StrikethroughStyle, StyledText, TextStyleRefinement,
+    UnderlineStyle, canvas, div, list, prelude::*, px, rgba,
 };
 use serde_json::{Value, json};
 use std::{
@@ -98,6 +99,8 @@ pub(super) struct NoteList {
     draft_key: Option<(String, String, Option<[u8; 3]>)>,
     /// The marked words the rows were prepared with.
     words: Option<super::marked_words::Key>,
+    /// Total live annotations (including any uncommitted sticky draft) before filtering.
+    total: usize,
     rows: Rc<Vec<Row>>,
     focuses: RowFocusMap,
     state: ListState,
@@ -586,6 +589,7 @@ impl Viewer {
             return Some((list.rows.clone(), list.focuses.clone(), list.state.clone()));
         }
         let words = sidebar.marked_words.shown();
+        let mut total = 0usize;
         let mut rows: Vec<Row> = edits
             .live()
             .map(|entity| {
@@ -596,6 +600,7 @@ impl Viewer {
                 row
             })
             .chain(live_draft.as_ref().map(|(_, entity)| row(entity, strings)))
+            .inspect(|_| total += 1)
             .filter(|row| matches(row, query, strings.text(row.kind), strings))
             .collect();
         rows.sort_by(compare_rows);
@@ -628,6 +633,7 @@ impl Viewer {
             language,
             draft_key,
             words: sidebar.marked_words.shown_key().copied(),
+            total,
             rows: rows.clone(),
             focuses: focuses.clone(),
             state: state.clone(),
@@ -666,39 +672,116 @@ impl Viewer {
             .collect()
     }
 
-    /// The menu of the list's "Copy or save" button.
-    fn open_take_out_menu(
+    /// Entries for the Annotations panel's single `"…"` menu: mode settings,
+    /// copy/save annotations, and whiteboard page insertion.
+    pub(super) fn annotations_more_entries(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Vec<ui::MenuEntry<Choice>> {
+        let taken_count = self.annotations_to_take_out(cx).len();
+        let filtered = self.tab.sidebar.as_mut().is_some_and(|sidebar| {
+            let filter = sidebar.notes_filter(cx);
+            !filter.read(cx).text(cx).trim().is_empty()
+        });
+        let nothing_to_take = self.exporting()
+            || self.reopening()
+            || self
+                .shared()
+                .is_none_or(|shared| shared.read(cx).importing_annotations())
+            || taken_count == 0;
+        let keeps_every_tool = self.keep_every_tool(cx);
+        let is_whiteboard = self.is_whiteboard(cx);
+        let can_edit = self.editable() && !self.visual_busy_shown(cx);
+        let target = self.document.as_ref().map(|doc| doc.id);
+        let active = &cx.global::<Settings>().active;
+        let strings = active.strings.clone();
+        let keep_active_checked = active.annotation_keep_active || keeps_every_tool;
+        let keep_active_disabled =
+            self.editor.tool == Some(super::editor::Tool::Note) || keeps_every_tool;
+        let pen_tablet_checked = active.pen_tablet_mode;
+        let copy = if filtered {
+            strings.count("annotations.copyShown", taken_count)
+        } else {
+            strings.text("annotations.copyAll").to_owned()
+        };
+
+        let mut entries: Vec<ui::MenuEntry<Choice>> = vec![
+            ui::MenuItem::new(
+                Choice::ToggleKeepToolActive,
+                strings.text("annotations.keepActive"),
+            )
+            .checked(keep_active_checked)
+            .disabled(keep_active_disabled)
+            .into(),
+            ui::MenuItem::new(
+                Choice::Command {
+                    action: Action::PenTabletMode,
+                    target,
+                    pages: None,
+                },
+                strings.text("annotations.penTabletMode"),
+            )
+            .shortcut(Action::PenTabletMode.hint())
+            .checked(pen_tablet_checked)
+            .into(),
+            ui::MenuEntry::Separator,
+            ui::MenuItem::new(Choice::TakeOut(TakeOut::Copy), copy)
+                .disabled(nothing_to_take)
+                .into(),
+            ui::MenuItem::new(
+                Choice::TakeOut(TakeOut::Text),
+                strings.text("annotations.saveAsText"),
+            )
+            .disabled(nothing_to_take)
+            .into(),
+            ui::MenuItem::new(
+                Choice::TakeOut(TakeOut::Word),
+                strings.text("annotations.saveAsWord"),
+            )
+            .disabled(nothing_to_take)
+            .into(),
+        ];
+        if is_whiteboard {
+            entries.push(ui::MenuEntry::Separator);
+            entries.push(
+                ui::MenuItem::new(
+                    Choice::Command {
+                        action: Action::AddWhiteboardPage,
+                        target,
+                        pages: None,
+                    },
+                    strings.text("annotations.addWhiteboardPage"),
+                )
+                .disabled(!can_edit)
+                .into(),
+            );
+        }
+        entries
+    }
+
+    /// Opens the Annotations panel's `"…"` menu under its header button.
+    pub(super) fn open_annotations_more_menu(
         &mut self,
         below: Bounds<Pixels>,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        let count = self.annotations_to_take_out(cx).len();
-        let sidebar = self.tab.sidebar.as_mut();
-        let filtered = sidebar.is_some_and(|sidebar| {
-            let filter = sidebar.notes_filter(cx);
-            !filter.read(cx).text(cx).trim().is_empty()
-        });
-        let strings = cx.global::<Settings>().active.strings.clone();
-        let copy = if filtered {
-            strings.count("annotations.copyShown", count)
-        } else {
-            strings.text("annotations.copyAll").to_owned()
-        };
-        let item = |form, label: String| ui::MenuItem::new(Choice::TakeOut(form), label).into();
-        let entries = vec![
-            item(TakeOut::Copy, copy),
-            item(TakeOut::Text, strings.text("annotations.saveAsText").into()),
-            item(TakeOut::Word, strings.text("annotations.saveAsWord").into()),
-        ];
+        let entries = self.annotations_more_entries(cx);
+        let label = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("annotations.moreOptions")
+            .to_owned();
         self.open_menu(
-            strings.text("annotations.copyOrSave").to_owned(),
+            label,
             entries,
             ui::MenuAnchor::BelowEnd(below),
             tokens::CONTEXT_MENU_PREFERRED_WIDTH,
             window,
             cx,
         );
+        self.controls.menu_trigger = Some("annotations-more");
     }
 
     /// Activates an annotation list row, committing any other open note first.
@@ -774,12 +857,31 @@ impl Viewer {
     }
 
     fn delete_note(&mut self, id: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let before_generation = self
+            .document
+            .as_ref()
+            .and_then(|doc| doc.edits.as_ref())
+            .map(crate::pilot_edit::PilotEdit::generation);
         if self
             .editor
             .sticky_draft()
             .is_some_and(|draft| draft.id() == id)
         {
             self.delete_open_note(window, cx);
+            if let Some(after) = self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.edits.as_ref())
+                .filter(|edits| {
+                    before_generation != Some(edits.generation())
+                        && edits.get(id).is_none()
+                        && edits.can_undo()
+                })
+                .map(crate::pilot_edit::PilotEdit::generation)
+            {
+                self.record_annotation_removed(after);
+                cx.notify();
+            }
             return;
         }
         let neighbor_id = self
@@ -812,6 +914,16 @@ impl Viewer {
             .is_some_and(|edits| edits.get(id).is_some())
         {
             return;
+        }
+        if let Some(after) = self
+            .document
+            .as_ref()
+            .and_then(|doc| doc.edits.as_ref())
+            .filter(|edits| before_generation != Some(edits.generation()) && edits.can_undo())
+            .map(crate::pilot_edit::PilotEdit::generation)
+        {
+            self.record_annotation_removed(after);
+            cx.notify();
         }
         if row_had_focus {
             if let Some(next_id) = neighbor_id {
@@ -862,17 +974,21 @@ impl Viewer {
         self.read_marked_words(cx);
         let rows = self.note_rows(&normalized_query, cx);
         let count = rows.as_ref().map_or(0, |(rows, _, _)| rows.len());
+        let total = self
+            .tab
+            .sidebar
+            .as_ref()
+            .and_then(|sidebar| sidebar.notes.as_ref())
+            .map_or(count, |list| list.total);
         let filtered = !normalized_query.is_empty();
-        let nothing_to_take = self.exporting()
-            || self.reopening()
-            || self
-                .shared()
-                .is_none_or(|shared| shared.read(cx).importing_annotations())
-            || rows
-                .as_ref()
-                .is_none_or(|(rows, _, _)| !rows.iter().any(Row::can_be_taken_out));
-        let take_out_bounds = Rc::new(Cell::new(Bounds::default()));
-        let measured = take_out_bounds.clone();
+        let count_text = if filtered {
+            strings
+                .text("annotations.filteredCount")
+                .replace("{shown}", &count.to_string())
+                .replace("{total}", &total.to_string())
+        } else {
+            format!("({count})")
+        };
         let header = div()
             .flex()
             .flex_none()
@@ -903,38 +1019,14 @@ impl Viewer {
                 h.child(
                     div()
                         .id("notes-count")
-                        .message(Voice::Quiet, format!("({count})"))
+                        .message(Voice::Quiet, count_text.clone())
                         .flex_none()
+                        .whitespace_nowrap()
                         .text_size(px(tokens::TEXT_SIZE_META * scale))
                         .text_color(theme.muted)
-                        .child(format!("({count})")),
+                        .child(count_text),
                 )
-            })
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(
-                        ui::IconButton::new(
-                            "notes-take-out",
-                            "ph:export",
-                            strings.text("annotations.copyOrSave").to_owned(),
-                        )
-                        // As high as the search field: the row takes nothing from the list.
-                        .size(px(tokens::CONTROL_HEIGHT_SM * scale))
-                        .disabled(nothing_to_take)
-                        .on_click(cx.listener(
-                            move |viewer, _, window, cx| {
-                                viewer.open_take_out_menu(take_out_bounds.get(), window, cx);
-                            },
-                        )),
-                    )
-                    .child(
-                        canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
-                            .absolute()
-                            .inset_0(),
-                    ),
-            );
+            });
         let mut panel = div()
             .flex()
             .flex_col()
@@ -1566,7 +1658,7 @@ impl Viewer {
         summary: Option<String>,
         theme: Theme,
         strings: &Strings,
-        cx: &gpui::App,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let title_key = match panel {
             Panel::Pages => "sidebar.pages",
@@ -1575,6 +1667,45 @@ impl Viewer {
             Panel::Search => "sidebar.search",
         };
         let scale = cx.global::<Settings>().active.scale();
+        let annotations_more = (panel == Panel::Annotations).then(|| {
+            let more_bounds = Rc::new(Cell::new(Bounds::default()));
+            let measured = more_bounds.clone();
+            let trigger_bounds = more_bounds.clone();
+            let more_open = self.menu_opened_by("annotations-more", cx);
+            let viewer_open = cx.entity().downgrade();
+            ui::menu::switch_on_press(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(
+                        ui::IconButton::new(
+                            "annotations-more",
+                            "ph:dots-three",
+                            strings.text("annotations.moreOptions").to_owned(),
+                        )
+                        .size(px(tokens::CONTROL_HEIGHT_SM * scale))
+                        .open(more_open)
+                        .on_click(cx.listener(
+                            move |viewer, _, window, cx| {
+                                viewer.open_annotations_more_menu(more_bounds.get(), window, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
+                            .absolute()
+                            .inset_0(),
+                    ),
+                move |cx| {
+                    viewer_open.upgrade().is_some_and(|viewer| {
+                        viewer.read(cx).menu_opened_by("annotations-more", cx)
+                    })
+                },
+                cx.listener(move |viewer, _: &MouseDownEvent, window, cx| {
+                    viewer.open_annotations_more_menu(trigger_bounds.get(), window, cx);
+                }),
+            )
+        });
         div()
             .id("sidebar-header")
             .flex()
@@ -1600,6 +1731,7 @@ impl Viewer {
                     .truncate()
                     .child(strings.text(title_key).to_owned()),
             )
+            .when_some(annotations_more, |d, button| d.child(button))
             .when_some(summary.filter(|s| !s.is_empty()), |d, summary| {
                 d.child(
                     div()
@@ -2374,7 +2506,7 @@ mod tests {
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             let tree = window.debug_a11y_tree_json().unwrap();
-            assert!(tree.contains("(1)") && tree.contains("Page 1 · Rectangle · Stroke 0 pt"));
+            assert!(tree.contains("1 of 1") && tree.contains("Page 1 · Rectangle · Stroke 0 pt"));
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2405,7 +2537,7 @@ mod tests {
                 window.focus(&field.focus_handle(cx), cx);
             })
         });
-        for (query, count) in [("", "(2)"), ("Al", "(1)"), ("x", "(0)")] {
+        for (query, count) in [("", "(2)"), ("Al", "1 of 2"), ("x", "0 of 2")] {
             if !query.is_empty() {
                 cx.simulate_input(query);
             }
@@ -2421,7 +2553,7 @@ mod tests {
                             .text("annotations.searchAnnotations")
                     )
                 );
-                assert!(tree.contains(count), "missing {count}");
+                assert!(tree.contains(count), "missing {count} in {tree}");
             });
         }
         let _ = std::fs::remove_dir_all(dir);
@@ -2886,6 +3018,175 @@ mod tests {
             frames[0][0] && frames.last().unwrap()[0],
             "expected Comments filter control present across every frame: {frames:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn deleting_from_annotation_list_offers_undo_toast_and_restores_annotation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("delete-undo-toast", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let mut locked = entity("locked", 0, Kind::Note, json!({"contents": "Locked"}));
+                locked.fields.insert("readOnly".into(), json!(true));
+                edits
+                    .import(
+                        vec![
+                            entity("alpha", 0, Kind::Note, json!({"contents": "Alpha"})),
+                            entity("beta", 0, Kind::Note, json!({"contents": "Beta"})),
+                            locked,
+                        ],
+                        "rev-1",
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let removed_toast = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                view.read(cx)
+                    .collect_toasts("tab-1", &view, cx)
+                    .into_iter()
+                    .find(|t| t.id.as_ref() == "viewer-annotation-removed-tab-1")
+            })
+        };
+
+        assert!(removed_toast(cx).is_none());
+
+        // Deleting an annotation from the list emits "Annotation removed" with an Undo action.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.delete_note("alpha", window, cx));
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let edits = view
+                .read(cx)
+                .document
+                .as_ref()
+                .unwrap()
+                .edits
+                .as_ref()
+                .unwrap();
+            assert!(edits.get("alpha").is_none(), "alpha should be deleted");
+        });
+        let toast = removed_toast(cx).expect("Undo toast emitted after list deletion");
+        assert_eq!(toast.title.as_ref(), "Annotation removed");
+        assert_eq!(toast.tone, crate::ui::ToastTone::Info);
+        assert_eq!(toast.actions.len(), 1);
+        assert_eq!(toast.actions[0].label.as_ref(), "Undo");
+        let first_rev = toast.revision;
+
+        // Clicking Undo restores the annotation and clears the toast.
+        let undo_click = toast.actions[0].on_click.clone();
+        cx.update(|window, cx| undo_click(window, cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let edits = view
+                .read(cx)
+                .document
+                .as_ref()
+                .unwrap()
+                .edits
+                .as_ref()
+                .unwrap();
+            assert!(edits.get("alpha").is_some(), "Undo must restore alpha");
+        });
+        assert!(
+            removed_toast(cx).is_none(),
+            "toast must clear after clicking Undo"
+        );
+
+        // Two consecutive deletions bump the revision; a later unrelated edit suppresses the stale Undo toast.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.delete_note("alpha", window, cx));
+        });
+        let second_rev = removed_toast(cx).expect("second toast").revision;
+        assert!(second_rev > first_rev);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.delete_note("beta", window, cx));
+        });
+        let third_rev = removed_toast(cx).expect("third toast").revision;
+        assert!(third_rev > second_rev);
+
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .create(Kind::Note, 0, json!({"contents": "Fresh"}))
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+            });
+        });
+        assert!(
+            removed_toast(cx).is_none(),
+            "a newer edit must suppress the previous removal Undo toast"
+        );
+
+        // Attempting to delete a read-only annotation does not emit an Undo toast.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.delete_note("locked", window, cx));
+        });
+        assert!(
+            removed_toast(cx).is_none(),
+            "failed delete of read-only annotation must not emit Undo toast"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn filtered_search_shows_shown_of_total_for_many_annotations(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("filter-3-of-40", cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                let (_, mut edits) = v.edit_snapshot().unwrap();
+                let notes: Vec<Entity> = (0..40)
+                    .map(|i| {
+                        let contents = if i < 3 {
+                            format!("Target item {i}")
+                        } else {
+                            format!("Other item {i}")
+                        };
+                        entity(
+                            &format!("n-{i}"),
+                            0,
+                            Kind::Note,
+                            json!({"contents": contents}),
+                        )
+                    })
+                    .collect();
+                edits.import(notes, "rev-1").unwrap();
+                v.commit_edits(edits, cx);
+                v.toggle_sidebar(window, cx);
+                v.show_sidebar_panel(Panel::Annotations, window, cx);
+                let field = v
+                    .tab
+                    .sidebar
+                    .as_mut()
+                    .unwrap()
+                    .notes_filter(cx)
+                    .read(cx)
+                    .field()
+                    .clone();
+                window.focus(&field.focus_handle(cx), cx);
+            });
+        });
+        cx.simulate_input("Target");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains("3 of 40"), "expected '3 of 40' in {tree}");
+            assert!(!tree.contains("(3)"), "must not show '(3)' while filtering");
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 }

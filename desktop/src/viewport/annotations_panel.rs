@@ -1,5 +1,5 @@
-//! The Annotations sidebar panel (`PdfAnnotationsPanel.vue`): tool grid,
-//! Keep active / Pen tablet mode / whiteboard actions above Track A's
+//! The Annotations sidebar panel (`PdfAnnotationsPanel.vue`): three stacked
+//! parts — tools (with active-mode chips only when a mode is on), the
 //! `Viewer::notes_element(cx)` list, and the inline style inspector below it.
 //!
 //! All style calculations, steppers, sliders, colour pickers, and numeric
@@ -11,14 +11,12 @@ use super::{
     styles::{
         Controls, DRAW_PRESETS, Property, Stepper, TURN_LEFT, TURN_RIGHT, Target, draw_preset,
     },
-    tab::TabEvent,
 };
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::ui::swatch;
 use crate::{
     shell::{
-        commands::{Action, Origin},
         settings::{PreferenceEdit, Settings},
         theme::{KeyboardControl, Theme},
     },
@@ -203,8 +201,7 @@ impl Viewer {
         let scale = active.scale();
         let labels = active.strings.clone();
 
-        let tools =
-            self.annotations_tools_section(sidebar_width, scale, theme, palette, &labels, cx);
+        let tools = self.annotations_tools_section(sidebar_width, scale, theme, &labels, cx);
         let list = self.notes_element(cx);
         let inspector = self.annotations_inspector_section(
             sidebar_width,
@@ -247,7 +244,6 @@ impl Viewer {
         sidebar_width: f32,
         scale: f32,
         theme: Theme,
-        palette: tokens::Palette,
         labels: &crate::shell::catalog::Strings,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -257,7 +253,6 @@ impl Viewer {
         let cols: usize = if inner_width <= 192.0 * scale { 4 } else { 6 };
         let visual_busy = self.visual_busy_shown(cx);
         let can_annotate = self.can_annotate() && !visual_busy;
-        let can_edit = self.editable() && !visual_busy;
         let current_tool = self.editor.tool;
         // Measured from `PdfAnnotationToolbar.vue`: width 100% of column, height --app-control-height-md (36 px),
         // icon --app-space-14xl (17.6 px), gap --app-space-sm (4 px).
@@ -337,88 +332,59 @@ impl Viewer {
             .children(rows);
 
         let keeps_every_tool = self.keep_every_tool(cx);
-        let keep_active_checked = active.annotation_keep_active || keeps_every_tool;
-        let keep_active_disabled = current_tool == Some(Tool::Note) || keeps_every_tool;
-        let keep_active_next = !active.annotation_keep_active;
-        let keep_active_row = self.panel_checkbox(
-            "annotation-keep-active",
-            labels.text("annotations.keepActive").to_owned(),
-            None,
-            keep_active_checked,
-            keep_active_disabled,
-            scale,
-            theme,
-            palette,
-            cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                if !keep_active_disabled {
-                    Settings::set_preference(
-                        PreferenceEdit::AnnotationKeepActive(keep_active_next),
-                        cx,
-                    );
-                    viewer.record(json!({
-                        "event": "annotation-keep-active",
-                        "enabled": keep_active_next,
-                    }));
-                    cx.notify();
-                }
-            }),
-        );
-
-        let pen_tablet_checked = active.pen_tablet_mode;
-        let pen_tablet_next = !pen_tablet_checked;
-        let pen_tablet_row = self.panel_checkbox(
-            "annotation-pen-tablet-mode",
-            labels.text("annotations.penTabletMode").to_owned(),
-            Some(
-                labels
-                    .text("annotations.penTabletModeDescription")
-                    .to_owned(),
-            ),
-            pen_tablet_checked,
-            false,
-            scale,
-            theme,
-            palette,
-            cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                Settings::set_preference(PreferenceEdit::PenTabletMode(pen_tablet_next), cx);
-                viewer.record(json!({
-                    "event": "pen-tablet-mode",
-                    "enabled": pen_tablet_next,
-                }));
-                cx.notify();
-            }),
-        );
-
-        let mut whiteboard_actions = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(tokens::SPACE_XS * scale))
-            .ml(px(-tokens::SPACE_SM * scale));
-        whiteboard_actions = whiteboard_actions.child(self.panel_action_button(
-            "annotation-new-whiteboard",
-            "ph:chalkboard-simple",
-            labels.text("menu.newWhiteboard").to_owned(),
-            false,
-            scale,
-            theme,
-            cx.listener(|_, _: &ClickEvent, _, cx| {
-                cx.emit(TabEvent::Workspace(Action::NewWhiteboard));
-            }),
-        ));
-        if self.is_whiteboard(cx) {
-            whiteboard_actions = whiteboard_actions.child(self.panel_action_button(
-                "annotation-whiteboard-add-page",
-                "ph:plus",
-                labels.text("annotations.addWhiteboardPage").to_owned(),
-                !can_edit,
-                scale,
-                theme,
-                cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                    viewer.run_action(Action::AddWhiteboardPage, Origin::Toolbar, window, cx);
-                }),
-            ));
-        }
+        let show_keep_active = active.annotation_keep_active && !keeps_every_tool;
+        let show_pen_tablet = active.pen_tablet_mode;
+        let active_modes = (show_keep_active || show_pen_tablet).then(|| {
+            let mut chips = div()
+                .debug_selector(|| "annotations-active-modes".into())
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tokens::SPACE_XS * scale));
+            if show_keep_active {
+                let mode_label = labels.text("annotations.keepActive").to_owned();
+                let turn_off = labels
+                    .text("annotations.turnOffMode")
+                    .replace("{mode}", &mode_label);
+                chips = chips.child(self.active_mode_chip(
+                    "annotation-active-keep-tool",
+                    mode_label,
+                    turn_off,
+                    scale,
+                    theme,
+                    cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        Settings::set_preference(PreferenceEdit::AnnotationKeepActive(false), cx);
+                        viewer.record(json!({
+                            "event": "annotation-keep-active",
+                            "enabled": false,
+                        }));
+                        cx.notify();
+                    }),
+                ));
+            }
+            if show_pen_tablet {
+                let mode_label = labels.text("annotations.penTabletMode").to_owned();
+                let turn_off = labels
+                    .text("annotations.turnOffMode")
+                    .replace("{mode}", &mode_label);
+                chips = chips.child(self.active_mode_chip(
+                    "annotation-active-pen-tablet",
+                    mode_label,
+                    turn_off,
+                    scale,
+                    theme,
+                    cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        Settings::set_preference(PreferenceEdit::PenTabletMode(false), cx);
+                        viewer.record(json!({
+                            "event": "pen-tablet-mode",
+                            "enabled": false,
+                        }));
+                        cx.notify();
+                    }),
+                ));
+            }
+            chips
+        });
 
         div()
             .debug_selector(|| "annotations-tools".into())
@@ -428,141 +394,49 @@ impl Viewer {
             .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
             .pb(px(tokens::SPACE_SM * scale))
             .child(tool_grid)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .px(px(tokens::SIDEBAR_CONTENT_PADDING * scale))
-                    .child(keep_active_row)
-                    .child(pen_tablet_row)
-                    .child(whiteboard_actions),
-            )
+            .children(active_modes)
             .into_any_element()
     }
 
-    #[expect(clippy::too_many_arguments)]
-    fn panel_checkbox(
+    fn active_mode_chip(
         &self,
         id: &'static str,
         label: String,
-        tooltip_text: Option<String>,
-        checked: bool,
-        disabled: bool,
-        scale: f32,
-        theme: Theme,
-        palette: tokens::Palette,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
-    ) -> AnyElement {
-        let box_size = px(tokens::ICON_SIZE_XS * scale);
-        let check_size = px(tokens::CONTROL_ICON_XS * scale);
-        let unchecked_border: Hsla = gpui::rgba(palette.border_accented).into();
-        div()
-            .id(id)
-            .role(Role::CheckBox)
-            .aria_label(label.clone())
-            .aria_selected(checked)
-            .aria_toggled(if checked {
-                accesskit::Toggled::True
-            } else {
-                accesskit::Toggled::False
-            })
-            .when_some(tooltip_text, |el, tip| el.app_tooltip(tip, ""))
-            .flex()
-            .items_center()
-            .gap(px(tokens::SPACE_3XL * scale))
-            .min_w_0()
-            .min_h(px(tokens::CONTROL_ICON_SM * scale))
-            .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
-            .rounded_sm()
-            .text_size(px(tokens::SIDEBAR_ROW_FONT_SIZE * scale))
-            .font_weight(FontWeight::MEDIUM)
-            .when(!disabled, |el| {
-                el.keyboard_control(theme)
-                    .text_color(theme.text)
-                    .control_states(theme.bar, false)
-            })
-            .when(disabled, |el| {
-                el.opacity(0.5)
-                    .text_color(theme.muted)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
-            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                window.prevent_default()
-            })
-            .on_click(on_click)
-            .child(
-                div()
-                    .flex_none()
-                    .size(box_size)
-                    .rounded(px(tokens::RADIUS_XS * scale))
-                    .border_1()
-                    .border_color(if checked {
-                        theme.primary
-                    } else {
-                        unchecked_border
-                    })
-                    .when(checked, |b| b.bg(theme.primary))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(checked, |b| {
-                        b.child(
-                            svg()
-                                .path("ph:check")
-                                .size(check_size)
-                                .text_color(crate::ui::contrast::on_fill(theme.page)),
-                        )
-                    }),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(label))
-            .into_any_element()
-    }
-
-    #[expect(clippy::too_many_arguments)]
-    fn panel_action_button(
-        &self,
-        id: &'static str,
-        icon: &'static str,
-        label: String,
-        disabled: bool,
+        turn_off_label: String,
         scale: f32,
         theme: Theme,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
     ) -> AnyElement {
         div()
             .id(id)
+            .debug_selector(move || id.into())
             .role(Role::Button)
-            .aria_label(label.clone())
+            .keyboard_control(theme)
+            .aria_label(turn_off_label.clone())
+            .app_tooltip(turn_off_label, "")
             .flex()
             .items_center()
-            .gap(px(tokens::SPACE_SM * scale))
-            .px(px(tokens::SPACE_3XL * scale))
+            .gap(px(tokens::SPACE_XS * scale))
+            .max_w_full()
             .h(px(tokens::CONTROL_HEIGHT_XS * scale))
+            .px(px(tokens::SPACE_SM * scale))
             .rounded(px(tokens::CONTROL_RADIUS * scale))
-            .text_size(px(tokens::FONT_SIZE_XS * scale))
-            .font_weight(FontWeight::MEDIUM)
-            .when(!disabled, |el| {
-                el.keyboard_control(theme)
-                    .text_color(theme.text)
-                    .control_states(theme.bar, false)
-            })
-            .when(disabled, |el| {
-                el.opacity(0.45)
-                    .text_color(theme.muted)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
+            .text_size(px(tokens::TEXT_SIZE_META * scale))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.bar.on_ink)
+            .control_states(theme.bar, true)
             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                 window.prevent_default()
             })
             .on_click(on_click)
+            .child(div().min_w_0().truncate().child(label))
             .child(
                 svg()
-                    .path(icon)
+                    .path("ph:x")
                     .flex_none()
-                    .size(px(tokens::ICON_SIZE_SM * scale))
-                    .text_color(if disabled { theme.muted } else { theme.text }),
+                    .size(px(tokens::CONTROL_ICON_XS * scale))
+                    .text_color(theme.bar.on_ink),
             )
-            .child(label)
             .into_any_element()
     }
 
@@ -722,26 +596,20 @@ impl Viewer {
         if controls.has_color {
             let current = self.current_color(cx).map(str::to_owned);
             let color_prefix = labels.text("annotationProperties.color").to_owned();
-            // Measured from `PdfAnnotationStyleEditor.vue`:
-            // 10 rounded-square cells (`--app-annotation-color-control-size` = 24 px max),
-            // `gap: --app-space-xs` (3.2 px); below `14.5rem` (232 px) wraps at fixed 24 px with 4 px gap.
+            // Swatches stay at least 24×24 (scaled); narrow panels show two balanced rows of 5.
             let inspector_inner =
                 (sidebar_width - 2.0 * tokens::SIDEBAR_CONTENT_PADDING * scale).max(0.0);
-            let narrow = inspector_inner <= 232.0 * scale;
-            let swatch_gap = if narrow {
+            let swatch_size = tokens::ANNOTATION_COLOR_CONTROL_SIZE * scale;
+            let single_row_gap = tokens::SPACE_XS * scale;
+            let two_rows = inspector_inner < 10.0 * swatch_size + 9.0 * single_row_gap;
+            let swatch_gap = if two_rows {
                 tokens::SPACE_SM * scale
             } else {
-                tokens::SPACE_XS * scale
-            };
-            let swatch_size = if narrow {
-                tokens::ANNOTATION_COLOR_CONTROL_SIZE * scale
-            } else {
-                ((inspector_inner - 9.0 * swatch_gap) / 10.0)
-                    .clamp(18.0 * scale, tokens::ANNOTATION_COLOR_CONTROL_SIZE * scale)
+                single_row_gap
             };
             let swatch_radius = tokens::CONTROL_RADIUS * scale;
-            let mut swatch_row = div().flex().flex_wrap().items_center().gap(px(swatch_gap));
-            for color in SWATCHES {
+            let mut swatch_cells: Vec<AnyElement> = Vec::with_capacity(SWATCHES.len() + 1);
+            for (index, color) in SWATCHES.iter().copied().enumerate() {
                 let rgb = u32::from_str_radix(&color[1..], 16).unwrap_or_default();
                 let picked = current
                     .as_deref()
@@ -750,8 +618,11 @@ impl Viewer {
                 let id = SharedString::from(format!("panel-swatch-{color}"));
                 let fill = Some(gpui::rgb(rgb).into());
                 let swatch_el = swatch::swatch(id, fill, picked, px(swatch_size), theme)
-                    .when(color == SWATCHES[0], |el| {
+                    .when(index == 0, |el| {
                         el.debug_selector(|| "panel-swatch-first".into())
+                    })
+                    .when(index == 5, |el| {
+                        el.debug_selector(|| "panel-swatch-sixth".into())
                     })
                     .role(Role::Button)
                     .focusable()
@@ -766,7 +637,7 @@ impl Viewer {
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                         viewer.pick_color(color, cx);
                     }));
-                swatch_row = swatch_row.child(swatch_el);
+                swatch_cells.push(swatch_el.into_any_element());
             }
             // Reserved 10th cell: when the active colour is outside the 9 presets,
             // Stable shows it filled and selected at the end; clicking opens ColorPicker.
@@ -834,17 +705,50 @@ impl Viewer {
             )
             .side(ui::PopoverSide::Bottom)
             .align(ui::PopoverAlign::End);
+            swatch_cells.push(custom_trigger.into_any_element());
             let viewer_swatch = cx.entity();
-            swatch_row = swatch_row
-                .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
-                    if let Some(&custom) = bounds.last() {
-                        viewer_swatch.update(cx, |v, _| {
-                            v.style_buttons.push(("style-color-custom", custom));
-                        });
-                    }
-                })
-                .child(custom_trigger);
-            rows.push(swatch_row.into_any_element());
+            let swatch_grid = if two_rows {
+                let second_cells = swatch_cells.split_off(5);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(swatch_gap))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(swatch_gap))
+                            .children(swatch_cells),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(swatch_gap))
+                            .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                                if let Some(&custom) = bounds.last() {
+                                    viewer_swatch.update(cx, |v, _| {
+                                        v.style_buttons.push(("style-color-custom", custom));
+                                    });
+                                }
+                            })
+                            .children(second_cells),
+                    )
+            } else {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(swatch_gap))
+                    .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                        if let Some(&custom) = bounds.last() {
+                            viewer_swatch.update(cx, |v, _| {
+                                v.style_buttons.push(("style-color-custom", custom));
+                            });
+                        }
+                    })
+                    .children(swatch_cells)
+            };
+            rows.push(swatch_grid.into_any_element());
         }
 
         let mixed_label = labels.text("annotations.mixedValues").to_owned();
@@ -2258,13 +2162,13 @@ mod tests {
             tool_slot.size.height
         );
 
-        // Colour swatches are Stable-sized (~22-24 px), not tiny 16 px circles.
+        // Colour swatches stay at least 24×24.
         let swatch = cx
             .debug_bounds("panel-swatch-first")
             .expect("first swatch bounds");
         assert!(
-            f32::from(swatch.size.width) >= 20.0 && f32::from(swatch.size.height) >= 20.0,
-            "colour swatch must match Stable ~22-24 px rounded square, got {:?}",
+            f32::from(swatch.size.width) >= 24.0 && f32::from(swatch.size.height) >= 24.0,
+            "colour swatch must be at least 24×24, got {:?}",
             swatch.size
         );
 
@@ -2793,5 +2697,271 @@ mod tests {
         cx.read(|cx| assert!(!view.read(cx).unsaved(cx)));
 
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn annotations_panel_hides_modes_when_off_shows_removable_chips_and_one_more_menu(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("annotations-three-parts", cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(1024.0), px(700.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // When both modes are off, neither checkboxes nor active-mode chips nor New Whiteboard
+        // nor a separate export button appear in the panel.
+        assert!(cx.debug_bounds("annotations-active-modes").is_none());
+        assert!(cx.debug_bounds("annotation-active-keep-tool").is_none());
+        assert!(cx.debug_bounds("annotation-active-pen-tablet").is_none());
+        assert!(cx.debug_bounds("icon-button:notes-take-out").is_none());
+        assert!(cx.debug_bounds("icon-button:annotations-more").is_some());
+        cx.update(|window, _| {
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(!tree.contains("New Whiteboard"));
+            assert!(!tree.contains("\"CheckBox\""));
+        });
+
+        // The single "…" menu validates cleanly, lists modes + copy/save annotations,
+        // omits Add page on a regular PDF, holds open state, and toggles closed on second click.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let entries = viewer.annotations_more_entries(cx);
+                assert_eq!(crate::ui::menu::validate_section_icons(&entries), Ok(()));
+                let labels: Vec<String> = entries
+                    .iter()
+                    .filter_map(|e| match e {
+                        crate::ui::MenuEntry::Item(item) => Some(item.label.to_string()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    labels,
+                    vec![
+                        "Keep tool on",
+                        "Pen tablet mode",
+                        "Copy all annotations",
+                        "Save annotations as Text…",
+                        "Save annotations as Word…",
+                    ]
+                );
+            });
+        });
+
+        let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        click("icon-button:annotations-more", cx);
+        cx.read(|cx| assert!(view.read(cx).menu_opened_by("annotations-more", cx)));
+        click("icon-button:annotations-more", cx);
+        cx.read(|cx| assert!(!view.read(cx).menu_open(cx)));
+
+        // Turning on Keep tool on from "…" shows the active-mode chip with "on" state fill;
+        // clicking it once turns the mode off and hides the chip strip completely.
+        click("icon-button:annotations-more", cx);
+        click("menu-row-Keep tool on", cx);
+        cx.read(|cx| assert!(cx.global::<Settings>().active.annotation_keep_active));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let chip = cx
+            .debug_bounds("annotation-active-keep-tool")
+            .expect("Keep tool on chip visible");
+        let tools = cx
+            .debug_bounds("annotations-tools")
+            .expect("tools section visible");
+        assert!(chip.bottom() <= tools.bottom() + px(1.0));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let center = chip.scale(window.scale_factor()).center();
+            let theme = crate::shell::theme::Theme::new(cx.global::<Settings>().active.dark);
+            let on_fill = window.painted_quads().iter().any(|quad| {
+                quad.background == gpui::solid_background(theme.bar.on)
+                    && quad.bounds.contains(&center)
+            });
+            assert!(on_fill, "active mode chip must paint with theme.bar.on");
+        });
+        click("annotation-active-keep-tool", cx);
+        cx.read(|cx| assert!(!cx.global::<Settings>().active.annotation_keep_active));
+        assert!(cx.debug_bounds("annotations-active-modes").is_none());
+
+        // Turning on Pen tablet mode from "…" shows its chip; one click turns it off.
+        click("icon-button:annotations-more", cx);
+        click("menu-row-Pen tablet mode", cx);
+        cx.read(|cx| assert!(cx.global::<Settings>().active.pen_tablet_mode));
+        assert!(cx.debug_bounds("annotation-active-pen-tablet").is_some());
+        click("annotation-active-pen-tablet", cx);
+        cx.read(|cx| assert!(!cx.global::<Settings>().active.pen_tablet_mode));
+        assert!(cx.debug_bounds("annotations-active-modes").is_none());
+
+        // On a whiteboard, "…" adds "Add page" (still icon-uniform) and does not show a
+        // non-removable Keep tool on chip.
+        let board = crate::whiteboard::create_whiteboard_file(&dir).unwrap();
+        cx.update(|_, cx| {
+            Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
+            let mut edits = crate::pilot_edit::PilotEdit::new(board.clone(), None);
+            edits.import(Vec::new(), "rev-1").unwrap();
+            let shared = crate::workspace::document::prepared(board, edits, cx);
+            view.update(cx, |viewer, cx| {
+                viewer.set_owner(shared);
+                let entries = viewer.annotations_more_entries(cx);
+                assert_eq!(crate::ui::menu::validate_section_icons(&entries), Ok(()));
+                let has_add_page = entries.iter().any(|e| match e {
+                    crate::ui::MenuEntry::Item(item) => item.label.as_ref() == "Add page",
+                    _ => false,
+                });
+                assert!(has_add_page, "whiteboard more menu must offer Add page");
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("annotation-active-keep-tool").is_none(),
+            "whiteboard must not show a non-removable Keep tool on chip"
+        );
+        cx.update(|_, cx| {
+            Settings::set_preference(PreferenceEdit::AnnotationKeepActive(false), cx);
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn color_swatches_stay_at_least_24px_and_wrap_into_two_rows_when_narrow(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("annotations-swatch-rows", cx);
+        cx.simulate_resize(size(px(1200.0), px(760.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.arm(Tool::Highlight, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        // Narrow and default sidebar widths keep swatches >= 24×24 in two balanced rows of 5.
+        for width in [
+            crate::shell::settings::SIDEBAR_WIDTH_MIN,
+            crate::shell::settings::SIDEBAR_WIDTH_DEFAULT,
+        ] {
+            cx.update(|window, cx| {
+                Settings::set_preference(PreferenceEdit::SidebarWidth(width), cx);
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            let first = cx.debug_bounds("panel-swatch-first").expect("first swatch");
+            let sixth = cx.debug_bounds("panel-swatch-sixth").expect("sixth swatch");
+            let custom = cx.read(|cx| {
+                view.read(cx)
+                    .style_buttons
+                    .iter()
+                    .find(|(id, _)| *id == "style-color-custom")
+                    .map(|(_, b)| *b)
+                    .expect("custom swatch bounds")
+            });
+            for (name, b) in [("first", first), ("sixth", sixth), ("custom", custom)] {
+                assert!(
+                    f32::from(b.size.width) >= 24.0 && f32::from(b.size.height) >= 24.0,
+                    "{name} swatch at width {width} must be >= 24×24, got {:?}",
+                    b.size
+                );
+            }
+            assert!(
+                sixth.top() >= first.bottom(),
+                "width {width} must place 6th swatch on row 2: first={first:?} sixth={sixth:?}"
+            );
+            assert!(
+                (f32::from(sixth.left()) - f32::from(first.left())).abs() <= 1.0,
+                "row 2 must align with row 1: first={first:?} sixth={sixth:?}"
+            );
+            assert!(
+                (f32::from(custom.top()) - f32::from(sixth.top())).abs() <= 1.0,
+                "custom swatch must share row 2 with 6th swatch: sixth={sixth:?} custom={custom:?}"
+            );
+        }
+
+        // Wide sidebar fits all 10 swatches in a single row while staying >= 24×24.
+        cx.update(|window, cx| {
+            Settings::set_preference(PreferenceEdit::SidebarWidth(360.0), cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let first = cx.debug_bounds("panel-swatch-first").expect("first swatch");
+        let sixth = cx.debug_bounds("panel-swatch-sixth").expect("sixth swatch");
+        let custom = cx.read(|cx| {
+            view.read(cx)
+                .style_buttons
+                .iter()
+                .find(|(id, _)| *id == "style-color-custom")
+                .map(|(_, b)| *b)
+                .expect("custom swatch bounds")
+        });
+        assert!(f32::from(first.size.width) >= 24.0 && f32::from(first.size.height) >= 24.0);
+        assert!(
+            (f32::from(sixth.top()) - f32::from(first.top())).abs() <= 1.0
+                && (f32::from(custom.top()) - f32::from(first.top())).abs() <= 1.0,
+            "wide sidebar must keep all 10 swatches on one row"
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn annotations_panel_new_strings_are_localized_across_all_nine_locales() {
+        let english = crate::shell::catalog::Strings::default();
+        for (index, (code, _)) in LANGUAGES.iter().enumerate() {
+            let strings = crate::shell::catalog::Strings::new(index);
+            for key in [
+                "annotations.keepActive",
+                "annotations.moreOptions",
+                "annotations.turnOffMode",
+                "annotations.filteredCount",
+                "annotations.removed",
+                "annotations.copyAll",
+                "annotations.saveAsText",
+                "annotations.saveAsWord",
+            ] {
+                let value = strings.text(key);
+                assert_ne!(value, key, "{code} missing {key}");
+                if *code != "en" {
+                    assert_ne!(value, english.text(key), "{code} {key} stayed English");
+                }
+            }
+            let one = strings.count("annotations.copyShown", 1);
+            let many = strings.count("annotations.copyShown", 3);
+            assert!(one.contains('1'), "{code} copyShown(1): {one}");
+            assert!(many.contains('3'), "{code} copyShown(3): {many}");
+            if *code != "en" {
+                assert_ne!(one, english.count("annotations.copyShown", 1), "{code}");
+            }
+            assert!(
+                strings
+                    .text("annotations.filteredCount")
+                    .contains("{shown}")
+                    && strings
+                        .text("annotations.filteredCount")
+                        .contains("{total}"),
+                "{code} filteredCount must contain {{shown}} and {{total}}"
+            );
+            assert!(
+                strings.text("annotations.turnOffMode").contains("{mode}"),
+                "{code} turnOffMode must contain {{mode}}"
+            );
+        }
     }
 }
