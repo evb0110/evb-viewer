@@ -1479,8 +1479,7 @@ fn a_save_as_to_the_name_of_a_kept_original_waits_until_it_is_there_for_good() {
         let state = fixture.base.join("profile-copy");
         fs::create_dir(&state).unwrap();
         // Under another path the same locks are those of another process.
-        let theirs = fixture.base.join("their-profile-copy");
-        std::os::unix::fs::symlink(&state, &theirs).unwrap();
+        let theirs = fixture.files.join("../profile-copy");
         super::name_locks::begin(&state);
         let book = fixture.file("Scan.pdf", ORIGINAL);
         let other = fixture.file("Other.pdf", ORIGINAL);
@@ -1506,6 +1505,8 @@ fn a_save_as_to_the_name_of_a_kept_original_waits_until_it_is_there_for_good() {
             let save = std::thread::spawn(move || {
                 super::name_locks::begin(&state);
                 refuse_moves(refused);
+                // Only the name itself can be in the way.
+                drop(super::lease::lock_destination(&other).unwrap());
                 let store = Store::open(&second).unwrap();
                 let mut doc = elsewhere(&store, "second-doc", &other);
                 let approved = witness::choice(&target).unwrap().unwrap();
