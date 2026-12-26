@@ -794,7 +794,9 @@ struct VisibleVersion {
 
 impl VisibleVersion {
     fn read(path: &Path) -> io::Result<Option<Self>> {
-        if !fsio::regular_file(path)? {
+        // The visible copy was a regular file. A folder or symlink in its
+        // place is another entry. Never follow it or relax the hidden check.
+        if fsio::entry(path).is_ok_and(|entry| !entry.is_file()) || !fsio::regular_file(path)? {
             return Ok(None);
         }
         let (content, approval) =

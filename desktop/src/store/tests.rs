@@ -964,12 +964,15 @@ fn a_blocked_backup_skips_a_replacement_without_file_ids() {
 #[test]
 fn a_blocked_backup_handles_each_pair_of_names() {
     use Hidden::{Changed, Gone, Unchanged};
-    use Visible::{Missing, Other, Same, Unreadable};
+    use Visible::{Dangling, Folder, Link, Missing, Other, Same, Unreadable};
     #[derive(Clone, Copy, PartialEq)]
     enum Visible {
         Same,
         Missing,
         Other,
+        Folder,
+        Link,
+        Dangling,
         Unreadable,
     }
     #[derive(Clone, Copy, PartialEq)]
@@ -998,6 +1001,9 @@ fn a_blocked_backup_handles_each_pair_of_names() {
         (Other, Unchanged, Second),
         (Other, Gone, Finish),
         (Other, Changed, Second),
+        (Folder, Unchanged, Second),
+        (Link, Unchanged, Second),
+        (Dangling, Unchanged, Second),
         (Unreadable, Unchanged, Refuse),
         (Unreadable, Gone, Finish),
         (Unreadable, Changed, Refuse),
@@ -1007,6 +1013,7 @@ fn a_blocked_backup_handles_each_pair_of_names() {
         let hidden = publication::displaced_path(&book);
         let kept = fixture.files.join("Book (original).pdf");
         let next = fixture.files.join("Book (original 2).pdf");
+        let target = fixture.files.join("Target.pdf");
         let mut doc = blocked_backup(&fixture, &book);
         match visible {
             Same => {}
@@ -1015,6 +1022,21 @@ fn a_blocked_backup_handles_each_pair_of_names() {
                 fs::rename(&kept, fixture.files.join("Moved.pdf")).unwrap();
                 // Even identical bytes can belong to a new file with its own id.
                 fs::write(&kept, EXTERNAL).unwrap();
+            }
+            Folder => {
+                fs::remove_file(&kept).unwrap();
+                fs::create_dir(&kept).unwrap();
+                fs::write(kept.join("inside"), ORIGINAL).unwrap();
+            }
+            Link | Dangling => {
+                fs::remove_file(&kept).unwrap();
+                if visible == Link {
+                    fs::write(&target, ORIGINAL).unwrap();
+                }
+                if !make_link(&target, &kept) {
+                    assert!(cfg!(windows), "could not create test symlink");
+                    continue;
+                }
             }
             Unreadable => hooks::hide_entry(&kept, io::ErrorKind::PermissionDenied),
         }
@@ -1046,10 +1068,19 @@ fn a_blocked_backup_handles_each_pair_of_names() {
         if let Some(path) = expected {
             assert_eq!(fs::read(path).unwrap(), bytes);
         }
-        if visible != Missing {
-            assert_eq!(fs::read(&kept).unwrap(), EXTERNAL);
-        } else if backup == Gone {
-            assert!(!kept.exists());
+        match visible {
+            Folder => assert_eq!(fs::read(kept.join("inside")).unwrap(), ORIGINAL),
+            Link | Dangling => {
+                assert_eq!(fs::read_link(&kept).unwrap(), target);
+                if visible == Link {
+                    assert_eq!(fs::read(target).unwrap(), ORIGINAL);
+                } else {
+                    assert!(!target.exists());
+                }
+            }
+            Missing if backup == Gone => assert!(!kept.exists()),
+            Missing => {}
+            Same | Other | Unreadable => assert_eq!(fs::read(&kept).unwrap(), EXTERNAL),
         }
         assert_eq!(next.exists(), decision == Second);
     }
