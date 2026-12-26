@@ -339,9 +339,15 @@ impl DocumentDirectory {
     /// Takes what was written during a Save the last session did not finish as the drafts, if it is of the
     /// revision that is current now.
     fn adopt_meanwhile(&mut self, names: &[String]) -> Result<(), StoreError> {
-        let Some(next) = meanwhile::adopted(&self.dir, names, &self.manifest)? else {
+        let Some(found) = meanwhile::adopted(&self.dir, names, &self.manifest)? else {
             return Ok(());
         };
+        let mut next = found.manifest;
+        if let Some(drafts) = found.drafts {
+            // The file stays until the manifest names the drafts under a name of their own.
+            next.drafts = self.write_drafts(DraftsAfter::Replace(drafts))?;
+            return self.commit(next);
+        }
         self.check_drafts(&next)?;
         // This file was there before, as the only copy of that work: a commit that fails leaves it.
         let adopted = next.drafts.clone();
@@ -2539,7 +2545,7 @@ impl DocumentDirectory {
         if let Some(left) = self
             .meanwhile
             .take_if(|left| left.number <= self.manifest.meanwhile_ended())
-            && let Err(error) = left.remove(None)
+            && let Err(error) = left.remove()
         {
             // The manifest tells the next start that these are over.
             log::warn!("Cannot remove unsaved edits that were replaced: {error}");
