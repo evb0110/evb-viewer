@@ -891,7 +891,7 @@ const SAVE_AS_OPT_FINISHED: u8 = 4;
 pub struct SaveAsOptimize {
     id: u64,
     state: AtomicU8,
-    notify: Mutex<Option<futures::channel::mpsc::UnboundedSender<()>>>,
+    notify: futures::channel::mpsc::UnboundedSender<()>,
 }
 
 impl SaveAsOptimize {
@@ -901,7 +901,7 @@ impl SaveAsOptimize {
             Arc::new(Self {
                 id: NEXT_SAVE_AS_OPTIMIZE_ID.fetch_add(1, Ordering::Relaxed),
                 state: AtomicU8::new(SAVE_AS_OPT_IDLE),
-                notify: Mutex::new(Some(tx)),
+                notify: tx,
             }),
             rx,
         )
@@ -927,40 +927,19 @@ impl SaveAsOptimize {
     /// Requests Skip for this run. Returns `true` if Skip won (or had already
     /// won), and `false` once candidate adoption or run completion already won.
     pub fn skip(&self) -> bool {
-        loop {
-            match self.state.load(Ordering::Acquire) {
-                SAVE_AS_OPT_IDLE => {
-                    if self
-                        .state
-                        .compare_exchange(
-                            SAVE_AS_OPT_IDLE,
-                            SAVE_AS_OPT_SKIPPED,
-                            Ordering::AcqRel,
-                            Ordering::Acquire,
-                        )
-                        .is_ok()
-                    {
-                        return true;
-                    }
+        match self
+            .state
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                matches!(state, SAVE_AS_OPT_IDLE | SAVE_AS_OPT_ACTIVE)
+                    .then_some(SAVE_AS_OPT_SKIPPED)
+            }) {
+            Ok(previous) => {
+                if previous == SAVE_AS_OPT_ACTIVE {
+                    self.ping();
                 }
-                SAVE_AS_OPT_ACTIVE => {
-                    if self
-                        .state
-                        .compare_exchange(
-                            SAVE_AS_OPT_ACTIVE,
-                            SAVE_AS_OPT_SKIPPED,
-                            Ordering::AcqRel,
-                            Ordering::Acquire,
-                        )
-                        .is_ok()
-                    {
-                        self.ping();
-                        return true;
-                    }
-                }
-                SAVE_AS_OPT_SKIPPED => return true,
-                _ => return false,
+                true
             }
+            Err(state) => state == SAVE_AS_OPT_SKIPPED,
         }
     }
 
@@ -1018,9 +997,7 @@ impl SaveAsOptimize {
     }
 
     fn ping(&self) {
-        if let Some(tx) = self.notify.lock().unwrap().as_ref() {
-            let _ = tx.unbounded_send(());
-        }
+        let _ = self.notify.unbounded_send(());
     }
 
     #[cfg(test)]
@@ -3684,8 +3661,8 @@ fn volume_space_for(path: &Path) -> Option<VolumeSpace> {
     } else {
         path
     };
-    let existing = target.ancestors().find(|candidate| candidate.exists())?;
-    let available_bytes = store::installed::available_space(existing).ok()?;
+    let existing = target.canonicalize().ok()?;
+    let available_bytes = store::installed::available_space(&existing).ok()?;
     #[cfg(unix)]
     let volume_id = {
         use std::os::unix::fs::MetadataExt as _;
@@ -3758,13 +3735,11 @@ pub(crate) fn has_space_for_save_as_optimize_volumes(
         return false;
     };
     let volumes = [temp, store, dest];
-    volumes.iter().enumerate().all(|(i, vol)| {
+    volumes.iter().all(|vol| {
         let copies = volumes
             .iter()
-            .enumerate()
-            .filter(|(j, other)| {
-                i == *j
-                    || vol.volume_id.is_none()
+            .filter(|other| {
+                vol.volume_id.is_none()
                     || other.volume_id.is_none()
                     || vol.volume_id == other.volume_id
             })
@@ -3804,6 +3779,7 @@ pub(crate) fn structure_report_is_clean(report: &Value) -> bool {
 pub(crate) fn save_as_excluded_by_protection(document: &DocumentDirectory, rebuilt: bool) -> bool {
     let snapshot = document.snapshot();
     snapshot.opened_decrypted()
+        || snapshot.is_unedited_prepared_open()
         || snapshot.pages_missing()
         || document.state().protected_original.is_some()
         || rebuilt
@@ -3817,11 +3793,11 @@ pub(crate) fn conformance_allows_lossless_save_as(facts: &Value) -> bool {
         && facts["isEncrypted"] == false
         && facts["hasXfa"] == false
         && facts["hasAcroForm"] == false
-        && facts["hasAcroFormFields"] != true
-        && (facts["pdfaLevel"].is_null() || facts["pdfaLevel"].as_str().is_some_and(str::is_empty))
-        && !matches!(
+        && facts["hasAcroFormFields"] == false
+        && facts.get("pdfaLevel") == Some(&Value::Null)
+        && matches!(
             facts["pdfaMetadataReason"].as_str(),
-            Some("too-large" | "malformed")
+            Some("absent" | "no-claim")
         )
 }
 
@@ -3831,7 +3807,6 @@ pub(crate) fn conformance_allows_lossless_save_as(facts: &Value) -> bool {
 /// temp/store/destination volumes; requires clean rewrite and full semantic +
 /// raw-stream equivalence proof; atomically arbitrates Skip vs adoption; and
 /// never fails Save As if optimization cannot shrink or prove the file.
-#[allow(clippy::too_many_arguments)]
 fn try_optimize_save_as(
     input: &Path,
     expected_pages: usize,
@@ -4059,7 +4034,7 @@ fn publish(
     // Save As runs strict lossless optimization when enabled, skipping protected,
     // decrypted, incomplete, rebuilt, signed, form, archive, incremental-history,
     // damaged, low-disk-space, slow-host large, and user-skipped saves.
-    let (optimized, output) = if let Some(dest_path) = save_as
+    let mut optimized = if let Some(dest_path) = save_as
         && !repair
     {
         let candidate_source = output.as_deref().unwrap_or(&input);
@@ -4069,7 +4044,7 @@ fn publish(
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        match try_optimize_save_as(
+        try_optimize_save_as(
             candidate_source,
             pages.len(),
             optimize_lossless,
@@ -4077,12 +4052,9 @@ fn publish(
             Some(&store_dir),
             Some(dest_dir),
             optimize_control,
-        ) {
-            Some((opt_scratch, opt_path)) => (Some(opt_scratch), Some(opt_path)),
-            None => (None, output),
-        }
+        )
     } else {
-        (None, output)
+        None
     };
     if let Err(error) = base.check() {
         return (Outcome::Unwritten, Err(error), Vec::new());
@@ -4094,34 +4066,60 @@ fn publish(
     let target_destination = save_as
         .map(Path::to_path_buf)
         .or_else(|| state.destination.as_ref().map(PathBuf::from));
-    let drafts = match &output {
-        Some(_) => {
+    // The store commits a rewrite before it can publish. A definite I/O error with the
+    // very same revision still current means the private candidate never committed.
+    // Release it, then save the original output with the same destination approval.
+    // Never retry an uncertain commit, publication error or post-commit failure.
+    let saved = loop {
+        let source = optimized
+            .as_ref()
+            .map(|(_, path)| path.as_path())
+            .or(output.as_deref());
+        let commit = if let Some(path) = source {
             let next = document.snapshot().next;
-            match during.settle(pending.clone(), bindings.clone(), next) {
-                Ok((drafts, outgrown)) => {
-                    keep_outgrown(slot, document, &outgrown);
-                    DraftsAfter::Replace(drafts)
-                }
+            let (drafts, outgrown) = match during.settle(pending.clone(), bindings.clone(), next) {
+                Ok(settled) => settled,
                 Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
-            }
-        }
-        None => DraftsAfter::Keep,
-    };
-    let saved = document.save(SaveOptions {
-        expected,
-        byte_revision: Some(state.byte_revision),
-        commit: output.as_deref().map(|output| Mutation {
-            drafts,
-            ..Mutation::new(Change::Rewrite {
-                source: Source::Path(output),
-                imported: false,
-                open_only: false,
-                destination: None,
+            };
+            keep_outgrown(slot, document, &outgrown);
+            Some(Mutation {
+                drafts: DraftsAfter::Replace(drafts),
+                ..Mutation::new(Change::Rewrite {
+                    source: Source::Path(path),
+                    imported: false,
+                    open_only: false,
+                    destination: None,
+                })
             })
-        }),
-        save_as,
-        save_as_expected,
-    });
+        } else {
+            None
+        };
+        let saved = document.save(SaveOptions {
+            expected,
+            byte_revision: Some(state.byte_revision),
+            commit,
+            save_as,
+            save_as_expected: match &save_as_expected {
+                Expected::Any => Expected::Any,
+                Expected::Missing => Expected::Missing,
+                Expected::New => Expected::New,
+                Expected::Version(version) => Expected::Version(version.clone()),
+            },
+        });
+        if optimized.is_none()
+            || !matches!(saved, Err(StoreError::Io(_)))
+            || document
+                .snapshot()
+                .current
+                .as_ref()
+                .map(|revision| revision.id)
+                != expected
+            || document.state().byte_revision != state.byte_revision
+        {
+            break saved;
+        }
+        optimized = None;
+    };
     drop((opened, scratch, repaired, rebuilt, optimized));
     let mut kept_originals = document.take_kept_originals();
     // S2a: once the working revision holds the edits, a failed publication leaves them there.
@@ -5195,6 +5193,15 @@ mod save_as_optimize_tests {
         .unwrap();
         assert!(save_as_excluded_by_protection(&decrypted, false));
 
+        let repaired = DocumentDirectory::create(
+            &store,
+            Name::File("repaired.pdf"),
+            None,
+            Init::Prepared(&pdf, crate::store::manifest::PreparedOpen::Repaired),
+        )
+        .unwrap();
+        assert!(save_as_excluded_by_protection(&repaired, false));
+
         let incomplete = DocumentDirectory::create(
             &store,
             Name::File("inc.pdf"),
@@ -5229,7 +5236,14 @@ mod save_as_optimize_tests {
         assert!(conformance_allows_lossless_save_as(&plain));
 
         // Fail closed when facts are missing.
-        assert!(!conformance_allows_lossless_save_as(&json!({})));
+        for key in plain.as_object().unwrap().keys() {
+            let mut partial = plain.clone();
+            partial.as_object_mut().unwrap().remove(key);
+            assert!(
+                !conformance_allows_lossless_save_as(&partial),
+                "missing {key}"
+            );
+        }
 
         for (name, patch) in [
             ("signed", json!({"isSigned": true})),
@@ -5241,6 +5255,8 @@ mod save_as_optimize_tests {
                 json!({"hasAcroForm": true, "hasAcroFormFields": null}),
             ),
             ("acroform-fields", json!({"hasAcroFormFields": true})),
+            ("unknown-fields", json!({"hasAcroFormFields": null})),
+            ("unknown-metadata", json!({"pdfaMetadataReason": "unknown"})),
             ("pdfa", json!({"pdfaLevel": "PDF/A-2b"})),
             ("pdfa-too-large", json!({"pdfaMetadataReason": "too-large"})),
             ("pdfa-malformed", json!({"pdfaMetadataReason": "malformed"})),
@@ -5557,7 +5573,7 @@ mod save_as_optimize_tests {
             "signed PDF must stay as it is"
         );
 
-        // 12. Full Save As path (`publish`) leaves decrypted AND incomplete prepared copies
+        // 12. Full Save As path (`publish`) leaves decrypted and repaired copies
         //     untouched even when optimize_lossless is true.
         let store = Store::open(&dir.path().join("store")).unwrap();
         let one_page: Arc<[PageBox]> = Arc::from([PageBox {
@@ -5567,6 +5583,7 @@ mod save_as_optimize_tests {
         }]);
         for (name, kind) in [
             ("locked", crate::store::manifest::PreparedOpen::Decrypted),
+            ("repaired", crate::store::manifest::PreparedOpen::Repaired),
             (
                 "incomplete",
                 crate::store::manifest::PreparedOpen::Incomplete,
@@ -5621,6 +5638,47 @@ mod save_as_optimize_tests {
             "Save As with optimization on must write a smaller PDF"
         );
         assert!(!control.is_active() && control.is_adopted());
+
+        // A failed revision write can fall back before commit. Once committed, even an
+        // ordinary I/O error must never start a second Save or publish the other bytes.
+        for (point, before_commit) in [("revision-directory-sync", true), ("s2a-committed", false)]
+        {
+            let mut edit = PilotEdit::new(plain_path.clone(), Some(store.clone()));
+            edit.import(vec![], &rev).unwrap();
+            let copy = dir.path().join(format!("{point}.pdf"));
+            let (control, _rx) = SaveAsOptimize::new();
+            let ticket = edit
+                .begin_save_with_options(
+                    Some(&copy),
+                    Expected::Missing,
+                    &rev,
+                    one_page.clone(),
+                    false,
+                    true,
+                )
+                .unwrap()
+                .with_optimize_control(control.clone());
+            let hit = Arc::new(AtomicBool::new(false));
+            let flag = hit.clone();
+            let run = control.clone();
+            crate::store::drill::testing::on(point, move || {
+                if !run.is_adopted() || flag.swap(true, Ordering::SeqCst) {
+                    return Ok(());
+                }
+                Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+            });
+            let done = ticket.run();
+            crate::store::drill::testing::clear();
+            assert!(hit.load(Ordering::SeqCst) && control.is_adopted());
+            let result = edit.finish_save(done);
+            if before_commit {
+                result.unwrap();
+                assert_eq!(std::fs::read(&copy).unwrap(), plain_bytes);
+            } else {
+                assert!(result.is_err());
+                assert!(!copy.exists());
+            }
+        }
 
         let mut plain_off = PilotEdit::new(plain_path.clone(), Some(store));
         plain_off.import(vec![], &rev).unwrap();

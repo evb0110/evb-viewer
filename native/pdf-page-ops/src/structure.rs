@@ -638,7 +638,12 @@ fn execute_rewrite_modern<S: ByteSource>(
 
     let recompress_streams = matches!(operation, Operation::OptimizeRewrite { recompress: true });
     let cached = RangeCacheSource::new(source);
-    match open_modern_indexed(&cached, *len) {
+    let opened = if matches!(operation, Operation::LosslessRewrite) {
+        open_modern_indexed(&cached, *len)
+    } else {
+        SourcePdf::open_plaintext(&cached, *len).map(|pdf| (pdf, None))
+    };
+    match opened {
         Ok((mut pdf, trailer_reals)) => {
             if is_encrypted_trailer(&pdf.document.trailer) {
                 return Err(encrypted_error());
@@ -822,7 +827,7 @@ fn scan_pdf_dict_end(bytes: &[u8], start: usize) -> Option<usize> {
 fn find_terminal_startxref(tail: &[u8], expected_xref_start: u64) -> Option<usize> {
     let needle = b"startxref";
     let expected_str = expected_xref_start.to_string();
-    for pos in (0..=tail.len().saturating_sub(needle.len())).rev() {
+    for pos in (0..=tail.len().checked_sub(needle.len())?).rev() {
         if &tail[pos..pos + needle.len()] != needle {
             continue;
         }
@@ -849,7 +854,9 @@ fn find_terminal_startxref(tail: &[u8], expected_xref_start: u64) -> Option<usiz
             while tail.get(eof_pos).is_some_and(|&b| is_pdf_whitespace(b)) {
                 eof_pos += 1;
             }
-            if tail.get(eof_pos..eof_pos + 5) == Some(b"%%EOF") {
+            if tail.get(eof_pos..eof_pos + 5) == Some(b"%%EOF")
+                && tail[eof_pos + 5..].iter().copied().all(is_pdf_whitespace)
+            {
                 return Some(pos);
             }
             if tail.get(eof_pos) == Some(&b'%') {
@@ -868,7 +875,7 @@ fn extract_raw_terminal_trailer_dict_bytes<S: ByteSource>(
     source: &S,
     len: u64,
     xref_start: u64,
-) -> Result<Vec<u8>> {
+) -> Result<(Vec<u8>, bool)> {
     if xref_start >= len {
         return Err("Invalid cross-reference offset".into());
     }
@@ -924,7 +931,7 @@ fn extract_raw_terminal_trailer_dict_bytes<S: ByteSource>(
                 continue;
             };
             if skip_pdf_ws_and_comments(tail, dict_end) == startxref_pos {
-                return Ok(tail[dict_start..dict_end].to_vec());
+                return Ok((tail[dict_start..dict_end].to_vec(), false));
             }
         }
         return Err("Unable to isolate classic PDF trailer dictionary".into());
@@ -971,7 +978,7 @@ fn extract_raw_terminal_trailer_dict_bytes<S: ByteSource>(
     {
         return Err("Cross-reference stream dictionary is not followed by stream keyword".into());
     }
-    Ok(head[dict_start..dict_end].to_vec())
+    Ok((head[dict_start..dict_end].to_vec(), true))
 }
 
 fn parse_raw_trailer_dict(dict_bytes: &[u8]) -> Result<(Dictionary, Reals)> {
@@ -1008,8 +1015,19 @@ fn read_raw_terminal_trailer<S: ByteSource>(
     len: u64,
     xref_start: u64,
 ) -> Result<(Dictionary, Reals)> {
-    let dict_bytes = extract_raw_terminal_trailer_dict_bytes(source, len, xref_start)?;
-    parse_raw_trailer_dict(&dict_bytes)
+    let (dict_bytes, is_stream) = extract_raw_terminal_trailer_dict_bytes(source, len, xref_start)?;
+    let (trailer, reals) = parse_raw_trailer_dict(&dict_bytes)?;
+    // A classic trailer may use a private key that the new xref stream must own.
+    // Dropping that key on both sides of the comparison would hide its loss.
+    if !is_stream
+        && trailer.iter().any(|(key, _)| {
+            write::is_mechanical_trailer_key(key)
+                && !matches!(key.as_slice(), b"Size" | b"Prev" | b"XRefStm" | b"Encrypt")
+        })
+    {
+        return Err("Classic trailer key conflicts with cross-reference stream metadata".into());
+    }
+    Ok((trailer, reals))
 }
 
 fn non_mechanical_trailer(raw: &Dictionary) -> Dictionary {
@@ -1037,8 +1055,8 @@ fn open_modern_indexed<'a, S: ByteSource>(
     let has_extra = raw_trailer
         .iter()
         .any(|(key, _)| !write::is_mechanical_trailer_key(key) && !pdf.document.trailer.has(key));
-    if !has_extra && trailer_reals.is_empty() {
-        return Ok((pdf, None));
+    if !has_extra {
+        return Ok((pdf, Some(trailer_reals)));
     }
     drop(pdf);
     let (reader, index) = open_append_base_index(cached, len)?;
@@ -1072,6 +1090,8 @@ fn open_strict_single_section<'a, S: ByteSource>(
     cached: &'a RangeCacheSource<&'a S>,
     len: u64,
 ) -> Result<StrictSingleSectionPdf<'a, S>> {
+    // Above the stream check ceiling we cannot establish a warning-free input.
+    ensure_eager_len(len)?;
     let verified = SourcePdf::open_strict_verify(cached, len)?;
     if is_encrypted_trailer(&verified.document.trailer) {
         return Err(encrypted_error());
@@ -1086,7 +1106,7 @@ fn open_strict_single_section<'a, S: ByteSource>(
     }
     check_page_count_ceiling(pages.len())?;
     let pages = pages.to_vec();
-    if len <= MAX_EAGER_BYTES {
+    {
         let mut warnings = Vec::new();
         check_streams(
             &verified.document,
@@ -1120,7 +1140,27 @@ fn open_strict_single_section<'a, S: ByteSource>(
     let (reader, index) = open_append_base_index(cached, len)?;
     let mut target = TargetedLoader::new(&reader, &index);
     target.document.trailer = preserved_trailer;
+    // The loader may represent a missing reference as null. Require an actual
+    // xref entry before accepting that value on both sides of a rewrite.
+    let mut references = Vec::new();
+    crate::pdf_source::collect_references(&target.document.trailer, &mut references);
+    if references
+        .iter()
+        .any(|&id| !crate::pdf_source::index_has_object(&index, id))
+    {
+        return Err("Unresolved PDF trailer reference".into());
+    }
     target.load_remaining_reachable(&[])?;
+    for object in target.document.objects.values() {
+        references.clear();
+        crate::pdf_source::collect_object_references(object, &mut references);
+        if references
+            .iter()
+            .any(|&id| !crate::pdf_source::index_has_object(&index, id))
+        {
+            return Err("Unresolved PDF object reference".into());
+        }
+    }
     let pdf = SourcePdf::from_targeted_parts_pub(target.into_parts(), cached, len);
     if pdf.xref_budget().sections != 1 {
         return Err("PDF has multiple cross-reference sections".into());
@@ -1461,7 +1501,6 @@ fn execute_verify_lossless_equivalence<S: ByteSource>(inputs: &[(S, u64)]) -> Re
             src.pdf.document.objects.get(&id),
             cand.pdf.document.objects.get(&id),
         ) {
-            (None, None) => continue,
             (Some(Object::Stream(sa)), Some(Object::Stream(sb))) => {
                 let sa_non_len = sa
                     .dict
@@ -1552,7 +1591,7 @@ fn execute_verify_lossless_equivalence<S: ByteSource>(inputs: &[(S, u64)]) -> Re
             }
             _ => {
                 return Err(format!(
-                    "Lossless verification failed: object {} {} R presence differs",
+                    "Lossless verification failed: unresolved object {} {} R",
                     id.0, id.1
                 )
                 .into());
@@ -2750,6 +2789,38 @@ mod save_as_strict_tests {
                 &mut io::sink(),
             )
             .expect("XRef-stream trailer private keys must survive a second strict rewrite");
+        }
+    }
+
+    #[test]
+    fn strict_rewrite_refuses_ambiguous_trailers_and_unresolved_references() {
+        for entry in ["/Index (private)", "/Vendor 42 0 R"] {
+            let pdf = build_classic_pdf(
+                &[
+                    b"<< /Type /Catalog /Pages 2 0 R >>",
+                    b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+                    b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+                ],
+                1,
+                entry,
+            );
+            let mut out = Vec::new();
+            let result = execute(
+                &Operation::StrictLosslessRewrite,
+                &[pdf.as_slice()],
+                &mut out,
+            );
+            if result.is_ok() {
+                assert!(
+                    execute(
+                        &Operation::VerifyLosslessEquivalence,
+                        &[pdf.as_slice(), out.as_slice()],
+                        &mut io::sink(),
+                    )
+                    .is_err(),
+                    "must decline unproved trailer {entry}"
+                );
+            }
         }
     }
 

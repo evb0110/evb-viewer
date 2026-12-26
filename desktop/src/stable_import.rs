@@ -864,14 +864,15 @@ fn import_shared_settings(stable_dir: &Path, next_dir: &Path, from_next: bool) -
             &Value::Bool(default_bool),
         );
     }
-    // Preserve an explicit Stable `optimizePdfOnSaveAs` choice (both `false` and `true`)
-    // verbatim in Next's file so an existing `"off"` stays off even if the default changes.
-    if !next.contains_key("optimizePdfOnSaveAs")
-        && let Some(value) = stable.get("optimizePdfOnSaveAs").and_then(Value::as_bool)
-    {
-        next.insert("optimizePdfOnSaveAs".to_owned(), Value::Bool(value));
-        changed = true;
-    }
+    // Keep both explicit choices, including an old off that matches today's default.
+    merge_if_missing(
+        "optimizePdfOnSaveAs",
+        stable
+            .get("optimizePdfOnSaveAs")
+            .and_then(Value::as_bool)
+            .map(Value::Bool),
+        &Value::Null,
+    );
 
     // Default annotation colour
     merge_if_missing(

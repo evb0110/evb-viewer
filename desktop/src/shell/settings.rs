@@ -676,7 +676,7 @@ impl Preferences {
                 .as_str()
                 .and_then(PerformanceMode::from_json_str)
                 .unwrap_or_default(),
-            optimize_pdf_on_save_as: data["optimizePdfOnSaveAs"].as_bool().unwrap_or(false),
+            optimize_pdf_on_save_as: data["optimizePdfOnSaveAs"] == true,
             assistant: data["assistantPanelEnabled"] == true,
             agent_mcp: consent::given(data),
             unprotected_silenced: unprotected_notice::read(data, consent::is_next()),
@@ -2230,7 +2230,7 @@ mod tests {
                 cx,
             );
             Settings::set_preference(PreferenceEdit::PerformanceMode(PerformanceMode::High), cx);
-            Settings::set_preference(PreferenceEdit::OptimizePdfOnSaveAs(false), cx);
+            Settings::set_preference(PreferenceEdit::OptimizePdfOnSaveAs(true), cx);
             Settings::set_preference(PreferenceEdit::PenTabletMode(true), cx);
             Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
             Settings::set_preference(PreferenceEdit::SuppressUnencryptedSaveNotice(true), cx);
@@ -2246,7 +2246,7 @@ mod tests {
         assert!(active.system_title_bar);
         assert_eq!(active.tab_memory_policy, TabMemoryPolicy::Aggressive);
         assert_eq!(active.performance_mode, PerformanceMode::High);
-        assert!(!active.optimize_pdf_on_save_as);
+        assert!(active.optimize_pdf_on_save_as);
         assert!(active.pen_tablet_mode);
         assert!(active.annotation_keep_active);
         assert_eq!(active.pen_pressure, PenPressure::Strong);
@@ -2260,7 +2260,7 @@ mod tests {
         assert_eq!(reloaded.data["systemTitleBar"], true);
         assert_eq!(reloaded.data["tabMemoryPolicy"], "aggressive");
         assert_eq!(reloaded.data["performanceMode"], "high");
-        assert_eq!(reloaded.data["optimizePdfOnSaveAs"], false);
+        assert_eq!(reloaded.data["optimizePdfOnSaveAs"], true);
         assert_eq!(reloaded.data["penTabletMode"], true);
         assert_eq!(reloaded.data["annotationKeepActive"], true);
         assert_eq!(reloaded.data["penPressure"], "strong");

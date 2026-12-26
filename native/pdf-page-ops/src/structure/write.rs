@@ -703,9 +703,17 @@ fn write_xref(
         "W" => vec![1.into(), 8.into(), 2.into()],
         "Index" => index,
     };
-    for (key, value) in doc.trailer.iter() {
-        if !is_mechanical_trailer_key(key) {
-            trailer.set(key.clone(), value.clone());
+    if trailer_reals.is_some() {
+        for (key, value) in doc.trailer.iter() {
+            if !is_mechanical_trailer_key(key) {
+                trailer.set(key.clone(), value.clone());
+            }
+        }
+    } else {
+        for key in [b"Root".as_slice(), b"Info", b"ID"] {
+            if let Ok(value) = doc.trailer.get(key) {
+                trailer.set(key, value.clone());
+            }
         }
     }
     let mut stream = Stream::new(trailer, rows);
