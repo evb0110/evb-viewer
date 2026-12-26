@@ -105,12 +105,20 @@ struct EngineVersion {
 impl EngineVersion {
     /// The version, or `None` while the engine has not answered. The first call asks `engine`.
     fn known(&mut self, engine: impl FnOnce() -> Option<PathBuf>) -> Option<String> {
+        self.known_within(VERSION_LIMIT, engine)
+    }
+
+    fn known_within(
+        &mut self,
+        limit: Duration,
+        engine: impl FnOnce() -> Option<PathBuf>,
+    ) -> Option<String> {
         let answer = self.answer.get_or_insert_with(|| {
             let answer = Arc::new(OnceLock::new());
             if let Some(engine) = engine() {
                 let told = answer.clone();
                 std::thread::spawn(move || {
-                    let _ = told.set(probe_engine_version(&engine));
+                    let _ = told.set(probe_engine_version_within(&engine, limit));
                 });
             }
             answer
@@ -119,14 +127,19 @@ impl EngineVersion {
     }
 }
 
+#[cfg(test)]
 fn probe_engine_version(engine: &Path) -> Option<String> {
+    probe_engine_version_within(engine, VERSION_LIMIT)
+}
+
+fn probe_engine_version_within(engine: &Path, limit: Duration) -> Option<String> {
     let mut command = std::process::Command::new(engine);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(
         &mut command,
         windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
     );
-    let output = bounded_command::output(command.arg("--version"), VERSION_LIMIT)
+    let output = bounded_command::output(command.arg("--version"), limit)
         .inspect_err(|error| crate::app_log::warn(&format!("engine version: {error}")))
         .ok()?;
     if !output.status.success() {
@@ -618,33 +631,54 @@ mod tests {
     #[test]
     fn a_stuck_engine_leaves_the_version_unknown_and_the_numbers_alone() {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = std::env::temp_dir().join(format!("evb-stuck-engine-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let engine = dir.join("engine");
-        // Its child keeps the output open after the engine itself is stopped.
-        std::fs::write(&engine, "#!/bin/sh\nsleep 12 &\nsleep 13\n").unwrap();
-        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let gate_path = dir.path().join("gate");
+        let gate = std::fs::File::create(&gate_path).unwrap();
+        gate.try_lock().unwrap();
+        let gated_engine = dir.path().join("gated-engine");
+        std::fs::write(
+            &gated_engine,
+            format!(
+                "#!/usr/bin/env python3\nimport fcntl\nwith open({:?}, 'rb') as f:\n    fcntl.flock(f, fcntl.LOCK_SH)\n",
+                gate_path
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&gated_engine, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let started = Instant::now();
         let mut sampler = Sampler::default();
-        assert_eq!(sampler.engine_version.known(|| Some(engine.clone())), None);
+        assert_eq!(
+            sampler
+                .engine_version
+                .known_within(Duration::from_secs(60), || Some(gated_engine.clone())),
+            None
+        );
         let app = RowDescriptor {
             root_pid: Some(std::process::id()),
             ..row("app", ProcessKind::App, "App", None, None, None).descriptor
         };
         let snapshot = sampler.sample(vec![app], CacheSummary::default(), &[]);
-        assert!(started.elapsed() < Duration::from_secs(3));
+        // chance-ok: gated engine probe is held up to 60 s so returning under 30 s proves sample does not wait
+        assert!(started.elapsed() < Duration::from_secs(30));
         assert!(snapshot.total_memory_bytes > 0);
         assert_eq!(snapshot.engine_version, None);
         let report = format_report(&snapshot, &ReportContext::default(), |bytes| {
             bytes.to_string()
         });
         assert!(report.contains("Engine: unknown"));
+        gate.unlock().unwrap();
+        drop(gate);
+
+        let engine = dir.path().join("engine");
+        // Its child keeps the output open after the engine itself is stopped.
+        std::fs::write(&engine, "#!/bin/sh\nsleep 60 &\nsleep 61\n").unwrap();
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let started = Instant::now();
         assert_eq!(probe_engine_version(&engine), None);
-        assert!(started.elapsed() < VERSION_LIMIT + Duration::from_secs(3));
-        let _ = std::fs::remove_dir_all(dir);
+        // chance-ok: stuck engine sleeps 60 s so returning under VERSION_LIMIT + 30 s proves process-tree kill
+        assert!(started.elapsed() < VERSION_LIMIT + Duration::from_secs(30));
     }
 
     #[test]
