@@ -723,11 +723,13 @@ fn outer_zones(
         .collect()
 }
 
+pub(crate) fn binding_reach(width: usize, dpi: f64) -> f64 {
+    (BINDING_CORRIDOR_MM * (dpi.max(1.0) / 25.4)).max(BINDING_CORRIDOR_FRACTION * width as f64)
+}
+
 fn corridors(search: &TrackSearch<'_>, scale: &Scale) -> Vec<(usize, usize, TrackKind)> {
     let width = search.raw.width();
-    let half = scale
-        .mm(BINDING_CORRIDOR_MM)
-        .max(BINDING_CORRIDOR_FRACTION * width as f64);
+    let half = binding_reach(width, search.dpi);
     let mut binding: Vec<(usize, usize)> = search
         .binding_hints
         .iter()

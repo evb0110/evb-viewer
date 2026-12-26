@@ -19,7 +19,7 @@ use crate::edge_artifacts::vertical_tracks::{
 };
 use crate::split::cutter_safety::{
     own_tonal_fold, scanner_frame_support, ProtectedSupport, SupportInput, LOCAL_REPAIR_DOMAIN,
-    LOCAL_REPAIR_REACH_FRACTION, MIN_FOLD_PAPER,
+    LOCAL_REPAIR_REACH_FRACTION,
 };
 use crate::split::{LayoutDecisionBasis, SplitResult};
 use crate::LayoutMode;
@@ -109,30 +109,52 @@ pub(super) fn resolve(
         let fold = split.physical_fold?;
         let cut = split.cutter_x? * scale_x;
         let axis = fold.cutter_x * scale_x;
-        // A crossing word can displace the observed cut to either side
-        // of the gutter. Use the same reach as cutter repair on both sides.
-        let reach = LOCAL_REPAIR_REACH_FRACTION * width as f64;
+        // A word can displace the observed axis to either side of the fold.
+        // Use the binding search corridor, but never let ink across the
+        // divider corroborate a mark on the other leaf.
+        let reach = crate::edge_artifacts::vertical_tracks::binding_reach(width, effective_dpi);
         let left = (cut.min(axis) - reach).max(0.0) as usize;
         let right = ((cut.max(axis) + reach).ceil() as usize).min(width);
-        // Detached notes on the newly exposed margin can be too far from
-        // the body for ordinary crop detection. Keep rows of compact ink,
-        // excluding isolated binding dashes and continuous shadow.
-        let dark = threshold_global(rotated, MIN_FOLD_PAPER);
+        let dark = crate::split::cutter_safety::fold_ink(rotated, &ink.ink, left..right);
         let map = scan_primitives::ComponentMap::from_binary(&dark);
-        let glyph = |c: &scan_primitives::Component| {
-            c.left >= left
-                && c.right < right
-                && crate::content::is_glyph_sized(c, calibration.small_mark_text_height())
-        };
-        let mut counts = vec![0usize; height];
-        for c in map.components().iter().filter(|c| glyph(c)) {
-            for count in &mut counts[c.top..=c.bottom] {
-                *count += 1;
+        let nominal = calibration.small_mark_text_height();
+        let mut glyphs: Vec<_> = map
+            .components()
+            .iter()
+            .filter(|c| {
+                c.left > left
+                    && c.right + 1 < right
+                    && crate::content::is_glyph_sized(c, nominal)
+                    && (c.right + 1 - c.left) as f64 <= 2.0 * nominal
+            })
+            .collect();
+        glyphs.sort_unstable_by_key(|c| (c.top, c.left));
+        let mut keep = vec![false; map.components().len() + 1];
+        let cut = cut.round() as usize;
+        let gap = nominal.ceil() as usize;
+        // Group components on the same baseline into short, close runs.
+        // A loose fragment on a frame or spine must not extend the crop.
+        let mut rest = glyphs.as_mut_slice();
+        while let Some(first) = rest.first() {
+            let end = rest.partition_point(|c| c.top <= first.top + gap / 3);
+            let (row, tail) = rest.split_at_mut(end);
+            rest = tail;
+            row.sort_unstable_by_key(|c| c.left);
+            for run in row.chunk_by(|a, b| {
+                a.right < b.left
+                    && b.left <= a.right + 1 + gap
+                    && (b.right < cut || a.left >= cut)
+                    && a.bottom.abs_diff(b.bottom) <= gap / 2
+            }) {
+                if run.len() >= 3 {
+                    for c in run {
+                        keep[c.label as usize] = true;
+                    }
+                }
             }
         }
-        counts.iter().any(|&n| n >= 3).then(|| {
-            Arc::new(map.retain(|c| glyph(c) && counts[c.top..=c.bottom].iter().any(|&n| n >= 3)))
-        })
+        keep.contains(&true)
+            .then(|| Arc::new(map.retain(|c| keep[c.label as usize])))
     });
     // Protect this ink before tracing the binding. Otherwise the ribbon
     // can claim a word that crosses the dark trough as part of the spine.

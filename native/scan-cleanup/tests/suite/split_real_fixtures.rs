@@ -97,3 +97,42 @@ fn marks_beside_a_leaf_stay_out_of_its_content_box() {
         "second scan: {right:?}"
     );
 }
+
+#[test]
+fn a_moved_divider_does_not_extend_a_short_leaf_to_the_opposite_pages_last_line() {
+    use evb_scan_cleanup::{
+        engine::render::clean_page, NormalizedSplit, OrthogonalRotation, OutputMode,
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/split");
+    for (file, dpi, cut, height) in [
+        ("spread-grammar-02.png", 107.62331838565024, 601.0, 1080),
+        ("spread-grammar-02.png", 107.62331838565024, 649.0, 1080),
+        ("spread-bilevel-edge-04.png", 113.6, 583.5, 2596),
+    ] {
+        let scan = decode_image(&fs::read(root.join(file)).unwrap(), 10_000_000, 3000).unwrap();
+        let options = CleanupOptions {
+            dpi,
+            layout: LayoutMode::Auto,
+            output_mode: OutputMode::Bw,
+            crop_content: true,
+            match_page_size: false,
+            margins_mm: None,
+            margins_pixels: Some([0.; 4]),
+            manual_split_x: Some(NormalizedSplit {
+                x: cut / scan.gray.width() as f64,
+                rotation: OrthogonalRotation::None,
+            }),
+            ..Default::default()
+        };
+        let page = clean_page(&scan.gray, &options, 0).unwrap();
+        let left = &page.outputs[0].image;
+        assert_eq!(left.height(), height, "{file} at {cut}");
+        if cut == 601.0 {
+            assert_eq!(left.width(), 1820);
+            assert_eq!(
+                left.to_gray().data().iter().filter(|&&v| v < 128).count(),
+                308_808
+            );
+        }
+    }
+}
