@@ -1542,6 +1542,10 @@ fn catalog_extras(document: &Document) -> Result<(bool, bool)> {
         Ok((!resolved.is_null()).then_some(resolved))
     }
     let catalog = document.catalog()?;
+    let portfolio = value(document, catalog, b"Collection")?
+        .map(Object::as_dict)
+        .transpose()?
+        .is_some_and(|dictionary| !dictionary.is_empty());
     let mut files = value(document, catalog, b"AF")?
         .map(Object::as_array)
         .transpose()?
@@ -1568,7 +1572,7 @@ fn catalog_extras(document: &Document) -> Result<(bool, bool)> {
             .map(Object::as_dict)
             .transpose()?
             .is_some_and(|d| !d.is_empty());
-    Ok((files, metadata))
+    Ok((files || portfolio, metadata))
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -928,8 +928,11 @@ fn page_subset<S: ByteSource>(
             }
         }
         if !extract_options.include_attachments {
-            if let Ok(af) = catalog.get(b"AF") {
-                collect_object_references(af, &mut pending);
+            for value in [catalog.get(b"AF"), catalog.get(b"Collection")]
+                .into_iter()
+                .flatten()
+            {
+                collect_object_references(value, &mut pending);
             }
             if let Ok(names) = catalog.get(b"Names") {
                 let names = source.resolved(names)?;
@@ -959,9 +962,8 @@ fn page_subset<S: ByteSource>(
                 .objects
                 .get(&id)
                 .ok_or("Cannot verify omitted PDF data")?;
-            if !matches!(object, Object::Stream(_)) {
-                collect_object_references(object, &mut pending);
-            }
+            // For streams this visits only the dictionary, including /Params.
+            collect_object_references(object, &mut pending);
         }
     }
     let mut origins = clone_context

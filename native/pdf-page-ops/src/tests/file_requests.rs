@@ -985,12 +985,27 @@ fn extract_pages_reports_and_optionally_omits_document_attachments_and_metadata(
     assert!(read_catalog(FileOperation::ReadCatalog, &empty_portfolio)
         .get("hasAttachments")
         .is_none());
+    let schema = doc.add_object(dictionary! { "Type" => "CollectionSchema" });
+    let collection = doc.add_object(dictionary! { "Type" => "Collection", "Schema" => schema });
     doc.get_dictionary_mut(catalog_id)
         .unwrap()
-        .remove(b"Collection");
+        .set("Collection", collection);
+    let mut portfolio = Vec::new();
+    doc.save_to(&mut portfolio).unwrap();
+    for op in [
+        FileOperation::ReadOpeningCatalog,
+        FileOperation::ReadCatalog,
+    ] {
+        assert_eq!(
+            read_catalog(op, &portfolio)["hasAttachments"],
+            serde_json::json!(true),
+            "{op:?}"
+        );
+    }
+    let params = doc.add_object(dictionary! { "Size" => 28 });
     doc.add_object(Object::string_literal("UNUSED_3578"));
     let embedded_stream = doc.add_object(Stream::new(
-        dictionary! { "Type" => "EmbeddedFile" },
+        dictionary! { "Type" => "EmbeddedFile", "Params" => params },
         b"SECRET_ATTACHMENT_BYTES_3578".to_vec(),
     ));
     let filespec = doc.add_object(dictionary! {
@@ -1062,6 +1077,7 @@ fn extract_pages_reports_and_optionally_omits_document_attachments_and_metadata(
     let kept = Document::load_mem(&kept_bytes).unwrap();
     assert_eq!(kept.get_pages().len(), 1);
     assert!(kept.catalog().unwrap().has(b"AF"));
+    assert!(kept.catalog().unwrap().has(b"Collection"));
     assert!(kept.catalog().unwrap().has(b"Metadata"));
     assert!(kept.trailer.has(b"Info"));
     assert!(contains(&kept_bytes, b"SECRET_ATTACHMENT_BYTES_3578"));
@@ -1075,6 +1091,7 @@ fn extract_pages_reports_and_optionally_omits_document_attachments_and_metadata(
     );
     let no_attach = Document::load_mem(&no_attach_bytes).unwrap();
     assert!(!no_attach.catalog().unwrap().has(b"AF"));
+    assert!(!no_attach.catalog().unwrap().has(b"Collection"));
     assert!(!no_attach.catalog().unwrap().has(b"Names"));
     assert!(no_attach.catalog().unwrap().has(b"Metadata"));
     assert!(no_attach.trailer.has(b"Info"));
@@ -1223,6 +1240,16 @@ fn extract_pages_reports_and_optionally_omits_document_attachments_and_metadata(
                 dictionary! {"Subtype"=>"FileAttachment","FS"=>filespec},
             )]),
             br#"{"includeAttachments":false,"includeMetadata":false}"#.as_slice(),
+        ),
+        (
+            "SharedSchema",
+            Object::Reference(schema),
+            br#"{"includeAttachments":false}"#.as_slice(),
+        ),
+        (
+            "SharedParams",
+            Object::Reference(params),
+            br#"{"includeAttachments":false}"#.as_slice(),
         ),
         (
             "Private",
