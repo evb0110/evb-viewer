@@ -2,7 +2,7 @@
 //! original document target, including a menu left open during a save.
 use super::{
     Opened, PilotEdit, Source, Status, Viewer, Zoom,
-    bookmarks::BookmarkIdentity,
+    bookmarks::RowTarget,
     context_menu::{BookmarkChoice, CanvasChoice},
     export::annotations::TakeOut,
     pages::Targets,
@@ -94,7 +94,7 @@ pub(super) enum Choice {
     /// A canvas point context-menu action captured at right-click / Shift+F10 time (C3).
     Canvas(CanvasChoice),
     /// An outline (bookmark) context-menu action captured at right-click / Shift+F10 time (C3).
-    Bookmark(BookmarkIdentity, BookmarkChoice),
+    Bookmark(RowTarget, BookmarkChoice),
     SelectAllPages,
     InvertPageSelection,
     /// Copy or save the annotations the list shows.
@@ -449,7 +449,6 @@ impl Controls {
     }
 
     /// The first open menu row matching `predicate`, as a click on it would choose it.
-    #[cfg(test)]
     pub(super) fn menu_choice_matching(
         &self,
         predicate: impl Fn(&Choice) -> bool,
