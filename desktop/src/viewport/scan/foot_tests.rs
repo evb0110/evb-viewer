@@ -370,6 +370,7 @@ fn a_failed_check_offers_retry_and_a_failed_cleanup_can_be_dismissed(cx: &mut Te
     click(cx, "scan-retry");
     assert!(!shown(cx, "scan-check-failed"));
 
+    cx.simulate_accessibility_activation();
     scan(&view, cx, |review, _| {
         review.ran = Some(RunEnd::Failed(
             "scanCleanup.errors.io",
