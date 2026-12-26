@@ -11,10 +11,14 @@ use std::time::Duration;
 use super::bundle::{self, BundleInfo};
 use super::process::run_tool;
 use super::{Error, HELPER_EXECUTABLE, Reason};
+use crate::selector::disk_image_of;
 use crate::{Arch, Identity, Os, PublisherPolicy, PublisherVerifier, ReleaseTag, Target};
 
 const CODESIGN: &str = "/usr/bin/codesign";
 const SPCTL: &str = "/usr/sbin/spctl";
+const HDIUTIL: &str = "/usr/bin/hdiutil";
+/// It reads the whole image to check it.
+const HDIUTIL_TIMEOUT: Duration = Duration::from_secs(120);
 const CODESIGN_TIMEOUT: Duration = Duration::from_secs(120);
 /// `spctl` may ask Apple's notarization service; it never prompts.
 const SPCTL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -242,7 +246,7 @@ impl MacVerifier {
             })?;
         }
         if trust.assesses() {
-            assess(candidate)?;
+            assess(candidate, &["--type", "execute"])?;
         }
         Ok(info)
     }
@@ -295,6 +299,43 @@ impl MacVerifier {
         policy: &PublisherPolicy,
     ) -> Result<String, String> {
         self.verify_archive(artifact, scratch, policy, None)
+    }
+
+    /// The disk image of a release at `image`, and the app in it, opened at
+    /// `mount` for as long as this looks at it.
+    pub(super) fn verify_image(
+        &self,
+        image: &Path,
+        mount: &Path,
+        policy: &PublisherPolicy,
+        installed: Option<&str>,
+    ) -> Result<String, Error> {
+        let trust = self.trust(policy)?;
+        verify_code(image, trust.nested_requirement().as_deref(), false).map_err(|detail| {
+            Error::new(
+                Reason::Untrusted,
+                format!("disk image signature refused: {detail}"),
+            )
+        })?;
+        if trust.assesses() {
+            assess(
+                image,
+                &["--type", "open", "--context", "context:primary-signature"],
+            )?;
+        }
+        let attached = Attached::at(image, mount)?;
+        let app = bundle::app_in_image(mount)?;
+        let pinned = trust.app_requirement();
+        let info = self.verify_bundle(&app, trust, installed.unwrap_or(&pinned))?;
+        drop(attached);
+        let expected = archive_name(&info.version).and_then(|name| disk_image_of(&name));
+        if image.file_name() != expected.as_deref().map(OsStr::new) {
+            return Err(Error::new(
+                Reason::Version,
+                "bundle version does not match the authenticated disk image name",
+            ));
+        }
+        Ok(trust.subject())
     }
 
     fn verify_archive(
@@ -439,14 +480,10 @@ fn hardened_arm64(path: &Path) -> Result<bool, Error> {
 }
 
 /// Gatekeeper's own decision, which includes notarization.
-fn assess(path: &Path) -> Result<(), Error> {
-    let args = [
-        OsStr::new("--assess"),
-        OsStr::new("--type"),
-        OsStr::new("execute"),
-        OsStr::new("--verbose=2"),
-        path.as_os_str(),
-    ];
+fn assess(path: &Path, kind: &[&str]) -> Result<(), Error> {
+    let mut args = vec![OsStr::new("--assess"), OsStr::new("--verbose=2")];
+    args.extend(kind.iter().map(OsStr::new));
+    args.push(path.as_os_str());
     let output =
         run_tool(SPCTL, &args, SPCTL_TIMEOUT).map_err(|error| Error::io("spctl", error))?;
     if output.status.success() {
@@ -455,10 +492,54 @@ fn assess(path: &Path) -> Result<(), Error> {
         Err(Error::new(
             Reason::Untrusted,
             format!(
-                "Gatekeeper refused the bundle: {}",
+                "Gatekeeper refused {}: {}",
+                path.display(),
                 last_line(&output.stderr)
             ),
         ))
+    }
+}
+
+/// A disk image that is open for reading and shown nowhere.
+struct Attached<'a>(&'a Path);
+
+impl<'a> Attached<'a> {
+    fn at(image: &Path, mount: &'a Path) -> Result<Self, Error> {
+        let args = [
+            OsStr::new("attach"),
+            OsStr::new("-readonly"),
+            OsStr::new("-nobrowse"),
+            OsStr::new("-noautoopen"),
+            OsStr::new("-mountpoint"),
+            mount.as_os_str(),
+            image.as_os_str(),
+        ];
+        // From here on, because an attach that takes too long can still finish.
+        let attached = Self(mount);
+        let output = run_tool(HDIUTIL, &args, HDIUTIL_TIMEOUT)
+            .map_err(|error| Error::io("opening the disk image", error))?;
+        if output.status.success() {
+            Ok(attached)
+        } else {
+            Err(Error::new(
+                Reason::Invalid,
+                format!(
+                    "the disk image does not open: {}",
+                    last_line(&output.stderr)
+                ),
+            ))
+        }
+    }
+}
+
+impl Drop for Attached<'_> {
+    fn drop(&mut self) {
+        let args = [
+            OsStr::new("detach"),
+            OsStr::new("-force"),
+            self.0.as_os_str(),
+        ];
+        let _ = run_tool(HDIUTIL, &args, HDIUTIL_TIMEOUT);
     }
 }
 

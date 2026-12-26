@@ -1562,12 +1562,12 @@ export default {
         taskManager: 'Taakbeheer',
         showLog: 'Logboek tonen',
         saveLog: 'Logboek opslaan…',
-        logFileName: 'EVB Viewer Next-logboek',
+        logFileName: '{app}-logboek',
         guide: 'Handleiding voor EVB Viewer',
         reportProblem: 'Probleem melden…',
         troubleshooting: 'Probleemoplossing',
         services: 'Voorzieningen',
-        hideApp: 'Verberg EVB Viewer Next',
+        hideApp: 'Verberg {app}',
         hideOthers: 'Verberg andere',
         showAll: 'Toon alles',
         zoomWindow: 'Zoom',
@@ -1595,11 +1595,11 @@ export default {
         defaultViewer: {
             title: 'Standaardviewer',
             message: 'Wilt u EVB Viewer instellen als standaardtoepassing voor PDF- en DjVu-bestanden?',
-            messageNext: 'Wilt u EVB Viewer Next instellen als standaardtoepassing voor PDF- en DjVu-bestanden?',
+            messageNext: 'Wilt u {app} instellen als standaardtoepassing voor PDF- en DjVu-bestanden?',
             setDefault: 'Als standaard instellen',
             notNow: 'Niet nu',
             dontAskAgain: 'Niet meer vragen',
-            setFailed: 'Kan EVB Viewer Next niet instellen als standaardapp.',
+            setFailed: 'Kan {app} niet instellen als standaardapp.',
             instructionsTitle: 'Hoe in te stellen als standaard',
             instructionsMac:
                 '1. Klik met de rechtermuisknop op een PDF-bestand in Finder\n2. Selecteer ‘Toon info’\n3. Onder ‘Open met’ selecteer EVB Viewer\n4. Klik op ‘Wijzig alles’\n\nHerhaal indien nodig voor .djvu-bestanden.',
@@ -2294,8 +2294,8 @@ export default {
         language: 'Taal',
         systemTitleBar: 'Systeemtitelbalk gebruiken voor nieuwe vensters',
         defaultViewer: 'Standaardapp',
-        defaultViewerDescription: 'Open PDF- en DjVu-bestanden standaard in EVB Viewer Next.',
-        defaultViewerAlreadyDefault: 'EVB Viewer Next is uw standaardapp voor PDF en DjVu.',
+        defaultViewerDescription: 'Open PDF- en DjVu-bestanden standaard in {app}.',
+        defaultViewerAlreadyDefault: '{app} is uw standaardapp voor PDF en DjVu.',
         uiScale: 'Interfacegrootte',
         uiScaleDescription:
             'Auto past zich aan op Windows-beeldschermen die boven 100% zijn geschaald. Kies een vooraf ingesteld profiel om te overschrijven.',
@@ -2367,6 +2367,8 @@ export default {
         agentMcpStatusStarting: 'Status controleren',
         agentMcpStatusError: 'Status niet beschikbaar',
         agentMcpEntryLeft: 'Externe MCP is uitgeschakeld, maar de vermelding staat nog in de Codex-instellingen: {error}',
+        agentMcpEntryKept:
+            'Externe MCP is uitgeschakeld, maar de vermelding ‘{name}’ in de Codex-instellingen is niet meer zoals EVB Viewer die heeft gemaakt en staat er daarom nog.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Automatische Codex-configuratie',
@@ -2443,12 +2445,35 @@ export default {
             'De laatste update is niet voltooid: uw systeem is deze nog aan het installeren. Wacht een paar minuten en open de app dan opnieuw. Als dit niet eindigt, start u de computer opnieuw op.',
         installIncomplete:
             'De update is halverwege gestopt, dus de app gaat misschien niet meer open. Maak ruimte vrij als de schijf vol is. Open daarna een terminal en voer “sudo dpkg --configure -a” uit. Gaat de app nog steeds niet open, installeer deze dan opnieuw vanaf de website.',
+        setupIncomplete:
+            'De laatste update is niet voltooid. Uw documenten zijn veilig. Download het installatieprogramma van de website en voer het uit om de update te voltooien.',
         packagesBusy:
             'Een ander programma is op dit moment software aan het installeren, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw, of download de versie en installeer deze zelf.',
         dependenciesMissing:
             'Het systeem kon de pakketten voor deze update niet leveren, maar uw huidige versie blijft werken: werk uw systeem bij en probeer het opnieuw, of download de versie en installeer deze zelf.',
         installNeedsAdministrator:
             'Alleen een beheerder kan de app in deze map wijzigen, maar uw huidige versie blijft werken: vraag een beheerder de update te installeren, of download de nieuwe versie en zet deze in de map Apps in uw thuismap, waar de app zichzelf kan bijwerken.',
+        installForMeDescription:
+            'Alleen een beheerder kan de app in deze map wijzigen, maar uw huidige versie blijft werken. U kunt de update zonder wachtwoord alleen voor uzelf installeren: deze komt in de map Apps in uw thuismap en werkt zichzelf daar bij. Het symbool in het Dock en de standaardapp voor pdf-bestanden openen mogelijk nog de oude kopie.',
+        installForEveryoneDescription:
+            'Met de naam en het wachtwoord van een beheerder kunt u in plaats daarvan de app voor iedereen vervangen.',
+        installInFolderDescription:
+            'Om de app voor iedereen bij te werken, moet een beheerder de nieuwe versie in deze map zetten: {folder}',
+        imageNotOpened:
+            'De schijfkopie met de nieuwe versie is niet geopend. Er is niets geïnstalleerd en uw huidige versie blijft werken: zoek naar updates en probeer het opnieuw. Helpt dat niet, open de schijfkopie dan zelf. In de details staat waar die is.',
+        installForMeAction: 'Alleen voor mij installeren',
+        installWithAdministratorAction: 'Installeren met een beheerder',
+        administratorReadyDescription:
+            'De app wordt gesloten, uw werk blijft bewaard en er wordt een venster met versie {version} geopend. Sleep de app naar de map Apps en kies ‘Vervang’. Uw Mac vraagt dan om de naam en het wachtwoord van een beheerder. Open de app daarna opnieuw.',
+        quitAndOpenAction: 'Stoppen en openen',
+        newerCopyTitle: 'Er is een nieuwere versie voor u geïnstalleerd',
+        newerCopyDescription:
+            'Versie {version} staat in de map Apps in uw thuismap. Uw geopende documenten en niet-opgeslagen wijzigingen gaan mee.',
+        openNewerCopyAction: 'Openen',
+        copyNotStartedTitle: 'De nieuwere versie is niet gestart',
+        copyNotStartedDescription:
+            'Uw nieuwere versie {version} is geopend, maar kwam niet zover dat ze een pagina toonde. Uw huidige versie blijft werken: open de nieuwere opnieuw, of download een versie en installeer die zelf. De nieuwere staat in deze map: {folder}',
+        openAgainAction: 'Opnieuw openen',
         installNeedsAdministratorWindows:
             'Alleen een beheerder kan deze app wijzigen, maar uw huidige versie blijft werken: vraag een beheerder de update te installeren, of download de nieuwe versie en installeer deze alleen voor uzelf.',
         installMisplaced:
@@ -2611,6 +2636,7 @@ export default {
             applyingOperation: 'Er worden nog wijzigingen toegepast. Probeer over een ogenblik opnieuw op te slaan.',
             signedOriginal: 'Dit bestand is een ondertekend origineel. Kies een andere naam.',
             incompleteOriginal: 'Dit bestand is beschadigd en bevat misschien nog pagina’s die hier ontbreken. Kies een andere naam.',
+            nameTaken: 'Er staat al een bestand met deze naam. Kies een andere naam.',
             reservedTarget: 'Het bestand kan daar niet worden opgeslagen. Kies een andere map.',
             chooseName: 'Kies een nieuwe bestandsnaam om een kopie op te slaan.',
             noPendingEdits: 'Er zijn geen wijzigingen die nog moeten worden opgeslagen.',
@@ -2645,6 +2671,10 @@ export default {
             fileBusy:
                 'Het bestand wordt gebruikt door een ander programma, daarom kon het niet worden geschreven. Sluit dat programma en probeer het opnieuw, of kies ‘Opslaan als’ om uw wijzigingen elders op te slaan.',
             diskFull: 'De schijf is vol. Maak ruimte vrij of gebruik ‘Opslaan als’ op een andere schijf.',
+            appDiskFull:
+                'De schijf met de eigen gegevens van de app is vol. De app kan uw wijzigingen daarom niet opslaan of beschermen. Houd het document open, maak ruimte vrij op de schijf met deze map en probeer het opnieuw: {path}',
+            temporaryDiskFull:
+                'De schijf met de tijdelijke bestanden van de app is vol, dus het opslaan kon niet worden voltooid. Uw bestand is ongewijzigd en uw wijzigingen staan nog open. Maak ruimte vrij op de schijf met deze map en sla opnieuw op: {path}',
             writeFailed:
                 'Het bestand kon niet worden geschreven. Controleer de schrijfrechten en vrije schijfruimte, of sla het elders op.',
             tooLarge: 'Deze PDF is te groot om door EVB Viewer te worden weggeschreven.',
@@ -2807,6 +2837,11 @@ export default {
             convert: 'Conversie mislukt',
         },
         workspace: {
+            openTabsTitle: 'De geopende tabbladen konden niet worden vastgelegd',
+            openTabsDiskFull:
+                'Uw documenten en de wijzigingen daarin zijn veilig. De app kon de geopende tabbladen of uw laatste instellingen niet vastleggen, omdat de schijf met de eigen gegevens van de app vol is. Maak ruimte vrij op de schijf met deze map en sluit de app opnieuw af. Als u nu afsluit, worden uw tabbladen de volgende keer misschien niet geopend: {path}',
+            openTabsNotWritten:
+                'Uw documenten en de wijzigingen daarin zijn veilig. De app kon de geopende tabbladen of uw laatste instellingen niet vastleggen. Probeer opnieuw af te sluiten. Als u nu afsluit, worden uw tabbladen de volgende keer misschien niet geopend.',
             recoveryNoteTooLong: 'De open notitie is te lang om te herstellen.',
             recoveryProtectionHint: 'Sla {fileName} op om de laatste wijzigingen te beschermen. Er kon geen herstelkopie worden gemaakt.',
             revealInFolderFailed: 'Het bestand kon niet in de bijbehorende map worden getoond.',

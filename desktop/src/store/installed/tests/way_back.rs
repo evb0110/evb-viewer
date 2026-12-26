@@ -391,6 +391,26 @@ fn lost(report: &Value, way: &str, file: &str) -> Vec<String> {
     serde_json::from_value(report[way][file].clone()).unwrap()
 }
 
+/// Without a document that has scan choices of its own the old app still needs the block of them.
+#[test]
+fn general_scan_choices_alone_outlive_the_way_back() {
+    let copy = Copy::new();
+    let patch = GeneralPatch {
+        crop: Some(false),
+        ..Default::default()
+    };
+    preferences::update_patch(&copy.profile, &patch, 1.0).unwrap();
+    let Some(report) = go_back(&copy) else {
+        return;
+    };
+    let file = "scan-cleanup-settings.json";
+    assert_eq!(report["scanRepaired"], false);
+    assert_eq!(lost(&report, "read", file), [""; 0]);
+    assert_eq!(lost(&report, "rewritten", file), ["settings.crop"]);
+    let aside = fsio::list(&copy.profile).unwrap();
+    assert!(!aside.iter().any(|name| name.ends_with(".corrupt")));
+}
+
 #[gpui::test]
 fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
     // Each round takes the next value of every choice, until each value was written once.

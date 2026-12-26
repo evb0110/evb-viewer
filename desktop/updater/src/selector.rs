@@ -134,6 +134,8 @@ pub struct Updater {
     policy: PublisherPolicy,
     /// Offers only releases with [`NATIVE_MARKER`].
     native_only: bool,
+    /// Takes the release's disk image, which a person installs.
+    disk_image: bool,
 }
 
 /// A staged installer whose bytes, eligibility and publisher were verified
@@ -241,6 +243,7 @@ impl Updater {
             target,
             policy,
             native_only,
+            disk_image: false,
         })
     }
 
@@ -268,6 +271,7 @@ impl Updater {
             target: config.target,
             policy: config.policy,
             native_only: config.native_only,
+            disk_image: false,
         })
     }
 
@@ -281,6 +285,28 @@ impl Updater {
             target: self.target,
             policy: self.policy,
             native_only: self.native_only,
+            disk_image: self.disk_image,
+        }
+    }
+
+    /// The same updater for the disk image of the release instead of its update
+    /// file. Both close together.
+    pub fn for_disk_image(&self) -> Self {
+        Self {
+            transport: self.transport.clone(),
+            disk_image: true,
+            ..self.reconnected()
+        }
+    }
+
+    /// The release file that is staged for `tag`.
+    fn artifact_name(&self, tag: &ReleaseTag) -> Result<String, Refusal> {
+        let update = self.target.feed(tag)?.artifact;
+        if self.disk_image {
+            disk_image_of(&update)
+                .ok_or(Refusal::UnsupportedTarget("this system has no disk image"))
+        } else {
+            Ok(update)
         }
     }
 
@@ -351,9 +377,12 @@ impl Updater {
         let record = match self.release_record(tag) {
             // Never after an answer that GitHub gave and this updater refused.
             // Landing relays only the update files, so it cannot say whether
-            // the release is a native one.
+            // the release is a native one, and it has no disk image.
             Err(Refusal::Unavailable(_))
-                if self.may_relay() && !self.native_only && !selected.relayed.is_empty() =>
+                if self.may_relay()
+                    && !self.native_only
+                    && !self.disk_image
+                    && !selected.relayed.is_empty() =>
             {
                 ReleaseRecord::relayed(selected, &self.endpoints)
             }
@@ -398,6 +427,25 @@ impl Updater {
                 entry.size, feed.artifact, artifact.size
             )));
         }
+        if self.disk_image {
+            let name = self.artifact_name(tag)?;
+            let Some(image) = record.asset(&name, &self.endpoints, MAX_ARTIFACT_BYTES)? else {
+                return Ok(None);
+            };
+            // The feeds of Next do not list it.
+            let listed = entry.disk_image;
+            if listed.is_some_and(|(size, _)| size != image.size) {
+                return Err(Refusal::Metadata(format!(
+                    "{metadata} and GitHub give {name} different sizes"
+                )));
+            }
+            return Ok(Some(Asset {
+                name,
+                size: image.size,
+                sha256: image.sha256,
+                sha512: listed.map(|(_, sha512)| sha512),
+            }));
+        }
         Ok(Some(Asset {
             name: feed.artifact,
             size: artifact.size,
@@ -429,7 +477,7 @@ impl Updater {
                     running: request.running.clone(),
                 });
             }
-            if self.target.feed(&candidate.tag)?.artifact != candidate.artifact.name {
+            if self.artifact_name(&candidate.tag)? != candidate.artifact.name {
                 return Err(Refusal::Metadata(
                     "candidate does not match the target and tag".into(),
                 ));
@@ -477,7 +525,7 @@ impl Updater {
             let staged = ReleaseTag::parse_tag(&receipt.tag).ok_or_else(|| {
                 Refusal::Integrity("the stage receipt names no valid tag".to_owned())
             })?;
-            if self.target.feed(&staged)?.artifact != receipt.artifact {
+            if self.artifact_name(&staged)? != receipt.artifact {
                 return Err(Refusal::Integrity(
                     "the stage receipt names another target's installer".to_owned(),
                 ));
@@ -560,6 +608,22 @@ impl Updater {
     pub fn discard(dir: &Path) -> Result<(), Refusal> {
         let _lock = StageLock::acquire(dir)?;
         clear_stage(dir)
+    }
+
+    /// Removes what is staged in `dir` once `running` is no older, for a release
+    /// that a person installs, so that nothing else reports the end. The version
+    /// of another app says nothing about that. Whether something is left.
+    pub fn discard_installed(dir: &Path, running: &ReleaseTag) -> Result<bool, Refusal> {
+        let _lock = StageLock::acquire(dir)?;
+        let open = read_receipt(dir)
+            .ok()
+            .flatten()
+            .and_then(|receipt| ReleaseTag::parse_tag(&receipt.tag))
+            .is_some_and(|staged| staged.channel() != running.channel() || staged > *running);
+        if !open {
+            clear_stage(dir)?;
+        }
+        Ok(open)
     }
 
     /// Each product line follows its own releases only. Next must never take a
@@ -1208,6 +1272,8 @@ impl ReleaseRecord {
 struct FeedEntry {
     size: u64,
     sha512: [u8; 64],
+    /// Size and SHA-512 of the disk image, if the feed lists it.
+    disk_image: Option<(u64, [u8; 64])>,
     minimum_windows: Option<[u64; 3]>,
 }
 
@@ -1229,6 +1295,13 @@ struct FeedFile {
     size: Option<String>,
     block_map_size: Option<String>,
     admin: Option<String>,
+}
+
+/// The disk image beside a macOS update file.
+pub(crate) fn disk_image_of(artifact: &str) -> Option<String> {
+    artifact
+        .strip_suffix(".zip")
+        .map(|base| format!("{base}.dmg"))
 }
 
 /// Parses electron-builder's `latest*.yml` strictly: the fixed shape it writes,
@@ -1302,10 +1375,8 @@ fn parse_feed(
                 .ok_or_else(|| refuse(format!("invalid minimumSystemVersion {value}")))
         })
         .transpose()?;
-    let mut matching = None;
-    let companion = artifact
-        .strip_suffix(".zip")
-        .map(|base| format!("{base}.dmg"));
+    let (mut matching, mut disk_image) = (None, None);
+    let companion = disk_image_of(artifact);
     let mut names = HashSet::new();
     for file in &files {
         let (Some(url), Some(file_sha512), Some(size)) = (&file.url, &file.sha512, &file.size)
@@ -1336,6 +1407,8 @@ fn parse_feed(
         }
         if url == artifact {
             matching = Some((file_sha512, size, digest));
+        } else {
+            disk_image = Some((size, digest));
         }
     }
     let (file_sha512, size, digest) =
@@ -1348,6 +1421,7 @@ fn parse_feed(
     Ok(FeedEntry {
         size,
         sha512: digest,
+        disk_image,
         minimum_windows,
     })
 }
