@@ -33,6 +33,13 @@ pub fn is_missing(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || is_name_refused(error)
 }
 
+/// What stands at `path` itself, a link not followed.
+pub fn entry(path: &Path) -> io::Result<fs::Metadata> {
+    #[cfg(test)]
+    super::drill::testing::takes_name(path)?;
+    fs::symlink_metadata(path)
+}
+
 /// The volume takes no such name (`ENAMETOOLONG`, or `ERROR_INVALID_NAME` for a long one on Windows).
 pub fn is_name_refused(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::InvalidFilename
@@ -104,18 +111,62 @@ pub fn ensure_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Creates `dir` for this user alone, or takes the rights of others from the one there. Windows
+/// needs nothing: the folders we use this for are in the user's own profile.
+pub fn private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)?;
+    keep_private(dir);
+    Ok(())
+}
+
+/// Takes the rights of other users from our own file or folder at `path`. A link or something of
+/// another user stays as it is, and so does all on a disk without rights.
+pub fn keep_private(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let Ok(metadata) = fs::symlink_metadata(path) else {
+            return;
+        };
+        // SAFETY: geteuid takes no arguments.
+        let ours = metadata.uid() == unsafe { libc::geteuid() };
+        if ours && !metadata.is_symlink() && metadata.mode() & 0o077 != 0 {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(metadata.mode() & 0o700));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// New files opened with `options` are for this user alone.
+pub fn private_file(options: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
+    options
+}
+
 /// `writeAtomic`: replaces `target` with `bytes` all-or-nothing, durable when it returns.
 pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_with(target, bytes, &mut OpenOptions::new())
+}
+
+/// `write_atomic` of a file for this user alone.
+pub fn write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_with(target, bytes, private_file(&mut OpenOptions::new()))
+}
+
+fn replace_with(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::Result<()> {
     let parent = target.parent().ok_or_else(|| invalid("no parent"))?;
     ensure_dir(parent)?;
     let mut name = target.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.tmp", random_uuid()));
     let temp = parent.join(name);
     let written = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
+        let mut file = options.write(true).create_new(true).open(&temp)?;
         file.write_all(bytes)?;
         sync_file(&file)?;
         drop(file);
@@ -216,14 +267,68 @@ fn own(target: &Path) -> io::Result<()> {
     owned
 }
 
-/// Whether two paths name one file (`isSameFile`), as a hard link or a move a crash cut short leaves them.
-pub fn same_file(left: &Path, right: &Path) -> bool {
-    match (
-        super::witness::path_stat(left),
-        super::witness::path_stat(right),
-    ) {
-        (Ok(Some(left)), Ok(Some(right))) => left.dev == right.dev && left.ino == right.ino,
-        _ => false,
+/// Whether both names hold one file, so that one of them can go. Some volumes give files no id, and some give one
+/// id to several, so the same bytes are asked for too. A link is not the file it leads to. An error where nothing
+/// tells: a file cannot be read or changes meanwhile, or (`Unsupported`) the volume does not show every change.
+pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
+    use super::witness::{approval, path_stat, proves_unchanged, read_approved, same_as_file};
+    let read = |path| -> io::Result<_> {
+        match entry(path) {
+            Ok(found) if found.is_file() => path_stat(path),
+            Ok(_) => Ok(None),
+            Err(error) if is_missing(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    };
+    let (Some(one), Some(two)) = (read(left)?, read(right)?) else {
+        return Ok(false);
+    };
+    super::drill::point("one-file-found")?;
+    let id = one.told_ino();
+    if id != two.told_ino() || (id != 0 && one.dev != two.dev) {
+        return Ok(false);
+    }
+    let changed = || io::Error::other("a file changed while it was compared");
+    let seen = || io::Result::Ok((approval(left)?, approval(right)?));
+    let before = seen()?;
+    // Each file is once the one whose changes the reads would notice.
+    let same_from = |path, other| {
+        read_approved(path, |file, length| {
+            Ok(path_stat(other)?.is_some_and(|other| other.size == length)
+                && same_as_file(other, file, length)?)
+        })
+    };
+    let mut same = same_from(left, right)?;
+    if matches!(same, Some((true, _))) {
+        same = same_from(right, left)?;
+    }
+    let (Some((same, _)), (Some(one), Some(two)), true) = (same, &before, seen()? == before) else {
+        return Err(changed());
+    };
+    if same && !(proves_unchanged(one, one) && proves_unchanged(two, two)) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    // The reads follow a link that took one of the names meanwhile.
+    if same && !(entry(left)?.is_file() && entry(right)?.is_file()) {
+        return Err(changed());
+    }
+    Ok(same)
+}
+
+/// Whether two paths lead to one file or folder (`isSameFile`), a link followed: by its id, or by the resolved
+/// path where the volume gives no ids. A second hard link does not show there, so before a removal or an
+/// overwrite `is_proved_same_file` is asked too.
+pub fn leads_to_one_file(left: &Path, right: &Path) -> bool {
+    let id = |path| {
+        let stat = super::witness::path_stat(path).ok()??;
+        Some((stat.dev, stat.told_ino()))
+    };
+    match (id(left), id(right)) {
+        (Some((_, 0)), Some((_, 0))) => {
+            let resolved = |path| fs::canonicalize(path).ok();
+            resolved(left).is_some_and(|left| resolved(right) == Some(left))
+        }
+        (left, right) => left.is_some() && left == right,
     }
 }
 
@@ -248,12 +353,76 @@ pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
         .collect())
 }
 
+/// Renames `source` in one step, unless something is at `target`. A volume may have no such call.
+///
+/// Asks Windows to write the rename through to the disk (`MOVEFILE_WRITE_THROUGH`:
+/// <https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-movefileexw>). `FlushFileBuffers` speaks
+/// only of the content. Without `MOVEFILE_REPLACE_EXISTING` it refuses a name that is taken, and without
+/// `MOVEFILE_COPY_ALLOWED` it never copies.
+pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    let moved = {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let from = CString::new(source.as_os_str().as_bytes())?;
+        let to = CString::new(target.as_os_str().as_bytes())?;
+        // SAFETY: both paths are NUL-terminated and outlive the call.
+        unsafe {
+            #[cfg(target_os = "linux")]
+            {
+                let cwd = libc::AT_FDCWD;
+                libc::renameat2(cwd, from.as_ptr(), cwd, to.as_ptr(), libc::RENAME_NOREPLACE) == 0
+            }
+            #[cfg(target_vendor = "apple")]
+            {
+                libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) == 0
+            }
+        }
+    };
+    #[cfg(windows)]
+    let moved = {
+        use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+
+        let from = wide(source)?;
+        let to = wide(target)?;
+        // SAFETY: both paths are NUL-terminated and outlive the call.
+        unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) != 0 }
+    };
+    if moved {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// `moveFileToMissingPath`: a hard link that refuses an existing entry, then the source's unlink, whose
 /// failure `keep_source_on_error` tolerates. Volumes refuse a hard link or an exclusive rename with many
 /// different errors, so any failure but an existing entry goes on to the next way. The last one, a plain
 /// rename, checks the target immediately before: it is what moved a replaced file aside, so a Save that got
 /// that far can finish or be undone.
+///
+/// Windows starts with a rename it is asked to write through: after a link or a plain rename, a loss of power
+/// could take the new name back although the old version is already removed.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
+    #[cfg(test)]
+    super::drill::testing::takes_name(target)?;
+    // The inner result is final: a share can answer with an error after it moved the file.
+    #[cfg(windows)]
+    if let Ok(settled) = retry_windows(|| {
+        let renamed = super::drill::point("move-write-through")
+            .and_then(|()| rename_to_missing(source, target));
+        let Err(error) = renamed else {
+            return Ok(Ok(()));
+        };
+        match (fs::symlink_metadata(source), fs::symlink_metadata(target)) {
+            // Nothing was moved, so another way may be tried.
+            (Ok(_), Err(missing)) if missing.kind() == io::ErrorKind::NotFound => Err(error),
+            (Ok(_), Ok(_)) => Ok(Err(io::Error::new(io::ErrorKind::AlreadyExists, error))),
+            _ => Ok(Err(error)),
+        }
+    }) {
+        return settled;
+    }
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
     match linked {
@@ -261,47 +430,8 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
         Err(_) => {
             return retry_windows(|| {
-                let exclusive = super::drill::point("move-exclusive-rename").and_then(|()| {
-                    #[cfg(unix)]
-                    let moved = {
-                        use std::ffi::CString;
-                        use std::os::unix::ffi::OsStrExt;
-                        let from = CString::new(source.as_os_str().as_bytes())?;
-                        let to = CString::new(target.as_os_str().as_bytes())?;
-                        // SAFETY: both paths are NUL-terminated and outlive the call.
-                        unsafe {
-                            #[cfg(target_os = "linux")]
-                            {
-                                let cwd = libc::AT_FDCWD;
-                                libc::renameat2(
-                                    cwd,
-                                    from.as_ptr(),
-                                    cwd,
-                                    to.as_ptr(),
-                                    libc::RENAME_NOREPLACE,
-                                ) == 0
-                            }
-                            #[cfg(target_vendor = "apple")]
-                            {
-                                libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) == 0
-                            }
-                        }
-                    };
-                    #[cfg(windows)]
-                    let moved = {
-                        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
-
-                        let from = wide(source)?;
-                        let to = wide(target)?;
-                        // SAFETY: both paths are NUL-terminated and outlive the call.
-                        unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) != 0 }
-                    };
-                    if moved {
-                        Ok(())
-                    } else {
-                        Err(io::Error::last_os_error())
-                    }
-                });
+                let exclusive = super::drill::point("move-exclusive-rename")
+                    .and_then(|()| rename_to_missing(source, target));
                 match exclusive {
                     Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {}
                     result => return result,
@@ -327,6 +457,24 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
     }
 }
 
+/// Moves `source` to `target` in one step of the volume that never replaces a file. Unlike
+/// `move_to_missing` it fails on a volume without such a step.
+pub fn create_from(source: &Path, target: &Path) -> io::Result<()> {
+    let linked = super::drill::point("move-hard-link")
+        .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
+    match linked {
+        // The new file is whole. The caller keeps a record of a staging name that stays.
+        Ok(()) => {
+            let _ = super::drill::point("create-linked")
+                .and_then(|()| retry_windows(|| fs::remove_file(source)));
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+        Err(_) => super::drill::point("move-exclusive-rename")
+            .and_then(|()| retry_windows(|| rename_to_missing(source, target))),
+    }
+}
+
 /// Removes a file or a directory tree; a missing path is not an error.
 pub fn remove(path: &Path) -> io::Result<()> {
     let result = match fs::symlink_metadata(path) {
@@ -348,6 +496,52 @@ pub fn list(dir: &Path) -> io::Result<Vec<String>> {
         Err(error) if is_missing(&error) => Ok(Vec::new()),
         Err(error) => Err(error),
     }
+}
+
+/// An error together with the folder the user has to look at.
+#[derive(Debug)]
+struct Located {
+    folder: PathBuf,
+    error: io::Error,
+}
+
+impl std::fmt::Display for Located {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for Located {}
+
+/// Keeps the first folder: the place closest to the failure knows best.
+pub(crate) fn at(folder: &Path, error: io::Error) -> io::Error {
+    if folder_of(&error).is_some() {
+        return error;
+    }
+    let folder = folder.to_owned();
+    io::Error::new(error.kind(), Located { folder, error })
+}
+
+/// Tells a full disk under the app's own `folder` from one a file is saved to.
+pub(crate) fn name_full_disk(folder: &Path, error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => at(folder, error),
+        _ => error,
+    }
+}
+
+pub(crate) fn folder_of(error: &io::Error) -> Option<&Path> {
+    let located = error.get_ref()?.downcast_ref::<Located>()?;
+    Some(&located.folder)
+}
+
+/// The largest record of the store that a start reads. `--inspect-profile` has the same bound.
+pub fn max_record() -> u64 {
+    #[cfg(test)]
+    if let Some(limit) = super::drill::testing::record_limit() {
+        return limit;
+    }
+    512 * 1024 * 1024
 }
 
 pub fn invalid(message: impl Into<String>) -> io::Error {

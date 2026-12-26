@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { cloneProfile } from '@scripts/release/roundtrip/cloneProfile';
 import { bytesOf, DRAFT, jsonDigest, payloadDigest } from '@scripts/release/roundtrip/payloads';
 import { writeFixture } from '@scripts/release/roundtrip/runChild';
-import { runRoundtrip } from '@scripts/release/roundtrip/roundtrip';
+import { checkTakenBack, dropCopiedNotes, readStored, runRoundtrip, runScenario } from '@scripts/release/roundtrip/roundtrip';
 import { createSandbox, createWorkDir, REPO_ROOT, STORE } from '@scripts/release/roundtrip/sandbox';
+import type { TFault } from '../../fixtures/release/roundtrip/faultyApp';
 
 describe('private legacy recovery', () => {
     let root: string;
@@ -128,13 +130,152 @@ describe('private legacy recovery', () => {
                 'draft-saved-label-crash',
                 'draft-saved-label-style-crash',
                 'draft-metadata-crash',
+                'draft-metadata-removed-crash',
+                'draft-bookmarks-removed-crash',
                 'draft-page-change-crash',
+                'draft-decrypted-crash',
             ],
         });
-        expect(runs).toHaveLength(9);
+        expect(runs).toHaveLength(12);
         for (const run of runs) {
             expect(run).toMatchObject({ status: 'pass', reread: { documents: [{ dirty: true, work: { lostEditors: 0 } }] } });
         }
+        const cancelled = runs.filter((run) => 'cancelled' in run).map((run) => run.scenario);
+        expect(cancelled).toEqual(['draft-text-box-reopened-crash', 'draft-saved-label-crash', 'draft-saved-label-style-crash']);
+    }, 240_000);
+
+    describe.skipIf(process.platform === 'win32')('with an app that has one deliberate fault', () => {
+        async function exchange(fault: TFault, side: 'reader' | 'writer') {
+            const child = join(REPO_ROOT, 'tests', 'fixtures', 'release', 'roundtrip');
+            const command = join(root, 'faulty app');
+            const quoted = [process.execPath, '--import', pathToFileURL(join(child, 'hooks.mjs')).href, '--import', 'tsx']
+                .concat(join(child, 'faultyApp.ts'))
+                .map((part) => `'${part}'`)
+                .join(' ');
+            const env = `RT_FAULT=${fault} TSX_TSCONFIG_PATH='${join(REPO_ROOT, 'tsconfig.base.json')}'`;
+            await writeFile(command, `#!/bin/sh\nexec env ${env} ${quoted} "$@"\n`, { mode: 0o700 });
+            // One label that was accepted, then opened again and typed into.
+            return runScenario(join(root, 'exchange'), 'draft-text-box-reopened-crash', { label: fault, [side]: command });
+        }
+
+        it.each(['reader', 'writer'] as const)(
+            'passes the honest app as the %s',
+            async (side) => {
+                await expect(exchange('none', side)).resolves.toMatchObject({ status: 'pass' });
+            },
+            120_000,
+        );
+
+        it.each([
+            ['stores-nothing', 'reader', 'The app did not store the work'],
+            ['changes-manifest', 'reader', 'The manifest changed more than the name of the draft'],
+            ['changes-another-file', 'reader', 'Storing the work changed another file'],
+            ['moves-annotation', 'reader', 'The draft changed more than an app may write differently'],
+            ['stores-typed-as-accepted', 'reader', 'Text that is only typed replaced an accepted one in the draft'],
+            ['reports-typed-as-accepted', 'reader', 'Text that is only typed counts as accepted'],
+            ['forgets-accepted', 'reader', 'Lost the accepted state behind an open editor'],
+            ['cancel-keeps-editor', 'reader', 'The draft changed more than an app may write differently'],
+            ['cancel-accepts-typed', 'reader', 'The draft changed more than an app may write differently'],
+            ['writes-when-taking-back', 'writer', 'Taking the work back changed persisted bytes'],
+        ] as const)(
+            'fails on %s',
+            async (fault, side, message) => {
+                await expect(exchange(fault, side)).rejects.toThrow(message);
+            },
+            120_000,
+        );
+    });
+
+    describe('when the work comes back', () => {
+        const FILE = 'file-v2:37:1766704000000000000:16777234:12345';
+        const NOTE = `${FILE} changed-v1:1766704000000000001`;
+        const OLD = { version: 1, ext: 'pdf', next: 2, history: [], baseline: `${FILE} content-v2:37:ab`, drafts: 'drafts.1.json' };
+        const NOTED = { ...OLD, evbBaselineApproval: NOTE };
+
+        /** Checks what became of `before` once `change` had run. */
+        async function takeBack(before: object, after: object, writer: 'legacy' | 'native', change?: (documents: string) => Promise<void>) {
+            const clone = await createSandbox(join(root, 'clone'));
+            const documents = join(clone.storeRoot, 'documents');
+            await mkdir(join(documents, 'one'), { recursive: true });
+            await writeFile(join(documents, 'one', 'manifest.json'), JSON.stringify(before));
+            await writeFile(join(documents, 'one', 'drafts.1.json'), '{"text":"typed"}');
+            const stored = await readStored(clone);
+            await writeFile(join(documents, 'one', 'manifest.json'), JSON.stringify(after));
+            await change?.(documents);
+            return checkTakenBack(stored, await readStored(clone), writer);
+        }
+
+        it('allows no change, or one new note of the native app', async () => {
+            await expect(takeBack(OLD, OLD, 'legacy')).resolves.toBeNull();
+            await rm(join(root, 'clone'), { recursive: true });
+            await expect(takeBack(OLD, NOTED, 'native')).resolves.toBe(`${STORE}/documents/one/manifest.json`);
+        });
+
+        it.each([
+            ['a note of the released app', OLD, NOTED, 'legacy'],
+            ['a changed note', NOTED, { ...OLD, evbBaselineApproval: `${NOTE}2` }, 'native'],
+            ['a removed note', NOTED, OLD, 'native'],
+            ['a note about another file', OLD, { ...OLD, evbBaselineApproval: 'file-v2:37:1:2:3 changed-v1:4' }, 'native'],
+            ['a note in another form', OLD, { ...OLD, evbBaselineApproval: FILE }, 'native'],
+            ['a new baseline beside the note', OLD, { ...NOTED, baseline: `${FILE} content-v2:37:cd` }, 'native'],
+            ['a lost key beside the note', OLD, { ...NOTED, ext: undefined }, 'native'],
+            ['another new key beside the note', OLD, { ...NOTED, evbTaking: true }, 'native'],
+            ['another new key alone', OLD, { ...OLD, evbTaking: true }, 'native'],
+        ] as const)('refuses %s', async (_, before, after, writer) => {
+            await expect(takeBack(before, after, writer)).rejects.toThrow('Taking the work back changed persisted bytes');
+        });
+
+        it.each([
+            ['another draft', (documents: string) => writeFile(join(documents, 'one', 'drafts.1.json'), '{"text":"other"}')],
+            ['a lost draft', (documents: string) => rm(join(documents, 'one', 'drafts.1.json'))],
+            ['one more file', (documents: string) => writeFile(join(documents, 'one', 'r1.pdf'), '')],
+        ] as const)('refuses %s beside the note', async (_, change) => {
+            await expect(takeBack(OLD, NOTED, 'native', change)).rejects.toThrow('Taking the work back changed persisted bytes');
+        });
+    });
+
+    it('drops a copied note only if it names the file of the fixture', async () => {
+        const fixture = await createSandbox(join(root, 'fixture'));
+        const clone = await createSandbox(join(root, 'clone'));
+        const file = join(fixture.external, 'report.pdf');
+        await writeFile(file, 'pdf');
+        const { size, mtimeNs, dev, ino } = await stat(file, { bigint: true });
+        const copied = `file-v2:${size}:${mtimeNs}:${dev}:${ino} changed-v1:5`;
+        const notes = { copied, first: copied, other: `file-v2:${size}:${mtimeNs}:${dev}:${ino + 1n} changed-v1:5`, none: undefined };
+        const manifest = (id: string) => join(clone.storeRoot, 'documents', id, 'manifest.json');
+        const text = (note?: string) => JSON.stringify({ version: 1, evbBaselineApproval: note, drafts: 'drafts.1.json' });
+        const noteFirst = JSON.stringify({ evbBaselineApproval: copied, version: 1, drafts: 'drafts.1.json' });
+        for (const [id, note] of Object.entries(notes)) {
+            await mkdir(join(clone.storeRoot, 'documents', id), { recursive: true });
+            await writeFile(manifest(id), id === 'first' ? noteFirst : text(note));
+        }
+        expect(await dropCopiedNotes(fixture, clone)).toEqual(['copied', 'first'].map((id) => `${STORE}/documents/${id}/manifest.json`));
+        expect(await readFile(manifest('copied'), 'utf8')).toBe(text());
+        expect(await readFile(manifest('first'), 'utf8')).toBe(text());
+        expect(await readFile(manifest('other'), 'utf8')).toBe(text(notes.other));
+        expect(await readFile(manifest('none'), 'utf8')).toBe(text());
+    });
+
+    it('keeps the last good state through a stale record, a full disk and a file that is away', async () => {
+        const { runs } = await runRoundtrip({
+            workDir: join(root, 'faults'),
+            scenarios: ['stale-record-crash', 'full-disk-crash', 'unreachable-folder-crash', 'unreachable-file-crash'],
+        });
+        const kept = { dirty: true, drafts: jsonDigest(DRAFT) };
+        expect(runs).toMatchObject([
+            { status: 'pass', reread: { strays: { unreadable: 1, dangling: 1 }, documents: [kept] } },
+            { status: 'pass', reread: { documents: [{ ...kept, current: payloadDigest('edited') }] } },
+            {
+                status: 'pass',
+                reread: { documents: [{ ...kept, destinationDigest: null, current: payloadDigest('editedAgain') }] },
+                returned: { documents: [{ ...kept, destinationDigest: payloadDigest('edited') }] },
+            },
+            {
+                status: 'pass',
+                reread: { documents: [{ ...kept, destinationDigest: null, current: null }] },
+                returned: { documents: [{ ...kept, current: payloadDigest('original') }] },
+            },
+        ]);
     }, 60_000);
 
     it('settles interrupted publications privately before and after replacement', async () => {

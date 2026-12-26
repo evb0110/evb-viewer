@@ -576,6 +576,35 @@ fn desktop_cli_summaries() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The renderer takes no page with more than 64 MiB of picture data.
+#[test]
+fn a_page_with_too_much_picture_data_is_named_in_the_error(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("scan-large-page-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let rgb = vec![224u8; 4_800 * 5_000 * 3];
+    assert!(rgb.len() > 64 * 1024 * 1024);
+    let host = Files {
+        src: dir.join("source.pdf"),
+        dir: dir.clone(),
+    };
+    fs::write(
+        &host.src,
+        build_image_and_text_pdf(&rgb, 4_800, 5_000, 576., 600., None, None),
+    )?;
+    drop(rgb);
+    let detection = DetectOptions {
+        settings: serde_json::json!({"layoutMode":"force-single","outputMode":"color","crop":true,"matchPageSize":false,"marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}}),
+    };
+    let Err(error) = detect(&host, &detection) else {
+        panic!("the page is refused");
+    };
+    assert!(error.to_string().starts_with("Page 1: "), "{error}");
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 fn write_pdf_objects(objects: &[(u32, Vec<u8>)], root_id: u32) -> Vec<u8> {
     let mut pdf = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let max_id = objects.iter().map(|(id, _)| *id).max().unwrap_or(0);
@@ -3356,5 +3385,264 @@ fn one_far_annotation_does_not_size_the_matched_pages() -> Checked<()> {
 
     let (all, _) = cleaned_sizes("matched-all", &[MARGIN_NOTE; 6], matched)?;
     assert!(all[0].0 > plain[0].0 + 120., "{all:?} {plain:?}");
+    Ok(())
+}
+
+/// Hidden text inside a form cannot be copied to the cleaned page. It used to stop the whole book at
+/// its last step.
+#[test]
+fn a_book_is_cleaned_and_only_the_page_with_form_text_loses_its_text(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("scan-form-text-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let (width, height) = (300usize, 400usize);
+    let mut picture = vec![245u8; width * height * 3];
+    for line in 0..12 {
+        for y in 40 + line * 26..46 + line * 26 {
+            picture[(y * width + 40) * 3..(y * width + 260) * 3].fill(20);
+        }
+    }
+    let stream = |entries: &str, data: &[u8]| {
+        let mut body = format!("<< {entries} /Length {} >>\nstream\n", data.len()).into_bytes();
+        body.extend_from_slice(data);
+        body.extend_from_slice(b"\nendstream");
+        body
+    };
+    let hidden = |word: &str| format!("BT 3 Tr /F1 10 Tf 40 300 Td ({word}) Tj ET");
+    let page = |contents: u32| {
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents {contents} 0 R \
+             /Resources << /XObject << /Im0 4 0 R /Fm0 5 0 R >> /Font << /F1 6 0 R >> >> >>"
+        )
+        .into_bytes()
+    };
+    let image = "q 300 0 0 400 0 0 cm /Im0 Do Q ";
+    let src = dir.join("book.pdf");
+    fs::write(
+        &src,
+        write_pdf_objects(
+            &[
+                (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+                (
+                    2,
+                    b"<< /Type /Pages /Kids [7 0 R 8 0 R 9 0 R] /Count 3 >>".to_vec(),
+                ),
+                (
+                    4,
+                    stream(
+                        "/Type /XObject /Subtype /Image /Width 300 /Height 400 \
+                         /ColorSpace /DeviceRGB /BitsPerComponent 8",
+                        &picture,
+                    ),
+                ),
+                (
+                    5,
+                    stream(
+                        "/Type /XObject /Subtype /Form /BBox [0 0 300 400] \
+                         /Resources << /Font << /F1 6 0 R >> >>",
+                        hidden("Second").as_bytes(),
+                    ),
+                ),
+                (
+                    6,
+                    b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+                ),
+                (7, page(10)),
+                (8, page(11)),
+                (9, page(12)),
+                (
+                    10,
+                    stream("", format!("{image}{}", hidden("First")).as_bytes()),
+                ),
+                (11, stream("", format!("{image}/Fm0 Do").as_bytes())),
+                (
+                    12,
+                    stream("", format!("{image}{}", hidden("Third")).as_bytes()),
+                ),
+            ],
+            1,
+        ),
+    )?;
+    let host = Files {
+        dir: dir.clone(),
+        src,
+    };
+    let settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "bw",
+        "crop": false,
+        "matchPageSize": false,
+        "pageOverrides": {}
+    });
+    detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    let report = convert(
+        &host,
+        &ConvertOptions {
+            settings,
+            detection: Some(true),
+            ..Default::default()
+        },
+    )?;
+    let summary = report.summary.expect("expected summary");
+    assert_eq!(summary.output_pages, 3);
+    assert_eq!(
+        summary.source_text_omission,
+        Some(serde_json::json!({"count": 1, "pages": [2]}))
+    );
+    let text = std::process::Command::new("pdftotext")
+        .arg(dir.join("output"))
+        .arg("-")
+        .output()?;
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains("First") && text.contains("Third"), "{text}");
+    assert!(!text.contains("Second"), "{text}");
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn cropped_paper_keeps_pocket_scan_margins() -> Result<(), Box<dyn std::error::Error>> {
+    // The 1100 × 1650 scan needs 59 px per side even after its cropped
+    // paper becomes smaller than 500 mm at one point per pixel.
+    check_cropped_paper("pocket", 1, None)
+}
+
+#[test]
+fn mixed_crop_scales_do_not_shrink_the_ordinary_page() -> Result<(), Box<dyn std::error::Error>> {
+    // Equal requests with different scales, then separate width and height
+    // setters. In all cases check the same ordinary page, including its PDF
+    // image transform: shrinking it can leave the outer paper unchanged.
+    check_cropped_paper("ordinary-first", 2, Some(2))?;
+    check_cropped_paper("tall-first", 2, Some(1))?;
+    check_cropped_paper("twenty-plus-one", 21, Some(21))
+}
+
+fn check_cropped_paper(
+    label: &str,
+    count: u32,
+    tall_page: Option<u32>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use evb_pdf_image_combine::*;
+    use serde_json::json;
+    let dir = std::env::temp_dir().join(format!("scan-crop-{label}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let host = Files {
+        src: dir.join("scan.pdf"),
+        dir,
+    };
+    let pocket = tall_page.is_none();
+    let (w, h) = if pocket { (1100, 1650) } else { (3000, 4000) };
+    let ordinary = make_lined_pgm(w, h);
+    let tall = tall_page.map(|_| make_lined_pgm(4500, 6000));
+    let mut settings = json!({
+        "layoutMode":"force-single", "outputMode":"grayscale", "pageAlignment":"top-left",
+        "crop":true, "matchPageSize":true, "preserveOriginalQuality":true, "pageOverrides":{}
+    });
+    let pages = (1..=count).map(|n| {
+        let (data, width_points, height_points, bw, bh, mm) = if Some(n) == tall_page {
+            if count == 2 {
+                (tall.as_ref().unwrap(), 4500., 6000., 0.5, 0.5, 5)
+            } else {
+                (tall.as_ref().unwrap(), 4500., 6000., 0.4, 0.5, 10)
+            }
+        } else {
+            (
+                &ordinary,
+                w as f64,
+                h as f64,
+                0.75,
+                0.75,
+                if pocket { 5 } else { 10 },
+            )
+        };
+        settings["pageOverrides"][n.to_string()] = json!({
+            "marginsMm":{"leftMm":mm,"topMm":mm,"rightMm":mm,"bottomMm":mm},
+            "manualContentBoxes":{"full":{
+                "xNormalized":(1.-bw)/2., "yNormalized":(1.-bh)/2.,
+                "widthNormalized":bw,"heightNormalized":bh,"rotationDegrees":0
+            }}
+        });
+        PageSpec::Image {
+            page_size: Some(PdfPageSize {
+                width_points,
+                height_points,
+            }),
+            placement: None,
+            rotation_degrees: 0,
+            image: ImageSpec {
+                source: InputSource::Bytes {
+                    file_name: "sheet.pgm",
+                    data,
+                },
+                compression: ImageCompression::Auto,
+                processing: ImageProcessing::None,
+                size_guardrail: None,
+            },
+            frames: FramePolicy::ExactlyOne,
+        }
+    });
+    fs::write(
+        &host.src,
+        write_pdf(Vec::new(), pages, &PdfBuildOptions::default(), |_| {})?,
+    )?;
+    let number = if tall_page == Some(1) { 2 } else { 1 };
+    let options = ConvertOptions {
+        settings,
+        pages: Some(vec![number]),
+        ..Default::default()
+    };
+    let report = convert(
+        &host,
+        &ConvertOptions {
+            preview: Some(number),
+            preview_stage: Some(PreviewStage::Cleaned),
+            ..options.clone()
+        },
+    )?;
+    let margin = if pocket { 5. } else { 10. } * 300. / 25.4;
+    let paper_width = w as f64 * 0.75 + 2. * margin;
+    let review = report.matched_size_review.unwrap();
+    let width = review["targetWidthPoints"].as_f64().unwrap();
+    assert!((width - paper_width).abs() < 0.5, "{label}: {review}");
+    let height = review["targetHeightPoints"].as_f64().unwrap();
+    let paper_height = h as f64 * 0.75
+        + if count == 21 {
+            4. * margin
+        } else {
+            2. * margin
+        };
+    assert!((height - paper_height).abs() < 0.5, "{label}: {review}");
+    let meta = &report.preview.unwrap()["outputs"][0]["metadata"];
+    let px_per_pt = meta["canvasWidthPx"].as_f64().unwrap() / paper_width;
+    let left = meta["placementOffsetXPx"].as_f64().unwrap();
+    let content = meta["matchedCanvasContentWidthPx"].as_f64().unwrap();
+    assert!(
+        (left - margin * px_per_pt).abs() < 3.,
+        "{label}: left {left}"
+    );
+    assert!(
+        (content - w as f64 * 0.75 * px_per_pt).abs() < 4.,
+        "{label}: content {content}"
+    );
+
+    convert(&host, &options)?;
+    let bytes = fs::read(host.dir.join("output"))?;
+    let mut pdf = evb_pdf_page_ops::ScanSource::open(&bytes)?;
+    let info: serde_json::Value = serde_json::from_slice(&pdf.inspect(1, 1)?)?;
+    let matrix = &info["pages"][0]["rasterUses"][0]["placement"];
+    let placed_width = matrix[0]
+        .as_f64()
+        .unwrap()
+        .hypot(matrix[1].as_f64().unwrap());
+    assert!((placed_width - w as f64).abs() < 4., "{label}: {matrix}");
+    fs::remove_dir_all(host.dir)?;
     Ok(())
 }

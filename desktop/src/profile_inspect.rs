@@ -601,6 +601,7 @@ fn namespace_entry(name: &str, path: &Path, meta: &Metadata) -> Found {
             "namespace owner marker (appTempDir.ts)",
             read_json(path, meta).and_then(|value| namespace_owner(&value, path)),
         ),
+        "native-store.lock" if !dir => known("evb", "lock of the running native app"),
         "document-store" if dir => within("document store (documentStore.ts)", Scope::Store),
         "pinned-revisions" if dir => known("evb", "pinned document revisions"),
         ".evb-scan-cleanup-sidecars" if dir => known("evb", "managed native process registry"),
@@ -712,7 +713,7 @@ fn read_bytes(path: &Path, meta: &Metadata) -> Result<Vec<u8>, Refusal> {
 }
 
 fn read_json(path: &Path, meta: &Metadata) -> Result<Value, Refusal> {
-    serde_json::from_slice(&read_bytes(path, meta)?)
+    crate::bounded_json::from_slice(&read_bytes(path, meta)?)
         .map_err(|error| refuse("malformed-json", error.to_string()))
 }
 
@@ -736,18 +737,6 @@ fn exact_version(record: &Map<String, Value>, supported: u64) -> Result<(), Refu
         )),
         None => Err(shape("no numeric version")),
     }
-}
-
-/// Validates Stable's `settings.json` top-level object and schema version (`<= 2`).
-pub(crate) fn validate_stable_settings(value: &Value) -> Option<&Map<String, Value>> {
-    let record = value.as_object()?;
-    if let Some(version) = record.get("version") {
-        let num = version.as_f64()?;
-        if !num.is_finite() || num > 2.0 {
-            return None;
-        }
-    }
-    Some(record)
 }
 
 fn settings(value: &Value) -> Outcome {
@@ -1403,9 +1392,7 @@ fn drafts_summary(value: &Value) -> Value {
             ) else {
                 return false;
             };
-            decode_base64(data).is_some_and(|bytes| {
-                bytes.len() as u64 == length && witness::hex(&Sha256::digest(&bytes)) == expected
-            })
+            crate::pilot_edit::recovery::raster_bytes_match(data, length, expected)
         })
         .count();
     json!({
@@ -1584,28 +1571,6 @@ fn is_hex(text: &str, length: usize) -> bool {
         && text
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-fn decode_base64(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(text.len() / 4 * 3);
-    let (mut buffer, mut bits) = (0u32, 0u32);
-    for byte in text.trim_end_matches('=').bytes() {
-        let value = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        buffer = ((buffer << 6) | u32::from(value)) & 0xffff;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buffer >> bits) as u8);
-        }
-    }
-    Some(out)
 }
 
 #[cfg(test)]
@@ -1899,5 +1864,49 @@ mod tests {
         let error = inspect(&missing, None, &mut Vec::new()).unwrap_err();
         assert_eq!(error.code, "unreadable-root");
         assert_eq!(main(std::iter::empty()), 2);
+    }
+
+    #[test]
+    fn drafts_summary_rejects_malformed_base64_that_the_app_cannot_decode() {
+        let payload = [0u8];
+        let digest = witness::hex(&Sha256::digest(payload));
+        let summary = |data_base64: &str| {
+            drafts_summary(&json!({
+                "artifactId": "a",
+                "payload": {
+                    "annotations": [{
+                        "image": {
+                            "kind": "raster",
+                            "dataBase64": data_base64,
+                            "byteLength": payload.len(),
+                            "sha256": digest,
+                        }
+                    }]
+                }
+            }))
+        };
+        assert_eq!(summary("AA==")["rastersVerified"], 1);
+        assert!(crate::pilot_edit::recovery::raster_bytes_match(
+            "AA==",
+            payload.len() as u64,
+            &digest,
+        ));
+        assert!(!crate::pilot_edit::recovery::raster_bytes_match(
+            "AA==",
+            payload.len() as u64 + 1,
+            &digest,
+        ));
+        assert!(!crate::pilot_edit::recovery::raster_bytes_match(
+            "AA==",
+            payload.len() as u64,
+            &digest.to_uppercase(),
+        ));
+        for malformed in ["AA", "AA===", "AB=="] {
+            assert_eq!(
+                summary(malformed)["rastersVerified"],
+                0,
+                "malformed base64 {malformed:?} must fail verification as recovery does"
+            );
+        }
     }
 }

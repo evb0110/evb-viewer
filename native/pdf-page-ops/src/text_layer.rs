@@ -1767,8 +1767,11 @@ pub(crate) fn append_text_layer(
         ..
     } = match text_operations(source, source_page_id, filter) {
         Ok(result) => result,
-        Err(error) if filter_to_output_page => return Ok(Some(error.to_string())),
-        Err(error) => return Err(error),
+        // The caller reads a smaller batch, or refuses a page that is too large even alone.
+        Err(error) if !filter_to_output_page && is_too_large_error(error.as_ref()) => {
+            return Err(error)
+        }
+        Err(error) => return Ok(Some(error.to_string())),
     };
     if normalize_greek_micro_sign {
         operations

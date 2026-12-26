@@ -57,17 +57,19 @@ Use **Add provider** to add another account, proxy route, or custom setup:
 - **Display name** and optional **Accent color**: label and badge shown in
   Settings and in the model picker.
 - **Binary path**: the `codex`, `claude`, or `pi` executable to run. Empty uses the
-  default executable found on `PATH`. On Windows, named Claude `.cmd`, `.bat`,
-  and `.ps1` wrappers are not supported by the SDK; point to the native
-  executable instead.
+  default executable found on `PATH`. On Windows, `.exe` and `.cmd` executables
+  are supported; PowerShell `.ps1` scripts cannot be launched directly, so point
+  to an `.exe` or `.cmd` binary instead.
 - **CODEX_HOME / CLAUDE_CONFIG_DIR / PI_CODING_AGENT_DIR path**: the directory holding that
   instance's login and settings. Codex also supports a **Shadow home path**,
   which shares sessions and configuration with `CODEX_HOME` while keeping its
   own `auth.json` login.
 - **Launch arguments** and **Environment variables**: such as a proxy's
   `model_provider` override or `ANTHROPIC_BASE_URL`. Mark a value sensitive
-  (lock icon) and EVB encrypts it with your system's credential store and never
-  shows it again.
+  (lock icon) and EVB stores it in your system's credential store and never
+  shows it again. If you upgraded from an older Electron build, re-enter any
+  previously saved sensitive values once so the native app stores them in your
+  OS keychain.
 - **Models**: star favorites, hide reported models from the picker, or add
   custom model slugs for this instance.
 
@@ -108,10 +110,10 @@ is queued as a steer: the current turn stops and your correction goes in
 without losing the conversation. **Stop** interrupts outright. Each turn shows
 the tools it called.
 
-Claude shows each completed text message as a separate item, so progress stays
-alongside the final answer. Text appears when Claude completes a message;
-thinking and tool activity can appear while it works. Each tool shows its own
-success or failure as soon as its result arrives, even while the turn continues.
+Claude streams each text message incrementally and keeps each completed message
+as a separate item, so progress stays alongside the final answer. Tool activity
+appears while it works, and each tool shows its own success or failure as soon
+as its result arrives, even while the turn continues.
 
 You can paste or attach images to a message, which is the fastest way to ask
 about a page that is rendering oddly. You can attach images to a message sent
@@ -125,11 +127,12 @@ wrong with the selected instance, in that provider's own words:
 - **Not installed**: install the provider on this machine, or set its existing
   executable in Settings, then Refresh.
 - **Sign in**: the instance has no login. Sign in through the provider CLI (`codex login`, `claude auth login`, or `pi` + `/login`, setting `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, or `PI_CODING_AGENT_DIR` for custom homes), then use **Refresh**.
-- **Did not answer**: Codex has 10 seconds from spawn to `initialize`
-  and 15 seconds for a whole status check; Claude and Pi have 15 seconds. On expiry EVB
-  reports the provider as not answering. A
-  provider that refreshes an expired login cannot do so without network
-  access, so check the connection, or switch to another instance meanwhile.
+- **Did not answer**: Codex allows 30 seconds from spawn to `initialize` and
+  20 seconds per follow-up request; Claude and Pi allow 20 seconds per status
+  request, and CLI `--version` checks time out after 3 seconds. On expiry EVB
+  reports the provider as not answering. A provider that refreshes an expired
+  login cannot do so without network access, so check the connection, or switch
+  to another instance meanwhile.
 - **Desktop app required**: the browser build has no assistant. It uses local
   tools that a web page cannot run.
 
@@ -162,10 +165,11 @@ private loopback server on a random port behind a bearer token. Each request is 
 window, one tab, one document, and one revision, so an assistant in one window
 cannot read or change a document in another.
 
-When EVB is opened from the Dock or Finder, the main process reads the user’s
-interactive login-shell environment once, with a five-second limit. Discovery
-uses that PATH, and provider launches and metadata probes inherit the same
-environment before applying setup overrides. A terminal launch keeps its inherited
-environment. If the shell read fails, EVB uses the inherited environment. Shell
-environment changes take effect after restarting EVB. Values stay in main-process
-memory and are never sent to the renderer or stored.
+When EVB is opened from a desktop launcher (such as the Dock, Finder, or a
+Linux application menu) without a terminal environment, the app reads your
+interactive login-shell environment once on macOS and Linux, with a five-second
+limit. Discovery uses that `PATH`, and provider launches and metadata probes
+inherit the same environment before applying setup overrides. A terminal launch
+keeps its inherited environment. If the shell read fails, EVB uses the inherited
+environment. Shell environment changes take effect after restarting EVB. Values
+stay in process memory only and are never logged or written to disk.
