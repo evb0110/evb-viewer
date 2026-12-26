@@ -3,8 +3,12 @@
 //!
 //! `left-out.json` names documents whose directory has no manifest, which stay where they are. One with
 //! work in it is named at every start until its manifest is back, and then it opens as any other, until it
-//! is moved away, or until the reader wants to hear no more of it. A
-//! window record that cannot be read is moved into the folder, so it never stops another start. Of
+//! is moved away, or until the reader wants to hear no more of it. Electron deletes such a directory at its
+//! next start. So it gets an empty manifest: Electron keeps what it cannot read, this app takes an empty one
+//! for none, and the real one can still come in its place. While that file cannot be written, this session
+//! tries again, and every start warns the reader.
+//!
+//! A window record that cannot be read is moved into the folder, so it never stops another start. Of
 //! unsaved changes read only in part, a copy goes there before the next edit replaces them. Its notice
 //! counts as told when the reader closes it, and the first Save of the document names it once more. A
 //! second store of the same profile stays in its own place, and only its path is noted. So does a damaged list
@@ -26,7 +30,7 @@ use crate::{
     bounded_json::shown,
     shell::catalog::Strings,
     store::{
-        drill, fsio, kept_notices,
+        drill, fsio, gate, kept_notices,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
         signed,
     },
@@ -81,6 +85,10 @@ fn dir(root: &Path) -> PathBuf {
     root.join(DIR)
 }
 
+fn document_place(root: &Path, id: &str) -> PathBuf {
+    root.join(DOCUMENTS_DIR).join(id)
+}
+
 fn load(root: &Path) -> io::Result<LeftOut> {
     fsio::assert_no_symlink(&dir(root))?;
     match std::fs::read(dir(root).join(FILE_NAME)) {
@@ -100,14 +108,9 @@ fn rebuilt(root: &Path) -> LeftOut {
     let mut left = LeftOut::default();
     // A folder that cannot be read is set aside, and `take_back` protects what it holds.
     for id in fsio::list(&documents).unwrap_or_default() {
-        if manifest::is_store_id(&id)
-            && !documents
-                .join(&id)
-                .join(MANIFEST_NAME)
-                .try_exists()
-                .unwrap_or(false)
-        {
-            let notice = if inspection::is_unproved(&documents.join(&id)) {
+        let dir = documents.join(&id);
+        if manifest::is_store_id(&id) && !manifest::is_in(&dir).unwrap_or(false) {
+            let notice = if inspection::is_unproved(&dir) {
                 Notice::Due
             } else {
                 Notice::Settled
@@ -316,6 +319,13 @@ pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
     let Some(windows) = windows_without_work(root)? else {
         return Ok(());
     };
+    // The old app could start as soon as the store is back.
+    let documents = store.join(DOCUMENTS_DIR);
+    for id in fsio::list(&documents)? {
+        if manifest::is_store_id(&id) {
+            mark_returning(&documents.join(id))?;
+        }
+    }
     let new = aside_name(root, REPLACED);
     let only_copies = holds_only_copies(root);
     let mut passed_on = outside(root)?;
@@ -362,12 +372,14 @@ pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
 }
 
 /// Puts back what an earlier start could not read. Returns whether anything came back into a folder
-/// of the store: no window record may name it any more.
-pub(super) fn take_back(root: &Path) -> bool {
+/// of the store: no window record may name it any more. And the folders where a document stays because the
+/// old app would delete it from the store.
+pub(super) fn take_back(root: &Path) -> (bool, Vec<PathBuf>) {
     if let Err(error) = take_back_store(root) {
         stderr_line!("evb-viewer-next: a store that was set aside stays there: {error}");
     }
     let mut returned = false;
+    let mut unmarked = Vec::new();
     for name in fsio::list(root).unwrap_or_default() {
         let Some((folder, _)) = name.split_once(UNREAD) else {
             continue;
@@ -387,9 +399,18 @@ pub(super) fn take_back(root: &Path) -> bool {
             if target.symlink_metadata().is_ok() {
                 continue;
             }
-            match fsio::ensure_dir(&place)
-                .and_then(|()| std::fs::rename(aside.join(&entry), &target))
+            let source = aside.join(&entry);
+            if folder == DOCUMENTS_DIR
+                && manifest::is_store_id(&entry)
+                && let Err(error) = mark_returning(&source)
             {
+                stderr_line!("evb-viewer-next: document {entry} stays in {name}: {error}");
+                if !unmarked.contains(&aside) {
+                    unmarked.push(aside.clone());
+                }
+                continue;
+            }
+            match fsio::ensure_dir(&place).and_then(|()| std::fs::rename(&source, &target)) {
                 Ok(()) => returned = true,
                 Err(error) => {
                     stderr_line!("evb-viewer-next: {entry:?} stays in {name}: {error}");
@@ -399,7 +420,7 @@ pub(super) fn take_back(root: &Path) -> bool {
         // Only an empty folder goes.
         let _ = std::fs::remove_dir(&aside);
     }
-    returned
+    (returned, unmarked)
 }
 
 /// Keeps the damaged record of `id` as `kept` and protects `original` by a new one. The document is
@@ -411,11 +432,11 @@ fn renew_protection(root: &Path, id: &str, original: &Path, kept: &Path) -> io::
 }
 
 /// Sets the folder of the list aside, and names its place in the new list.
-fn set_list_aside(root: &Path, left: &mut LeftOut) -> io::Result<()> {
+fn set_list_aside(root: &Path, left: &mut LeftOut) -> io::Result<PathBuf> {
     let target = unread_name(&dir(root));
     set_aside(&dir(root), &target)?;
     left.folders.insert(listed_name(root, &target), Notice::Due);
-    Ok(())
+    Ok(target)
 }
 
 /// Writes the list. When its folder takes no file, a new folder does.
@@ -423,14 +444,124 @@ fn record(root: &Path, left: &mut LeftOut) -> io::Result<()> {
     let Err(error) = save(root, left) else {
         return Ok(());
     };
-    set_list_aside(root, left).map_err(|_| error)?;
-    save(root, left)
+    let aside = set_list_aside(root, left).map_err(|_| error)?;
+    save(root, left).inspect_err(|_| {
+        // A full disk takes no list anywhere. The earlier one goes back, because it still protects.
+        let _ = std::fs::remove_dir(dir(root));
+        if let Err(error) = std::fs::rename(&aside, dir(root)) {
+            stderr_line!("evb-viewer-next: the earlier list stays set aside: {error}");
+        }
+    })
+}
+
+/// Whether `folder` is a real directory of the store. What a link leads to belongs to somebody else.
+fn is_own(folder: &Path) -> bool {
+    fsio::assert_no_symlink(folder).is_ok()
+        && folder.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+}
+
+/// Whether the old app would delete `folder` and work in it.
+fn is_exposed(folder: &Path) -> bool {
+    let manifest = folder.join(MANIFEST_NAME).symlink_metadata();
+    is_own(folder)
+        && manifest.is_err_and(|error| fsio::is_missing(&error))
+        && inspection::is_unproved(folder)
+}
+
+/// Puts an empty manifest into `place` if it is a document directory the old app would delete. It takes no
+/// space for data, and no file in the directory has to be free. A mark that is there already can be from a
+/// start that could not flush it, so it is flushed again. Any other directory stays as it is.
+fn mark_folder(place: &Path) -> io::Result<()> {
+    if !is_own(place) || !inspection::is_unproved(place) {
+        return Ok(());
+    }
+    drill::point("left-out-mark")?;
+    // `protect` comes here during the session, which can end meanwhile.
+    let _write = gate::write()?;
+    let mut options = std::fs::File::options();
+    // A manifest that comes back meanwhile stays as it is.
+    options.write(true).create(true).truncate(false);
+    fsio::sync_file(&options.open(place.join(MANIFEST_NAME))?)?;
+    match drill::point("left-out-mark-flush").and_then(|()| fsio::sync_dir(place)) {
+        // Some file systems never flush a folder. The mark is as safe there as any file.
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        flushed => flushed,
+    }
+}
+
+/// `mark_folder` for a directory that is to return to the store. Where it cannot be told whether the old app
+/// would delete it, it has to stay set aside.
+fn mark_returning(place: &Path) -> io::Result<()> {
+    if place.symlink_metadata()?.is_dir() {
+        manifest::is_in(place)?;
+    }
+    mark_folder(place)
+}
+
+/// Marks each of the documents, and returns the folders that are not yet safe from the old app.
+pub(super) fn mark<'a>(root: &Path, ids: impl IntoIterator<Item = &'a String>) -> Vec<PathBuf> {
+    let mut exposed = Vec::new();
+    for id in ids.into_iter().filter(|id| manifest::is_store_id(id)) {
+        let place = document_place(root, id);
+        if let Err(error) = mark_folder(&place) {
+            stderr_line!("evb-viewer-next: document {id} is open to an older version: {error}");
+            exposed.push(place);
+        }
+    }
+    exposed
+}
+
+/// Why a start failed, with the folders the old app would delete, which the reader can start next.
+#[derive(Debug)]
+struct Exposed {
+    folders: Vec<PathBuf>,
+    error: io::Error,
+}
+
+impl std::fmt::Display for Exposed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for Exposed {}
+
+/// `error` of a start that `mark` could not make safe.
+pub(crate) fn with_exposed(error: io::Error, folders: Vec<PathBuf>) -> io::Error {
+    if folders.is_empty() {
+        return error;
+    }
+    io::Error::new(error.kind(), Exposed { folders, error })
+}
+
+/// The error of a failed start itself, and the folders the old app would delete.
+pub(crate) fn exposed_by(error: &io::Error) -> (&io::Error, &[PathBuf]) {
+    let inner = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<Exposed>());
+    match inner {
+        Some(exposed) => (&exposed.error, &exposed.folders),
+        None => (error, &[]),
+    }
 }
 
 /// Records what was left out, sets unreadable folders and records aside, and returns every document
-/// this session must leave alone. `store` is another store of this profile with work in it.
-pub(super) fn keep(root: &Path, mut checked: Checked, store: Option<&Path>) -> BTreeSet<String> {
+/// this session must leave alone, with what the list on disk does not name. `store` is another store of
+/// this profile with work in it.
+pub(super) fn keep(
+    root: &Path,
+    mut checked: Checked,
+    store: Option<&Path>,
+) -> (BTreeSet<String>, Untold) {
     let mut refused = checked.refused;
+    let mut unrecorded = Untold::default();
     if checked.unread_folders.iter().any(|folder| folder == root) {
         // `untold` finds it by its name.
         let new = set_aside(root, &unread_name(root)).and_then(|()| fsio::ensure_dir(root));
@@ -443,7 +574,7 @@ pub(super) fn keep(root: &Path, mut checked: Checked, store: Option<&Path>) -> B
                 left.folders.insert(listed_name(root, root), Notice::Due);
                 let _ = save(root, &left);
             }
-            return refused;
+            return (refused, unrecorded);
         }
         checked.unread_folders.clear();
     }
@@ -469,7 +600,7 @@ pub(super) fn keep(root: &Path, mut checked: Checked, store: Option<&Path>) -> B
     left.documents.retain(|id, _| {
         refused.contains(id)
             || checked.unclaimed.contains(id)
-            || !documents.join(id).join(MANIFEST_NAME).is_file()
+            || !manifest::is_in(&documents.join(id)).unwrap_or(false)
     });
     for (id, notice) in checked.left_out {
         left.documents.entry(id).or_insert(notice);
@@ -484,6 +615,10 @@ pub(super) fn keep(root: &Path, mut checked: Checked, store: Option<&Path>) -> B
         } else {
             left.folders.entry(name).or_insert(Notice::Due);
         }
+    }
+    // Told again, also after the reader wanted to hear no more of the folder.
+    for place in checked.unmarked {
+        left.folders.insert(listed_name(root, &place), Notice::Due);
     }
     let mut folders = Vec::new();
     for folder in checked.unread_folders {
@@ -514,7 +649,6 @@ pub(super) fn keep(root: &Path, mut checked: Checked, store: Option<&Path>) -> B
     refused.extend(left.documents.keys().cloned());
     if !listed {
         // Without a record nothing moves. What could not be checked does not open.
-        refused.extend(checked.publishes.into_keys());
         if folders
             .iter()
             .any(|(folder, _)| *folder == root.join(DOCUMENTS_DIR))
@@ -522,8 +656,16 @@ pub(super) fn keep(root: &Path, mut checked: Checked, store: Option<&Path>) -> B
             refused.extend(checked.named);
             refused.extend(every_document(root));
         }
-        refused.extend(originals.into_iter().map(|(id, ..)| id));
-        return refused;
+        let originals = originals.into_iter().map(|(id, ..)| id);
+        let documents: Vec<_> = checked.publishes.into_keys().chain(originals).collect();
+        unrecorded.documents = due_documents(root, left.documents);
+        unrecorded.documents.extend(documents.iter().cloned());
+        refused.extend(documents);
+        unrecorded.publishes = due(left.publishes, |_| root.to_owned());
+        unrecorded.folders = due(left.folders, |name| above(root).join(name));
+        let in_place = folders.iter().map(|(folder, _)| listed_name(root, folder));
+        unrecorded.folders.extend(in_place);
+        return (refused, unrecorded);
     }
     for (folder, target) in folders {
         if let Err(error) = set_aside(&folder, &target) {
@@ -535,17 +677,18 @@ pub(super) fn keep(root: &Path, mut checked: Checked, store: Option<&Path>) -> B
                 refused.extend(checked.named.iter().cloned());
                 refused.extend(every_document(root));
             }
-            left.folders
-                .entry(listed_name(root, &folder))
-                .or_insert(Notice::Due);
+            let name = listed_name(root, &folder);
+            left.folders.entry(name.clone()).or_insert(Notice::Due);
             if let Err(error) = save(root, &left) {
                 stderr_line!("evb-viewer-next: its place cannot be recorded: {error}");
+                unrecorded.folders.push(name);
             }
         }
     }
     for (id, original, kept) in originals {
         if let Err(error) = renew_protection(root, &id, &original, &kept) {
             stderr_line!("evb-viewer-next: document {id} stays as it is, unprotected: {error}");
+            unrecorded.documents.push(id.clone());
             refused.insert(id);
         }
     }
@@ -559,7 +702,18 @@ pub(super) fn keep(root: &Path, mut checked: Checked, store: Option<&Path>) -> B
             stderr_line!("evb-viewer-next: window record {name} cannot be set aside: {error}");
         }
     }
-    refused
+    (refused, unrecorded)
+}
+
+/// Tries again, during the session, to keep the old app from the documents that `mark` could not make safe.
+/// Returns whether there is still something to do. A list that cannot be read can name more of them.
+pub(crate) fn protect(root: &Path, unrecorded: &Untold) -> bool {
+    let mut ids = unrecorded.documents.clone();
+    let listed = load(root).map(|left| ids.extend(left.documents.into_keys()));
+    if let Err(error) = &listed {
+        stderr_line!("evb-viewer-next: what was left out cannot be read: {error}");
+    }
+    !mark(root, &ids).is_empty() || listed.is_err()
 }
 
 /// Stands between the document and the file name of a copy `keep_changes` made.
@@ -673,6 +827,16 @@ pub(crate) fn settle(folder: &Path) -> io::Result<()> {
     })
 }
 
+/// The text for `folder`, a document whose manifest is not there.
+pub(crate) fn unproved_notice(strings: &Strings, folder: &Path) -> String {
+    let key = if is_exposed(folder) {
+        "errors.workspace.documentExposed"
+    } else {
+        "errors.workspace.documentLeftOut"
+    };
+    notice(strings, key, folder)
+}
+
 /// The text `key` with the place of what it names.
 pub(crate) fn notice(strings: &Strings, key: &'static str, place: &Path) -> String {
     strings
@@ -681,7 +845,7 @@ pub(crate) fn notice(strings: &Strings, key: &'static str, place: &Path) -> Stri
 }
 
 /// What the reader has not been told yet.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Untold {
     documents: Vec<String>,
     /// The files of the folder: window records and copies of unsaved changes.
@@ -704,6 +868,17 @@ fn due(entries: BTreeMap<String, Notice>, place: impl Fn(&str) -> PathBuf) -> Ve
         })
         .map(|(name, _)| name)
         .collect()
+}
+
+/// `due` for documents. One that the old app would delete is told at every start, also after the reader
+/// wanted to hear no more of it.
+fn due_documents(root: &Path, mut documents: BTreeMap<String, Notice>) -> Vec<String> {
+    for (id, notice) in &mut documents {
+        if is_exposed(&document_place(root, id)) {
+            *notice = Notice::Due;
+        }
+    }
+    due(documents, |id| document_place(root, id))
 }
 
 fn original_place(root: &Path, name: &str) -> PathBuf {
@@ -741,13 +916,29 @@ fn listed(root: &Path) -> io::Result<Untold> {
             .collect(),
         publishes: due(left.publishes, |_| root.to_owned()),
         lists: Vec::new(),
-        documents: due(left.documents, |id| root.join(DOCUMENTS_DIR).join(id)),
+        documents: due_documents(root, left.documents),
         folders: due(left.folders, |name| above(root).join(name)),
         originals: due(left.originals, |name| original_place(root, name)),
     })
 }
 
 impl Untold {
+    /// With what `keep` could not record.
+    pub(crate) fn with(mut self, unrecorded: Untold) -> Self {
+        for (names, more) in [
+            (&mut self.documents, unrecorded.documents),
+            (&mut self.folders, unrecorded.folders),
+            (&mut self.publishes, unrecorded.publishes),
+        ] {
+            for name in more {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        self
+    }
+
     /// Adds the damaged lists of kept originals in `profile`, which a start or a Save set aside there.
     pub(crate) fn with_lists(mut self, root: &Path, profile: &Path) -> Self {
         let told = load(root).unwrap_or_default().told_lists;
@@ -790,12 +981,10 @@ impl Untold {
 
     pub(crate) fn notices(&self, root: &Path, strings: &Strings) -> Vec<String> {
         let text = |key, path: PathBuf| notice(strings, key, &path);
-        let documents = self.documents.iter().map(|id| {
-            text(
-                "errors.workspace.documentLeftOut",
-                root.join(DOCUMENTS_DIR).join(id),
-            )
-        });
+        let documents = self
+            .documents
+            .iter()
+            .map(|id| unproved_notice(strings, &document_place(root, id)));
         let files = self.files.iter().map(|name| {
             let key = if name.contains(CHANGES) {
                 "errors.workspace.changesLeftOut"
@@ -843,7 +1032,10 @@ impl Untold {
     pub(crate) fn told(self, root: &Path) -> io::Result<()> {
         change(root, |left| {
             for id in self.documents {
-                left.documents.insert(id, Notice::Settled);
+                // A new entry would keep a document that is only refused now out of every session.
+                if let Some(notice) = left.documents.get_mut(&id) {
+                    *notice = Notice::Settled;
+                }
             }
             left.told_windows.extend(self.files);
             for name in self.folders {

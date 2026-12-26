@@ -72,6 +72,8 @@ pub(super) struct Checked {
     pub unread_windows: Vec<PathBuf>,
     /// Folders of the store that cannot be read, or the store itself.
     pub unread_folders: Vec<PathBuf>,
+    /// Folders set aside earlier that keep a document until it can be marked (`left_out::take_back`).
+    pub unmarked: Vec<PathBuf>,
     /// Documents whose signed-original record cannot be read, and the original each one protects.
     pub unread_originals: BTreeMap<String, PathBuf>,
     /// The publishes of each document to a place that cannot be told, which may have left a version of the file.
@@ -126,8 +128,7 @@ fn is_json_record(name: &str) -> bool {
 /// Whether a document directory has work whose manifest is not there. A network or synced folder can show
 /// the files before their manifest, and until it is back nothing says whether the reader's file has them.
 pub(in crate::store) fn is_unproved(dir: &Path) -> bool {
-    !dir.join(MANIFEST_NAME).try_exists().unwrap_or(true)
-        && !matches!(is_without_work(dir), Ok(true))
+    !manifest::is_in(dir).unwrap_or(true) && !matches!(is_without_work(dir), Ok(true))
 }
 
 /// Whether a directory without a manifest holds a revision or a draft.
@@ -155,7 +156,7 @@ pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
     if !names.iter().all(|name| is_known_file(name)) {
         return Ok(false);
     }
-    if !names.iter().any(|name| name == MANIFEST_NAME) {
+    if !manifest::is_in(dir)? {
         return Ok(!holds_work(dir)?);
     }
     let manifest = manifest_of(dir)?;
@@ -169,7 +170,7 @@ pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
 /// not there, for example on a drive that was unplugged, or is not proved to have the same bytes. Another
 /// program can put back another file with the size and time of the saved one.
 pub(super) fn is_only_copy(dir: &Path) -> io::Result<bool> {
-    if !dir.join(MANIFEST_NAME).try_exists()? {
+    if !manifest::is_in(dir)? {
         return Ok(false);
     }
     let manifest = manifest_of(dir)?;
@@ -387,7 +388,7 @@ pub(super) fn document(dir: &Path) -> io::Result<bool> {
             return Err(fsio::invalid("unrecognized working copy file"));
         }
     }
-    if !names.iter().any(|name| name == MANIFEST_NAME) {
+    if !manifest::is_in(dir)? {
         // A create can die before its first manifest, after its first revision.
         // Nothing claims this directory, and recovery skips it.
         return Ok(true);
@@ -472,6 +473,7 @@ pub(super) fn inspect(root: &Path) -> Checked {
         left_out: BTreeMap::new(),
         unread_windows: Vec::new(),
         unread_folders: Vec::new(),
+        unmarked: Vec::new(),
         unread_originals: BTreeMap::new(),
         publishes: BTreeMap::new(),
         unclaimed: BTreeSet::new(),
@@ -555,7 +557,7 @@ pub(super) fn inspect(root: &Path) -> Checked {
             }
         }
         // A directory that cannot be read can have a manifest.
-        if dir.join(MANIFEST_NAME).try_exists().unwrap_or(true) {
+        if manifest::is_in(&dir).unwrap_or(true) {
             ids.insert(id);
         } else {
             // Its window can be closed already, so it is named whether or not a window names it.

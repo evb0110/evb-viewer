@@ -12,7 +12,7 @@ use crate::{
         directory::{DocumentDirectory, Init, Name},
         fsio,
         kept_notices::KeptOriginal,
-        manifest::{DOCUMENTS_DIR, MANIFEST_NAME, Manifest},
+        manifest::{self, DOCUMENTS_DIR, Manifest},
         meanwhile, reach,
     },
     workspace::checkpoint::{Checkpoints, Stored, holds_unsaved_work},
@@ -351,8 +351,7 @@ impl Takeover<'_> {
                 continue;
             };
             let own = stored.directories.get(&tab.tab_id).filter(|id| {
-                let manifest = self.store.root().join(DOCUMENTS_DIR).join(id);
-                manifest.join(MANIFEST_NAME).exists()
+                manifest::is_in(&self.store.root().join(DOCUMENTS_DIR).join(id)).unwrap_or(true)
             });
             if let Some(id) = own {
                 let held = self.held(id, &path);

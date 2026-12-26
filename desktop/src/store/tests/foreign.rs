@@ -1487,6 +1487,39 @@ fn work_written_during_a_save_is_adopted_once() {
     assert_eq!(left.len(), 2, "the manifest and its drafts: {left:?}");
 }
 
+/// A later version was cut in a Save and the reader went back to this one. The document is refused, and all of
+/// it waits for the later version, unless that one ended the record.
+#[test]
+fn work_that_a_later_version_wrote_during_a_save_stays() {
+    for number in [1, 2] {
+        let fixture = Fixture::new("foreign-later-meanwhile");
+        let path = fixture.file("a.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&path);
+        let set = |doc: &mut DocumentDirectory, text: &str| {
+            let draft = serde_json::json!({"text": text});
+            doc.set_drafts(None, Some(draft), DraftGuard::default())
+                .unwrap();
+        };
+        set(&mut doc, "before");
+        let (files, _) = doc.begin_meanwhile();
+        doc.leave_meanwhile(files);
+        set(&mut doc, "after the first Save");
+        let id = doc.id().to_owned();
+        let name = format!("drafts-meanwhile-{number}.json");
+        fs::write(doc.path(&name), r#"{"1": {"text": "later"}}"#).unwrap();
+        drop(doc);
+        let files = || super::super::fsio::list(&fixture.doc_dir()).unwrap();
+        let before = files();
+        let opened = DocumentDirectory::open(&fixture.store, &id);
+        assert_eq!(opened.is_err(), number == 2);
+        assert_eq!(files() == before, number == 2);
+        assert!(crate::workspace::checkpoint::holds_unsaved_work(
+            fixture.store.root(),
+            &id
+        ));
+    }
+}
+
 /// A Save fails after its writer learned the next revision, and that writer is slow. The reader corrects the
 /// text and saves again, over the same revision number. What the first writer leaves there, late or because it
 /// could not be removed, never replaces the corrected text.

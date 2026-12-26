@@ -2,9 +2,10 @@
 //! directory. Decoding accepts exactly what `isManifest` accepts. Fields this version does not know are
 //! kept and written back, as the TypeScript store's object spreads keep them.
 
-use super::{signed, witness};
+use super::{fsio, signed, witness};
 use crate::bounded_json::is_place;
 use serde_json::{Map, Value};
+use std::{io, path::Path};
 
 /// The manifest key that marks a working revision an open made itself (M18): a protected PDF's decrypted
 /// copy or a damaged PDF's repaired one. The predecessor keeps unknown keys.
@@ -49,6 +50,16 @@ pub enum PreparedOpen {
 
 pub const DOCUMENTS_DIR: &str = "documents";
 pub const MANIFEST_NAME: &str = "manifest.json";
+
+/// Whether the document directory `dir` has a manifest. An empty file is none: `installed::left_out`
+/// puts one where the manifest is missing.
+pub fn is_in(dir: &Path) -> io::Result<bool> {
+    match dir.join(MANIFEST_NAME).symlink_metadata() {
+        Ok(meta) => Ok(!meta.is_file() || meta.len() > 0),
+        Err(error) if fsio::is_missing(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
 
 pub fn is_store_id(id: &str) -> bool {
     (1..=128).contains(&id.len())

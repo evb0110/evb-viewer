@@ -2,8 +2,9 @@
 //! reader's document-wide preferences, and per document, under the SHA-256 of its bytes, its pages'
 //! own choices, margins, layout and output (`documentOverrides`), as the old app did, which kept 50
 //! documents, 180 days. A write replaces only the entry of the document that changed. Any block,
-//! setting or entry this app does not know stays in the file unchanged. A file that cannot be read
-//! is moved aside as `<file>.<ms>.corrupt` and the defaults are used, as at BASE.
+//! setting or entry this app does not know stays in the file unchanged. Without a `documentOverrides`
+//! object the old app drops the whole file, so one is always written. A file that cannot be read is
+//! moved aside as `<file>.<ms>.corrupt` and the defaults are used, as at BASE.
 use super::{
     findings::{MANUAL_SPLIT_MAX, MANUAL_SPLIT_MIN},
     settings::{
@@ -855,6 +856,12 @@ impl Saved {
 
 /// Writes the file in one replacement.
 pub fn save(profile: &Path, saved: &Saved) -> std::io::Result<()> {
+    let mut saved = saved.clone();
+    let documents = saved.other_blocks.get(DOCUMENTS);
+    if !documents.is_some_and(|block| block.get().starts_with('{')) {
+        let empty = RawValue::from_string("{}".to_owned())?;
+        saved.other_blocks.insert(DOCUMENTS.to_owned(), empty);
+    }
     let mut bytes = serde_json::to_vec_pretty(&saved.file())?;
     bytes.push(b'\n');
     fsio::write_atomic(&path(profile), &bytes)
@@ -994,7 +1001,26 @@ mod tests {
         assert!(saved.preferences.page_override_defaults.is_default());
 
         let raw: Value = serde_json::from_slice(&std::fs::read(path(&dir)).unwrap()).unwrap();
-        assert!(raw.get("documentOverrides").is_none());
+        assert_eq!(raw["documentOverrides"], json!({}));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_document_block_the_old_app_refuses_becomes_an_empty_one() {
+        let dir = scratch("no-object");
+        for block in ["null", "[1]", "7"] {
+            let text =
+                format!(r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{block}}}"#);
+            std::fs::write(path(&dir), text).unwrap();
+            let patch = GeneralPatch {
+                crop: Some(false),
+                ..Default::default()
+            };
+            update_patch(&dir, &patch, 1.0).unwrap();
+            let raw: Value = serde_json::from_slice(&std::fs::read(path(&dir)).unwrap()).unwrap();
+            assert_eq!(raw["documentOverrides"], json!({}));
+            assert_eq!(raw["settings"]["crop"], false);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

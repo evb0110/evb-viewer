@@ -498,11 +498,7 @@ impl Checkpoints {
                     continue;
                 };
                 if let Some(id) = own.filter(|id| !waiting.broken.contains(*id))
-                    && root
-                        .join(DOCUMENTS_DIR)
-                        .join(id)
-                        .join(MANIFEST_NAME)
-                        .exists()
+                    && manifest::is_in(&root.join(DOCUMENTS_DIR).join(id)).unwrap_or(true)
                 {
                     continue;
                 }
@@ -1575,6 +1571,10 @@ mod tests {
         assert!(!holds_unsaved_work(&root, "doc-missing"));
         let doc = root.join(DOCUMENTS_DIR).join("doc-u");
         fs::create_dir_all(&doc).unwrap();
+        // `left_out` keeps such a directory, and tells of it. A window that names it just opens its file.
+        fs::write(doc.join(MANIFEST_NAME), b"").unwrap();
+        assert!(!holds_unsaved_work(&root, "doc-u"));
+        assert_eq!(checkpoints.unshown(&BTreeSet::new()), []);
         fs::write(doc.join(MANIFEST_NAME), b"not json").unwrap();
         assert!(holds_unsaved_work(&root, "doc-u"));
         // #1609: a corrupt manifest no checkpoint names is offered, so its loss is reported.
