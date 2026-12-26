@@ -1,8 +1,66 @@
-use std::{io, path::Path};
+use std::{collections::BTreeMap, io, path::Path, sync::Mutex};
 
 /// A private copy of a PDF on a disk that cannot share its bytes must leave this much free, and a tenth
 /// of the volume.
 const LEAST_FREE: u64 = 2 << 30;
+
+/// One process owns a store. Count only bytes its copy workers have yet to
+/// flush, grouped by the documents folder shared by their private directories.
+static COPYING: Mutex<BTreeMap<std::path::PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
+pub struct CopySpace<'a> {
+    documents: &'a Path,
+    left: u64,
+}
+
+impl<'a> CopySpace<'a> {
+    pub fn reserve(folder: &'a Path, length: u64, room: fn(&Path, u64) -> bool) -> Option<Self> {
+        let documents = folder.parent().unwrap_or(folder);
+        let mut copying = COPYING.lock().unwrap();
+        let total = copying
+            .get(documents)
+            .copied()
+            .unwrap_or_default()
+            .checked_add(length)?;
+        if !room(folder, total) {
+            return None;
+        }
+        if length != 0 {
+            copying.insert(documents.to_owned(), total);
+        }
+        Some(Self {
+            documents,
+            left: length,
+        })
+    }
+
+    /// Flushed bytes now count against free space. Recheck the rest against
+    /// what other applications may have taken in the meantime.
+    pub fn flushed(&mut self, bytes: u64, folder: &Path, room: fn(&Path, u64) -> bool) -> bool {
+        let total = self.release(bytes);
+        self.left == 0 || room(folder, total)
+    }
+
+    fn release(&mut self, bytes: u64) -> u64 {
+        self.left -= bytes;
+        let mut copying = COPYING.lock().unwrap();
+        let pending = copying.get_mut(self.documents).expect("reserved copy");
+        *pending -= bytes;
+        let total = *pending;
+        if total == 0 {
+            copying.remove(self.documents);
+        }
+        total
+    }
+}
+
+impl Drop for CopySpace<'_> {
+    fn drop(&mut self) {
+        if self.left > 0 {
+            self.release(self.left);
+        }
+    }
+}
 
 /// Whether the volume at `path` has room for a convenience copy of `length` bytes.
 pub fn leaves_room(path: &Path, length: u64) -> bool {

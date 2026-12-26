@@ -1815,6 +1815,48 @@ fn copied(edits: &PilotEdit) -> bool {
         .is_some_and(|directory| directory.baseline_copy().is_some())
 }
 
+#[test]
+fn a_private_copy_stops_if_another_writer_uses_the_reserve() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("book.pdf");
+    let target = root.path().join("private.pdf");
+    let length = 18 << 20;
+    File::create_new(&source).unwrap().set_len(length).unwrap();
+    let baseline = store::witness::path_fact(&source).unwrap().unwrap();
+    // Another writer consumes the spare space as soon as this copy starts.
+    let copied = copy_version(
+        &source,
+        &baseline,
+        &target,
+        |dir, _| !dir.join("private.pdf").exists(),
+        || true,
+    )
+    .unwrap();
+    assert!(!copied);
+    assert!(target.metadata().unwrap().len() < length);
+}
+
+#[test]
+fn a_private_copy_stops_if_two_files_would_spend_the_same_space() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("one-document");
+    let other = root.path().join("another-document");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let source = dir.join("book.pdf");
+    std::fs::write(&source, b"123456").unwrap();
+    let baseline = store::witness::path_fact(&source).unwrap().unwrap();
+    let room = |_: &Path, bytes| bytes <= 10;
+    let second = || copy_version(&source, &baseline, &other.join("two"), room, || true).unwrap();
+    let first = copy_version(&source, &baseline, &dir.join("one"), room, || {
+        assert!(!second(), "both copies consumed the same free space");
+        false
+    })
+    .unwrap();
+    assert!(!first);
+    assert!(second(), "cancellation must return the space");
+}
+
 /// How the first edit's private copy came to be.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Copy {

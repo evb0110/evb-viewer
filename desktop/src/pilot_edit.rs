@@ -535,9 +535,13 @@ fn copy_version(
             .is_ok_and(|fact| store::witness::is_version(&fact, baseline))
     };
     let folder = target.parent().unwrap_or(target);
-    if !same(&source) || !room(folder, source.metadata()?.len()) {
+    if !same(&source) {
         return Ok(false);
     }
+    let mut left = source.metadata()?.len();
+    let Some(mut space) = store::CopySpace::reserve(folder, left, room) else {
+        return Ok(false);
+    };
     let mut target = File::create_new(target)?;
     let mut buffer = vec![0; 1 << 20];
     let mut unsynced = 0;
@@ -549,15 +553,22 @@ fn copy_version(
         if read == 0 {
             break;
         }
+        let Some(remaining) = left.checked_sub(read as u64) else {
+            return Ok(false);
+        };
+        left = remaining;
         target.write_all(&buffer[..read])?;
         unsynced += read;
         if unsynced >= SYNC_BYTES {
             store::fsio::sync_file(&target)?;
+            if !space.flushed(unsynced as u64, folder, room) {
+                return Ok(false);
+            }
             unsynced = 0;
         }
     }
     store::fsio::sync_file(&target)?;
-    Ok(same(&source))
+    Ok(left == 0 && same(&source))
 }
 
 /// A fingerprint of the pages `page` finds: edits fit another version of the file while it is the same.
