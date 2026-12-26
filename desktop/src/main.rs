@@ -55,7 +55,7 @@ mod job_check;
 // the supervisor until then, and its lifecycle tests run on Unix.
 #[cfg_attr(any(not(test), not(unix)), allow(dead_code))]
 mod jobs;
-mod layout;
+use evb_desktop::layout;
 mod ledger;
 mod local_time;
 mod ocr;
