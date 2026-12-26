@@ -2502,3 +2502,36 @@ fn a_double_click_on_the_last_letter_takes_its_word() {
     text.begin(pointer(148., 92.), 2);
     assert_eq!(text.copy_text(), "oﬃce");
 }
+
+/// The engine's reading of a page whose font draws "ffi" with one glyph. It names no width for
+/// letters that share a glyph.
+#[test]
+fn a_match_inside_a_glyph_of_several_letters_marks_the_whole_glyph() {
+    let data = json!({"kind": "text", "content": {"items": [{
+        "str": "office", "dir": "ltr", "transform": [20., 0., 0., 20., 40., 200.],
+        "width": 47.12, "height": 20., "fontName": "f", "hasEOL": false}],
+        "styles": {"f": {"fontFamily": "sans-serif", "ascent": 0.718, "descent": -0.207,
+            "vertical": false, "charWidths": {"o": 556, "c": 500, "e": 500}}}, "lang": null}});
+    let mut page = Inventory::from_data(data).unwrap();
+    page.index_search([0., 0., 400., 300.]);
+    let marked = |text: &str| {
+        let hit = indexed_hit(0, "office".find(text).unwrap(), text);
+        let query = crate::search::Query {
+            text: text.into(),
+            ..Default::default()
+        };
+        let hits = std::slice::from_ref(&hit);
+        let (start, end) = page
+            .visual_hit_range(&Default::default(), &query, hits, &hit)
+            .unwrap();
+        let quads = page.mark_quads(start, end).unwrap();
+        assert_eq!(quads.len(), 1, "{text}");
+        [quads[0][0].round(), quads[0][2].round()]
+    };
+    // o is 11.12 wide, the glyph 16, c and e 10 each.
+    assert_eq!(marked("fi"), [51., 67.]);
+    assert_eq!(marked("ff"), [51., 67.]);
+    assert_eq!(marked("of"), [40., 67.]);
+    assert_eq!(marked("ice"), [51., 87.]);
+    assert_eq!(marked("ce"), [67., 87.]);
+}
