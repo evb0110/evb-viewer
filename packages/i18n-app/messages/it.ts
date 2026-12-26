@@ -2826,7 +2826,7 @@ export default {
             noteDraftRetained: 'La bozza della nota è conservata. {reason}',
         },
         djvu: {
-            open: 'Conversione DjVu non riuscita',
+            open: 'Impossibile aprire il documento DjVu',
             convert: 'Conversione non riuscita',
         },
         workspace: {
