@@ -1285,6 +1285,89 @@ fn a_tab_chosen_in_the_last_moment_of_a_shutdown_is_in_front_again(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_copy_that_loses_its_reserve_does_not_start_over_on_every_tick(cx: &mut TestAppContext) {
+    use crate::store::{ROOM, drill::testing, fsio::NO_CLONE, manifest};
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::ffi::OsString;
+    use std::rc::Rc;
+
+    for loses_reserve in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let disk = Disk::open(root.path(), cx);
+        let source = root.path().join("Book.pdf");
+        let length = 18 << 20;
+        std::fs::File::create_new(&source)
+            .unwrap()
+            .set_len(length)
+            .unwrap();
+        NO_CLONE.set(true);
+        ROOM.set(Some(false));
+        let seed = cx.update(|cx| disk.seed("Book.pdf", Some(written("Mine")), cx));
+        cx.run_until_parked();
+        let id = cx.read(|cx| {
+            seed.tab
+                .shared
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .directory()
+                .unwrap()
+        });
+        let dir = disk.store.root().join(manifest::DOCUMENTS_DIR).join(id);
+        let record =
+            || manifest::decode_bytes(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+        assert!(record().current.is_none(), "initial refusal wrote no copy");
+        let writes: Rc<RefCell<BTreeMap<OsString, u64>>> = Rc::default();
+        let seen = writes.clone();
+        let seen_dir = dir.clone();
+        testing::on("full-sync", move || {
+            for entry in std::fs::read_dir(&seen_dir)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                if name.to_string_lossy().starts_with("r1.pdf.") {
+                    let size = entry.metadata()?.len();
+                    seen.borrow_mut()
+                        .entry(name)
+                        .and_modify(|prev| *prev = (*prev).max(size))
+                        .or_insert(size);
+                    if loses_reserve {
+                        ROOM.set(Some(false));
+                    }
+                }
+            }
+            Ok(())
+        });
+        for _ in 0..5 {
+            ROOM.set(Some(true));
+            cx.executor().advance_clock(Duration::from_secs(31));
+            cx.run_until_parked();
+        }
+        testing::clear();
+        ROOM.set(None);
+        NO_CLONE.set(false);
+        let observed = writes.borrow();
+        let total: u64 = observed.values().sum();
+        if loses_reserve {
+            assert_eq!(
+                (observed.len(), total),
+                (1, 16 << 20),
+                "lost reserve must stop instead of rewriting 16 MiB each tick"
+            );
+            assert!(record().current.is_none());
+        } else {
+            assert_eq!(
+                (observed.len(), total),
+                (1, length),
+                "successful retry after initial refusal writes the file once"
+            );
+            let copy = record().current.expect("copy adopted after space returned");
+            assert_eq!(copy.length, length);
+        }
+    }
+}
+
+#[gpui::test]
 fn a_late_copy_failure_does_not_rewrite_the_book_on_every_tick(cx: &mut TestAppContext) {
     use crate::store::{ROOM, drill::testing, fsio::NO_CLONE};
     let root = tempfile::tempdir().unwrap();

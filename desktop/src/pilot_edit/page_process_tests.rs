@@ -5916,7 +5916,11 @@ fn recovered_edits_show_only_on_the_page_they_were_made_on() {
             .clone()
             .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
             .unwrap();
-        edits.keep_copy_with(|_, _| false, recovery::pages(&source));
+        edits.keep_copy_with(
+            &mut Default::default(),
+            |_, _| false,
+            recovery::pages(&source),
+        );
         crate::store::fsio::NO_CLONE.set(false);
         if is_cut {
             super::tests::draw_during_a_save(&edits, note_on, page);

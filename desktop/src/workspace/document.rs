@@ -1345,14 +1345,16 @@ impl SharedDocument {
                 self.drafts.retry = None;
                 if self.directory.is_some() && self.drafts.copy.is_none() {
                     self.drafts.copy = Some(cx.spawn(async move |this, cx| {
+                        let mut progress = Default::default();
                         while let Ok(Some(edits)) = this.read_with(cx, |doc, _| doc.edits.clone()) {
-                            let done = cx
+                            let (done, next) = cx
                                 .background_executor()
-                                .spawn(async move { edits.keep_copy() })
+                                .spawn(async move { (edits.keep_copy(&mut progress), progress) })
                                 .await;
                             if done {
                                 break;
                             }
+                            progress = next;
                             cx.background_executor().timer(DRAFTS_RETRY).await;
                         }
                     }));

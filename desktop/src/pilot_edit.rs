@@ -488,20 +488,20 @@ impl Slot {
 
     /// Gives the directory the private copy a disk that cannot share bytes did not give it at once, if
     /// that leaves `room`. The document stays usable meanwhile: only the ends hold the directory.
-    fn keep_copy(&self, room: fn(&Path, u64) -> bool) -> Result<(), Error> {
+    fn keep_copy(&self, room: fn(&Path, u64) -> bool) -> Result<CopyAttempt, Error> {
         let (id, destination, baseline, copy, known) = {
             let slot = self.directory.lock().unwrap();
             let Some(directory) = slot.as_ref() else {
-                return Ok(());
+                return Ok(CopyAttempt::Stopped);
             };
             if directory.snapshot().current.is_some() {
-                return Ok(());
+                return Ok(CopyAttempt::Stopped);
             }
             let manifest = directory.snapshot();
             let (Some(destination), Some(baseline)) =
                 (manifest.destination.clone(), manifest.baseline.clone())
             else {
-                return Ok(());
+                return Ok(CopyAttempt::Stopped);
             };
             (
                 directory.id().to_owned(),
@@ -526,11 +526,21 @@ impl Slot {
         let kept = (|| {
             // Compare the same bytes that we write, within the cancellable
             // loop. A second pass over a large temporary would hold up close.
-            let version = match known {
+            let version = match known.as_deref() {
                 Some(content) => format!("{baseline} {content}"),
-                None => baseline.clone(),
+                None if store::witness::same(self.fact.as_deref(), Some(&baseline)) => {
+                    baseline.clone()
+                }
+                None => return Err(changed()),
             };
-            if copy_version(Path::new(&destination), &version, &copy, room, wanted)? {
+            let attempt = copy_version(Path::new(&destination), &version, &copy, room, wanted)?;
+            if attempt == CopyAttempt::Copied {
+                if known.is_none()
+                    && let Some(expected) = self.sample.get()
+                    && sample(&copy)? != *expected
+                {
+                    return Err(changed());
+                }
                 let mut slot = self.directory.lock().unwrap();
                 if mine(&slot)
                     && let Some(directory) = slot.as_mut()
@@ -538,29 +548,49 @@ impl Slot {
                     directory.adopt_copy(&copy).map_err(store_error)?;
                 }
             }
-            Ok(())
+            Ok(attempt)
         })();
         let _ = store::fsio::remove(&copy);
         kept
     }
 }
 
-/// Copies the file at `source` to the new file `target` while it is the version `baseline` names;
-/// false when it stops being `wanted` or without `room` for it.
+#[derive(Debug, PartialEq, Eq)]
+enum CopyAttempt {
+    /// The only reason to wait for space and try again. Nothing was written.
+    NoRoom,
+    Stopped,
+    Copied,
+}
+
+/// Owned by one draft worker. A failed manifest write keeps the verified
+/// pages for the next attempt, without reading the PDF again.
+#[derive(Default)]
+pub struct CopyProgress {
+    reads: u8,
+    pending: Option<(String, String, Option<String>)>,
+}
+
+/// Copies the file at `source` to the new file `target` while it is the version `baseline` names.
 fn copy_version(
     source: &Path,
     baseline: &str,
     target: &Path,
     room: fn(&Path, u64) -> bool,
     wanted: impl Fn() -> bool,
-) -> Result<bool, Error> {
+) -> Result<CopyAttempt, Error> {
     use std::io::Read;
     /// How much waits for the disk at once: a close and other programs wait no longer than that.
     const SYNC_BYTES: usize = 16 << 20;
     let mut source = File::open(source)?;
+    let known = store::witness::content_fact(baseline);
+    // Check the actual input handle. Only a whole-content comparison
+    // can establish identity across a change of file number.
     let same = |file: &File| {
-        store::witness::metadata_fact(file)
-            .is_ok_and(|fact| store::witness::is_version(&fact, baseline))
+        store::witness::metadata_fact(file).is_ok_and(|fact| {
+            store::witness::same(Some(&fact), Some(baseline))
+                || (known.is_some() && store::witness::same_version(Some(&fact), Some(baseline)))
+        })
     };
     let folder = target.parent().unwrap_or(target);
     if !same(&source) {
@@ -568,23 +598,22 @@ fn copy_version(
     }
     let mut left = source.metadata()?.len();
     let Some(mut space) = store::CopySpace::reserve(folder, left, room) else {
-        return Ok(false);
+        return Ok(CopyAttempt::NoRoom);
     };
-    let known = store::witness::content_fact(baseline);
     let mut hash = known.map(|_| store::witness::ContentHasher::default());
     let mut target = File::create_new(target)?;
     let mut buffer = vec![0; 1 << 20];
     let mut unsynced = 0;
     loop {
         if !wanted() {
-            return Ok(false);
+            return Ok(CopyAttempt::Stopped);
         }
         let read = source.read(&mut buffer)?;
         if read == 0 {
             break;
         }
         let Some(remaining) = left.checked_sub(read as u64) else {
-            return Ok(false);
+            return Err(changed());
         };
         left = remaining;
         space.write(&mut target, &buffer[..read])?;
@@ -595,7 +624,7 @@ fn copy_version(
         if unsynced >= SYNC_BYTES {
             store::fsio::sync_file(&target)?;
             if !space.fits(folder, room) {
-                return Ok(false);
+                return Ok(CopyAttempt::Stopped);
             }
             unsynced = 0;
         }
@@ -609,7 +638,7 @@ fn copy_version(
     if left != 0 || !same(&source) {
         return Err(changed());
     }
-    Ok(true)
+    Ok(CopyAttempt::Copied)
 }
 
 /// A fingerprint of the pages `page` finds: edits fit another version of the file while it is the same.
@@ -1564,15 +1593,16 @@ impl PilotEdit {
     /// directory describes the opened version instead. Copies or reads the whole file where the disk
     /// cannot share it: call it on a worker.
     /// Returns false while the open document still needs another attempt.
-    pub fn keep_copy(mut self) -> bool {
+    pub fn keep_copy(mut self, progress: &mut CopyProgress) -> bool {
         // The copy can take long: the next edit need not copy the history for it.
         self.history = Arc::default();
         let source = self.source.clone();
-        self.keep_copy_with(store::leaves_room, recovery::pages(&source))
+        self.keep_copy_with(progress, store::leaves_room, recovery::pages(&source))
     }
 
     fn keep_copy_with(
         &self,
+        progress: &mut CopyProgress,
         room: fn(&Path, u64) -> bool,
         page: impl Fn(u32) -> Option<PageBox>,
     ) -> bool {
@@ -1596,8 +1626,8 @@ impl PilotEdit {
         };
         // A capacity refusal before copying is cheap to reconsider. A failed
         // transfer or adoption must not start another full write on every tick.
-        let failed = match slot.keep_copy(room) {
-            Ok(()) => false,
+        let done = match slot.keep_copy(room) {
+            Ok(attempt) => attempt != CopyAttempt::NoRoom,
             Err(error) if error.code == "revision" => {
                 if let Some(directory) = slot.directory.lock().unwrap().as_mut().filter(|d| mine(d))
                     && directory.snapshot().opened_content().is_none()
@@ -1617,45 +1647,62 @@ impl PilotEdit {
                 return true;
             };
             if directory.snapshot().opened_pages().is_some() {
-                return failed;
+                return done;
             }
             slot.opened_content(directory)
         };
-        if known.is_none() {
-            self.remember_content(u64::MAX);
+        // Allow one retry of a failed opening read. A permanent error
+        // must not turn a cheap capacity check into a full read each tick.
+        if progress.pending.is_none() {
+            if progress.reads >= 2 {
+                return done;
+            }
+            progress.reads += 1;
+            if known.is_none() {
+                self.remember_content(u64::MAX);
+            }
         }
         let Some(content) = known.as_ref().or_else(|| slot.content.get()) else {
-            return failed;
+            return done;
         };
-        // The engine reads pages by name. A later attempt can find another
-        // PDF there even with the very same length, time and file number.
         let mut changed = false;
-        let mut page = Some(page);
-        let described = store::witness::read_once(&self.source, |file, length| {
-            // A retry of the file read must never reuse a page reader from another file.
-            let Some(pages) = page
-                .take()
-                .and_then(|read| page_fingerprint(read, u32::MAX))
-            else {
-                return Ok(None);
-            };
-            let marks = page_marks(&self.source);
-            changed = store::witness::content_of_file(file, length)? != *content;
-            Ok((!changed).then_some((pages, marks)))
-        })
-        .ok()
-        .flatten()
-        .and_then(|(pages, _)| pages);
+        let described = if let Some((verified, pages, marks)) = progress.pending.take() {
+            if &verified != content {
+                return true;
+            }
+            Some((pages, marks))
+        } else {
+            // The engine reads pages by name. A later attempt can find another
+            // PDF there even with the very same length, time and file number.
+            let mut page = Some(page);
+            store::witness::read_once(&self.source, |file, length| {
+                // A retry of the file read must never reuse a page reader from another file.
+                let Some(pages) = page
+                    .take()
+                    .and_then(|read| page_fingerprint(read, u32::MAX))
+                else {
+                    return Ok(None);
+                };
+                let marks = page_marks(&self.source);
+                changed = store::witness::content_of_file(file, length)? != *content;
+                Ok((!changed).then_some((pages, marks)))
+            })
+            .ok()
+            .flatten()
+            .and_then(|(pages, _)| pages)
+        };
         let (pages, marks) = described.unzip();
+        let marks = marks.flatten();
         if let Some(directory) = slot.directory.lock().unwrap().as_mut()
             && mine(directory)
             && (pages.is_some() || directory.snapshot().opened_content().is_none())
             && let Err(error) =
-                directory.describe_opened(content, pages.as_deref(), marks.flatten().as_deref())
+                directory.describe_opened(content, pages.as_deref(), marks.as_deref())
         {
+            progress.pending = pages.map(|pages| (content.clone(), pages, marks));
             stderr_line!("evb-viewer-next: cannot describe the open file: {error}");
         }
-        failed || changed
+        done || changed
     }
 
     #[cfg(test)]
