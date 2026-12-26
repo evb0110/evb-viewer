@@ -338,6 +338,9 @@ fn recognize(
     let report = match preflight {
         Ok((_, report)) => report,
         Err(_) if handle.cancelled() => return Finish::Cancelled,
+        Err(Some(error)) if crate::pilot_edit::is_full_disk(&error.message) => {
+            return failed("disk-full", engine_outline(Some(error)));
+        }
         Err(error) => return failed("start", engine_outline(error)),
     };
     let outline = Outline::from_report(&report);
@@ -433,6 +436,9 @@ fn recognize(
     let (output, report) = match run {
         Ok(result) => result,
         Err(_) if handle.cancelled() => return Finish::Cancelled,
+        Err(Some(error)) if crate::pilot_edit::is_full_disk(&error.message) => {
+            return failed("disk-full", engine_outline(Some(error)));
+        }
         Err(error) => return failed("engine", engine_outline(error)),
     };
     let outline = Outline::from_report(&report);
@@ -567,7 +573,6 @@ mod tests {
     fn ocr_p10_stopping_during_geometry_does_not_read_the_candidate() {
         use std::{
             env, fs,
-            os::unix::fs::PermissionsExt,
             process::Command,
             time::{Duration, Instant},
         };
@@ -622,11 +627,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let runner = dir.path().join("ocr-check-test");
         let me = env::current_exe().unwrap();
-        if fs::hard_link(&me, &runner).is_err() {
-            fs::copy(me, &runner).unwrap();
-        }
+        crate::test_exec::copy_executable(&me, &runner);
         let helper = dir.path().join("evb-engine");
-        fs::write(&helper,r#"#!/usr/bin/env python3
+        crate::test_exec::write_script(
+            &helper,
+            r#"#!/usr/bin/env python3
 import json, sys, time
 from pathlib import Path
 json.load(sys.stdin)
@@ -637,8 +642,8 @@ for i in range(2500):
     if (d/"release").exists(): break
     time.sleep(.002)
 print(json.dumps({"type":"result","result":{"report":{"data":{"pageCount":1,"pages":[{"pageNumber":1,"xPoints":0,"yPoints":0,"widthPoints":500,"heightPoints":700,"rotation":0,"userUnit":1}]}}}}))
-"#).unwrap();
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+"#,
+        );
         let out = Command::new(runner)
             .args([
                 "--exact",
