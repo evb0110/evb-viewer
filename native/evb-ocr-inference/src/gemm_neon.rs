@@ -42,42 +42,50 @@ unsafe fn smmla(mut acc: int32x4_t, a: int8x16_t, b: int8x16_t) -> int32x4_t {
     acc
 }
 
-/// "panel" layout. `at(r, c)` = W[r][c] (r < m, c < k).
-pub fn pack_panel(
-    m: usize,
-    mp: usize,
+/// Packs contiguous row blocks directly into a zero-initialized `mp * kq` "panel" buffer.
+pub fn pack_panel_blocks_into(
+    w: &mut [i8],
+    blocks: &[(&[i8], usize)],
+    stride: usize,
+    c0: usize,
     k: usize,
     kq: usize,
-    at: impl Fn(usize, usize) -> i8,
-) -> Vec<i8> {
+) {
     let ng = kq / 4;
-    let mut w = vec![0i8; mp * kq];
-    for r in 0..m {
-        let (pnl, rr) = (r / 16, r % 16);
-        for c in 0..k {
-            w[(pnl * ng + c / 4) * 64 + rr * 4 + c % 4] = at(r, c);
+    let mut r = 0;
+    for &(src, rows) in blocks {
+        for lr in 0..rows {
+            let (pnl, rr) = (r / 16, r % 16);
+            let row = &src[lr * stride + c0..lr * stride + c0 + k];
+            for (c, &v) in row.iter().enumerate() {
+                w[(pnl * ng + c / 4) * 64 + rr * 4 + c % 4] = v;
+            }
+            r += 1;
         }
     }
-    w
 }
 
-/// "mmla" layout.
-pub fn pack_mmla(
-    m: usize,
-    mp: usize,
+/// Packs contiguous row blocks directly into a zero-initialized `mp * kq` "mmla" buffer.
+pub fn pack_mmla_blocks_into(
+    w: &mut [i8],
+    blocks: &[(&[i8], usize)],
+    stride: usize,
+    c0: usize,
     k: usize,
     kq: usize,
-    at: impl Fn(usize, usize) -> i8,
-) -> Vec<i8> {
+) {
     let kb = kq / 8;
-    let mut w = vec![0i8; mp * kq];
-    for r in 0..m {
-        let (pnl, rr) = (r / 16, r % 16);
-        for c in 0..k {
-            w[((pnl * kb + c / 8) * 8 + rr / 2) * 16 + (rr % 2) * 8 + c % 8] = at(r, c);
+    let mut r = 0;
+    for &(src, rows) in blocks {
+        for lr in 0..rows {
+            let (pnl, rr) = (r / 16, r % 16);
+            let row = &src[lr * stride + c0..lr * stride + c0 + k];
+            for (c, &v) in row.iter().enumerate() {
+                w[((pnl * kb + c / 8) * 8 + rr / 2) * 16 + (rr % 2) * 8 + c % 8] = v;
+            }
+            r += 1;
         }
     }
-    w
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -14,6 +14,7 @@ use super::{
     tab::TabEvent,
 };
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::ui::swatch;
 use crate::{
     shell::{
@@ -257,7 +258,7 @@ impl Viewer {
         let visual_busy = self.visual_busy_shown(cx);
         let can_annotate = self.can_annotate() && !visual_busy;
         let can_edit = self.editable() && !visual_busy;
-        let current_tool = self.editor.tool;
+        let current_tool = self.tool_in_hand(cx);
         // Measured from `PdfAnnotationToolbar.vue`: width 100% of column, height --app-control-height-md (36 px),
         // icon --app-space-14xl (17.6 px), gap --app-space-sm (4 px).
         let grid_gap = tokens::SPACE_SM * scale;
@@ -274,10 +275,11 @@ impl Viewer {
                 let is_active = if let Some(tool) = tool {
                     current_tool == Some(tool)
                 } else {
-                    current_tool.is_none() && self.editor.annotation_select
+                    current_tool.is_none() && !self.hand && !self.area_armed
                 };
                 let disabled = tool.is_some() && !can_annotate;
                 let label = labels.text(label_key).to_owned();
+                let stop_tip = format!("{label}\n{}", labels.text("annotations.pressAgainToStop"));
                 let entity = cx.entity();
                 let btn = ui::IconButton::new(id, icon, label)
                     .width(px(cell_width))
@@ -286,6 +288,9 @@ impl Viewer {
                     .radius(button_radius)
                     .pressed(is_active)
                     .disabled(disabled)
+                    .when(tool.is_some() && is_active, |btn| {
+                        btn.tooltip_text(stop_tip)
+                    })
                     .on_click(move |_, window, cx| {
                         entity.update(cx, |viewer, cx| {
                             viewer.after_note(window, cx, move |viewer, window, cx| {
@@ -299,13 +304,8 @@ impl Viewer {
                                     }
                                     viewer.arm(t, cx);
                                 } else {
-                                    viewer.hand = false;
-                                    viewer.drag = None;
-                                    viewer.area_armed = false;
-                                    viewer.editor.disarm();
-                                    viewer.editor.annotation_select = true;
+                                    viewer.choose_pointer(false, cx);
                                     viewer.record(json!({"event": "tool", "tool": "None"}));
-                                    cx.notify();
                                 }
                                 let target = viewer.focus_handle(cx);
                                 window.focus(&target, cx);
@@ -368,11 +368,7 @@ impl Viewer {
         let pen_tablet_row = self.panel_checkbox(
             "annotation-pen-tablet-mode",
             labels.text("annotations.penTabletMode").to_owned(),
-            Some(
-                labels
-                    .text("annotations.penTabletModeDescription")
-                    .to_owned(),
-            ),
+            Some(labels.text("annotations.penTabletModeHelp").to_owned()),
             pen_tablet_checked,
             false,
             scale,
@@ -478,7 +474,7 @@ impl Viewer {
             .when(!disabled, |el| {
                 el.keyboard_control(theme)
                     .text_color(theme.text)
-                    .hover(|s| s.bg(theme.hover))
+                    .control_states(theme.bar, false)
             })
             .when(disabled, |el| {
                 el.opacity(0.5)
@@ -543,7 +539,7 @@ impl Viewer {
             .when(!disabled, |el| {
                 el.keyboard_control(theme)
                     .text_color(theme.text)
-                    .hover(|s| s.bg(theme.hover))
+                    .control_states(theme.bar, false)
             })
             .when(disabled, |el| {
                 el.opacity(0.45)
@@ -717,7 +713,6 @@ impl Viewer {
 
         let mut rows: Vec<AnyElement> = Vec::new();
         let step_bg: Hsla = gpui::rgba(palette.bg_muted).into();
-        let step_hover_bg: Hsla = gpui::rgba(palette.control_active_hover_bg).into();
 
         if controls.has_color {
             let current = self.current_color(cx).map(str::to_owned);
@@ -794,7 +789,7 @@ impl Viewer {
                     .justify_center()
                     .text_xs()
                     .text_color(theme.muted)
-                    .hover(|s| s.bg(step_hover_bg))
+                    .hover(|s| s.bg(theme.bar.pressed))
                     .child("…"),
             };
             let custom_el = custom_el
@@ -880,9 +875,6 @@ impl Viewer {
                 .size(step_size)
                 .icon_size(step_icon)
                 .radius(step_radius)
-                .bg(step_bg)
-                .hover_bg(step_hover_bg)
-                .hover_fg(theme.primary)
                 .disabled(live_value <= stepper.min + 1e-6)
                 .on_click(move |_, _, cx| {
                     less_entity.update(cx, |viewer, cx| viewer.step_style(less_id, cx));
@@ -895,9 +887,6 @@ impl Viewer {
                 .size(step_size)
                 .icon_size(step_icon)
                 .radius(step_radius)
-                .bg(step_bg)
-                .hover_bg(step_hover_bg)
-                .hover_fg(theme.primary)
                 .disabled(live_value >= stepper.max - 1e-6)
                 .on_click(move |_, _, cx| {
                     more_entity.update(cx, |viewer, cx| viewer.step_style(more_id, cx));
@@ -1153,12 +1142,9 @@ impl Viewer {
                 .rounded(step_radius)
                 .border_1()
                 .border_color(if none { theme.primary } else { theme.border })
-                .when(none, |el| el.bg(theme.selected).text_color(theme.primary))
-                .when(!none, |el| {
-                    el.bg(theme.elevated)
-                        .text_color(theme.text)
-                        .hover(|s| s.bg(theme.hover))
-                })
+                .bg(theme.elevated)
+                .text_color(theme.text)
+                .control_states(theme.raised, none)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1226,9 +1212,6 @@ impl Viewer {
             .size(step_size)
             .icon_size(step_icon)
             .radius(step_radius)
-            .bg(step_bg)
-            .hover_bg(step_hover_bg)
-            .hover_fg(theme.primary)
             .disabled(!turn.fits)
             .on_click(move |_, _, cx| {
                 ccw_entity.update(cx, |viewer, cx| viewer.step_style(TURN_LEFT.0, cx));
@@ -1241,9 +1224,6 @@ impl Viewer {
             .size(step_size)
             .icon_size(step_icon)
             .radius(step_radius)
-            .bg(step_bg)
-            .hover_bg(step_hover_bg)
-            .hover_fg(theme.primary)
             .disabled(!turn.fits)
             .on_click(move |_, _, cx| {
                 cw_entity.update(cx, |viewer, cx| viewer.step_style(TURN_RIGHT.0, cx));

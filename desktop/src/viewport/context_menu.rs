@@ -13,7 +13,7 @@ use crate::{
     application::update,
     history::annotations::{Entity, Kind},
     pilot_edit::NoteDraft,
-    selection::layer::LinkTarget,
+    selection::layer::{LinkTarget, Phrase},
     shell::{
         catalog::Strings,
         commands::{Action, Origin},
@@ -73,6 +73,7 @@ pub(super) enum CanvasChoice {
     },
     CopySelection,
     CopySelectionParagraphs,
+    SearchSelection(Phrase),
     CopySelectionWithPage,
     MarkupSelection(Action),
     AddNoteHere {
@@ -106,6 +107,7 @@ impl CanvasChoice {
             Self::DeleteAnnotation { .. } => "delete-annotation",
             Self::CopySelection => "copy-selection",
             Self::CopySelectionParagraphs => "copy-selection-paragraphs",
+            Self::SearchSelection(_) => "search-selection",
             Self::CopySelectionWithPage => "copy-selection-with-page",
             Self::MarkupSelection(action) => action.descriptor().0,
             Self::AddNoteHere { .. } => "add-note-here",
@@ -222,7 +224,7 @@ fn link_label(target: &LinkTarget, strings: &Strings) -> String {
     match target {
         LinkTarget::External(url) => strings
             .text("annotations.externalLink")
-            .replace("{url}", url.as_str()),
+            .replace("{url}", &crate::selection::layer::link_address(url)),
         _ => strings.text("annotations.internalLink").to_owned(),
     }
 }
@@ -434,6 +436,15 @@ impl Viewer {
                 )
                 .into(),
             );
+            if let Some(phrase) = self.selected_phrase() {
+                entries.push(
+                    ui::MenuItem::new(
+                        Choice::Canvas(CanvasChoice::SearchSelection(phrase)),
+                        strings.text("contextMenu.searchInDocument"),
+                    )
+                    .into(),
+                );
+            }
             if is_pdf {
                 for (action, key) in [
                     (Action::Highlight, "contextMenu.highlight"),
@@ -695,6 +706,9 @@ impl Viewer {
             }
             CanvasChoice::CopySelectionWithPage => {
                 self.copy_selection(CopyForm::WithPage, cx);
+            }
+            CanvasChoice::SearchSelection(phrase) => {
+                self.search_phrase(phrase, window, cx);
             }
             CanvasChoice::MarkupSelection(action) => {
                 self.mark_selection(action, cx);
@@ -1021,6 +1035,7 @@ mod tests {
             "contextMenu.addNoteHere",
             "contextMenu.addNoteToSelection",
             "contextMenu.copyTextToClipboard",
+            "contextMenu.searchInDocument",
             "contextMenu.copyWithPageNumber",
             "contextMenu.citedPage",
             "contextMenu.citedPages",
@@ -1126,6 +1141,40 @@ mod tests {
                     1,
                     "AddNoteHere must land on captured page 1 even after scrolling to page 4"
                 );
+            });
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_page_menu_searches_the_selected_words(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("menu-search-selection", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let mut text = crate::viewport::find::tests::lines(&["one", "two"]);
+                let at = point(px(22.), px(97.));
+                text.begin(at, 2);
+                viewer.document.as_mut().unwrap().text = text;
+                viewer.canvas_context_menu(at, window, cx);
+                let names = viewer.controls.choices(cx);
+                assert_eq!(
+                    names[..4],
+                    [
+                        "copy-selection",
+                        "copy-selection-paragraphs",
+                        "copy-selection-with-page",
+                        "search-selection"
+                    ]
+                );
+                let choice = viewer
+                    .controls
+                    .menu_choice_matching(
+                        |c| matches!(c, Choice::Canvas(CanvasChoice::SearchSelection(_))),
+                        cx,
+                    )
+                    .unwrap();
+                viewer.chosen(choice, window, cx);
+                assert_eq!(viewer.found().unwrap().query.text, "two");
             });
         });
         let _ = fs::remove_dir_all(dir);

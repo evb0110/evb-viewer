@@ -9,6 +9,7 @@
 //! - `window`: the window root, tab strips, splits, the close handshake and tab transfer.
 //! - `tab_menu`: a tab's context menu commands.
 //! - `session`: the owner across windows, start-up restore, activation, quit and the updater's hooks.
+pub mod about;
 pub mod actions;
 pub mod checkpoint;
 pub mod close;
