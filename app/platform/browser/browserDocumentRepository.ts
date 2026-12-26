@@ -125,6 +125,8 @@ export interface ICreateStoredDocumentOptions extends IEntryOptions {
      * `QuotaExceededError`, for data too large to copy into memory.
      */
     memoryFallback?: boolean;
+    /** A finished result no file holds: it stays unsaved, so startup keeps and offers it, until `handOver`. */
+    unsaved?: boolean;
 }
 
 interface IWriteOptions {
@@ -432,12 +434,13 @@ export class BrowserDocumentStore {
             ref,
             {
                 source,
-                imported: meta.kind !== 'working',
+                imported: meta.kind !== 'working' && !options.unsaved,
                 ...(meta.kind !== 'working' && options.destination ? { destination: options.destination } : {}),
             },
             meta,
             {
                 memoryFallback: options.memoryFallback ?? true,
+                exclusive: options.unsaved === true && options.ref !== undefined,
             },
         );
         entry.saveHandle = options.saveHandle ?? null;
@@ -545,6 +548,15 @@ export class BrowserDocumentStore {
             }
             return workingRef;
         });
+    }
+
+    /** The working copy opened from an unsaved result is stored, so the result itself is no longer the one to recover. */
+    public async handOver(ref: string) {
+        await (
+            await this.requireEntry(ref)
+        ).doc
+            ?.handOver()
+            .catch((error: unknown) => BrowserLogger.warn('documents', 'An opened result stays recoverable a second time', { ref, error }));
     }
 
     public async ensureEntry(ref: string): Promise<IBrowserDocumentEntry | null> {
@@ -1178,7 +1190,7 @@ export class BrowserDocumentStore {
         ref: TDocumentRef,
         init: TDocumentInitSource,
         meta: TEntryMeta,
-        { memoryFallback = true }: { memoryFallback?: boolean } = {},
+        { memoryFallback = true, exclusive = false }: { memoryFallback?: boolean; exclusive?: boolean } = {},
     ) {
         const { durable, memory } = await this.stores();
         const mayUseMemory = memoryFallback && !getExternalDocuments()?.requireDurableStorage;
@@ -1191,9 +1203,14 @@ export class BrowserDocumentStore {
         const documentInit = { ...init, id, name: fileName } as TDocumentInit;
         let store = durable ?? memory;
         let doc: DocumentDirectory | null = null;
-        let existedInStore = await this.hasStoredDoc(store, id).catch(() => false);
+        let existedInStore = true;
         const cleanNew = () => (!existedInStore ? store.port.remove(`documents/${id}`).catch(() => undefined) : undefined);
         try {
+            // Recheck under the lock. Another process may have committed this job since hydration.
+            existedInStore = await this.hasStoredDoc(store, id);
+            if (exclusive && existedInStore) {
+                throw new Error('A recovered document already exists');
+            }
             try {
                 doc = await createDocument(store, documentInit);
             } catch (error) {

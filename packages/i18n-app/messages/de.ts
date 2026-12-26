@@ -118,7 +118,8 @@ export default {
             toggle: 'Bild- und Füllbereiche bearbeiten',
             toggleHint: 'Seitenspezifische Bild- oder Hintergrundfüllbereiche zeichnen und bearbeiten.',
             controlsLabel: 'Werkzeuge für manuelle Bereiche',
-            editorLabel: 'Editor für manuelle Bereiche. Ziehen Sie auf der Seite, um einen Bereich zu zeichnen.',
+            editorLabel:
+                'Editor für manuelle Bereiche. Ziehen Sie auf der Seite, um einen Bereich zu zeichnen, oder drücken Sie die Eingabetaste, um einen in der Mitte hinzuzufügen.',
             kindLabel: 'Art des neuen Bereichs',
             picture: 'Bild',
             fill: 'Füllung',
@@ -632,6 +633,10 @@ export default {
             'Android hat EVB Viewer geschlossen, bevor „{name}“ geschrieben wurde. Diese Datei ist möglicherweise leer. Ihr Dokument ist unverändert.',
         retryFailed:
             'Das Dokument konnte nicht erneut geöffnet werden. Öffnen Sie es über „Zuletzt verwendete Dateien“ und wählen Sie erneut „Speichern unter“.',
+        resultUnsavedTitle: 'Das fertige Ergebnis konnte nicht gespeichert werden',
+        resultUnsavedDescription:
+            'Geben Sie auf diesem Gerät Speicherplatz frei und versuchen Sie es erneut. EVB behält das Ergebnis, bis Sie es speichern oder verwerfen.',
+        discardResult: 'Ergebnis verwerfen',
     },
     localPdf: {
         saveCopy: 'Kopie speichern',

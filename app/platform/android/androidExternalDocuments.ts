@@ -1,5 +1,5 @@
 import { isAbortError } from '@contracts/isAbortError';
-import { managedPdfSource } from '@app/platform/browser/browserDocumentRefs';
+import { createBrowserDocumentRef, managedPdfSource, tryBrowserDocumentRefId } from '@app/platform/browser/browserDocumentRefs';
 import { installManagedDocuments, reportDocumentNotice, reportSavedPdf } from '@app/utils/managedDocuments';
 import { dispatchBrowserMenuEvent } from '@app/platform/browserMenuBar';
 import { readLocalStorageItem, safeSetLocalStorageItem, safeRemoveLocalStorageItem } from '@app/utils/localStorage';
@@ -16,6 +16,7 @@ import {
 import { contentOf, sameWitness } from '@document-store/contentWitness';
 import type { IPublicationPort } from '@document-store/documentDirectory';
 import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { blobContentWitness } from '@app/platform/browser/browserStorePort';
 import { observeAndroidEngine } from './androidEngine';
 import { evbShell } from '@app/platform/android/bridge';
 import { blobChunks, sendDocument, sendDownloadsDocument } from '@app/platform/android/androidDocumentTransport';
@@ -273,9 +274,54 @@ async function drainNotices(pendingSave: ReturnType<typeof takePendingSave>) {
 function subscribe(receive: (refs: TDocumentRef[]) => void) {
     openSources = receive;
     let active = true;
-    const stopEngine = observeAndroidEngine(async (output) => {
+    const stopEngine = observeAndroidEngine(async (output, jobId, stored) => {
         const { storeHostLaunch } = await import('@app/platform/browser-api/public');
-        const ref = await storeHostLaunch('EVB.pdf', 'application/pdf', output.stream(), false);
+        // Android can stop EVB after the import and before the service forgets the job. The next
+        // process then finds the copy under the job's own id instead of importing a second one.
+        const adopted = stored && tryBrowserDocumentRefId(stored) ? parseDocumentRef(stored) : null;
+        if (adopted) {
+            const alreadyOpen = browserDocumentStore.openEntries().some((entry) => entry.ref === adopted);
+            const owner = await browserDocumentStore.ensureEntry(adopted).catch(() => null);
+            const current = owner?.doc?.state().current;
+            if (owner && !owner.memoryOnly && current?.length) {
+                const checked = await browserDocumentStore
+                    .readableRevision(adopted)
+                    .then(async ({ blob }) => ({
+                        witness: await blobContentWitness(blob),
+                        expected: await blobContentWitness(output),
+                    }))
+                    .catch(() => null);
+                if (checked && checked.witness === checked.expected && !owner.closed && owner.doc?.state().current === current) {
+                    if (!alreadyOpen && owner.kind !== 'working') {
+                        openPdf(adopted);
+                    }
+                    return;
+                }
+            }
+        }
+        // Never overwrite a damaged adoption target or an edited document. Recover separately under the job ID.
+        const ref = createBrowserDocumentRef('EVB.pdf', `engine-${jobId}`);
+        // A failed hydration is not permission to create over an existing directory.
+        if (!(await browserDocumentStore.ensureEntry(ref))) {
+            await storeHostLaunch('EVB.pdf', 'application/pdf', output.stream(), false, ref, true);
+        }
+        // Startup can restore a damaged manifest as a working tab. Read the entire committed
+        // revision before releasing the service's only copy, including after a fresh import.
+        const entry = await browserDocumentStore.requireEntry(ref);
+        const current = entry.doc?.state().current;
+        if (entry.memoryOnly || !current?.length) {
+            throw new Error('Missing stored document output');
+        }
+        const { blob } = await browserDocumentStore.readableRevision(ref);
+        const witness = await blobContentWitness(blob);
+        // The first revision must still be the native output. A restored tab can have newer edits.
+        const expected = current.id === 1 ? await blobContentWitness(output) : contentOf(current.witness);
+        if ((expected && witness !== expected) || entry.closed || entry.doc?.state().current !== current) {
+            throw new Error('Stored document output changed during recovery');
+        }
+        if (entry.kind === 'working') {
+            return;
+        }
         openPdf(ref);
     });
     let draining = false;
