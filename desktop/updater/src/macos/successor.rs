@@ -587,7 +587,7 @@ fn is_next_scratch(path: &Path, home: &Path) -> bool {
         .join("Library/Caches")
         .join(staging_name(Identity::Next))
         .join(SCRATCH_DIR);
-    matches!((path.canonicalize(), scratch.canonicalize()), (Ok(path), Ok(dir)) if path.starts_with(dir))
+    matches!((path.canonicalize(), scratch.canonicalize()), (Ok(path), Ok(dir)) if path.starts_with(&dir))
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
