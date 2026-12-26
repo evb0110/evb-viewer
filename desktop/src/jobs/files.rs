@@ -417,10 +417,9 @@ pub(crate) async fn answers(file: &Path, limit: Duration, executor: &BackgroundE
 pub(crate) fn let_go() {
     let lanes = lock(&LANES);
     let running = lanes.running.iter().map(|run| &run.thread);
-    for thread in running.chain(lanes.asked.iter().map(|asked| &asked.thread)) {
-        if let Some(thread) = thread {
-            crate::store::reach::let_go(thread);
-        }
+    let asked = lanes.asked.iter().map(|asked| &asked.thread);
+    for thread in running.chain(asked).flatten() {
+        crate::store::reach::let_go(thread);
     }
     drop(lanes);
     for thread in APART.lock().unwrap_or_else(PoisonError::into_inner).iter() {
