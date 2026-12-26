@@ -260,7 +260,8 @@ impl Viewer {
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(cx.listener(move |viewer, event, window, cx| {
                             viewer.scan_foot_pressed(event, window, cx);
-                            viewer.scan_start_run(scope.selected, cx);
+                            let pages = scope.selected.then(|| viewer.scan_selected_pages());
+                            viewer.scan_start_run(pages, cx);
                         }))
                 })
                 .when(!ready, |el| {

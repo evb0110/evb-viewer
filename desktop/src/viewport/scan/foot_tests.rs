@@ -203,6 +203,61 @@ fn the_button_says_what_it_cleans(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn clean_up_page_label_matches_selected_pages_after_toggling_page_twice(cx: &mut TestAppContext) {
+    use crate::scan::review::LoadState;
+    let (dir, view, cx) = open("scan-cleanup-label", PAGES, cx);
+    cx.simulate_resize(size(px(1280.), px(3200.)));
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            let toggle = Modifiers {
+                control: true,
+                ..Modifiers::default()
+            };
+            viewer.scan_select_page(2, toggle, cx);
+            viewer.scan_select_page(2, toggle, cx);
+            assert_eq!(viewer.scan.page, 2);
+            assert_eq!(viewer.scan_selected_pages(), vec![1]);
+            assert!(!viewer.scan_scope(cx).selected);
+            viewer.scan.settings_tab = SettingsTab::Page;
+            viewer.scan.advanced_open = true;
+            cx.notify();
+        });
+    });
+    check(&view, cx, 2);
+    editable(&view, cx);
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("Clean up page 1"));
+    assert!(!tree.contains("Clean up page 2"));
+
+    scan(&view, cx, |review, _| {
+        review.load_state = LoadState::Loading
+    });
+    click(cx, "scan-cleanuppage");
+    assert!(cx.read(|cx| view.read(cx).scan.refused.is_none()));
+    assert!(!review(&view, cx, Review::has_queued_run));
+
+    scan(&view, cx, |review, _| {
+        review.load_state = LoadState::Loaded;
+        review.edit(|options| options.edit_page(1, |page| page.excluded = true));
+    });
+    click(cx, "scan-cleanuppage");
+    assert!(!review(&view, cx, Review::has_queued_run));
+
+    scan(&view, cx, |review, _| {
+        review.edit(|options| {
+            options.edit_page(1, |page| page.excluded = false);
+            options.edit_page(2, |page| page.excluded = true);
+        });
+    });
+    click(cx, "scan-cleanuppage");
+    let pages = review(&view, cx, |review| {
+        review.queued_run.as_ref().unwrap().pages.clone()
+    });
+    assert_eq!(pages, Some(vec![1]));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn one_press_and_one_cancel_from_checking_to_cleaning(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("foot-press", PAGES, cx);
     check(&view, cx, 2);

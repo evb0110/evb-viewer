@@ -2825,30 +2825,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn clean_up_page_label_matches_selected_pages_after_toggling_page_twice(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-cleanup-label", cx);
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.toggle_scan(window, cx);
-                let toggle = Modifiers {
-                    control: true,
-                    ..Modifiers::default()
-                };
-                // Start on page 1, Ctrl-click page 2 twice: page 2 becomes current, but only page 1
-                // remains in the selection that page cleanup executes.
-                viewer.scan_select_page(2, toggle, cx);
-                viewer.scan_select_page(2, toggle, cx);
-                assert_eq!(viewer.scan.page, 2);
-                assert_eq!(viewer.scan_selected_pages(), vec![1]);
-                assert!(!viewer.scan_scope(cx).selected);
-            });
-        });
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
     fn shift_click_under_needs_review_uses_current_page_when_anchor_is_hidden(
         cx: &mut gpui::TestAppContext,
     ) {
