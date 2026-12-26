@@ -1878,7 +1878,7 @@ export default {
         pageEyebrow: 'Ferramentas PDF',
         dropTitle: 'Solte os arquivos para combinar',
         dropDescription: 'Use PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF ou BMP. Cada arquivo se torna parte do PDF de saída na ordem mostrada.',
-        chooseFiles: 'Escolher Arquivos',
+        chooseFiles: 'Escolher arquivos',
         addMore: 'Adicionar Mais',
         listTitle: 'Ordem no PDF',
         fileCount: plural({
@@ -2880,7 +2880,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} está danificado ou incompleto. Uma cópia reparada está aberta e podem faltar páginas nela. Salve-a com um novo nome. O arquivo original não será alterado.',
             documentNotReopenedDescription:
-                'O visualizador parou durante a abertura de {fileName}, por isso o arquivo não foi reaberto. Você pode abri-lo novamente em Arquivos Recentes.',
+                'O visualizador parou durante a abertura de {fileName}, por isso o arquivo não foi reaberto. Você pode abri-lo novamente em Arquivos recentes.',
             unsavedWorkKeptDescription:
                 'Não foi possível abrir as alterações não salvas em {fileName}. Elas não foram excluídas. Estão em {path}, e o aplicativo tentará novamente na próxima inicialização.',
             openedAsLastSaved: 'O documento foi aberto como foi salvo pela última vez.',
