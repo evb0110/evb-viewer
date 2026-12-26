@@ -1710,6 +1710,8 @@ struct BudgetState {
     /// (bounded) until this many are inside together, then the gate opens.
     #[cfg(all(test, not(target_family = "wasm")))]
     prepare_rendezvous: usize,
+    #[cfg(all(test, not(target_family = "wasm")))]
+    blocked_byte_waiters: usize,
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
@@ -1774,6 +1776,8 @@ impl PipelineBudget {
                 exclusive_admissions: 0,
                 #[cfg(all(test, not(target_family = "wasm")))]
                 prepare_rendezvous: TEST_PREPARE_RENDEZVOUS.with(std::cell::Cell::get),
+                #[cfg(all(test, not(target_family = "wasm")))]
+                blocked_byte_waiters: 0,
             }),
             changed: Condvar::new(),
         }
@@ -1923,11 +1927,56 @@ impl PipelineBudget {
                 reservation.held_bytes = next_self_bytes;
                 return Ok(());
             }
+            #[cfg(all(test, not(target_family = "wasm")))]
+            {
+                state.blocked_byte_waiters = state.blocked_byte_waiters.saturating_add(1);
+                self.changed.notify_all();
+            }
             state = self
                 .changed
                 .wait(state)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            #[cfg(all(test, not(target_family = "wasm")))]
+            {
+                state.blocked_byte_waiters = state.blocked_byte_waiters.saturating_sub(1);
+            }
         }
+    }
+
+    #[cfg(all(test, not(target_family = "wasm")))]
+    pub(crate) fn wait_for_blocked_byte_waiter(
+        &self,
+        done: &std::sync::atomic::AtomicBool,
+        timeout: std::time::Duration,
+    ) -> bool {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let deadline = std::time::Instant::now() + timeout;
+        while state.blocked_byte_waiters == 0 && !done.load(std::sync::atomic::Ordering::Acquire) {
+            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            let (next, result) = self
+                .changed
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state = next;
+            if result.timed_out() {
+                break;
+            }
+        }
+        state.blocked_byte_waiters > 0
+    }
+
+    #[cfg(all(test, not(target_family = "wasm")))]
+    pub(crate) fn notify_test_waiters(&self) {
+        let _state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.changed.notify_all();
     }
 
     fn release_page_bytes(
