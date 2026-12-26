@@ -1,0 +1,39 @@
+desktop/updater/src/selector.rs
+  s_fb7e263c258a8e::t_e317910a09109d 1651,1653-1662,1666-1671,1691
+  s_fb7e263c258a8e::t_e480cfa531b2d6 1663-1665,1899-1929
+desktop/updater/src/windows/successor.rs
+  s_fb7e263c258a8e::t_e317910a09109d 163-178,625-641
+  s_fb7e263c258a8e::t_5ecc87064d6986 145,148,598-599,679-682,699-703,717,723-735
+desktop/updater/src/windows.rs
+  s_fb7e263c258a8e::t_08c587140d951d 1266-1284
+  s_fb7e263c258a8e::t_e317910a09109d 401-407
+desktop/updater/src/windows/rights.rs
+  s_fb7e263c258a8e::t_5ecc87064d6986 3,73,80-86,89,92,103-119,123-124,128,131-136,138-144,146-151
+build/installer.nsh
+  s_fb7e263c258a8e::t_0e6eadfc12a526 333,337-348,352,357-366,985-986,1745-1750,1752,1754,1757,1759-1760,1763-1765,1767,1771,1773-1788,1791-1824,2016-2023,2160,2347,2397,2400,2424-2445,2455-2457,2528-2529,2549-2550,2897-2900
+  s_fb7e263c258a8e::t_28b6a8101b0708 2496-2498
+  s_fb7e263c258a8e::t_8d93f79c1fe80e 155-165
+  s_fb7e263c258a8e::t_445993846d09a9 2402
+desktop/scripts/package.test.mjs
+  s_fb7e263c258a8e::t_e480cfa531b2d6 757-773,798-799,836-840,842-844,855-857,859-861,863,874-875
+  s_fb7e263c258a8e::t_445993846d09a9 835,880
+desktop/scripts/windows/setup-test.ps1
+  s_fb7e263c258a8e::t_28b6a8101b0708 473,494,1866-1867,1874,1896-1900
+  s_fb7e263c258a8e::t_666b8cf40c4688 1833-1854
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "17c70ec4415be5a899eccfe80e57397b0ad12852",
+  "prompts": {},
+  "sessions": {
+    "s_fb7e263c258a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1ec2fa15-42b3-4a2e-8d9a-bbcdfd3e2c5d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
