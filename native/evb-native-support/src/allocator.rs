@@ -1,9 +1,16 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 
-/// Keeps glibc returning a freed raster to the system at once in a process that stays open.
-/// By default the first large buffer freed raises the size up to which buffers share an arena,
-/// and the arena then keeps them. Setting the size, here to glibc's own start value, turns the
-/// raising off. Call it before the first thread starts.
+/// Keeps the allocator returning freed large rasters to the OS immediately in a
+/// process that stays open (such as `evb-engine view`).
+///
+/// - On glibc Linux, sets `M_MMAP_THRESHOLD` to glibc's initial 128 KiB so the
+///   dynamic threshold does not rise and retain freed rasters in arenas.
+/// - On macOS, enables direct `mmap`/`munmap` for `>= 8 MiB` allocations in
+///   [`EngineAllocator`] so giant decode buffers bypass `libmalloc`'s
+///   `MallocLargeCache`. One-shot batch jobs (`evb-engine run`) leave this off
+///   to avoid multi-threaded `mmap` page-fault and TLB-shootdown overhead.
+///
+/// Call before the first worker thread or large (`>= 8 MiB`) allocation starts.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub fn return_freed_buffers() {
     // SAFETY: mallopt only changes allocator settings.
@@ -12,20 +19,38 @@ pub fn return_freed_buffers() {
     }
 }
 
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+/// Keeps the allocator returning freed large rasters to the OS immediately in a
+/// process that stays open (such as `evb-engine view`).
+///
+/// On macOS, latches [`EngineAllocator`] into direct `mmap`/`munmap` mode for
+/// `>=` [`MACOS_LARGE_MMAP_THRESHOLD`] allocations (`align <= page_size`) so
+/// giant decode buffers bypass `libmalloc`'s `MallocLargeCache`. If a `>= 8 MiB`
+/// allocation has already occurred before this call, this is a safe no-op so
+/// live `System` allocations are never freed with `munmap`.
+#[cfg(target_os = "macos")]
+pub fn return_freed_buffers() {
+    macos::enable_large_mmap();
+}
+
+#[cfg(not(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos")))]
 pub fn return_freed_buffers() {}
 
-/// Size at which macOS allocations bypass libmalloc's `MallocLargeCache` and map
-/// anonymous pages directly so giant transient decode and raster buffers (such as
-/// 24 MP CMYK Flate streams) return to the OS immediately on drop, while keeping
-/// normal smaller allocations on Apple's system allocator without slowing reading.
+/// Size at which macOS allocations bypass `libmalloc`'s `MallocLargeCache` and
+/// map anonymous pages directly once [`return_freed_buffers`] has been called
+/// (`evb-engine view`), so repeated huge decode rasters return to the OS
+/// immediately on drop without slowing normal reading or multi-threaded batch
+/// runs (`evb-engine run`).
 #[cfg(target_os = "macos")]
 pub const MACOS_LARGE_MMAP_THRESHOLD: usize = 8 * 1024 * 1024;
 
-/// Engine global allocator. On macOS, large page-aligned allocations (`>= 8 MiB`)
-/// bypass `MallocLargeCache` via `mmap`/`munmap` (with zero-copy `mach_vm_copy`
-/// growth and tail `munmap` shrink) so repeated large image decodes do not retain
-/// ~128 MiB per draw. On other platforms this delegates directly to [`System`].
+/// Engine global allocator.
+///
+/// On macOS, once [`return_freed_buffers`] is called at startup before any
+/// `>= 8 MiB` allocation, large page-aligned allocations (`>= 8 MiB`) bypass
+/// `MallocLargeCache` via `mmap`/`munmap` (with zero-copy `mach_vm_copy` growth
+/// and in-place tail `munmap` shrink) so repeated huge image decodes do not
+/// retain ~128 MiB per draw. Without [`return_freed_buffers`] (and on all
+/// non-macOS targets), this delegates directly to [`System`].
 pub struct EngineAllocator;
 
 #[cfg(target_os = "macos")]
@@ -33,8 +58,13 @@ mod macos {
     use super::{Layout, System, MACOS_LARGE_MMAP_THRESHOLD};
     use std::alloc::GlobalAlloc;
     use std::ptr;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
+    const STATE_UNLATCHED: u8 = 0;
+    const STATE_DISABLED: u8 = 1;
+    const STATE_ENABLED: u8 = 2;
+
+    static MMAP_STATE: AtomicU8 = AtomicU8::new(STATE_UNLATCHED);
     static PAGE_SIZE: AtomicUsize = AtomicUsize::new(0);
 
     extern "C" {
@@ -47,12 +77,35 @@ mod macos {
         ) -> libc::c_int;
     }
 
+    pub(super) fn enable_large_mmap() {
+        let _ = MMAP_STATE.compare_exchange(
+            STATE_UNLATCHED,
+            STATE_ENABLED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
     #[inline]
-    fn page_size() -> usize {
-        let cached = PAGE_SIZE.load(Ordering::Relaxed);
-        if cached != 0 {
-            return cached;
+    fn large_mmap_enabled() -> bool {
+        match MMAP_STATE.load(Ordering::Acquire) {
+            STATE_ENABLED => true,
+            STATE_DISABLED => false,
+            _ => match MMAP_STATE.compare_exchange(
+                STATE_UNLATCHED,
+                STATE_DISABLED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => false,
+                Err(actual) => actual == STATE_ENABLED,
+            },
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn query_page_size() -> usize {
         // SAFETY: sysconf(_SC_PAGESIZE) is thread-safe and does not allocate.
         let queried = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         let size = if queried > 0 && (queried as usize).is_power_of_two() {
@@ -67,8 +120,18 @@ mod macos {
     }
 
     #[inline]
+    fn page_size() -> usize {
+        let cached = PAGE_SIZE.load(Ordering::Relaxed);
+        if cached != 0 {
+            cached
+        } else {
+            query_page_size()
+        }
+    }
+
+    #[inline]
     fn mmap_len(layout: Layout) -> Option<usize> {
-        if layout.size() < MACOS_LARGE_MMAP_THRESHOLD {
+        if layout.size() < MACOS_LARGE_MMAP_THRESHOLD || !large_mmap_enabled() {
             return None;
         }
         let page = page_size();
@@ -78,7 +141,6 @@ mod macos {
         layout.size().checked_add(page - 1).map(|n| n & !(page - 1))
     }
 
-    #[inline]
     unsafe fn mmap_anon(len: usize) -> *mut u8 {
         let ptr = libc::mmap(
             ptr::null_mut(),
@@ -95,14 +157,18 @@ mod macos {
         }
     }
 
-    pub(super) unsafe fn alloc(layout: Layout) -> *mut u8 {
+    #[cold]
+    #[inline(never)]
+    pub(super) unsafe fn alloc_large(layout: Layout) -> *mut u8 {
         if let Some(len) = mmap_len(layout) {
             return mmap_anon(len);
         }
         System.alloc(layout)
     }
 
-    pub(super) unsafe fn alloc_zeroed(layout: Layout) -> *mut u8 {
+    #[cold]
+    #[inline(never)]
+    pub(super) unsafe fn alloc_zeroed_large(layout: Layout) -> *mut u8 {
         if let Some(len) = mmap_len(layout) {
             // Anonymous mmap pages on macOS are guaranteed zero-initialized by the kernel.
             return mmap_anon(len);
@@ -110,7 +176,9 @@ mod macos {
         System.alloc_zeroed(layout)
     }
 
-    pub(super) unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
+    #[cold]
+    #[inline(never)]
+    pub(super) unsafe fn dealloc_large(ptr: *mut u8, layout: Layout) {
         if let Some(len) = mmap_len(layout) {
             let _ = libc::munmap(ptr.cast::<libc::c_void>(), len);
             return;
@@ -118,7 +186,9 @@ mod macos {
         System.dealloc(ptr, layout);
     }
 
-    pub(super) unsafe fn realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+    #[cold]
+    #[inline(never)]
+    pub(super) unsafe fn realloc_large(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         let old_mmap = mmap_len(layout);
         let Ok(new_layout) = Layout::from_size_align(new_size, layout.align()) else {
             return ptr::null_mut();
@@ -155,11 +225,19 @@ mod macos {
                 }
                 new_ptr
             }
-            _ => {
-                let new_ptr = alloc(new_layout);
+            (None, Some(new_len)) => {
+                let new_ptr = mmap_anon(new_len);
                 if !new_ptr.is_null() {
                     ptr::copy_nonoverlapping(ptr, new_ptr, layout.size().min(new_size));
-                    dealloc(ptr, layout);
+                    System.dealloc(ptr, layout);
+                }
+                new_ptr
+            }
+            (Some(old_len), None) => {
+                let new_ptr = System.alloc(new_layout);
+                if !new_ptr.is_null() {
+                    ptr::copy_nonoverlapping(ptr, new_ptr, layout.size().min(new_size));
+                    let _ = libc::munmap(ptr.cast::<libc::c_void>(), old_len);
                 }
                 new_ptr
             }
@@ -171,48 +249,37 @@ unsafe impl GlobalAlloc for EngineAllocator {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         #[cfg(target_os = "macos")]
-        {
-            macos::alloc(layout)
+        if layout.size() >= MACOS_LARGE_MMAP_THRESHOLD {
+            return macos::alloc_large(layout);
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            System.alloc(layout)
-        }
+        System.alloc(layout)
     }
 
     #[inline]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         #[cfg(target_os = "macos")]
-        {
-            macos::alloc_zeroed(layout)
+        if layout.size() >= MACOS_LARGE_MMAP_THRESHOLD {
+            return macos::alloc_zeroed_large(layout);
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            System.alloc_zeroed(layout)
-        }
+        System.alloc_zeroed(layout)
     }
 
     #[inline]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         #[cfg(target_os = "macos")]
-        {
-            macos::dealloc(ptr, layout);
+        if layout.size() >= MACOS_LARGE_MMAP_THRESHOLD {
+            macos::dealloc_large(ptr, layout);
+            return;
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            System.dealloc(ptr, layout);
-        }
+        System.dealloc(ptr, layout);
     }
 
     #[inline]
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         #[cfg(target_os = "macos")]
-        {
-            macos::realloc(ptr, layout, new_size)
+        if layout.size() >= MACOS_LARGE_MMAP_THRESHOLD || new_size >= MACOS_LARGE_MMAP_THRESHOLD {
+            return macos::realloc_large(ptr, layout, new_size);
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            System.realloc(ptr, layout, new_size)
-        }
+        System.realloc(ptr, layout, new_size)
     }
 }
