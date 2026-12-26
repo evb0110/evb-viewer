@@ -369,6 +369,67 @@ fn undo_returns_to_the_destination_and_redo_to_the_edit() {
 }
 
 #[test]
+fn refused_rewrites_release_only_the_attempts_drafts() {
+    let fixture = Fixture::new("drafts-refused");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let candidate = fixture.file("ocr.pdf", EXTERNAL);
+    let mut doc = fixture.open_from(&book);
+    let previous = json!({"notes": ["keep"]});
+    doc.set_drafts(None, Some(previous.clone()), DraftGuard::default())
+        .unwrap();
+    let files = || {
+        let mut files = fsio::list(&fixture.doc_dir()).unwrap();
+        files.sort();
+        files
+    };
+    let before = files();
+    let mutation = || Mutation {
+        change: Change::Rewrite {
+            source: Source::Path(&candidate),
+            imported: false,
+            open_only: false,
+            destination: None,
+        },
+        drafts: DraftsAfter::Replace(json!({"notes":["new"]})),
+        inherit_text_identity: false,
+    };
+    for point in [
+        "s2-drafts-written",
+        "revision-copy",
+        "revision-file-sync",
+        "revision-copy",
+    ] {
+        hooks::on(point, || Err(io::ErrorKind::StorageFull.into()));
+        let result = doc.mutate(None, mutation());
+        hooks::clear();
+        assert!(result.is_err());
+        assert_eq!(files(), before, "{point}");
+        assert_eq!(doc.drafts().unwrap(), Some(previous.clone()));
+        assert!(doc.holds_unsaved_work());
+    }
+    let restore = hooks::lose_change(fixture.doc_dir().join("manifest.json"), false);
+    assert!(matches!(
+        doc.mutate(None, mutation()),
+        Err(StoreError::Uncertain(_))
+    ));
+    hooks::clear();
+    assert_eq!(
+        files()
+            .iter()
+            .filter(|name| name.starts_with("drafts-"))
+            .count(),
+        2
+    );
+    restore();
+    assert!(matches!(
+        doc.reconcile_uncertain(&candidate).unwrap(),
+        super::directory::Reconciled::NotApplied
+    ));
+    assert_eq!(files(), before);
+    assert!(doc.holds_unsaved_work());
+}
+
+#[test]
 fn drafts_belong_to_their_revision() {
     let fixture = Fixture::new("drafts");
     let book = fixture.file("Book.pdf", ORIGINAL);

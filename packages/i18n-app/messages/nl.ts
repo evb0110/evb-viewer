@@ -1386,6 +1386,14 @@ export default {
         copyLogs: 'Logboeken kopiëren',
         logsCopied: 'Logboeken gekopieerd',
         logsCopyFailed: 'Logboeken kopiëren mislukt',
+        keptTitle: 'Het OCR-resultaat is klaar',
+        keptUncertain:
+            'Het is onduidelijk of het resultaat is toegepast. Het blijft beschikbaar. EVB Viewer controleert eerst de opgeslagen kopie als u het opnieuw probeert of het resultaat verwerpt.',
+        keptClosingTitle: 'OCR-resultaat voor {name} verwijderen?',
+        unresolvedClosingDescription:
+            'EVB Viewer kon niet controleren of OCR is toegepast. Bij het sluiten gaat het tijdelijke OCR-resultaat verloren. Niet-geverifieerde herstelgegevens blijven op de schijf staan.',
+        keptClosingDescription: 'Door te sluiten wordt het voltooide OCR-resultaat verwijderd.',
+        discardPending: 'Resultaat verwijderen',
     },
     djvu: {
         sourceTextOmitted:
@@ -1952,6 +1960,11 @@ export default {
             other: '{count} bestanden konden niet worden toegevoegd. Open de app en probeer het opnieuw.',
         }),
         discardPending: 'Resultaat verwijderen',
+        keptTitle: 'De samengevoegde PDF is klaar',
+        keptClosingTitle: 'Samengevoegde PDF verwijderen?',
+        recoveredCopy: 'Er is een samengevoegde pdf in de app achtergebleven. Controleer of u al een kopie hebt opgeslagen.',
+        unverifiedCopy: 'EVB Viewer kon de eerdere werkkopie niet verwijderen. Deze kan weer verschijnen wanneer u de app opnieuw opent.',
+        keptClosingDescription: 'Door te sluiten wordt de voltooide samengevoegde PDF verwijderd.',
         leaveWhileRunning: 'Annuleer het samenvoegen of wacht tot het klaar is.',
         matchImagePageWidths: 'Afbeeldingspagina’s even breed maken',
         matchImagePageWidthsHint:
@@ -2612,6 +2625,12 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdfLifetime:
+                'EVB Viewer bewaart dit resultaat alleen zolang de app open is. Sla het op of probeer het opnieuw voordat u de app sluit.',
+            finishedPdf:
+                'De voltooide pdf is {size} groot. Maak ruimte vrij op de schijf waar EVB Viewer gegevens opslaat ({path}) en probeer het opnieuw.',
+            finishedPdfWrite:
+                'EVB Viewer kon de voltooide pdf niet opslaan. Controleer de vrije ruimte en de schrijfrechten voor {path} en probeer het opnieuw.',
             appFull: 'De schijf waarop EVB Viewer zijn gegevens opslaat is vol. Maak ruimte vrij en probeer het opnieuw.',
             full: 'Onvoldoende vrije schijfruimte of quotum om deze bewerking te voltooien. Maak ruimte vrij en probeer het opnieuw.',
             temporaryFull: 'De schijf voor tijdelijke bestanden is vol. Maak ruimte vrij en probeer het opnieuw.',

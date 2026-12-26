@@ -1392,6 +1392,14 @@ export default {
         copyLogs: 'Protokolle kopieren',
         logsCopied: 'Protokolle kopiert',
         logsCopyFailed: 'Protokolle konnten nicht kopiert werden',
+        keptTitle: 'Das OCR-Ergebnis ist fertig',
+        keptUncertain:
+            'Ob das Ergebnis übernommen wurde, ist unklar. Es bleibt verfügbar. Vor dem erneuten Versuch oder Verwerfen prüft EVB Viewer die gespeicherte Kopie.',
+        keptClosingTitle: 'OCR-Ergebnis für {name} verwerfen?',
+        unresolvedClosingDescription:
+            'EVB Viewer konnte nicht prüfen, ob die Texterkennung übernommen wurde. Beim Schließen geht das vorläufige OCR-Ergebnis verloren. Ungeprüfte Wiederherstellungsdaten bleiben auf dem Datenträger.',
+        keptClosingDescription: 'Beim Schließen wird das fertige OCR-Ergebnis verworfen.',
+        discardPending: 'Ergebnis verwerfen',
     },
     djvu: {
         sourceTextOmitted:
@@ -1964,6 +1972,11 @@ export default {
             other: '{count} Dateien konnten nicht hinzugefügt werden. Öffnen Sie die App und versuchen Sie es erneut.',
         }),
         discardPending: 'Ergebnis verwerfen',
+        keptTitle: 'Das zusammengeführte PDF ist fertig',
+        keptClosingTitle: 'Zusammengeführtes PDF verwerfen?',
+        recoveredCopy: 'Eine zusammengefügte PDF ist in der App geblieben. Prüfen Sie, ob Sie bereits eine Kopie gespeichert haben.',
+        unverifiedCopy: 'EVB Viewer konnte die frühere Arbeitskopie nicht entfernen. Sie erscheint möglicherweise beim nächsten Start.',
+        keptClosingDescription: 'Beim Schließen wird das fertige zusammengeführte PDF verworfen.',
         leaveWhileRunning: 'Brechen Sie das Zusammenführen ab oder warten Sie, bis es abgeschlossen ist.',
         matchImagePageWidths: 'Bildseiten auf gleiche Breite bringen',
         matchImagePageWidthsHint:
@@ -2629,6 +2642,12 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdfLifetime:
+                'EVB Viewer behält dieses Ergebnis nur, solange die App geöffnet ist. Speichern Sie es oder versuchen Sie es vor dem Schließen erneut.',
+            finishedPdf:
+                'Die fertige PDF ist {size} groß. Geben Sie auf dem Laufwerk mit den Daten von EVB Viewer ({path}) Speicherplatz frei und versuchen Sie es erneut.',
+            finishedPdfWrite:
+                'EVB Viewer konnte die fertige PDF nicht speichern. Prüfen Sie den freien Speicherplatz und die Schreibrechte für {path} und versuchen Sie es erneut.',
             appFull:
                 'Der Datenträger, auf dem EVB Viewer seine Daten speichert, ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
             full: 'Nicht genügend freier Speicherplatz oder Kontingent, um diesen Vorgang abzuschließen. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
