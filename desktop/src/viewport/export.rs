@@ -246,12 +246,7 @@ impl Viewer {
             .any(|code| registry::language(code).is_some_and(|l| l.rtl));
         let owner = source.owner;
         let selected_count = pages.len() as u32;
-        let directory = source
-            .destination
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."))
-            .to_owned();
+        let directory = crate::output::folder(&source.destination);
         let name = docx_name(&source.destination);
         let destination = cx.prompt_for_new_path(&directory, Some(&name));
         self.controls.set_picker(true);
@@ -1077,7 +1072,7 @@ impl Viewer {
             self.open_error("errors.export.writeFailed", None, cx);
             return;
         };
-        let folder = source.destination.parent().unwrap_or(Path::new("."));
+        let folder = crate::output::folder(&source.destination);
         let stem = source
             .destination
             .file_stem()
@@ -1087,7 +1082,7 @@ impl Viewer {
         let name = crate::store::publication::name_with_suffix(&format!("{stem}.{suffix}"), "")
             .unwrap_or_else(|_| format!("document.{suffix}"));
         let previous = window.focused(cx);
-        let response = cx.prompt_for_new_path(folder, Some(&name));
+        let response = cx.prompt_for_new_path(&folder, Some(&name));
         self.controls.set_picker(true);
         self.export.outcome = None;
         self.export.last_result = None;
