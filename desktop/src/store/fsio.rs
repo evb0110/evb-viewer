@@ -149,19 +149,48 @@ pub fn private_file(options: &mut OpenOptions) -> &mut OpenOptions {
     options
 }
 
+/// Failure of an atomic replacement, telling a failure before `target` was replaced from a
+/// directory-flush failure after the new bytes already took `target`'s name.
+#[derive(Debug)]
+pub enum AtomicWriteError {
+    BeforeReplace(io::Error),
+    AfterReplace(io::Error),
+}
+
+impl AtomicWriteError {
+    pub fn into_io(self) -> io::Error {
+        match self {
+            Self::BeforeReplace(error) | Self::AfterReplace(error) => error,
+        }
+    }
+}
+
 /// `writeAtomic`: replaces `target` with `bytes` all-or-nothing, durable when it returns.
 pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_with(target, bytes, &mut OpenOptions::new()).map_err(AtomicWriteError::into_io)
+}
+
+/// As `write_atomic`, distinguishing a failure before replacing `target` from a directory-flush
+/// failure after replacement.
+pub fn write_atomic_checked(target: &Path, bytes: &[u8]) -> Result<(), AtomicWriteError> {
     replace_with(target, bytes, &mut OpenOptions::new())
 }
 
 /// `write_atomic` of a file for this user alone.
 pub fn write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
     replace_with(target, bytes, private_file(&mut OpenOptions::new()))
+        .map_err(AtomicWriteError::into_io)
 }
 
-fn replace_with(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::Result<()> {
-    let parent = target.parent().ok_or_else(|| invalid("no parent"))?;
-    ensure_dir(parent)?;
+fn replace_with(
+    target: &Path,
+    bytes: &[u8],
+    options: &mut OpenOptions,
+) -> Result<(), AtomicWriteError> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| AtomicWriteError::BeforeReplace(invalid("no parent")))?;
+    ensure_dir(parent).map_err(AtomicWriteError::BeforeReplace)?;
     let mut name = target.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.tmp", random_uuid()));
     let temp = parent.join(name);
@@ -175,11 +204,11 @@ fn replace_with(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::R
     })();
     if let Err(error) = written {
         let _ = fs::remove_file(&temp);
-        return Err(error);
+        return Err(AtomicWriteError::BeforeReplace(error));
     }
     #[cfg(test)]
-    super::drill::point("atomic-directory-sync")?;
-    sync_dir(parent)
+    super::drill::point("atomic-directory-sync").map_err(AtomicWriteError::AfterReplace)?;
+    sync_dir(parent).map_err(AtomicWriteError::AfterReplace)
 }
 
 /// Copies `source` to the absent `target`, cloning where the platform can (APFS, Btrfs, XFS).

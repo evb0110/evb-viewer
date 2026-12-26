@@ -16,11 +16,12 @@ use crate::{
     },
     field::Field,
     shell::{
+        commands::{Action, PasteImage},
         settings::Settings,
         status::{Message as _, Voice},
         theme::{KeyboardControl, Theme},
     },
-    ui::{Popover, TooltipExt as _, tokens},
+    ui::{IconButton, Popover, TooltipExt as _, tokens},
 };
 use gpui::{
     AnyElement, App, ClickEvent, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
@@ -387,11 +388,31 @@ pub(super) fn retry_last(target: &Target, error_index: usize, window: &mut Windo
 
 static NEXT_IMAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Ctrl+V with an image on the clipboard attaches it; text pastes as before.
+/// Ordinary Cmd/Ctrl+V inside the composer: attaches an image-only clipboard
+/// (preserving refusal feedback), but lets mixed text+picture clipboards (such
+/// as spreadsheet cells with a preview) fall through to the text field.
 pub(super) fn paste_image(owner: &DocumentTab, cx: &mut App) -> bool {
     let Some(item) = cx.read_from_clipboard() else {
         return false;
     };
+    if item.text().is_some_and(|t| !t.is_empty()) {
+        return false;
+    }
+    admit_clipboard_images(owner, &item, cx)
+}
+
+/// Explicit image paste in the composer (Shift+Cmd/Ctrl+V or the footer button):
+/// asks the platform specifically for a picture so mixed text+picture copies
+/// (such as browser Copy Image) can be attached without replacing prompt text.
+pub(super) fn paste_image_explicit(owner: &DocumentTab, cx: &mut App) -> bool {
+    let Some(item) = evb_pointer::clipboard::Wanted::Picture.read(|| cx.read_from_clipboard())
+    else {
+        return false;
+    };
+    admit_clipboard_images(owner, &item, cx)
+}
+
+fn admit_clipboard_images(owner: &DocumentTab, item: &gpui::ClipboardItem, cx: &mut App) -> bool {
     let pasted: Vec<gpui::Image> = item
         .entries()
         .iter()
@@ -610,6 +631,7 @@ pub(super) fn render_composer(
     status: Option<&Status>,
     field: Entity<Field>,
     popover_entity: Entity<Popover>,
+    paste_image_focus: FocusHandle,
     action_focus: FocusHandle,
     pasted: Vec<(u64, String, std::sync::Arc<gpui::Image>)>,
     composer_error: Option<String>,
@@ -632,9 +654,10 @@ pub(super) fn render_composer(
     let field_empty = field_read.text().is_empty() && !field_read.is_composing();
     let footer_padding = tokens::SPACE_3XL;
     let footer_gap = tokens::SPACE_3XL;
-    let picker_width = field_read.layout_width() + 2.0 * (tokens::SPACE_9XL - footer_padding)
-        - tokens::CONTROL_HEIGHT_SM
-        - footer_gap;
+    let picker_width = (field_read.layout_width() + 2.0 * (tokens::SPACE_9XL - footer_padding)
+        - 2.0 * tokens::CONTROL_HEIGHT_SM
+        - 2.0 * footer_gap)
+        .max(1.0);
     let field_focus_handle = field_read.focus_handle(cx);
 
     let provider_reason = provider_disabled_reason(owner, has_document, cx);
@@ -842,8 +865,25 @@ pub(super) fn render_composer(
 
     let picker_control =
         picker::render_picker_control(owner, &popover_entity, px(picker_width), theme, window, cx);
+    let paste_button_owner = owner.clone();
+    let paste_image_button = IconButton::new(
+        "assistant-paste-image",
+        "ph:image",
+        text(cx, "menu.pasteImageFromClipboard"),
+    )
+    .shortcut(Action::PasteImage.hint())
+    .size(px(tokens::CONTROL_HEIGHT_SM))
+    .icon_size(px(tokens::ICON_SIZE_MD))
+    .icon_color(theme.muted)
+    .states(theme.raised)
+    .focus_handle(paste_image_focus)
+    .on_click(move |_, window, cx| {
+        paste_image_explicit(&paste_button_owner, cx);
+        focus_composer(&paste_button_owner, window, cx);
+    });
     let send_target = target.clone();
     let paste_owner = owner.clone();
+    let explicit_paste_owner = owner.clone();
     let presets_el = (has_document && show_presets).then(|| {
         render_presets(
             target,
@@ -930,12 +970,24 @@ pub(super) fn render_composer(
                 .px(px(footer_padding))
                 .pb(px(footer_padding))
                 .child(picker_control)
-                .child(action_button),
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(footer_gap))
+                        .child(paste_image_button)
+                        .child(action_button),
+                ),
         )
         .capture_action(move |_: &crate::field::Paste, _, cx| {
             if paste_image(&paste_owner, cx) {
                 cx.stop_propagation();
             }
+        })
+        .capture_action(move |_: &PasteImage, _, cx| {
+            paste_image_explicit(&explicit_paste_owner, cx);
+            cx.stop_propagation();
         })
         .on_action(move |_: &SendMessage, window, cx| {
             send(&send_target, window, cx);
