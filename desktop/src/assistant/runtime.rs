@@ -117,6 +117,10 @@ pub struct Assistant {
     pub unremoved: u64,
     #[cfg(test)]
     pub test_keyring: Option<Arc<secrets::double::Memory>>,
+    #[cfg(test)]
+    test_port: Option<u16>,
+    #[cfg(test)]
+    last_bound_port: Arc<std::sync::atomic::AtomicU16>,
     /// Ephemeral, like the provider sessions. Never written to a checkpoint.
     pub panels: HashMap<DocumentTab, Panel>,
     pub catalogs: HashMap<String, Catalog>,
@@ -219,6 +223,21 @@ impl Assistant {
     }
 
     fn port(&self) -> u16 {
+        #[cfg(test)]
+        {
+            if let Some(running) = &self.external {
+                return running.server.port();
+            }
+            let last = self
+                .last_bound_port
+                .load(std::sync::atomic::Ordering::Acquire);
+            if last != 0 {
+                return last;
+            }
+            if let Some(port) = self.test_port {
+                return port;
+            }
+        }
         server::configured_port(self.var("EVB_MCP_PORT").as_deref())
     }
 
@@ -385,6 +404,26 @@ pub fn install_with(
     env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
     cx: &mut App,
 ) {
+    install_inner(profile, automation, env, None, cx);
+}
+
+#[cfg(test)]
+fn install_ephemeral_for_test(
+    profile: Option<PathBuf>,
+    automation: bool,
+    env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    cx: &mut App,
+) {
+    install_inner(profile, automation, env, Some(0), cx);
+}
+
+fn install_inner(
+    profile: Option<PathBuf>,
+    automation: bool,
+    env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    #[cfg_attr(not(test), allow(unused_variables))] test_port: Option<u16>,
+    cx: &mut App,
+) {
     let (jobs, mut job_stream) = mpsc::unbounded::<Job>();
     let (events, mut event_stream) = mpsc::unbounded::<Tagged>();
     cx.spawn(async move |cx| {
@@ -409,7 +448,14 @@ pub fn install_with(
     let (keyring, keyring_jobs) = mpsc::unbounded();
     start_keyring(keyring_jobs, cx);
     let (servers, server_jobs) = mpsc::unbounded();
-    start_servers(server_jobs, cx);
+    #[cfg(test)]
+    let last_bound_port = Arc::new(std::sync::atomic::AtomicU16::new(0));
+    start_servers(
+        server_jobs,
+        #[cfg(test)]
+        last_bound_port.clone(),
+        cx,
+    );
     super::panel::bind(cx);
     let stored_prefs = profile
         .as_deref()
@@ -450,6 +496,10 @@ pub fn install_with(
         unremoved: 0,
         #[cfg(test)]
         test_keyring: None,
+        #[cfg(test)]
+        test_port,
+        #[cfg(test)]
+        last_bound_port,
         panels: HashMap::new(),
         applied: (false, false),
         registering: false,
@@ -514,7 +564,11 @@ fn apply(cx: &mut App) {
     cx.refresh_windows();
 }
 
-fn start_servers(mut jobs: mpsc::UnboundedReceiver<ServerJob>, cx: &mut App) {
+fn start_servers(
+    mut jobs: mpsc::UnboundedReceiver<ServerJob>,
+    #[cfg(test)] last_bound_port: Arc<std::sync::atomic::AtomicU16>,
+    cx: &mut App,
+) {
     cx.spawn(async move |cx| {
         let mut serving: Option<Arc<server::Running>> = None;
         while let Some(job) = jobs.next().await {
@@ -527,13 +581,23 @@ fn start_servers(mut jobs: mpsc::UnboundedReceiver<ServerJob>, cx: &mut App) {
                     started,
                 } => (Some(open), Some((access, started))),
             };
+            #[cfg(test)]
+            let bound = last_bound_port.clone();
             let opened = cx
                 .background_executor()
                 .spawn(async move {
                     if let Some(before) = before {
                         before.server.stop();
                     }
-                    open.map(|open| open())
+                    open.map(|open| {
+                        let running = open();
+                        #[cfg(test)]
+                        if let Ok(running) = &running {
+                            bound
+                                .store(running.server.port(), std::sync::atomic::Ordering::Release);
+                        }
+                        running
+                    })
                 })
                 .await;
             let (Some(opened), Some((access, started))) = (opened, then) else {
@@ -571,6 +635,16 @@ fn open_external(started: Started, cx: &mut App) {
     if let Some(before) = assistant.access.replace(access.clone()) {
         before.cancel();
     }
+    #[cfg(test)]
+    let port = {
+        if assistant.test_port == Some(0) {
+            assistant
+                .last_bound_port
+                .store(0, std::sync::atomic::Ordering::Release);
+        }
+        assistant.test_port.unwrap_or_else(|| assistant.port())
+    };
+    #[cfg(not(test))]
     let port = assistant.port();
     let token = assistant.var("EVB_MCP_TOKEN");
     let bridge = assistant.bridge.clone();
