@@ -1277,7 +1277,9 @@ pub(crate) fn panel_status(cx: &App) -> Option<PanelStatus> {
     if let Some(text) = blocked_offer(owner, &summary, strings) {
         status.text = text;
     }
-    if let Some((_, version)) = other_ready(owner, &summary) {
+    if !status.error
+        && let Some((_, version)) = other_ready(owner, &summary)
+    {
         status.text = ready_text(owner.way(), version, strings);
     }
     Some(status)
@@ -1338,8 +1340,10 @@ pub(crate) fn dialog_presentation(cx: &App) -> DialogPresentation {
         }
     }
     if let Some((ready, version)) = other_ready(owner, &summary) {
-        dialog.title = strings.text(ready.title).to_owned();
-        dialog.description = ready_text(owner.way(), version, strings);
+        if !dialog.error {
+            dialog.title = strings.text(ready.title).to_owned();
+            dialog.description = ready_text(owner.way(), version, strings);
+        }
         for item in &mut dialog.actions {
             if item.action == DialogAction::Command(Command::Install) {
                 item.label = strings.text(ready.action).to_owned();
@@ -1623,6 +1627,26 @@ fn shown_error(
     })
 }
 
+fn ready_status(version: &str, last_error: Option<&LastError>, strings: &Strings) -> PanelStatus {
+    if let Some(error) = last_error
+        && error.step == UpdateStep::Install
+        && error.version.as_deref() == Some(version)
+    {
+        return PanelStatus {
+            text: format_error_text(error.key, Some(version), Some(&error.reason), strings),
+            detail: (!error.reason.is_empty()).then(|| error.reason.clone()),
+            error: true,
+            percent: None,
+        };
+    }
+    PanelStatus {
+        text: offer_text("updates.readyDescription", version, strings),
+        detail: None,
+        error: false,
+        percent: None,
+    }
+}
+
 fn project_panel_status(
     state: &StateSummary,
     download_failed: bool,
@@ -1680,12 +1704,7 @@ fn project_panel_status(
             error: true,
             percent: None,
         }),
-        StateSummary::Ready { version } => Some(PanelStatus {
-            text: offer_text("updates.readyDescription", version, strings),
-            detail: None,
-            error: false,
-            percent: None,
-        }),
+        StateSummary::Ready { version } => Some(ready_status(version, last_error, strings)),
         StateSummary::Available { version } => {
             if download_failed {
                 let (error_key, error_detail) = shown_error(toast, last_error);
@@ -1854,26 +1873,35 @@ fn project_dialog(
                 ],
             }
         }
-        StateSummary::Ready { version } => DialogPresentation {
-            title: strings.text("updates.readyTitle").to_owned(),
-            description: offer_text("updates.readyDescription", version, strings),
-            detail: None,
-            error: false,
-            progress: None,
-            actions: vec![
-                cmd_item(
-                    Command::Defer,
-                    DialogButtonRole::Ghost,
-                    "updates.deferAction",
-                ),
-                cmd_item(Command::Skip, DialogButtonRole::Ghost, "updates.skipAction"),
-                cmd_item(
-                    Command::Install,
-                    DialogButtonRole::Primary,
-                    "updates.installAction",
-                ),
-            ],
-        },
+        StateSummary::Ready { version } => {
+            let status = ready_status(version, last_error, strings);
+            DialogPresentation {
+                title: strings
+                    .text(if status.error {
+                        "updates.errorTitle"
+                    } else {
+                        "updates.readyTitle"
+                    })
+                    .to_owned(),
+                description: status.text,
+                detail: status.detail,
+                error: status.error,
+                progress: None,
+                actions: vec![
+                    cmd_item(
+                        Command::Defer,
+                        DialogButtonRole::Ghost,
+                        "updates.deferAction",
+                    ),
+                    cmd_item(Command::Skip, DialogButtonRole::Ghost, "updates.skipAction"),
+                    cmd_item(
+                        Command::Install,
+                        DialogButtonRole::Primary,
+                        "updates.installAction",
+                    ),
+                ],
+            }
+        }
         StateSummary::Preserving { .. } | StateSummary::Rechecking { .. } => DialogPresentation {
             title: strings.text("settings.updates").to_owned(),
             description: strings.text("updates.restartingStatus").to_owned(),
@@ -2141,7 +2169,9 @@ fn resolve_event(
             mark_download_failed: false,
             mark_up_to_date: None,
         },
-        Event::UpToDate(_) if origin == Origin::Auto => EventResolution::QuietCheckSucceeded,
+        Event::UpToDate(_) | Event::Suppressed if origin == Origin::Auto => {
+            EventResolution::QuietCheckSucceeded
+        }
         _ if origin == Origin::Auto => EventResolution::Ignore,
         Event::UpToDate(latest) => {
             let status = UpToDateStatus::from_latest(latest.as_ref(), APP_VERSION);
@@ -2713,7 +2743,9 @@ fn begin_install(cx: &mut App) {
     let Some(ticket) = ticket else {
         return;
     };
-    cx.global_mut::<Owner>().clear_toast();
+    let owner = cx.global_mut::<Owner>();
+    owner.last_error = None;
+    owner.clear_toast();
     session::close_updates_dialog(cx);
     // Leave the initiating viewer's update before reading every window.
     cx.defer(move |cx| {
@@ -4806,6 +4838,74 @@ mod tests {
             dismiss_toast(seq, cx);
             perform(Command::Check, cx);
             assert!(!panel_status(cx).unwrap().error);
+        });
+    }
+
+    #[gpui::test]
+    fn retryable_install_refusal_stays_visible_until_retry(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            let version = "0.2.1".to_owned();
+            let ready = StateSummary::Ready {
+                version: version.clone(),
+            };
+            test_support::install_mock(StateSummary::Rechecking { version }, cx);
+            test_support::simulate_event(
+                Event::Refused(Refusal::Unavailable("offline".into())),
+                ready.clone(),
+                Origin::Manual,
+                false,
+                true,
+                false,
+                cx,
+            );
+            dismiss_toast(toast(cx).unwrap().seq, cx);
+            let panel = panel_status(cx).unwrap();
+            let dialog = dialog_presentation(cx);
+            assert!(panel.error && dialog.error);
+            assert_eq!(panel.text, dialog.description);
+            assert_eq!(panel.detail, dialog.detail);
+            assert!(panel.detail.unwrap().contains("offline"));
+            assert!(dialog.actions.iter().any(|item| {
+                item.action == DialogAction::Command(Command::Install) && !item.disabled
+            }));
+            perform(Command::Install, cx);
+            test_support::set_state(ready, cx);
+            assert!(!panel_status(cx).unwrap().error);
+            assert!(!dialog_presentation(cx).error);
+        });
+    }
+
+    #[gpui::test]
+    fn suppressed_poll_retires_only_a_failed_check(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            for installing in [false, true] {
+                test_support::install_mock(StateSummary::Idle, cx);
+                test_support::simulate_event(
+                    Event::Refused(Refusal::Unavailable("offline".into())),
+                    StateSummary::Idle,
+                    Origin::Manual,
+                    false,
+                    installing,
+                    false,
+                    cx,
+                );
+                dismiss_toast(toast(cx).unwrap().seq, cx);
+                assert!(panel_status(cx).unwrap().error);
+                test_support::simulate_event(
+                    Event::Suppressed,
+                    StateSummary::Suppressed,
+                    Origin::Auto,
+                    false,
+                    false,
+                    false,
+                    cx,
+                );
+                assert!(toast(cx).is_none());
+                assert_eq!(panel_status(cx).is_some_and(|p| p.error), installing);
+                assert_eq!(dialog_presentation(cx).error, installing);
+            }
         });
     }
 

@@ -1059,7 +1059,11 @@ impl log::Log for LogBridge {
             log::Level::Info => Level::Info,
             log::Level::Debug | log::Level::Trace => Level::Debug,
         };
-        emit(level, *record.args());
+        if record.target().starts_with("evb_desktop::updates") {
+            emit_str(level, &redact_private_paths(&record.args().to_string()));
+        } else {
+            emit(level, *record.args());
+        }
     }
 
     fn flush(&self) {
@@ -1090,6 +1094,26 @@ mod tests {
         let _child = lock.0.try_clone().unwrap();
         drop(lock);
         snapshot(&config, dir.path(), None, "", None, 100).unwrap();
+    }
+
+    #[test]
+    fn updater_warning_hides_both_home_paths_on_stderr() {
+        // Isolate the process-wide logger and capture the actual diagnostic.
+        if std::env::var_os("EVB_WARNING_CHILD").is_some() {
+            install_log_bridge();
+            log::warn!(target: "evb_desktop::updates",
+                "a copy is kept at /Users/alice/Library/Caches/copy.app: failed at /home/bob/stage");
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("updater_warning_hides_both_home_paths_on_stderr")
+            .env("EVB_WARNING_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("a copy is kept at ~/Library/Caches/copy.app: failed at ~/stage"));
+        assert!(!stderr.contains("alice") && !stderr.contains("bob"));
     }
 
     #[test]
