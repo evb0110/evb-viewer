@@ -2171,6 +2171,9 @@ export default {
     },
     pageOps: {
         attachmentsDamaged: 'The list of attached files is damaged. Files that could not be read were not kept.',
+        calculationDisabled: 'Some form calculations were disabled. Check the saved values.',
+        formattingDisabled: 'Some field formatting was disabled.',
+        validationDisabled: 'Some field validation was disabled. Check the entries.',
         deletePages: 'Delete Pages',
         extractPages: 'Extract to New PDF',
         rotateCw: 'Rotate Clockwise',

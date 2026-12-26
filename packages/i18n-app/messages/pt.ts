@@ -2194,6 +2194,9 @@ export default {
     },
     pageOps: {
         attachmentsDamaged: 'A lista de ficheiros anexados está danificada. Os ficheiros ilegíveis não foram mantidos.',
+        calculationDisabled: 'Alguns cálculos do formulário foram desativados. Verifique os valores guardados.',
+        formattingDisabled: 'A formatação de alguns campos foi desativada.',
+        validationDisabled: 'A validação de alguns campos foi desativada. Verifique os dados introduzidos.',
         deletePages: 'Eliminar páginas',
         extractPages: 'Extrair para um novo PDF',
         rotateCw: 'Rodar no sentido horário',

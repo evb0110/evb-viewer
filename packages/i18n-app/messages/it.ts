@@ -2197,6 +2197,9 @@ export default {
     },
     pageOps: {
         attachmentsDamaged: 'L’elenco dei file allegati è danneggiato. I file illeggibili non sono stati conservati.',
+        calculationDisabled: 'Alcuni calcoli del modulo sono stati disattivati. Verifica i valori salvati.',
+        formattingDisabled: 'La formattazione di alcuni campi è stata disattivata.',
+        validationDisabled: 'La convalida di alcuni campi è stata disattivata. Verifica i dati inseriti.',
         deletePages: 'Elimina pagine',
         extractPages: 'Estrai in un nuovo PDF',
         rotateCw: 'Ruota in senso orario',

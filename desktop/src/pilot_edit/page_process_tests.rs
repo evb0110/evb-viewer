@@ -147,6 +147,42 @@ fn current(check: &Check) -> PathBuf {
         .map_or_else(|| check.edits.source(), |lease| lease.path.clone())
 }
 
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn disabled_form_actions_name_the_input_in_combine_and_insert() {
+    use super::combine::{FileLoss, Lost, one_pdf};
+    let mut doc = check_pdf("form", |path| {
+        write_pdf(path, vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /CO [4 0 R] >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /P 3 0 R /Rect [20 20 80 40] /T (Total) /V (30) /AA << /C 5 0 R /V 5 0 R /F 5 0 R >> >>".into(),
+            "<< /S /JavaScript /JS (event.value=event.target.name;) >>".into(),
+        ]);
+    });
+    let copy = doc.source.with_file_name("copy.pdf");
+    fs::copy(&doc.source, &copy).unwrap();
+    let expected = [Lost::Calculation, Lost::Formatting, Lost::Validation].map(|lost| FileLoss {
+        file: "copy.pdf".into(),
+        lost,
+    });
+    assert_eq!(
+        one_pdf(&[doc.source.clone(), copy.clone()]).unwrap().2,
+        expected
+    );
+    let op = PageOp::Insert {
+        after: 0,
+        sources: vec![copy],
+    };
+    let ticket = doc
+        .edits
+        .begin_pages(op, &doc.revision, boxes(&doc))
+        .unwrap();
+    let done = doc.edits.finish_pages(ticket.run()).unwrap();
+    assert!(matches!(done, Paged::Done {losses, ..} if losses == expected));
+    doc.edits.retire(true).unwrap();
+}
+
 /// A date that crosses midnight in UTC+4 must round trip as the same instant.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]

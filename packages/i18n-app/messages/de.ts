@@ -2214,6 +2214,9 @@ export default {
     },
     pageOps: {
         attachmentsDamaged: 'Die Liste der angehängten Dateien ist beschädigt. Nicht lesbare Dateien wurden nicht übernommen.',
+        calculationDisabled: 'Einige Formularberechnungen wurden deaktiviert. Prüfen Sie die gespeicherten Werte.',
+        formattingDisabled: 'Die Formatierung einiger Felder wurde deaktiviert.',
+        validationDisabled: 'Die Prüfung einiger Felder wurde deaktiviert. Prüfen Sie die Eingaben.',
         deletePages: 'Seiten löschen',
         extractPages: 'In neues PDF extrahieren',
         rotateCw: 'Im Uhrzeigersinn drehen',

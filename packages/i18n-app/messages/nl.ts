@@ -2199,6 +2199,9 @@ export default {
     },
     pageOps: {
         attachmentsDamaged: 'De lijst met bijgevoegde bestanden is beschadigd. Onleesbare bestanden zijn niet behouden.',
+        calculationDisabled: 'Sommige formulierberekeningen zijn uitgeschakeld. Controleer de opgeslagen waarden.',
+        formattingDisabled: 'De opmaak van sommige velden is uitgeschakeld.',
+        validationDisabled: 'De validatie van sommige velden is uitgeschakeld. Controleer de invoer.',
         deletePages: 'Pagina’s verwijderen',
         extractPages: 'Naar nieuwe PDF extraheren',
         rotateCw: 'Rechtsom draaien',

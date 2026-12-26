@@ -168,7 +168,7 @@ pub(crate) use types::*;
 
 pub use incremental::{fuzz_parse_incremental_xref_stream, fuzz_parse_incremental_xref_table};
 pub use ocr_layer::drawn;
-pub use page_structure_edit::{merge_sources, Merged};
+pub use page_structure_edit::{merge_sources, DisabledAction, FormAction, Merged};
 pub use types::Result;
 
 #[cfg(test)]

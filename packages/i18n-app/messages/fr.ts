@@ -2206,6 +2206,9 @@ export default {
     },
     pageOps: {
         attachmentsDamaged: 'La liste des fichiers joints est endommagée. Les fichiers illisibles n’ont pas été conservés.',
+        calculationDisabled: 'Certains calculs du formulaire ont été désactivés. Vérifiez les valeurs enregistrées.',
+        formattingDisabled: 'La mise en forme de certains champs a été désactivée.',
+        validationDisabled: 'La validation de certains champs a été désactivée. Vérifiez les données saisies.',
         deletePages: 'Supprimer les pages',
         extractPages: 'Extraire vers un nouveau PDF',
         rotateCw: 'Pivoter dans le sens horaire',

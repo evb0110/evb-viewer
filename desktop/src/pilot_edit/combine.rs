@@ -172,6 +172,34 @@ pub enum Lost {
     Text(Vec<u32>),
     /// Attached files: the list of them is damaged.
     Attachments,
+    Calculation,
+    Formatting,
+    Validation,
+}
+
+/// Shared by Combine and the final Insert step, whose input numbers refer
+/// to the current document and the PDF being inserted.
+pub(super) fn pdf_losses(report: &serde_json::Value) -> impl Iterator<Item = (usize, Lost)> + '_ {
+    let index = |value: &serde_json::Value| usize::try_from(value.as_u64()?).ok();
+    let actions = report["disabledActions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(move |entry| {
+            let lost = match entry["action"].as_str()? {
+                "calculation" => Lost::Calculation,
+                "formatting" => Lost::Formatting,
+                "validation" => Lost::Validation,
+                _ => return None,
+            };
+            Some((index(&entry["input"])?, lost))
+        });
+    let damaged = report["damagedAttachments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(move |at| Some((index(at)?, Lost::Attachments)));
+    actions.chain(damaged)
 }
 
 /// The files that lost something, in the order of `inputs`: the DjVu documents of several files, which
@@ -197,13 +225,7 @@ fn losses(
         }
     }
     found.retain(|(_, lost)| *lost != Lost::Text(Vec::new()));
-    let damaged = report["damagedAttachments"].as_array();
-    found.extend(
-        damaged
-            .into_iter()
-            .flatten()
-            .filter_map(|at| Some((input(at)?, Lost::Attachments))),
-    );
+    found.extend(pdf_losses(report).filter_map(|(at, lost)| Some((place(inputs.get(at)?)?, lost))));
     found.sort();
     found.dedup();
     found

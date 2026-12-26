@@ -106,6 +106,7 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageR
             page_count,
             source_text_lost: None,
             damaged_attachments: None,
+            disabled_actions: None,
         });
     }
     // Keep a run of images together, so a mixed book is assembled once. A made part waits in
@@ -173,6 +174,13 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageR
         source_text_lost: (options.report_source_text == Some(true)
             && !source_text_lost.is_empty())
         .then_some(source_text_lost),
+        disabled_actions: (!merged.disabled_actions.is_empty()).then(|| {
+            let mut actions = merged.disabled_actions;
+            for entry in &mut actions {
+                entry.input = part_inputs[entry.input] as usize;
+            }
+            actions
+        }),
         damaged_attachments: (!merged.damaged_attachments.is_empty()).then(|| {
             let inputs = merged.damaged_attachments.iter();
             inputs.map(|&part| part_inputs[part]).collect()

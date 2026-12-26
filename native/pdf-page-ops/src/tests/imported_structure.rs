@@ -231,6 +231,63 @@ fn a_self_contained_calculation_survives_a_dropped_document_script() {
     check_imported_total("sum", &first, &second, &[("Total", calc), ("Total+1", followed)]);
 }
 
+fn plain_invoice(suffix: &str, calc: &str) -> Document {
+    let bytes = scripted_invoice(["10", "20", "30"], suffix, "", calc);
+    let mut pdf = Document::load_mem(&bytes).unwrap();
+    pdf.catalog_mut().unwrap().remove(b"Names");
+    pdf
+}
+
+#[test]
+fn renamed_fields_never_use_an_alias_or_the_old_target_name() {
+    let first = scripted_invoice(["1", "2", "3"], "", "", SUM);
+    for (case, calc) in [
+        ("alias", r#"var doc=this; var k="A"; event.value=Number(doc["getField"](k).value)+Number(doc["getField"]("B").value);"#),
+        ("target", r#"event.value=event.target.name==="Total"?Number(getField("A").value)+Number(getField("B").value):0;"#),
+    ] {
+        let second = saved(plain_invoice("", calc));
+        check_imported_total(case, &first, &second, &[("Total", SUM)]);
+    }
+    let calc = r#"var k="AX"; event.value=Number(getField(k).value)+Number(getField("BX").value);"#;
+    let other = saved(plain_invoice("X", calc));
+    check_imported_total("unchanged", &first, &other, &[("Total", SUM), ("TotalX", calc)]);
+}
+
+#[test]
+fn format_and_validation_follow_literal_names_and_report_unsafe_scripts() {
+    let first = scripted_invoice(["1", "2", "3"], "", "", SUM);
+    let mut pdf = plain_invoice("", SUM);
+    let page = pdf.get_pages()[&1];
+    let widgets = pdf.get_dictionary(page).unwrap().get(b"Annots").unwrap().as_array().unwrap().clone();
+    let js = |script: &str| dictionary! {"S" => "JavaScript", "JS" => Object::string_literal(script)};
+    let format = r#"event.value="For "+this.getField("A").value+": "+event.value;"#;
+    let validate = r#"event.rc=Number(event.value)>=Number(getField("A").value);"#;
+    let unsafe_js = js("event.value=event.target.name;");
+    pdf.get_dictionary_mut(widgets[0].as_reference().unwrap()).unwrap().set("AA",
+        dictionary! {"F" => unsafe_js.clone(), "V" => unsafe_js});
+    pdf.get_dictionary_mut(widgets[1].as_reference().unwrap()).unwrap().set("AA",
+        dictionary! {"F" => js(format), "V" => js(validate)});
+    let second = saved(pdf);
+    let mut merged = Vec::new();
+    let report = merge_sources(&[(&first[..], first.len() as u64), (&second[..], second.len() as u64)], &mut merged).unwrap();
+    assert_eq!(report.disabled_actions, [FormAction::Formatting, FormAction::Validation]
+        .map(|action| DisabledAction {input: 1, action}));
+    let inserted = insert_browser_pdf_pages(&first, &second, 0).unwrap().data;
+    for (bytes, at) in [(&merged, 2), (&inserted, 1)] {
+        let out = Document::load_mem(bytes).unwrap();
+        let widgets = out.get_dictionary(out.get_pages()[&at]).unwrap().get(b"Annots").unwrap().as_array().unwrap();
+        let a = out.get_dictionary(widgets[0].as_reference().unwrap()).unwrap();
+        assert!(!a.has(b"AA"));
+        assert_eq!(a.get(b"V").unwrap().as_str().unwrap(), b"10");
+        let b = out.get_dictionary(widgets[1].as_reference().unwrap()).unwrap();
+        let actions = b.get(b"AA").unwrap().as_dict().unwrap();
+        for (key, script) in [(b"F", format), (b"V", validate)] {
+            let action = actions.get(key).unwrap().as_dict().unwrap();
+            assert_eq!(action.get(b"JS").unwrap().as_str().unwrap(), script.replace("\"A\"", "\"A+1\"").as_bytes());
+        }
+    }
+}
+
 #[test]
 fn a_calculation_in_a_packed_shared_script_follows_and_a_damaged_order_is_left_out() {
     let first = saved(invoice(["1", "2", "3"], false, SUM));

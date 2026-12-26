@@ -17,7 +17,7 @@
 //! (`pageRotations`, `pageCrops`, `pageCropRemovals`), as `pageStructure.ts` and `crop.ts` send them.
 use super::{
     Error, PilotEdit, Removal, Slot,
-    combine::{FileLoss, Lost},
+    combine::{FileLoss, pdf_losses},
     combine_progress::Progress,
     ensure_directory, kinds, modified_at, store_error, write,
 };
@@ -739,24 +739,22 @@ impl PageTicket {
         let Some(_keep_scratch) = step_scratch else {
             return Ok((None, equalized));
         };
-        // The document, and the one PDF inserted as it is, which a made one never is.
-        for input in last_report["data"]["damagedAttachments"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            let file = match (&op, input.as_u64()) {
-                (_, Some(0)) => Some(&source),
-                (PageOp::Insert { sources, .. }, Some(1)) => sources.first(),
+        for (input, lost) in pdf_losses(&last_report["data"]) {
+            let file = match (&op, input) {
+                (_, 0) => super::combine::file_name(&source),
+                (PageOp::Insert { sources, .. }, 1) => match sources.as_slice() {
+                    [one] => super::combine::file_name(one),
+                    // A temporary PDF from several inputs has no single original name.
+                    _ => Some(String::new()),
+                },
                 _ => None,
             };
-            losses.extend(
-                file.and_then(|file| super::combine::file_name(file))
-                    .map(|file| FileLoss {
-                        file,
-                        lost: Lost::Attachments,
-                    }),
-            );
+            if let Some(file) = file {
+                let loss = FileLoss { file, lost };
+                if !losses.contains(&loss) {
+                    losses.push(loss);
+                }
+            }
         }
         let output = current;
         // The result must reopen with the pages the operation predicts.

@@ -89,6 +89,7 @@ pub(crate) struct PageSubset {
     pub(crate) page_count: u32,
     /// The inputs whose list of attached files could not be read in full.
     pub(crate) damaged_attachments: Vec<usize>,
+    pub disabled_actions: Vec<DisabledAction>,
 }
 
 impl PageSubset {
@@ -472,6 +473,7 @@ pub(crate) fn extract_validated_pages_for_overlay(
         origins,
         document: clone_context.target,
         damaged_attachments: Vec::new(),
+        disabled_actions: Vec::new(),
     })
 }
 
@@ -496,11 +498,28 @@ pub(crate) fn open_page_structure_sources<S: ByteSource>(
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum FormAction {
+    Calculation,
+    Formatting,
+    Validation,
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
+pub struct DisabledAction {
+    pub input: usize,
+    pub action: FormAction,
+}
+
 /// What a merge made.
 pub struct Merged {
     pub page_count: u32,
     /// The inputs whose list of attached files could not be read in full.
     pub damaged_attachments: Vec<usize>,
+    pub disabled_actions: Vec<DisabledAction>,
 }
 
 /// Merges PDF sources in order with full catalog preservation (outlines,
@@ -521,6 +540,7 @@ pub fn merge_sources<S: ByteSource, W: Write>(inputs: &[(S, u64)], output: W) ->
     Ok(Merged {
         page_count: subset.page_count,
         damaged_attachments: subset.damaged_attachments,
+        disabled_actions: subset.disabled_actions,
     })
 }
 
@@ -688,6 +708,7 @@ fn page_subset<S: ByteSource>(
     // Build contributing sources in deterministic source order.
     let mut contributing_indices = Vec::new();
     let mut damaged_attachments = Vec::new();
+    let mut disabled_actions = Vec::new();
     for source_index in 0..sources.len() {
         if page_sequence
             .iter()
@@ -836,7 +857,7 @@ fn page_subset<S: ByteSource>(
             catalog.remove(b"AcroForm");
         }
     } else {
-        add_imported_fields(
+        disabled_actions = add_imported_fields(
             &mut clone_context,
             &mut catalog,
             page_sequence,
@@ -925,6 +946,7 @@ fn page_subset<S: ByteSource>(
         origins,
         document: clone_context.target,
         damaged_attachments,
+        disabled_actions,
     })
 }
 
@@ -1092,7 +1114,7 @@ fn add_imported_fields(
     catalog: &mut Dictionary,
     page_sequence: &[PageCloneSource],
     decode_stream: &mut impl FnMut(usize, ObjectId, usize) -> Result<Vec<u8>>,
-) -> Result<()> {
+) -> Result<Vec<DisabledAction>> {
     let mut roots: Vec<(usize, ObjectId)> = Vec::new();
     let mut seen_roots: HashSet<ObjectId> = HashSet::new();
     let mut root_nodes: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
@@ -1157,7 +1179,7 @@ fn add_imported_fields(
         crate::split_catalog::split_forms::is_form_field(&clone_context.target, field)
     });
     if roots.is_empty() && fields.len() == carried {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     // Merge imported AcroForm/DR once per contributing source, preserving primary
@@ -1366,26 +1388,26 @@ fn add_imported_fields(
     }
 
     let mut imported_order = Vec::new();
+    let mut disabled = Vec::new();
     for (source_index, fields) in imported_fields {
         let source = clone_context.sources[source_index];
         let catalog = source.catalog()?;
         let renames = renames_by_source.remove(&source_index).unwrap_or_default();
-        let dropped_scripts = has_document_scripts(source, catalog);
-        let check = dropped_scripts || renames.iter().any(|(old, new)| old != new);
+        let renamed = renames.iter().any(|(old, new)| old != new);
+        let check = renamed || has_document_scripts(source, catalog);
+        let mut imported = ImportedForm {
+            source,
+            input: source_index,
+            renames: &renames,
+            renamed,
+            disabled: &mut disabled,
+        };
         // A reader can invoke /AA /C even outside /CO. Check each retained field
         // once, then project the original calculation order onto the safe copies.
         let mut retained = HashMap::new();
         for (field, copy) in fields {
             if !check
-                || follow_calculation(
-                    clone_context,
-                    source_index,
-                    field,
-                    copy,
-                    &renames,
-                    dropped_scripts,
-                    decode_stream,
-                )?
+                || imported.follow_actions(&mut clone_context.target, field, copy, decode_stream)?
             {
                 retained.insert(field, copy);
             }
@@ -1413,7 +1435,9 @@ fn add_imported_fields(
 
     form.set("Fields", fields);
     catalog.set("AcroForm", form);
-    Ok(())
+    disabled.sort_unstable();
+    disabled.dedup();
+    Ok(disabled)
 }
 
 /// Only the primary catalog supplies the combined document's script environment.
@@ -1427,77 +1451,102 @@ fn has_document_scripts(source: &Document, catalog: &Dictionary) -> bool {
         || dictionary(b"AA").is_some_and(|actions| !actions.is_empty())
 }
 
-/// Makes the calculation of an imported field read the renamed fields of its
-/// own document. False when its script cannot be followed: the field then keeps
-/// its saved value, as it would otherwise take that of another document.
-fn follow_calculation(
-    clone_context: &mut PageCloneContext,
-    source_index: usize,
-    field: ObjectId,
-    copy: ObjectId,
-    renames: &HashMap<String, String>,
-    dropped_scripts: bool,
-    decode_stream: &mut impl FnMut(usize, ObjectId, usize) -> Result<Vec<u8>>,
-) -> Result<bool> {
-    let source = clone_context.sources[source_index];
-    let Some(calculation) = calculation_action(source, field) else {
-        return Ok(true);
-    };
-    let script = match calculation
-        .get(b"JS")
-        .ok()
-        .and_then(|js| deref_local_with_id(source, js))
-    {
-        _ if calculation.has(b"Next") => None,
-        _ if !calculation.has(b"JS") => return Ok(true),
-        Some((_, script @ Object::String(_, _))) => lopdf::decode_text_string(script).ok(),
-        Some((Some(id), Object::Stream(_))) => {
-            decode_stream(source_index, id, MAX_CALCULATION_SCRIPT_BYTES)
-                .ok()
-                .and_then(|script| {
-                    let script = Object::String(script, lopdf::StringFormat::Literal);
-                    lopdf::decode_text_string(&script).ok()
-                })
-        }
-        _ => None,
-    };
-    let followed =
-        script.and_then(|script| calculation::follow_renames(&script, renames, dropped_scripts));
-    // A viewer can invoke /C independently of /CO. Detach a calculation that would
-    // use the wrong fields, without changing other actions or fields sharing /AA.
-    let target = &mut clone_context.target;
-    let mut actions = target
-        .get_dictionary(copy)?
-        .get(b"AA")
-        .ok()
-        .and_then(|actions| deref_local(target, actions))
-        .and_then(|actions| actions.as_dict().ok())
-        .cloned()
-        .unwrap_or_default();
-    if let Some(script) = &followed {
-        let Some(mut action) = calculation_action(target, copy).cloned() else {
-            return Ok(false);
-        };
-        action.set("JS", lopdf::text_string(script));
-        actions.set("C", action);
-    } else {
-        actions.remove(b"C");
-    }
-    let field = target.get_dictionary_mut(copy)?;
-    if actions.is_empty() {
-        field.remove(b"AA");
-    } else {
-        field.set("AA", actions);
-    }
-    Ok(followed.is_some())
+/// Rewrite the copy of /AA, leaving other fields sharing the same dictionary
+/// untouched. A disabled calculation also leaves the calculation order.
+struct ImportedForm<'a> {
+    source: &'a Document,
+    input: usize,
+    renames: &'a HashMap<String, String>,
+    renamed: bool,
+    disabled: &'a mut Vec<DisabledAction>,
 }
 
-/// The action that calculates a field, /AA /C.
-fn calculation_action(document: &Document, field: ObjectId) -> Option<&Dictionary> {
-    let actions = document.get_dictionary(field).ok()?.get(b"AA").ok()?;
-    let actions = deref_local(document, actions)?.as_dict().ok()?;
-    let calculation = actions.get(b"C").ok()?;
-    deref_local(document, calculation)?.as_dict().ok()
+impl ImportedForm<'_> {
+    fn follow_actions(
+        &mut self,
+        target: &mut Document,
+        field: ObjectId,
+        copy: ObjectId,
+        decode_stream: &mut impl FnMut(usize, ObjectId, usize) -> Result<Vec<u8>>,
+    ) -> Result<bool> {
+        let Some(original) = additional_actions(self.source, field) else {
+            return Ok(true);
+        };
+        let mut actions = additional_actions(target, copy)
+            .cloned()
+            .unwrap_or_default();
+        let mut calculate = true;
+        for (key, kind) in [
+            (b"C", FormAction::Calculation),
+            (b"F", FormAction::Formatting),
+            (b"V", FormAction::Validation),
+        ] {
+            if !self.renamed && kind != FormAction::Calculation {
+                continue;
+            }
+            let Some(action) = action_dictionary(self.source, original, key) else {
+                continue;
+            };
+            if !action.has(b"JS") && !action.has(b"Next") {
+                continue;
+            }
+            let script = self.follow_script(action, decode_stream);
+            if let (Some(script), Some(mut mapped)) =
+                (script, action_dictionary(target, &actions, key).cloned())
+            {
+                mapped.set("JS", lopdf::text_string(&script));
+                actions.set(key.to_vec(), mapped);
+            } else {
+                actions.remove(key);
+                self.disabled.push(DisabledAction {
+                    input: self.input,
+                    action: kind,
+                });
+                if kind == FormAction::Calculation {
+                    calculate = false;
+                }
+            }
+        }
+        let field = target.get_dictionary_mut(copy)?;
+        if actions.is_empty() {
+            field.remove(b"AA");
+        } else {
+            field.set("AA", actions);
+        }
+        Ok(calculate)
+    }
+
+    fn follow_script(
+        &self,
+        action: &Dictionary,
+        decode_stream: &mut impl FnMut(usize, ObjectId, usize) -> Result<Vec<u8>>,
+    ) -> Option<String> {
+        if action.has(b"Next") {
+            return None;
+        }
+        let script = match deref_local_with_id(self.source, action.get(b"JS").ok()?)? {
+            (_, script @ Object::String(_, _)) => lopdf::decode_text_string(script).ok()?,
+            (Some(id), Object::Stream(_)) => {
+                let bytes = decode_stream(self.input, id, MAX_CALCULATION_SCRIPT_BYTES).ok()?;
+                lopdf::decode_text_string(&Object::String(bytes, lopdf::StringFormat::Literal))
+                    .ok()?
+            }
+            _ => return None,
+        };
+        calculation::follow_renames(&script, self.renames)
+    }
+}
+
+fn additional_actions(document: &Document, field: ObjectId) -> Option<&Dictionary> {
+    action_dictionary(document, document.get_dictionary(field).ok()?, b"AA")
+}
+
+fn action_dictionary<'a>(
+    document: &'a Document,
+    parent: &'a Dictionary,
+    key: &[u8],
+) -> Option<&'a Dictionary> {
+    deref_local(document, parent.get(key).ok()?)?.as_dict().ok()
 }
 
 /// Returns true when a retained terminal widget has an applicable normal

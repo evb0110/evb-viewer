@@ -2189,6 +2189,9 @@ export default {
     },
     pageOps: {
         attachmentsDamaged: 'La lista de archivos adjuntos está dañada. Los archivos que no se pudieron leer no se han conservado.',
+        calculationDisabled: 'Se desactivaron algunos cálculos del formulario. Revise los valores guardados.',
+        formattingDisabled: 'Se desactivó el formato de algunos campos.',
+        validationDisabled: 'Se desactivó la validación de algunos campos. Revise los datos.',
         deletePages: 'Eliminar páginas',
         extractPages: 'Extraer a un nuevo PDF',
         rotateCw: 'Girar en sentido horario',

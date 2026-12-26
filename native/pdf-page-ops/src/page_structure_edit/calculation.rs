@@ -1,159 +1,90 @@
-//! The field names in calculation scripts of imported fields that were renamed.
+//! Follow only field references that can be resolved in the imported form.
 use std::{collections::HashMap, ops::Range};
-
-/// Functions a calculation may call that read no field by name.
-const PLAIN_CALLS: [&str; 18] = [
-    "if",
-    "for",
-    "while",
-    "switch",
-    "catch",
-    "return",
-    "typeof",
-    "Number",
-    "String",
-    "Boolean",
-    "Array",
-    "Object",
-    "Date",
-    "RegExp",
-    "parseInt",
-    "parseFloat",
-    "isNaN",
-    "isFinite",
-];
 
 #[derive(Clone, Debug, PartialEq)]
 enum Token<'a> {
     Word(&'a str),
-    /// The inside of a string literal.
     Text(Range<usize>),
     Mark(char),
-    Pattern,
 }
 
-/// `script` with the names of renamed fields replaced. `renames` gives the new name of each
-/// top-level field. `None` when the script may read a field in a way that cannot be followed: run
-/// under the new names, it would take another document's values.
-pub(super) fn follow_renames(
-    script: &str,
-    renames: &HashMap<String, String>,
-    dropped_scripts: bool,
-) -> Option<String> {
+/// A bare variable can refer to a field cached by the first document. Accept
+/// only self-contained expressions, literal field reads and standard helpers.
+/// Returning None leaves the saved field value in place without the action.
+pub(super) fn follow_renames(script: &str, renames: &HashMap<String, String>) -> Option<String> {
+    use Token::{Mark, Text, Word};
     let tokens = tokens(script)?;
-    if dropped_scripts && !self_contained(&tokens) {
-        return None;
-    }
-    let declared: Vec<&str> = tokens
-        .windows(2)
-        .filter_map(|pair| match pair {
-            [Token::Word("function"), Token::Word(name)] => Some(*name),
-            _ => None,
-        })
-        .collect();
-    let mark = |at: usize, mark: char| tokens.get(at) == Some(&Token::Mark(mark));
-    let word = |at: usize, word: &str| tokens.get(at) == Some(&Token::Word(word));
-    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    let mut rest = tokens.as_slice();
+    let mut followed = String::new();
+    let mut start = 0;
     let mut rename = |literal: &Range<usize>, list: bool| {
         let name = &script[literal.clone()];
         if name.contains('\\') {
             return None;
         }
-        let field = |name: &str| {
-            renamed_field(name, renames).or_else(|| (!dropped_scripts).then(|| name.to_owned()))
-        };
-        let renamed = if list && name.contains(',') {
-            name.split(',')
-                .map(|name| field(name.trim()))
-                .collect::<Option<Vec<_>>>()?
-                .join(",")
+        followed.push_str(&script[start..literal.start]);
+        if list {
+            for (i, field) in name.split(',').enumerate() {
+                if i != 0 {
+                    followed.push(',');
+                }
+                followed.push_str(&renamed_field(field.trim(), renames)?);
+            }
         } else {
-            field(name)?
-        };
-        edits.push((literal.clone(), renamed));
+            followed.push_str(&renamed_field(name, renames)?);
+        }
+        start = literal.end;
         Some(())
     };
-    for (at, token) in tokens.iter().enumerate() {
-        let Token::Word(name) = token else {
-            continue;
-        };
-        let of_document = at >= 2 && mark(at - 1, '.') && word(at - 2, "this");
-        let method = at >= 1 && mark(at - 1, '.') && !of_document;
-        let called = mark(at + 1, '(');
-        match *name {
-            "getField" => {
-                let Some(Token::Text(literal)) = tokens.get(at + 2).filter(|_| called) else {
-                    return None;
-                };
-                if !mark(at + 3, ')') {
-                    return None;
-                }
-                rename(literal, false)?;
-            }
-            "AFSimple_Calculate" if called && !method => {
-                let mut open = 1;
-                let mut second = false;
-                for token in &tokens[at + 2..] {
-                    match token {
-                        Token::Mark('(' | '[') => open += 1,
-                        Token::Mark(')' | ']') => open -= 1,
-                        Token::Mark(',') => second = true,
-                        Token::Text(literal) if second => rename(literal, open == 1)?,
-                        Token::Text(_) | Token::Word("new" | "Array") => {}
-                        _ => return None,
-                    }
-                    if open == 0 {
-                        break;
-                    }
-                }
-            }
-            "eval" | "Function" | "getNthFieldName" | "resetForm" => return None,
-            "this" if mark(at + 1, '[') => return None,
-            name if called
-                && !method
-                && !name.starts_with("AF")
-                && !PLAIN_CALLS.contains(&name)
-                && !declared.contains(&name)
-                && name != "function" =>
+    while !rest.is_empty() {
+        rest = match rest {
+            [Word("event"), Mark('.'), Word("value" | "rc"), tail @ ..] => tail,
+            [Word("this"), Mark('.'), Word("getField" | "AFSimple_Calculate"), ..] => &rest[2..],
+            [Word("getField"), Mark('('), Text(name), Mark(')'), Mark('.'), Word("value" | "valueAsString"), tail @ ..] =>
             {
-                return None
+                rename(name, false)?;
+                tail
             }
-            _ => {}
-        }
-    }
-    let mut followed = script.to_owned();
-    for (literal, name) in edits.into_iter().rev() {
-        followed.replace_range(literal, &name);
-    }
-    Some(followed)
-}
-
-/// Without its document initializer, even a plain variable can refer to another
-/// invoice's field. Admit only arithmetic on literals, the event value, literal
-/// field reads and standard form helpers. The caller checks each field name.
-fn self_contained(mut tokens: &[Token<'_>]) -> bool {
-    use Token::{Mark, Text, Word};
-    while !tokens.is_empty() {
-        tokens = match tokens {
-            [Word("event"), Mark('.'), Word("value"), rest @ ..] => rest,
-            [Word("this"), Mark('.'), Word("getField" | "AFSimple_Calculate"), ..] => &tokens[2..],
-            [Word("getField"), Mark('('), Text(_), Mark(')'), Mark('.'), Word("value" | "valueAsString"), rest @ ..] => {
-                rest
+            [Word("AFSimple_Calculate"), Mark('('), Text(_), Mark(','), args @ ..] => match args {
+                [Text(list), Mark(')'), tail @ ..] => {
+                    rename(list, true)?;
+                    tail
+                }
+                [Word("new"), Word("Array"), Mark('('), fields @ ..]
+                | [Word("Array"), Mark('('), fields @ ..]
+                | [Mark('['), fields @ ..] => {
+                    let mut fields = fields;
+                    loop {
+                        match fields {
+                            [Text(name), Mark(','), more @ ..] => {
+                                rename(name, false)?;
+                                fields = more;
+                            }
+                            [Text(name), Mark(')' | ']'), Mark(')'), tail @ ..] => {
+                                rename(name, false)?;
+                                break tail;
+                            }
+                            _ => return None,
+                        }
+                    }
+                }
+                _ => return None,
+            },
+            [Word("Number" | "parseFloat" | "parseInt" | "AFMakeNumber"), Mark('('), tail @ ..] => {
+                tail
             }
-            [Word(
-                "Number" | "parseFloat" | "parseInt" | "AFMakeNumber" | "AFSimple_Calculate"
-                | "Array",
-            ), Mark('('), rest @ ..] => rest,
-            [Word("new"), Word("Array"), ..] => &tokens[1..],
-            [Word(n), rest @ ..] if n.bytes().all(|b| b.is_ascii_digit()) => rest,
-            [Mark(','), Mark('['), rest @ ..] => rest,
-            [Text(_) | Mark('(' | ')' | ']' | ',' | ';' | '=' | '+' | '-' | '*' | '/' | '%'), rest @ ..] => {
-                rest
-            }
-            _ => return false,
+            [Word("true" | "false" | "null"), tail @ ..] => tail,
+            [Word(n), tail @ ..] if n.bytes().all(|b| b.is_ascii_digit()) => tail,
+            [Text(_)
+            | Mark(
+                '(' | ')' | ',' | ';' | '=' | '+' | '-' | '*' | '/' | '%' | '>' | '<' | '!' | '?'
+                | ':' | '&' | '|',
+            ), tail @ ..] => tail,
+            _ => return None,
         };
     }
-    true
+    followed.push_str(&script[start..]);
+    Some(followed)
 }
 
 /// The new name of the field `name`, which may be a child (`form.total`) or one widget (`total#1`).
@@ -177,7 +108,10 @@ fn tokens(script: &str) -> Option<Vec<Token<'_>>> {
         at += next.len_utf8();
         if next.is_whitespace() {
         } else if rest.starts_with("//") {
-            at = start + rest.find(['\n', '\r']).unwrap_or(rest.len());
+            at = start
+                + rest
+                    .find(['\n', '\r', '\u{2028}', '\u{2029}'])
+                    .unwrap_or(rest.len());
         } else if let Some(comment) = rest.strip_prefix("/*") {
             at = start + 2 + comment.find("*/")? + 2;
         } else if matches!(next, '"' | '\'') {
@@ -185,8 +119,7 @@ fn tokens(script: &str) -> Option<Vec<Token<'_>>> {
             tokens.push(Token::Text(start + 1..start + end));
             at = start + end + 1;
         } else if next == '/' && starts_pattern(tokens.last()) {
-            at = start + literal_end(rest, '/')? + 1;
-            tokens.push(Token::Pattern);
+            return None;
         } else if is_word(next) {
             let end = rest.find(|next| !is_word(next)).unwrap_or(rest.len());
             tokens.push(Token::Word(&rest[..end]));
@@ -213,9 +146,8 @@ fn starts_pattern(last: Option<&Token>) -> bool {
     }
 }
 
-/// Where the literal that opens `text` closes. A slash inside a class does not close a pattern.
+/// Where the quoted string that opens `text` closes.
 fn literal_end(text: &str, close: char) -> Option<usize> {
-    let mut class = false;
     let mut letters = text.char_indices().skip(1);
     while let Some((at, letter)) = letters.next() {
         match letter {
@@ -223,9 +155,7 @@ fn literal_end(text: &str, close: char) -> Option<usize> {
                 letters.next()?;
             }
             '\n' | '\r' => return None,
-            '[' if close == '/' => class = true,
-            ']' => class = false,
-            letter if letter == close && !class => return Some(at),
+            letter if letter == close => return Some(at),
             _ => {}
         }
     }
@@ -239,7 +169,7 @@ mod tests {
     fn follow(script: &str) -> Option<String> {
         let renames = [("A", "A+1"), ("form", "form+2"), ("B", "B")]
             .map(|(old, new)| (old.to_owned(), new.to_owned()));
-        follow_renames(script, &HashMap::from(renames), false)
+        follow_renames(script, &HashMap::from(renames))
     }
 
     #[test]
@@ -250,8 +180,8 @@ mod tests {
                 r#"AFSimple_Calculate("SUM", new Array ("A+1", "B", "form+2.x"));"#,
             ),
             (
-                r#"AFSimple_Calculate("PRD", ["A", "other"]);"#,
-                r#"AFSimple_Calculate("PRD", ["A+1", "other"]);"#,
+                r#"AFSimple_Calculate("PRD", ["A", "B"]);"#,
+                r#"AFSimple_Calculate("PRD", ["A+1", "B"]);"#,
             ),
             (
                 r#"AFSimple_Calculate("SUM", "A, B, form.x");"#,
@@ -262,14 +192,8 @@ mod tests {
                 "/** BVCALC A*B EVCALC **/ event.value=AFMakeNumber(getField(\"A+1\").value) / 2 / 3;",
             ),
             (
-                r#"var s = this.getField('A#0').value.replace(/[/"]/g, "A"); // it's "A"
-                   event.value = Math.round(Number(s));"#,
-                r#"var s = this.getField('A+1#0').value.replace(/[/"]/g, "A"); // it's "A"
-                   event.value = Math.round(Number(s));"#,
-            ),
-            (
-                r#"function twice(x) { return (x * 2); } event.value = twice(getField("A").value);"#,
-                r#"function twice(x) { return (x * 2); } event.value = twice(getField("A+1").value);"#,
+                r#"event.rc = Number(event.value) >= Number(this.getField("A").value);"#,
+                r#"event.rc = Number(event.value) >= Number(this.getField("A+1").value);"#,
             ),
             (
                 r#"AFSimple_Calculate("SUM", "form.x,form.y,A");"#,
@@ -289,6 +213,10 @@ mod tests {
             r#"var read = this.getField; event.value = read("A").value;"#,
             r#"event.value = getField("\x41").value;"#,
             r#"AFSimple_Calculate("SUM", names);"#,
+            r#"event.value = getField("missing").value;"#,
+            r#"var doc=this; event.value=doc["getField"]("A").value;"#,
+            r#"event.value=event.target.name==="Total"?1:0;"#,
+            r#"function twice(x) { return (x * 2); } event.value = twice(getField("A").value);"#,
             "calculateInvoice();",
             "this.calculateInvoice();",
             "event.value = this.getNthFieldName(0);",

@@ -713,8 +713,15 @@ pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String 
             let message = match &loss.lost {
                 Lost::Text(pages) => text_lost_message(pages, strings),
                 Lost::Attachments => strings.text("pageOps.attachmentsDamaged").to_owned(),
+                Lost::Calculation => strings.text("pageOps.calculationDisabled").to_owned(),
+                Lost::Formatting => strings.text("pageOps.formattingDisabled").to_owned(),
+                Lost::Validation => strings.text("pageOps.validationDisabled").to_owned(),
             };
-            format!("{}: {message}", loss.file)
+            if loss.file.is_empty() {
+                message
+            } else {
+                format!("{}: {message}", loss.file)
+            }
         })
         .collect();
     if losses.len() > NAMED {
