@@ -1467,7 +1467,7 @@ export default {
             one: 'Printing {count} page with {layout} and {orientation} orientation.',
             other: 'Printing {count} pages with {layout} and {orientation} orientation.',
         }),
-        actualSizeHint: 'Actual size centres each page or spread in the printable area. If it would be cut off, printing stops.',
+        actualSizeHint: 'Actual size centers each page or spread in the printable area. If it would be cut off, printing stops.',
         actualSizeTooLarge: 'The page or spread would be cut off. Choose larger paper or shrink oversized pages.',
         paperChanged: 'The printer changed the paper settings. Check the paper and print again.',
         summaryWithScaling: plural({
