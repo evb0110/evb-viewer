@@ -122,6 +122,27 @@ pub fn linkify_page_references<'a>(source: &'a str, target: &PageTarget) -> Cow<
     let citation = CITATION.get_or_init(|| regex::Regex::new(
         r#"(?i)(?:\b(?:rfc|iso|vol\.?|volume|isbn|doi|pdf|book|livre|buch|книг[ае])\b|\b[12][0-9]{3}\b|["”»*][,;]?\s*$|\b\p{L}\.\s*$)"#
     ).unwrap());
+    static TRAILING_EXTERNAL: OnceLock<regex::Regex> = OnceLock::new();
+    let trailing_external = TRAILING_EXTERNAL.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"(?i)^[*_]*[ \x{a0}]+(?:",
+            r"(?:of|in|from|von|aus|im|des|der|de|du|d['’]|del|della|delle|di|van|в|из)[ \x{a0}]+",
+            r"(?:",
+            r"(?:the[ \x{a0}]+|an?[ \x{a0}]+|ein(?:em|er|es)?[ \x{a0}]+|l['’]|un[ae]?[ \x{a0}]+|el[ \x{a0}]+|la[ \x{a0}]+)?",
+            r"(?:other|another|second|external|separate|ander(?:en|er|es|em)?|autre|otr[oa]|altr[oa]|andere|друг(?:ого|ой|ом|их))[ \x{a0}]+",
+            r"(?:pdf(?:s)?|document(?:s)?|doc(?:s)?|file(?:s)?|book(?:s)?|volume(?:s)?|manual(?:s)?|report(?:s)?|paper(?:s)?|dokument(?:s|es|en)?|datei(?:en)?|buch(?:es)?|livre|fichier|documento|archivo|libro|документ(?:а|е)?|файл(?:а|е)?|книг[ие])\b",
+            r"|",
+            r"(?:the[ \x{a0}]+|der[ \x{a0}]+|des[ \x{a0}]+|du[ \x{a0}]+|del[ \x{a0}]+)?",
+            r"(?:rfc|iso|vol\.?|volume|isbn|doi|book|livre|buch|книг[аие])\b",
+            r"|",
+            r"[^\s,;:.!?()\[\]]+\.pdf\b",
+            r")",
+            r"|",
+            r"друг(?:ого|ой)[ \x{a0}]+(?:pdf|документа|файла|книги)\b",
+            r")",
+        ))
+        .unwrap()
+    });
     let Ok(tree) = markdown::to_mdast(source, &markdown::ParseOptions::gfm()) else {
         return Cow::Borrowed(source);
     };
@@ -136,12 +157,13 @@ pub fn linkify_page_references<'a>(source: &'a str, target: &PageTarget) -> Cow<
             let end = range.start + matched.end();
             let before = &source[..start];
             let after = &source[end..];
-            // Bound the citation check even for long paragraphs with many references.
+            // Bound the citation checks even for long paragraphs with many references.
             let context = &before[before.ceil_char_boundary(before.len().saturating_sub(240))..];
             let clause = context
                 .rsplit(['\n', ';', '!', '?'])
                 .next()
                 .unwrap_or_default();
+            let tail = &after[..after.floor_char_boundary(after.len().min(80))];
             if before.ends_with(['/', '\\', '.', '-', '_', '[', '@', '#', ':'])
                 || after.starts_with(['/', '\\', '-', '–', '—', '_', ']'])
                 || after.starts_with(char::is_alphanumeric)
@@ -149,6 +171,7 @@ pub fn linkify_page_references<'a>(source: &'a str, target: &PageTarget) -> Cow<
                     .strip_prefix(['.', ':'])
                     .is_some_and(|s| s.starts_with(char::is_alphanumeric))
                 || citation.is_match(clause.trim_end_matches('*').trim_end_matches('_'))
+                || trailing_external.is_match(tail)
             {
                 continue;
             }
@@ -2066,6 +2089,54 @@ mod tests {
             Some(4)
         );
         assert_eq!(parse_page_link(&format!("{}0", page_link_prefix())), None);
+    }
+
+    #[test]
+    fn linkify_page_references_skips_trailing_external_document_citations() {
+        let target = PageTarget {
+            page_count: 10,
+            labels: crate::page_labels::PageLabels::default(),
+        };
+        let link = |text: &str, page: usize| format!("[{text}]({}{page})", page_link_prefix());
+
+        let external = [
+            "See page 5 of the other PDF.",
+            "See **page 5** of the other PDF.",
+            "Compare page 5 in another document.",
+            "See page 5 of RFC 9110.",
+            "See page 5 of ISO 32000.",
+            "See page 5 of Volume 2.",
+            "See page 5 of book 2.",
+            "See page 5 of budget-2025.pdf.",
+            "Siehe Seite 5 des anderen PDFs.",
+            "См. стр. 5 другого документа.",
+        ];
+        for sample in external {
+            assert_eq!(
+                linkify_page_references(sample, &target),
+                sample,
+                "trailing external citation must not link: {sample:?}"
+            );
+        }
+
+        let local = [
+            ("See page 5 of this PDF.", "See {} of this PDF."),
+            ("See page 5 of this document.", "See {} of this document."),
+            ("See page 5 of the document.", "See {} of the document."),
+            ("See page 5 of the chapter.", "See {} of the chapter."),
+            ("See page 5 of 10.", "See {} of 10."),
+            (
+                "See page 5, which cites RFC 9110.",
+                "See {}, which cites RFC 9110.",
+            ),
+        ];
+        for (sample, template) in local {
+            assert_eq!(
+                linkify_page_references(sample, &target),
+                template.replace("{}", &link("page 5", 5)),
+                "local page reference must still link: {sample:?}"
+            );
+        }
     }
 
     #[gpui::test]
