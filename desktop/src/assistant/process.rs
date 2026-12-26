@@ -375,13 +375,27 @@ fn command(program: &Path, args: &[OsString]) -> io::Result<(Command, Option<()>
     use std::os::unix::process::CommandExt;
     let mut command = Command::new(program);
     command.args(args).process_group(0);
+    // SAFETY: `getpriority`/`setpriority` are async-signal-safe syscalls.
+    unsafe {
+        command.pre_exec(|| {
+            let current = libc::getpriority(libc::PRIO_PROCESS, 0);
+            let target = current.clamp(-20, 19).saturating_add(10).min(19);
+            let _ = libc::setpriority(libc::PRIO_PROCESS, 0, target);
+            Ok(())
+        });
+    }
     Ok((command, None))
 }
 
 #[cfg(windows)]
 fn command(program: &Path, args: &[OsString]) -> io::Result<(Command, Option<std::fs::File>)> {
     let launcher = std::env::current_exe()?.with_file_name("evb-windows-job-launcher.exe");
-    let (command, control) = crate::windows_job::command(&launcher, program, args, "-provider")?;
+    let options = crate::windows_job::LaunchOptions {
+        memory_limit_bytes: None,
+        below_normal_priority: true,
+    };
+    let (command, control) =
+        crate::windows_job::command_with_options(&launcher, program, args, "-provider", options)?;
     Ok((command, Some(control)))
 }
 
@@ -406,10 +420,16 @@ fn provider_job_launcher_retains_its_path_and_arguments() {
             .starts_with(r"\\.\pipe\evb-viewer-next-provider-")
     );
     assert_eq!(argv[1], "1");
-    assert_eq!(argv[2], "--");
-    assert_eq!(argv[3], program.as_os_str());
-    assert_eq!(argv[4], args[0].as_os_str());
-    assert_eq!(argv[5], args[1].as_os_str());
+    let sep = argv.iter().position(|arg| *arg == "--").unwrap();
+    let flags = &argv[2..sep];
+    assert!(
+        !flags.iter().any(|arg| *arg == "--memory-limit-bytes"),
+        "assistant helper must not be commit-killed on transient dips: {argv:?}"
+    );
+    assert!(flags.iter().any(|arg| *arg == "--below-normal-priority"));
+    assert_eq!(argv[sep + 1], program.as_os_str());
+    assert_eq!(argv[sep + 2], args[0].as_os_str());
+    assert_eq!(argv[sep + 3], args[1].as_os_str());
 }
 
 /// Needs the job launcher beside the test program on Windows, so

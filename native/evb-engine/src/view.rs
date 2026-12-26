@@ -509,11 +509,13 @@ impl View {
             }
             Request::Release => {
                 release_prepared_tile_pages();
+                release_held_tile_pictures();
                 self.pdf_reader = None;
                 self.interned.clear();
                 if let Some(session) = &mut self.djvu {
                     session.release();
                 }
+                evb_native_support::allocator::trim_allocator();
                 Ok((Reply::Released, Vec::new()))
             }
             Request::Cancel { .. } => Ok((Reply::Released, Vec::new())),

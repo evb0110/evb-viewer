@@ -1017,7 +1017,11 @@ mod tests {
     }
 
     fn budget(cores: usize, memory_mb: u64) -> JobBudget {
-        JobBudget { cores, memory_mb }
+        JobBudget {
+            cores,
+            memory_mb,
+            max_workers: None,
+        }
     }
 
     fn numbers(job: &Value) -> Vec<u32> {

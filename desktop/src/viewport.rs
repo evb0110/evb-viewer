@@ -148,6 +148,42 @@ pub(crate) fn pool_tier(cx: &gpui::App) -> Tier {
         .unwrap_or_else(|| Tier::for_memory(crate::ledger::host_memory()))
 }
 
+/// Refreshes the process-wide raster pool from live available RAM. Returns
+/// `true` when the active policy or tier changed.
+pub(crate) fn refresh_memory_budget(cx: &mut gpui::App) -> bool {
+    let now = cx.background_executor().now();
+    cx.try_global::<MemoryPool>()
+        .is_some_and(|pool| pool.0.refresh_available_at(now))
+}
+
+/// Suppresses speculative read-ahead/warming on the process-wide pool after an
+/// OS low-memory pressure signal until free RAM sustains recovery.
+pub(crate) fn note_low_memory_pressure(cx: &mut gpui::App) -> bool {
+    cx.try_global::<MemoryPool>()
+        .is_some_and(|pool| pool.0.note_low_memory_pressure())
+}
+
+/// Whether speculative admission (read-ahead, hover pre-open) is currently permitted.
+pub(crate) fn speculative_admission_allowed(cx: &gpui::App) -> bool {
+    cx.try_global::<MemoryPool>()
+        .is_none_or(|pool| pool.0.speculative_allowed())
+}
+
+/// How much of a viewer's retained tile cache a memory-release pass may drop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReleaseScope {
+    /// Background/hidden tab: drop every tile and auxiliary picture.
+    DropAll,
+    /// Active pane tab under OS low-memory pressure: drop off-screen tiles and
+    /// auxiliary pictures, keeping only the current viewport page intact so
+    /// restore never flashes blank or rough.
+    KeepVisiblePage,
+    /// Active pane tab on normal window hide/minimize: drop older off-screen
+    /// pages, thumbnails, and preview caches while keeping the current viewport
+    /// page AND already-rendered read-ahead pages so return + next page stay instant.
+    KeepVisibleAndAhead,
+}
+
 /// Snapshot of the process-wide raster reservation pool for Task Manager.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PoolSnapshot {
@@ -900,6 +936,10 @@ pub struct Viewer {
     /// Standalone views stay `true`; `WorkspaceWindow::reconcile_tab_lifecycle`
     /// keeps workspace tabs in sync so hidden tabs never emit false render stalls.
     pane_visible: bool,
+    /// Whether the host window is currently visible on screen. Hidden windows
+    /// cancel background timers, stop preview warming, and skip `send_requests`
+    /// so they incur zero wakes while hidden.
+    window_visible: bool,
     /// G08: whether the pages on screen came to rest, and why not.
     health: health::Health,
     /// The pane this view fills, set by its host before each render.
@@ -1074,6 +1114,7 @@ impl Viewer {
             released: false,
             tab: tab::Tab::default(),
             pane_visible: true,
+            window_visible: true,
             ahead: Vec::new(),
             near_ahead: 0,
             rail_overscan: Vec::new(),
@@ -1232,6 +1273,238 @@ impl Viewer {
         }
     }
 
+    /// Identity of the shared backing `Reader` for deduplicating engine cache
+    /// releases across split views and windows.
+    pub(crate) fn reader_key(&self) -> Option<usize> {
+        self.document
+            .as_ref()
+            .map(|document| Arc::as_ptr(&document.reader) as usize)
+    }
+
+    /// Asks this view's backing `evb-engine view` process to drop prepared pages,
+    /// held pictures, interned appearances, and allocator free lists.
+    pub(crate) fn request_engine_release(&self) {
+        if let Some(document) = &self.document {
+            let _ = document.session.release();
+        }
+    }
+
+    /// Whether this view's backing reader has engine work not yet covered by a
+    /// completed or still-wanted `Release`.
+    pub(crate) fn needs_engine_release(&self) -> bool {
+        self.document
+            .as_ref()
+            .is_some_and(|document| document.session.needs_release())
+    }
+
+    /// Like [`Self::request_engine_release`], skipping IPC when the backing
+    /// reader has done no engine work since its last release (prevents release
+    /// storms under lasting OS memory pressure).
+    pub(crate) fn request_engine_release_if_needed(&self) -> bool {
+        self.document
+            .as_ref()
+            .is_some_and(|document| document.session.release_if_needed().unwrap_or(false))
+    }
+
+    /// Whether `release_for_memory(scope, ...)` has any rebuildable tiles,
+    /// stand-ins, preview caches, or scan caches left to release.
+    pub(crate) fn has_releasable_caches(&self, scope: ReleaseScope) -> bool {
+        let keeps_visible = matches!(
+            scope,
+            ReleaseScope::KeepVisiblePage | ReleaseScope::KeepVisibleAndAhead
+        );
+        let keep_transition_stand_ins = keeps_visible
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|doc| !doc.tiles.viewport_ready());
+        if !keep_transition_stand_ins
+            && (self.last_complete_frame.is_some()
+                || self.page_turn_hold.is_some()
+                || !self.stretched.is_empty())
+        {
+            return true;
+        }
+        if !self.rail.stretched.is_empty()
+            || !self.scan.rail.stretched.is_empty()
+            || !self.quiet.shown.is_empty()
+            || !self.retired_stand_ins.is_empty()
+            || !self.closing.is_empty()
+            || self.scan.has_releasable_caches(keeps_visible)
+        {
+            return true;
+        }
+        let Some(document) = &self.document else {
+            return false;
+        };
+        if (!keep_transition_stand_ins && !document.rotated_stand_ins.is_empty())
+            || !document.dropped_stand_ins.is_empty()
+            || document.preview_cached_jpeg_bytes > 0
+            || !document.preview_cached_jpegs.is_empty()
+            || !document.preview_cached_pages.is_empty()
+        {
+            return true;
+        }
+        match scope {
+            ReleaseScope::DropAll => document.tiles.has_releasable_hidden(),
+            ReleaseScope::KeepVisiblePage => document.tiles.has_releasable_non_visible(false),
+            ReleaseScope::KeepVisibleAndAhead => document.tiles.has_releasable_non_visible(true),
+        }
+    }
+
+    /// Updates visibility state, background timers, and ledger participation
+    /// when the host window hides or becomes visible again.
+    pub(crate) fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        let changed = self.window_visible != visible;
+        self.window_visible = visible;
+        if !visible {
+            self.health.cancel_window_hidden_timers();
+            self.pause_task_manager_sampling();
+            if let Some(doc) = self.document.as_mut() {
+                doc._preview_warm_task = None;
+                doc.base_retry_task = None;
+            }
+            return;
+        }
+        if self.pane_visible {
+            self.ledger.set_hidden(false);
+            if changed && !self.rested {
+                self.last_input = Instant::now();
+                self.health.reset_unrested_since(self.last_input);
+                self.send_requests(cx);
+                self.sync_rest_watch(cx);
+            }
+        }
+    }
+
+    /// Releases rebuildable raster tiles, stand-ins, held frames, and preview
+    /// caches according to `scope`, without disturbing page, zoom, running jobs,
+    /// or unsaved edits. Does not trigger a repaint.
+    ///
+    /// Returns `(approximate_bytes_freed, sole_owner_gpu_images_to_drop)` so
+    /// the caller can retire GPU resources in bounded batches on the window
+    /// thread instead of stalling a click or repaint.
+    pub(crate) fn release_for_memory(
+        &mut self,
+        scope: ReleaseScope,
+        hidden_window: bool,
+        immediate_gpu_drop: bool,
+    ) -> (u64, Vec<Arc<RenderImage>>) {
+        let mut freed = 0u64;
+        let mut retired = Vec::new();
+        // When keeping the visible page while a zoom, rotation, or page turn
+        // has not finished its sharp tiles yet, keep the transition stand-ins
+        // so returning to the window never flashes blank or blurred.
+        let keeps_visible = matches!(
+            scope,
+            ReleaseScope::KeepVisiblePage | ReleaseScope::KeepVisibleAndAhead
+        );
+        let keep_transition_stand_ins = keeps_visible
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|doc| !doc.tiles.viewport_ready());
+        if !keep_transition_stand_ins {
+            if let Some(frame) = self.last_complete_frame.take() {
+                retired.extend(frame.images.into_iter().map(|(_, image)| image));
+            }
+            if let Some(hold) = self.page_turn_hold.take() {
+                retired.extend(hold.frame.images.into_iter().map(|(_, image)| image));
+            }
+            retired.extend(self.stretched.take_all());
+        }
+        retired.extend(self.rail.stretched.take_all());
+        retired.extend(self.scan.rail.stretched.take_all());
+        retired.extend(self.quiet.shown.take_all());
+        retired.append(&mut self.retired_stand_ins);
+
+        let immediate_drain = hidden_window || immediate_gpu_drop;
+        if immediate_drain {
+            let before_closing = self.ledger.used();
+            for mut tiles in self.closing.drain(..) {
+                retired.extend(tiles.release_hidden(&mut self.ledger));
+            }
+            freed = freed.saturating_add(before_closing.saturating_sub(self.ledger.used()));
+        }
+
+        if let Some(document) = self.document.as_mut() {
+            let before_used = self.ledger.used();
+            if !keep_transition_stand_ins {
+                retired.extend(document.rotated_stand_ins.drain().map(|(_, image)| image));
+            }
+            retired.append(&mut document.dropped_stand_ins);
+            document._preview_warm_task = None;
+            document.base_retry_task = None;
+            if hidden_window {
+                self.health.cancel_window_hidden_timers();
+            }
+            match scope {
+                ReleaseScope::DropAll => {
+                    retired.extend(document.tiles.release_hidden(&mut self.ledger));
+                    self.multiplied.clear();
+                    self.label_pictures.clear();
+                    self.planned.clear();
+                    self.ahead.clear();
+                    self.rail_overscan.clear();
+                    self.rested = false;
+                    document.session.plan(&[]);
+                    self.ledger.set_hidden(true);
+                }
+                ReleaseScope::KeepVisiblePage | ReleaseScope::KeepVisibleAndAhead => {
+                    let keep_ahead = matches!(scope, ReleaseScope::KeepVisibleAndAhead);
+                    retired.extend(document.tiles.release_non_visible(
+                        &mut self.ledger,
+                        immediate_drain,
+                        keep_ahead,
+                    ));
+                    let kept = document.tiles.viewport_plan().to_vec();
+                    document.session.plan(&kept);
+                    self.planned = kept;
+                    if !keep_ahead {
+                        self.ahead.clear();
+                    }
+                    self.rail_overscan.clear();
+                    self.rested = document.tiles.viewport_ready();
+                    if self.rested {
+                        self.health.clear_rest_watch();
+                    }
+                    if hidden_window {
+                        self.ledger.set_hidden(true);
+                    }
+                }
+            }
+            freed = freed.saturating_add(before_used.saturating_sub(self.ledger.used()));
+            freed = freed.saturating_add(document.preview_cached_jpeg_bytes as u64);
+            document.preview_cached_jpegs.clear();
+            document.preview_cached_jpeg_bytes = 0;
+            document.preview_refused_bytes.clear();
+            if let Some(cache) = &mut document.preview_cache
+                && cache.is_in_memory()
+            {
+                *cache = Arc::new(crate::preview_cache::DocCache::in_memory());
+                document.preview_cached_pages.clear();
+            }
+        }
+        let keep_scan_detail = keeps_visible;
+        freed = freed.saturating_add(self.scan.clear_caches_for_scope(keep_scan_detail));
+
+        let mut seen_ptrs = std::collections::HashSet::with_capacity(retired.len());
+        let mut gpu_to_drop = Vec::new();
+        for image in retired {
+            if !seen_ptrs.insert(Arc::as_ptr(&image) as usize) {
+                continue;
+            }
+            if Arc::strong_count(&image) == 1 {
+                if immediate_gpu_drop {
+                    gpu_to_drop.push(image);
+                } else if self.pane_visible && !hidden_window {
+                    self.retired_stand_ins.push(image);
+                }
+            }
+        }
+        (freed, gpu_to_drop)
+    }
+
     /// Empties rebuildable page tiles, thumbnails, stand-ins, and preview caches without
     /// changing page, zoom, or unsaved edits. Returns the approximate bytes released.
     pub(crate) fn free_rebuildable_caches(&mut self, cx: &mut Context<Self>) -> u64 {
@@ -1318,7 +1591,17 @@ impl Viewer {
                 .is_none()
                 .then(crate::ledger::host_memory)
                 .flatten();
-            cx.set_global(MemoryPool(Pool::for_mode(mode, host, options.memory)));
+            let available = options
+                .memory
+                .is_none()
+                .then(crate::ledger::host_available_memory)
+                .flatten();
+            cx.set_global(MemoryPool(Pool::for_mode_with_available(
+                mode,
+                host,
+                available,
+                options.memory,
+            )));
         }
         cx.global::<MemoryPool>().0.join()
     }
@@ -1815,7 +2098,9 @@ impl Viewer {
                     view.counters.retained_bytes = 0;
                     self.record(json!({"event":"djvu-released"}));
                 }
-                Ok(())
+                // Release acknowledgements must never wake or repaint a hidden
+                // window or immediately re-dispatch engine requests.
+                return;
             }
             Ok(Reply::Data { generation, .. }) => {
                 if let Some(page) = document.text.receive(generation, text) {
@@ -3970,6 +4255,9 @@ impl Viewer {
     }
 
     fn send_requests(&mut self, cx: &mut Context<Self>) {
+        if !self.window_visible {
+            return;
+        }
         let asks = self.engine_asks(cx);
         if self.retry_delayed() || !asks.pages {
             return;
@@ -4194,7 +4482,9 @@ impl Viewer {
         host_tier: crate::jobs::HostTier,
         cx: &gpui::App,
     ) -> bool {
-        if self.engine_asks(cx).idle.is_none()
+        if !self.window_visible
+            || !self.pane_visible
+            || self.engine_asks(cx).idle.is_none()
             || !self.ledger.policy().read_ahead
             || host_tier == crate::jobs::HostTier::Low
             || !self.options.script.is_empty()
@@ -6081,6 +6371,198 @@ impl Viewer {
             .as_ref()
             .and_then(|doc| doc.edits.as_ref())
             .map_or(0, |edits| edits.live().count())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ledger_used_for_test(&self) -> u64 {
+        self.ledger.used()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tile_count_for_test(&self) -> usize {
+        self.document.as_ref().map_or(0, |doc| doc.tiles.len())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_memory_bytes_for_test(&self) -> usize {
+        self.document
+            .as_ref()
+            .map_or(0, |doc| doc.preview_cached_jpeg_bytes)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reader_release_count_for_test(&self) -> usize {
+        self.document
+            .as_ref()
+            .map_or(0, |doc| doc.reader.release_count())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn window_visible_for_test(&self) -> bool {
+        self.window_visible
+    }
+
+    #[cfg(test)]
+    pub(crate) fn render_count_for_test(&self) -> usize {
+        self.render_count.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn can_schedule_preview_warm_for_test(&self, cx: &gpui::App) -> bool {
+        self.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::High, cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_preview_warm_task_for_test(&self) -> bool {
+        self.document
+            .as_ref()
+            .is_some_and(|doc| doc._preview_warm_task.is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deliver_release_reply_for_test(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.document.as_ref().map(|doc| doc.id) {
+            self.reply(id, None, Ok(Reply::Released), None, cx);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_incomplete_transition_for_test(&mut self) {
+        let image = page_picture(image::RgbaImage::from_pixel(
+            4,
+            4,
+            image::Rgba([220, 220, 220, 255]),
+        ))
+        .unwrap();
+        if let Some(doc) = self.document.as_mut() {
+            self.last_complete_frame = Some(HeldFrame {
+                document_id: doc.id,
+                zoom: 1.0,
+                places: Vec::new(),
+                pages: Vec::new(),
+                images: vec![(
+                    gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(100.), px(100.))),
+                    image,
+                )],
+            });
+            let mut incomplete_plan = doc.tiles.viewport_plan().to_vec();
+            incomplete_plan.push(TileKey {
+                document: doc.id,
+                revision: doc.revision.clone(),
+                appearance: doc.appearance,
+                page: 2,
+                rotation: 0,
+                scale: 2.0f64.to_bits(),
+                raster: (512, 512),
+                rect: [0, 0, 512, 512],
+            });
+            doc.tiles.plan(incomplete_plan, &mut self.ledger);
+            self.rested = false;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_last_complete_frame_for_test(&self) -> bool {
+        self.last_complete_frame.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn view_state_for_test(&self) -> (usize, f64, f64) {
+        (self.page, self.scroll.left, self.scroll.top)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_scroll_for_test(&mut self, page: usize, left: f64, top: f64) {
+        self.page = page;
+        self.scroll = Scroll {
+            left,
+            top,
+            slack: Default::default(),
+        };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shares_reader_for_test(&self, other: &Self) -> bool {
+        match (&self.document, &other.document) {
+            (Some(a), Some(b)) => Arc::ptr_eq(&a.reader, &b.reader),
+            _ => false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_page_reveal_complete_for_test(&self) -> bool {
+        let Some(doc) = &self.document else {
+            return false;
+        };
+        let visible = doc.tiles.viewport_plan();
+        if visible.is_empty() || !doc.tiles.viewport_ready() {
+            return false;
+        }
+        let mut pages = Vec::new();
+        for key in visible {
+            if !pages.contains(&key.page) {
+                pages.push(key.page);
+            }
+        }
+        pages.into_iter().all(|page| {
+            let keys: Vec<tiles::TileKey> =
+                visible.iter().filter(|k| k.page == page).cloned().collect();
+            matches!(
+                doc.tiles.reveal_page(&keys[0], &keys),
+                tiles::PageReveal::Complete(_)
+            )
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_memory_test_tiles_for_test(
+        &mut self,
+        extra_pages: &[u32],
+        preview_bytes: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.upload_planned_tiles_for_test(cx);
+        let image = page_picture(image::RgbaImage::from_pixel(
+            4,
+            4,
+            image::Rgba([240, 240, 240, 255]),
+        ))
+        .unwrap();
+        let ledger = &mut self.ledger;
+        let doc = self.document.as_mut().expect("document");
+        let visible: Vec<TileKey> = doc.tiles.viewport_plan().to_vec();
+        for key in &visible {
+            doc.tiles.painted(key, ledger);
+        }
+        let extra: Vec<(TileKey, Arc<RenderImage>)> = extra_pages
+            .iter()
+            .map(|&page| {
+                (
+                    TileKey {
+                        document: doc.id,
+                        revision: doc.revision.clone(),
+                        appearance: doc.appearance,
+                        page,
+                        rotation: 0,
+                        scale: 1.0f64.to_bits(),
+                        raster: (512, 512),
+                        rect: [0, 0, 512, 512],
+                    },
+                    Arc::clone(&image),
+                )
+            })
+            .collect();
+        let extra_keys: Vec<TileKey> = extra.iter().map(|(k, _)| k.clone()).collect();
+        doc.tiles.seed_stand_ins(extra, doc.id, ledger);
+        for key in &extra_keys {
+            doc.tiles.painted(key, ledger);
+        }
+        if preview_bytes > 0 {
+            doc.preview_cached_jpegs
+                .insert(1, Arc::from(vec![0xABu8; preview_bytes]));
+            doc.preview_cached_jpeg_bytes = preview_bytes;
+        }
+        self.rested = doc.tiles.viewport_ready();
     }
 
     /// Queues and completes pending visible page tiles through the real

@@ -215,7 +215,7 @@ pub fn app() -> io::Result<Supervisor> {
     if let Some(supervisor) = APP.get() {
         return Ok(supervisor.clone());
     }
-    let created = Supervisor::new(Config::for_app()?);
+    let created = Supervisor::new_app(Config::for_app()?);
     let supervisor = APP.get_or_init(|| created).clone();
     if let Some(waiting) = ON_APP.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let _ = waiting.send(supervisor.clone());
@@ -299,17 +299,58 @@ pub fn native_process_capacity_for(
     }
 }
 
-/// Current host resource tier from logical cores and physical RAM (`EVB_MEMORY_MIB` aware).
-pub fn host_tier() -> HostTier {
-    let host = crate::ledger::resources::Resources::current();
-    detect_host_tier(host.cpus, host.scheduling_memory())
+/// Host tier from physical RAM, dropping to `Low` only while live available RAM
+/// is genuinely tight (`<= 2 GiB`). Normal free-RAM levels on a 16+ GiB host
+/// must not falsely trigger `HostTier::Low`.
+pub(crate) fn host_tier_for(
+    logical_cpus: usize,
+    scheduling_total_bytes: Option<u64>,
+    available_ram_bytes: Option<u64>,
+) -> HostTier {
+    if available_ram_bytes.is_some_and(|avail| avail > 0 && avail <= 2 * GIB) {
+        return HostTier::Low;
+    }
+    detect_host_tier(logical_cpus, scheduling_total_bytes)
 }
 
-/// Engines that may run at once across all windows, bounded by both cores and
-/// physical memory with BASE `resolveMainJobBrokerCapacity` tier caps and floors.
+/// Concurrent `evb-engine` process cap combining total physical RAM policy with
+/// live available RAM without double-subtracting the total-RAM reserve. Keeps
+/// 1 GiB headroom for the OS and desktop UI before admitting extra background
+/// engines under tight memory.
+pub(crate) fn live_native_process_capacity_for(
+    logical_cpus: usize,
+    scheduling_total_bytes: Option<u64>,
+    available_ram_bytes: Option<u64>,
+) -> usize {
+    let base = native_process_capacity_for(logical_cpus, scheduling_total_bytes, None);
+    let Some(avail) = available_ram_bytes.filter(|&bytes| bytes > 0) else {
+        return base;
+    };
+    let avail_bound =
+        (avail.saturating_sub(GIB) / NATIVE_PROCESS_MEMORY_BUDGET_BYTES).max(1) as usize;
+    base.min(avail_bound).max(1)
+}
+
+/// Current host resource tier from logical cores, physical RAM, and tight
+/// live available RAM (`EVB_MEMORY_MIB` aware).
+pub fn host_tier() -> HostTier {
+    let host = crate::ledger::resources::Resources::current();
+    let available = crate::ledger::resources::memory_override()
+        .is_none()
+        .then(crate::ledger::host_available_memory)
+        .flatten();
+    host_tier_for(host.cpus, host.scheduling_memory(), available)
+}
+
+/// Engines that may run at once across all windows, bounded by physical RAM
+/// tier rules and live available memory without double-subtracting reserves.
 pub fn native_process_capacity() -> usize {
     let host = crate::ledger::resources::Resources::current();
-    native_process_capacity_for(host.cpus, host.scheduling_memory(), None)
+    let available = crate::ledger::resources::memory_override()
+        .is_none()
+        .then(crate::ledger::host_available_memory)
+        .flatten();
+    live_native_process_capacity_for(host.cpus, host.scheduling_memory(), available)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -385,6 +426,7 @@ struct State {
 
 struct Shared {
     config: Config,
+    dynamic_capacity: bool,
     engine_identity: String,
     checkpoints: Box<dyn CheckpointStore>,
     state: Mutex<State>,
@@ -406,11 +448,25 @@ impl Supervisor {
         Self::with_checkpoints(config, checkpoints)
     }
 
+    fn new_app(config: Config) -> Self {
+        let checkpoints = Box::new(DirCheckpoints::new(&config.root));
+        Self::build(config, checkpoints, true)
+    }
+
     pub fn with_checkpoints(config: Config, checkpoints: Box<dyn CheckpointStore>) -> Self {
+        Self::build(config, checkpoints, false)
+    }
+
+    fn build(
+        config: Config,
+        checkpoints: Box<dyn CheckpointStore>,
+        dynamic_capacity: bool,
+    ) -> Self {
         Self {
             shared: Arc::new(Shared {
                 engine_identity: checkpoint::engine_identity(&config.engine),
                 config,
+                dynamic_capacity,
                 checkpoints,
                 state: Mutex::new(State::default()),
                 settled: Condvar::new(),
@@ -830,10 +886,18 @@ impl Shared {
         }
     }
 
+    fn effective_max_running(&self) -> usize {
+        if self.dynamic_capacity {
+            native_process_capacity().max(1)
+        } else {
+            self.config.max_running.max(1)
+        }
+    }
+
     /// Takes the next job that may start: short ones first, and with all places taken only a short
     /// one while no other runs.
     fn next(&self, state: &mut State) -> Option<JobId> {
-        let is_full = state.running >= self.config.max_running.max(1);
+        let is_full = state.running >= self.effective_max_running();
         let runs_short = || {
             state
                 .jobs
@@ -858,7 +922,7 @@ impl Shared {
         const LEAST_MB: u64 = 512;
         let active_jobs = state.running + 1;
         let mut budget = run_budget(active_jobs);
-        if active_jobs > self.config.max_running.max(1) {
+        if active_jobs > self.effective_max_running() {
             let granted = state.jobs.values().map(|job| job.granted_mb).sum::<u64>();
             let left = budget
                 .memory_mb
@@ -1227,5 +1291,37 @@ mod capacity_tests {
         assert_eq!(native_process_capacity_for(0, Some(0), None), 2);
         // Host query always produces a positive bound.
         assert!(native_process_capacity() >= 1);
+    }
+
+    #[test]
+    fn live_tier_and_capacity_do_not_penalize_normal_free_ram_but_shed_under_tight_ram() {
+        // 16 GiB 8-core host with 7.5 GiB free stays High with full 4-process capacity.
+        let seven_half = (7 * GIB) + (GIB / 2);
+        assert_eq!(
+            host_tier_for(8, Some(16 * GIB), Some(seven_half)),
+            HostTier::High
+        );
+        assert_eq!(
+            live_native_process_capacity_for(8, Some(16 * GIB), Some(seven_half)),
+            4
+        );
+
+        // Under genuine memory pressure (1.5 GiB free), tier drops to Low and capacity to 1.
+        let one_half = GIB + (GIB / 2);
+        assert_eq!(
+            host_tier_for(8, Some(16 * GIB), Some(one_half)),
+            HostTier::Low
+        );
+        assert_eq!(
+            live_native_process_capacity_for(8, Some(16 * GIB), Some(one_half)),
+            1
+        );
+
+        // Weak 2 GiB host stays Low / 1 regardless of free RAM.
+        assert_eq!(host_tier_for(2, Some(2 * GIB), Some(GIB)), HostTier::Low);
+        assert_eq!(
+            live_native_process_capacity_for(2, Some(2 * GIB), Some(GIB)),
+            1
+        );
     }
 }

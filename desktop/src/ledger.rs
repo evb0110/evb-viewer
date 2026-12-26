@@ -13,7 +13,12 @@
 //! background tab) gives its tiles back and takes no part in the split
 //! until it renders again, so a shown view can always hold one visible
 //! view's worth (P0, G08).
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use crate::shell::settings::PerformanceMode;
 
@@ -34,6 +39,12 @@ pub const COMBINED_FLOOR: u64 = FLOOR * 2;
 pub const POOL_MIN_BYTES: u64 = 128 * MIB;
 pub const POOL_MAX_BYTES: u64 = 1536 * MIB;
 const POOL_VERY_LOW_4G_BYTES: u64 = 192 * MIB;
+/// Free-RAM hysteresis above the 512 MiB severe-pressure ceiling required
+/// before speculative read-ahead may begin its recovery window.
+const SPECULATIVE_RECOVERY_HYSTERESIS: u64 = 128 * MIB;
+/// Sustained healthy free-RAM window required after low-memory pressure before
+/// speculative read-ahead admission resumes.
+pub const SPECULATIVE_RECOVERY_WINDOW: Duration = Duration::from_secs(30);
 
 /// Combined CPU + GPU raster pool sized from physical RAM (V-R06):
 /// - `<= 2 GiB`: 96 MiB combined (48 MiB CPU + 48 MiB GPU, M05/G03 constrained)
@@ -315,10 +326,68 @@ struct Account {
 struct State {
     policy: Policy,
     tier: Option<Tier>,
+    mode: PerformanceMode,
+    total_memory: Option<u64>,
+    override_memory: Option<u64>,
+    dynamic: bool,
     accounts: BTreeMap<u64, Account>,
     next: u64,
     /// Highest whole-pool charge, CPU and GPU.
     peak: (u64, u64),
+    /// Suppresses speculative read-ahead after low-memory pressure until
+    /// available RAM recovers past hysteresis for `SPECULATIVE_RECOVERY_WINDOW`.
+    speculative_suppressed: bool,
+    recovered_since: Option<Instant>,
+}
+
+fn policy_and_tier_for(
+    mode: PerformanceMode,
+    total_memory: Option<u64>,
+    available_memory: Option<u64>,
+    override_memory: Option<u64>,
+) -> (Policy, Tier) {
+    if let Some(overridden) = override_memory {
+        return (
+            Policy::for_memory(Some(overridden)),
+            Tier::for_memory(Some(overridden)),
+        );
+    }
+    let base = match mode {
+        PerformanceMode::Auto => total_memory,
+        PerformanceMode::Low => Some(total_memory.map_or(2 * GIB, |m| m.min(2 * GIB))),
+        PerformanceMode::Medium => Some(match total_memory {
+            Some(m) if m <= 4 * GIB => (8 * GIB).min(m),
+            _ => 8 * GIB,
+        }),
+        PerformanceMode::High => Some(match total_memory {
+            Some(m) if m <= 4 * GIB => (32 * GIB).min(m),
+            _ => 32 * GIB,
+        }),
+    };
+    let mut tier = Tier::for_memory(base);
+    let mut policy = Policy::for_memory(base);
+    // Keep normal page-turning, zoom, and read-ahead performance untouched
+    // unless live available RAM is genuinely tight.
+    if let Some(avail) = available_memory {
+        if avail <= 512 * MIB {
+            // Severe low-memory pressure: constrain to prevent OOM while still
+            // holding at least one visible view (`COMBINED_FLOOR`).
+            tier = Tier::Constrained;
+            policy = Policy::CONSTRAINED;
+            let pool = (avail / 8).clamp(COMBINED_FLOOR, Policy::CONSTRAINED.pool_bytes());
+            let half = pool / 2;
+            policy.cpu_bytes = half;
+            policy.gpu_bytes = pool - half;
+        } else if avail < policy.pool_bytes().saturating_mul(4) {
+            // Moderate memory pressure: cap retained tile pool to 25% of free
+            // RAM without dropping tier, in-flight pipelining, or read-ahead.
+            let pool = (avail / 4).clamp(COMBINED_FLOOR, policy.pool_bytes());
+            let half = pool / 2;
+            policy.cpu_bytes = half;
+            policy.gpu_bytes = pool - half;
+        }
+    }
+    (policy, tier)
 }
 
 impl State {
@@ -354,13 +423,20 @@ impl State {
 pub struct Pool(Rc<RefCell<State>>);
 
 impl Pool {
+    #[cfg(test)]
     pub fn new(policy: Policy) -> Self {
         Self(Rc::new(RefCell::new(State {
             policy,
             tier: None,
+            mode: PerformanceMode::Auto,
+            total_memory: None,
+            override_memory: None,
+            dynamic: false,
             accounts: BTreeMap::new(),
             next: 0,
             peak: (0, 0),
+            speculative_suppressed: false,
+            recovered_since: None,
         })))
     }
 
@@ -372,6 +448,7 @@ impl Pool {
     }
 
     /// Pool sized directly from host physical RAM (V-R06).
+    #[cfg(test)]
     pub fn for_memory(bytes: Option<u64>) -> Self {
         let tier = Tier::for_memory(bytes);
         let pool = Self::new(Policy::for_memory(bytes));
@@ -385,25 +462,125 @@ impl Pool {
     /// On known small hosts (at or below 4 GiB), manual synthetic targets are
     /// capped at measured RAM so Medium and High stay within what the machine
     /// has, while Low keeps its smaller target and Auto/unknown stay unchanged.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn for_mode(
         mode: PerformanceMode,
         host_memory: Option<u64>,
         override_memory: Option<u64>,
     ) -> Self {
-        let memory = override_memory.or_else(|| {
-            let synthetic = match mode {
-                PerformanceMode::Auto => return host_memory,
-                PerformanceMode::Low => 2 * GIB,
-                PerformanceMode::Medium => 8 * GIB,
-                PerformanceMode::High => 32 * GIB,
-            };
-            let capped = match host_memory {
-                Some(measured) if measured <= 4 * GIB => synthetic.min(measured),
-                _ => synthetic,
-            };
-            Some(capped)
-        });
-        Self::for_memory(memory)
+        Self::for_mode_with_available(mode, host_memory, None, override_memory)
+    }
+
+    /// Pool sized from performance mode, total host RAM, live available RAM,
+    /// and an optional explicit harness override.
+    pub fn for_mode_with_available(
+        mode: PerformanceMode,
+        host_memory: Option<u64>,
+        available_memory: Option<u64>,
+        override_memory: Option<u64>,
+    ) -> Self {
+        let (policy, tier) =
+            policy_and_tier_for(mode, host_memory, available_memory, override_memory);
+        let speculative_suppressed =
+            override_memory.is_none() && available_memory.is_some_and(|avail| avail <= 512 * MIB);
+        Self(Rc::new(RefCell::new(State {
+            policy,
+            tier: Some(tier),
+            mode,
+            total_memory: host_memory,
+            override_memory,
+            dynamic: override_memory.is_none(),
+            accounts: BTreeMap::new(),
+            next: 0,
+            peak: (0, 0),
+            speculative_suppressed,
+            recovered_since: None,
+        })))
+    }
+
+    /// Suppresses speculative read-ahead immediately upon a low-memory pressure
+    /// signal until free RAM stays recovered for `SPECULATIVE_RECOVERY_WINDOW`.
+    /// Visible tiles stay unconditionally permitted via `Ledger::reserve_required`.
+    pub fn note_low_memory_pressure(&self) -> bool {
+        let mut state = self.0.borrow_mut();
+        if !state.dynamic || state.override_memory.is_some() {
+            return false;
+        }
+        let was_suppressed = state.speculative_suppressed;
+        state.speculative_suppressed = true;
+        state.recovered_since = None;
+        let changed =
+            !was_suppressed || state.policy.read_ahead || state.policy.read_ahead_pages != 0;
+        state.policy.read_ahead = false;
+        state.policy.read_ahead_pages = 0;
+        changed
+    }
+
+    /// Whether speculative admission (read-ahead tiles, preview warming, hover
+    /// pre-open) is currently permitted.
+    pub fn speculative_allowed(&self) -> bool {
+        let state = self.0.borrow();
+        !state.speculative_suppressed && state.policy.read_ahead
+    }
+
+    /// Updates the pool's policy and tier from a fresh `available_memory`
+    /// reading at `now`. Speculative admission returns only after sustained
+    /// recovery above `512 MiB + SPECULATIVE_RECOVERY_HYSTERESIS` for
+    /// `SPECULATIVE_RECOVERY_WINDOW`.
+    pub fn update_available_at(&self, available_memory: Option<u64>, now: Instant) -> bool {
+        let mut state = self.0.borrow_mut();
+        if !state.dynamic || state.override_memory.is_some() {
+            return false;
+        }
+        let (mut policy, tier) = policy_and_tier_for(
+            state.mode,
+            state.total_memory,
+            available_memory,
+            state.override_memory,
+        );
+        let recovery_floor = (512 * MIB).saturating_add(SPECULATIVE_RECOVERY_HYSTERESIS);
+        if let Some(avail) = available_memory {
+            if avail <= 512 * MIB {
+                state.speculative_suppressed = true;
+                state.recovered_since = None;
+            } else if state.speculative_suppressed {
+                if avail >= recovery_floor {
+                    let since = *state.recovered_since.get_or_insert(now);
+                    if now.saturating_duration_since(since) >= SPECULATIVE_RECOVERY_WINDOW {
+                        state.speculative_suppressed = false;
+                        state.recovered_since = None;
+                    }
+                } else {
+                    state.recovered_since = None;
+                }
+            }
+        }
+        if state.speculative_suppressed {
+            policy.read_ahead = false;
+            policy.read_ahead_pages = 0;
+        }
+        let changed = state.policy != policy || state.tier != Some(tier);
+        state.policy = policy;
+        state.tier = Some(tier);
+        changed
+    }
+
+    /// Updates the pool's policy and tier from a fresh `available_memory` reading.
+    /// Returns `true` when the active policy or tier changed.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn update_available(&self, available_memory: Option<u64>) -> bool {
+        self.update_available_at(available_memory, Instant::now())
+    }
+
+    /// Re-reads the platform's live available physical memory and updates the pool.
+    pub fn refresh_available_at(&self, now: Instant) -> bool {
+        self.update_available_at(host_available_memory(), now)
+    }
+
+    /// Re-reads the platform's live available physical memory and updates the pool.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn refresh_available(&self) -> bool {
+        self.refresh_available_at(Instant::now())
     }
 
     /// A window's account. It leaves the pool when dropped.
@@ -860,5 +1037,103 @@ mod tests {
         let required = ledger.reserve_required(200 * MIB);
         assert_eq!(required.cpu(), 200 * MIB);
         ledger.release(required);
+    }
+
+    #[test]
+    fn pool_follows_live_available_memory_and_recovers() {
+        let start = Instant::now();
+        let pool = Pool::for_mode_with_available(
+            PerformanceMode::Auto,
+            Some(8 * GIB),
+            Some(8 * GIB),
+            None,
+        );
+        assert_eq!(pool.tier(), Some(Tier::Medium));
+        let full_medium_pool = pool.policy().pool_bytes();
+        assert!(full_medium_pool > 400 * MIB);
+        assert!(pool.policy().read_ahead);
+
+        // Normal multitasking free RAM (2 GiB free on an 8 GiB host) keeps full
+        // tier, read-ahead, and pipelining with zero performance compromise.
+        assert!(!pool.update_available_at(Some(2 * GIB), start));
+        assert_eq!(pool.tier(), Some(Tier::Medium));
+        assert_eq!(pool.policy().pool_bytes(), full_medium_pool);
+        assert!(pool.policy().read_ahead);
+        assert_eq!(pool.policy().in_flight, 2);
+
+        // Tight free RAM (1 GiB free): caps pool smoothly without disabling
+        // read-ahead or tile pipelining.
+        assert!(pool.update_available_at(Some(GIB), start + Duration::from_secs(1)));
+        assert_eq!(pool.tier(), Some(Tier::Medium));
+        assert_eq!(pool.policy().pool_bytes(), 256 * MIB);
+        assert!(pool.policy().read_ahead);
+        assert_eq!(pool.policy().in_flight, 2);
+
+        // Severe pressure (512 MiB free): drops to Constrained while keeping COMBINED_FLOOR.
+        let t_low = start + Duration::from_secs(2);
+        assert!(pool.update_available_at(Some(512 * MIB), t_low));
+        assert_eq!(pool.tier(), Some(Tier::Constrained));
+        assert!(pool.policy().pool_bytes() < 96 * MIB);
+        assert!(pool.policy().pool_bytes() >= COMBINED_FLOOR);
+        assert!(!pool.policy().read_ahead);
+        assert!(!pool.speculative_allowed());
+
+        // Visible tiles stay unconditionally permitted during speculative suppression.
+        let mut ledger = pool.join();
+        let visible = ledger.reserve_required(64 * MIB);
+        assert_eq!(visible.cpu(), 64 * MIB);
+        ledger.release(visible);
+
+        // Brief recovery to 6 GiB restores pool bytes/tier immediately, but keeps
+        // speculative read-ahead suppressed until recovery lasts SPECULATIVE_RECOVERY_WINDOW.
+        let t_recover_start = t_low + Duration::from_secs(1);
+        assert!(pool.update_available_at(Some(6 * GIB), t_recover_start));
+        assert_eq!(pool.tier(), Some(Tier::Medium));
+        assert_eq!(pool.policy().pool_bytes(), full_medium_pool);
+        assert!(
+            !pool.policy().read_ahead,
+            "brief recovery must not immediately restore speculative read-ahead"
+        );
+        assert_eq!(pool.policy().read_ahead_pages, 0);
+
+        // A dip below threshold + hysteresis (600 MiB < 640 MiB) resets the recovery timer.
+        let t_dip = t_recover_start + Duration::from_secs(20);
+        let _ = pool.update_available_at(Some(600 * MIB), t_dip);
+        assert!(!pool.policy().read_ahead);
+
+        // Sustained recovery past SPECULATIVE_RECOVERY_WINDOW restores read-ahead.
+        let t_healthy = t_dip + Duration::from_secs(1);
+        let _ = pool.update_available_at(Some(6 * GIB), t_healthy);
+        assert!(!pool.policy().read_ahead);
+        assert!(pool.update_available_at(Some(6 * GIB), t_healthy + SPECULATIVE_RECOVERY_WINDOW));
+        assert_eq!(pool.tier(), Some(Tier::Medium));
+        assert_eq!(pool.policy().pool_bytes(), full_medium_pool);
+        assert!(pool.policy().read_ahead);
+        assert_eq!(pool.policy().read_ahead_pages, 2);
+        assert!(pool.speculative_allowed());
+
+        // Explicit OS pressure notification suppresses speculation immediately even
+        // when the raw available reading has not dipped below 512 MiB.
+        assert!(pool.note_low_memory_pressure());
+        assert!(!pool.policy().read_ahead);
+        assert_eq!(pool.policy().read_ahead_pages, 0);
+        let t_after_signal = t_healthy + SPECULATIVE_RECOVERY_WINDOW + Duration::from_secs(1);
+        assert!(!pool.update_available_at(Some(6 * GIB), t_after_signal));
+        assert!(!pool.policy().read_ahead);
+        assert!(
+            pool.update_available_at(Some(6 * GIB), t_after_signal + SPECULATIVE_RECOVERY_WINDOW)
+        );
+        assert!(pool.policy().read_ahead);
+
+        // Explicit harness override is never overwritten by live available RAM.
+        let overridden = Pool::for_mode_with_available(
+            PerformanceMode::Auto,
+            Some(16 * GIB),
+            Some(16 * GIB),
+            Some(16 * GIB),
+        );
+        assert!(!overridden.update_available_at(Some(512 * MIB), start));
+        assert!(!overridden.note_low_memory_pressure());
+        assert_eq!(overridden.tier(), Some(Tier::Large));
     }
 }

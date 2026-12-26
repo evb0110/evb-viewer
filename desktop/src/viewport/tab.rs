@@ -2113,7 +2113,9 @@ impl Viewer {
                     let rows = viewer.navigation_rows();
                     viewer.tab.history.settle(key, live, rows, Distance::Far);
                     viewer.remember(cx);
-                    cx.notify();
+                    if viewer.window_visible && viewer.pane_visible {
+                        cx.notify();
+                    }
                 }
             });
         }));

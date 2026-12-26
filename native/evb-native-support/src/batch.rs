@@ -29,6 +29,116 @@ pub fn worker_count(cores: usize, memory_mb: Option<usize>) -> usize {
         .clamp(1, crate::MAX_WORKER_THREADS)
 }
 
+/// Bounds a job's sustained `max_workers` ceiling by live available host RAM
+/// so a short free-memory dip throttles new page admissions down to 1 worker
+/// while the dip lasts and recovers automatically once memory returns.
+pub fn live_worker_count(max_workers: usize, available_mb: Option<usize>) -> usize {
+    let ceiling = max_workers.clamp(1, crate::MAX_WORKER_THREADS);
+    match available_mb {
+        Some(avail) => worker_count(ceiling, Some(avail)).min(ceiling),
+        None => ceiling,
+    }
+}
+
+/// Live available physical memory in MiB, used to adapt per-page worker
+/// admission mid-job without relying on a stale start-of-job snapshot.
+pub fn host_available_memory_mb() -> Option<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("MemAvailable:"))
+            .or_else(|| text.lines().find(|line| line.starts_with("MemFree:")))?;
+        let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        let mut avail_bytes = (kib > 0).then_some(kib.saturating_mul(1024))?;
+        if let (Ok(max_raw), Ok(cur_raw)) = (
+            std::fs::read_to_string("/sys/fs/cgroup/memory.max"),
+            std::fs::read_to_string("/sys/fs/cgroup/memory.current"),
+        ) {
+            if let (Ok(max), Ok(cur)) =
+                (max_raw.trim().parse::<u64>(), cur_raw.trim().parse::<u64>())
+            {
+                avail_bytes = avail_bytes.min(max.saturating_sub(cur));
+            }
+        }
+        usize::try_from(avail_bytes >> 20).ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        fn sysctl_u64(name: &std::ffi::CStr) -> Option<u64> {
+            let mut val: u64 = 0;
+            let mut size = std::mem::size_of::<u64>();
+            // SAFETY: valid NUL-terminated sysctl name and out-buffer of `size` bytes.
+            let status = unsafe {
+                libc::sysctlbyname(
+                    name.as_ptr(),
+                    (&mut val as *mut u64).cast(),
+                    &mut size,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            (status == 0).then_some(val)
+        }
+        fn sysctl_u32(name: &std::ffi::CStr) -> u64 {
+            let mut val: u32 = 0;
+            let mut size = std::mem::size_of::<u32>();
+            // SAFETY: valid NUL-terminated sysctl name and out-buffer of `size` bytes.
+            let status = unsafe {
+                libc::sysctlbyname(
+                    name.as_ptr(),
+                    (&mut val as *mut u32).cast(),
+                    &mut size,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if status == 0 {
+                u64::from(val)
+            } else {
+                0
+            }
+        }
+        let page_size = sysctl_u64(c"hw.pagesize").filter(|&p| p > 0)?;
+        let pages = sysctl_u32(c"vm.page_free_count")
+            + sysctl_u32(c"vm.page_pageable_external_count")
+            + sysctl_u32(c"vm.page_purgeable_count");
+        let bytes = (pages > 0).then(|| pages.saturating_mul(page_size))?;
+        usize::try_from(bytes >> 20).ok()
+    }
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct MemoryStatusEx {
+            length: u32,
+            memory_load: u32,
+            total_phys: u64,
+            avail_phys: u64,
+            total_page_file: u64,
+            avail_page_file: u64,
+            total_virtual: u64,
+            avail_virtual: u64,
+            avail_extended_virtual: u64,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+        }
+        // SAFETY: `MemoryStatusEx` matches Win32 `MEMORYSTATUSEX` with `length` set.
+        let mut status: MemoryStatusEx = unsafe { std::mem::zeroed() };
+        status.length = std::mem::size_of::<MemoryStatusEx>() as u32;
+        if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 || status.avail_phys == 0 {
+            return None;
+        }
+        usize::try_from(status.avail_phys >> 20).ok()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        None
+    }
+}
+
 /// Aggregate decoded working-set budget (bytes, `pixels * channels`) allowed
 /// concurrently inside one ordered parallel batch for a host's `memory_mb`.
 ///
@@ -1323,5 +1433,73 @@ mod tests {
         assert_eq!(finished, vec![0]);
         // At most the first batch (4 items) was prepared; items 4..8 were never prepared.
         assert!(prepared.load(Ordering::SeqCst) <= 4);
+    }
+
+    #[test]
+    fn live_worker_count_throttles_during_dip_and_recovers_to_ceiling() {
+        assert_eq!(live_worker_count(8, Some(512)), 1);
+        assert_eq!(live_worker_count(8, Some(1024)), 2);
+        assert_eq!(live_worker_count(8, Some(4096)), 8);
+        assert_eq!(live_worker_count(2, Some(4096)), 2);
+        assert_eq!(live_worker_count(4, None), 4);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn ordered_stream_recovers_parallelism_after_transient_one_worker_dip() {
+        use std::sync::{Arc, Barrier};
+
+        let available_mb = AtomicUsize::new(512);
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let pair_barrier = Arc::new(Barrier::new(2));
+        let mut finished = Vec::new();
+
+        run_ordered_stream(
+            0usize..5,
+            || live_worker_count(4, Some(available_mb.load(Ordering::SeqCst))),
+            10_000,
+            None,
+            |idx| -> Result<BatchStep<usize, ()>, String> {
+                Ok(BatchStep::Work {
+                    input: idx,
+                    weight: 100,
+                })
+            },
+            |idx, in_parallel| -> Result<usize, String> {
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                if idx == 0 {
+                    assert!(
+                        !in_parallel,
+                        "first page during memory dip must run solo (1 worker)"
+                    );
+                    // Simulate free RAM recovering right after page 0 finishes.
+                    available_mb.store(4096, Ordering::SeqCst);
+                } else if idx == 1 || idx == 2 {
+                    // Both pages must execute concurrently once memory recovers;
+                    // a barrier would deadlock if the job stayed stuck at 1 worker.
+                    pair_barrier.wait();
+                }
+                active.fetch_sub(1, Ordering::SeqCst);
+                Ok(idx)
+            },
+            |_| 100,
+            |out| {
+                let BatchOutput::Worked(idx) = out else {
+                    unreachable!()
+                };
+                finished.push(idx);
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(finished, vec![0, 1, 2, 3, 4]);
+        assert!(
+            peak.load(Ordering::SeqCst) >= 2,
+            "expected stream to recover parallel workers after transient dip, peak={}",
+            peak.load(Ordering::SeqCst)
+        );
     }
 }

@@ -8,12 +8,17 @@
 //! ends with GPUI's `on_app_quit` handlers. A system shutdown skips the prompts: `preserve` makes
 //! the drafts and checkpoints durable and the windows come back on the next start.
 mod history;
+pub(crate) mod memory;
 #[cfg(test)]
 pub(crate) mod tests;
 pub use history::{
     clear_recent, has_gone_recent, open_recent, open_recent_in_new_tab, opened_file, reading_view,
     reading_views, recent_entries, recent_files, recent_load_failed, remember_view,
     remove_gone_recent, remove_recent, restore_removed_recent, retry_recent,
+};
+pub(crate) use memory::{
+    maybe_release_on_low_available, release_memory_manual, start_memory_pressure_watcher,
+    window_became_hidden, window_became_visible,
 };
 
 use super::{
@@ -398,6 +403,7 @@ pub struct Session {
     next_folders_read: Option<oneshot::Sender<()>>,
     /// What the start did with the exports that Next did not finish.
     next_exports: crate::output::Recovered,
+    memory: memory::MemoryReleaser,
     pub options: Options,
     pub size: Option<(f32, f32)>,
 }
@@ -496,10 +502,12 @@ pub fn install(
         next_notices: HashMap::new(),
         next_folders_read: None,
         next_exports: Default::default(),
+        memory: Default::default(),
         options,
         size,
     });
     cx.on_window_closed(|cx, closed| {
+        memory::window_closed(closed, cx);
         let session = cx.global_mut::<Session>();
         session
             .pending_scan_failures

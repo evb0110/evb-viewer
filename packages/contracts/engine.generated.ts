@@ -172,7 +172,7 @@ export type PreviewStage = "raw" | "cleaned";
 
 export type RasterSize = { width: number, height: number, dpiX: number, dpiY: number, };
 
-export type Request = { inputs: Array<string>, scratch: string, job: Job, cores?: number, memoryMb?: number, };
+export type Request = { inputs: Array<string>, scratch: string, job: Job, cores?: number, memoryMb?: number, maxWorkers?: number, };
 
 export type ScanReport = { pageCount: number, summary?: ScanSummary, preview?: JsonValue, resolvedPlanSha256?: string, placementAnchorSummary?: JsonValue, placementAnchors?: JsonValue, matchedSizeReview?: JsonValue, outputMappings: Array<JsonValue>, perPageStreamSizes: Array<JsonValue>, };
 

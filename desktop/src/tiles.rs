@@ -134,8 +134,78 @@ pub fn trim_allocator() {
     }
 }
 
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+#[cfg(target_os = "macos")]
+pub fn trim_allocator() {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: libc::size_t)
+        -> libc::size_t;
+    }
+    // SAFETY: passing a null zone tells libmalloc to relieve pressure across all zones.
+    unsafe {
+        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
+
+#[cfg(windows)]
+pub fn trim_allocator() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetProcessHeap() -> *mut std::ffi::c_void;
+        fn HeapCompact(heap: *mut std::ffi::c_void, flags: u32) -> usize;
+    }
+    // SAFETY: compacting the default process heap with flags = 0 is thread-safe.
+    unsafe {
+        let heap = GetProcessHeap();
+        if !heap.is_null() {
+            HeapCompact(heap, 0);
+        }
+    }
+}
+
+#[cfg(not(any(
+    all(target_os = "linux", target_env = "gnu"),
+    target_os = "macos",
+    windows
+)))]
 pub fn trim_allocator() {}
+
+/// Runs [`trim_allocator`] off the window thread (coalescing overlapping calls)
+/// so heap compaction (`HeapCompact`, `malloc_trim`, `malloc_zone_pressure_relief`)
+/// never stalls UI clicks or repaints. Under `#[cfg(test)]`, runs inline so
+/// headless test schedulers do not leak detached OS threads.
+pub fn trim_allocator_async() {
+    #[cfg(test)]
+    {
+        trim_allocator();
+    }
+    #[cfg(not(test))]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+        if IN_FLIGHT
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                IN_FLIGHT.store(false, Ordering::Release);
+            }
+        }
+        if std::thread::Builder::new()
+            .name("evb-heap-trim".into())
+            .spawn(|| {
+                let _reset = Reset;
+                trim_allocator();
+            })
+            .is_err()
+        {
+            IN_FLIGHT.store(false, Ordering::Release);
+        }
+    }
+}
 
 /// Keeps glibc returning a freed pixel buffer to the system at once, whichever thread allocated
 /// it. By default the first large buffer freed raises the size up to which buffers share an
@@ -2793,6 +2863,131 @@ impl<I> Tiles<I> {
             immediate.extend(self.retire_disk_thumbnail(&key, ledger));
         }
         immediate
+    }
+
+    /// The tiles currently in the visible viewport plan (excluding rail thumbnails).
+    pub fn viewport_plan(&self) -> &[TileKey] {
+        &self.plan[..self.viewport_plan_len]
+    }
+
+    /// Releases every tile not needed to paint the current visible viewport
+    /// (`plan[..viewport_plan_len]` plus any active stand-in group when a visible
+    /// page is not yet complete), dropping off-screen retained tiles,
+    /// rail thumbnails, disk thumbnails, and unneeded bases.
+    ///
+    fn protected_release_keys(&self, keep_ahead: bool) -> std::collections::HashSet<TileKey> {
+        let viewport_plan: Vec<TileKey> = self.plan[..self.viewport_plan_len].to_vec();
+        let mut protected: std::collections::HashSet<TileKey> =
+            viewport_plan.iter().cloned().collect();
+        if keep_ahead {
+            for key in &self.ahead {
+                protected.insert(key.clone());
+            }
+        }
+        let mut seen_probes: Vec<&TileKey> = Vec::new();
+        for probe in &viewport_plan {
+            if seen_probes.iter().any(|seen| seen.same_raster(probe)) {
+                continue;
+            }
+            seen_probes.push(probe);
+            let page_keys: Vec<&TileKey> = viewport_plan
+                .iter()
+                .filter(|key| key.same_raster(probe))
+                .collect();
+            if self.all_ready(page_keys.iter().copied()) {
+                continue;
+            }
+            if let Some(group) = self.best_stand_in_group(probe) {
+                for (key, _) in self.group_tiles(probe.document, probe.page, group) {
+                    protected.insert(key.clone());
+                }
+                if !self.group_covers_keys(probe, group, &page_keys)
+                    && let Some(base) = self.whole_page_base_group(probe)
+                    && base != group
+                {
+                    for (key, _) in self.group_tiles(probe.document, probe.page, base) {
+                        protected.insert(key.clone());
+                    }
+                }
+            } else if let Some(base) = self.whole_page_base_group(probe) {
+                for (key, _) in self.group_tiles(probe.document, probe.page, base) {
+                    protected.insert(key.clone());
+                }
+            }
+        }
+        protected
+    }
+
+    /// Whether `release_non_visible` would shed at least one tile, thumbnail, or draining entry.
+    pub fn has_releasable_non_visible(&self, keep_ahead: bool) -> bool {
+        if !self.draining.is_empty() || !self.disk_thumbnails.is_empty() {
+            return true;
+        }
+        let protected = self.protected_release_keys(keep_ahead);
+        self.entries
+            .iter()
+            .any(|(key, entry)| !protected.contains(key) && !matches!(entry.state, State::Decoding))
+    }
+
+    /// Whether `release_hidden` would shed at least one tile, thumbnail, or draining entry.
+    pub fn has_releasable_hidden(&self) -> bool {
+        !self.draining.is_empty()
+            || !self.disk_thumbnails.is_empty()
+            || self
+                .entries
+                .values()
+                .any(|entry| !matches!(entry.state, State::Decoding))
+    }
+
+    /// When `keep_ahead` is true (normal window hide/minimize), already-rendered
+    /// read-ahead tiles (`self.ahead`) are kept too so turning to the next page
+    /// right after returning stays instant and never shows a rough page.
+    ///
+    /// When `immediate_drain` is true (hidden window or immediate GPU drop),
+    /// draining tiles release their leases and return their images right away.
+    pub fn release_non_visible(
+        &mut self,
+        ledger: &mut Ledger,
+        immediate_drain: bool,
+        keep_ahead: bool,
+    ) -> Vec<I> {
+        let viewport_plan: Vec<TileKey> = self.plan[..self.viewport_plan_len].to_vec();
+        let protected = self.protected_release_keys(keep_ahead);
+        let retire_keys: Vec<TileKey> = self
+            .entries
+            .iter()
+            .filter(|(key, entry)| {
+                !protected.contains(*key) && !matches!(entry.state, State::Decoding)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut dropped = Vec::new();
+        for key in retire_keys {
+            dropped.extend(self.retire(&key, ledger));
+            self.counts.evicted += 1;
+        }
+        let disk_keys: Vec<TileKey> = self.disk_thumbnails.keys().cloned().collect();
+        for key in disk_keys {
+            dropped.extend(self.retire_disk_thumbnail(&key, ledger));
+            self.counts.evicted += 1;
+        }
+        self.plan.truncate(self.viewport_plan_len);
+        self.rail_plan.clear();
+        if !keep_ahead {
+            self.ahead.clear();
+        }
+        self.base_plan.clear();
+        self.base_failures.clear();
+        for (key, entry) in &mut self.entries {
+            entry.wanted = viewport_plan.contains(key);
+        }
+        if immediate_drain {
+            dropped.extend(self.draining.drain(..).filter_map(|(image, lease, _)| {
+                ledger.release(lease);
+                image
+            }));
+        }
+        dropped
     }
 
     /// A view that is not on screen gives back every settled tile and its
@@ -6152,6 +6347,114 @@ mod tests {
         assert!(
             kept < 10,
             "{kept} MiB stay resident after 40 tiles are freed"
+        );
+    }
+
+    #[test]
+    fn release_non_visible_keeps_only_current_viewport_and_active_stand_in() {
+        let mut ledger = Ledger::new(Policy::for_memory(Some(16 << 30)));
+        let mut tiles = Tiles::<u32>::default();
+
+        // Page 2 painted first, then move to Page 1 with read-ahead Page 3,
+        // a rail thumbnail, a disk thumbnail, and a whole-page base on Page 1.
+        let page2 = vec![key(1, 2, 1.0, 0), key(1, 2, 1.0, 512)];
+        tiles.plan(page2.clone(), &mut ledger);
+        settle(&mut tiles, &mut ledger, 20);
+        paint(&mut tiles, &mut ledger);
+
+        let page1 = vec![key(1, 1, 1.0, 0), key(1, 1, 1.0, 512)];
+        let ahead3 = vec![key(1, 3, 1.0, 0)];
+        let thumb_key = TileKey {
+            document: 1,
+            revision: "r1".into(),
+            appearance: 0,
+            page: 4,
+            rotation: 0,
+            scale: 0.25f64.to_bits(),
+            raster: (150, 200),
+            rect: [0, 0, 150, 200],
+        };
+        let disk_thumb = TileKey {
+            page: 5,
+            ..thumb_key.clone()
+        };
+        let base_key = TileKey {
+            document: 1,
+            revision: "r1".into(),
+            appearance: 0,
+            page: 1,
+            rotation: 0,
+            scale: 0.5f64.to_bits(),
+            raster: (768, 1024),
+            rect: [0, 0, 768, 1024],
+        };
+        tiles.plan_with_bases(
+            page1.clone(),
+            vec![thumb_key.clone()],
+            vec![],
+            ahead3.clone(),
+            vec![base_key.clone()],
+            &mut ledger,
+        );
+        settle(&mut tiles, &mut ledger, 10);
+        // Settle the pending base tile so read-ahead (`ahead3`) is unblocked
+        // and uploaded before testing hidden-window vs low-memory release.
+        let mut base_seq = 1050;
+        while let Some(key) = tiles.next_base_request(base_seq) {
+            assert_eq!(
+                tiles.delivered(base_seq, true, &mut ledger),
+                Delivery::Ready(key.clone())
+            );
+            tiles.uploaded(&key, 0, &mut ledger);
+            base_seq += 1;
+        }
+        settle(&mut tiles, &mut ledger, 11);
+        assert!(tiles.insert_cached_thumbnail(disk_thumb.clone(), 50, &mut ledger));
+        paint(&mut tiles, &mut ledger);
+        assert!(tiles.len() > page1.len());
+
+        // Hidden-window release (`keep_ahead = true`): keeps visible page 1 AND
+        // read-ahead page 3 so turning to the next page on return stays instant,
+        // while dropping older off-screen page 2, thumbnails, and unneeded bases.
+        let dropped_hidden = tiles.release_non_visible(&mut ledger, true, true);
+        assert!(
+            !dropped_hidden.is_empty(),
+            "off-screen images must be returned"
+        );
+        assert_eq!(
+            tiles.len(),
+            page1.len() + ahead3.len(),
+            "visible page 1 and read-ahead page 3 remain after hidden release"
+        );
+        assert!(matches!(
+            tiles.reveal_page(&ahead3[0], &ahead3),
+            PageReveal::Complete(ref imgs) if imgs.len() == ahead3.len()
+        ));
+
+        // Low-memory release (`keep_ahead = false`): drops read-ahead page 3 too,
+        // keeping only visible page 1 intact.
+        let dropped = tiles.release_non_visible(&mut ledger, true, false);
+        assert!(!dropped.is_empty(), "read-ahead images must be returned");
+        assert_eq!(tiles.len(), page1.len(), "only visible page 1 tiles remain");
+        assert_eq!(tiles.draining(), 0, "immediate drain clears draining queue");
+        let expected_visible_bytes: u64 = page1.iter().map(|k| k.bytes() * 2).sum();
+        assert_eq!(ledger.used(), expected_visible_bytes);
+        assert!(matches!(
+            tiles.reveal_page(&page1[0], &page1),
+            PageReveal::Complete(ref imgs) if imgs.len() == page1.len()
+        ));
+
+        // Second case: zoom changes on page 1 before sharp tiles arrive — keep
+        // the active stand-in group so restoring never shows a blank shell.
+        let zoomed = vec![key(1, 1, 2.0, 0), key(1, 1, 2.0, 512)];
+        tiles.plan(zoomed.clone(), &mut ledger);
+        let _ = tiles.release_non_visible(&mut ledger, true, false);
+        assert!(
+            matches!(
+                tiles.reveal_page(&zoomed[0], &zoomed),
+                PageReveal::StandIns(ref imgs) if !imgs.is_empty()
+            ),
+            "incomplete visible page keeps its active stand-in"
         );
     }
 }
