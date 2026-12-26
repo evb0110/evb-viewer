@@ -6,11 +6,11 @@
 //! next start tries again without modifying anything.
 
 use crate::shell::settings::DefaultFileTypes;
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 use crate::version::Identity;
 use std::path::Path;
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 pub(super) const NEXT_BUNDLE_ID: &str = Identity::Next.bundle_id();
 #[cfg(any(test, target_os = "linux"))]
 pub(super) const NEXT_DESKTOP_ID: &str = "evb-viewer-next.desktop";
@@ -19,9 +19,9 @@ pub(super) const NEXT_DESKTOP_ID: &str = "evb-viewer-next.desktop";
 pub(super) enum FileSlot {
     Pdf,
     DjVu,
-    #[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
+    #[cfg(any(test, target_os = "linux"))]
     DjVuMultipage,
-    #[cfg_attr(not(any(test, windows)), allow(dead_code))]
+    #[cfg(any(test, windows))]
     Djv,
 }
 
@@ -30,7 +30,9 @@ impl FileSlot {
         match self {
             Self::Pdf => set.pdf,
             Self::DjVu => set.djvu,
+            #[cfg(any(test, target_os = "linux"))]
             Self::DjVuMultipage => set.djvu_multipage,
+            #[cfg(any(test, windows))]
             Self::Djv => set.djv,
         }
     }
@@ -39,7 +41,9 @@ impl FileSlot {
         match self {
             Self::Pdf => target.pdf = true,
             Self::DjVu => target.djvu = true,
+            #[cfg(any(test, target_os = "linux"))]
             Self::DjVuMultipage => target.djvu_multipage = true,
+            #[cfg(any(test, windows))]
             Self::Djv => target.djv = true,
         }
     }
@@ -50,20 +54,13 @@ pub(super) enum ChoiceOwner {
     Unknown,
     Stable,
     Next,
+    #[cfg(any(test, target_os = "macos", target_os = "linux"))]
     Other,
-    #[cfg_attr(not(any(test, windows)), allow(dead_code))]
+    #[cfg(any(test, windows))]
     ExplicitOther,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TypeAction {
-    RetryLater,
-    SettleNoChange,
-    TransferSilently,
-    OfferOnce,
-}
-
-#[cfg_attr(not(any(test, target_os = "linux", windows)), allow(dead_code))]
+#[cfg(any(test, target_os = "linux", windows))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SingleTransfer {
     Transferred,
@@ -76,63 +73,6 @@ pub(super) struct TransferOutcome {
     pub settled: DefaultFileTypes,
     pub offer: DefaultFileTypes,
     pub changed: bool,
-}
-
-pub(super) fn decide_type_transfer(
-    owner: ChoiceOwner,
-    can_transfer_silently: bool,
-    next_installed: bool,
-    next_observed: bool,
-) -> TypeAction {
-    match owner {
-        ChoiceOwner::Unknown => TypeAction::RetryLater,
-        ChoiceOwner::Stable | ChoiceOwner::ExplicitOther => TypeAction::SettleNoChange,
-        ChoiceOwner::Next if can_transfer_silently => TypeAction::TransferSilently,
-        ChoiceOwner::Next => TypeAction::OfferOnce,
-        ChoiceOwner::Other if !next_installed && next_observed => TypeAction::OfferOnce,
-        ChoiceOwner::Other => TypeAction::SettleNoChange,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_slots<T: Copy, Q>(
-    slots: &[(T, FileSlot)],
-    settled: DefaultFileTypes,
-    can_transfer_silently: bool,
-    next_installed: bool,
-    next_observed: DefaultFileTypes,
-    query: &mut Q,
-    mut read_owner: impl FnMut(&mut Q, T) -> ChoiceOwner,
-    mut apply: impl FnMut(&mut Q, T) -> SingleTransfer,
-) -> TransferOutcome {
-    let mut out = TransferOutcome::default();
-    for &(item, slot) in slots {
-        if slot.in_set(settled) {
-            continue;
-        }
-        match decide_type_transfer(
-            read_owner(query, item),
-            can_transfer_silently,
-            next_installed,
-            slot.in_set(next_observed),
-        ) {
-            TypeAction::RetryLater => {}
-            TypeAction::SettleNoChange => slot.set(&mut out.settled),
-            TypeAction::OfferOnce => {
-                slot.set(&mut out.settled);
-                slot.set(&mut out.offer);
-            }
-            TypeAction::TransferSilently => match apply(query, item) {
-                SingleTransfer::Transferred => {
-                    slot.set(&mut out.settled);
-                    out.changed = true;
-                }
-                SingleTransfer::SettledNoChange => slot.set(&mut out.settled),
-                SingleTransfer::RetryLater => {}
-            },
-        }
-    }
-    out
 }
 
 pub(super) fn transfer_offer_message_key(due: DefaultFileTypes) -> &'static str {
@@ -193,16 +133,27 @@ pub(super) fn plan_macos_offer(
     next_observed: DefaultFileTypes,
     mut read_owner: impl FnMut(&str) -> ChoiceOwner,
 ) -> TransferOutcome {
-    run_slots(
-        &MACOS_UTI_SLOTS,
-        settled,
-        false,
-        next_installed,
-        next_observed,
-        &mut read_owner,
-        |q, uti| q(uti),
-        |_, _| unreachable!("macOS never transfers silently"),
-    )
+    let mut out = TransferOutcome::default();
+    for (uti, slot) in MACOS_UTI_SLOTS {
+        if slot.in_set(settled) {
+            continue;
+        }
+        match read_owner(uti) {
+            ChoiceOwner::Unknown => {}
+            ChoiceOwner::Next => {
+                slot.set(&mut out.settled);
+                slot.set(&mut out.offer);
+            }
+            ChoiceOwner::Other if !next_installed && slot.in_set(next_observed) => {
+                slot.set(&mut out.settled);
+                slot.set(&mut out.offer);
+            }
+            ChoiceOwner::Stable | ChoiceOwner::Other => slot.set(&mut out.settled),
+            #[cfg(test)]
+            ChoiceOwner::ExplicitOther => slot.set(&mut out.settled),
+        }
+    }
+    out
 }
 
 /// Called only from the user's click on the macOS transfer offer; rechecks each UTI first.
@@ -220,7 +171,9 @@ pub(super) fn apply_macos_utis_guarded(
         let ok = match read_owner(uti) {
             ChoiceOwner::Next => true,
             ChoiceOwner::Other => !next_installed,
-            ChoiceOwner::Stable | ChoiceOwner::Unknown | ChoiceOwner::ExplicitOther => false,
+            ChoiceOwner::Stable | ChoiceOwner::Unknown => false,
+            #[cfg(test)]
+            ChoiceOwner::ExplicitOther => false,
         };
         if ok && !apply_uti(uti)? {
             break;
@@ -302,21 +255,45 @@ pub(super) fn run_linux_transfer(
     mut run_xdg: impl FnMut(&str, &str) -> Result<(), String>,
     mut run_gio: impl FnMut(&str, &str) -> Result<(), String>,
 ) -> TransferOutcome {
-    run_slots(
-        &LINUX_MIME_SLOTS,
-        settled,
-        true,
-        next_installed,
-        next_observed,
-        &mut query,
-        |q, mime| match q(mime).as_deref() {
+    let mut out = TransferOutcome::default();
+    for (mime, slot) in LINUX_MIME_SLOTS {
+        if slot.in_set(settled) {
+            continue;
+        }
+        let owner = match query(mime).as_deref() {
             None => ChoiceOwner::Unknown,
             Some(h) if h == stable_desktop => ChoiceOwner::Stable,
             Some(NEXT_DESKTOP_ID) => ChoiceOwner::Next,
             Some(_) => ChoiceOwner::Other,
-        },
-        |q, mime| apply_linux_mime_while_next(stable_desktop, mime, q, &mut run_xdg, &mut run_gio),
-    )
+        };
+        match owner {
+            ChoiceOwner::Unknown => {}
+            ChoiceOwner::Other if !next_installed && slot.in_set(next_observed) => {
+                slot.set(&mut out.settled);
+                slot.set(&mut out.offer);
+            }
+            ChoiceOwner::Stable | ChoiceOwner::Other => slot.set(&mut out.settled),
+            #[cfg(test)]
+            ChoiceOwner::ExplicitOther => slot.set(&mut out.settled),
+            ChoiceOwner::Next => {
+                match apply_linux_mime_while_next(
+                    stable_desktop,
+                    mime,
+                    &mut query,
+                    &mut run_xdg,
+                    &mut run_gio,
+                ) {
+                    SingleTransfer::Transferred => {
+                        slot.set(&mut out.settled);
+                        out.changed = true;
+                    }
+                    SingleTransfer::SettledNoChange => slot.set(&mut out.settled),
+                    SingleTransfer::RetryLater => {}
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(any(test, windows))]
@@ -327,18 +304,13 @@ pub(super) enum WindowsExt {
     Djv,
 }
 
-#[cfg(any(test, windows))]
+#[cfg(windows)]
 impl WindowsExt {
-    pub(super) const fn info(self) -> (&'static str, &'static str, &'static str, FileSlot) {
+    pub(super) const fn info(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Pdf => (".pdf", "EVBViewerNext.pdf", "PDF Document", FileSlot::Pdf),
-            Self::DjVu => (
-                ".djvu",
-                "EVBViewerNext.djvu",
-                "DjVu Document",
-                FileSlot::DjVu,
-            ),
-            Self::Djv => (".djv", "EVBViewerNext.djv", "DjVu Document", FileSlot::Djv),
+            Self::Pdf => (".pdf", "EVBViewerNext.pdf", "PDF Document"),
+            Self::DjVu => (".djvu", "EVBViewerNext.djvu", "DjVu Document"),
+            Self::Djv => (".djv", "EVBViewerNext.djv", "DjVu Document"),
         }
     }
 }
@@ -355,20 +327,6 @@ pub(super) fn is_next_executable_path(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.eq_ignore_ascii_case("evb-viewer-next.exe"))
-}
-
-#[cfg(any(test, windows))]
-pub(super) fn percent_encode_uri_component(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(char::from(byte));
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
 }
 
 #[cfg(any(test, windows))]
@@ -427,27 +385,40 @@ pub(super) fn decide_windows_progid_redirect<'a>(
 pub(super) fn run_windows_transfer(
     can_redirect: bool,
     settled: DefaultFileTypes,
-    next_installed: bool,
-    next_observed: DefaultFileTypes,
     mut read_choice: impl FnMut(WindowsExt) -> ChoiceOwner,
     mut redirect_ext: impl FnMut(WindowsExt) -> SingleTransfer,
 ) -> TransferOutcome {
-    run_slots(
-        &WINDOWS_EXT_SLOTS,
-        settled,
-        can_redirect,
-        next_installed,
-        next_observed,
-        &mut read_choice,
-        |q, ext| q(ext),
-        |q, ext| match q(ext) {
-            ChoiceOwner::Next => redirect_ext(ext),
-            ChoiceOwner::Unknown => SingleTransfer::RetryLater,
-            ChoiceOwner::Stable | ChoiceOwner::Other | ChoiceOwner::ExplicitOther => {
-                SingleTransfer::SettledNoChange
+    let mut out = TransferOutcome::default();
+    for (ext, slot) in WINDOWS_EXT_SLOTS {
+        if slot.in_set(settled) {
+            continue;
+        }
+        match read_choice(ext) {
+            ChoiceOwner::Unknown => {}
+            ChoiceOwner::Stable | ChoiceOwner::ExplicitOther => slot.set(&mut out.settled),
+            #[cfg(test)]
+            ChoiceOwner::Other => slot.set(&mut out.settled),
+            ChoiceOwner::Next if !can_redirect => {
+                slot.set(&mut out.settled);
+                slot.set(&mut out.offer);
             }
-        },
-    )
+            ChoiceOwner::Next => match read_choice(ext) {
+                ChoiceOwner::Next => match redirect_ext(ext) {
+                    SingleTransfer::Transferred => {
+                        slot.set(&mut out.settled);
+                        out.changed = true;
+                    }
+                    SingleTransfer::SettledNoChange => slot.set(&mut out.settled),
+                    SingleTransfer::RetryLater => {}
+                },
+                ChoiceOwner::Unknown => {}
+                ChoiceOwner::Stable | ChoiceOwner::ExplicitOther => slot.set(&mut out.settled),
+                #[cfg(test)]
+                ChoiceOwner::Other => slot.set(&mut out.settled),
+            },
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -558,8 +529,6 @@ mod tests {
         let win = run_windows_transfer(
             true,
             NONE,
-            true,
-            NONE,
             |e| match e {
                 WindowsExt::Pdf => ChoiceOwner::Stable,
                 WindowsExt::DjVu => ChoiceOwner::ExplicitOther,
@@ -624,8 +593,6 @@ mod tests {
 
         let (mut djvu_reads, mut redirected) = (0usize, Vec::new());
         let win = run_windows_transfer(
-            true,
-            NONE,
             true,
             NONE,
             |e| match e {
@@ -869,8 +836,6 @@ mod tests {
         let all = run_windows_transfer(
             true,
             NONE,
-            true,
-            NONE,
             |_| ChoiceOwner::Next,
             |e| {
                 redirected.push(e);
@@ -885,8 +850,6 @@ mod tests {
 
         let mut redirected = Vec::new();
         let partial = run_windows_transfer(
-            true,
-            NONE,
             true,
             NONE,
             |e| {
@@ -906,8 +869,6 @@ mod tests {
         let third = run_windows_transfer(
             true,
             NONE,
-            true,
-            NONE,
             |_| ChoiceOwner::ExplicitOther,
             |_| panic!("must not redirect"),
         );
@@ -915,8 +876,6 @@ mod tests {
 
         let store = run_windows_transfer(
             false,
-            NONE,
-            true,
             NONE,
             |e| {
                 if e == WindowsExt::Pdf {

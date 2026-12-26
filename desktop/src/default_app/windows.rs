@@ -184,6 +184,19 @@ fn current_aumid() -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+fn percent_encode_uri_component(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
 impl Registration {
     fn current(current_exe: &Path) -> Option<Self> {
         if Identity::THIS_BUILD == Identity::Store {
@@ -212,11 +225,11 @@ impl Registration {
         match self {
             Self::Desktop(scope) => format!(
                 "ms-settings:defaultapps?{scope}={}",
-                transfer::percent_encode_uri_component(REGISTERED_APP_NAME)
+                percent_encode_uri_component(REGISTERED_APP_NAME)
             ),
             Self::Store(aumid) => format!(
                 "ms-settings:defaultapps?registeredAUMID={}",
-                transfer::percent_encode_uri_component(aumid)
+                percent_encode_uri_component(aumid)
             ),
         }
     }
@@ -234,7 +247,7 @@ fn read_user_choice_prog_id(root: HKEY, ext: &str) -> Option<String> {
 }
 
 fn next_installed_in_roots(roots: &[HKEY], path_exists: impl Fn(&Path) -> bool) -> bool {
-    let (_, pdf_prog_id, _, _) = WindowsExt::Pdf.info();
+    let (_, pdf_prog_id, _) = WindowsExt::Pdf.info();
     let base = format!(r"Software\Classes\{pdf_prog_id}");
     let command_key = format!(r"{base}\shell\open\command");
     roots.iter().any(|&root| {
@@ -260,7 +273,7 @@ fn read_ext_choice(
     read_user_choice: impl Fn(&str) -> Option<String>,
     query_assoc: impl Fn(ASSOCSTR, &str) -> Option<String>,
 ) -> ChoiceOwner {
-    let (dot, next_prog_id, _, _) = ext.info();
+    let (dot, next_prog_id, _) = ext.info();
     if reg.is_ext_default(current_exe, dot, &query_assoc) {
         return ChoiceOwner::Stable;
     }
@@ -286,7 +299,7 @@ fn redirect_next_prog_id_in(
     options: u32,
     path_exists: impl Fn(&Path) -> bool,
 ) -> Result<SingleTransfer, u32> {
-    let (_, prog_id, friendly, _) = ext.info();
+    let (_, prog_id, friendly) = ext.info();
     let base = format!(r"Software\Classes\{prog_id}");
     let cmd_key = format!(r"{base}\shell\open\command");
     let hkcu_cmd = read_reg_string(user, &cmd_key, None);
@@ -541,14 +554,10 @@ fn run_transfer_for_reg(
     reg: &Registration,
     exe: &Path,
     settled: DefaultFileTypes,
-    next_installed: bool,
-    next_observed: DefaultFileTypes,
 ) -> TransferOutcome {
     let outcome = transfer::run_windows_transfer(
         matches!(reg, Registration::Desktop(_)),
         settled,
-        next_installed,
-        next_observed,
         |ext| {
             read_ext_choice(
                 reg,
@@ -583,7 +592,7 @@ pub(super) fn transfer_from_next(
     has_receipt: bool,
     next_exists: bool,
     settled: DefaultFileTypes,
-    next_observed: DefaultFileTypes,
+    _next_observed: DefaultFileTypes,
 ) -> TransferOutcome {
     let next_installed = next_app_installed();
     if !has_receipt && (next_installed || next_exists) {
@@ -595,7 +604,7 @@ pub(super) fn transfer_from_next(
     let Some(reg) = Registration::current(&exe) else {
         return TransferOutcome::default();
     };
-    let outcome = run_transfer_for_reg(&reg, &exe, settled, next_installed, next_observed);
+    let outcome = run_transfer_for_reg(&reg, &exe, settled);
     if has_receipt || outcome.changed || outcome.offer.any() {
         outcome
     } else {
@@ -614,7 +623,7 @@ pub(super) fn store_removed_next_transfer(settled: DefaultFileTypes) -> Transfer
     let Some(reg @ Registration::Store(_)) = Registration::current(&exe) else {
         return TransferOutcome::default();
     };
-    let outcome = run_transfer_for_reg(&reg, &exe, settled, false, DefaultFileTypes::default());
+    let outcome = run_transfer_for_reg(&reg, &exe, settled);
     if outcome.offer.any() {
         outcome
     } else {
