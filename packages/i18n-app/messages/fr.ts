@@ -3097,6 +3097,8 @@ export default {
                 'Le brouillon précédent est introuvable dans {path}. Seules les modifications lisibles ont pu être récupérées.',
             changesLeftOut:
                 'Certaines modifications non enregistrées n’ont pas pu être lues. Les autres sont ouvertes et une copie complète est conservée dans {path}.',
+            changesLeftOutUnchecked:
+                'Une copie de modifications non enregistrées se trouve dans {path}, mais n’a pas pu être vérifiée pour le moment. Son contenu peut être illisible ou incomplet. L’application la vérifiera de nouveau.',
             windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',
             storeLeftOut:
                 'Une partie du travail d’une session précédente se trouve dans un autre dossier. L’application ne l’a pas ouverte. Elle est conservée dans {path}.',

@@ -3123,6 +3123,8 @@ export default {
             earlierDraftMissing: 'Der frühere Entwurf fehlt unter {path}. Nur lesbare Änderungen konnten wiederhergestellt werden.',
             changesLeftOut:
                 'Einige nicht gespeicherte Änderungen konnten nicht gelesen werden. Die übrigen sind geöffnet, eine vollständige Kopie liegt in {path}.',
+            changesLeftOutUnchecked:
+                'Eine Kopie nicht gespeicherter Änderungen liegt in {path}, konnte aber gerade nicht geprüft werden. Ihr Inhalt ist möglicherweise nicht lesbar oder unvollständig. Die App prüft sie erneut.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
             storeLeftOut:
                 'Ein Teil der Arbeit aus einer früheren Sitzung liegt in einem anderen Ordner. Die App hat ihn nicht geöffnet. Er bleibt erhalten in {path}.',

@@ -3078,6 +3078,8 @@ export default {
             earlierDraftMissing: 'La bozza precedente non è presente in {path}. È stato possibile recuperare solo le modifiche leggibili.',
             changesLeftOut:
                 'Non è stato possibile leggere alcune modifiche non salvate. Le altre sono aperte e una copia completa è conservata in {path}.',
+            changesLeftOutUnchecked:
+                'Una copia delle modifiche non salvate si trova in {path}, ma non è stato possibile controllarla ora. Il suo contenuto potrebbe non essere leggibile o completo. L’app la controllerà di nuovo.',
             windowLeftOut:
                 'Non è stato possibile riaprire le schede di una finestra precedente. I relativi dati sono conservati in {path}.',
             storeLeftOut:
