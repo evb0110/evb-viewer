@@ -138,8 +138,15 @@ impl PilotEdit {
         }
         let next = document.snapshot().next;
         // A writer for older text can land between capture and adoption.
-        // Only a snapshot queued later can supersede the OCR input.
-        let drafts = if self.document.stored_draft.load(Ordering::Relaxed) <= basis.queued_draft {
+        // Only content selected again or queued later can supersede the OCR input.
+        let stored = self
+            .document
+            .stored_draft
+            .lock()
+            .unwrap()
+            .0
+            .load(Ordering::Relaxed);
+        let drafts = if stored <= basis.queued_draft {
             recovery::encode(self, notes, document.id(), next)?
         } else {
             document

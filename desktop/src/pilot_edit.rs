@@ -176,6 +176,11 @@ pub enum Saved {
     Unadopted,
 }
 
+/// A write and the UI share this order until its receipt arrives. Returning
+/// to the same content gives it a later order without writing it again.
+#[derive(Clone, Default)]
+pub(crate) struct DraftOrder(Arc<AtomicU64>);
+
 /// One document's store directory, created at the first Save or the first unsaved edit, whichever comes
 /// first. Every copy of a document's edits shares this slot, so a Save and a drafts write never create two.
 struct Slot {
@@ -185,8 +190,8 @@ struct Slot {
     directory: Mutex<Option<DocumentDirectory>>,
     /// Issued on the UI thread with the editor snapshot, before its writer can queue.
     queued_draft: AtomicU64,
-    /// The snapshot on disk, including a clear. Read and updated under `directory`.
-    stored_draft: AtomicU64,
+    /// The snapshot on disk, including a clear. Swapped only under `directory`.
+    stored_draft: Mutex<DraftOrder>,
     /// The file as it opened, held open: when its name leaves the folder before the first edit, the
     /// directory is made from these bytes and the edits stay savable (with Save As).
     opened: Option<Mutex<File>>,
@@ -2866,8 +2871,25 @@ impl PilotEdit {
     }
 
     /// Typing in an open note does not advance the PDF or history revision.
-    pub(crate) fn queue_draft(&self) -> u64 {
+    fn next_draft_order(&self) -> u64 {
         self.document.queued_draft.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    pub(crate) fn queue_draft(&self) -> DraftOrder {
+        DraftOrder(Arc::new(AtomicU64::new(self.next_draft_order())))
+    }
+
+    pub(crate) fn reuse_draft(&self, order: &DraftOrder) {
+        order.0.store(self.next_draft_order(), Ordering::Relaxed);
+    }
+
+    /// The UI knows the last receipt, but a different writer may have
+    /// replaced it already. Never promote that writer for the older receipt.
+    pub(crate) fn reuse_stored_draft(&self, replacing: Option<&DraftOrder>) {
+        let stored = self.document.stored_draft.lock().unwrap();
+        if replacing.is_none_or(|other| !Arc::ptr_eq(&stored.0, &other.0)) {
+            self.reuse_draft(&stored);
+        }
     }
 
     /// The direct test caller observes the same transaction and receipt as the UI.
@@ -2886,7 +2908,7 @@ impl PilotEdit {
     /// Bind the snapshot to the directory and its byte revision under the Save lock.
     pub(crate) fn store_drafts_with_projection(
         self,
-        order: u64,
+        order: DraftOrder,
         revision: &str,
         notes: &NoteDrafts,
         permit: &std::sync::Weak<()>,
@@ -2901,7 +2923,7 @@ impl PilotEdit {
     /// longer holds is written again, and only what is read back counts.
     pub(crate) fn prove_drafts_with_projection(
         self,
-        order: u64,
+        order: DraftOrder,
         stored: bool,
         revision: &str,
         notes: &NoteDrafts,
@@ -2913,7 +2935,11 @@ impl PilotEdit {
                 .is_some_and(DocumentDirectory::holds_unsaved_work)
         };
         self.on_directory(|edits, slot| {
-            if !(stored && held(slot)) {
+            if stored && held(slot) {
+                if permit.strong_count() != 0 {
+                    *edits.document.stored_draft.lock().unwrap() = order;
+                }
+            } else {
                 edits.store_drafts_locked(order, slot, revision, notes, permit)?;
                 if unsaved && !held(slot) {
                     return Err(Error::new(
@@ -2945,7 +2971,7 @@ impl PilotEdit {
     /// Takes its own history handle so later edits need not copy it after encoding.
     fn store_drafts_locked(
         self,
-        order: u64,
+        order: DraftOrder,
         slot: &mut Option<DocumentDirectory>,
         revision: &str,
         notes: &NoteDrafts,
@@ -2963,7 +2989,7 @@ impl PilotEdit {
         crate::store::drill::delay_at("drafts");
         let pending = self.history.pending() || !notes.is_empty();
         if slot.is_none() && !pending {
-            self.document.stored_draft.store(order, Ordering::Relaxed);
+            *self.document.stored_draft.lock().unwrap() = order;
             return Ok(None);
         }
         let document = ensure_directory(slot, &self.document, &self.source, revision)?;
@@ -2976,7 +3002,7 @@ impl PilotEdit {
             .note_removed_by_assistant(self.removed_by_assistant)
             .map_err(store_error)?;
         if document.snapshot().drafts.is_none() && !document.has_meanwhile() && !pending {
-            self.document.stored_draft.store(order, Ordering::Relaxed);
+            *self.document.stored_draft.lock().unwrap() = order;
             return Ok(named(slot));
         }
         let expected = document
@@ -2994,7 +3020,7 @@ impl PilotEdit {
         let result = document.set_drafts(expected, drafts, DraftGuard::default());
         // The manifest may have landed even when the final sync failed.
         if matches!(result, Ok(DraftResult::Stored(_))) || previous != document.snapshot().drafts {
-            self.document.stored_draft.store(order, Ordering::Relaxed);
+            *self.document.stored_draft.lock().unwrap() = order;
         }
         match result.map_err(store_error)? {
             DraftResult::Stored(_) => Ok(named(slot)),

@@ -454,16 +454,15 @@ mod draft_receipts {
 
     struct Receipt {
         permit: Weak<()>,
-        wanted: super::super::Drafting,
         result: Result<Option<String>, Error>,
         projection: Option<DocumentProjection>,
     }
 
     struct QueuedDraft {
-        order: u64,
+        order: crate::pilot_edit::DraftOrder,
         edits: PilotEdit,
         revision: String,
-        wanted: super::super::Drafting,
+        notes: NoteDrafts,
         permit: Weak<()>,
     }
 
@@ -471,11 +470,12 @@ mod draft_receipts {
         cx.update(|cx| {
             shared.update(cx, |doc, _| {
                 let edits = doc.edits.clone().unwrap();
-                assert!(!doc.drafts.writing);
-                doc.drafts.writing = true;
+                assert!(doc.drafts.writing.is_none());
+                let order = edits.queue_draft();
+                doc.drafts.writing = Some((doc.drafting(&edits), order.clone()));
                 QueuedDraft {
-                    order: edits.queue_draft(),
-                    wanted: doc.drafting(&edits),
+                    order,
+                    notes: doc.notes.clone(),
                     edits,
                     revision: doc.revision.clone(),
                     permit: Arc::downgrade(&doc.drafts.permit),
@@ -496,15 +496,14 @@ mod draft_receipts {
                 order,
                 edits,
                 revision,
-                wanted,
+                notes,
                 permit,
             } = self;
             // The actual draft writer runs to completion; only its app-thread reply is held.
             let (result, projection) =
-                edits.store_drafts_with_projection(order, &revision, &wanted.notes, &permit);
+                edits.store_drafts_with_projection(order, &revision, &notes, &permit);
             Receipt {
                 permit,
-                wanted,
                 result,
                 projection,
             }
@@ -520,7 +519,6 @@ mod draft_receipts {
             shared.update(cx, |doc, cx| {
                 doc.settle_draft_receipt(
                     receipt.permit,
-                    receipt.wanted,
                     false,
                     receipt.result,
                     receipt.projection,
@@ -992,14 +990,14 @@ mod draft_receipts {
                 doc.persist = true;
                 let read = doc.generation;
                 record_deletion(root.path(), doc, cx);
-                assert!(doc.drafts.writing);
+                assert!(doc.drafts.writing.is_some());
                 doc.changed_by_agent(read, cx);
             })
         });
         cx.run_until_parked();
         cx.read(|cx| {
             let doc = shared.read(cx);
-            assert!(doc.drafts.failure.is_none() && !doc.drafts.writing);
+            assert!(doc.drafts.failure.is_none() && doc.drafts.writing.is_none());
             assert_eq!(doc.agent_removals(), [(doc.generation, 1)]);
             assert_eq!(doc.edits.as_ref().unwrap().removed_by_assistant(), 1);
         });
@@ -1102,7 +1100,7 @@ mod draft_receipts {
             assert_eq!(doc.generation, generation);
             assert_eq!(doc.view_path(), before);
             assert_eq!(doc.drafts.stored.as_ref().unwrap().generation, wanted);
-            assert!(!doc.drafts.writing);
+            assert!(doc.drafts.writing.is_none());
         });
     }
 
@@ -1192,10 +1190,7 @@ mod draft_receipts {
             }
             let queued = queue_draft(&shared, cx);
             edit("At adoption", cx);
-            let candidate = root.path().join("Recognized.pdf");
-            let mut bytes = crate::whiteboard::build_blank_pdf(2);
-            bytes.extend_from_slice(b"\n% replacement revision\n");
-            std::fs::write(&candidate, bytes).unwrap();
+            let candidate = recognized(root.path());
             let latest = cx.read(|cx| shared.read(cx).edits.clone().unwrap());
             latest.refresh_ocr_drafts(&mut basis);
             let adopted = latest
@@ -1232,7 +1227,6 @@ mod draft_receipts {
     /// before the searchable copy, recovery must still find what OCR captured.
     #[gpui::test]
     fn ocr_keeps_newer_input_when_an_older_writer_lands_first(cx: &mut TestAppContext) {
-        use crate::store::directory::DocumentDirectory;
         for expected in [Some("AB"), None] {
             let root = tempfile::tempdir().unwrap();
             let shared = open_generated(root.path(), cx);
@@ -1261,26 +1255,11 @@ mod draft_receipts {
                     )
                 })
             });
-            let store = Store::open(&root.path().join("store")).unwrap();
-            let read_back = || {
-                let directory = DocumentDirectory::open(&store, &id).unwrap();
-                let (_, notes) = PilotEdit::recover(
-                    root.path().join("Combined.pdf"),
-                    &store,
-                    directory,
-                    "right",
-                    |_| Some(PAGE),
-                )
-                .unwrap();
-                notes.get("right").map(|note| note.text.clone())
-            };
+            let read_back = || recovered_note(root.path(), &id);
             // Hold both UI receipts. The coalesced write cannot have run yet.
             let _held = queued.run();
             assert_eq!(read_back().as_deref(), Some("A"));
-            let candidate = root.path().join("Recognized.pdf");
-            let mut bytes = crate::whiteboard::build_blank_pdf(2);
-            bytes.extend_from_slice(b"\n% replacement revision\n");
-            std::fs::write(&candidate, bytes).unwrap();
+            let candidate = recognized(root.path());
             edits
                 .adopt_ocr(&basis, &revision, &candidate, &notes, &|| false)
                 .unwrap();
@@ -1299,6 +1278,13 @@ mod draft_receipts {
             |_| Some(PAGE),
         )
         .unwrap()
+    }
+
+    fn recovered_note(root: &Path, id: &str) -> Option<String> {
+        reopen_generated(root, id)
+            .1
+            .get("right")
+            .map(|note| note.text.clone())
     }
 
     fn recognized(root: &Path) -> std::path::PathBuf {
@@ -1357,17 +1343,11 @@ mod draft_receipts {
                     assert_eq!(proof.try_recv().unwrap(), Some(true));
                     assert!(cx.read(|cx| shared.read(cx).unsaved_work_proven()));
                 }
-                let read_back = || {
-                    reopen_generated(root.path(), &id)
-                        .1
-                        .get("right")
-                        .map(|note| note.text.clone())
-                };
+                let read_back = || recovered_note(root.path(), &id);
                 assert_eq!(read_back().as_deref(), original);
+                let candidate = recognized(root.path());
                 edits
-                    .adopt_ocr(&basis, &revision, &recognized(root.path()), &notes, &|| {
-                        false
-                    })
+                    .adopt_ocr(&basis, &revision, &candidate, &notes, &|| false)
                     .unwrap();
                 assert_eq!(
                     read_back().as_deref(),
@@ -1403,7 +1383,7 @@ mod draft_receipts {
             let doc = shared.read(cx);
             assert!(doc.unsaved_work_proven());
             (
-                doc.edits.clone().unwrap(),
+                doc.ocr_edits(cx).unwrap(),
                 doc.revision.clone(),
                 doc.directory().unwrap(),
             )
@@ -1495,26 +1475,12 @@ mod draft_receipts {
             assert!(cx.read(|cx| shared.read(cx).unsaved_work_proven()));
 
             let store = Store::open(&root.path().join("store")).unwrap();
-            let read_back = || {
-                let directory = DocumentDirectory::open(&store, &id).unwrap();
-                let (_, notes) = PilotEdit::recover(
-                    root.path().join("Combined.pdf"),
-                    &store,
-                    directory,
-                    "right",
-                    |_| Some(PAGE),
-                )
-                .unwrap();
-                notes.get("right").map(|note| note.text.clone())
-            };
+            let read_back = || recovered_note(root.path(), &id);
             assert_eq!(read_back().as_deref(), expected);
 
             // Only the engine output is synthetic. The real worker commit precedes
             // the UI reply, as it would on a crash before bytes_committed.
-            let candidate = root.path().join("Corrected.pdf");
-            let mut bytes = crate::whiteboard::build_blank_pdf(2);
-            bytes.extend_from_slice(b"\n% replacement revision\n");
-            std::fs::write(&candidate, bytes).unwrap();
+            let candidate = recognized(root.path());
             let stopped = edits.adopt_ocr(&basis, &revision, &candidate, &notes, &|| true);
             assert_eq!(stopped.unwrap_err().code, "cancelled");
             assert_eq!(read_back().as_deref(), expected);
@@ -1555,11 +1521,10 @@ mod draft_receipts {
                 shared.update(cx, |doc, cx| {
                     let Receipt {
                         permit,
-                        wanted,
                         result,
                         projection,
                     } = receipt;
-                    doc.settle_draft_receipt(permit, wanted, proven, result, projection, cx);
+                    doc.settle_draft_receipt(permit, proven, result, projection, cx);
                     doc.unsaved_work_proven()
                 })
             })
