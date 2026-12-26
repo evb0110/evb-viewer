@@ -384,7 +384,8 @@ fn name_within(limit: usize, file_name: &str, suffix: &str) -> io::Result<String
 
 /// `keepOriginalBeside`: moves `source` to "<stem> (original)<ext>", then "(original 2)" and on, never over
 /// another file. A taken name that already is this file (a move a crash cut short) is used. Where the volume
-/// takes no name that long, the stem gives way: a name as long as that of `target` is one it takes.
+/// takes no name that long, the stem gives way: a name as long as that of `target` is one it takes. After too many
+/// free names that it could not get, it leaves `source` where it is.
 /// With a `cause` the list of kept originals has the name before the file does.
 pub fn keep_original_beside(
     source: &Path,
@@ -403,6 +404,7 @@ fn keep_beside(
 ) -> io::Result<PathBuf> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let mut limit = MAX_PATH_COMPONENT_BYTES;
+    let mut lost = 0;
     for copy in 1u32.. {
         let suffix = if copy == 1 {
             " (original)".to_string()
@@ -431,13 +433,17 @@ fn keep_beside(
         }
         if !taken {
             // This Save has no lock for the name, so another one can take it until the last moment.
-            match fsio::move_to_new(source, &kept) {
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            let error = match fsio::move_to_new(source, &kept) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => error,
                 moved => return moved.map(|()| kept),
-            }
+            };
             // A share can say so of the file that it has just moved.
             if !fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
                 kept_notices::take_back(target, &kept);
+                if lost == 8 {
+                    return Err(error);
+                }
+                lost += 1;
                 continue;
             }
         }
