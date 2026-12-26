@@ -574,6 +574,7 @@ describe('release policy', () => {
                 package_native: IJob;
                 reserve_next_tag: IJob;
                 draft_next: IJob;
+                check_mac_nightly: IJob & { name: string };
                 native_release: IJob;
                 package_android: IJob;
                 prepare_shared: IJob;
@@ -657,6 +658,13 @@ describe('release policy', () => {
             'if-no-files-found': 'error',
         });
         expect(JSON.stringify(next)).not.toMatch(/MIRROR_|secrets\.|package_android|shared-build|npm install/u);
+        // The tester gets the draft first; a failed check still fails the run that publishing needs.
+        const { check_mac_nightly: check } = workflow.jobs;
+        expect(readFileSync('scripts/release/cut-next.mjs', 'utf8')).toContain(`'${check.name}'`);
+        expect(check.needs).toEqual(['gate', 'package_native', 'draft_next']);
+        expect(check.if).toBe("${{ success() && inputs.native_nightly && inputs.platforms == 'mac' }}");
+        expect(check.permissions).toEqual({ actions: 'read', contents: 'read' });
+        expect(JSON.stringify(check)).not.toMatch(/secrets\.|continue-on-error/u);
         expect(native.steps.some((step) => step.run?.includes('xvfb-run'))).toBe(true);
         const include = cast<{ include: string }>(native.strategy?.matrix).include;
         expect(include).toContain("inputs.native_nightly && inputs.platforms == 'mac'");

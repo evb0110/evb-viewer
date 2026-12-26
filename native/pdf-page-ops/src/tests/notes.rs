@@ -1363,6 +1363,300 @@ fn deletes_a_note_whose_reply_is_hidden_but_not_a_locked_note() {
 }
 
 #[test]
+fn refuses_deleting_note_or_batch_with_locked_reply() {
+    fn fixture(reply_flags: i64, nested: bool) -> (Document, ObjectId, ObjectId, ObjectId) {
+        let (mut document, page_id) = create_test_document();
+        let other_note_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "F" => 28,
+            "Contents" => Object::string_literal("other unlocked note"),
+            "Rect" => vec![10.into(), 10.into(), 30.into(), 30.into()],
+            "P" => Object::Reference(page_id),
+        });
+        let parent_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "F" => 28,
+            "Contents" => Object::string_literal("parent note"),
+            "Rect" => vec![40.into(), 40.into(), 60.into(), 60.into()],
+            "P" => Object::Reference(page_id),
+        });
+        let mut annots = vec![Object::Reference(other_note_id), Object::Reference(parent_id)];
+        let reply_parent = if nested {
+            let mid_id = document.add_object(dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Text",
+                "F" => 28,
+                "IRT" => Object::Reference(parent_id),
+                "Contents" => Object::string_literal("unlocked reply"),
+                "P" => Object::Reference(page_id),
+            });
+            annots.push(Object::Reference(mid_id));
+            mid_id
+        } else {
+            parent_id
+        };
+        let locked_reply_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "F" => reply_flags,
+            "IRT" => Object::Reference(reply_parent),
+            "Contents" => Object::string_literal("locked reply"),
+            "P" => Object::Reference(page_id),
+        });
+        annots.push(Object::Reference(locked_reply_id));
+        document
+            .get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Annots", annots);
+        (document, page_id, other_note_id, parent_id)
+    }
+
+    // A hidden review-status reply without lock bits does not mark its parent locked.
+    let (hidden_doc, _, _, hidden_parent) = fixture(30, false);
+    let mut parsed_hidden = Vec::new();
+    let hidden_scan = scan_parsed_annotations(&hidden_doc, "D:20261226000000Z", None, |entry| {
+        parsed_hidden.push(entry);
+        Ok(())
+    })
+    .unwrap();
+    let hidden_note = parsed_hidden
+        .iter()
+        .find_map(|entry| match entry {
+            PdfAnnotationParseEntry::Note(note)
+                if matches!(note.location, PdfAnnotationParseLocation::Indirect { object_number, .. } if object_number == u64::from(hidden_parent.0)) =>
+            {
+                Some(note)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(hidden_note.replies.len(), 1);
+    assert!(hidden_scan.locked_reply_parents.is_empty());
+
+    for (flags, nested) in [(64, false), (128, false), (512, false), (128, true)] {
+        let (mut document, page_id, other_note_id, parent_id) = fixture(flags, nested);
+        let mut parsed = Vec::new();
+        let scan = scan_parsed_annotations(&document, "D:20261226000000Z", None, |entry| {
+            parsed.push(entry);
+            Ok(())
+        })
+        .unwrap();
+        let parent_note = parsed
+            .iter()
+            .find_map(|entry| match entry {
+                PdfAnnotationParseEntry::Note(note)
+                    if matches!(note.location, PdfAnnotationParseLocation::Indirect { object_number, .. } if object_number == u64::from(parent_id.0)) =>
+                {
+                    Some(note)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(!parent_note.replies.is_empty());
+        assert!(
+            scan.locked_reply_parents
+                .contains(&format!("{} {} R", parent_id.0, parent_id.1)),
+            "flags={flags} nested={nested} must report parent in locked_reply_parents: {:?}",
+            scan.locked_reply_parents
+        );
+
+        let expected_count = if nested { 4 } else { 3 };
+        let batch = vec![
+            AnnotationDelete {
+                page_index: 0,
+                object_number: Some(other_note_id.0),
+                generation_number: Some(other_note_id.1),
+                stable_key: None,
+                created_at: None,
+            },
+            AnnotationDelete {
+                page_index: 0,
+                object_number: Some(parent_id.0),
+                generation_number: Some(parent_id.1),
+                stable_key: None,
+                created_at: None,
+            },
+        ];
+        assert!(
+            delete_annotations(&mut document, &batch).is_err(),
+            "flags={flags} nested={nested} must refuse deleting the whole batch"
+        );
+        assert_eq!(
+            get_page_annots(&document, page_id).unwrap().len(),
+            expected_count,
+            "no partial deletion allowed for flags={flags} nested={nested}"
+        );
+
+        let (document, page_id, other_note_id, parent_id) = fixture(flags, nested);
+        let mut incremental = IncrementalDocument::from_document(document, 0, None);
+        let batch = vec![
+            AnnotationDelete {
+                page_index: 0,
+                object_number: Some(other_note_id.0),
+                generation_number: Some(other_note_id.1),
+                stable_key: None,
+                created_at: None,
+            },
+            AnnotationDelete {
+                page_index: 0,
+                object_number: Some(parent_id.0),
+                generation_number: Some(parent_id.1),
+                stable_key: None,
+                created_at: None,
+            },
+        ];
+        assert!(
+            delete_annotations(&mut incremental, &batch).is_err(),
+            "incremental writer must refuse flags={flags} nested={nested}"
+        );
+        assert_eq!(
+            get_page_annots(&incremental, page_id).unwrap().len(),
+            expected_count,
+            "incremental writer must not partially delete for flags={flags} nested={nested}"
+        );
+    }
+}
+
+#[test]
+fn damaged_or_unreadable_locked_reply_keeps_parent_readable_without_v1_reply_field() {
+    fn build_doc(reply_dict: Dictionary) -> (Document, ObjectId, ObjectId) {
+        let (mut document, page_id) = create_test_document();
+        let parent_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "F" => 28,
+            "Contents" => Object::string_literal("unlocked parent"),
+            "Rect" => vec![40.into(), 40.into(), 60.into(), 60.into()],
+            "P" => Object::Reference(page_id),
+        });
+        let mut reply = reply_dict;
+        reply.set("Type", "Annot");
+        reply.set("Subtype", "Text");
+        reply.set("IRT", Object::Reference(parent_id));
+        reply.set("P", Object::Reference(page_id));
+        let reply_id = document.add_object(reply);
+        document
+            .get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(parent_id), Object::Reference(reply_id)]);
+        (document, page_id, parent_id)
+    }
+
+    // Schema version 1 JSONL replies must not emit a new `readOnly` field that strict v1 readers reject.
+    let (locked_doc, _, locked_parent) = build_doc(dictionary! {
+        "F" => 128,
+        "Contents" => Object::string_literal("locked reply"),
+    });
+    let jsonl = serialize_annotation_parse(&locked_doc, "D:20261226000000Z", 1 << 20).unwrap();
+    let text = String::from_utf8(jsonl).unwrap();
+    for line in text.lines().skip(1) {
+        let chunk: serde_json::Value = serde_json::from_str(line).unwrap();
+        for entry in chunk["entries"].as_array().unwrap() {
+            if let Some(replies) = entry.get("replies").and_then(|v| v.as_array()) {
+                for reply in replies {
+                    assert!(
+                        reply.get("readOnly").is_none(),
+                        "schemaVersion 1 reply must not contain readOnly: {reply}"
+                    );
+                }
+            }
+        }
+    }
+    let mut locked_doc_delete = locked_doc;
+    assert!(delete_annotations(
+        &mut locked_doc_delete,
+        &[AnnotationDelete {
+            page_index: 0,
+            object_number: Some(locked_parent.0),
+            generation_number: Some(locked_parent.1),
+            stable_key: None,
+            created_at: None,
+        }]
+    )
+    .is_err());
+
+    // Unreadable locked reply, non-integer /F, and negative /F must NOT hide the unlocked
+    // parent note as Foreign, while still refusing deletion of the parent.
+    let cases = [
+        (
+            "locked-unreadable-contents",
+            dictionary! {
+                "F" => 128,
+                "Contents" => Object::Integer(42),
+            },
+        ),
+        (
+            "damaged-real-flags",
+            dictionary! {
+                "F" => Object::Real(4.0),
+                "Contents" => Object::string_literal("reply with float /F"),
+            },
+        ),
+        (
+            "negative-flags",
+            dictionary! {
+                "F" => Object::Integer(-1),
+                "Contents" => Object::string_literal("reply with negative /F"),
+            },
+        ),
+    ];
+    for (label, reply_dict) in cases {
+        let (mut doc, page_id, parent_id) = build_doc(reply_dict);
+        let mut entries = Vec::new();
+        let scan = scan_parsed_annotations(&doc, "D:20261226000000Z", None, |entry| {
+            entries.push(entry);
+            Ok(())
+        })
+        .unwrap();
+        let parent_note = entries.iter().find_map(|entry| match entry {
+            PdfAnnotationParseEntry::Note(note)
+                if matches!(note.location, PdfAnnotationParseLocation::Indirect { object_number, .. } if object_number == u64::from(parent_id.0)) =>
+            {
+                Some(note)
+            }
+            _ => None,
+        });
+        assert!(
+            parent_note.is_some(),
+            "{label}: unlocked parent note must remain readable as Note, got {entries:?}"
+        );
+        assert!(
+            !parent_note.unwrap().read_only,
+            "{label}: unlocked parent note must remain editable"
+        );
+        assert!(
+            scan.locked_reply_parents
+                .contains(&format!("{} {} R", parent_id.0, parent_id.1)),
+            "{label}: damaged/unreadable locked reply must record parent in locked_reply_parents: {:?}",
+            scan.locked_reply_parents
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|entry| matches!(entry, PdfAnnotationParseEntry::Foreign(_))),
+            "{label}: unreadable/damaged reply should be emitted as Foreign"
+        );
+        assert!(
+            delete_annotations(
+                &mut doc,
+                &[AnnotationDelete {
+                    page_index: 0,
+                    object_number: Some(parent_id.0),
+                    generation_number: Some(parent_id.1),
+                    stable_key: None,
+                    created_at: None,
+                }]
+            )
+            .is_err(),
+            "{label}: deleting parent with unreadable/damaged locked reply must fail"
+        );
+        assert_eq!(get_page_annots(&doc, page_id).unwrap().len(), 2, "{label}");
+    }
+}
+
+#[test]
 fn deletes_explicit_annotation_ref_from_its_p_page_when_page_hint_is_stale() {
     let (mut document, _first_page_id, last_page_id) = create_sparse_million_page_document();
     let target_id = document.add_object(dictionary! {
@@ -2092,6 +2386,7 @@ fn appends_and_updates_visible_free_text_editor_as_incremental_revision() {
                 text_boxes: vec![TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                     page_index: 0,
                     stable_key: "pdfjs_internal_editor_0".to_string(),
                     annotation_id: None,
@@ -2177,6 +2472,7 @@ fn text_box_create_round_trips_canonical_properties_and_metadata() {
             text_boxes: vec![TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                 page_index: 0,
                 stable_key: "text-box-create".to_string(),
                 annotation_id: None,
@@ -2287,6 +2583,7 @@ fn combined_note_geometry_and_text_box_save_preserves_entity_modified_at() {
             text_boxes: vec![TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                 page_index: 0,
                 stable_key: "combined-text-box".to_string(),
                 annotation_id: None,
@@ -2342,6 +2639,7 @@ fn combined_note_geometry_and_text_box_save_preserves_entity_modified_at() {
             text_boxes: vec![TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                 page_index: 0,
                 stable_key: "combined-text-box".to_string(),
                 annotation_id: Some(format_pdf_object_ref(text_box_id)),
@@ -2571,6 +2869,7 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
             text_boxes: vec![TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                 page_index: 0,
                 stable_key: "foreign-text-box".to_string(),
                 annotation_id: Some(format!("{} {} R", foreign_id.0, foreign_id.1)),
@@ -2643,6 +2942,7 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
     let edit = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
         page_index: 0, stable_key: "foreign-text-box".to_string(),
         annotation_id: Some(format_pdf_object_ref(foreign_id)), text: "edited foreign text".to_string(),
         rect: [20.0, 25.0, 160.0, 80.0], rotation: 0, font_size: 18.0, color: [200, 0, 0],
@@ -2685,6 +2985,7 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
         let edit = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
             page_index: 0, stable_key: "foreign-text-box".to_string(),
             annotation_id: Some(format_pdf_object_ref(foreign_id)), text: text.to_string(),
             rect: [20.0, 25.0, 160.0, 80.0], rotation: 0, font_size: 12.0, color,
@@ -2717,6 +3018,7 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
     let edit = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
         page_index: 0, stable_key: "foreign-text-box".to_string(),
         annotation_id: Some(format_pdf_object_ref(foreign_id)), text: "Fill probe".to_string(),
         rect: [20.0, 25.0, 160.0, 80.0], rotation: 0, font_size: 12.0, color: [245, 158, 11],
@@ -2819,6 +3121,7 @@ fn updates_imported_free_text_editor_by_pdf_reference_without_duplication() {
             text_boxes: vec![TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                 page_index: 0,
                 stable_key: "pdf-ref-imported".to_string(),
                 annotation_id: Some(format_pdf_object_ref(imported_ref)),
@@ -2886,6 +3189,7 @@ fn incremental_mixed_free_text_mutations_preserve_every_page_annotation() {
                 TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                     page_index: 0,
                     stable_key: "freetext-first".to_string(),
                     annotation_id: None,
@@ -2901,6 +3205,7 @@ fn incremental_mixed_free_text_mutations_preserve_every_page_annotation() {
                 TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                     page_index: 0,
                     stable_key: "freetext-second".to_string(),
                     annotation_id: None,
@@ -2956,6 +3261,7 @@ fn accepts_pdfjs_free_text_border_rounding_past_the_page_edge() {
     let editor = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
         page_index: 0,
         stable_key: "pdfjs_internal_editor_0".to_string(),
         annotation_id: None,
@@ -3378,6 +3684,7 @@ fn unicode_text_boxes_append_reopen_with_verified_font_subsets() {
         let editor = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                 page_index: 0,
                 stable_key: format!("unicode-{index}"),
                 annotation_id: None,
@@ -3435,6 +3742,7 @@ fn text_box_appearance_shrinks_text_that_needs_more_lines_than_its_box() {
         let editor = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
             page_index: 0, stable_key: "fit".to_string(), annotation_id: None, text: text.to_string(),
             rect: [10.0, 10.0, 10.0 + width, 10.0 + height], rotation: 0, font_size: 16.0,
             color: [0, 0, 0], author: None, created_at: None, modified_at: None,
@@ -3464,6 +3772,7 @@ fn narrow_text_box_keeps_its_size_when_lines_end_in_spaces() {
     let editor = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
         page_index: 0, stable_key: "narrow".to_string(), annotation_id: None,
         text: "A word. A phrase. A word. A phrase. A word. A phrase.".to_string(),
         rect: [540.0, 220.0, 600.6584, 671.7922], rotation: 0, font_size: 22.0,
@@ -3518,6 +3827,7 @@ fn edited_foreign_text_boxes_reopen_at_the_size_they_draw_whole() {
         let editor = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
             page_index: 0, stable_key: "foreign".to_string(),
             annotation_id: Some(format!("{} {} R", foreign_id.0, foreign_id.1)), text: text.to_string(), rect: rect.map(|v| v + 1e-5),
             rotation: 0, font_size: 22.0, color: [245, 158, 11], author: None, created_at: None, modified_at: None,
@@ -3558,6 +3868,7 @@ fn text_boxes_of_one_save_share_one_font_subset() {
         let text_boxes = (0..count).map(|index| TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
             page_index: 0, stable_key: format!("latin-{index}"), annotation_id: None,
             text: format!("Box {index}: AV office ffi, pp. 12-15"),
             rect: [5.0, 5.0 + f64::from(index % 4) * 22.0, 195.0, 25.0 + f64::from(index % 4) * 22.0],
@@ -3589,6 +3900,7 @@ fn text_box_rotation_preserves_canonical_rect_for_every_page_rotation() {
             let editor = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                 page_index: 0, stable_key: "rotated-text".to_string(), annotation_id: None,
                 text: "Привет שלום".to_string(), rect: [60.0, 25.0, 140.0, 75.0], rotation,
                 font_size: 10.0, color: [0, 0, 0], author: None, created_at: None, modified_at: None,
@@ -3621,6 +3933,7 @@ fn text_box_rotation_preserves_canonical_rect_for_every_page_rotation() {
             let recolour = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                 page_index: 0, stable_key: "rotated-text".to_string(), annotation_id: None,
                 text: "Привет שלום".to_string(), rect: [60.00001, 25.0, 139.99998, 75.0], rotation,
                 font_size: 10.0, color: [200, 0, 0], author: None, created_at: None, modified_at: None,
@@ -3675,6 +3988,7 @@ fn rotated_text_box_accepts_canonical_rect_outside_page_when_visible_bounds_fit(
     let editor = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
         page_index: 0, stable_key: "rotated-edge-text".to_string(), annotation_id: None,
         text: "Edge".to_string(), rect: [-15.0, 40.0, 65.0, 60.0], rotation: 90,
         font_size: 10.0, color: [0, 0, 0], author: None, created_at: None, modified_at: None,
@@ -5094,6 +5408,7 @@ fn evb_affine_copy_keeps_editable_geometry_and_appearance_through_save() {
                      font_size: f64| TextBoxMutation {
                         source: None,
                         original_appearance: None,
+                        page_rotation: None,
                         page_index: 0,
                         stable_key: "affine-box".into(),
                         annotation_id,
@@ -5290,6 +5605,7 @@ fn evb_affine_copy_refuses_mirror_singular_nonfinite_and_keeps_foreign_matrix() 
     let editor = TextBoxMutation {
         source: None,
         original_appearance: None,
+        page_rotation: None,
         page_index: 0,
         stable_key: "affine-box".into(),
         annotation_id: None,

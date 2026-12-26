@@ -21,6 +21,7 @@ use crate::{
 use serde_json::{Map, Value, json};
 use std::{
     borrow::Cow,
+    collections::BTreeSet,
     fs::File,
     io::{BufRead, BufReader, Write},
     path::Path,
@@ -109,29 +110,35 @@ impl AnnotationInventory {
     }
 }
 
-/// Every annotation the bytes at `path` hold that an editor can take, in page order. Foreign records
-/// (widgets, links, unsupported subtypes) are not read; the writers leave them as they are.
-pub(super) fn read(path: &Path, stop: &Stop) -> Result<Vec<Entity>, Error> {
-    read_with_inventory(path, 0, stop).map(|(entities, _)| entities)
-}
-
+/// One cancellable parse supplies the page inventory and locked thread references together.
 pub(super) fn read_with_inventory(
     path: &Path,
     total_pages: usize,
     stop: &Stop,
-) -> Result<(Vec<Entity>, AnnotationInventory), Error> {
+) -> Result<(Vec<Entity>, BTreeSet<String>, AnnotationInventory), Error> {
     let scratch = Scratch::create()?;
     let stopped = || stop.stopped();
     let result = engine::run_cancellable(&[path], &scratch, annotation_job(), &stopped, |_, _| {})?;
     let output = result
         .output
         .ok_or_else(|| Error::new("protocol", "Missing annotation parse"))?;
-    parse_bounded_stream(
+    let (entities, inventory) = parse_bounded_stream(
         BufReader::new(File::open(output)?),
         total_pages,
         usize::MAX,
         stop,
-    )
+    )?;
+    Ok((entities, locked_reply_parents(&result.report), inventory))
+}
+
+fn locked_reply_parents(report: &Value) -> BTreeSet<String> {
+    report["data"]["lockedReplyParents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|pdf_ref| normalize_object_ref(Some(pdf_ref)))
+        .collect()
 }
 
 fn annotation_job() -> Value {
@@ -142,15 +149,16 @@ fn cancelled() -> Error {
     Error::new("cancelled", "Annotation read cancelled")
 }
 
-/// What the read of a whole document gives its history: the annotations, how complete the read is
-/// and the labels, bookmarks and opening page.
-pub(crate) type Inventoried = (Vec<Entity>, AnnotationInventory, Metadata);
+/// What the read of a whole document gives its history: the annotations, parent refs carrying
+/// locked replies, how complete the read is, and the labels, bookmarks and opening page.
+pub(crate) type Inventoried = (Vec<Entity>, BTreeSet<String>, AnnotationInventory, Metadata);
 
 /// What `read_inventory` finds in a blank document of `pages` pages.
 pub(crate) fn blank_inventory(pages: usize) -> Inventoried {
     let catalog = json!({"pageLabels": [], "bookmarks": []});
     (
         Vec::new(),
+        BTreeSet::new(),
         AnnotationInventory {
             complete: true,
             omissions: Vec::new(),
@@ -204,7 +212,7 @@ pub(crate) fn read_inventory_in(
     };
     // A failure can pass. A catalog that stays unreadable must remain unavailable for editing.
     let metadata = catalog().or_else(|_| catalog()).unwrap_or_default();
-    let (output, _) = run(annotation_job()).or_else(|error| {
+    let (output, report) = run(annotation_job()).or_else(|error| {
         if stop.stopped() {
             Err(error)
         } else {
@@ -218,7 +226,7 @@ pub(crate) fn read_inventory_in(
         max_records,
         stop,
     )?;
-    Ok((entities, inventory, metadata))
+    Ok((entities, locked_reply_parents(&report), inventory, metadata))
 }
 
 pub(crate) fn parse_bounded_stream(
@@ -471,11 +479,8 @@ fn timestamps(entity: &Entity) -> (Value, Value) {
 pub(super) fn text_box(entity: &Entity, page: PageBox) -> Result<Value, Error> {
     let rect = rect_of(entity.fields.get("rect"))
         .ok_or_else(|| Error::new("free-text", "A FreeText note has no rectangle"))?;
-    let rotation = entity
-        .fields
-        .get("rotation")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let explicit_rotation = entity.fields.get("rotation").and_then(Value::as_u64);
+    let rotation = explicit_rotation.unwrap_or(0);
     let rect = rect
         .label_pdf(page, rotation as u16)
         .map_err(|e| Error::new("free-text", e))?;
@@ -489,6 +494,14 @@ pub(super) fn text_box(entity: &Entity, page: PageBox) -> Result<Value, Error> {
     });
     if let Some(pdf_ref) = &entity.identity.pdf_ref {
         request["annotationId"] = pdf_ref.clone().into();
+        // A left turn on a 90° page deliberately writes zero. Name the
+        // frame used for this angle so the writer can distinguish it from
+        // a client that defaulted a missing turn to zero.
+        if page.rotation != 0
+            && explicit_rotation.is_some_and(|angle| angle != u64::from(page.rotation))
+        {
+            request["pageRotation"] = page.rotation.into();
+        }
     }
     if let Some(data) = entity.fields.get("recoveryData").and_then(Value::as_str) {
         request["originalAppearance"] = json!({"recoveryData": data});
