@@ -4,7 +4,9 @@
 //! place. It keeps its own set of digits, and all other signs stay. A run of
 //! digits is filled up when the model missed some digits of a clear number. A new
 //! number goes only where one line and one place in it are certain.
-use super::{is_digit, is_letter, numbers::Digit, overlap, Number, Read, Setting, CLEAR};
+use super::{
+    is_digit, is_inside, is_letter, numbers::Digit, overlap, Number, Read, Setting, CLEAR,
+};
 use crate::{BBox, BlockKind, Line, Orientation, StrongDirection, Word};
 use std::ops::Range;
 
@@ -81,7 +83,8 @@ pub(super) fn plan(number: &Number, reads: &[Read]) -> Option<Edit> {
             _ => number.certainty >= CLEAR,
         };
         // A comma may well stand between two new numbers.
-        return (!signs && sure && number.commas.is_empty()).then_some(Edit::Insert);
+        let one = number.whole && number.commas.is_empty();
+        return (!signs && sure && one).then_some(Edit::Insert);
     }
     let changes = if !signs && digits.len() < number.digits.len() {
         vec![fill(number, reads, digits)?]
@@ -153,17 +156,21 @@ fn change(number: &Number, reads: &[Read], old: Vec<Place>) -> Option<Vec<Change
 }
 
 /// The whole number for a run of digits in which the model missed some. Each
-/// digit of the run stands on a digit of its own.
+/// digit of the run stands on a digit of its own, and the others stand in the
+/// same cell.
 fn fill(number: &Number, reads: &[Read], old: Vec<Place>) -> Option<Change> {
     let clear = number.digits.iter().all(|d| d.certainty >= CLEAR);
     let apart = matches!(
         number.setting,
         Setting::Free | Setting::Enclosed | Setting::Slash
     );
-    if !clear || !apart || !number.commas.is_empty() {
+    if !clear || !apart || !number.whole || !number.commas.is_empty() {
         return None;
     }
     let (read, first) = *old.first()?;
+    if !is_inside(&number.bbox, &reads[read].block, number.height) {
+        return None;
+    }
     let signs = &reads[read].signs;
     let last = first + old.len() - 1;
     let whole = old.iter().copied().eq((first..=last).map(|j| (read, j)))
@@ -187,7 +194,10 @@ fn fill(number: &Number, reads: &[Read], old: Vec<Place>) -> Option<Change> {
             let away = |d: &Digit| (middle(&d.bbox) - middle(&bbox)).abs();
             away(a).total_cmp(&away(b))
         })?;
-        free.find(|d| d.bbox == nearest.bbox)?;
+        let own = free.find(|d| d.bbox == nearest.bbox)?;
+        if !stands_on(&bbox, own, number.height) {
+            return None;
+        }
     }
     Some(Change {
         read,
@@ -302,8 +312,17 @@ pub(super) fn insert(lines: &mut Vec<Line>, number: &Number, bbox: BBox) {
         b.left - bbox.right < 3 * height && bbox.left - b.right < 3 * height
     });
     if let Some(i) = near.next() {
-        // Two lines or cells fit, or the number stands between two lines.
-        if near.next().is_some() || 2 * shared(&lines[i].bbox, &bbox) <= height {
+        // Two lines or cells fit, the number stands between two lines, or the
+        // line is in another cell than the number.
+        let place = |b: &BBox| [b.left, b.top, b.right, b.bottom].map(f64::from);
+        if near.next().is_some()
+            || 2 * shared(&lines[i].bbox, &bbox) <= height
+            || !is_inside(
+                &place(&bbox),
+                &place(&lines[i].block_bbox),
+                f64::from(height),
+            )
+        {
             return;
         }
         let line = &mut lines[i];

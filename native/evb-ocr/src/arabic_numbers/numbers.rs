@@ -13,6 +13,9 @@ const SLASH: i32 = 11;
 const BRACKET: i32 = 12;
 /// A decimal or thousands comma between two digits.
 const COMMA: i32 = -1;
+/// Widest gap between two digits of one number, in digit heights. Digits with
+/// a wider gap may stand in two cells of a table.
+const WIDEST_GAP: f64 = 0.5;
 /// Shapes read before the next look at the Cancel button.
 const BATCH: usize = 256;
 
@@ -43,6 +46,8 @@ pub(super) struct Number {
     /// Height of a full digit.
     pub height: f64,
     pub setting: Setting,
+    /// The digits stand so close that they are surely one number.
+    pub whole: bool,
 }
 
 impl Number {
@@ -226,6 +231,9 @@ impl Reader<'_> {
         let near = self.neighbors(run, seed, last, side);
         let (at, gap) = nearest(&near)?;
         let next = self.ink.shapes[at];
+        if self.ink.has_rule_between(last, &next) {
+            return None;
+        }
         let (nw, nh) = (next.width(), next.height());
         let [left, top, right, bottom] = self.boxes[at];
         let [_, seed_top, _, seed_bottom] = seed.bbox.map(f64::from);
@@ -465,5 +473,8 @@ fn number(signs: &[Sign], h: f64, stops: [Option<End>; 2]) -> Option<Number> {
         bbox,
         height: h,
         setting,
+        whole: signs
+            .windows(2)
+            .all(|w| f64::from(w[1].shape.bbox[0] - w[0].shape.bbox[2]) <= WIDEST_GAP * h),
     })
 }

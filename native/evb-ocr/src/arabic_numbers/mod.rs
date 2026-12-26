@@ -48,6 +48,8 @@ struct Read {
     line: usize,
     word: usize,
     bbox: [f64; 4],
+    /// The block of text or table cell with this word.
+    block: [f64; 4],
     confidence: u8,
     signs: Vec<Seen>,
     arabic: usize,
@@ -83,6 +85,14 @@ fn arabic_letters(text: &str) -> usize {
 
 fn overlap(a: &[f64; 4], b: &[f64; 4], axis: usize) -> f64 {
     a[axis + 2].min(b[axis + 2]) - a[axis].max(b[axis])
+}
+
+/// Whether a number stands in a block. Its edge may cut a little of a digit.
+fn is_inside(number: &[f64; 4], block: &[f64; 4], height: f64) -> bool {
+    (0..2).all(|axis| {
+        number[axis] >= block[axis] - 0.3 * height
+            && number[axis + 2] <= block[axis + 2] + 0.3 * height
+    })
 }
 
 /// How sure it is that the page is in Arabic.
@@ -143,7 +153,7 @@ pub(crate) fn correct(
     if script.is_foreign() {
         return Ok(());
     }
-    let (gray, size) = shapes::reduce(&page, scale);
+    let (gray, size) = shapes::reduce(&page, scale, stop)?;
     let heights = |sure: bool| {
         numbers::median(
             reads
@@ -161,25 +171,33 @@ pub(crate) fn correct(
         })
         .map(|r| r.bbox)
         .collect();
-    stop.check()?;
-    let ink = shapes::Ink::new(network, &gray, size, (0.06 * letters).max(3.), 3. * letters);
+    let (low, high) = ((0.06 * letters).max(3.), 3. * letters);
+    let ink = shapes::Ink::new(network, &gray, size, low, high, stop)?;
     drop(gray);
-    let found = choose(numbers::find(&ink, letters, &sure, stop)?, &reads, &script);
-    apply(lines, &reads, &found, scale);
-    Ok(())
+    let numbers = numbers::find(&ink, letters, &sure, stop)?;
+    let found = choose(numbers, &reads, &script, stop)?;
+    apply(lines, &reads, &found, scale, stop)
 }
 
-fn apply(lines: &mut Vec<Line>, reads: &[Read], found: &[Found], scale: f64) {
+fn apply(
+    lines: &mut Vec<Line>,
+    reads: &[Read],
+    found: &[Found],
+    scale: f64,
+    stop: Stop<'_>,
+) -> Result<(), String> {
     let changes = found.iter().filter_map(|f| match &f.edit {
         Edit::Change(changes) => Some(changes),
         Edit::Insert => None,
     });
     edit::write(lines, reads, changes.flatten().collect(), scale);
     for Found { number, edit } in found {
+        stop.check()?;
         if *edit == Edit::Insert {
             edit::insert(lines, number, edit::on_page(&number.bbox, scale));
         }
     }
+    Ok(())
 }
 
 /// Where each sign stands in the text of its word. Direction marks belong to
@@ -234,6 +252,7 @@ fn read(lines: &[Line], reading: Reading, scale: f64) -> Read {
         line: reading.line,
         word: reading.word,
         bbox: place(word.bbox),
+        block: place(lines[reading.line].block_bbox),
         confidence: word.confidence,
         arabic: signs.iter().map(|s| arabic_letters(&s.text)).sum(),
         letters: signs.iter().filter(|s| is_letter(&s.text)).count(),
@@ -242,7 +261,12 @@ fn read(lines: &[Line], reading: Reading, scale: f64) -> Read {
 }
 
 /// The numbers that may go into the text.
-fn choose(mut numbers: Vec<Number>, reads: &[Read], script: &Script) -> Vec<Found> {
+fn choose(
+    mut numbers: Vec<Number>,
+    reads: &[Read],
+    script: &Script,
+    stop: Stop<'_>,
+) -> Result<Vec<Found>, String> {
     // A dot, a stroke and a circle are also Latin signs and marks. They count
     // only beside another clear digit on the page.
     let proven = numbers.iter().any(|n| {
@@ -251,7 +275,7 @@ fn choose(mut numbers: Vec<Number>, reads: &[Read], script: &Script) -> Vec<Foun
             && n.digits.iter().any(|d| !matches!(d.value, 0 | 1 | 5))
     });
     if !proven {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     // Of overlapping clear readings the longest wins.
     let rank = |n: &Number| {
@@ -269,6 +293,7 @@ fn choose(mut numbers: Vec<Number>, reads: &[Read], script: &Script) -> Vec<Foun
     });
     let mut found: Vec<Found> = Vec::new();
     for number in numbers {
+        stop.check()?;
         if !is_plausible(&number, script) {
             continue;
         }
@@ -284,7 +309,7 @@ fn choose(mut numbers: Vec<Number>, reads: &[Read], script: &Script) -> Vec<Foun
         };
         found.push(Found { number, edit });
     }
-    found
+    Ok(found)
 }
 
 fn is_plausible(number: &Number, script: &Script) -> bool {
@@ -347,11 +372,17 @@ mod tests {
             right,
             ..words[0].bbox
         };
+        // The block is wider than the words that were read.
+        let block_bbox = BBox {
+            left: left - 100,
+            right: right + 100,
+            ..bbox
+        };
         Line {
             kind: BlockKind::FlowingText,
             orientation: Orientation::PageUp,
             letter_height: 30.,
-            block_bbox: bbox,
+            block_bbox,
             paragraph_bbox: bbox,
             block,
             paragraph: block,
@@ -421,6 +452,7 @@ mod tests {
             bbox: place(bbox(left, top, text.chars().count())),
             height: 30.,
             setting: Setting::Free,
+            whole: true,
         }
     }
 
@@ -437,6 +469,10 @@ mod tests {
         lines.iter().map(line).collect::<Vec<_>>().join("\n")
     }
 
+    fn chosen(numbers: Vec<Number>, reads: &[Read], script: &Script) -> Vec<Found> {
+        choose(numbers, reads, script, Stop::default()).unwrap()
+    }
+
     /// The whole text of the page after the second reading.
     fn after(mut lines: Vec<Line>, mut numbers: Vec<Number>) -> String {
         // A number elsewhere on the page proves that it has such digits.
@@ -445,9 +481,9 @@ mod tests {
             .into_iter()
             .map(|r| read(&lines, r, 1.))
             .collect();
-        let mut found = choose(numbers, &reads, &ARABIC);
+        let mut found = chosen(numbers, &reads, &ARABIC);
         found.retain(|f| f.number.bbox[1] < 9000.);
-        apply(&mut lines, &reads, &found, 1.);
+        apply(&mut lines, &reads, &found, 1., Stop::default()).unwrap();
         text(&lines)
     }
 
@@ -648,8 +684,8 @@ mod tests {
             words: 7,
             share: 0.04,
         };
-        assert!(choose(vec![number("234", 0, 0)], &[], &french).is_empty());
-        assert_eq!(choose(vec![number("234", 0, 0)], &[], &ARABIC).len(), 1);
+        assert!(chosen(vec![number("234", 0, 0)], &[], &french).is_empty());
+        assert_eq!(chosen(vec![number("234", 0, 0)], &[], &ARABIC).len(), 1);
     }
 
     #[test]
@@ -658,7 +694,7 @@ mod tests {
             certainty: 0.999,
             ..number("82", 10, 0)
         };
-        let found = choose(vec![part, number("482", 0, 0)], &[], &ARABIC);
+        let found = chosen(vec![part, number("482", 0, 0)], &[], &ARABIC);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].number.digits.len(), 3);
     }
@@ -666,10 +702,10 @@ mod tests {
     #[test]
     fn circles_alone_are_no_digits() {
         let circles = || vec![number("5", 0, 0), number("15", 50, 0)];
-        assert!(choose(circles(), &[], &ARABIC).is_empty());
+        assert!(chosen(circles(), &[], &ARABIC).is_empty());
         let mut with_a_digit = circles();
         with_a_digit.push(number("34", 100, 0));
-        assert_eq!(choose(with_a_digit, &[], &ARABIC).len(), 3);
+        assert_eq!(chosen(with_a_digit, &[], &ARABIC).len(), 3);
     }
 
     /// From the index of a Persian history printed in 1910.
@@ -689,11 +725,89 @@ mod tests {
         (gray, size)
     }
 
+    fn inked(gray: &[u8], size: [usize; 2], stop: Stop<'_>) -> Result<shapes::Ink, String> {
+        shapes::Ink::new(ArabicDigits::shared().unwrap(), gray, size, 3., 120., stop)
+    }
+
+    #[test]
+    fn digits_of_two_cells_are_not_one_number() {
+        let (gray, size) = fixture();
+        let ink = inked(&gray, size, Stop::default()).unwrap();
+        let found = numbers::find(&ink, 40., &[], Stop::default()).unwrap();
+        let all = found.iter().flat_map(|n| &n.digits);
+        let digit = all
+            .filter(|d| d.value == 2)
+            .max_by(|a, b| a.certainty.total_cmp(&b.certainty));
+        let [l, t, r, b] = digit.unwrap().bbox.map(|v| v as usize);
+        let (w, h) = (r - l, b - t);
+        // The same digit twice with this gap, and a rule in the middle of it.
+        let read = |gap: usize, rule: bool| {
+            let mut page = vec![230u8; 300 * 200];
+            for (left, y) in [100, 100 + w + gap]
+                .into_iter()
+                .flat_map(|x| (0..h).map(move |y| (x, y)))
+            {
+                let from = (t + y) * size[0] + l;
+                page[(80 + y) * 300 + left..][..w].copy_from_slice(&gray[from..from + w]);
+            }
+            if rule {
+                for y in 5..195 {
+                    page[y * 300 + 100 + w + gap / 2..][..2].fill(20);
+                }
+            }
+            let ink = inked(&page, [300, 200], Stop::default()).unwrap();
+            let found = numbers::find(&ink, 40., &[], Stop::default()).unwrap();
+            let mut read: Vec<_> = found.iter().map(|n| (n.digits.len(), n.whole)).collect();
+            read.sort_unstable();
+            read
+        };
+        assert_eq!(read(h / 5, false), [(2, true)]);
+        assert_eq!(read(h * 3 / 4, false), [(2, false)]);
+        assert_eq!(read(h * 2 / 5, true), [(1, true), (1, true)]);
+    }
+
+    #[test]
+    fn a_number_of_another_cell_is_left_out() {
+        let cells = |old| {
+            let mut lines = vec![line(1, 100, &[(old, 200)]), line(2, 300, &[("ثان", 200)])];
+            // The cell ends with its text.
+            lines[0].block_bbox = lines[0].bbox;
+            lines
+        };
+        // The next cell on the right has a digit that the model missed.
+        assert_eq!(after(cells("١"), vec![number("12", 200, 100)]), "١\nثان");
+        assert_eq!(
+            after(cells("اول"), vec![number("12", 250, 100)]),
+            "اول\nثان"
+        );
+        // The digits stand far apart in one line.
+        let apart = |left| Number {
+            whole: false,
+            ..number("12", left, 100)
+        };
+        let row = |old| vec![line(1, 100, &[("كتاب", 400), (old, 200)])];
+        assert_eq!(after(row("١"), vec![apart(200)]), "كتاب ١");
+        assert_eq!(after(row("اول"), vec![apart(300)]), "كتاب اول");
+        // Each digit that was read changes in its own cell.
+        assert_eq!(after(row("١٧"), vec![apart(200)]), "كتاب ١٢");
+    }
+
+    #[test]
+    fn a_digit_away_from_the_number_is_not_filled_up() {
+        let mut far = number("123", 200, 100);
+        for (i, digit) in far.digits.iter_mut().enumerate() {
+            let left = [200., 210., 260.][i];
+            (digit.bbox[0], digit.bbox[2]) = (left, left + 10.);
+        }
+        far.bbox[2] = 270.;
+        let lines = vec![line(1, 100, &[("كتاب", 400), ("٣", 232)])];
+        assert_eq!(after(lines, vec![far]), "كتاب ٣");
+    }
+
     #[test]
     fn numbers_are_read_from_their_shapes() {
         let (gray, size) = fixture();
-        let network = ArabicDigits::shared().unwrap();
-        let ink = shapes::Ink::new(network, &gray, size, 3., 120.);
+        let ink = inked(&gray, size, Stop::default()).unwrap();
         let mut found = numbers::find(&ink, 40., &[], Stop::default()).unwrap();
         found.sort_by(|a, b| a.bbox[1].total_cmp(&b.bbox[1]));
         let texts: Vec<String> = found
@@ -712,10 +826,22 @@ mod tests {
     #[test]
     fn a_cancelled_job_ends_the_second_reading() {
         let (gray, size) = fixture();
-        let network = ArabicDigits::shared().unwrap();
-        let ink = shapes::Ink::new(network, &gray, size, 3., 120.);
+        let ink = inked(&gray, size, Stop::default()).unwrap();
         let cancelled = AtomicBool::new(true);
-        assert!(numbers::find(&ink, 40., &[], Stop(Some(&cancelled))).is_err());
+        let stop = Stop(Some(&cancelled));
+        let page = ImageRef::Gray {
+            width: size[0],
+            height: size[1],
+            data: &gray,
+        };
+        assert!(shapes::reduce(&page, 1., stop).is_err());
+        assert!(shapes::reduce(&page, 2., stop).is_err());
+        assert!(inked(&gray, size, stop).is_err());
+        assert!(numbers::find(&ink, 40., &[], stop).is_err());
+        let new = || vec![number("234", 0, 0)];
+        assert!(choose(new(), &[], &ARABIC, stop).is_err());
+        let found = chosen(new(), &[], &ARABIC);
+        assert!(apply(&mut Vec::new(), &[], &found, 1., stop).is_err());
     }
 
     #[test]
@@ -733,7 +859,7 @@ mod tests {
             height: 6,
             data: &data,
         };
-        let (small, size) = shapes::reduce(&page, 2.);
+        let (small, size) = shapes::reduce(&page, 2., Stop::default()).unwrap();
         assert_eq!(size, [2000, 3]);
         for row in small.chunks_exact(2000) {
             assert!(row[..1000].iter().all(|v| *v == 0) && row[1000..].iter().all(|v| *v == 200));

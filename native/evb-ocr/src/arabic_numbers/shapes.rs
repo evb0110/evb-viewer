@@ -1,10 +1,13 @@
 //! Connected ink shapes of a page and the windows the digit network sees.
+use super::Stop;
 use evb_ml::arabic_digits::{ArabicDigits, CLASSES, INPUT, WINDOW};
 
 /// Side of the square whose mean decides what is ink.
 const MEAN: usize = 51;
 /// Side of a window in digit heights.
 const SPAN: f64 = 2.8;
+/// Pixels of one shape between two looks at the Cancel button.
+const FILLED: usize = 1 << 16;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Shape {
@@ -89,14 +92,16 @@ fn running_sums(line: impl Fn(usize) -> u32, n: usize, mut put: impl FnMut(usize
     }
 }
 
-fn ink(gray: &[u8], width: usize, height: usize) -> Vec<bool> {
+fn ink(gray: &[u8], width: usize, height: usize, stop: Stop<'_>) -> Result<Vec<bool>, String> {
     let mut rows = vec![0u32; width * height];
     for (line, out) in gray.chunks_exact(width).zip(rows.chunks_exact_mut(width)) {
+        stop.check()?;
         running_sums(|x| u32::from(line[x]), width, |x, sum| out[x] = sum);
     }
     let mut dark = vec![false; width * height];
     let area = (MEAN * MEAN) as f64;
     for x in 0..width {
+        stop.check()?;
         running_sums(
             |y| rows[y * width + x],
             height,
@@ -106,24 +111,29 @@ fn ink(gray: &[u8], width: usize, height: usize) -> Vec<bool> {
             },
         );
     }
-    dark
+    Ok(dark)
 }
 
 impl Ink {
-    /// Shapes from `low` to `high` pixels large, numbered from the top.
+    /// Shapes from `low` to `high` pixels large, numbered from the top. Fails
+    /// only when the job was cancelled.
     pub fn new(
         network: &'static ArabicDigits,
         gray: &[u8],
         [width, height]: [usize; 2],
         low: f64,
         high: f64,
-    ) -> Self {
-        let dark = ink(gray, width, height);
+        stop: Stop<'_>,
+    ) -> Result<Self, String> {
+        let dark = ink(gray, width, height, stop)?;
         let mut labels = vec![0u32; width * height];
         let mut shapes = Vec::new();
         let mut stack = Vec::new();
         let mut count = 0;
         for start in 0..dark.len() {
+            if start % width == 0 {
+                stop.check()?;
+            }
             if !dark[start] || labels[start] != 0 {
                 continue;
             }
@@ -132,7 +142,12 @@ impl Ink {
             let mut bbox = [x, y, x + 1, y + 1];
             labels[start] = count;
             stack.push(start as u32);
+            let mut filled = 0;
             while let Some(i) = stack.pop() {
+                filled += 1;
+                if filled % FILLED == 0 {
+                    stop.check()?;
+                }
                 let (x, y) = (i as usize % width, i as usize / width);
                 let [bx, by] = [x as i32, y as i32];
                 bbox = [
@@ -158,14 +173,14 @@ impl Ink {
             }
         }
         let boxes: Vec<_> = shapes.iter().map(|s| s.bbox.map(f64::from)).collect();
-        Self {
+        Ok(Self {
             network,
             width,
             height,
             labels,
             shapes,
             rows: Rows::new(&boxes, high / 3.),
-        }
+        })
     }
 
     /// Indexes of the shapes that may touch the rows from `top` to `bottom`.
@@ -203,6 +218,23 @@ impl Ink {
         shrink(side, |x, y| label(x, y) != 0, page);
         shrink(side, |x, y| label(x, y) == shape.label, alone);
         window
+    }
+
+    /// Whether a vertical rule, as between two cells, separates two shapes.
+    pub fn has_rule_between(&self, a: &Shape, b: &Shape) -> bool {
+        let (left, right) = if a.bbox[0] <= b.bbox[0] {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let [from, to] = [left.bbox[2], right.bbox[0]].map(|v| v as usize);
+        let top = a.bbox[1].min(b.bbox[1]) as usize;
+        let bottom = a.bbox[3].max(b.bbox[3]) as usize;
+        let is_other = |label: u32| label != 0 && label != a.label && label != b.label;
+        let crossed = (top..bottom)
+            .filter(|y| (from..to).any(|x| is_other(self.labels[y * self.width + x])))
+            .count();
+        10 * crossed > 8 * (bottom - top)
     }
 
     /// How far the ends of a tall thin shape bend towards the number, in
@@ -280,17 +312,23 @@ pub(super) fn reduction([width, height]: [usize; 2], widest: usize, largest: usi
     (width as f64 / widest as f64).max(area).max(1.)
 }
 
-/// Makes a page `scale` times smaller by area average.
-pub(super) fn reduce(page: &impl Lines, scale: f64) -> (Vec<u8>, [usize; 2]) {
+/// Makes a page `scale` times smaller by area average. Fails only when the job
+/// was cancelled.
+pub(super) fn reduce(
+    page: &impl Lines,
+    scale: f64,
+    stop: Stop<'_>,
+) -> Result<(Vec<u8>, [usize; 2]), String> {
     let [width, height] = page.size();
     let mut line = Vec::with_capacity(width);
     if scale <= 1. {
         let mut out = Vec::with_capacity(width * height);
         for y in 0..height {
+            stop.check()?;
             page.line(y, &mut line);
             out.extend_from_slice(&line);
         }
-        return (out, [width, height]);
+        return Ok((out, [width, height]));
     }
     let [w, h] = [width, height].map(|n| ((n as f64 / scale).round() as usize).max(1));
     // Weights of the source samples in 1/256.
@@ -309,6 +347,7 @@ pub(super) fn reduce(page: &impl Lines, scale: f64) -> (Vec<u8>, [usize; 2]) {
     let mut row = vec![0u32; w];
     let mut out = Vec::with_capacity(w * h);
     for y in 0..h {
+        stop.check()?;
         let mut sums = vec![0u32; w];
         let mut total = 0;
         for (n, weight) in span(height, h, y) {
@@ -332,5 +371,5 @@ pub(super) fn reduce(page: &impl Lines, scale: f64) -> (Vec<u8>, [usize; 2]) {
                 .map(|sum| ((sum + total / 2) / total.max(1)) as u8),
         );
     }
-    (out, [w, h])
+    Ok((out, [w, h]))
 }
