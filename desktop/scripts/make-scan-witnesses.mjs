@@ -7,6 +7,7 @@
 import { registerHooks } from 'node:module';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const root = new URL('../../', import.meta.url);
 registerHooks({
@@ -25,7 +26,7 @@ const out = process.argv[2];
 if (!out) {
     throw new Error('usage: make-scan-witnesses.mjs DIR');
 }
-process.chdir(new URL('.', root).pathname);
+process.chdir(fileURLToPath(root));
 const { PDFDict, PDFDocument, PDFName, PDFNumber, StandardFonts } = await import('pdf-lib');
 const { createCanvas } = await import('@napi-rs/canvas');
 const { FIXTURE_SERIF_FONT_FAMILY } = await import('../../tests/helpers/fixtureFonts.ts');

@@ -2,30 +2,53 @@
 /**
  * Runs the native app's `#[ignore]` tests that need the real `evb-engine`.
  *
- *   node scripts/ci/run-desktop-engine-tests.mjs --program <test program> --tools <folder>... --work <empty folder>
+ *   node scripts/ci/run-desktop-engine-tests.mjs --program <test program> --tools <folder>... --fixtures <folder> --work <empty folder>
  *
  * The engine and its job launcher are copied beside the test program, where the
- * app looks for them. Every test runs in its own process with its own folders,
- * so one red test hides no other. A missing file, an empty list or a program
- * that ran no test is a failure: such a run proves nothing.
+ * app looks for them. Every ignored test runs, except the ones named below, so a
+ * new one needs no entry here and cannot be forgotten. Each has its own process,
+ * folders and copy of the fixtures (write-engine-test-fixtures.mjs), so one red
+ * test hides no other. A missing file, an empty list or a program that ran no
+ * test is a failure: such a run proves nothing.
  */
-import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { parseArgs } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 import { getCliErrorMessage } from '../lib/cli-error.mjs';
 
-/** The test modules of desktop/ that this lane runs. */
-export const ENGINE_TEST_MODULES = Object.freeze([
-    'pilot_edit::page_process_tests',
-    'pilot_edit::combine_process_tests',
-    'pilot_edit::protected_process_tests',
-    'viewport::reader::tests',
-    ...(process.platform === 'win32' ? ['assistant::process::tree_process_tests'] : []),
-]);
+const execFileAsync = promisify(execFile);
 
+/** Ignored tests that are not tests of the app against the engine, by exact name. */
+export const NOT_ENGINE_TESTS = Object.freeze({
+    'roundtrip::adapter': 'the child half of scripts/release/roundtrip',
+    'workspace::session::tests::recovery::the_first_window_after_a_crash_with_a_large_file': 'a measurement that needs 5 GB of disk',
+    'store::tests::foreign::measure_a_large_save': 'a measurement by hand',
+    'ocr::models::tests::pinned_models_download_from_evb_ocr_models': 'downloads every model',
+    'assistant::secrets::tests::system_credential_service_round_trip': 'writes to the credential service of the system',
+    'search::tests::worker_answers_windows_from_the_real_engine': 'a probe that prints answers for a named file',
+    'search::tests::probe_view_session_replies': 'a probe that prints answers for a named file',
+});
+
+/** The same, for tests that the Windows program does not have. */
+export const NOT_ENGINE_TESTS_OFF_WINDOWS = Object.freeze({
+    'application::instance::predecessor::posix::tests::waiting_viewer': 'the child half of the live owner test',
+    'ocr::models::tests::ocr_p10_repair_real_pinned_model_and_recognize_generated_pdf': 'needs a chosen engine, model and file',
+    'assistant::chat::tests::as5_spike_real_claude_cli': 'talks to a real assistant',
+});
+
+/** The same, for tests that only the Windows program has. */
+export const NOT_ENGINE_TESTS_ON_WINDOWS = Object.freeze({
+    'application::graphics::tests::processes::crash_child': 'the child half of the driver crash test',
+    'application::graphics::tests::processes::no_drawing_child': 'the child half of the driver message test',
+    'application::instance::tests::start_with_an_unusable_temporary_folder': 'the child half of the temporary folder test',
+    'probe::teardown::tests::drill_child': 'the child half of the driver drill',
+});
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
+const WORKERS = 2;
 const TEST_TIMEOUT_MS = 10 * 60 * 1000;
 const SHOWN_LINES = 40;
 /** How long a stop took, which is worth seeing in a green run too. */
@@ -37,12 +60,25 @@ export function readTestNames(listing) {
     return listing.split(/\r?\n/u).flatMap((line) => (line.endsWith(': test') ? [line.slice(0, -': test'.length)] : []));
 }
 
-/** Every module must still have tests, or a renamed one would drop out unseen. @param {string[]} names */
-export function assertEveryModuleHasTests(names) {
-    const empty = ENGINE_TEST_MODULES.filter((module) => !names.some((name) => name.startsWith(`${module}::`)));
-    if (empty.length > 0) {
-        throw new Error(`The test program has no engine tests in: ${empty.join(', ')}`);
+/**
+ * @param {string[]} names @param {Record<string, string>} excluded
+ * @returns {string[]}
+ */
+export function selectEngineTests(names, excluded) {
+    const gone = Object.keys(excluded).filter((name) => !names.includes(name));
+    if (gone.length > 0) {
+        throw new Error(`These tests are gone, so their exclusions must go too: ${gone.join(', ')}`);
     }
+    const selected = names.filter((name) => !Object.hasOwn(excluded, name));
+    if (selected.length === 0) {
+        throw new Error('The test program has no engine tests');
+    }
+    return selected;
+}
+
+/** @param {boolean} windows */
+export function exclusionsFor(windows) {
+    return { ...NOT_ENGINE_TESTS, ...(windows ? NOT_ENGINE_TESTS_ON_WINDOWS : NOT_ENGINE_TESTS_OFF_WINDOWS) };
 }
 
 /** @param {{status: number | null, stdout: string}} result */
@@ -56,9 +92,31 @@ function findFile(folder, name) {
     return found && path.join(found.parentPath, found.name);
 }
 
-/** @param {{program: string, tools: string[], work: string}} options */
-export function runEngineTests({ program, tools, work }) {
-    const suffix = process.platform === 'win32' ? '.exe' : '';
+/**
+ * @param {string} executable @param {string[]} args @param {NodeJS.ProcessEnv} env
+ * @returns {Promise<{status: number | null, stdout: string, output: string}>}
+ */
+async function execute(executable, args, env) {
+    try {
+        const { stdout, stderr } = await execFileAsync(executable, args, {
+            cwd: path.join(REPO_ROOT, 'desktop'),
+            env,
+            killSignal: 'SIGKILL',
+            maxBuffer: 256 * 1024 * 1024,
+            timeout: TEST_TIMEOUT_MS,
+        });
+        return { status: 0, stdout, output: `${stdout}\n${stderr}` };
+    } catch (error) {
+        const { code, stdout = '', stderr = '' } = /** @type {{code?: unknown, stdout?: string, stderr?: string}} */ (error);
+        const status = typeof code === 'number' ? code : null;
+        return { status, stdout, output: `${stdout}\n${stderr}\n${status === null ? getCliErrorMessage(error) : ''}` };
+    }
+}
+
+/** @param {{program: string, tools: string[], fixtures: string, work: string}} options */
+export async function runEngineTests({ program, tools, fixtures, work }) {
+    const windows = process.platform === 'win32';
+    const suffix = windows ? '.exe' : '';
     const bin = path.resolve(work, 'bin');
     mkdirSync(bin, { recursive: true });
     const executable = path.join(bin, `desktop-tests${suffix}`);
@@ -73,60 +131,87 @@ export function runEngineTests({ program, tools, work }) {
         copyFileSync(source, target);
         chmodSync(target, 0o755);
     }
-
-    const listing = spawnSync(executable, ['--ignored', '--list', ...ENGINE_TEST_MODULES], { encoding: 'utf8' });
-    if (listing.error || listing.status !== 0) {
-        throw new Error(`Cannot list the engine tests: ${listing.error?.message ?? listing.stderr}`);
-    }
-    const names = readTestNames(listing.stdout);
-    assertEveryModuleHasTests(names);
-
-    const failed = [];
-    for (const [index, name] of names.entries()) {
-        const root = path.resolve(work, String(index));
-        const documents = path.join(root, 'documents');
-        const store = path.join(root, 'store');
-        mkdirSync(documents, { recursive: true });
-        mkdirSync(store, { recursive: true });
-        const started = Date.now();
-        const result = spawnSync(executable, [name, '--exact', '--ignored', '--nocapture'], {
-            encoding: 'utf8',
-            env: { ...process.env, EVB_PAGES_CHECK_DIR: documents, EVB_NEXT_STORE_DIR: store, EVB_ALL_CUT_SAVES: '1' },
-            maxBuffer: 256 * 1024 * 1024,
-            timeout: TEST_TIMEOUT_MS,
-        });
-        const seconds = ((Date.now() - started) / 1000).toFixed(1);
-        const output = `${result.stdout}\n${result.stderr}${result.error ? `\n${result.error.message}` : ''}`;
-        writeFileSync(path.resolve(work, `${index}.log`), `${name}\n${output}`);
-        if (ranOneTest(result)) {
-            const measured = output.split(/\r?\n/u).filter((line) => MEASURED.test(line));
-            process.stdout.write(
-                [`ok ${name} (${seconds} s)`, ...measured.map((line) => `    ${line.slice(0, MEASURED_WIDTH)}`), ''].join('\n'),
-            );
-        } else {
-            failed.push(name);
-            process.stdout.write(`FAILED ${name} (${seconds} s)\n${output.trimEnd().split('\n').slice(-SHOWN_LINES).join('\n')}\n`);
+    for (const folder of ['ocr', 'scan']) {
+        if (!existsSync(path.join(fixtures, folder))) {
+            throw new Error(`The ${folder} fixtures are missing in ${fixtures}`);
         }
     }
+
+    const listing = await execute(executable, ['--ignored', '--list'], process.env);
+    if (listing.status !== 0) {
+        throw new Error(`Cannot list the engine tests: ${listing.output}`);
+    }
+    const names = selectEngineTests(readTestNames(listing.stdout), exclusionsFor(windows));
+
+    /** @type {string[]} */
+    const failed = [];
+    const queue = [...names.entries()];
+    const worker = async () => {
+        for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+            const [index, name] = next;
+            const root = path.resolve(work, String(index));
+            const folder = (/** @type {string} */ part) => path.join(root, part);
+            cpSync(fixtures, root, { recursive: true });
+            for (const part of ['pages', 'edits', 'store', 'temporary']) {
+                mkdirSync(folder(part));
+            }
+            const started = Date.now();
+            const result = await execute(executable, [name, '--exact', '--ignored', '--nocapture'], {
+                ...process.env,
+                EVB_PAGES_CHECK_DIR: folder('pages'),
+                PILOT_EDIT_DIR: folder('edits'),
+                EVB_NEXT_STORE_DIR: folder('store'),
+                EVB_OCR_CHECK_DIR: folder('ocr'),
+                EVB_SCAN_CHECK_DIR: folder('scan'),
+                EVB_ALL_CUT_SAVES: '1',
+                TMPDIR: folder('temporary'),
+                TEMP: folder('temporary'),
+                TMP: folder('temporary'),
+            });
+            const seconds = ((Date.now() - started) / 1000).toFixed(1);
+            writeFileSync(path.resolve(work, `${index}.log`), `${name}\n${result.output}`);
+            if (ranOneTest(result)) {
+                const measured = result.output.split(/\r?\n/u).filter((line) => MEASURED.test(line));
+                process.stdout.write(
+                    [`ok ${name} (${seconds} s)`, ...measured.map((line) => `    ${line.slice(0, MEASURED_WIDTH)}`), ''].join('\n'),
+                );
+            } else {
+                failed.push(name);
+                process.stdout.write(
+                    `FAILED ${name} (${seconds} s)\n${result.output.trimEnd().split('\n').slice(-SHOWN_LINES).join('\n')}\n`,
+                );
+            }
+            // Some tests write gigabytes. A file that a dead helper still holds does not matter here.
+            rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+        }
+    };
+    await Promise.all(Array.from({ length: WORKERS }, worker));
     process.stdout.write(`${names.length - failed.length} of ${names.length} engine tests passed\n`);
     if (failed.length > 0) {
         throw new Error(`Engine tests failed:\n${failed.join('\n')}`);
     }
 }
 
-function main() {
+async function main() {
     const { values } = parseArgs({
-        options: { program: { type: 'string' }, tools: { type: 'string', multiple: true }, work: { type: 'string' } },
+        options: {
+            program: { type: 'string' },
+            tools: { type: 'string', multiple: true },
+            fixtures: { type: 'string' },
+            work: { type: 'string' },
+        },
     });
-    if (!values.program || !values.tools || !values.work) {
-        throw new Error('Usage: run-desktop-engine-tests.mjs --program <test program> --tools <folder>... --work <empty folder>');
+    if (!values.program || !values.tools || !values.fixtures || !values.work) {
+        throw new Error(
+            'Usage: run-desktop-engine-tests.mjs --program <test program> --tools <folder>... --fixtures <folder> --work <empty folder>',
+        );
     }
-    runEngineTests({ program: values.program, tools: values.tools, work: values.work });
+    await runEngineTests({ program: values.program, tools: values.tools, fixtures: values.fixtures, work: values.work });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     try {
-        main();
+        await main();
     } catch (error) {
         process.stderr.write(`${getCliErrorMessage(error)}\n`);
         process.exitCode = 1;

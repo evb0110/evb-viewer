@@ -280,7 +280,9 @@ fn conversion_keeps_the_text_and_requires_the_granted_component_versions() {
     let lost = root.join("lost.pdf");
     let (_, text_lost) = saved(export(&damaged, &lost, Format::Pdf, &[1]));
     assert_eq!(text_lost, [1]);
-    assert_eq!(paths, std::slice::from_ref(&out));
+    // Windows gives the path back in its plain form, without the prefix of `canonicalize`.
+    let paths = paths.iter().map(|path| path.canonicalize().unwrap());
+    assert_eq!(paths.collect::<Vec<_>>(), std::slice::from_ref(&out));
     assert_eq!(engine::read_page_sizes(&out).unwrap().page_count, 2);
     let mut indirect = fixture_source(&root, "djvu/sources/indirect/index.djvu");
     let components = ["low-dpi.djvu", "high-dpi.djvu"].map(|name| {

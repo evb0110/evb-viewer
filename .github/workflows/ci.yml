@@ -902,12 +902,16 @@ jobs:
             !/landing/public/films/
           sparse-checkout-cone-mode: false
 
+      # The engine shard also stages the OCR models, which its recognition tests read.
       - name: Setup PDF oracle tools
         if: ${{ matrix.needs_pdf_tools }}
         uses: ./.github/actions/setup-ci-env
         with:
-          setup-node: 'false'
-          install-dependencies: 'false'
+          node-version: ${{ env.NODE_VERSION }}
+          setup-node: ${{ matrix.shard == 'engine' }}
+          install-dependencies: ${{ matrix.shard == 'engine' }}
+          skip-install-scripts: 'true'
+          stage-tessdata: ${{ matrix.shard == 'engine' }}
           ubuntu-package-group: pdf
 
       - name: Install Rust lint components
@@ -1361,6 +1365,19 @@ jobs:
             EVB_APP_VERSION=0.1.699 cargo test --locked --offline --target "$TARGET" -p evb-updater --features fixture --no-fail-fast --test windows_handoff -- real_selector_rechecks_the_build_version_and_independent_rest_digest || failed=1
           fi
           exit "$failed"
+
+      # The patched GPUI crates are outside the workspace, so --workspace never
+      # runs their tests. evb-desktop is named for its features and has no library.
+      # They also run after a red test above, so neither hides the other.
+      - name: Tests of the patched GPUI platform
+        if: ${{ !cancelled() && (matrix.mode == 'tests' || matrix.mode == 'full') }}
+        run: |
+          case "$TARGET" in
+            *-linux-*) crates=(-p gpui_platform_linux) ;;
+            *-darwin) crates=(-p gpui_platform_macos) ;;
+            *) crates=(-p gpui_platform_windows -p gpui_renderer_d3d11) ;;
+          esac
+          cargo test --locked --offline --target "$TARGET" -p evb-desktop "${crates[@]}" --lib --no-fail-fast
 
       - name: Find the test program for the engine tests
         if: ${{ !cancelled() && needs.changed_areas.outputs.complete_set == 'true' && (matrix.mode == 'tests' || matrix.mode == 'full') && runner.os != 'macOS' }}
@@ -1960,12 +1977,15 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           skip-install-scripts: 'true'
           runtime-data-cache: 'false'
+          stage-tessdata: 'true'
           ubuntu-package-group: ${{ runner.os == 'Linux' && 'desktop-engine' || '' }}
 
       - name: Install the PDF and DjVu tools on Windows
         if: ${{ runner.os == 'Windows' }}
         run: |
           choco install qpdf poppler djvu-libre -y --no-progress
+          # Git Bash has another pdftotext, without -bbox, and looks there first.
+          echo "PDF_TOOLS=$(dirname "$(find "$(cygpath "$ChocolateyInstall")/lib/poppler" -name pdftotext.exe -print -quit)")" >> "$GITHUB_ENV"
           djvu="$(find '/c/Program Files (x86)/DjVuLibre' '/c/Program Files/DjVuLibre' -iname 'c44.exe' -print -quit 2>/dev/null || true)"
           [ -z "$djvu" ] || cygpath -w "$(dirname "$djvu")" >> "$GITHUB_PATH"
 
@@ -2027,6 +2047,16 @@ jobs:
           cache-directories: .tmp/cargo-wrapper-flags
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Enable lld-link on Windows
+        if: ${{ runner.os == 'Windows' }}
+        run: |
+          if ! command -v lld-link >/dev/null 2>&1 && [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+            echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
+          fi
+          if command -v lld-link >/dev/null 2>&1 || [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+          fi
+
       # Checks the tools against the sources, and builds only what neither gave.
       - name: Verify native tools
         env:
@@ -2044,12 +2074,17 @@ jobs:
             .tmp/evb-engine
           key: ${{ steps.windows_tools_cache.outputs.cache-primary-key }}
 
+      - name: Set up the fixture codec for the scan pages
+        uses: ./.github/actions/setup-fixture-codec
+
       - name: Engine tests
-        run: >-
-          node scripts/ci/run-desktop-engine-tests.mjs
-          --program "$RUNNER_TEMP/test-program/desktop-tests"
-          --tools .tmp/evb-engine --tools .tmp/windows-job-launcher
-          --work "$RUNNER_TEMP/engine-tests"
+        run: |
+          [ -z "${PDF_TOOLS:-}" ] || export PATH="$PDF_TOOLS:$PATH"
+          node scripts/ci/write-engine-test-fixtures.mjs --out "$RUNNER_TEMP/engine-fixtures" --tessdata resources/tesseract/tessdata
+          node scripts/ci/run-desktop-engine-tests.mjs \
+            --program "$RUNNER_TEMP/test-program/desktop-tests" \
+            --tools .tmp/evb-engine --tools .tmp/windows-job-launcher \
+            --fixtures "$RUNNER_TEMP/engine-fixtures" --work "$RUNNER_TEMP/engine-tests"
 
       - name: Upload the logs of a red run
         if: ${{ failure() }}
