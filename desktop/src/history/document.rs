@@ -143,6 +143,10 @@ impl DocumentHistory {
         &self.annotations
     }
 
+    pub fn set_locked_reply_refs(&mut self, refs: BTreeSet<String>) {
+        self.annotations.set_locked_reply_refs(refs);
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -657,7 +661,7 @@ impl DocumentHistory {
 fn unreadable_page_warnings_follow_move_removal_undo_and_redo() {
     use crate::pilot_edit::kinds::blank_inventory;
     let mut history = DocumentHistory::default();
-    let mut initial = blank_inventory(3).1;
+    let mut initial = blank_inventory(3).2;
     initial.unreadable_pages.push(1);
     initial.complete = false;
     history.inventory = Some(initial.clone());
@@ -684,7 +688,7 @@ fn unreadable_page_warnings_follow_move_removal_undo_and_redo() {
             &[],
         )
         .unwrap();
-    history.inventory = Some(blank_inventory(2).1);
+    history.inventory = Some(blank_inventory(2).2);
     assert!(history.undo());
     assert_eq!(history.inventory.as_ref(), Some(&moved));
     assert!(history.undo());

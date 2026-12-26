@@ -200,7 +200,7 @@ pub struct ViewState {
     view_mode: ViewMode,
     anchor: Option<Anchor>,
     history: History,
-    sidebar: Option<(bool, String, usize, Panel)>,
+    sidebar: Option<(bool, String, usize, Panel, super::search_all::SearchScope)>,
     /// A split or transfer keeps the submitted search separate from unsubmitted field edits.
     search: Option<super::find::Repeat>,
     /// The scan cleanup workspace stands in for the pages (`surfaceMode: 'scan-cleanup'`).
@@ -413,11 +413,21 @@ pub(super) struct Sidebar {
     pub marked_words: super::marked_words::MarkedWords,
     /// Scroll state for the outer Annotations panel container when short windows overflow.
     pub annotations_scroll: gpui::ScrollHandle,
+    /// Persisted focus targets for the Annotations header `"…"` menu trigger and mode chips.
+    pub annotations_more: gpui::FocusHandle,
+    pub keep_tool_chip: gpui::FocusHandle,
+    pub pen_tablet_chip: gpui::FocusHandle,
     pub query: Option<Entity<Field>>,
     pub text: String,
     pub selected: usize,
     /// The search the query last ran, and its results (M16).
     pub found: Option<super::find::Found>,
+    /// Whether Search runs on this document or across all open documents.
+    pub search_scope: super::search_all::SearchScope,
+    /// Keeps this viewer notified while viewing the shared all-documents search.
+    pub all_search_obs: Option<Subscription>,
+    /// Current all-documents hit still has to be scrolled into view on this page.
+    pub all_reveal: bool,
     pub focuses: super::find::Focuses,
     /// The Bookmarks tab's selection, collapsed entries and rename (M18).
     pub outline: super::bookmarks::Outline,
@@ -430,7 +440,7 @@ pub(super) struct Sidebar {
 }
 
 impl Sidebar {
-    fn new(open: bool, text: String, selected: usize, cx: &mut gpui::App) -> Self {
+    pub(super) fn new(open: bool, text: String, selected: usize, cx: &mut gpui::App) -> Self {
         Self {
             open,
             panel: Panel::Pages,
@@ -438,10 +448,16 @@ impl Sidebar {
             notes: None,
             marked_words: Default::default(),
             annotations_scroll: gpui::ScrollHandle::new(),
+            annotations_more: cx.focus_handle().tab_stop(true),
+            keep_tool_chip: cx.focus_handle().tab_stop(true),
+            pen_tablet_chip: cx.focus_handle().tab_stop(true),
             query: None,
             text,
             selected,
             found: None,
+            search_scope: super::search_all::SearchScope::Current,
+            all_search_obs: None,
+            all_reveal: false,
             focuses: super::find::Focuses::new(cx),
             outline: Default::default(),
             numbering_open: false,
@@ -462,6 +478,7 @@ struct ColdTab {
     title: String,
     is_djvu: bool,
     zoom_scale: f64,
+    search_source: Option<crate::search::Source>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -478,6 +495,8 @@ impl Default for SashKey {
 #[derive(Default)]
 pub(super) struct Tab {
     pub id: String,
+    pub(super) viewer_id: Option<gpui::EntityId>,
+    pub(super) pending_all_jump: Option<super::search_all::PendingAllJump>,
     pub(super) sash_key: SashKey,
     shared: Option<Entity<SharedDocument>>,
     from_disk: bool,
@@ -599,6 +618,7 @@ impl Viewer {
             tool,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
+        viewer.tab.viewer_id = Some(cx.entity_id());
         viewer.export.outcome = export_outcome;
         viewer.tab.holders = holders;
         viewer.tab.lost_work = lost_work;
@@ -621,6 +641,7 @@ impl Viewer {
                 }),
                 is_djvu: checkpoint.is_djvu,
                 zoom_scale: checkpoint.zoom.unwrap_or(1.0),
+                search_source: None,
             });
             viewer.tab.restoring = Some(checkpoint);
             viewer.tab.from_disk = from_disk;
@@ -769,6 +790,17 @@ impl Viewer {
             .document
             .as_ref()
             .is_some_and(|doc| matches!(doc.source, super::Source::Djvu(_)));
+        let search_source = self.document.as_ref().map(|doc| match &doc.source {
+            super::Source::Pdf(_) => crate::search::Source::Pdf {
+                grant: doc.grant.clone(),
+                pages: doc.pages.len() as u32,
+            },
+            super::Source::Djvu(djvu) => crate::search::Source::Djvu {
+                grant: doc.grant.clone(),
+                components: djvu.components.clone(),
+                revision: doc.revision.to_string(),
+            },
+        });
         let zoom_scale = self.scale(self.viewport);
         let title = self.title(cx);
         let selection = std::mem::take(&mut self.rail.selection);
@@ -781,9 +813,16 @@ impl Viewer {
             title,
             is_djvu,
             zoom_scale,
+            search_source,
         });
         let page = self.page;
+        if let Some(found) = self.found_mut() {
+            found.visuals = Default::default();
+        }
         self.close_session_cold(cx);
+        if let Some(shared) = self.shared().cloned() {
+            super::search_all::AllSearch::on_evicted(shared, cx);
+        }
         self.record(json!({"event": "tab-released-cold", "page": page, "zoom": zoom_scale}));
         true
     }
@@ -806,6 +845,24 @@ impl Viewer {
         self.record(json!({"event": "tab-resumed-cold", "page": page, "zoom": zoom}));
         self.start_open(cold.path, cx);
         true
+    }
+
+    pub(super) fn cold_search_info(&self) -> Option<super::search_all::ColdSearchInfo> {
+        if self.has_password_dialog() {
+            return None;
+        }
+        let cold = self.tab.cold.as_ref()?;
+        let source = cold.search_source.as_ref()?.clone();
+        let revision = cold
+            .revision
+            .as_deref()
+            .filter(|rev| !rev.is_empty())?
+            .to_owned();
+        Some(super::search_all::ColdSearchInfo {
+            title: cold.title.clone(),
+            source,
+            revision,
+        })
     }
 
     /// The document this tab shows or is opening: a checkpoint names it before the view has opened.
@@ -1004,7 +1061,7 @@ impl Viewer {
                 .tab
                 .sidebar
                 .as_ref()
-                .map(|s| (s.open, s.text.clone(), s.selected, s.panel)),
+                .map(|s| (s.open, s.text.clone(), s.selected, s.panel, s.search_scope)),
             search: None,
             scan: self.scan_open(),
         }
@@ -1272,9 +1329,27 @@ impl Viewer {
         // Another program changed the file while this tab was cold. The annotations and the undo
         // history of the old version do not fit the new pages, so the file opens as a new document.
         let replaced = slept_at.is_some_and(|revision| revision != document.revision);
+        let mut replaced_all_key = None;
         if replaced {
+            let old_key = self.doc_key(cx);
+            let old_shared = self.owner().cloned();
             let history = std::mem::take(&mut self.tab.history);
             self.detach(false, cx);
+            if let Some(old_key) = old_key {
+                let last_view = old_shared
+                    .as_ref()
+                    .is_none_or(|shared| shared.read(cx).views() == 0);
+                if last_view {
+                    replaced_all_key = Some(old_key);
+                } else {
+                    super::search_all::AllSearch::on_viewer_closed(
+                        old_key,
+                        cx.entity_id(),
+                        false,
+                        cx,
+                    );
+                }
+            }
             self.tab.history = history;
             self.reset_editor(cx);
             self.rail.selection = Default::default();
@@ -1362,7 +1437,7 @@ impl Viewer {
             if view.scan {
                 self.scan_restore(cx);
             }
-            if let Some((open, text, selected, panel)) = view.sidebar {
+            if let Some((open, text, selected, panel, scope)) = view.sidebar {
                 match &mut self.tab.sidebar {
                     // A reopen keeps the sidebar as it is now, with its focus handles, so the page
                     // list or the results list keeps the keyboard (M18). Results named the old
@@ -1374,16 +1449,21 @@ impl Viewer {
                         sidebar.text = text;
                         sidebar.selected = selected;
                         sidebar.panel = panel;
+                        sidebar.search_scope = scope;
                         self.resume_search(cx);
                     }
                     None => {
                         let mut sidebar = Sidebar::new(open, text, selected, cx);
                         sidebar.panel = panel;
+                        sidebar.search_scope = scope;
                         self.tab.sidebar = Some(sidebar);
                         if let Some(search) = view.search {
                             self.repeat_search(search, cx);
                         }
                     }
+                }
+                if self.in_all_search() {
+                    self.ensure_all_search_observed(cx);
                 }
             }
         } else if self.is_whiteboard(cx) {
@@ -1391,6 +1471,12 @@ impl Viewer {
             // a fresh portrait A4 whiteboard opens showing the whole page (`FitHeight`
             // on desktop viewports) instead of zooming in to Fit Width (~307%).
             self.zoom = whiteboard_initial_zoom(self.zoom, self.viewport);
+        }
+        let all_search_changed = self.notify_all_search_document_ready(replaced_all_key, cx);
+        if all_search_changed {
+            self.tab.pending_all_jump = None;
+        } else if let Some(pending) = self.tab.pending_all_jump.take() {
+            self.apply_pending_all_jump(pending, cx);
         }
         if let Some(note) = self.tab.pending_note.take() {
             self.editor.restore_note(note, cx);
@@ -1425,6 +1511,7 @@ impl Viewer {
 
     /// The view's open failed. A tab that was moving or restoring answers its window.
     pub(super) fn open_failed(&mut self, cx: &mut Context<Self>) {
+        self.tab.pending_all_jump = None;
         self.tab.pending_view = None;
         let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
         if !self.tab.settled {
@@ -1511,6 +1598,7 @@ impl Viewer {
                 self.tab.generation = generation;
                 cold.path = path;
                 cold.revision = None;
+                cold.search_source = None;
                 let append = Self::whiteboard_append_anchor(
                     self.tab.whiteboard_append.take(),
                     generation,
@@ -1529,11 +1617,14 @@ impl Viewer {
                 if let Some(anchor) = append {
                     cold.view.go_to(anchor);
                 }
+                self.invalidate_all_search_entry(cx);
             } else if self.retained_output() {
                 self.tab.generation = generation;
                 self.tab.reopening = true;
+                self.invalidate_all_search_entry(cx);
                 self.start_open(path, cx);
             } else {
+                self.invalidate_all_search_entry(cx);
                 self.reopen(path, generation, moved, cx);
             }
             self.refresh_review(cx);
@@ -1748,7 +1839,6 @@ impl Viewer {
 
     /// The tab closes for good: the view lets its document go, remembering where the reader left it.
     pub fn release(&mut self, cx: &mut Context<Self>) {
-        self.tab.cold = None;
         self.remember(cx);
         self.close(cx);
     }
@@ -1756,7 +1846,6 @@ impl Viewer {
     /// Release after confirming every discard in the close request. A
     /// transfer uses release() instead and retains this tab's draft.
     pub fn close_confirmed(&mut self, cx: &mut Context<Self>) {
-        self.tab.cold = None;
         self.remember(cx);
         // The last view also confirmed discarding the current review draft. PDF Save cannot write it.
         let discard = self.unsaved(cx)
@@ -1777,6 +1866,7 @@ impl Viewer {
 
     /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.
     pub(super) fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
+        self.tab.cold = None;
         self.tab.whiteboard_append = None;
         self.tab.changed_places = None;
         self.controls.mark_menu_stale();
@@ -1921,16 +2011,7 @@ impl Viewer {
             return;
         };
         self.wheel.fence();
-        self.hold_for_jump(target.page);
-        self.page = target.page;
-        let geometry = self.layout(self.viewport, self.scale_factor);
-        let anchor = Anchor {
-            page: self.geometry_page(target.page),
-            ..target
-        };
-        self.scroll = geometry.scroll_for_anchor(&anchor, None);
-        self.geometry = Some(geometry);
-        self.rested = false;
+        self.position_anchor(target);
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
             "pageY": target.page_y_fraction}),
@@ -2088,8 +2169,30 @@ impl Viewer {
     }
 
     pub(super) fn cancel_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .tab
+            .sidebar
+            .as_ref()
+            .is_some_and(|s| s.open && s.panel == Panel::Search)
+        {
+            return;
+        }
         if self.cancel_search_run(cx) {
             return;
+        }
+        if self.in_all_search() {
+            self.leave_all_search(cx);
+        }
+        let closed = self.tab.sidebar.as_mut().map(|sidebar| {
+            sidebar.open = false;
+            (sidebar.panel, sidebar.text.clone(), sidebar.selected)
+        });
+        self.run_search("", cx);
+        if let Some((panel, query, selected)) = closed {
+            let line = json!({"event": "sidebar", "open": false, "panel": format!("{panel:?}"),
+                "query": query, "selected": selected, "page": self.page});
+            self.record(line);
+            self.search_visibility_changed(cx);
         }
         window.focus(&self.focus, cx);
         cx.notify();
@@ -2229,10 +2332,13 @@ impl Viewer {
                 .child(
                     div()
                         .id("sidebar-number-pages-toggle")
+                        .debug_selector(|| "sidebar-number-pages-toggle".into())
                         .role(Role::Button)
                         .aria_label(strings.text("pageNumbering.numberPages").to_owned())
+                        .aria_expanded(open)
                         .keyboard_control(theme)
                         .flex()
+                        .flex_none()
                         .items_center()
                         .justify_between()
                         .gap_1p5()
@@ -2273,39 +2379,23 @@ impl Viewer {
                                 .text_color(theme.muted),
                         ),
                 )
-                // Only the fields scroll, and only in a window too low for them: Apply
-                // and the opening page stay in sight.
-                .when_some(inline_form, |d, form| {
-                    d.child(
-                        div()
-                            .relative()
-                            .flex()
-                            .flex_col()
-                            .min_h_0()
-                            .child(
-                                crate::ui::focus_ring_scroll_y("sidebar-number-pages-body", scale)
-                                    .debug_selector(|| "sidebar-number-pages-body".into())
-                                    .pt(crate::ui::focus_ring_bleed(scale))
-                                    .track_scroll(&scroll)
-                                    .child(
-                                        div()
-                                            .debug_selector(|| "sidebar-number-pages-form".into())
-                                            .child(form),
-                                    ),
-                            )
-                            .child(scroll_hint(scroll.clone(), theme.muted)),
-                    )
-                })
-                .children(apply.map(|apply| div().flex().flex_none().px_1().child(apply)))
+                // Opening Page applies immediately on Enter/blur, so it sits above the
+                // numbering section; only the numbering fields scroll on a short window,
+                // keeping Opening Page and Apply numbering in sight, with Apply numbering
+                // directly below its fields.
                 .when(open, |d| {
+                    let has_numbering = inline_form.is_some();
                     d.child(
                         div()
+                            .debug_selector(|| "sidebar-opening-page-row".into())
                             .flex()
                             .flex_col()
+                            .flex_none()
                             .gap_1()
-                            .pt_1()
-                            .border_t_1()
-                            .border_color(theme.border)
+                            .px_1()
+                            .when(has_numbering, |d| {
+                                d.pb_1p5().border_b_1().border_color(theme.border)
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -2358,11 +2448,31 @@ impl Viewer {
                                     cx,
                                 )
                                 .compact()
-                            }))
-                            .flex_none()
-                            .px_1(),
+                            })),
                     )
                 })
+                .when_some(inline_form, |d, form| {
+                    d.child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .min_h_0()
+                            .child(
+                                crate::ui::focus_ring_scroll_y("sidebar-number-pages-body", scale)
+                                    .debug_selector(|| "sidebar-number-pages-body".into())
+                                    .pt(crate::ui::focus_ring_bleed(scale))
+                                    .track_scroll(&scroll)
+                                    .child(
+                                        div()
+                                            .debug_selector(|| "sidebar-number-pages-form".into())
+                                            .child(form),
+                                    ),
+                            )
+                            .child(scroll_hint(scroll.clone(), theme.muted)),
+                    )
+                })
+                .children(apply.map(|apply| div().flex().flex_none().px_1().child(apply)))
                 .into_any_element(),
         )
     }

@@ -281,6 +281,18 @@ impl Viewer {
         (!visible.is_empty()).then_some(visible)
     }
 
+    pub(in crate::viewport) fn cancel_crop_drag(&mut self) {
+        if let Some((_, crop)) = self.crop_dialog()
+            && !crop.geometry_read.is_waiting()
+            && matches!(
+                &crop.stage,
+                Stage::Select(Capture::Select { start: Some(_), .. })
+            )
+        {
+            crop.stage = Stage::start();
+        }
+    }
+
     fn crop_down(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let Some((page, _)) = self
             .document
@@ -755,6 +767,86 @@ mod tests {
                 assert!((width / height - 2.0).abs() < 0.01, "{page} {turned}");
             });
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn crop_blur_abandons_only_the_held_rectangle(cx: &mut gpui::TestAppContext) {
+        use crate::shell::{
+            catalog::Command,
+            commands::{Action, Origin},
+        };
+        use gpui::{Modifiers, MouseButton::Left};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("crop-blur", cx);
+        let page = view.update_in(cx, |viewer, window, cx| {
+            let target = viewer.document.as_ref().map(|doc| doc.id);
+            viewer.dispatch(
+                Action::Reader(Command::Crop),
+                Origin::Keyboard,
+                target,
+                window,
+                cx,
+            );
+            viewer.crop_bounds(1).unwrap()
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let start = page.origin + point(px(16.), px(16.));
+        let end = page.origin + point(px(96.), px(116.));
+        let leave = |cx: &mut gpui::VisualTestContext| {
+            cx.deactivate_window();
+            cx.update(|window, _| {
+                assert!(!window.is_window_active());
+                window.activate_window();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        cx.simulate_mouse_down(start, Left, Modifiers::none());
+        cx.simulate_mouse_move(end, Left, Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("crop-live-dimensions").is_some());
+        leave(cx);
+        assert!(cx.debug_bounds("crop-live-dimensions").is_none());
+        assert!(cx.debug_bounds("crop-hint").is_some());
+        cx.simulate_mouse_up(end, Left, Modifiers::none());
+        let gutter = point(page.left() - px(3.), end.y);
+        cx.simulate_mouse_down(gutter, Left, Modifiers::none());
+        cx.simulate_mouse_up(end, Left, Modifiers::none());
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("crop-live-dimensions").is_some(),
+            "arrows work again"
+        );
+        leave(cx);
+        assert!(
+            cx.debug_bounds("crop-live-dimensions").is_some(),
+            "keyboard choice stays"
+        );
+
+        // Deliver the release and loss of activation in one turn, before the
+        // background geometry read can answer.
+        cx.simulate_mouse_down(start, Left, Modifiers::none());
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.crop_up(
+                &MouseUpEvent {
+                    position: end,
+                    button: Left,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            viewer.cancel_pointer(cx);
+            let (_, crop) = viewer.crop_dialog().unwrap();
+            assert!(crop.geometry_read.is_waiting());
+            let Stage::Select(selection) = &crop.stage else {
+                panic!("waiting for geometry")
+            };
+            assert_eq!(selection.area(), Some(Bounds::from_corners(start, end)));
+            viewer.dismiss(window, cx);
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
