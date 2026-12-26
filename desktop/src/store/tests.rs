@@ -3649,6 +3649,7 @@ fn a_second_step_on_a_file_is_refused_when_the_first_does_not_end() {
 }
 
 /// A document of another profile, with an edit of its own.
+#[cfg(unix)]
 fn elsewhere(store: &Store, id: &str, file: &Path) -> DocumentDirectory {
     let name = file.file_name().unwrap().to_string_lossy();
     let init = Init::Destination(file);
