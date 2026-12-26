@@ -1219,7 +1219,7 @@ impl<I> Tiles<I> {
 
     /// The next visible viewport tile request to send, if the policy allows one more in flight.
     pub fn next_visible_request(&mut self, generation: u64, ledger: &Ledger) -> Option<TileKey> {
-        if self.in_flight.len() >= ledger.policy().in_flight {
+        if self.dispatched_wanted() >= ledger.policy().in_flight {
             return None;
         }
         let key = self.plan[..self.viewport_plan_len]
@@ -1381,17 +1381,26 @@ impl<I> Tiles<I> {
     }
 
     /// The next offscreen read-ahead viewport tile request to send, if the policy allows one more in flight.
-    pub fn next_ahead_request(&mut self, generation: u64, ledger: &Ledger) -> Option<TileKey> {
-        if self.base_pending() || self.in_flight.len() >= ledger.policy().in_flight {
+    /// The next read-ahead tile on a page `on_row` takes. In paged mode the caller decides
+    /// whether it goes before the underlay.
+    pub fn next_ahead_request(
+        &mut self,
+        generation: u64,
+        ledger: &Ledger,
+        on_row: impl Fn(u32) -> bool,
+    ) -> Option<TileKey> {
+        if self.in_flight.len() >= ledger.policy().in_flight {
             return None;
         }
         let key = self
             .ahead
             .iter()
             .find(|key| {
-                self.entries
-                    .get(*key)
-                    .is_some_and(|entry| matches!(entry.state, State::Reserved))
+                on_row(key.page)
+                    && self
+                        .entries
+                        .get(*key)
+                        .is_some_and(|entry| matches!(entry.state, State::Reserved))
             })?
             .clone();
         self.entries.get_mut(&key).expect("found").state = State::Decoding;
@@ -1404,8 +1413,11 @@ impl<I> Tiles<I> {
     /// Viewport tiles (visible, then read-ahead) stay isolated from the thumbnail lane.
     #[cfg(test)]
     pub fn next_request(&mut self, generation: u64, ledger: &Ledger) -> Option<TileKey> {
-        self.next_visible_request(generation, ledger)
-            .or_else(|| self.next_ahead_request(generation, ledger))
+        self.next_visible_request(generation, ledger).or_else(|| {
+            (!self.base_pending())
+                .then(|| self.next_ahead_request(generation, ledger, |_| true))
+                .flatten()
+        })
     }
 
     /// The next of the `priority` thumbnails, ahead of full-res viewport tiles.
@@ -2736,6 +2748,15 @@ impl<I> Tiles<I> {
                 .count()
     }
 
+    /// Requests in flight for tiles still wanted. Abandoned ones keep their memory until
+    /// answered, but never a place that the page in view needs.
+    pub fn dispatched_wanted(&self) -> usize {
+        self.in_flight
+            .iter()
+            .filter(|(key, _)| self.still_wanted(key))
+            .count()
+    }
+
     pub fn in_flight_len(&self) -> usize {
         self.in_flight.len()
     }
@@ -2846,6 +2867,34 @@ impl<I> Tiles<I> {
 mod tests {
     use super::*;
     use crate::ledger::Policy;
+
+    /// A tile abandoned in flight keeps its memory until it is answered, but
+    /// the page that replaced it still gets its place at once.
+    #[test]
+    fn an_abandoned_tile_in_flight_never_takes_the_place_of_the_page_in_view() {
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: 8 << 20,
+            gpu_bytes: 8 << 20,
+            in_flight: 1,
+            ..Policy::CONSTRAINED
+        });
+        let key = |page| TileKey {
+            document: 1,
+            revision: "r".into(),
+            appearance: 0,
+            page,
+            rotation: 0,
+            scale: 1.0f64.to_bits(),
+            raster: (512, 512),
+            rect: [0, 0, 512, 512],
+        };
+        let mut tiles = Tiles::<u32>::default();
+        tiles.plan(vec![key(1)], &mut ledger);
+        assert_eq!(tiles.next_visible_request(5, &ledger), Some(key(1)));
+        tiles.plan(vec![key(2)], &mut ledger);
+        assert_eq!(tiles.next_visible_request(6, &ledger), Some(key(2)));
+        assert_eq!(tiles.pending(5), Some(&key(1)), "still owed an answer");
+    }
 
     const PADDED_512_BYTES: u64 = 514 * 514 * 4;
 
@@ -4431,7 +4480,7 @@ mod tests {
         assert_eq!(tiles.missing(), 0);
         assert_eq!(tiles.next_visible_request(3, &ledger), None);
         // After text settles, next_ahead_request dispatches offscreen page 2.
-        assert_eq!(tiles.next_ahead_request(4, &ledger), Some(ahead));
+        assert_eq!(tiles.next_ahead_request(4, &ledger, |_| true), Some(ahead));
         tiles.close(&mut ledger);
         tiles.frame_painted(&mut ledger);
         tiles.frame_painted(&mut ledger);
@@ -5667,8 +5716,8 @@ mod tests {
             assert_eq!(tiles.next_base_request(4), Some(base.clone()));
             assert!(tiles.base_in_flight());
             assert!(
-                tiles.next_ahead_request(5, &ledger).is_none(),
-                "no speculative queue behind base"
+                tiles.base_pending(),
+                "a scrolling view queues nothing speculative behind the base"
             );
             assert_eq!(
                 tiles.delivered(4, true, &mut ledger),

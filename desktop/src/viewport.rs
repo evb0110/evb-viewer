@@ -3707,8 +3707,12 @@ impl Viewer {
                     all.extend(ahead.iter().cloned());
                     all.extend(bases.iter().cloned());
                     all
-                } else {
+                } else if self.continuous {
                     wanted.clone()
+                } else {
+                    // A page turn withdraws thumbnails from the engine. They are asked again
+                    // once the page in view is drawn.
+                    viewport_wanted.clone()
                 };
                 keep.retain(|key| !document.tiles.refused(key));
                 document.session.plan(&keep);
@@ -3977,12 +3981,30 @@ impl Viewer {
         }
     }
 
+    /// The pages of the next row in the direction of travel, in paged mode.
+    fn forward_row(&self) -> Option<std::ops::RangeInclusive<u32>> {
+        if self.continuous {
+            return None;
+        }
+        let total = self.pages().len();
+        let (previous, next) = self.view_mode.turn_targets(self.page, total);
+        let target = if self.scroll_dir.1 < 0 {
+            previous
+        } else {
+            next
+        }?;
+        let (first, last) = self.view_mode.row_bounds(target, total);
+        Some(first as u32..=last as u32)
+    }
+
     fn send_requests(&mut self, cx: &mut Context<Self>) {
         let asks = self.engine_asks(cx);
         if self.retry_delayed() || !asks.pages {
             return;
         }
         let generation = self.generation;
+        let paged = !self.continuous;
+        let forward = self.forward_row();
         let Some(document) = self.document.as_mut() else {
             return;
         };
@@ -4073,108 +4095,115 @@ impl Viewer {
             .map(|()| true)
             .map_err(|error| error.to_string())
         };
-        // Text the reader's hand asks for goes first, and tiles never pass it.
+        let by_hand = document.text.by_hand();
+        let turning = paged && !document.tiles.visible_work_done();
         let mut started_text = false;
-        if document.text.by_hand() {
-            match send_text(document, true) {
-                Ok(sent) => started_text = sent,
-                Err(error) => failed = Some(error),
-            }
-        }
-        // Priority 1 (full-res): visible viewport tiles only.
-        while failed.is_none() && document.tiles.in_flight_len() < max_in_flight {
-            let next_id = self.tile_request_id.wrapping_add(1);
-            let Some(key) = document.tiles.next_visible_request(next_id, &self.ledger) else {
-                break;
-            };
-            self.tile_request_id = next_id;
-            if let Err(error) = send_tile(document, key, next_id) {
-                failed = Some(error);
+        for ask in ask_order(&Ask::ALL, paged, by_hand, turning) {
+            if failed.is_some() {
                 break;
             }
-        }
-        // Priority 2 (speed review R02.1): dispatch visible page text layer
-        // BEFORE offscreen read-ahead tiles or rail thumbnails, and never while
-        // the page in view still misses tiles, so a running read is rarely in their way.
-        if failed.is_none()
-            && !started_text
-            && document.tiles.wanted_in_flight() == 0
-            && document.tiles.visible_work_done()
-            && self.zoom_settles.is_none()
-        {
-            match send_text(document, false) {
-                Ok(sent) => started_text = sent,
-                Err(error) => failed = Some(error),
-            }
-        }
-        // Priority 3: one whole-page underlay, ahead of read-ahead and rail.
-        // Do not queue speculative work behind the optional call.
-        if failed.is_none()
-            && !started_text
-            && self.zoom_settles.is_none()
-            && let Some(document) = self.document.as_mut()
-            && document.tiles.wanted_in_flight() == 0
-            && document.tiles.visible_work_done()
-        {
-            let next_id = self.tile_request_id.wrapping_add(1);
-            if let Some(key) = document.tiles.next_base_request(next_id) {
-                self.tile_request_id = next_id;
-                match send_tile(document, key, next_id) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        document.tiles.defer_base(next_id);
-                        retry_base = true;
-                    }
+            // Read-ahead before the underlay, and the row ahead even before the page's text.
+            let settled = document.tiles.wanted_in_flight() == 0
+                && document.tiles.visible_work_done()
+                && self.zoom_settles.is_none();
+            match ask {
+                // Text the reader's hand asks for goes first, and tiles never pass it. Other
+                // text waits for the tiles in view, so a running read is rarely in their way.
+                Ask::Text if by_hand || settled => match send_text(document, by_hand) {
+                    Ok(sent) => started_text = sent,
                     Err(error) => failed = Some(error),
+                },
+                Ask::Text => {}
+                // Visible tiles have their own places: abandoned ones in flight keep only
+                // their memory until they are answered.
+                Ask::Visible => {
+                    while document.tiles.dispatched_wanted() < max_in_flight {
+                        let next_id = self.tile_request_id.wrapping_add(1);
+                        let Some(key) = document.tiles.next_visible_request(next_id, &self.ledger)
+                        else {
+                            break;
+                        };
+                        self.tile_request_id = next_id;
+                        if let Err(error) = send_tile(document, key, next_id) {
+                            failed = Some(error);
+                            break;
+                        }
+                    }
                 }
-            }
-        }
-        // Priority 4: offscreen read-ahead tiles (only once visible tiles and the
-        // current page's text/zone read are not waiting on the engine pipe).
-        if failed.is_none()
-            && !started_text
-            && let Some(document) = self.document.as_mut()
-            && document.tiles.wanted_in_flight() == 0
-            && document.tiles.visible_work_done()
-            && !document.tiles.base_pending()
-        {
-            while document.tiles.in_flight_len() < max_in_flight {
-                let next_id = self.tile_request_id.wrapping_add(1);
-                let Some(key) = document.tiles.next_ahead_request(next_id, &self.ledger) else {
-                    break;
-                };
-                self.tile_request_id = next_id;
-                if let Err(error) = send_tile(document, key, next_id) {
-                    failed = Some(error);
-                    break;
+                Ask::Forward | Ask::Back => {
+                    // Only the row ahead in paged mode may pass a text read.
+                    let before_text = paged && ask == Ask::Forward;
+                    if !settled
+                        || (!before_text && (started_text || document.text.reading()))
+                        || (!paged && document.tiles.base_pending())
+                    {
+                        continue;
+                    }
+                    let on_row = |page: u32| match &forward {
+                        Some(row) => row.contains(&page) == (ask == Ask::Forward),
+                        None => ask == Ask::Forward,
+                    };
+                    while document.tiles.in_flight_len() < max_in_flight {
+                        let next_id = self.tile_request_id.wrapping_add(1);
+                        let Some(key) =
+                            document
+                                .tiles
+                                .next_ahead_request(next_id, &self.ledger, on_row)
+                        else {
+                            break;
+                        };
+                        self.tile_request_id = next_id;
+                        if let Err(error) = send_tile(document, key, next_id) {
+                            failed = Some(error);
+                            break;
+                        }
+                    }
                 }
-            }
-        }
-        // Priority 5 (SB-T4): separate thumbnail lane with tier concurrency (1/2/4),
-        // visible before overscan. Yield to an immediately-started text/zone read so
-        // the visible page's text layer never queues behind thumbnails.
-        if failed.is_none()
-            && !started_text
-            && let Some(document) = self.document.as_mut()
-            && !document.tiles.base_in_flight()
-        {
-            while document.tiles.rail_in_flight_len() < asks.thumbnails {
-                let next_id = self.tile_request_id.wrapping_add(1);
-                let next = if asks.rows_first || document.tiles.base_pending() {
-                    let visible = self.rail.wanted();
-                    document
-                        .tiles
-                        .next_priority_rail_request(next_id, visible, &self.ledger)
-                } else {
-                    document.tiles.next_rail_request(next_id, &self.ledger)
-                };
-                let Some(key) = next else {
-                    break;
-                };
-                self.tile_request_id = next_id;
-                if let Err(error) = send_tile(document, key, next_id) {
-                    failed = Some(error);
-                    break;
+                // One whole-page underlay. Nothing speculative queues behind it.
+                Ask::Underlay => {
+                    if started_text || !settled {
+                        continue;
+                    }
+                    let next_id = self.tile_request_id.wrapping_add(1);
+                    if let Some(key) = document.tiles.next_base_request(next_id) {
+                        self.tile_request_id = next_id;
+                        match send_tile(document, key, next_id) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                document.tiles.defer_base(next_id);
+                                retry_base = true;
+                            }
+                            Err(error) => failed = Some(error),
+                        }
+                    }
+                }
+                // SB-T4: thumbnail lane with tier concurrency (1/2/4), visible before
+                // overscan, never ahead of a text read just started.
+                Ask::Thumbnails => {
+                    if started_text || document.tiles.base_in_flight() {
+                        continue;
+                    }
+                    while document.tiles.rail_in_flight_len() < asks.thumbnails {
+                        let next_id = self.tile_request_id.wrapping_add(1);
+                        let next = if asks.rows_first || document.tiles.base_pending() {
+                            let visible = self.rail.wanted();
+                            document.tiles.next_priority_rail_request(
+                                next_id,
+                                visible,
+                                &self.ledger,
+                            )
+                        } else {
+                            document.tiles.next_rail_request(next_id, &self.ledger)
+                        };
+                        let Some(key) = next else {
+                            break;
+                        };
+                        self.tile_request_id = next_id;
+                        if let Err(error) = send_tile(document, key, next_id) {
+                            failed = Some(error);
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -5219,6 +5248,60 @@ impl Viewer {
 }
 
 /// Swaps red and blue in place: straight RGBA in, BGRA out.
+/// Work a view can ask the engine for, one kind at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ask {
+    /// Tiles of the pages in view.
+    Visible,
+    /// Sharp tiles of the next row in the direction of travel. All read-ahead when scrolling.
+    Forward,
+    /// Text of the page in view.
+    Text,
+    /// Sharp tiles of the row behind, in paged mode.
+    Back,
+    /// One whole-page underlay.
+    Underlay,
+    /// Rail thumbnails.
+    Thumbnails,
+}
+
+impl Ask {
+    const ALL: [Self; 6] = [
+        Self::Visible,
+        Self::Forward,
+        Self::Text,
+        Self::Back,
+        Self::Underlay,
+        Self::Thumbnails,
+    ];
+}
+
+/// The one owner of the order in which `wanted` work goes to the engine. In
+/// paged mode at rest: the page in view, the row ahead, its text, the row
+/// behind, the underlay, thumbnails. Text the reader's hand asks for goes
+/// first. While a turn still misses tiles in view, thumbnails wait.
+fn ask_order(wanted: &[Ask], paged: bool, by_hand: bool, turning: bool) -> Vec<Ask> {
+    let rank = |ask: &Ask| match ask {
+        Ask::Text if by_hand => 0,
+        Ask::Visible => 1,
+        Ask::Forward if paged => 2,
+        Ask::Text => 3,
+        Ask::Back if paged => 4,
+        Ask::Underlay => 5,
+        Ask::Forward => 6,
+        Ask::Back => 7,
+        Ask::Thumbnails => 8,
+    };
+    let mut order: Vec<Ask> = wanted
+        .iter()
+        .copied()
+        .filter(|ask| !(turning && *ask == Ask::Thumbnails))
+        .collect();
+    order.sort_by_key(rank);
+    order.dedup();
+    order
+}
+
 pub fn rgba_to_bgra(pixels: &mut [u8]) {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
@@ -6189,6 +6272,28 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_goes_to_the_engine_in_one_order() {
+        let [visible, forward, text, back, underlay, thumbnails] = Ask::ALL;
+        let at_rest = ask_order(&Ask::ALL, true, false, false);
+        assert_eq!(
+            at_rest,
+            [visible, forward, text, back, underlay, thumbnails]
+        );
+        // A turn that still misses tiles in view leaves thumbnails for later.
+        let turning = ask_order(&Ask::ALL, true, false, true);
+        assert_eq!(turning, [visible, forward, text, back, underlay]);
+        // Text asked for by hand comes first; only wanted work is ordered.
+        let by_hand = ask_order(&[thumbnails, underlay, text, visible], true, true, false);
+        assert_eq!(by_hand, [text, visible, underlay, thumbnails]);
+        // Scrolling keeps the page's text ahead of all read-ahead.
+        let scrolling = ask_order(&Ask::ALL, false, false, false);
+        assert_eq!(
+            scrolling,
+            [visible, text, underlay, forward, back, thumbnails]
+        );
+    }
 
     #[gpui::test]
     fn undo_shortcut_keeps_reader_focus_without_framing_the_pages(cx: &mut gpui::TestAppContext) {

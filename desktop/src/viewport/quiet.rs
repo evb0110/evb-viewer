@@ -354,7 +354,11 @@ mod tests {
                 let tiles = &mut viewer.document.as_mut().unwrap().tiles;
                 assert!(tiles.next_base_request(2000).is_none());
                 if more {
-                    assert!(tiles.next_ahead_request(2001, &viewer.ledger).is_some());
+                    assert!(
+                        tiles
+                            .next_ahead_request(2001, &viewer.ledger, |_| true)
+                            .is_some()
+                    );
                     viewer.zoom_to(super::super::Zoom::Manual(1.8), viewer.centre());
                     viewer.prepare(area, 2., false, cx);
                     let tiles = &mut viewer.document.as_mut().unwrap().tiles;
@@ -407,7 +411,9 @@ mod tests {
             let end = 3000 - page.origin.1;
             let tiles = &mut viewer.document.as_mut().unwrap().tiles;
             loop {
-                let key = tiles.next_ahead_request(id, &viewer.ledger).unwrap();
+                let key = tiles
+                    .next_ahead_request(id, &viewer.ledger, |_| true)
+                    .unwrap();
                 if i64::from(key.rect[1]) >= end {
                     break;
                 }
@@ -445,7 +451,7 @@ mod tests {
             let tiles = &mut viewer.document.as_mut().unwrap().tiles;
             while let Some(key) = tiles
                 .next_base_request(id)
-                .or_else(|| tiles.next_ahead_request(id, &viewer.ledger))
+                .or_else(|| tiles.next_ahead_request(id, &viewer.ledger, |_| true))
             {
                 tiles.delivered(id, true, &mut viewer.ledger);
                 let image = super::super::page_picture(image::RgbaImage::new(4, 4)).unwrap();
