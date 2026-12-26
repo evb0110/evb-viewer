@@ -1008,6 +1008,14 @@ pub(crate) fn accepting(cx: &App) -> bool {
         .is_none_or(Owner::accepts_mutations)
 }
 
+/// Runs `act` on the view each time the updater can have begun or ended a restart.
+pub(crate) fn on_change<T: 'static>(
+    cx: &mut gpui::Context<T>,
+    act: impl Fn(&mut T, &mut gpui::Context<T>) + 'static,
+) {
+    cx.observe_global::<Owner>(act).detach();
+}
+
 pub(crate) fn progress(cx: &App) -> Option<Option<u8>> {
     let owner = cx.try_global::<Owner>()?;
     match owner.summary() {

@@ -1045,6 +1045,7 @@ impl Viewer {
         })
         .detach();
         viewer.watch_visibility_probe(cx);
+        crate::application::update::on_change(cx, Self::sync_note_lock);
         cx.observe_global::<Settings>(|viewer, cx| {
             let equalize = cx.global::<Settings>().active.equalize_page_widths;
             if equalize != viewer.equalize_widths {

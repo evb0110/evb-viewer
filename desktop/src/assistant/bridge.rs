@@ -256,7 +256,10 @@ fn run(
     if let Some(guard) = &guard {
         guard.check(Some(&tab), &command)?;
     }
-    if command.edits() || command.saves_over() {
+    // Only what reads: to show another tab or close a dialog could call the restart off.
+    let passive = matches!(&command, Command::Action { id, dry_run, .. }
+        if *dry_run || PASSIVE.contains(&id.as_str()));
+    if !passive {
         may_change(cx)?;
     }
     if tab.reopening || (tab.saving && command.edits()) {
@@ -321,7 +324,6 @@ fn run(
             scoped,
             ..
         } => {
-            let passive = dry_run || PASSIVE.contains(&action.as_str());
             if scoped && !passive {
                 if DIALOG.contains(&action.as_str()) && !(active && shown) {
                     return Err(format!(

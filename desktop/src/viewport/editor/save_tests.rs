@@ -2638,6 +2638,38 @@ fn an_open_note_takes_no_text_while_its_pages_are_moving(cx: &mut gpui::TestAppC
         assert_eq!(locked(cx), paging);
     }
 
+    // So does a restart that is given up. It does not drop what an input method still composes: the
+    // restart waits for that.
+    use crate::application::update::{StateSummary, test_support};
+    let ready = || StateSummary::Ready {
+        version: "0.2.0".into(),
+    };
+    let checking = || StateSummary::Rechecking {
+        version: "0.2.0".into(),
+    };
+    cx.update(|_, cx| test_support::install_mock(ready(), cx));
+    for state in [checking(), ready()] {
+        let ends = state == checking();
+        cx.update(|_, cx| test_support::set_state(state, cx));
+        cx.run_until_parked();
+        assert_eq!(locked(cx), ends);
+    }
+    cx.update(|window, cx| {
+        let field = a.read(cx).editor.draft.as_ref().unwrap().field.clone();
+        field.update(cx, |field, cx| {
+            use gpui::EntityInputHandler as _;
+            field.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+        });
+        test_support::set_state(checking(), cx);
+    });
+    cx.run_until_parked();
+    assert!(!locked(cx));
+    cx.read(|cx| {
+        let viewer = a.read(cx);
+        assert!(viewer.note_draft(cx).unwrap().text.contains("ni"));
+        assert!(!viewer.can_restart(cx));
+    });
+
     // Page 2 is gone, and this view has not read the new file yet.
     let path = dir.join("pages.pdf");
     let gate = cx.update(|_, cx| {

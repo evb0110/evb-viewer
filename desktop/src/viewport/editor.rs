@@ -1093,6 +1093,9 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !crate::application::update::accepting(cx) {
+            return true;
+        }
         if let Some(tool) = self.editor.tool
             && !self.keep_tool_active(tool, cx)
         {
@@ -1158,10 +1161,19 @@ impl Viewer {
         })
     }
 
+    /// Nor does a card change while the app ends for an update: the work was checked already.
+    pub(super) fn note_waits(&self, cx: &gpui::App) -> bool {
+        !crate::application::update::accepting(cx) || self.note_waits_for_pages(cx)
+    }
+
     pub(super) fn sync_note_lock(&mut self, cx: &mut Context<Self>) {
-        let waits = self.note_waits_for_pages(cx);
+        let pages = self.note_waits_for_pages(cx);
         if let Some(draft) = &self.editor.draft {
-            let locked = waits || crate::pilot_edit::locked(draft.note.annotation());
+            // A lock drops text that an input method still composes. That is unsaved work, so a
+            // restart that just began waits for it.
+            let ending =
+                !crate::application::update::accepting(cx) && !draft.field.read(cx).is_composing();
+            let locked = pages || ending || crate::pilot_edit::locked(draft.note.annotation());
             draft
                 .field
                 .update(cx, |field, cx| field.set_read_only(locked, cx));
@@ -1394,7 +1406,7 @@ impl Viewer {
             && !self.editor.busy()
             && self.controls.deciding_close().is_none()
             && (self.editor.image.is_some() || self.has_unsaved_note(cx))
-            && !self.note_waits_for_pages(cx)
+            && !self.note_waits(cx)
         {
             self.finish_note(FinishNote::Share, window, cx);
         }

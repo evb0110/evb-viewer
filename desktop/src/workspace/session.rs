@@ -759,16 +759,20 @@ pub(super) fn scan_writes(
 pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
     cx.global_mut::<Session>().orderly_end = true;
     // No close asked the fields.
-    for handle in workspaces(cx) {
-        let _ = handle.update(cx, |workspace, window, cx| {
-            workspace.keep_typed_values(window, cx);
-        });
-    }
+    keep_typed_values(cx);
     let preserved = preserve_each(SharedDocument::flush_drafts, cx);
     cx.spawn(async move |_| {
         let preserved = preserved.await;
         preserved.workspace && preserved.unwritten.is_empty()
     })
+}
+
+fn keep_typed_values(cx: &mut App) {
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.keep_typed_values(window, cx);
+        });
+    }
 }
 
 /// What reached the disk: the documents' drafts are told apart, because a reader can still save or
@@ -2372,6 +2376,8 @@ pub fn finish_update_restart(cx: &mut App) {
     if restarting.answers.is_empty() {
         return;
     }
+    // A value typed after the answer becomes an edit now, which the answer does not cover.
+    keep_typed_values(cx);
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
             workspace.discard_for_update_restart(&restarting.answers, window, cx);

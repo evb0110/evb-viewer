@@ -11,6 +11,7 @@ use crate::{
     history::pages::PageMap,
     pilot_edit::NoteDraft,
     viewport::Viewer,
+    workspace::close,
 };
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{TestAppContext, VisualTestContext};
@@ -368,4 +369,81 @@ fn the_assistant_neither_saves_nor_starts_ocr_while_the_app_restarts(cx: &mut Te
     let mut call = case.save();
     assert!(case.drive(&mut call, false).unwrap().is_ok());
     assert!(!case.cx.read(|cx| case.shared.read(cx).dirty()));
+}
+
+fn show(id: &str) -> Command {
+    Command::Action {
+        tab_id: None,
+        id: id.into(),
+        input: serde_json::json!({}),
+        dry_run: false,
+        scoped: false,
+        edits: false,
+    }
+}
+
+/// The question of the restart is the user's: no client may close it, not even by showing a tab again.
+#[gpui::test]
+fn the_assistant_cannot_call_a_restart_off(cx: &mut TestAppContext) {
+    use crate::application::update::{StateSummary, test_support};
+    let mut case = open("assistant-restart-question", cx);
+    case.delete_pages(false);
+    let tab = TestAppContext::update(case.cx, |cx| {
+        let version = "0.2.0".into();
+        test_support::install_mock(StateSummary::Preserving { version }, cx);
+        // Nothing keeps this document, so the restart asks about it.
+        let decision = case.handle.update(cx, |workspace, window, cx| {
+            let answers = Default::default();
+            workspace.prepare_close(close::Scope::UpdateRestart, &answers, window, cx)
+        });
+        assert_eq!(decision.unwrap(), close::Decision::Prompted);
+        case.handle.read(cx).unwrap().agent_tabs().1[0].0.clone()
+    });
+    case.cx.run_until_parked();
+    let question = Some("confirm-close");
+    assert_eq!(case.dialog(), question);
+    for command in [
+        Command::ActivateTab { tab_id: tab },
+        Command::GoToPage {
+            tab_id: None,
+            page: 2,
+        },
+        show("ui.close_popups"),
+        show("ocr.open_popup"),
+        show("document.capture_page_image"),
+    ] {
+        let mut call = case.call(command.clone(), Turn::default());
+        let refused = case.drive(&mut call, false).unwrap().unwrap_err();
+        assert!(
+            refused.message.contains("restarting to install"),
+            "{command:?}: {refused:?}"
+        );
+        assert_eq!(case.dialog(), question, "{command:?}");
+    }
+    let mut read = case.call(show("annotation.list"), Turn::default());
+    assert!(
+        case.drive(&mut read, false).unwrap().is_ok(),
+        "reading goes on"
+    );
+    assert_eq!(case.dialog(), question);
+}
+
+/// A client may close dialogs while a restart is postponed, but not the one that would cancel it.
+#[gpui::test]
+fn the_assistant_cannot_cancel_a_postponed_restart(cx: &mut TestAppContext) {
+    use crate::application::update::{StateSummary, test_support};
+    let mut case = open("assistant-restart-postponed", cx);
+    TestAppContext::update(case.cx, |cx| {
+        let version = "0.2.0".into();
+        let refusal = false;
+        test_support::install_mock(StateSummary::Held { version, refusal }, cx);
+        assert!(open_updates_dialog(cx));
+    });
+    case.cx.run_until_parked();
+    let shown = case.dialog();
+    assert!(shown.is_some());
+    let mut close = case.call(show("ui.close_popups"), Turn::default());
+    let refused = case.drive(&mut close, false).unwrap().unwrap_err();
+    assert!(refused.message.contains("postponed update"), "{refused:?}");
+    assert_eq!(case.dialog(), shown);
 }

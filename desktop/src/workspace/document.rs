@@ -980,15 +980,25 @@ impl SharedDocument {
         self.dirty() || self.has_open_note() || self.placed_pictures().next().is_some()
     }
 
-    /// Unsaved work that is not on the disk, apart from what the reader chose in `answers` not to keep.
-    pub(super) fn at_risk(&self, answers: &super::close::Confirmations) -> bool {
-        let kept = self.edits.as_ref().is_some_and(|edits| {
+    /// Whether anything unsaved here is not what the reader chose in `answers` not to keep.
+    fn unasked(&self, answers: &super::close::Confirmations) -> bool {
+        self.edits.as_ref().is_some_and(|edits| {
             edits.dirty() && !answers.covers_document(self.key, edits.generation())
         }) || self
             .notes
             .iter()
             .any(|(tab, note)| note.has_local_changes() && !answers.covers_note(tab, note))
-            || self.placed_pictures().next().is_some();
+            || self.placed_pictures().next().is_some()
+    }
+
+    /// Whether the reader chose Don't Save for exactly the unsaved work that is here now, and not
+    /// before a note or a picture was begun.
+    pub(super) fn discard_agreed(&self, answers: &super::close::Confirmations) -> bool {
+        self.dirty() && !self.unasked(answers)
+    }
+
+    /// Unsaved work that is not on the disk, apart from what the reader chose in `answers` not to keep.
+    pub(super) fn at_risk(&self, answers: &super::close::Confirmations) -> bool {
         // A write that runs can still replace `stored` on the disk. So can the change of the pages. A Save
         // counts work as stored before its own record of it is written.
         let settled = !self.saving && !self.paging && !self.drafts.writing;
@@ -998,7 +1008,7 @@ impl SharedDocument {
                 .edits
                 .as_ref()
                 .is_some_and(|edits| self.drafts.stored.as_ref() == Some(&self.drafting(edits)));
-        kept && !is_stored
+        self.unasked(answers) && !is_stored
     }
 
     /// Writes the drafts now, if they changed, and resolves once the directory holds the latest

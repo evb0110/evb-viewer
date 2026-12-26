@@ -515,7 +515,7 @@ impl Viewer {
 
     /// Open a comment, sticky note or label from the page or comments pane.
     pub(super) fn edit_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.editor.busy() {
+        if self.editor.busy() || !crate::application::update::accepting(cx) {
             return false;
         }
         let Some(note) = self

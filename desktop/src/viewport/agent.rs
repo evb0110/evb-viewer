@@ -142,8 +142,9 @@ fn busy() -> Value {
     json!({"ok": false, "blocked": true, "reason": "document-busy", "retryable": true})
 }
 
-/// Refuses a change of a document while the app saves the work for an update restart and ends: nothing
-/// that arrives then is sure to be on disk for the next start.
+/// Refuses a change of a document or of what is shown while the app saves the work for an update restart
+/// and ends: no change that arrives then is sure to be on disk for the next start, and to show something
+/// else can end the restart.
 pub fn may_change(cx: &App) -> Result<(), String> {
     if crate::application::update::accepting(cx) {
         return Ok(());
@@ -409,6 +410,9 @@ impl Viewer {
                 done(json!({"showSidebar": self.agent_sidebar_open()}))
             }
             "ui.close_popups" => {
+                if self.updates_dialog_open() && crate::application::update::held(cx) {
+                    return Err("The update dialog stays open: to close it would cancel the postponed update, which only the user decides.".into());
+                }
                 self.dismiss(window, cx);
                 self.cancel_capture(cx);
                 cx.notify();

@@ -6,6 +6,7 @@ use crate::store::{
     drill::testing as hooks,
     manifest::{DOCUMENTS_DIR, PreparedOpen},
 };
+use crate::viewport::Viewer;
 use std::{cell::Cell, rc::Rc};
 
 const PAGE: crate::layout::PageBox = crate::layout::PageBox {
@@ -942,4 +943,122 @@ fn the_restart_goes_on_only_once_the_save_it_asked_for_is_in_the_file(
     drop(restored);
     assert_eq!(std::fs::read(&file).unwrap(), saved);
     std::fs::remove_dir_all(profile.root).unwrap();
+}
+
+/// Don't Save is an answer about the work it was asked for. The user types on in another window
+/// of the same document while the updater looks at the download once more.
+fn type_after_dont_save(fenced: bool, cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{StateSummary, test_support};
+    use serde_json::json;
+    const LATE: &str = "Written after the answer";
+
+    let profile = Profile::new(&format!("w45-late-note-{fenced}"));
+    let (writes, shared, note) = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        let (shared, first) = profile.changed("one.pdf", cx);
+        let note = shared.update(cx, |document, cx| {
+            let mut edits = document.edits.clone().unwrap();
+            let mut note =
+                crate::pilot_edit::NoteDraft::sticky(0, PAGE, [40., 600.], "#1f2937").unwrap();
+            note.text = "Before".into();
+            edits.accept_sticky(note).unwrap();
+            let id = edits.live().next().unwrap().identity.id.clone();
+            document.set_edits("", edits, cx);
+            id
+        });
+        let second = seed(&shared, cx);
+        window::open(options.clone(), vec![first], None, cx);
+        window::open(options, vec![second], None, cx);
+        let version = "0.2.0".into();
+        test_support::install_mock(StateSummary::Ready { version }, cx);
+        (writes, shared, note)
+    });
+    let first = cx.update(preserve);
+    settle(&writes, &profile.checkpoints, cx);
+    assert!(futures::executor::block_on(first));
+    let windows = cx.read(workspaces);
+    let viewers: Vec<_> = windows
+        .iter()
+        .map(|window| {
+            window
+                .update(cx, |window, _, _| window.agent_tabs().1[0].3.clone())
+                .unwrap()
+        })
+        .collect();
+    let open_note = |window: usize, cx: &mut gpui::TestAppContext| {
+        windows[window]
+            .update(cx, |_, window_, cx| {
+                viewers[window].update(cx, |viewer, cx| {
+                    let input = json!({"id": note.as_str()});
+                    let input = input.as_object().unwrap();
+                    viewer
+                        .agent_action("annotation.open_note", input, false, window_, cx)
+                        .map(|_| ())
+                })
+            })
+            .unwrap()
+    };
+
+    // The disk is full: the newest edit has no recovery copy, so the restart asks.
+    hooks::on("commit", || Err(std::io::ErrorKind::StorageFull.into()));
+    edit(&shared, 2, cx);
+    let ready = ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!((ready.get(), dialogs(cx)), (None, 1));
+    let asking = cx.read(|cx| {
+        let asks = |viewer: &Entity<Viewer>| viewer.read(cx).dialog_kind() == Some("confirm-close");
+        viewers.iter().position(asks).unwrap()
+    });
+    let other = 1 - asking;
+    // Its card is open and says what the document says: no work to ask about.
+    open_note(other, cx).unwrap();
+    cx.simulate_keystrokes(windows[asking].window(), "down down enter");
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!((ready.get(), dialogs(cx)), (Some(true), 0));
+    hooks::clear();
+
+    if fenced {
+        let version = "0.2.0".into();
+        cx.update(|cx| test_support::set_state(StateSummary::Rechecking { version }, cx));
+    }
+    let mut typing = gpui::VisualTestContext::from_window(windows[other].window(), cx);
+    typing.update(|window, _| window.activate_window());
+    typing.run_until_parked();
+    typing.simulate_input(LATE);
+    typing.run_until_parked();
+    let text = |cx: &mut gpui::TestAppContext| {
+        cx.read(|cx| viewers[other].read(cx).note_draft(cx).unwrap().text)
+    };
+    let taken = text(cx).contains(LATE);
+    // The same card in the window that asked.
+    let opened = open_note(asking, cx).is_ok();
+
+    cx.update(finish_update_restart);
+    // The exit writes what is left.
+    let last = cx.update(preserve);
+    settle(&writes, &profile.checkpoints, cx);
+    assert!(futures::executor::block_on(last));
+    let on_disk = profile
+        .stored()
+        .values()
+        .any(|bytes| bytes.windows(LATE.len()).any(|at| at == LATE.as_bytes()));
+    assert_eq!(on_disk, taken, "typed text is lost");
+    assert_eq!(taken, !fenced, "the field takes text only without a fence");
+    assert_eq!(opened, !fenced, "a card opens only without a fence");
+    assert_eq!(
+        cx.read(|cx| shared.read(cx).dirty()),
+        !fenced,
+        "Don't Save still holds for what it was asked for"
+    );
+    std::fs::remove_dir_all(profile.root).unwrap();
+}
+
+#[gpui::test]
+fn a_note_takes_no_text_after_the_last_check_of_a_restart(cx: &mut gpui::TestAppContext) {
+    type_after_dont_save(true, cx);
+}
+
+#[gpui::test]
+fn dont_save_does_not_cover_a_text_typed_after_it(cx: &mut gpui::TestAppContext) {
+    type_after_dont_save(false, cx);
 }
