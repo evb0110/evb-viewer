@@ -23,7 +23,7 @@ pub struct Native {
 pub enum NextApp {
     /// This user has no such app.
     Gone,
-    /// It is still there: it runs, or its uninstaller has only just started.
+    /// Retirement must wait. Keep the staging folders and retry quietly.
     Later,
     /// This folder of the app also holds something that no release installed.
     /// All of it stays.
@@ -103,7 +103,7 @@ pub fn beside_next() -> Result<Arc<dyn Place>, String> {
     Ok(Arc::new(place))
 }
 
-/// Removes the EVB Viewer Next app from beside the running EVB Viewer. Its
+/// Retires a sole, private, normally installed EVB Viewer Next app. Its
 /// profile stays. Does nothing while Next runs or where the package manager
 /// owns it. An error says nothing about whether the app is still there.
 ///

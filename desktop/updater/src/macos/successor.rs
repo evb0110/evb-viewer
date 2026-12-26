@@ -4,8 +4,10 @@
 //! that is replaced goes through the same helper as in any update, which keeps
 //! it until the new one has drawn a page.
 
+use std::ffi::{CStr, OsStr, c_void};
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -509,15 +511,183 @@ pub(super) fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
 }
 
 pub(crate) fn remove_next(own: &Path, record: &Path) -> Result<NextApp, Error> {
+    let Some(home) = std::env::home_dir() else {
+        return Ok(NextApp::Later);
+    };
+    remove_next_with(
+        own,
+        Path::new(APPLICATIONS),
+        &home,
+        record,
+        registered_bundles(Identity::Next.bundle_id()),
+    )
+}
+
+/// Only the normal private installation can belong unambiguously to this
+/// user. Discover every other location before starting a removal. A shared
+/// app, even a writable one, can still belong to somebody else's migration.
+fn remove_next_with(
+    own: &Path,
+    applications: &Path,
+    home: &Path,
+    record: &Path,
+    registered: io::Result<Vec<PathBuf>>,
+) -> Result<NextApp, Error> {
+    let failed = |error| Error::io("looking for EVB Viewer Next", error);
+    let Some(sibling) = own.parent() else {
+        return Ok(NextApp::Later);
+    };
+    if own
+        .components()
+        .any(|part| part == Component::Normal("AppTranslocation".as_ref()))
+    {
+        return Ok(NextApp::Later);
+    }
     let name = app_name(Identity::Next);
-    let mut left = NextApp::Gone;
-    for dir in own.parent().into_iter().chain([Path::new(APPLICATIONS)]) {
-        match remove_app(&dir.join(&name), Identity::Next.bundle_id(), record)? {
-            NextApp::Gone => {}
-            other => left = other,
+    let bundle_id = Identity::Next.bundle_id();
+    let user_apps = home.join("Applications");
+    let private = user_apps.join(&name);
+    let mut paths = registered.map_err(failed)?;
+    paths.retain(|path| !is_next_scratch(path, home));
+    paths.extend([
+        sibling.join(&name),
+        applications.join(&name),
+        private.clone(),
+    ]);
+    let mut copies = std::collections::BTreeSet::new();
+    for path in paths {
+        let real = match path.canonicalize() {
+            Ok(path) => path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(failed(error)),
+        };
+        if !copies.contains(&real) && bundle::info(&real)?.identifier == bundle_id {
+            copies.insert(real);
         }
     }
-    Ok(left)
+    if copies.is_empty() {
+        finish_removal(record, &format!(".{bundle_id}.removed-")).map_err(failed)?;
+        return Ok(NextApp::Gone);
+    }
+    let user = super::swap::this_user();
+    if copies.len() != 1
+        || !copies.contains(&private)
+        || fs::metadata(&user_apps).map_err(failed)?.uid() != user
+        || fs::metadata(&private).map_err(failed)?.uid() != user
+    {
+        return Ok(NextApp::Later);
+    }
+    remove_app(&private, bundle_id, record)
+}
+
+/// Throwaway extracted bundles inside Next's own verification scratch directory
+/// are not installed copies. Kept/displaced or swap bundles still count.
+fn is_next_scratch(path: &Path, home: &Path) -> bool {
+    let scratch = home
+        .join("Library/Caches")
+        .join(staging_name(Identity::Next))
+        .join(SCRATCH_DIR);
+    matches!((path.canonicalize(), scratch.canonicalize()), (Ok(path), Ok(dir)) if path.starts_with(dir))
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+#[link(name = "CoreServices", kind = "framework")]
+unsafe extern "C" {
+    fn CFStringCreateWithBytes(
+        alloc: *const c_void,
+        bytes: *const u8,
+        num_bytes: isize,
+        encoding: u32,
+        is_external_representation: u8,
+    ) -> *const c_void;
+    fn CFArrayGetCount(array: *const c_void) -> isize;
+    fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
+    fn CFURLGetFileSystemRepresentation(
+        url: *const c_void,
+        resolve_against_base: u8,
+        buffer: *mut u8,
+        max_buf_len: isize,
+    ) -> u8;
+    fn CFErrorGetCode(error: *const c_void) -> isize;
+    fn CFRelease(cf: *const c_void);
+    fn LSCopyApplicationURLsForBundleIdentifier(
+        bundle_identifier: *const c_void,
+        out_error: *mut *const c_void,
+    ) -> *const c_void;
+}
+
+struct CfRef(*const c_void);
+
+impl Drop for CfRef {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was created or copied by CoreFoundation/LaunchServices.
+            unsafe { CFRelease(self.0) };
+        }
+    }
+}
+
+/// Application bundles LaunchServices knows for `bundle_id`. Returns empty only
+/// when LaunchServices reports that none is registered; any other error stays
+/// an error so caches are kept when lookup fails.
+fn registered_bundles(bundle_id: &str) -> io::Result<Vec<PathBuf>> {
+    const UTF8: u32 = 0x0800_0100;
+    const APPLICATION_NOT_FOUND: isize = -10814;
+    let bytes = bundle_id.as_bytes();
+    // SAFETY: `bytes` is valid UTF-8 of `bytes.len()` bytes; allocator null means default.
+    let id = CfRef(unsafe {
+        CFStringCreateWithBytes(
+            std::ptr::null(),
+            bytes.as_ptr(),
+            bytes.len() as isize,
+            UTF8,
+            0,
+        )
+    });
+    if id.0.is_null() {
+        return Err(io::Error::other("creating CFString for bundle identifier"));
+    }
+    let mut raw_error = std::ptr::null();
+    // SAFETY: `id.0` is a valid CFStringRef and `raw_error` is a writable pointer.
+    let array = CfRef(unsafe { LSCopyApplicationURLsForBundleIdentifier(id.0, &mut raw_error) });
+    let error = CfRef(raw_error);
+    if array.0.is_null() {
+        if !error.0.is_null() {
+            // SAFETY: `error.0` is a valid CFErrorRef returned by LaunchServices.
+            let code = unsafe { CFErrorGetCode(error.0) };
+            if code == APPLICATION_NOT_FOUND {
+                return Ok(Vec::new());
+            }
+            return Err(io::Error::other(format!(
+                "LaunchServices lookup failed (error {code})"
+            )));
+        }
+        return Err(io::Error::other("LaunchServices lookup failed"));
+    }
+    // SAFETY: `array.0` is a valid CFArrayRef of CFURLRefs.
+    let count = unsafe { CFArrayGetCount(array.0) };
+    let mut found = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
+    for index in 0..count {
+        // SAFETY: `index` is within `0..count`; returned CFURLRef is borrowed from `array`.
+        let url = unsafe { CFArrayGetValueAtIndex(array.0, index) };
+        if url.is_null() {
+            return Err(io::Error::other("LaunchServices returned a null URL"));
+        }
+        let mut buffer = [0u8; 4096];
+        // SAFETY: `url` is a valid CFURLRef and `buffer` holds `buffer.len()` writable bytes.
+        let ok = unsafe {
+            CFURLGetFileSystemRepresentation(url, 1, buffer.as_mut_ptr(), buffer.len() as isize)
+        };
+        if ok == 0 {
+            return Err(io::Error::other(
+                "LaunchServices returned an unreadable application path",
+            ));
+        }
+        let path = CStr::from_bytes_until_nul(&buffer)
+            .map_err(|_| io::Error::other("unterminated application path"))?;
+        found.push(PathBuf::from(OsStr::from_bytes(path.to_bytes())));
+    }
+    Ok(found)
 }
 
 /// The app that is being deleted. Written before it moves, so that it is known
@@ -556,7 +726,7 @@ impl Folder {
 fn remove_app(app: &Path, bundle_id: &str, record: &Path) -> Result<NextApp, Error> {
     let failed = |error| Error::io("removing EVB Viewer Next", error);
     let hidden = format!(".{bundle_id}.removed-");
-    finish_removal(record, &hidden).map_err(failed)?;
+    let resumed = finish_removal(record, &hidden).map_err(failed)?;
     let Some(folder) = Folder::at(app).map_err(failed)? else {
         return Ok(NextApp::Gone);
     };
@@ -564,7 +734,7 @@ fn remove_app(app: &Path, bundle_id: &str, record: &Path) -> Result<NextApp, Err
     if !is_dir || bundle::info(app)?.identifier != bundle_id {
         return Ok(NextApp::Gone);
     }
-    if !bundle_idle(app) {
+    if resumed || !bundle_idle(app) {
         return Ok(NextApp::Later);
     }
     let parent = app.parent().expect("the app has a folder");
@@ -598,10 +768,12 @@ fn write_record(record: &Path, removal: &Removal) -> io::Result<()> {
 
 /// Deletes the app that `record` names, if the folder there is still that app.
 /// Any other folder stays. So does the record if the folder cannot be looked at.
-fn finish_removal(record: &Path, hidden: &str) -> io::Result<()> {
+/// Returns true if this call already deleted a folder.
+fn finish_removal(record: &Path, hidden: &str) -> io::Result<bool> {
+    let mut removed = false;
     let bytes = match fs::read(record) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
     if let Ok(Removal { aside, folder }) = serde_json::from_slice(&bytes) {
@@ -613,9 +785,11 @@ fn finish_removal(record: &Path, hidden: &str) -> io::Result<()> {
                 .is_some_and(|number| number.parse::<u32>().is_ok());
         if is_ours && Folder::at(&aside)? == Some(folder) {
             fs::remove_dir_all(&aside)?;
+            removed = true;
         }
     }
-    fs::remove_file(record)
+    fs::remove_file(record)?;
+    Ok(removed)
 }
 
 #[cfg(test)]
@@ -1144,5 +1318,98 @@ mod tests {
                 version
             })
         );
+    }
+
+    #[test]
+    fn next_is_removed_only_when_the_private_copy_is_the_only_one() {
+        let case = case();
+        let home = case.apps.parent().unwrap().join("home");
+        let stable = home.join("Applications/EVB Viewer.app");
+        let user = stable.with_file_name("EVB Viewer Next.app");
+        let shared = case.apps.join("EVB Viewer Next.app");
+        let other = home.join("Elsewhere/Renamed.app");
+        let id = Identity::Next.bundle_id();
+        let retire = |own: &Path, registered| {
+            remove_next_with(own, &case.apps, &home, &case.record(), registered)
+        };
+        app(&user, id, "private");
+        app(&shared, id, "shared");
+        assert_eq!(retire(&stable, Ok(vec![])).unwrap(), NextApp::Later);
+        assert_eq!(mark(&user), "private");
+        assert_eq!(mark(&shared), "shared");
+        fs::remove_dir_all(&user).unwrap();
+        assert_eq!(retire(&stable, Ok(vec![])).unwrap(), NextApp::Later);
+        assert_eq!(mark(&shared), "shared");
+        fs::remove_dir_all(&shared).unwrap();
+
+        app(&user, id, "private");
+        app(&other, id, "other");
+        assert_eq!(
+            retire(&stable, Ok(vec![other.clone()])).unwrap(),
+            NextApp::Later
+        );
+        assert_eq!(mark(&other), "other");
+        assert!(retire(&stable, Err(io::Error::other("lookup failed"))).is_err());
+        let moved = home.join("AppTranslocation/EVB Viewer.app");
+        assert_eq!(retire(&moved, Ok(vec![])).unwrap(), NextApp::Later);
+        assert_eq!(mark(&user), "private");
+        fs::remove_dir_all(&other).unwrap();
+
+        // Resuming a removal after a cut must not also remove the new copy.
+        let hidden = user.with_file_name(".com.evb.viewer.next.removed-0");
+        app(&hidden, id, "old");
+        write_record(&case.record(), &removal(&hidden, &hidden)).unwrap();
+        assert_eq!(retire(&stable, Ok(vec![])).unwrap(), NextApp::Later);
+        assert!(!hidden.exists());
+        assert_eq!(mark(&user), "private");
+
+        // Duplicate registrations and stale paths do not imply a second copy.
+        let aliases = vec![other, user.clone(), user.clone()];
+        assert_eq!(retire(&stable, Ok(aliases)).unwrap(), NextApp::Gone);
+        assert!(!user.exists());
+        assert!(!case.record().exists());
+    }
+
+    #[test]
+    fn a_custom_sibling_or_registered_copy_defers_retirement_quietly() {
+        let case = case();
+        let home = case.apps.parent().unwrap().join("home");
+        let other = home.join("External/EVB Viewer Next.app");
+        let stable = other.with_file_name("EVB Viewer.app");
+        let id = Identity::Next.bundle_id();
+        app(&other, id, "custom");
+        let retire = |own: &Path, paths| {
+            remove_next_with(own, &case.apps, &home, &case.record(), Ok(paths)).unwrap()
+        };
+        assert_eq!(retire(&stable, vec![]), NextApp::Later);
+        let own = case.apps.join("EVB Viewer.app");
+        assert_eq!(retire(&own, vec![other.clone()]), NextApp::Later);
+        assert_eq!(mark(&other), "custom");
+        let scratch = home
+            .join("Library/Caches")
+            .join(staging_name(Identity::Next))
+            .join(SCRATCH_DIR)
+            .join("bundle/EVB Viewer Next.app");
+        app(&scratch, id, "scratch");
+        fs::remove_dir_all(&other).unwrap();
+        assert_eq!(retire(&own, vec![scratch]), NextApp::Gone);
+    }
+
+    #[test]
+    fn a_running_private_copy_never_causes_removal_of_the_idle_shared_copy() {
+        let case = case();
+        let home = case.apps.parent().unwrap().join("home");
+        let own = home.join("Applications/EVB Viewer.app");
+        let user = own.with_file_name("EVB Viewer Next.app");
+        let shared = case.apps.join("EVB Viewer Next.app");
+        app(&user, Identity::Next.bundle_id(), "private");
+        let mut running = Running::start(&user.join("Contents/Helpers/Busy.app"), "running");
+        assert!(!bundle_idle(&user));
+        app(&shared, Identity::Next.bundle_id(), "shared");
+        let result = remove_next_with(&own, &case.apps, &home, &case.record(), Ok(vec![]));
+        assert_eq!(result.unwrap(), NextApp::Later);
+        assert!(running.stays());
+        assert_eq!(mark(&user), "private");
+        assert_eq!(mark(&shared), "shared");
     }
 }
