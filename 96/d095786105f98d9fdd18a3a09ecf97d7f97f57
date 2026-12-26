@@ -1,0 +1,15 @@
+desktop/src/store/reach.rs
+  ai_agent 655,680,758
+desktop/src/store/installed/tests.rs
+  ai_agent 1351,1382
+desktop/src/store/tests.rs
+  ai_agent 3950,4042,4047
+desktop/src/jobs/files.rs
+  ai_agent 503
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "96d095786105f98d9fdd18a3a09ecf97d7f97f57",
+  "prompts": {}
+}
