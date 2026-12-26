@@ -797,6 +797,8 @@ pub struct Viewer {
     released: bool,
     /// Read-ahead tiles of the last plan, just past the viewport.
     ahead: Vec<TileKey>,
+    /// Prefix needed for the next view. Farther rows are speculative.
+    near_ahead: usize,
     /// Render-overscan rail thumbnails of the last plan (SB-T5).
     rail_overscan: Vec<TileKey>,
     quiet: quiet::Quiet,
@@ -987,6 +989,7 @@ impl Viewer {
             tab: tab::Tab::default(),
             pane_visible: true,
             ahead: Vec::new(),
+            near_ahead: 0,
             rail_overscan: Vec::new(),
             quiet: quiet::Quiet::default(),
             hand: false,
@@ -2649,7 +2652,7 @@ impl Viewer {
         if let Some(pilot) = &mut self.pilot {
             pilot.observe_wheel(event, self.origin, self.viewport);
         }
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         if self.geometry.is_none() || !self.wheel.accept(event, (dx, dy), intent.zooms(), now) {
             return;
         }
@@ -2657,7 +2660,7 @@ impl Viewer {
         self.cancel_reveal();
         self.input(
             "wheel",
-            json!({"dx": dx, "dy": dy, "zoom": intent.zooms(), "coasting": self.motion().coasting}),
+            json!({"dx": dx, "dy": dy, "zoom": intent.zooms(), "coasting": self.wheel.motion(now).coasting}),
         );
         match intent {
             wheel::Intent::Zoom { rate } => self.zoom_by(
@@ -2690,7 +2693,7 @@ impl Viewer {
         if let Some(factor) = factor
             && self.geometry.is_some()
         {
-            self.wheel.zoom(Instant::now());
+            self.wheel.zoom(cx.background_executor().now());
             self.dismiss_note_tooltip(cx);
             self.cancel_reveal();
             self.zoom_by(factor, event.position, ZOOM_GRACE, cx);
@@ -3136,7 +3139,7 @@ impl Viewer {
         self.sync_whiteboard_flow(cx);
         let geometry = self.fit(viewport, scale_factor);
         let now = cx.background_executor().now();
-        let driven = self.dragging_pages() || self.motion().moving;
+        let driven = self.dragging_pages() || self.wheel.motion(now).moving;
         let (top, height) = if self.continuous {
             (self.scroll.top, geometry.content_height)
         } else {
@@ -3430,7 +3433,8 @@ impl Viewer {
         wanted.extend(rail_wanted.iter().cloned());
         // Direction-aware leading-edge read-ahead (V-R04, V-R17): 1/2/4 pages
         // by tier, plus adjacent horizontal tiles when zoomed wider than view.
-        let ahead = self.plan_read_ahead(placed, viewport, scale_factor, &wanted);
+        let (ahead, near) = self.plan_read_ahead(placed, viewport, scale_factor, &wanted, driven);
+        self.near_ahead = near;
         let other = wanted
             .iter()
             .chain(&rail_overscan)
@@ -3501,13 +3505,14 @@ impl Viewer {
         viewport: (f64, f64),
         scale_factor: f32,
         wanted: &[TileKey],
-    ) -> Vec<TileKey> {
+        active_motion: bool,
+    ) -> (Vec<TileKey>, usize) {
         let Some(geometry) = &self.geometry else {
-            return Vec::new();
+            return (Vec::new(), 0);
         };
         let budget_pages = self.ledger.policy().read_ahead_pages;
         if budget_pages == 0 {
-            return Vec::new();
+            return (Vec::new(), 0);
         }
         let sf = f64::from(scale_factor);
         let device = (
@@ -3517,8 +3522,6 @@ impl Viewer {
         let mut seen: std::collections::HashSet<TileKey> = wanted.iter().cloned().collect();
         let mut ahead = Vec::new();
         let dir_y = if self.scroll_dir.1 < 0 { -1 } else { 1 };
-        let motion = self.motion();
-        let active_motion = motion.moving || motion.coasting;
 
         if !self.continuous {
             // Paged mode: at rest, prepare both adjacent turn rows (direction of
@@ -3591,10 +3594,12 @@ impl Viewer {
                     }
                 }
             }
-            return ahead;
+            let near = ahead.len();
+            return (ahead, near);
         }
 
-        let mut push_placed = |candidates: &[Placed], dir_y: i8| {
+        let mut near = 0;
+        let mut push_placed = |candidates: &[Placed], immediate: bool| {
             for page in candidates {
                 let visible = [
                     -page.origin.0,
@@ -3615,6 +3620,9 @@ impl Viewer {
                         ahead.push(key);
                     }
                 }
+            }
+            if immediate {
+                near = ahead.len();
             }
         };
 
@@ -3637,7 +3645,7 @@ impl Viewer {
                     };
                     let mut horiz = self.place_at(geometry, probe_scroll, scale_factor);
                     horiz.sort_by_key(|page| page.page);
-                    push_placed(&horiz, dir_y);
+                    push_placed(&horiz, true);
                 }
             }
         }
@@ -3662,7 +3670,7 @@ impl Viewer {
                 } else {
                     next_placed.sort_by_key(|page| page.page);
                 }
-                push_placed(&next_placed, dir_y);
+                push_placed(&next_placed, step == 1);
             }
         }
 
@@ -3719,7 +3727,7 @@ impl Viewer {
                 }
             }
         }
-        ahead
+        (ahead, near)
     }
 
     /// The one answer for every request, while something moves or after it.
