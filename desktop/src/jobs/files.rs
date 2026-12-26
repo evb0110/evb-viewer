@@ -4,6 +4,8 @@
 //! then no document opens and no window draws. Here each piece of work has a thread of its own, and their
 //! number is limited. What waits in one folder never takes the places of another one: a folder cannot
 //! have all of them, and work that takes long gives its place up while it goes on.
+mod volume;
+
 use futures::{FutureExt as _, channel::oneshot};
 use gpui::BackgroundExecutor;
 use std::{
@@ -22,7 +24,8 @@ use std::{
 const LONG: Duration = Duration::from_secs(2);
 /// All threads, whatever they wait for.
 const MOST: usize = 64;
-/// Those of them that only a folder gets in which nothing takes long. Silent drives never have them all.
+/// Those of them that only files on a disk of this computer get (`volume::is_local`). Silent drives never
+/// have them all, however many folders they show.
 const RESERVE: usize = 16;
 
 type Work = Box<dyn FnOnce() + Send>;
@@ -35,20 +38,30 @@ struct Running {
     thread: Option<thread::JoinHandle<()>>,
 }
 
+struct Waiting {
+    file: PathBuf,
+    folder: PathBuf,
+    work: Work,
+    /// Asked only once the last places are given out.
+    is_local: Option<bool>,
+}
+
 struct Lanes {
+    is_local: fn(&Path) -> bool,
     next: u64,
     /// How many can run at once before the first takes long.
     places: usize,
     long: Duration,
-    waiting: VecDeque<(PathBuf, Work)>,
+    waiting: VecDeque<Waiting>,
     running: Vec<Running>,
     /// A thread looks again when the next one of `running` has taken long.
     is_watched: bool,
 }
 
 impl Lanes {
-    const fn new(places: usize, long: Duration) -> Self {
+    const fn new(places: usize, long: Duration, is_local: fn(&Path) -> bool) -> Self {
         Self {
+            is_local,
             next: 0,
             places,
             long,
@@ -68,24 +81,29 @@ impl Lanes {
             let running = self.running.iter();
             running.filter(|run| run.folder == folder).count()
         };
-        let is_slow = |folder: &Path| {
-            let mut running = self.running.iter();
-            running.any(|run| run.folder == folder && run.since.elapsed() >= self.long)
-        };
         let is_reserved = self.running.len() >= MOST - RESERVE;
-        let place = (self.waiting.iter()).position(|(folder, _)| {
-            in_folder(folder) + 1 < self.places && !(is_reserved && is_slow(folder))
+        let place = (0..self.waiting.len()).find(|&place| {
+            if in_folder(&self.waiting[place].folder) + 1 >= self.places {
+                return false;
+            }
+            let waiting = &mut self.waiting[place];
+            !is_reserved
+                || *waiting
+                    .is_local
+                    .get_or_insert_with(|| (self.is_local)(&waiting.file))
         })?;
-        let (folder, work) = self.waiting.remove(place)?;
+        let Waiting {
+            file, folder, work, ..
+        } = self.waiting.remove(place)?;
         self.next += 1;
         self.running.push(Running {
             id: self.next,
-            folder: folder.clone(),
+            folder,
             since: Instant::now(),
             #[cfg(windows)]
             thread: None,
         });
-        Some((self.next, folder, work))
+        Some((self.next, file, work))
     }
 
     /// When the next of `running` gives its place up.
@@ -95,7 +113,7 @@ impl Lanes {
     }
 }
 
-static LANES: Mutex<Lanes> = Mutex::new(Lanes::new(0, LONG));
+static LANES: Mutex<Lanes> = Mutex::new(Lanes::new(0, LONG, volume::is_local));
 
 fn lock(lanes: &Mutex<Lanes>) -> std::sync::MutexGuard<'_, Lanes> {
     lanes.lock().unwrap_or_else(PoisonError::into_inner)
@@ -107,7 +125,12 @@ fn folder(file: PathBuf) -> PathBuf {
 }
 
 fn submit(lanes: &'static Mutex<Lanes>, file: PathBuf, work: Work) {
-    lock(lanes).waiting.push_back((folder(file), work));
+    lock(lanes).waiting.push_back(Waiting {
+        folder: folder(file.clone()),
+        file,
+        work,
+        is_local: None,
+    });
     start(lanes);
 }
 
@@ -118,7 +141,7 @@ fn start(lanes: &'static Mutex<Lanes>) {
         // As many as the shared executor would run, and enough that three silent places leave one.
         held.places = thread::available_parallelism().map_or(4, |cores| cores.get().clamp(4, 16));
     }
-    while let Some((id, folder, work)) = held.take() {
+    while let Some((id, file, work)) = held.take() {
         let cell = std::sync::Arc::new(Mutex::new(Some(work)));
         let given = cell.clone();
         let thread = thread::Builder::new()
@@ -145,7 +168,12 @@ fn start(lanes: &'static Mutex<Lanes>) {
                 stderr_line!("evb-viewer-next: no thread for work on a file: {error}");
                 held.running.retain(|run| run.id != id);
                 let work = cell.lock().unwrap_or_else(PoisonError::into_inner).take();
-                held.waiting.extend(work.map(|work| (folder, work)));
+                held.waiting.extend(work.map(|work| Waiting {
+                    folder: folder(file.clone()),
+                    file,
+                    work,
+                    is_local: None,
+                }));
                 break;
             }
         }
@@ -292,7 +320,9 @@ mod tests {
     const SOON: Duration = Duration::from_secs(20);
 
     fn lanes(places: usize, long: Duration) -> &'static Mutex<Lanes> {
-        Box::leak(Box::new(Mutex::new(Lanes::new(places, long))))
+        Box::leak(Box::new(Mutex::new(Lanes::new(places, long, |file| {
+            file.starts_with("/near")
+        }))))
     }
 
     /// Work on `file` that hangs until the sender goes, and tells that it has begun.
@@ -344,22 +374,22 @@ mod tests {
         drop(held);
     }
 
+    /// One share that never answers can show more folders than there are threads.
     #[test]
-    fn silent_drives_never_have_all_threads() {
-        let lanes = lanes(20, Duration::from_millis(50));
+    fn a_silent_share_never_has_all_threads() {
+        let lanes = lanes(MOST, Duration::from_millis(50));
         let (begun, begins) = mpsc::channel();
-        let held: Vec<_> = (0..76)
-            .map(|n| hang(lanes, &format!("/far{}/{n}.pdf", n % 4), &begun))
+        let held: Vec<_> = (0..MOST + 6)
+            .map(|n| hang(lanes, &format!("/far/{n}/a.pdf"), &begun))
             .collect();
         for _ in 0..MOST - RESERVE {
             begins.recv_timeout(SOON).unwrap();
         }
         thread::sleep(Duration::from_millis(300));
+        assert_eq!(lock(lanes).running.len(), MOST - RESERVE);
         let near = hang(lanes, "/near/a.pdf", &begun);
-        assert!(lock(lanes).running.len() < MOST);
-        drop(near);
         begins.recv_timeout(SOON).unwrap();
-        drop(held);
+        drop((near, held));
     }
 
     #[test]

@@ -30,6 +30,7 @@ impl Meanwhile {
 
     /// The whole unsaved state over `revision`; `null` where nothing is unsaved.
     pub fn write(&self, revision: u64, drafts: &Value) -> io::Result<()> {
+        super::drill::point("meanwhile")?;
         let name = format!("drafts-meanwhile-{}-r{revision}.json", self.number);
         fsio::write_atomic(&self.dir.join(name), &serde_json::to_vec(drafts)?)
     }

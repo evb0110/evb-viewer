@@ -289,6 +289,17 @@ impl SharedDocument {
         self.saving && self.saving_since.elapsed() >= LONG_SAVE
     }
 
+    /// Whether the unsaved work as it is now, not as an earlier `flush_drafts` found it, is on the disk beside
+    /// the Save.
+    pub fn is_kept_beside_save(&self) -> bool {
+        let wanted = self.edits.as_ref().map(|edits| self.drafting(edits));
+        self.drafts.stored == wanted
+            && self
+                .during_save
+                .as_ref()
+                .is_some_and(DuringSave::is_written)
+    }
+
     #[cfg(test)]
     pub fn age_save_for_test(&mut self) {
         let long_ago = std::time::Duration::from_secs(11);
@@ -1011,6 +1022,10 @@ impl SharedDocument {
                 return;
             }
             let _ = this.update(cx, |document, _| {
+                if document.save_hangs() {
+                    let _ = sender.send(false);
+                    return;
+                }
                 document.drafts.flushes.push(sender);
                 document.settle_flushes();
             });

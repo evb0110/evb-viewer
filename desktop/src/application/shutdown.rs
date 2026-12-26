@@ -547,7 +547,7 @@ fn process_exit(exit: Exit, finish_quit: Option<bool>, until: Instant) -> ! {
         Exit::Finished { code } => code,
         Exit::Forced { code, .. } => {
             #[cfg(windows)]
-            crate::jobs::files::let_go();
+            give_up_files();
             std::process::exit(code)
         }
     };
@@ -558,8 +558,15 @@ fn process_exit(exit: Exit, finish_quit: Option<bool>, until: Instant) -> ! {
         leave_traces(left.min(TRACES_WAIT), write_traces);
     }
     #[cfg(windows)]
-    crate::jobs::files::let_go();
+    give_up_files();
     std::process::exit(code)
+}
+
+/// What Unix does in `atexit`, and the requests to a drive that would hold the process.
+#[cfg(windows)]
+fn give_up_files() {
+    crate::store::release_owned();
+    crate::jobs::files::let_go();
 }
 
 /// The last request of a shutdown. The windows of a system end stay usable while jobs stop, so what

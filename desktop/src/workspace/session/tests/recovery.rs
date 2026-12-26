@@ -758,6 +758,107 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
     }
 }
 
+/// Beside a Save that hangs, the reader types on after the work was written and before the windows close. The
+/// quit takes the new words along, or, if they cannot be written, stays and says so.
+#[gpui::test]
+fn a_quit_beside_a_hanging_save_takes_the_last_words_along(cx: &mut TestAppContext) {
+    use crate::{application::shutdown::QuitPreserve, workspace::document::FailedSave};
+    for (case, is_kept) in [("written", true), ("hangs", true), ("fails", false)] {
+        let root = crate::store::testing::scratch(&format!("last-words-{case}"));
+        let disk = Disk::open(&root, cx);
+        let file = root.join("Book.pdf");
+        std::fs::write(&file, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        let shared = cx.update(|cx| {
+            let seed = disk.seed("Book.pdf", Some(written("Before the Save")), cx);
+            let shared = seed.tab.shared.clone().unwrap();
+            window::open(disk.options.clone(), vec![seed], None, cx);
+            shared
+        });
+        disk.settle(cx);
+        let intent = FailedSave::SaveAs {
+            path: root.join("Copy.pdf"),
+            fact: None,
+        };
+        let revision = crate::engine::file_revision(&file).unwrap();
+        let pages = std::sync::Arc::from([PAGE, PAGE]);
+        let ticket = cx.update(|cx| {
+            shared.update(cx, |shared, cx| {
+                shared.begin_save(intent, &revision, pages, cx).unwrap()
+            })
+        });
+        let ticket = ticket.unwrap();
+        let (hangs, hung) = mpsc::channel();
+        let (answer, answered) = mpsc::channel::<()>();
+        let save = std::thread::spawn(move || {
+            drill::on("s3-copied", move || {
+                hangs.send(()).unwrap();
+                let _ = answered.recv();
+                std::panic::resume_unwind(Box::new(crate::store::drill::Forced))
+            });
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
+        });
+        hung.recv_timeout(Duration::from_secs(60)).expect(case);
+        let handle = cx.read(|cx| workspaces(cx)[0]);
+        let (tab, viewer) = cx.update(|cx| {
+            let tab = handle.read(cx).unwrap().agent_tabs().1[0];
+            (tab.0.clone(), tab.3.clone())
+        });
+        let type_on = |text: &str, cx: &mut App| {
+            shared.update(cx, |shared, cx| {
+                shared.set_note(&tab, Some(written(text)), cx)
+            });
+        };
+        cx.update(|cx| {
+            viewer.update(cx, |viewer, _| viewer.wait_for_save_for_test(None));
+            type_on("During the Save", cx);
+            shared.update(cx, |shared, _| shared.age_save_for_test());
+            quit(cx);
+        });
+        // The work is written. The quit still waits for the window's checkpoint.
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| shared.read(cx).is_kept_beside_save()),
+            "{case}"
+        );
+        assert_eq!(cx.read(|cx| workspaces(cx).len()), 1, "{case}");
+        if !is_kept {
+            drill::on("meanwhile", || Err(io::Error::other("full")));
+        }
+        cx.update(|cx| {
+            type_on("The last words", cx);
+            if case == "hangs" {
+                // The earlier answer arrives while the new write has not ended.
+                let attempt = cx.global::<Session>().quitting.as_ref().unwrap().attempt;
+                let outcome = end_quit(attempt, true, false, cx);
+                assert!(matches!(outcome, QuitPreserve::Reconfirm));
+                assert_eq!(workspaces(cx).len(), 1);
+            }
+        });
+        disk.settle(cx);
+        if !is_kept {
+            cx.read(|cx| {
+                let toasts = handle.read(cx).unwrap().toasts().read(cx);
+                assert!(toasts.item_for_test("quit-preservation-held").is_some());
+            });
+            // The disk has room again.
+            drill::clear();
+            cx.update(quit);
+            disk.settle(cx);
+        }
+        assert!(cx.read(|cx| workspaces(cx).is_empty()), "{case}");
+        cx.update(cancel_quit);
+        drop((shared, viewer));
+
+        disk.restore(cx);
+        let expected = ("Book.pdf".to_owned(), Some("The last words".to_owned()));
+        assert_eq!(disk.shown(cx), [[expected]], "{case}");
+        end(cx);
+        drop(answer);
+        save.join().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
 /// #3235: a picture that is still being placed comes back where it was, and a cancelled one does not.
 #[gpui::test]
 fn a_picture_being_placed_comes_back_where_it_was(cx: &mut TestAppContext) {

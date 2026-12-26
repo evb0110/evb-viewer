@@ -2530,3 +2530,54 @@ fn an_undo_does_not_approve_a_changed_file() {
     assert!(matches!(restored, RestoreResult::Committed(_)));
     assert!(!doc.holds_unsaved_work());
 }
+
+/// A thread that hangs in a dead drive keeps the files of its process open after the exit, and shares the
+/// ownership so that nothing drops it. A child that holds both files stands for it here.
+#[cfg(unix)]
+#[test]
+fn the_next_start_has_the_store_although_work_hangs_past_the_exit() {
+    const CHILD: &str = "EVB_TEST_EXIT_WITH_HANGING_WORK";
+    let claim = |profile: &Path| {
+        let (sender, _) = futures::channel::mpsc::unbounded();
+        crate::application::Instance::claim(profile, &[], false, sender)
+    };
+    if let Some(profile) = std::env::var_os(CHILD).map(PathBuf::from) {
+        let owned = super::Ownership {
+            store: Some(super::installed::lock::StoreLock::new(&profile).unwrap()),
+            instance: claim(&profile).unwrap().unwrap(),
+            activation: None,
+        };
+        owned.store.as_ref().unwrap().share_for_test();
+        owned.instance.share_lock_for_test();
+        let hanging = (Command::new("sleep").arg("120"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        fs::write(profile.join("hanging"), hanging.id().to_string()).unwrap();
+        std::mem::forget(owned.until_exit());
+        std::process::exit(0);
+    }
+    let profile = testing::scratch("exit-with-hanging-work");
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "store::tests::the_next_start_has_the_store_although_work_hangs_past_the_exit",
+        ])
+        .env(CHILD, &profile)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let next = claim(&profile);
+    let store = super::installed::lock::StoreLock::new(&profile);
+    let hanging = fs::read_to_string(profile.join("hanging")).unwrap();
+    // SAFETY: the test started this process, and nothing has waited for it yet that could free its number.
+    assert_eq!(
+        unsafe { libc::kill(hanging.parse().unwrap(), libc::SIGKILL) },
+        0
+    );
+    assert!(next.unwrap().is_some());
+    store.unwrap();
+    fs::remove_dir_all(profile).unwrap();
+}

@@ -38,6 +38,7 @@ use manifest::PendingPublish;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -134,16 +135,58 @@ impl From<serde_json::Error> for StoreError {
 pub struct Store {
     root: PathBuf,
     /// Documents the start's inspection found damaged or unfamiliar. Opening one could change its files.
-    refused: std::sync::Arc<std::collections::BTreeSet<String>>,
+    refused: Arc<std::collections::BTreeSet<String>>,
     // A background checkpoint or Save can outlive the last window.
-    owner: Option<std::sync::Arc<Ownership>>,
+    owner: Option<Arc<Ownership>>,
 }
 
 struct Ownership {
     // Released before the profile, so the next start finds both free.
-    _store: Option<installed::lock::StoreLock>,
-    _instance: crate::application::Instance,
+    store: Option<installed::lock::StoreLock>,
+    instance: crate::application::Instance,
     activation: Option<installed::Activation>,
+}
+
+static OWNED: Mutex<Weak<Ownership>> = Mutex::new(Weak::new());
+
+/// Gives the store and the profile back as the last step of every exit. Work that hangs in a dead drive
+/// keeps its share of the ownership, and on Unix the process with all its files, until the drive answers;
+/// the next start must not wait for that. Waits at most a second for this computer's own disk.
+pub(crate) fn release_owned() {
+    let owned = OWNED.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let Some(owned) = owned.upgrade() else {
+        return;
+    };
+    let (done, released) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("evb-release".into())
+        .spawn(move || {
+            if let Some(store) = &owned.store {
+                store.release();
+            }
+            owned.instance.release();
+            let _ = done.send(());
+        });
+    let _ = released.recv_timeout(std::time::Duration::from_secs(1));
+}
+
+/// AppKit ends the process inside its run loop, and other exits have their own ways: this is after all.
+#[cfg(unix)]
+extern "C" fn release_at_exit() {
+    release_owned();
+}
+
+impl Ownership {
+    fn until_exit(self) -> Arc<Self> {
+        let owned = Arc::new(self);
+        *OWNED.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&owned);
+        #[cfg(unix)]
+        // SAFETY: the function takes nothing, does not unwind and ends within a second.
+        unsafe {
+            libc::atexit(release_at_exit);
+        }
+        owned
+    }
 }
 
 impl Store {
@@ -208,11 +251,12 @@ impl Store {
             } else {
                 return Ok(None);
             };
-        store.owner = Some(std::sync::Arc::new(Ownership {
-            _store: lock,
-            _instance: owner,
+        let owned = Ownership {
+            store: lock,
+            instance: owner,
             activation,
-        }));
+        };
+        store.owner = Some(owned.until_exit());
         Ok(Some(store))
     }
 
@@ -306,5 +350,16 @@ pub mod testing {
             std::env::temp_dir().join(format!("evb-store-{label}-{}", super::fsio::random_hex(6)));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// The child processes started from now on keep `file` open.
+    #[cfg(unix)]
+    pub fn share_with_children(file: &std::fs::File) {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: the descriptor is open.
+        assert_eq!(
+            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) },
+            0
+        );
     }
 }

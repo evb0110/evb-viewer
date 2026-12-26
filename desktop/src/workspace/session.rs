@@ -370,6 +370,8 @@ pub struct Session {
     /// Documents whose own Scan Cleanup choices are being stored, by the write's serial. A closed
     /// document's write outlives it.
     scan_writes: Vec<(u64, PathBuf, ScanWrite)>,
+    /// The kept versions being written down. A quit waits for them.
+    kept_notes: Vec<future::Shared<oneshot::Receiver<()>>>,
     next_import: Option<crate::store::installed::next::Notice>,
     /// What the start did with the exports that Next did not finish.
     next_exports: crate::output::Recovered,
@@ -441,6 +443,7 @@ pub fn install(
         held: Vec::new(),
         stable_import: None,
         scan_writes: Vec::new(),
+        kept_notes: Vec::new(),
         next_import: None,
         next_exports: Default::default(),
         options,
@@ -784,6 +787,7 @@ fn preserve_each(
         let bound = cx.background_executor().timer(SCAN_WRITES_WAIT);
         future::select(Box::pin(writes), Box::pin(bound))
     });
+    let kept_notes = future::join_all(cx.global::<Session>().kept_notes.clone());
     // A native resize may precede its bounds notification. Sample before draining settings.
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
@@ -808,6 +812,7 @@ fn preserve_each(
             checkpoints_written(cx)
         });
         workspace &= checkpoints.await.unwrap_or(false);
+        kept_notes.await;
         // Last, so that no checkpoint waits for a file to be hashed.
         if let Some(scan_writes) = scan_writes {
             drop(scan_writes.await);
@@ -1684,10 +1689,15 @@ pub fn remember_kept_originals(notices: Vec<KeptOriginal>, cx: &mut App) {
     use crate::store::kept_notices;
     for notice in notices {
         if let Some(profile) = profile(cx) {
-            let noted = kept_notices::note(&profile, &notice);
             let notice = notice.clone();
+            let (written, noted) = oneshot::channel();
+            let notes = &mut cx.global_mut::<Session>().kept_notes;
+            notes.retain(|note| note.peek().is_none());
+            notes.push(noted.shared());
             // Its place in the list depends on the file's real name, which only the drive knows.
             let work = files::run_apart(cx.background_executor(), move || {
+                let noted = kept_notices::note(&profile, &notice);
+                let _ = written.send(());
                 let remembered = match noted {
                     Ok(noted) => kept_notices::remember_noted(&profile, &notice, &noted),
                     Err(_) => kept_notices::remember(&profile, &notice),
@@ -2005,6 +2015,16 @@ fn settle_quit_preservation(
                 return QuitPreserve::Reconfirm;
             }
         }
+    }
+    // The reader could type on after the work beside a Save that hangs was written.
+    let is_newer = |document: &SharedDocument| {
+        document.save_hangs() && document.unsaved() && !document.is_kept_beside_save()
+    };
+    if !force && documents(cx).any(|document| is_newer(document.read(cx))) {
+        quitting.preserving = false;
+        cx.global_mut::<Session>().quitting = Some(quitting);
+        cx.defer(continue_quit);
+        return QuitPreserve::Reconfirm;
     }
     cx.global_mut::<Session>().quitting = Some(quitting);
     QuitPreserve::Ready { clean: written }
