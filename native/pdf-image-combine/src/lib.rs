@@ -1741,6 +1741,8 @@ pub(crate) struct PipelineBudget {
     max_exclusive_page_bytes: Option<u64>,
     state: Mutex<BudgetState>,
     changed: Condvar,
+    #[cfg(all(test, not(target_family = "wasm")))]
+    test_waiter_changed: Condvar,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -1780,6 +1782,8 @@ impl PipelineBudget {
                 blocked_byte_waiters: 0,
             }),
             changed: Condvar::new(),
+            #[cfg(all(test, not(target_family = "wasm")))]
+            test_waiter_changed: Condvar::new(),
         }
     }
 
@@ -1930,7 +1934,7 @@ impl PipelineBudget {
             #[cfg(all(test, not(target_family = "wasm")))]
             {
                 state.blocked_byte_waiters = state.blocked_byte_waiters.saturating_add(1);
-                self.changed.notify_all();
+                self.test_waiter_changed.notify_all();
             }
             state = self
                 .changed
@@ -1959,7 +1963,7 @@ impl PipelineBudget {
                 break;
             };
             let (next, result) = self
-                .changed
+                .test_waiter_changed
                 .wait_timeout(state, remaining)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state = next;
@@ -1976,7 +1980,7 @@ impl PipelineBudget {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.changed.notify_all();
+        self.test_waiter_changed.notify_all();
     }
 
     fn release_page_bytes(
