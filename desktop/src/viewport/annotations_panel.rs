@@ -785,6 +785,7 @@ impl Viewer {
                 }
                 None => div()
                     .id("style-color-custom")
+                    .debug_selector(|| "style-color-custom".into())
                     .flex_none()
                     .size(px(swatch_size))
                     .border_1()
@@ -798,9 +799,11 @@ impl Viewer {
                     .hover(|s| s.bg(theme.bar.pressed))
                     .child("…"),
             };
+            let color_trigger_focus = self.ensure_style_trigger_focus(Property::Color, cx);
             let custom_el = custom_el
                 .role(Role::Button)
-                .keyboard_swatch(theme)
+                .track_focus(&color_trigger_focus)
+                .focus_visible(move |style| style.shadow(crate::ui::swatch::focus_ring(theme)))
                 .aria_label(custom_label.clone())
                 .aria_toggled(gpui::Toggled::from(custom_rgb.is_some()))
                 .app_tooltip(custom_label, "")
@@ -1065,11 +1068,13 @@ impl Viewer {
             let rgb = selected.and_then(|c| u32::from_str_radix(c.strip_prefix('#')?, 16).ok());
             let bg_muted: Hsla = rgba(palette.bg_muted).into();
             let bg_accented: Hsla = rgba(palette.bg_accented).into();
+            let fill_trigger_focus = self.ensure_style_trigger_focus(Property::Fill, cx);
             let fill_well = div()
                 .id("annotation-fill-well")
                 .debug_selector(|| "annotation-fill-well".into())
                 .role(Role::Button)
-                .keyboard_swatch(theme)
+                .track_focus(&fill_trigger_focus)
+                .focus_visible(move |style| style.shadow(crate::ui::swatch::focus_ring(theme)))
                 .aria_label(fill_label.clone())
                 .app_tooltip(
                     if well_tip.is_empty() {
@@ -1158,7 +1163,9 @@ impl Viewer {
                 .text_size(meta_size)
                 .child(no_fill_label)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| viewer.pick_fill(None, cx)));
+                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                    viewer.pick_fill(None, cx);
+                }));
 
             let fill_bounds_entity = cx.entity();
             let mut fill_controls = div()

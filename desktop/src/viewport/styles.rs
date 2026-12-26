@@ -219,12 +219,17 @@ impl Viewer {
                 }),
             });
         }
-        if self.editor.tool.is_none() && !self.editor.selected.is_empty() {
+        let target_ids: Vec<&str> = if let Some(note) = self.editor.markup_comment_draft() {
+            vec![note.id()]
+        } else if self.editor.tool.is_none() && !self.editor.selected.is_empty() {
+            self.editor.selected.iter().map(String::as_str).collect()
+        } else {
+            Vec::new()
+        };
+        if !target_ids.is_empty() {
             let doc = self.document.as_ref()?;
             let edits = doc.edits.as_ref()?;
-            let entities: Vec<_> = self
-                .editor
-                .selected
+            let entities: Vec<_> = target_ids
                 .iter()
                 .rev()
                 .filter_map(|id| edits.get(id))
@@ -451,7 +456,9 @@ impl Viewer {
             .round()
             / 100.;
         match (controls.target, setting) {
-            (Target::Selected, _) => self.restyle(stepper.field, json!(next), cx),
+            (Target::Selected, _) => {
+                self.restyle(stepper.field, json!(next), cx);
+            }
             (Target::Tool, Some(setting)) => self.set_tool_value(stepper.field, setting, next, cx),
             (Target::Tool, None) => {}
         }
@@ -459,30 +466,36 @@ impl Viewer {
     }
 
     /// A fill swatch, or none: the selected figure's fill, else the shape tools' default.
-    pub(super) fn pick_fill(&mut self, fill: Option<&str>, cx: &mut Context<Self>) {
-        if self.editor.busy() {
-            return;
+    /// Returns whether the fill change was accepted.
+    pub(super) fn pick_fill(&mut self, fill: Option<&str>, cx: &mut Context<Self>) -> bool {
+        if self.editor_busy(cx) {
+            return false;
         }
-        match self.style_controls(cx).map(|controls| controls.target) {
+        let applied = match self.style_controls(cx).map(|controls| controls.target) {
             Some(Target::Selected) => self.restyle("fill", json!(fill), cx),
             Some(Target::Tool) => {
                 let mut styles = cx.global::<Settings>().active.annotation_styles.clone();
                 styles.shape_fill_color = fill.map(str::to_owned);
                 Settings::set_annotation_styles(styles, cx);
                 self.record(json!({"event":"style","field":"fill","value":fill}));
+                true
             }
-            None => {}
-        }
+            None => false,
+        };
         cx.notify();
+        applied
     }
 
-    fn restyle(&mut self, field: &'static str, value: Value, cx: &mut Context<Self>) {
-        if self.editor.composing() {
-            self.restyle_label(field, value, cx);
-            return;
+    fn restyle(&mut self, field: &'static str, value: Value, cx: &mut Context<Self>) -> bool {
+        if self.editor.label_draft().is_some() {
+            return self.restyle_label(field, value, cx);
         }
-        let ids = self.editor.selected.clone();
-        self.restyle_ids(&ids, field, value, cx);
+        let ids = if let Some(note) = self.editor.markup_comment_draft() {
+            vec![note.id().to_owned()]
+        } else {
+            self.editor.selected.clone()
+        };
+        self.restyle_ids(&ids, field, value, cx)
     }
 
     fn restyle_ids(
@@ -491,12 +504,12 @@ impl Viewer {
         field: &'static str,
         value: Value,
         cx: &mut Context<Self>,
-    ) {
-        if ids.is_empty() {
-            return;
+    ) -> bool {
+        if ids.is_empty() || self.editor_busy(cx) {
+            return false;
         }
         let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
-            return;
+            return false;
         };
         match edits.change_selection(ids.iter().map(|id| {
             (
@@ -507,11 +520,14 @@ impl Viewer {
             Ok(true) => {
                 self.commit_edits(edits, cx);
                 self.record(json!({"event":"annotation-restyled","field":field,"value":value}));
+                true
             }
-            Ok(false) => {}
-            Err(error) => self
-                .editor
-                .feedback_error("errors.annotation.update", &error),
+            Ok(false) => false,
+            Err(error) => {
+                self.editor
+                    .feedback_error("errors.annotation.update", &error);
+                false
+            }
         }
     }
 

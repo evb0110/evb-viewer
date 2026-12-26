@@ -110,6 +110,20 @@ impl StateColors {
         Self::new(fills, p)
     }
 
+    /// A control on a tinted note header: hover and pressed darken the header so
+    /// both normal and delete icons stay readable in either mode.
+    pub fn note_header(dark: bool, p: &Palette) -> Self {
+        if contrast::active() {
+            return Self::row(p);
+        }
+        let (hover, pressed) = if dark {
+            (0x00000078, 0x000000b4)
+        } else {
+            (0x00000012, 0x00000022)
+        };
+        Self::new([hover, pressed, hover, pressed], p)
+    }
+
     /// The text and icon take `ink` under the pointer.
     pub fn lifting(mut self, ink: Hsla) -> Self {
         self.hover_ink = Some(ink);

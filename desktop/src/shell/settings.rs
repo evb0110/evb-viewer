@@ -2705,4 +2705,45 @@ mod tests {
         assert!(present.active.dark);
         assert_eq!(fs::read(&stray_journal).unwrap(), b"{stray");
     }
+
+    #[test]
+    fn damaged_recent_annotation_colors_json_is_ignored_or_filtered() {
+        let cases: [(&str, serde_json::Value, Vec<&str>); 3] = [
+            ("number", serde_json::json!(42), vec![]),
+            ("object", serde_json::json!({"a": 1}), vec![]),
+            (
+                "mixed array",
+                serde_json::json!([
+                    "#123",
+                    null,
+                    99,
+                    "#ZZZZZZ",
+                    "  #AABBCC ",
+                    "#aabbcc",
+                    "#09a570"
+                ]),
+                vec!["#aabbcc", "#09a570"],
+            ),
+        ];
+        for (label, raw, expected) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let payload = serde_json::json!({
+                "version": 2,
+                "recentAnnotationColors": raw,
+            });
+            fs::write(
+                dir.path().join("settings.json"),
+                serde_json::to_vec(&payload).unwrap(),
+            )
+            .unwrap();
+            let loaded = Settings::load(Some(dir.path()));
+            assert!(loaded.writable, "{label}: settings must stay writable");
+            assert_eq!(loaded.error, None, "{label}: must not surface a load error");
+            let expected: Vec<String> = expected.into_iter().map(str::to_owned).collect();
+            assert_eq!(
+                loaded.active.recent_annotation_colors, expected,
+                "{label}: sanitized recent colors mismatch"
+            );
+        }
+    }
 }

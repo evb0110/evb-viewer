@@ -204,6 +204,7 @@ fn palette_rows() -> Vec<Vec<Hsla>> {
 
 pub struct ColorPicker {
     focus: FocusHandle,
+    grid_focus: FocusHandle,
     sliders_focus: FocusHandle,
     hex_field: Entity<Field>,
     hue: Entity<Slider>,
@@ -251,8 +252,10 @@ impl ColorPicker {
             .and_then(parse_rrggbb)
             .unwrap_or_else(|| hsla(0.0, 0.0, 0.0, 1.0));
         cx.new(|cx| {
-            // Tab reaches the swatch grid here. The sliders keep the arrow keys for themselves.
-            let focus = cx.focus_handle().tab_stop(true);
+            // `focus` spans the whole picker for `contains_focused`; `grid_focus` is the
+            // swatch-grid tab stop in visual order after Cancel/Done and before Fine tuning.
+            let focus = cx.focus_handle();
+            let grid_focus = cx.focus_handle().tab_stop(true);
             let sliders_focus = cx.focus_handle();
             let hex_field =
                 cx.new(|cx| Field::hex(initial_hex.as_deref().unwrap_or(""), "#rrggbb".into(), cx));
@@ -288,6 +291,17 @@ impl ColorPicker {
                         this.commit_if_editing(window, cx);
                     }
                 }),
+                cx.on_blur(&grid_focus, window, |this: &mut Self, _, cx| {
+                    if this.cursor_by_key {
+                        this.cursor_by_key = false;
+                        if this.hovered.take().is_some()
+                            && let Some(hex) = this.chosen()
+                        {
+                            cx.emit(ColorChanged(hex.to_owned()));
+                        }
+                        cx.notify();
+                    }
+                }),
             ];
 
             // Letting go of a slider chooses nothing yet: the other two may still follow.
@@ -310,6 +324,7 @@ impl ColorPicker {
 
             Self {
                 focus,
+                grid_focus,
                 sliders_focus,
                 hex_field,
                 hue,
@@ -357,7 +372,7 @@ impl ColorPicker {
     /// The valid `#rrggbb` typed into the hex field when it differs from the
     /// committed value.
     pub fn typed(&self, cx: &App) -> Option<String> {
-        if self.cancelled {
+        if self.cancelled || self.hex_field.read(cx).is_composing() {
             return None;
         }
         let hex = normalize_rrggbb(self.hex_field.read(cx).text())?;
@@ -484,15 +499,14 @@ impl ColorPicker {
         }
     }
 
-    fn preview_swatch(&mut self, color: Hsla, window: &mut Window, cx: &mut Context<Self>) {
+    /// Previews an arrow-browsed swatch without modifying the hex field so
+    /// clicking outside never commits a merely-browsed swatch.
+    fn browse_swatch(&mut self, color: Hsla, cx: &mut Context<Self>) {
         let hex = format_rrggbb(color);
-        if self.preview.as_deref() == Some(hex.as_str()) {
+        if self.hovered.as_deref() == Some(hex.as_str()) {
             return;
         }
-        self.invalid = false;
-        self.show(Some(hex.clone()));
-        self.sync_sliders(color, window, cx);
-        self.sync_hex_field(&hex, window, cx);
+        self.hovered = Some(hex.clone());
         cx.emit(ColorChanged(hex));
         cx.notify();
     }
@@ -521,7 +535,7 @@ impl ColorPicker {
         }
     }
 
-    fn step_swatch(&mut self, dx: isize, dy: isize, window: &mut Window, cx: &mut Context<Self>) {
+    fn step_swatch(&mut self, dx: isize, dy: isize, cx: &mut Context<Self>) {
         let rows = palette_rows();
         if rows.is_empty() || rows[0].is_empty() {
             return;
@@ -544,7 +558,7 @@ impl ColorPicker {
         self.swatch_cursor = Some((next_col, next_row));
         self.cursor_by_key = true;
         if let Some((color, _)) = self.swatch_at(next_col, next_row) {
-            self.preview_swatch(color, window, cx);
+            self.browse_swatch(color, cx);
         }
     }
 
@@ -553,7 +567,7 @@ impl ColorPicker {
         if m.control || m.platform || m.alt {
             return;
         }
-        let on_grid = self.focus.is_focused(window);
+        let on_grid = self.grid_focus.is_focused(window);
         let on_slider = self.sliders_focus.contains_focused(window, cx);
         match event.keystroke.key.as_str() {
             "escape" if !m.shift => {
@@ -562,19 +576,19 @@ impl ColorPicker {
             }
             "left" if on_grid => {
                 cx.stop_propagation();
-                self.step_swatch(-1, 0, window, cx);
+                self.step_swatch(-1, 0, cx);
             }
             "right" if on_grid => {
                 cx.stop_propagation();
-                self.step_swatch(1, 0, window, cx);
+                self.step_swatch(1, 0, cx);
             }
             "up" if on_grid => {
                 cx.stop_propagation();
-                self.step_swatch(0, -1, window, cx);
+                self.step_swatch(0, -1, cx);
             }
             "down" if on_grid => {
                 cx.stop_propagation();
-                self.step_swatch(0, 1, window, cx);
+                self.step_swatch(0, 1, cx);
             }
             // A slider has no use for Enter: there it takes the colour, as in the hex field.
             // Other controls (Fine tuning disclosure, Cancel, Done) keep their own Enter action.
@@ -677,6 +691,7 @@ pub fn color_picker(
 
     let read = picker.read(cx);
     let focus = read.focus.clone();
+    let grid_focus = read.grid_focus.clone();
     let sliders_focus = read.sliders_focus.clone();
     let invalid = read.invalid;
     let fine_tuning_open = read.fine_tuning_open;
@@ -688,10 +703,8 @@ pub fn color_picker(
         .unwrap_or_else(|| hsla(0.0, 0.0, 0.0, 1.0));
     let square = read.preview().and_then(parse_rrggbb);
     let swatch_cursor = read.swatch_cursor;
-    let grid_keyboard_focus = focus.is_focused(window) && window.last_input_was_keyboard();
-    let key_cursor = if read.cursor_by_key {
-        swatch_cursor
-    } else if grid_keyboard_focus {
+    let grid_focused = grid_focus.is_focused(window);
+    let key_cursor = if grid_focused && (read.cursor_by_key || window.last_input_was_keyboard()) {
         Some(swatch_cursor.unwrap_or((0, 0)))
     } else {
         None
@@ -1014,10 +1027,18 @@ pub fn color_picker(
                         .child(labels.apply.clone()),
                 ),
         )
-        // Fixed palette swatch grid (24×24 squares; never moves)
-        .child(grid)
-        // Optional "Used lately" row (hidden while empty)
-        .children(used_lately_section)
+        // Fixed palette swatch grid (24×24 squares; never moves) + optional "Used lately" row
+        .child(
+            div()
+                .id("color-picker-swatches")
+                .debug_selector(|| "color-picker-swatches".into())
+                .track_focus(&grid_focus)
+                .flex()
+                .flex_col()
+                .gap(px(SPACE_3XL * scale))
+                .child(grid)
+                .children(used_lately_section),
+        )
         // Collapsible "Fine tuning" section with Hue, Saturation, Lightness sliders
         .child(fine_tuning)
 }
@@ -1229,9 +1250,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn every_color_picker_control_and_swatch_is_named_for_screen_readers(
-        cx: &mut TestAppContext,
-    ) {
+    fn every_color_picker_control_and_swatch_is_named_for_screen_readers(cx: &mut TestAppContext) {
         let (_host, cx, _) = setup_with_recent(
             Some("#09a570"),
             vec!["#09a570".into(), "#aa22cc".into()],
@@ -1265,7 +1284,10 @@ mod tests {
             }
             (unnamed, labels, radio_labels)
         });
-        assert!(unnamed.is_empty(), "unnamed controls in picker: {unnamed:#?}");
+        assert!(
+            unnamed.is_empty(),
+            "unnamed controls in picker: {unnamed:#?}"
+        );
         // 54 fixed swatches + 2 Used lately swatches all have colour names.
         assert_eq!(radio_labels.len(), 56);
         assert!(radio_labels.iter().all(|l| !l.trim().is_empty()));
@@ -1280,16 +1302,16 @@ mod tests {
             ("Slider", "Lightness"),
         ] {
             assert!(
-                labels.iter().any(|(r, l)| r == expected.0 && l == expected.1),
+                labels
+                    .iter()
+                    .any(|(r, l)| r == expected.0 && l == expected.1),
                 "missing accessible {expected:?} in {labels:?}"
             );
         }
     }
 
     #[gpui::test]
-    fn used_lately_shows_remembered_colours_without_moving_fixed_swatches(
-        cx: &mut TestAppContext,
-    ) {
+    fn used_lately_shows_remembered_colours_without_moving_fixed_swatches(cx: &mut TestAppContext) {
         let first_fixed = format_rrggbb(palette_rows()[0][0]);
         let (host, cx, seen) = setup_with_recent(
             Some("#09a570"),
@@ -1570,10 +1592,19 @@ mod tests {
     fn keyboard_arrows_and_enter_select_from_palette_grid(cx: &mut TestAppContext) {
         let (host, cx, seen) = setup(Some("#3b82f6"), cx);
         cx.update(|window, cx| {
-            let focus = host.read(cx).picker.read(cx).focus_handle(cx);
-            window.focus(&focus, cx);
+            let picker = host.read(cx).picker.clone();
+            picker.update(cx, |p, cx| p.focus_hex_input(window, cx));
         });
         redraw(cx);
+        // Tab order from hex field: Cancel -> Done -> swatch grid.
+        for _ in 0..3 {
+            cx.update(|window, cx| window.focus_next(cx));
+            redraw(cx);
+        }
+        assert!(
+            cx.update(|window, cx| host.read(cx).picker.read(cx).grid_focus.is_focused(window)),
+            "Tab from hex field must reach the swatch grid after Cancel and Done"
+        );
         cx.simulate_keystrokes("right");
         redraw(cx);
         cx.simulate_keystrokes("down");
@@ -1593,6 +1624,106 @@ mod tests {
         assert!(
             events.iter().filter(|e| e.starts_with("changed:")).count() >= 2,
             "expected live previews on arrow moves: {events:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn tab_leaving_swatches_clears_focus_ring_and_active_descendant(cx: &mut TestAppContext) {
+        let (host, cx, _) = setup(Some("#3b82f6"), cx);
+        cx.simulate_accessibility_activation();
+        let picker = cx.read(|cx| host.read(cx).picker.clone());
+        cx.update(|window, cx| picker.update(cx, |p, cx| p.focus_hex_input(window, cx)));
+        redraw(cx);
+        // Tab: hex -> Cancel -> Done -> swatch grid.
+        for _ in 0..3 {
+            cx.update(|window, cx| window.focus_next(cx));
+            redraw(cx);
+        }
+        cx.simulate_keystrokes("right");
+        redraw(cx);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(picker.read(cx).grid_focus.is_focused(window));
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let active = tree["active_descendant_focus"]
+                .as_str()
+                .expect("focused swatch must be active descendant while grid holds focus");
+            assert_eq!(tree["nodes"][active]["aria"]["role"], "RadioButton");
+        });
+
+        // Tab away from swatches (to Fine tuning): ring, active_descendant, and arrow preview clear.
+        cx.update(|window, cx| window.focus_next(cx));
+        redraw(cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(!picker.read(cx).grid_focus.is_focused(window));
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            assert!(
+                tree["active_descendant_focus"].is_null(),
+                "stale active_descendant must clear when Tab leaves swatches: {tree}"
+            );
+            assert_eq!(picker.read(cx).preview(), Some("#3b82f6"));
+        });
+    }
+
+    #[gpui::test]
+    fn arrow_key_browsing_never_commits_on_outside_click(cx: &mut TestAppContext) {
+        let (host, cx, seen) = setup(Some("#3b82f6"), cx);
+        let picker = cx.read(|cx| host.read(cx).picker.clone());
+        cx.update(|window, cx| {
+            let grid = picker.read(cx).grid_focus.clone();
+            window.focus(&grid, cx);
+        });
+        redraw(cx);
+        cx.simulate_keystrokes("right");
+        redraw(cx);
+        cx.simulate_keystrokes("down");
+        redraw(cx);
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let p = picker.read(cx);
+            assert_ne!(p.preview(), Some("#3b82f6"), "arrow move should preview");
+            assert_eq!(
+                p.hex_field.read(cx).text(),
+                "#3b82f6",
+                "arrow browsing must not write into the hex field"
+            );
+            assert_eq!(p.typed(cx), None);
+        });
+        let chosen = cx.update(|window, cx| picker.update(cx, |p, cx| p.commit_value(window, cx)));
+        assert_eq!(
+            chosen, None,
+            "outside click after arrow browsing must not commit"
+        );
+        assert!(seen.borrow().iter().all(|e| !e.starts_with("committed:")));
+    }
+
+    #[gpui::test]
+    fn ime_composition_in_hex_field_is_not_committed(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+
+        let (host, cx, _) = setup(Some("#3b82f6"), cx);
+        let picker = cx.read(|cx| host.read(cx).picker.clone());
+        cx.update(|window, cx| {
+            picker.update(cx, |p, cx| p.focus_hex_input(window, cx));
+            let field = picker.read(cx).hex_field.clone();
+            field.update(cx, |f, cx| {
+                f.replace_and_mark_text_in_range(Some(0..7), "#11aa22", None, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let p = picker.read(cx);
+            assert!(p.hex_field.read(cx).is_composing());
+            assert_eq!(p.typed(cx), None, "IME composition must not report typed()");
+        });
+        let chosen = cx.update(|window, cx| picker.update(cx, |p, cx| p.commit_value(window, cx)));
+        assert_eq!(
+            chosen, None,
+            "IME composition must not commit on blur or close"
         );
     }
 
