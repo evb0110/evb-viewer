@@ -250,6 +250,10 @@ fn renamed_fields_never_use_an_alias_or_the_old_target_name() {
     }
     let calc = r#"var k="AX"; event.value=Number(getField(k).value)+Number(getField("BX").value);"#;
     let other = saved(plain_invoice("X", calc));
+    // Disjoint names do not prove that a computed lookup stays local.
+    check_imported_total("dynamic", &first, &other, &[("Total", SUM)]);
+    let calc = r#"event.value=Number(getField("AX").value)+Number(getField("BX").value);"#;
+    let other = saved(plain_invoice("X", calc));
     check_imported_total("unchanged", &first, &other, &[("Total", SUM), ("TotalX", calc)]);
 }
 
