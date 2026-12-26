@@ -15,7 +15,7 @@ fn point(m: PdfMatrix, x: f64, y: f64) -> Option<Point> {
 }
 
 /// The current path, unlike the active clip, is not saved by q or restored by Q.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct ClipPath {
     start: Option<Point>,
     current: Option<Point>,

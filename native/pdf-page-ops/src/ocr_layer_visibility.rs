@@ -5,7 +5,8 @@
 
 use super::*;
 use crate::ocr_layer_contents::{
-    is_evb_ocr_layer_stream, read_content_stream, Clip, PageTextScan, MAX_OCR_CONTENT_STREAM_BYTES,
+    is_evb_ocr_layer_stream, read_content_stream, stream_content_operations, Clip, PageTextScan,
+    MAX_OCR_CONTENT_STREAM_BYTES,
 };
 use crate::split_pages::PdfMatrix;
 use base64::Engine as _;
@@ -581,12 +582,9 @@ fn prove_opaque_cover(
             if !budget.try_visit() {
                 return false;
             }
-            let FormStreamRead::Bytes(bytes) =
+            let FormStreamRead::Bytes(mut bytes) =
                 read_form_stream_with_budget(incremental, structural, object_id, stream, budget)
             else {
-                return false;
-            };
-            let Ok(Ok(content)) = parse_content(&bytes) else {
                 return false;
             };
             let mut cur_ctm = Some(form_ctm);
@@ -595,11 +593,13 @@ fn prove_opaque_cover(
             let mut marked_optional = Vec::new();
             let mut saw_do = false;
             let mut proved = false;
-            for operation in &content.operations {
+            let mut rejected = false;
+            let Ok(Some(_)) = stream_content_operations(&mut bytes, |operation| {
                 match operation.operator.as_str() {
                     "q" => saved.push((cur_ctm, plain)),
                     "Q" => {
                         let Some((saved_ctm, saved_plain)) = saved.pop() else {
+                            rejected = true;
                             return false;
                         };
                         cur_ctm = saved_ctm;
@@ -620,21 +620,26 @@ fn prove_opaque_cover(
                     ),
                     "EMC" => {
                         if marked_optional.pop().is_none() {
+                            rejected = true;
                             return false;
                         }
                     }
                     "Do" => {
                         if saw_do || !plain || marked_optional.contains(&true) {
+                            rejected = true;
                             return false;
                         }
                         saw_do = true;
                         let Some(draw_ctm) = cur_ctm else {
+                            rejected = true;
                             return false;
                         };
                         if operation.operands.len() != 1 {
+                            rejected = true;
                             return false;
                         }
                         let Ok(child_name) = operation.operands[0].as_name() else {
+                            rejected = true;
                             return false;
                         };
                         if let Some(id) = object_id {
@@ -654,15 +659,22 @@ fn prove_opaque_cover(
                             active_path.pop();
                         }
                         if !child_proved {
+                            rejected = true;
                             return false;
                         }
                         proved = true;
                     }
                     operator if is_inert_cover_form_operator(operator) => {}
-                    _ => return false,
+                    _ => {
+                        rejected = true;
+                        return false;
+                    }
                 }
-            }
-            proved
+                true
+            }) else {
+                return false;
+            };
+            !rejected && proved
         }
         _ => false,
     }
@@ -757,7 +769,8 @@ impl<'a> PageTextInspection<'a> {
             Err(_) => resources,
         }
         .clone();
-        let Some(bytes) = crate::plain_stream_with_limit(stream, MAX_OCR_CONTENT_STREAM_BYTES).ok()
+        let Some(mut bytes) =
+            crate::plain_stream_with_limit(stream, MAX_OCR_CONTENT_STREAM_BYTES).ok()
         else {
             self.doubt("a Form XObject's content could not be read");
             return Ok(());
@@ -767,20 +780,27 @@ impl<'a> PageTextInspection<'a> {
             self.doubt("the page's Form XObjects exceed the inspection budget");
             return Ok(());
         }
-        let Ok(Ok(content)) = parse_content(&bytes) else {
-            self.doubt("a Form XObject's content could not be parsed");
-            return Ok(());
-        };
         let mut scan = PageTextScan::default();
         scan.mode = mode;
         let mut draws = Vec::new();
-        scan.scan_stream(&content.operations, |draw_name, draw_mode, _, _, _| {
-            match draw_name {
-                Some(draw_name) => draws.push((draw_name.to_vec(), draw_mode)),
-                None => self.doubt("a Form XObject has a malformed draw"),
-            }
-            false
-        });
+        let mut malformed_draw = false;
+        let Ok(Some(_)) = scan.scan_bytes(
+            &mut bytes,
+            |_| {},
+            |draw_name, draw_mode, _, _, _| {
+                match draw_name {
+                    Some(draw_name) => draws.push((draw_name.to_vec(), draw_mode)),
+                    None => malformed_draw = true,
+                }
+                false
+            },
+        ) else {
+            self.doubt("a Form XObject's content could not be parsed");
+            return Ok(());
+        };
+        if malformed_draw {
+            self.doubt("a Form XObject has a malformed draw");
+        }
         self.painted |= scan.painted;
         if scan.unsupported.is_some() && !scan.painted {
             self.doubt("text inside a Form XObject cannot be preserved");
@@ -802,19 +822,27 @@ impl<'a> PageTextInspection<'a> {
 }
 
 pub(crate) fn form_text_omission(source: &Document, page_id: ObjectId) -> Result<()> {
-    let bytes = crate::page_content_with_limit(source, page_id, MAX_OCR_CONTENT_STREAM_BYTES)?;
-    let content = parse_content(&bytes)??;
+    let mut bytes = crate::page_content_with_limit(source, page_id, MAX_OCR_CONTENT_STREAM_BYTES)?;
     let resources = page_resources(source, page_id)?;
     let mut scan = PageTextScan::default();
     let mut draws = Vec::new();
     let mut malformed = false;
-    scan.scan_stream(&content.operations, |name, mode, _, _, _| {
-        match name {
-            Some(name) => draws.push((name.to_vec(), mode)),
-            None => malformed = true,
-        }
-        false
-    });
+    if scan
+        .scan_bytes(
+            &mut bytes,
+            |_| {},
+            |name, mode, _, _, _| {
+                match name {
+                    Some(name) => draws.push((name.to_vec(), mode)),
+                    None => malformed = true,
+                }
+                false
+            },
+        )?
+        .is_none()
+    {
+        return Err("Failed to parse page content stream".into());
+    }
     if malformed {
         return Err("overlay-text cannot inspect a malformed XObject draw".into());
     }
@@ -933,7 +961,7 @@ fn inspect_xobject_with_budget(
         Err(_) => resources,
     }
     .clone();
-    let bytes = match read_form_stream_with_budget(
+    let mut bytes = match read_form_stream_with_budget(
         incremental,
         inspection.structural,
         form_id,
@@ -949,10 +977,6 @@ fn inspect_xobject_with_budget(
             inspection.doubt("a Form XObject's content could not be read");
             return;
         }
-    };
-    let Ok(Ok(content)) = parse_content(&bytes) else {
-        inspection.doubt("a Form XObject's content could not be parsed");
-        return;
     };
     let form_matrix = match stream.dict.get(b"Matrix") {
         Err(_) => Some(PdfMatrix::IDENTITY),
@@ -973,18 +997,26 @@ fn inspect_xobject_with_budget(
         .and_then(|raw| resolve_finite_numbers::<4>(document, raw));
     let mut scan = PageTextScan::in_form(mode, form_ctm, clip_bounds, form_box);
     let mut draws = Vec::new();
-    scan.scan_stream(
-        &content.operations,
+    let mut malformed_draw = false;
+    let Ok(Some(_)) = scan.scan_bytes(
+        &mut bytes,
+        |_| {},
         |draw_name, draw_mode, local_ctm, local_clip, _| {
             match draw_name {
                 Some(draw_name) => {
                     draws.push((draw_name.to_vec(), draw_mode, local_ctm, local_clip))
                 }
-                None => inspection.doubt("a Form XObject has a malformed draw"),
+                None => malformed_draw = true,
             }
             false
         },
-    );
+    ) else {
+        inspection.doubt("a Form XObject's content could not be parsed");
+        return;
+    };
+    if malformed_draw {
+        inspection.doubt("a Form XObject has a malformed draw");
+    }
     inspection.painted |= scan.painted;
     if scan.unsupported.is_some() && !scan.painted {
         inspection.doubt("text inside a Form XObject cannot be preserved");
@@ -1057,7 +1089,7 @@ fn inspect_page_text_visibility(
     let mut page_font_map: Option<BTreeMap<Vec<u8>, Object>> = None;
     let mut cached_decoders: HashMap<Vec<u8>, OcrLayerFontDecoder> = HashMap::new();
     for content_id in incremental.previous_document.get_page_contents(page_id) {
-        let Some(bytes) = read_content_stream(incremental, inspection.structural, content_id)?
+        let Some(mut bytes) = read_content_stream(incremental, inspection.structural, content_id)?
         else {
             inspection.doubt("a page content stream could not be read");
             continue;
@@ -1097,21 +1129,24 @@ fn inspect_page_text_visibility(
             }
             continue;
         }
-        let Ok(Ok(content)) = parse_content(&bytes) else {
+        let mut draws = Vec::new();
+        let Ok(Some(_)) = scan.scan_bytes(
+            &mut bytes,
+            |_| {},
+            |name, mode, ctm, clip, can_cover| {
+                let covers = match (can_cover, name, ctm, cover.as_ref()) {
+                    (true, Some(name), Some(ctm), Some(cover)) => {
+                        cover.covers(incremental, inspection.structural, name, ctm)
+                    }
+                    _ => false,
+                };
+                draws.push((name.map(<[u8]>::to_vec), mode, ctm, clip));
+                covers
+            },
+        ) else {
             inspection.doubt("a page content stream could not be parsed");
             continue;
         };
-        let mut draws = Vec::new();
-        scan.scan_stream(&content.operations, |name, mode, ctm, clip, can_cover| {
-            let covers = match (can_cover, name, ctm, cover.as_ref()) {
-                (true, Some(name), Some(ctm), Some(cover)) => {
-                    cover.covers(incremental, inspection.structural, name, ctm)
-                }
-                _ => false,
-            };
-            draws.push((name.map(<[u8]>::to_vec), mode, ctm, clip));
-            covers
-        });
         if active_budget.is_exhausted() {
             inspection.doubt("the page's Form XObjects exceed the inspection budget");
             continue;

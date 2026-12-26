@@ -52,7 +52,74 @@ fn rendering_mode(operation: &ContentOperation) -> Option<i64> {
         .map(|value| value as i64)
 }
 
+const END_OF_CONTENT: &str = "EvbEndOfContent";
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+/// Streams a PDF content stream's operations without allocating a `Vec<Operation>`.
+///
+/// Mirrors `parse_content_with_completeness`: returns `Err(_)` on inline-image
+/// preflight refusal, `Ok(None)` on a lopdf decode error, or `Ok(Some(complete))`
+/// when decoded. Stopping early by returning `false` from `on_op` terminates
+/// iteration immediately.
+pub(crate) fn stream_content_operations(
+    bytes: &mut Vec<u8>,
+    mut on_op: impl FnMut(&ContentOperation) -> bool,
+) -> Result<Option<bool>> {
+    if contains_bytes(bytes, b"BI") || contains_bytes(bytes, END_OF_CONTENT.as_bytes()) {
+        let Ok((content, complete)) = parse_content_with_completeness(bytes)? else {
+            return Ok(None);
+        };
+        for operation in &content.operations {
+            if !on_op(operation) {
+                break;
+            }
+        }
+        return Ok(Some(complete));
+    }
+    // SAFETY(bounds): `bytes` has no `BI` sequence, so `walk_inline_images`
+    // is a no-op; appending a space + sentinel operator detects whether
+    // `decode_iter` consumed the entire stream (a space never closes an
+    // unterminated `%` comment) without materializing every operation.
+    let original_len = bytes.len();
+    bytes.reserve(END_OF_CONTENT.len() + 1);
+    bytes.push(b' ');
+    bytes.extend_from_slice(END_OF_CONTENT.as_bytes());
+    let mut saw_complete_sentinel = false;
+    let mut parse_failed = false;
+    {
+        let mut iter = Content::decode_iter(bytes);
+        while let Some(step) = iter.next() {
+            match step {
+                Ok(operation) if operation.operator == END_OF_CONTENT => {
+                    saw_complete_sentinel = operation.operands.is_empty() && iter.next().is_none();
+                    break;
+                }
+                Ok(operation) => {
+                    if !on_op(&operation) {
+                        break;
+                    }
+                }
+                Err(_) => {
+                    parse_failed = true;
+                    break;
+                }
+            }
+        }
+    }
+    bytes.truncate(original_len);
+    if parse_failed {
+        return Ok(None);
+    }
+    Ok(Some(saw_complete_sentinel))
+}
+
 /// The graphics state `q` saves and `Q` restores that decides what text shows.
+#[derive(Clone)]
 pub(crate) struct TextPaintState {
     pub(crate) mode: i64,
     /// The current transformation matrix, `None` once a `cm` could not be read.
@@ -72,6 +139,7 @@ use clip::ClipPath;
 /// content streams as a consumer concatenates them. The writer removes text
 /// through this scan and the OCR eligibility inspection reports through it,
 /// so a page the inspection offers for replacement is one the writer accepts.
+#[derive(Clone)]
 pub(crate) struct PageTextScan {
     pub(crate) mode: i64,
     ctm: Option<PdfMatrix>,
@@ -161,15 +229,64 @@ impl PageTextScan {
     /// XObject drawn there inherits, the current CTM, the confirmed clip
     /// interior, and whether an opaque cover check is eligible; returning `true`
     /// confirms that draw covers the visible page.
+    #[cfg(test)]
     pub(crate) fn scan_stream(
         &mut self,
         operations: &[ContentOperation],
         mut on_draw: impl FnMut(Option<&[u8]>, i64, Option<PdfMatrix>, Clip, bool) -> bool,
     ) -> Vec<usize> {
+        let mut hidden = Vec::new();
+        let _ = self.scan_with_ops(&mut hidden, &mut on_draw, |visit| {
+            for operation in operations {
+                visit(operation);
+            }
+            Ok(Some(true))
+        });
+        hidden
+    }
+
+    /// Streams and scans a page content stream directly from `bytes` without
+    /// buffering all decoded operations in memory. Restores `self` if decoding
+    /// fails with a hard parser error (`Ok(None)`).
+    pub(crate) fn scan_bytes(
+        &mut self,
+        bytes: &mut Vec<u8>,
+        mut on_op: impl FnMut(&ContentOperation),
+        mut on_draw: impl FnMut(Option<&[u8]>, i64, Option<PdfMatrix>, Clip, bool) -> bool,
+    ) -> Result<Option<(Vec<usize>, bool)>> {
+        let snapshot = self.clone();
+        let mut hidden = Vec::new();
+        let parsed = self.scan_with_ops(&mut hidden, &mut on_draw, |visit| {
+            stream_content_operations(bytes, |operation| {
+                on_op(operation);
+                visit(operation);
+                true
+            })
+        })?;
+        match parsed {
+            Some(complete) => Ok(Some((hidden, complete))),
+            None => {
+                *self = snapshot;
+                Ok(None)
+            }
+        }
+    }
+
+    fn scan_with_ops(
+        &mut self,
+        hidden: &mut Vec<usize>,
+        on_draw: &mut impl FnMut(Option<&[u8]>, i64, Option<PdfMatrix>, Clip, bool) -> bool,
+        drive: impl FnOnce(&mut dyn FnMut(&ContentOperation)) -> Result<Option<bool>>,
+    ) -> Result<Option<bool>> {
         let stream = self.streams;
         self.streams += 1;
-        let mut hidden = Vec::new();
-        for (index, operation) in operations.iter().enumerate() {
+        let mut saw_unencoded_bi = false;
+        let mut index = 0usize;
+        let Some(complete) = drive(&mut |operation| {
+            let current_index = index;
+            index += 1;
+            saw_unencoded_bi |= operation.operator == "BI"
+                && !matches!(operation.operands.as_slice(), [Object::Stream(_)]);
             match operation.operator.as_str() {
                 "q" => self.saved.push(TextPaintState {
                     mode: self.mode,
@@ -255,14 +372,14 @@ impl PageTextScan {
                 }
                 operator if is_text_show(operator) => {
                     if self.mode == 3 {
-                        hidden.push(index);
+                        hidden.push(current_index);
                         self.hidden = true;
                         self.object_hidden = true;
                     } else {
                         // Modes 4 to 6 paint and clip; mode 7 only clips. A
                         // page without opaque scans has nothing to cover its text.
                         if self.may_cover && (0..=2).contains(&self.mode) {
-                            self.uncovered.push((stream, index));
+                            self.uncovered.push((stream, current_index));
                         } else {
                             self.painted_uncoverable |= self.mode != 7;
                         }
@@ -279,7 +396,10 @@ impl PageTextScan {
                 }
                 _ => {}
             }
-        }
+        })?
+        else {
+            return Ok(None);
+        };
         // Uncovered text stays the page's own unless a later stream's scan covers it.
         self.painted = self.painted_uncoverable || !self.uncovered.is_empty();
         hidden.sort_unstable();
@@ -288,15 +408,10 @@ impl PageTextScan {
         // `encode_inline_image`. Filtered or unrecognized inline images decode
         // with empty operands (their dictionary and payload were skipped), so
         // rewriting a stream that carries one would corrupt the image.
-        if !hidden.is_empty()
-            && operations.iter().any(|operation| {
-                operation.operator == "BI"
-                    && !matches!(operation.operands.as_slice(), [Object::Stream(_)])
-            })
-        {
+        if !hidden.is_empty() && saw_unencoded_bi {
             self.refuse("hidden text shares a content stream with an inline image");
         }
-        hidden
+        Ok(Some(complete))
     }
 
     pub(crate) fn refuse(&mut self, reason: &'static str) {
@@ -340,13 +455,11 @@ fn state_left_by_show(operation: ContentOperation) -> Vec<ContentOperation> {
     }
 }
 
-/// The font resources a content stream selects with `Tf`.
-fn selected_fonts(operations: &[ContentOperation]) -> impl Iterator<Item = &[u8]> {
-    operations.iter().filter_map(|operation| {
-        (operation.operator == "Tf")
-            .then(|| operation.operands.first()?.as_name().ok())
-            .flatten()
-    })
+/// The font resource a `Tf` operation selects, if valid.
+fn selected_font_name(operation: &ContentOperation) -> Option<&[u8]> {
+    (operation.operator == "Tf")
+        .then(|| operation.operands.first()?.as_name().ok())
+        .flatten()
 }
 
 /// What removing a page's earlier OCR text left behind: the fonts the removed
@@ -418,22 +531,51 @@ pub(crate) fn strip_previous_ocr_text(
     let mut saw_incomplete_stream = false;
     let mut rewrote_foreign_stream = false;
     for content_id in content_ids {
-        let Some(bytes) = read_content_stream(incremental, structural, content_id)? else {
+        let Some(mut bytes) = read_content_stream(incremental, structural, content_id)? else {
             stripped.kept_fonts = None;
             saw_incomplete_stream = true;
             kept.push(content_id);
             continue;
         };
         if is_evb_ocr_layer_stream(&bytes) {
-            if let Ok(Ok(content)) = parse_content(&bytes) {
-                stripped
-                    .removed_layer_fonts
-                    .extend(selected_fonts(&content.operations).map(<[u8]>::to_vec));
+            let mut removed_fonts = Vec::new();
+            if let Ok(Some(_)) = stream_content_operations(&mut bytes, |operation| {
+                if let Some(font) = selected_font_name(operation) {
+                    removed_fonts.push(font.to_vec());
+                }
+                true
+            }) {
+                stripped.removed_layer_fonts.extend(removed_fonts);
             }
             changed = true;
             continue;
         }
-        let Ok((content, complete)) = parse_content_with_completeness(&bytes)? else {
+        let mut stream_fonts = Vec::new();
+        let collect_fonts = stripped.kept_fonts.is_some();
+        let mut on_op = |operation: &ContentOperation| {
+            if collect_fonts {
+                if let Some(font) = selected_font_name(operation) {
+                    stream_fonts.push(font.to_vec());
+                }
+            }
+        };
+        let parsed = if preserve_foreign {
+            stream_content_operations(&mut bytes, |op| {
+                on_op(op);
+                true
+            })?
+            .map(|complete| (Vec::new(), complete))
+        } else {
+            scan.scan_bytes(&mut bytes, on_op, |name, _, ctm, _, can_cover| {
+                match (can_cover, name, ctm, cover.as_ref()) {
+                    (true, Some(name), Some(ctm), Some(cover)) => {
+                        cover.covers(incremental, structural, name, ctm)
+                    }
+                    _ => false,
+                }
+            })?
+        };
+        let Some((hidden, complete)) = parsed else {
             stripped.kept_fonts = None;
             saw_incomplete_stream = true;
             kept.push(content_id);
@@ -443,20 +585,12 @@ pub(crate) fn strip_previous_ocr_text(
             saw_incomplete_stream = true;
         }
         if let Some(fonts) = stripped.kept_fonts.as_mut() {
-            fonts.extend(selected_fonts(&content.operations).map(<[u8]>::to_vec));
+            fonts.extend(stream_fonts);
         }
         if preserve_foreign {
             kept.push(content_id);
             continue;
         }
-        let hidden = scan.scan_stream(&content.operations, |name, _, ctm, _, can_cover| {
-            match (can_cover, name, ctm, cover.as_ref()) {
-                (true, Some(name), Some(ctm), Some(cover)) => {
-                    cover.covers(incremental, structural, name, ctm)
-                }
-                _ => false,
-            }
-        });
         if let Some(reason) = scan.unsupported {
             return Err(unsupported_replacement(reason));
         }
@@ -465,6 +599,18 @@ pub(crate) fn strip_previous_ocr_text(
             continue;
         }
         if !complete || saw_incomplete_stream {
+            return Err(unsupported_replacement(
+                "content stream could not be completely decoded for replacement",
+            ));
+        }
+        // Only materialize the full operation list when this stream actually
+        // has hidden text to rewrite.
+        let Ok((content, rewrite_complete)) = parse_content_with_completeness(&bytes)? else {
+            return Err(unsupported_replacement(
+                "content stream could not be completely decoded for replacement",
+            ));
+        };
+        if !rewrite_complete {
             return Err(unsupported_replacement(
                 "content stream could not be completely decoded for replacement",
             ));

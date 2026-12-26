@@ -367,3 +367,55 @@ fn overlay_accepts_null_but_refuses_a_dangling_annotation_list() {
         }
     }
 }
+
+#[test]
+fn streaming_content_scan_matches_buffered_parse_across_edge_cases() {
+    let mut large_paths = Vec::with_capacity(50_000 * 14 + 64);
+    large_paths.extend_from_slice(b"q ");
+    for i in 0..50_000u32 {
+        large_paths.extend_from_slice(b"0 0 m 10 10 l S ");
+        if i == 25_000 {
+            large_paths.extend_from_slice(b"BT /F1 12 Tf 3 Tr (hidden) Tj ET ");
+        }
+    }
+    large_paths.extend_from_slice(b"Q");
+
+    let cases: &[&[u8]] = &[
+        b"",
+        b"   % comment without trailing newline",
+        b"BT /F1 12 Tf (visible) Tj ET",
+        b"BT /F1 12 Tf 3 Tr (hidden) Tj ET % trailing comment",
+        b"BT /F1 12 Tf 3 Tr (hidden) Tj ET % trailing comment\n",
+        b"BT /F1 12 Tf (a) Tj ET 1 2",
+        b"BT /F1 12 Tf 3 Tr (old) Tj ET BX 1 0 R 1 0 R 1 0 R 1 0 R 1 0 R @ EX 1 0 0 rg 0 0 20 20 re f",
+        b"q BI /W 1 /H 1 /IM true /BPC 1 ID \x00 EI Q BT /F1 12 Tf 3 Tr (old) Tj ET",
+        b"q BI /W 1 /H 1 /BPC 8 /CS /G /F /AHx ID 00> EI Q BT /F1 12 Tf 3 Tr (old) Tj ET",
+        b"BT /F1 12 Tf 3 Tr 1 2 (quoted) \" ET",
+        b"BT /F1 12 Tf (literal sentinel) Tj EvbEndOfContent ET",
+        &large_paths,
+    ];
+
+    for &raw in cases {
+        let (expected_content, expected_complete) =
+            parse_content_with_completeness(raw).unwrap().unwrap();
+        let mut buffered_scan = PageTextScan::default();
+        let expected_hidden =
+            buffered_scan.scan_stream(&expected_content.operations, |_, _, _, _, _| false);
+
+        let mut bytes = raw.to_vec();
+        let mut streamed_ops = 0usize;
+        let mut streamed_scan = PageTextScan::default();
+        let (streamed_hidden, streamed_complete) = streamed_scan
+            .scan_bytes(&mut bytes, |_| streamed_ops += 1, |_, _, _, _, _| false)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(bytes, raw, "stream_content_operations must restore bytes");
+        assert_eq!(streamed_ops, expected_content.operations.len());
+        assert_eq!(streamed_complete, expected_complete);
+        assert_eq!(streamed_hidden, expected_hidden);
+        assert_eq!(streamed_scan.painted, buffered_scan.painted);
+        assert_eq!(streamed_scan.hidden, buffered_scan.hidden);
+        assert_eq!(streamed_scan.unsupported, buffered_scan.unsupported);
+    }
+}
