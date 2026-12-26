@@ -639,7 +639,13 @@ pub fn atomic_replace(
             fsio::sync_parent(destination);
             return Ok(Replaced { lost_rights, stamp });
         }
-        retry_before_displacement(|| fs::rename(destination, backup), assert_current)?;
+        retry_before_displacement(
+            || {
+                drill::point("s4-displace")?;
+                fs::rename(destination, backup)
+            },
+            assert_current,
+        )?;
         fsync_path(backup);
         drill::point("s4-displaced")?;
         (_, lost_rights) = follow(backup, temp)?;

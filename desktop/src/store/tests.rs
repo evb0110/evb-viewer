@@ -2726,117 +2726,178 @@ fn a_save_that_outlives_the_release_changes_nothing_of_the_next_owner() {
     }
 }
 
-/// The old process is past its last question and the system has its swap of the two files, but the drive has not
-/// done it yet. Nobody can take that back. So the next owner leaves the file and the record of the Save alone
-/// until it is done, and then settles the Save as it went.
+/// Waits for a file that the other process of a test writes.
+#[cfg(unix)]
+fn wait_for(file: &Path) {
+    let since = Instant::now();
+    while !file.exists() {
+        assert!(since.elapsed() < Duration::from_secs(60), "{file:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(unix)]
+const LATE_STEP: &str = "EVB_TEST_LATE_STEP";
+
+/// The old process of the two tests below. It gives the store away while the system has the call after the
+/// point `step` of its Save, which happens only once the file `opened` is there.
 #[cfg(unix)]
 #[test]
-fn a_swap_still_under_way_after_the_release_keeps_its_record_and_its_file() {
-    use super::claims;
-    const CHILD: &str = "EVB_TEST_SWAP_AFTER_RELEASE";
-    let wait_for = |file: &Path| {
-        let since = Instant::now();
-        while !file.exists() {
-            assert!(since.elapsed() < Duration::from_secs(60), "{file:?}");
-            std::thread::sleep(Duration::from_millis(5));
+fn late_step_child() {
+    let Some(base) = std::env::var_os(LATE_STEP).map(PathBuf::from) else {
+        return;
+    };
+    let fixture = Fixture::at(base.clone());
+    let profile = base.join("profile-copy");
+    fs::create_dir_all(&profile).unwrap();
+    let owned = super::Ownership {
+        store: Some(super::installed::lock::StoreLock::new(&profile).unwrap()),
+        instance: crate::application::Instance::claim_for_test(&profile)
+            .unwrap()
+            .unwrap(),
+        activation: None,
+    };
+    let _owned = owned.until_exit();
+    let step = fs::read_to_string(base.join("step")).unwrap();
+    let mut doc = fixture.open_from(&fixture.file("Book.pdf", ORIGINAL));
+    append(&mut doc, EDIT_A);
+    let (waits, waiting) = std::sync::mpsc::channel();
+    let late = std::thread::spawn(move || {
+        super::claims::begin(&profile).unwrap();
+        if step != "s4-swap" {
+            hooks::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
         }
-    };
-    let save = |doc: &mut DocumentDirectory| {
-        let state = doc.state();
-        doc.save(SaveOptions {
-            expected: state.current.map(|current| current.id),
-            byte_revision: Some(state.byte_revision),
-            ..SaveOptions::default()
-        })
-    };
-    if let Some(base) = std::env::var_os(CHILD).map(PathBuf::from) {
-        let fixture = Fixture::at(base.clone());
-        let profile = base.join("profile-copy");
-        fs::create_dir_all(&profile).unwrap();
-        let owned = super::Ownership {
-            store: Some(super::installed::lock::StoreLock::new(&profile).unwrap()),
-            instance: crate::application::Instance::claim_for_test(&profile)
-                .unwrap()
-                .unwrap(),
-            activation: None,
-        };
-        let _owned = owned.until_exit();
-        let mut doc = fixture.open_from(&fixture.file("Book.pdf", ORIGINAL));
-        append(&mut doc, EDIT_A);
-        let (waits, waiting) = std::sync::mpsc::channel();
-        let late = std::thread::spawn(move || {
-            claims::begin(&profile).unwrap();
-            hooks::on("s4-swap", move || {
-                waits.send(()).unwrap();
-                wait_for(&base.join("opened"));
-                Ok(())
-            });
-            assert!(save(&mut doc).is_err());
+        hooks::on(&step, move || {
+            waits.send(()).unwrap();
+            wait_for(&base.join("opened"));
+            Ok(())
         });
-        waiting.recv().unwrap();
-        super::release_owned();
-        fs::write(fixture.base.join("released"), b"").unwrap();
-        late.join().unwrap();
-        return;
-    }
-    if !exchange_supported() {
-        return;
-    }
-    for tries_to_save in [false, true] {
-        let base = testing::scratch(&format!("swap-after-release-{tries_to_save}"));
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "store::tests::a_swap_still_under_way_after_the_release_keeps_its_record_and_its_file",
-            ])
-            .env(CHILD, &base)
-            .spawn()
-            .unwrap();
-        wait_for(&base.join("released"));
-        let profile = base.join("profile-copy");
-        let next = crate::application::Instance::claim_for_test(&profile);
-        assert!(next.unwrap().is_some());
-        super::installed::lock::StoreLock::new(&profile).unwrap();
+        assert!(save_fails(&mut doc));
+    });
+    waiting.recv().unwrap();
+    super::release_owned();
+    fs::write(fixture.base.join("released"), b"").unwrap();
+    late.join().unwrap();
+}
+
+/// Starts the process above and takes the store after it.
+#[cfg(unix)]
+fn after_a_late_step(label: &str, step: &str) -> (Fixture, std::process::Child) {
+    let fixture = Fixture::new(label);
+    fs::write(fixture.base.join("step"), step).unwrap();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "store::tests::late_step_child"])
+        .env(LATE_STEP, &fixture.base)
+        .spawn()
+        .unwrap();
+    wait_for(&fixture.base.join("released"));
+    let profile = fixture.base.join("profile-copy");
+    let next = crate::application::Instance::claim_for_test(&profile);
+    assert!(next.unwrap().is_some());
+    super::installed::lock::StoreLock::new(&profile).unwrap();
+    (fixture, child)
+}
+
+/// The old process is past its last question and the system has its call, but the drive has not done it yet.
+/// Nobody can take that back. So the next owner leaves the file and the record of the Save alone until it is
+/// done, and then settles the Save as it went.
+#[cfg(unix)]
+#[test]
+fn a_step_still_under_way_after_the_release_keeps_its_record_and_its_file() {
+    use super::{claims, lease};
+    for (step, tries_to_save) in [
+        ("s4-swap", false),
+        ("s4-swap", true),
+        ("s4-displace", false),
+        ("s4-displace", true),
+    ] {
+        if step == "s4-swap" && !exchange_supported() {
+            continue;
+        }
+        let (fixture, mut child) =
+            after_a_late_step(&format!("under-way-{step}-{tries_to_save}"), step);
+        let profile = fixture.base.join("profile-copy");
         claims::begin(&profile).unwrap();
-        let fixture = Fixture::at(base.clone());
-        let book = base.join("files/Book.pdf");
+        let book = fixture.files.join("Book.pdf");
         let edited = concat(&[ORIGINAL, EDIT_A]);
 
         let beside = fixture.beside();
         let mut doc = fixture.reopen();
         assert_eq!(current_bytes(&doc), edited);
         assert!(doc.snapshot().pending_publish.is_some());
-        assert!(super::lease::is_left_locked(&book));
-        assert!(!super::lease::is_left_locked(&base.join("files/Other.pdf")));
+        assert!(lease::is_left_locked(&book));
+        assert!(!lease::is_left_locked(&fixture.files.join("Other.pdf")));
         if tries_to_save {
-            assert!(save(&mut doc).is_err());
+            assert!(save_fails(&mut doc));
         }
         assert_eq!(fixture.beside(), beside);
         assert!(doc.take_kept_originals().is_empty());
         drop(doc);
 
-        fs::write(base.join("opened"), b"").unwrap();
+        fs::write(fixture.base.join("opened"), b"").unwrap();
         assert!(child.wait().unwrap().success());
-        assert!(!super::lease::is_left_locked(&book));
-        assert_eq!(fs::read(&book).unwrap(), edited);
+        assert!(!lease::is_left_locked(&book));
         let mut doc = fixture.reopen();
-        let told = doc.take_kept_originals();
-        assert_eq!(told.len(), 1);
-        assert_eq!(fs::read(&told[0].kept).unwrap(), ORIGINAL);
         assert!(doc.snapshot().pending_publish.is_none());
         assert_eq!(current_bytes(&doc), edited);
+        let told = doc.take_kept_originals();
+        if step == "s4-swap" {
+            assert_eq!(fs::read(&book).unwrap(), edited);
+            assert_eq!(told.len(), 1);
+            assert_eq!(fs::read(&told[0].kept).unwrap(), ORIGINAL);
+        } else {
+            // It was moved aside and nothing took its place, so it is back.
+            assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+            assert!(told.is_empty());
+        }
         if !tries_to_save {
-            assert!(!doc.state().dirty);
+            assert_eq!(doc.state().dirty, step != "s4-swap");
             append(&mut doc, EDIT_B);
-            assert_saved(&save(&mut doc).unwrap());
-            assert_eq!(
-                fs::read(&book).unwrap(),
-                concat(&[ORIGINAL, EDIT_A, EDIT_B])
-            );
+            assert_saved(&save(&mut doc));
+            let saved = concat(&[ORIGINAL, EDIT_A, EDIT_B]);
+            assert_eq!(fs::read(&book).unwrap(), saved);
         }
         // Neither process leaves a claim.
         let left = super::fsio::list(&profile.join(claims::FOLDER)).unwrap();
         assert!(left.is_empty(), "{left:?}");
-        fs::remove_dir_all(base).unwrap();
+    }
+}
+
+/// The app that takes the work over from EVB Viewer Next does not see the claims beside the store of Next. So
+/// the late call can hit a file it has settled or saved by then. No bytes go: the file can be under its hidden
+/// name, and the next Save puts it back.
+#[cfg(unix)]
+#[test]
+fn a_late_step_that_nobody_knows_of_loses_no_bytes() {
+    for (step, saves_before) in [
+        ("s4-swap", false),
+        ("s4-swap", true),
+        ("s4-displace", false),
+        ("s4-displace", true),
+    ] {
+        if step == "s4-swap" && !exchange_supported() {
+            continue;
+        }
+        let label = format!("{step}-{saves_before}");
+        let (fixture, mut child) = after_a_late_step(&format!("unknown-{label}"), step);
+        let book = fixture.files.join("Book.pdf");
+        let mut doc = fixture.reopen();
+        assert!(doc.snapshot().pending_publish.is_none(), "{label}");
+        let mut on_drive = ORIGINAL.to_vec();
+        if saves_before {
+            append(&mut doc, EDIT_B);
+            assert_saved(&save(&mut doc));
+            on_drive = concat(&[ORIGINAL, EDIT_A, EDIT_B]);
+        }
+        fs::write(fixture.base.join("opened"), b"").unwrap();
+        assert!(child.wait().unwrap().success(), "{label}");
+        let hidden = publication::displaced_path(&book);
+        let there = if step == "s4-swap" { &book } else { &hidden };
+        assert_eq!(fs::read(there).unwrap(), on_drive, "{label}");
+        append(&mut doc, EDIT_B);
+        let all = current_bytes(&doc);
+        assert_saved(&save(&mut doc));
+        assert_eq!(fs::read(&book).unwrap(), all, "{label}");
+        assert_eq!(fixture.beside(), ["Book.pdf"], "{label}");
     }
 }
