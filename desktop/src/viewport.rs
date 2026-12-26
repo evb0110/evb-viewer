@@ -2435,12 +2435,20 @@ impl Viewer {
                     && doc.display_pages.len() == doc.pages.len()
             })
         {
-            self.relayout_for_margins_change(|viewer| {
-                viewer
-                    .document
-                    .as_mut()
-                    .is_some_and(Document::apply_margin_updates)
-            });
+            // A late result is not a zoom gesture. Keep the first visible
+            // line, including the start inset immediately after a jump.
+            let anchor = self.live_anchor();
+            if self
+                .document
+                .as_mut()
+                .is_some_and(Document::apply_margin_updates)
+                && self.geometry.is_some()
+            {
+                self.land(&anchor);
+                self.resize_anchor = None;
+                self.clear_page_turn_hold();
+                self.rested = false;
+            }
         }
     }
 
@@ -2701,6 +2709,42 @@ impl Viewer {
         });
     }
 
+    /// Scale to start a relative zoom from, in manual zoom units.
+    /// Fit Width alone equalizes reading crops. Divide the visible scale
+    /// by the factor that manual layout will still apply to this page.
+    fn relative_zoom_base(&self, focus: (f64, f64)) -> f64 {
+        let fallback = self.scale(self.viewport);
+        let Some(geometry) = &self.geometry else {
+            return fallback;
+        };
+        let page = geometry
+            .anchor_from_scroll(
+                self.scroll,
+                (
+                    focus.0 / geometry.viewport_width.max(1.),
+                    focus.1 / geometry.viewport_height.max(1.),
+                ),
+            )
+            .page;
+        let scale = geometry.scale_for_page(page, fallback);
+        if self.equalize_widths || !self.fit_reading_widths() {
+            return scale;
+        }
+        let (id, generation) = self.display_layout_identity();
+        let mut cache = self.layout_cache.borrow_mut();
+        let visible = scale * cache.page_scale(page);
+        cache.prepare_metrics(
+            id,
+            generation,
+            self.display_pages(),
+            self.rotation,
+            false,
+            true,
+            self.view_mode,
+        );
+        visible / cache.page_scale(page)
+    }
+
     fn zoom_to(&mut self, zoom: Zoom, focus: (f64, f64)) {
         self.editor.note_tooltip.dismiss_on_viewport_change();
         self.zoom_settles = None;
@@ -2905,7 +2949,7 @@ impl Viewer {
                 centre.1 / viewport_height.max(1.0),
             ),
         );
-        let base_scale = geometry.scale_for_page(anchor.page, self.scale(self.viewport));
+        let base_scale = self.relative_zoom_base(centre);
         let next = layout::clamp_manual_zoom(
             base_scale * (viewport_width / width).min(viewport_height / height),
         );
@@ -3092,17 +3136,7 @@ impl Viewer {
             f64::from(f32::from(position.x) - self.origin.0),
             f64::from(f32::from(position.y) - self.origin.1),
         );
-        let fallback = self.scale(self.viewport);
-        let base_scale = self.geometry.as_ref().map_or(fallback, |geometry| {
-            let anchor = geometry.anchor_from_scroll(
-                self.scroll,
-                (
-                    pointer.0 / geometry.viewport_width.max(1.0),
-                    pointer.1 / geometry.viewport_height.max(1.0),
-                ),
-            );
-            geometry.scale_for_page(anchor.page, fallback)
-        });
+        let base_scale = self.relative_zoom_base(pointer);
         let next = layout::clamp_manual_zoom(base_scale * factor);
         self.editor.note_tooltip.dismiss_on_viewport_change();
         self.zoom_to(Zoom::Manual(next), pointer);
@@ -11528,6 +11562,143 @@ mod tests {
             viewer.erase_to(at(0.8, 0.5), &pen);
             viewer.finish_eraser(cx);
             assert_eq!(viewer.live_edits_count_for_test(), 1);
+        });
+    }
+
+    fn margin_book(viewer: &mut Viewer, count: usize, cx: &mut Context<Viewer>) {
+        let doc = viewer.document.as_mut().unwrap();
+        doc.pages = vec![
+            PageBox {
+                view_box: [0., 0., 600., 800.],
+                rotation: 0,
+                user_unit: 1.
+            };
+            count
+        ];
+        doc.pages_generation += 1;
+        viewer.zoom = Zoom::FitWidth;
+        viewer.continuous = true;
+        viewer.equalize_widths = false;
+        viewer.view_mode = layout::ViewMode::Single;
+        viewer.set_hide_margins(true, cx);
+        viewer.prepare(
+            Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.))),
+            1.,
+            false,
+            cx,
+        );
+    }
+
+    #[gpui::test]
+    fn hide_margins_late_result_keeps_first_line_after_jump(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            margin_book(viewer, 4, cx);
+            viewer.jump(2);
+            settle_pdf_margin_probes(viewer, |_| (0.19, 0.05, 0.81, 0.95), cx);
+            let rect = viewer.geometry.as_ref().unwrap().page_rects[1];
+            assert!((rect.width - 960.).abs() < 1.);
+            let first_line = rect.top - viewer.scroll.top + (40. - 26.) * rect.width / 400.;
+            assert!((first_line - 53.6).abs() < 1., "first ink at {first_line}");
+        });
+    }
+
+    #[gpui::test]
+    fn hide_margins_late_result_keeps_scrolled_line_at_top(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            margin_book(viewer, 4, cx);
+            viewer.jump(2);
+            viewer.scroll.top = viewer.geometry.as_ref().unwrap().page_rects[1].top + 200. * 1.6;
+            settle_pdf_margin_probes(viewer, |_| (0.19, 0.05, 0.81, 0.95), cx);
+            let rect = viewer.geometry.as_ref().unwrap().page_rects[1];
+            let line = rect.top - viewer.scroll.top + (200. - 26.) * rect.width / 400.;
+            assert!(line.abs() < 1., "line at {line}");
+        });
+    }
+
+    fn measure_first_group(viewer: &mut Viewer, cx: &mut Context<Viewer>) {
+        margin_book(viewer, 100, cx);
+        viewer.jump(1);
+        let doc = viewer.document.as_mut().unwrap();
+        let crop = margins::MarginCrop {
+            left: 1. / 6.,
+            top: 26. / 800.,
+            right: 5. / 6.,
+            bottom: 774. / 800.,
+        };
+        while let Some(page) = doc.margins.next_probe(1) {
+            doc.margins
+                .record_probe(page, margins::PageProbe::Trimmed(crop));
+        }
+        viewer.apply_pending_margins();
+        assert_eq!(viewer.display_page_box(2), Some(viewer.pages()[1]));
+        assert!((viewer.geometry.as_ref().unwrap().page_rects[0].width - 960.).abs() < 1.);
+    }
+
+    #[gpui::test]
+    fn hide_margins_relative_buttons_step_from_visible_width(cx: &mut gpui::TestAppContext) {
+        use crate::shell::{
+            catalog::Command,
+            commands::{Action, Origin},
+        };
+        for (action, expected) in [
+            (Action::Reader(Command::Zoom), 1060.),
+            (Action::ZoomOut, 860.),
+        ] {
+            tab::tests::with_reader(cx, |viewer, window, cx| {
+                measure_first_group(viewer, cx);
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(action, Origin::Keyboard, target, window, cx);
+                let width = viewer.geometry.as_ref().unwrap().page_rects[0].width;
+                assert!(
+                    (width - expected).abs() < 1.,
+                    "width {width}, expected {expected}"
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn hide_margins_relative_pinch_uses_visible_width(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            measure_first_group(viewer, cx);
+            viewer.zoom_by(1.1, point(px(500.), px(300.)), ZOOM_GRACE, cx);
+            let width = viewer.geometry.as_ref().unwrap().page_rects[0].width;
+            assert!((width - 1056.).abs() < 1., "pinched width {width}");
+        });
+    }
+
+    #[gpui::test]
+    fn hide_margins_relative_zoom_out_shrinks_a_wide_cover(cx: &mut gpui::TestAppContext) {
+        use crate::shell::commands::{Action, Origin};
+        tab::tests::with_reader(cx, |viewer, window, cx| {
+            margin_book(viewer, 4, cx);
+            viewer.jump(1);
+            settle_pdf_margin_probes(
+                viewer,
+                |page| {
+                    if page == 1 {
+                        (0., 0., 1., 1.)
+                    } else {
+                        (0.19, 0.05, 0.81, 0.95)
+                    }
+                },
+                cx,
+            );
+            assert!((viewer.geometry.as_ref().unwrap().page_rects[0].width - 960.).abs() < 1.);
+            let target = viewer.document.as_ref().map(|doc| doc.id);
+            viewer.dispatch(Action::ZoomOut, Origin::Keyboard, target, window, cx);
+            let width = viewer.geometry.as_ref().unwrap().page_rects[0].width;
+            assert!((width - 810.).abs() < 1., "cover width {width}");
+        });
+    }
+
+    #[gpui::test]
+    fn hide_margins_relative_area_fills_the_view(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            measure_first_group(viewer, cx);
+            assert!(viewer.zoom_to_area(point(px(250.), px(150.)), point(px(750.), px(450.))));
+            let width = viewer.geometry.as_ref().unwrap().page_rects[0].width;
+            assert!((width - 1920.).abs() < 1., "area width {width}");
         });
     }
 }

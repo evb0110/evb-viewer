@@ -2623,7 +2623,7 @@ impl Viewer {
             Reader(Zoom) | ZoomOut => {
                 let delta = if action == ZoomOut { -1 } else { 1 };
                 self.command_zoom(
-                    super::Zoom::Manual(step_zoom(self.scale(self.viewport), delta)),
+                    super::Zoom::Manual(step_zoom(self.relative_zoom_base(centre), delta)),
                     centre,
                 );
             }
