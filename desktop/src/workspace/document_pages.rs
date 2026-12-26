@@ -1102,6 +1102,9 @@ mod draft_receipts {
                 })
             });
             cx.run_until_parked();
+            // Hold a reader draft until Redo brings back the very revision it names.
+            let delayed = queue_draft(&shared, cx);
+            assert_eq!(delayed.edits.removed_by_assistant(), 0);
             let step = |direction: Direction, commit: Option<Commit>, cx: &mut TestAppContext| {
                 let task = cx.update(|cx| {
                     shared.update(cx, |doc, cx| {
@@ -1124,7 +1127,12 @@ mod draft_receipts {
             let commit = Commit::default();
             step(Direction::Redo, by_agent.then(|| commit.clone()), cx);
             cx.run_until_parked();
-            // The next start finds whose removal it was, so its Save asks too.
+            cx.read(|cx| {
+                let edits = shared.read(cx).edits.as_ref().unwrap();
+                assert_eq!(edits.file_revision(), delayed.edits.file_revision());
+            });
+            let receipt = delayed.run_attempt();
+            // Reopen before the app gets the receipt and can schedule another write.
             let again = cx.update(|cx| {
                 let id = shared.read(cx).directory.clone().unwrap();
                 let store = Store::open(&root.path().join("store")).unwrap();
@@ -1141,6 +1149,8 @@ mod draft_receipts {
                 let pages = kept.iter().map(|(_, pages)| *pages).collect::<Vec<_>>();
                 assert_eq!(pages, if by_agent { vec![1] } else { vec![] });
             });
+            deliver(&shared, receipt, cx);
+            cx.run_until_parked();
             cx.read(|cx| {
                 let doc = shared.read(cx);
                 let after = doc.edits.as_ref().unwrap().content();
