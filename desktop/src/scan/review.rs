@@ -196,7 +196,7 @@ pub type Gone = BTreeMap<u64, PageOverride>;
 
 /// The pages that one change of the document brought back and took away, by their ids in `Gone`. The rest
 /// of what choices loaded later need to follow it as the live ones did.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Carried {
     returning: BTreeMap<u32, u64>,
     leaving: BTreeMap<u32, u64>,
@@ -216,6 +216,70 @@ pub fn replay<'a>(
         carry.apply_live(&mut options, &mut gone);
     }
     (options, gone)
+}
+
+/// Maps a 1-based page number forward through structural page changes, following deleted pages
+/// through `Carried` so an Undo that brings a page back restores its mapping.
+pub fn map_page<'a>(
+    page: u32,
+    changes: impl IntoIterator<Item = (&'a PageMap, &'a Carried)>,
+) -> Option<u32> {
+    enum At {
+        Page(u32),
+        Gone(u64),
+    }
+
+    let mut at = At::Page(page);
+    for (map, carried) in changes {
+        at = match at {
+            At::Page(current) => {
+                if let Some(next) = (1u32..)
+                    .zip(map.slots())
+                    .find_map(|(next, slot)| match slot {
+                        Slot::From(old) if old + 1 == current => Some(next),
+                        _ => None,
+                    })
+                {
+                    At::Page(next)
+                } else if let Some(&id) = carried.leaving.get(&current) {
+                    At::Gone(id)
+                } else {
+                    return None;
+                }
+            }
+            At::Gone(id) => {
+                if let Some(&next) = carried.returning.iter().find_map(|(next, returned)| {
+                    (*returned == id
+                        && map.slots().get(next.checked_sub(1)? as usize) == Some(&Slot::Inserted))
+                    .then_some(next)
+                }) {
+                    At::Page(next)
+                } else {
+                    At::Gone(id)
+                }
+            }
+        };
+    }
+    match at {
+        At::Page(page) => Some(page),
+        At::Gone(_) => None,
+    }
+}
+
+/// Maps 1-based page numbers forward through structural page changes; deleted pages that do not
+/// return via `Carried` drop out.
+pub fn map_pages<'a>(
+    pages: BTreeSet<u32>,
+    changes: impl IntoIterator<Item = (&'a PageMap, &'a Carried)>,
+) -> BTreeSet<u32> {
+    if pages.is_empty() {
+        return pages;
+    }
+    let changes: Vec<_> = changes.into_iter().collect();
+    pages
+        .into_iter()
+        .filter_map(|page| map_page(page, changes.iter().copied()))
+        .collect()
 }
 
 impl EditDelta {
@@ -678,6 +742,12 @@ pub struct OnDisk {
     /// First choices for this generation, before a worker writes edits the review
     /// made while loading. Missing pages belong to Undo, never to the saved file.
     pub before_edits: Arc<std::sync::OnceLock<(Options, Gone)>>,
+    /// Whether the on-disk entry read for this file contained unreadable choices that must be
+    /// carried along on a later Save.
+    pub has_unreadable: bool,
+    /// Pending source entry whose raw unreadable parts still need to be copied onto this file's
+    /// new hash on its next write.
+    pub carry_unreadable: Option<preferences::CarryUnreadableFrom>,
     /// Last choices really read from or stored on disk, and which submitted writes remain owed.
     pub stored: StoredChoices,
 }
@@ -690,6 +760,8 @@ impl OnDisk {
             sha256: None,
             before_save: Arc::default(),
             before_edits: Arc::default(),
+            has_unreadable: false,
+            carry_unreadable: None,
             stored: StoredChoices::default(),
         }
     }
@@ -793,9 +865,9 @@ pub struct Review {
     pub load_state: LoadState,
     /// The file whose pages the choices fit: as opened, or as last saved.
     pub on_disk: Option<OnDisk>,
-    /// The file that the stored choices are still read from, while no write has taken them along to
-    /// `on_disk`. Saves that follow each other read them there, not from a file in between.
-    pub carried_from: Option<OnDisk>,
+    /// Files that stored choices may still be read or moved from while no write has settled them
+    /// onto `on_disk` yet, ordered oldest-to-newest.
+    pub carried_from: Vec<OnDisk>,
     /// This document's own choices changed since they were last written.
     pub document_dirty: bool,
     /// The general preferences a flush read before the first load brought this document's own
@@ -809,6 +881,8 @@ pub struct Review {
     pub pending_prefs_patch: preferences::GeneralPatch,
     /// Why the last write left the document's own choices out, until one stores them.
     pub not_stored: Option<preferences::NotStored>,
+    /// Unreadable stored choices waiting to be shown once in the first visible Scan Cleanup panel.
+    pub unreadable_choices: Option<preferences::UnreadableChoices>,
     /// Highest `prefs_dirty` generation confirmed written to disk.
     pub prefs_saved: u64,
     /// Whether a background preference write is currently in flight.
@@ -820,6 +894,17 @@ pub struct Review {
 }
 
 impl Review {
+    /// Records unreadable stored choices so the first visible Scan Cleanup panel tells the reader once.
+    pub fn note_unreadable_choices(&mut self, unreadable: preferences::UnreadableChoices) {
+        if unreadable.is_empty() {
+            return;
+        }
+        match &mut self.unreadable_choices {
+            Some(existing) => existing.merge(unreadable),
+            None => self.unreadable_choices = Some(unreadable),
+        }
+    }
+
     /// The reader has closed the notice of the cleanup that made this document, or kept its result.
     pub fn close_notice(&mut self) {
         self.made = None;
@@ -942,8 +1027,19 @@ impl Review {
         self.load_state != LoadState::Loaded || self.choices_due.is_some()
     }
 
+    /// Whether page operations must keep per-page returning identities even for pages without a
+    /// readable in-memory override: either choices have not arrived yet, or the on-disk entry
+    /// holds unreadable choices whose raw page entries must map back if a deleted page is undone.
+    fn tracks_hidden_pages(&self) -> bool {
+        self.awaits_choices()
+            || self
+                .on_disk
+                .as_ref()
+                .is_some_and(|disk| disk.has_unreadable || disk.carry_unreadable.is_some())
+    }
+
     /// Moves the choices and their history to the pages after a change. Returns what choices that arrive
-    /// later need to follow it; empty once they have arrived.
+    /// later or unreadable choices carried across Save need to follow it.
     pub fn moved(&mut self, map: &PageMap, checkpoint: Option<u64>) -> Carried {
         let became = map.invert();
         let mut carry = Carry::new(map);
@@ -957,7 +1053,7 @@ impl Review {
         carry.apply_live(&mut self.options, &mut self.gone);
         carry.steps(&mut self.undo, &became, before.clone(), gone.clone(), true);
         carry.steps(&mut self.redo, &became, before, gone, false);
-        let carried = if self.awaits_choices() {
+        let carried = if self.tracks_hidden_pages() {
             Carried {
                 returning: carry.returning.clone(),
                 leaving: carry.leaving.clone(),
@@ -982,10 +1078,10 @@ impl Review {
     }
 
     /// Ids for the pages that `map` takes away, and for those it draws anew if anything was ever placed on
-    /// them by coordinates. `became` is its inverse. Choices that still have to arrive may be different
-    /// for each page.
+    /// them by coordinates. `became` is its inverse. Choices that still have to arrive or unreadable
+    /// choices on disk may be different for each page.
     fn leaving(&mut self, map: &PageMap, became: &PageMap) -> BTreeMap<u32, u64> {
-        let awaits = self.awaits_choices();
+        let hidden = self.tracks_hidden_pages();
         let placed = |choice: &PageOverride| {
             !choice.same_geometry(&PageOverride {
                 rotation_degrees: choice.rotation_degrees,
@@ -1009,7 +1105,7 @@ impl Review {
             .flat_map(|(before, after)| [before, after])
             .chain([&self.options])
             .any(|options| placed(&options.page_override_defaults))
-            || awaits;
+            || hidden;
         let mut next = self.next_gone;
         let mut fresh = || {
             next += 1;
@@ -1025,7 +1121,7 @@ impl Review {
                 }
             })
             .map(|(old, _)| {
-                let id = if awaits || own.contains_key(&old) {
+                let id = if hidden || own.contains_key(&old) {
                     fresh()
                 } else {
                     *shared.get_or_insert_with(&mut fresh)

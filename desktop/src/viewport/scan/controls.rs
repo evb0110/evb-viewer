@@ -49,6 +49,58 @@ pub(super) const SKEW_STEP_DEGREES: f64 = 0.5;
 /// Step for auto-dewarp depth (PR-S09).
 pub(super) const DEWARP_DEPTH_STEP: f64 = 0.5;
 
+const MAX_LISTED_UNREADABLE_PAGES: usize = 6;
+
+fn unreadable_choices_notice(
+    unreadable: &crate::scan::preferences::UnreadableChoices,
+    strings: &Strings,
+) -> String {
+    let page_notice = if unreadable.pages.is_empty() {
+        None
+    } else if unreadable.pages.len() == 1 {
+        let page = unreadable.pages.first().copied().unwrap_or(1);
+        Some(fill(
+            strings.text("scanCleanup.unreadableChoices.page"),
+            &[("pages", page.to_string())],
+        ))
+    } else {
+        let listed = unreadable
+            .pages
+            .iter()
+            .take(MAX_LISTED_UNREADABLE_PAGES)
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let pages = if unreadable.pages.len() > MAX_LISTED_UNREADABLE_PAGES {
+            fill(
+                strings.text("scanCleanup.sourceTextOmittedMorePages"),
+                &[
+                    ("pages", listed),
+                    (
+                        "remaining",
+                        (unreadable.pages.len() - MAX_LISTED_UNREADABLE_PAGES).to_string(),
+                    ),
+                ],
+            )
+        } else {
+            listed
+        };
+        Some(fill(
+            strings.text("scanCleanup.unreadableChoices.pages"),
+            &[("pages", pages)],
+        ))
+    };
+    let doc_notice = unreadable
+        .other
+        .then(|| strings.text("scanCleanup.unreadableChoices.document"));
+    match (page_notice, doc_notice) {
+        (Some(pages), Some(doc)) => format!("{pages} {doc}"),
+        (Some(pages), None) => pages,
+        (None, Some(doc)) => doc.to_owned(),
+        (None, None) => String::new(),
+    }
+}
+
 const DESPECKLE_ORDER: [Despeckle; 4] = [
     Despeckle::Off,
     Despeckle::Cautious,
@@ -2709,6 +2761,14 @@ impl Viewer {
         {
             self.scan.settings_reset_shown = crate::scan::preferences::take_reset(&profile);
         }
+        if self.pane_visible
+            && self.scan.unreadable_choices_shown.is_none()
+            && let Some(shared) = self.shared().cloned()
+            && shared.read(cx).scan.unreadable_choices.is_some()
+        {
+            self.scan.unreadable_choices_shown =
+                shared.update(cx, |document, _| document.scan.unreadable_choices.take());
+        }
 
         let scroll_body = div()
             .id("scan-settings-scroll")
@@ -2776,6 +2836,27 @@ impl Viewer {
                         .child(notice),
                 )
             })
+            .when_some(
+                self.scan
+                    .unreadable_choices_shown
+                    .as_ref()
+                    .filter(|unreadable| !unreadable.is_empty())
+                    .map(|unreadable| unreadable_choices_notice(unreadable, &strings)),
+                |el, notice| {
+                    el.child(
+                        div()
+                            .id("scan-unreadable-choices")
+                            .flex_none()
+                            .px(s(tokens::SPACE_12XL))
+                            .pt(s(tokens::SPACE_3XL))
+                            .message(Voice::Status, notice.clone())
+                            .text_color(theme.warning)
+                            .text_size(s(tokens::TEXT_SIZE_BODY_SM))
+                            .whitespace_normal()
+                            .child(notice),
+                    )
+                },
+            )
             .child(scroll_body)
             // A narrow pane has it below everything, where nothing scrolls it away.
             .when(!self.scan_foot_below(cx), |el| {
@@ -6686,5 +6767,103 @@ mod reset_tests {
             }
         }
         assert!(!preferences::path(dir.path()).exists());
+    }
+
+    #[gpui::test]
+    fn unreadable_page_choice_keeps_good_pages_warns_once_and_preserves_raw_entry(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.pdf");
+        std::fs::write(&path, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        let sha256 = crate::preview_cache::hash_file(&path).unwrap();
+        let raw_page_2 = r#"{ "rotationDegrees": 45,  "future": [1e2] }"#;
+        std::fs::write(
+            preferences::path(dir.path()),
+            format!(
+                r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{{"{sha256}":{{"lastUsedAtMs":5,"overrides":{{"1":{{"rotationDegrees":0,"layoutOverride":"auto","excluded":true,"manualSplit":null}},"2":{raw_page_2}}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        install(cx, Some(dir.path().to_owned()), None);
+        cx.update(crate::field::install);
+        let shared = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut document = SharedDocument::new(path.clone(), revision, None, cx);
+                document.adopt_grant(&grant);
+                document
+            })
+        });
+        let expected_notice = "The saved cleanup settings for page 2 could not be read.";
+        for pane in ["first", "second"] {
+            let (view, window_cx) =
+                cx.add_window_view(|window, cx| test_tab(pane, shared.clone(), &grant, window, cx));
+            window_cx.simulate_accessibility_activation();
+            window_cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(1000.)));
+            for opening in 0..2 {
+                window_cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx))
+                });
+                window_cx.run_until_parked();
+                window_cx.refresh().unwrap();
+                let tree = window_cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+                assert_eq!(
+                    tree.contains(expected_notice),
+                    pane == "first" && opening == 0,
+                    "{pane} opening {opening}: {tree}"
+                );
+                window_cx.update(|_, cx| {
+                    let opts = &shared.read(cx).scan.options;
+                    assert!(opts.page(1).excluded, "good page 1 must survive");
+                    assert!(!opts.page(2).excluded, "damaged page 2 must not be used");
+                });
+                window_cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx))
+                });
+            }
+        }
+
+        // Changing an unrelated page writes page 3 while keeping page 1 and raw page 2 untouched.
+        let mut flush = cx.update(|cx| {
+            shared.update(cx, |document, cx| {
+                document.edit_scan(3, |opts| opts.edit_page(3, |p| p.excluded = true), cx);
+                document.flush_scan_preferences(cx)
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(flush.try_recv().unwrap(), Some(true));
+        let after_p3 = std::fs::read_to_string(preferences::path(dir.path())).unwrap();
+        assert!(after_p3.contains(raw_page_2), "{after_p3}");
+        let reloaded = preferences::load(dir.path(), 10.0)
+            .unwrap()
+            .document_read(&sha256);
+        assert!(reloaded.options.as_ref().unwrap().page(1).excluded);
+        assert!(reloaded.options.as_ref().unwrap().page(3).excluded);
+        assert_eq!(
+            reloaded.unreadable.pages,
+            std::collections::BTreeSet::from([2])
+        );
+
+        // Making a new choice for page 2 replaces only page 2.
+        let mut flush = cx.update(|cx| {
+            shared.update(cx, |document, cx| {
+                document.edit_scan(3, |opts| opts.edit_page(2, |p| p.rotate_to(90)), cx);
+                document.flush_scan_preferences(cx)
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(flush.try_recv().unwrap(), Some(true));
+        let after_p2 = std::fs::read_to_string(preferences::path(dir.path())).unwrap();
+        assert!(!after_p2.contains(raw_page_2), "{after_p2}");
+        let reloaded = preferences::load(dir.path(), 20.0)
+            .unwrap()
+            .document_read(&sha256);
+        assert!(reloaded.unreadable.is_empty());
+        let opts = reloaded.options.unwrap();
+        assert!(opts.page(1).excluded);
+        assert_eq!(opts.page(2).rotation_degrees, 90);
+        assert!(opts.page(3).excluded);
     }
 }

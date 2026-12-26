@@ -499,6 +499,11 @@ export default {
         completedTitle: 'Nettoyage des scans terminé',
         completedPartialTitle: 'Pages sélectionnées nettoyées',
         settingsReset: 'Impossible de lire les réglages de nettoyage enregistrés. Les réglages par défaut ont été utilisés.',
+        unreadableChoices: {
+            page: 'Impossible de lire les réglages de nettoyage enregistrés pour la page {pages}.',
+            pages: 'Impossible de lire les réglages de nettoyage enregistrés pour les pages {pages}.',
+            document: 'Impossible de lire certains réglages de nettoyage enregistrés pour ce document.',
+        },
         choicesNotStored: {
             close: 'Si vous fermez « {name} », les réglages de nettoyage non enregistrés seront perdus.',
             title: 'Ces réglages de nettoyage ne sont pas enregistrés',

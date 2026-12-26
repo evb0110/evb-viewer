@@ -503,6 +503,11 @@ export default {
         completedTitle: 'Scanopschoning voltooid',
         completedPartialTitle: 'Geselecteerde pagina’s opgeschoond',
         settingsReset: 'De opgeslagen instellingen voor opschonen waren onleesbaar. De standaardinstellingen zijn gebruikt.',
+        unreadableChoices: {
+            page: 'De opgeslagen instellingen voor opschonen van pagina {pages} konden niet worden gelezen.',
+            pages: 'De opgeslagen instellingen voor opschonen van de pagina’s {pages} konden niet worden gelezen.',
+            document: 'Sommige opgeslagen instellingen voor opschonen van dit document konden niet worden gelezen.',
+        },
         choicesNotStored: {
             close: 'Als u ‘{name}’ sluit, gaan de niet-opgeslagen instellingen voor opschonen verloren.',
             title: 'Deze opschooninstellingen worden niet opgeslagen',
