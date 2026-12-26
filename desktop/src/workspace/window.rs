@@ -394,8 +394,9 @@ pub(super) struct WindowNotice {
     /// The folder of a document that cannot open yet. Its notice comes at every start until the reader
     /// wants to hear no more of it.
     pub unproved: Option<PathBuf>,
-    /// Files whose detached Scan Cleanup write failure this notice reports; cleared on dismissal.
-    pub scan_failures: Vec<PathBuf>,
+    /// The specific detached Scan Cleanup write whose failure this notice reports; acknowledged by
+    /// write id on dismissal or expiry so closing an older notice never clears a newer failure.
+    pub scan_failure: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1913,9 +1914,9 @@ impl WorkspaceWindow {
                 kept_original: None,
                 copy: None,
                 unproved: None,
-                scan_failures: Vec::new(),
+                scan_failure: None,
             };
-            self.push_window_notice_toast(&notice, cx);
+            self.push_window_notice_toast(&notice, wait_for_active_window, cx);
             self.notices.push(notice);
         }
         cx.notify();
@@ -1923,34 +1924,32 @@ impl WorkspaceWindow {
 
     pub(super) fn add_scan_failure_notice(
         &mut self,
-        path: PathBuf,
+        failure_id: u64,
         text: String,
         detail: String,
         cx: &mut Context<Self>,
     ) {
-        if let Some(existing) = self.notices.iter_mut().find(|notice| notice.text == text) {
-            existing.detail = Some(detail);
-            if !existing.scan_failures.contains(&path) {
-                existing.scan_failures.push(path);
-            }
-            let updated = existing.clone();
-            self.push_window_notice_toast(&updated, cx);
-        } else {
-            let id = self.next_notice_id;
-            self.next_notice_id += 1;
-            let notice = WindowNotice {
-                id,
-                text,
-                detail: Some(detail),
-                persistent: false,
-                kept_original: None,
-                copy: None,
-                unproved: None,
-                scan_failures: vec![path],
-            };
-            self.push_window_notice_toast(&notice, wait_for_active_window, cx);
-            self.notices.push(notice);
+        if self
+            .notices
+            .iter()
+            .any(|notice| notice.scan_failure == Some(failure_id))
+        {
+            return;
         }
+        let id = self.next_notice_id;
+        self.next_notice_id += 1;
+        let notice = WindowNotice {
+            id,
+            text,
+            detail: Some(detail),
+            persistent: false,
+            kept_original: None,
+            copy: None,
+            unproved: None,
+            scan_failure: Some(failure_id),
+        };
+        self.push_window_notice_toast(&notice, false, cx);
+        self.notices.push(notice);
         cx.notify();
     }
 
@@ -1971,7 +1970,7 @@ impl WorkspaceWindow {
                     kept_original: None,
                     copy: None,
                     unproved: None,
-                    scan_failures: Vec::new(),
+                    scan_failure: None,
                 };
                 self.push_window_notice_toast(&notice, false, cx);
                 self.notices.push(notice);
@@ -2022,7 +2021,7 @@ impl WorkspaceWindow {
                 kept_original: Some(kept),
                 copy: None,
                 unproved: None,
-                scan_failures: Vec::new(),
+                scan_failure: None,
             };
             self.push_window_notice_toast(&notice, false, cx);
             self.notices.push(notice);
@@ -2051,7 +2050,7 @@ impl WorkspaceWindow {
             kept_original: None,
             copy: Some(copy),
             unproved: None,
-            scan_failures: Vec::new(),
+            scan_failure: None,
         };
         self.push_window_notice_toast(&notice, false, cx);
         match shown {
@@ -2098,7 +2097,7 @@ impl WorkspaceWindow {
             kept_original: None,
             copy: None,
             unproved: Some(folder),
-            scan_failures: Vec::new(),
+            scan_failure: None,
         };
         self.next_notice_id += 1;
         self.push_window_notice_toast(&notice, false, cx);
@@ -2147,8 +2146,8 @@ impl WorkspaceWindow {
                     .position(|entry| entry.id == notice_id)
                 {
                     let removed = workspace.notices.remove(index);
-                    for path in &removed.scan_failures {
-                        session::clear_scan_write_failure(path, cx);
+                    if let Some(failure_id) = removed.scan_failure {
+                        session::acknowledge_scan_write_failure(failure_id, cx);
                     }
                 }
                 cx.notify();
@@ -2626,8 +2625,8 @@ impl WorkspaceWindow {
                     kept.original.display()
                 );
             }
-            for path in &removed.scan_failures {
-                session::clear_scan_write_failure(path, cx);
+            if let Some(failure_id) = removed.scan_failure {
+                session::acknowledge_scan_write_failure(failure_id, cx);
             }
         }
         cx.notify();

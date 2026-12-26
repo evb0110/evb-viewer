@@ -379,11 +379,13 @@ pub struct Session {
     held: Vec<(String, Vec<PathBuf>)>,
     /// One-time Stable-to-Next profile import state from startup.
     stable_import: Option<crate::stable_import::SyncOutcome>,
+    /// Monotonic identity for each Scan Cleanup preferences write and detached failure notice.
+    next_scan_write_serial: u64,
     /// Documents whose own Scan Cleanup choices are being stored, by the write's serial. A closed
     /// document's write outlives it.
     scan_writes: Vec<ScanWriteEntry>,
     /// Final detached Scan Cleanup write failures held until a window can show the notice once,
-    /// and retained for preservation until acknowledged or superseded by a later write.
+    /// and retained for preservation until acknowledged by write id or superseded by a later write.
     pending_scan_failures: Vec<PendingScanFailure>,
     next_import: Option<NextNotice>,
     /// A window can go away without the reader dismissing its notices.
@@ -403,6 +405,7 @@ struct ScanWriteEntry {
 }
 
 struct PendingScanFailure {
+    id: u64,
     path: PathBuf,
     title: String,
     detail: String,
@@ -480,6 +483,7 @@ pub fn install(
         combining: None,
         held: Vec::new(),
         stable_import: None,
+        next_scan_write_serial: 0,
         scan_writes: Vec::new(),
         pending_scan_failures: Vec::new(),
         next_import: None,
@@ -833,6 +837,13 @@ pub fn write_checkpoints(cx: &mut App) {
     }
 }
 
+/// Allocates a monotonic identity for a Scan Cleanup preferences write or detached failure notice.
+pub(super) fn next_scan_write_id(cx: &mut App) -> u64 {
+    let session = cx.global_mut::<Session>();
+    session.next_scan_write_serial += 1;
+    session.next_scan_write_serial
+}
+
 /// A write of one document's Scan Cleanup choices started; `done` carries whether the write stored
 /// its choices when it ends.
 pub(super) fn scan_write_started(
@@ -841,9 +852,8 @@ pub(super) fn scan_write_started(
     done: oneshot::Receiver<bool>,
     cx: &mut App,
 ) -> u64 {
-    let writes = &mut cx.global_mut::<Session>().scan_writes;
-    let serial = writes.last().map_or(0, |last| last.serial + 1);
-    writes.push(ScanWriteEntry {
+    let serial = next_scan_write_id(cx);
+    cx.global_mut::<Session>().scan_writes.push(ScanWriteEntry {
         serial,
         path,
         owner,
@@ -872,10 +882,11 @@ pub(super) fn scan_writes(
     (!writes.is_empty()).then(|| future::join_all(writes).map(drop))
 }
 
-/// Records a final detached Scan Cleanup write failure: shows it immediately if a workspace window
-/// is open, or holds it in the session until a window opens, and retains it for preservation until
-/// acknowledged or superseded by a later write for `path`.
+/// Records a final detached Scan Cleanup write failure for write `id`: shows it immediately if a
+/// workspace window is open, or holds it in the session until a window opens, and retains it for
+/// preservation until acknowledged by write `id` or superseded by a later write for `path`.
 pub(super) fn record_scan_write_failure(
+    id: u64,
     path: PathBuf,
     title: String,
     detail: String,
@@ -885,8 +896,15 @@ pub(super) fn record_scan_write_failure(
         return;
     }
     let failures = &mut cx.global_mut::<Session>().pending_scan_failures;
+    if failures
+        .iter()
+        .any(|existing| existing.path == path && existing.id >= id)
+    {
+        return;
+    }
     failures.retain(|existing| existing.path != path);
     failures.push(PendingScanFailure {
+        id,
         path,
         title,
         detail,
@@ -895,14 +913,26 @@ pub(super) fn record_scan_write_failure(
     show_pending_scan_failures(cx);
 }
 
-/// Clears a retained Scan Cleanup write failure once acknowledged or superseded by a later write.
-pub(super) fn clear_scan_write_failure(path: &Path, cx: &mut App) {
+/// Acknowledges the retained Scan Cleanup write failure for one specific write `id` when its
+/// notice is dismissed or expires. Never clears a newer failure for the same path.
+pub(super) fn acknowledge_scan_write_failure(id: u64, cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
     }
     cx.global_mut::<Session>()
         .pending_scan_failures
-        .retain(|existing| existing.path != path);
+        .retain(|existing| existing.id != id);
+}
+
+/// Clears a retained Scan Cleanup write failure for `path` once a write up to `up_to_id` stores
+/// choices successfully.
+pub(super) fn clear_scan_write_failure(path: &Path, up_to_id: u64, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    cx.global_mut::<Session>()
+        .pending_scan_failures
+        .retain(|existing| !(existing.path == path && existing.id <= up_to_id));
 }
 
 fn show_pending_scan_failures(cx: &mut App) {
@@ -913,30 +943,24 @@ fn show_pending_scan_failures(cx: &mut App) {
         .pending_scan_failures
         .iter()
         .filter(|failure| failure.shown_in.is_none())
-        .map(|failure| {
-            (
-                failure.path.clone(),
-                failure.title.clone(),
-                failure.detail.clone(),
-            )
-        })
+        .map(|failure| (failure.id, failure.title.clone(), failure.detail.clone()))
         .collect::<Vec<_>>();
     if pending.is_empty() {
         return;
     }
     let shown = handle
         .update(cx, |workspace, _, cx| {
-            for (path, title, detail) in &pending {
-                workspace.add_scan_failure_notice(path.clone(), title.clone(), detail.clone(), cx);
+            for (id, title, detail) in &pending {
+                workspace.add_scan_failure_notice(*id, title.clone(), detail.clone(), cx);
             }
         })
         .is_ok();
     if shown {
         let failures = &mut cx.global_mut::<Session>().pending_scan_failures;
-        for (path, _, _) in pending {
+        for (id, _, _) in pending {
             if let Some(failure) = failures
                 .iter_mut()
-                .find(|failure| failure.path == path && failure.shown_in.is_none())
+                .find(|failure| failure.id == id && failure.shown_in.is_none())
             {
                 failure.shown_in = Some(window_id);
             }
@@ -955,13 +979,20 @@ pub(super) fn scan_writes_result(
         .scan_writes
         .iter()
         .filter(|entry| path.is_none_or(|path| path == entry.path))
-        .map(|entry| (entry.path.clone(), entry.owner, entry.done.clone()))
+        .map(|entry| {
+            (
+                entry.serial,
+                entry.path.clone(),
+                entry.owner,
+                entry.done.clone(),
+            )
+        })
         .collect::<Vec<_>>();
     let unacknowledged_failure = session.pending_scan_failures.iter().any(|failure| {
         path.is_none_or(|path| path == failure.path)
-            && !entries
-                .iter()
-                .any(|(entry_path, _, _)| *entry_path == failure.path)
+            && !entries.iter().any(|(serial, entry_path, _, _)| {
+                *entry_path == failure.path && *serial > failure.id
+            })
     });
     if entries.is_empty() && !unacknowledged_failure {
         return None;
@@ -969,12 +1000,12 @@ pub(super) fn scan_writes_result(
     let latest = entries
         .iter()
         .enumerate()
-        .filter_map(|(index, (_, owner, _))| owner.map(|owner| (owner, index)))
+        .filter_map(|(index, (_, _, owner, _))| owner.map(|owner| (owner, index)))
         .collect::<HashMap<_, _>>();
     let tracked = entries
         .into_iter()
         .enumerate()
-        .map(|(index, (_, owner, done))| {
+        .map(|(index, (_, _, owner, done))| {
             let counts = owner.is_none_or(|owner| latest.get(&owner) == Some(&index));
             (counts, done)
         })

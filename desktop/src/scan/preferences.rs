@@ -262,7 +262,8 @@ pub fn merge_edits(base: &Options, loaded: &Options, edited: &Options) -> Option
 /// As `merge_edits`, also treating any field changed relative to `base` by an earlier uncertain
 /// write (one whose replacement succeeded before its directory flush failed) as explicitly owed by
 /// this document, so undoing back to `base` replaces the unconfirmed disk value while keeping
-/// unrelated edits from other open copies intact.
+/// unrelated edits from other open copies intact. Uncertain geometry is reconciled only when
+/// `loaded` still has a geometry that `base` or an uncertain write could have left.
 pub fn merge_edits_with_uncertain(
     base: &Options,
     uncertain: &[Options],
@@ -344,7 +345,17 @@ fn merge_page_override_with_uncertain(
     edited: &PageOverride,
 ) -> PageOverride {
     let mut target = loaded.clone();
-    if !edited.same_geometry(base) || uncertain.iter().any(|pending| !pending.same_geometry(base)) {
+    // Reconcile uncertain geometry only when what is on disk could have come from our base or an
+    // uncertain write; any other stored geometry belongs to another copy and stays intact.
+    let uncertain_geometry = !uncertain.is_empty()
+        && (loaded.same_geometry(base)
+            || uncertain
+                .iter()
+                .any(|pending| loaded.same_geometry(pending)));
+    let geometry_changed = !edited.same_geometry(base);
+    let reconcile_geometry =
+        uncertain_geometry && uncertain.iter().any(|pending| !pending.same_geometry(base));
+    if geometry_changed || reconcile_geometry {
         if edited.rotation_degrees != target.rotation_degrees {
             // Coordinates fit only the turn they were made at.
             target.rotation_degrees = edited.rotation_degrees;
@@ -354,23 +365,26 @@ fn merge_page_override_with_uncertain(
             target.manual_zones = edited.manual_zones.clone();
         }
         if edited.manual_split != base.manual_split
-            || uncertain
-                .iter()
-                .any(|pending| pending.manual_split != base.manual_split)
+            || (uncertain_geometry
+                && uncertain
+                    .iter()
+                    .any(|pending| pending.manual_split != base.manual_split))
         {
             target.manual_split = edited.manual_split;
         }
         if edited.manual_skew_degrees != base.manual_skew_degrees
-            || uncertain
-                .iter()
-                .any(|pending| pending.manual_skew_degrees != base.manual_skew_degrees)
+            || (uncertain_geometry
+                && uncertain
+                    .iter()
+                    .any(|pending| pending.manual_skew_degrees != base.manual_skew_degrees))
         {
             target.manual_skew_degrees = edited.manual_skew_degrees;
         }
         if edited.manual_zones != base.manual_zones
-            || uncertain
-                .iter()
-                .any(|pending| pending.manual_zones != base.manual_zones)
+            || (uncertain_geometry
+                && uncertain
+                    .iter()
+                    .any(|pending| pending.manual_zones != base.manual_zones))
         {
             target.manual_zones = edited.manual_zones.clone();
         }
@@ -399,9 +413,10 @@ fn merge_page_override_with_uncertain(
     for half in Half::ALL {
         let rect = edited.manual_content_boxes.get(half);
         if rect != base.manual_content_boxes.get(half)
-            || uncertain.iter().any(|pending| {
-                pending.manual_content_boxes.get(half) != base.manual_content_boxes.get(half)
-            })
+            || (uncertain_geometry
+                && uncertain.iter().any(|pending| {
+                    pending.manual_content_boxes.get(half) != base.manual_content_boxes.get(half)
+                }))
         {
             target.manual_content_boxes.set(half, rect.copied());
         }
