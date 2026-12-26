@@ -95,10 +95,11 @@ impl Fixture {
 
 /// The spelling the store keeps a destination under: its folder resolved.
 fn resolved(path: &Path) -> String {
-    super::fsio::resolve_destination(path)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned()
+    resolved_path(path).to_string_lossy().into_owned()
+}
+
+fn resolved_path(path: &Path) -> PathBuf {
+    super::fsio::resolve_destination(path).unwrap()
 }
 
 /// A symbolic link at `link` to `target`; false where this system or account cannot make one.
@@ -807,7 +808,7 @@ fn weak_identity_moves_never_replace_a_late_arrival_when_links_work() {
                 ..Default::default()
             };
             let settled = publication::settle(&record, None).unwrap();
-            assert_eq!(settled.kept_originals, std::slice::from_ref(&beside));
+            assert_eq!(settled.kept_originals, [resolved_path(&beside)]);
             assert_eq!(fs::read(&beside).unwrap(), ORIGINAL);
             assert!(!source.exists());
         } else {
@@ -917,7 +918,7 @@ fn a_blocked_backup_is_kept_again_after_its_visible_copy_is_removed() {
     assert_saved(&save(&mut doc));
     hooks::clear();
     assert!(!hidden.exists());
-    assert_eq!(doc.take_kept_originals()[0].kept, kept);
+    assert_eq!(doc.take_kept_originals()[0].kept, resolved_path(&kept));
     assert_eq!(fs::read(kept).unwrap(), EXTERNAL);
     assert_eq!(fs::read(book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
 }
@@ -934,7 +935,7 @@ fn blocked_backup(fixture: &Fixture, book: &Path) -> DocumentDirectory {
         Err(io::ErrorKind::PermissionDenied.into())
     });
     assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
-    assert_eq!(doc.take_kept_originals()[0].kept, hidden);
+    assert_eq!(doc.take_kept_originals()[0].kept, resolved_path(&hidden));
     hooks::clear();
     doc
 }
@@ -956,7 +957,7 @@ fn a_blocked_backup_skips_a_replacement_without_file_ids() {
     assert_eq!(fs::read(kept).unwrap(), stranger);
     assert_eq!(fs::read(moved).unwrap(), EXTERNAL);
     let next = fixture.files.join("Book (original 2).pdf");
-    assert_eq!(doc.take_kept_originals()[0].kept, next);
+    assert_eq!(doc.take_kept_originals()[0].kept, resolved_path(&next));
     assert_eq!(fs::read(next).unwrap(), EXTERNAL);
     assert!(!publication::displaced_path(&book).exists());
     assert_eq!(fs::read(book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
@@ -1041,7 +1042,7 @@ fn a_blocked_backup_handles_each_pair_of_names() {
                 }
                 assert!(created, "could not create test symlink");
             }
-            Unreadable => hooks::hide_entry(&kept, io::ErrorKind::PermissionDenied),
+            Unreadable => hooks::hide_entry(&resolved_path(&kept), io::ErrorKind::PermissionDenied),
         }
         if backup != Unchanged {
             fs::remove_file(&hidden).unwrap();
@@ -1063,11 +1064,16 @@ fn a_blocked_backup_handles_each_pair_of_names() {
             assert!(!hidden.exists());
         }
         let expected = match decision {
-            First => Some(&kept),
-            Second => Some(&next),
+            First => Some(resolved_path(&kept)),
+            Second => Some(resolved_path(&next)),
             Finish | Refuse => None,
         };
-        assert!(notices.iter().map(|notice| &notice.kept).eq(expected));
+        assert!(
+            notices
+                .iter()
+                .map(|notice| &notice.kept)
+                .eq(expected.as_ref())
+        );
         if let Some(path) = expected {
             assert_eq!(fs::read(path).unwrap(), bytes);
         }
@@ -1100,7 +1106,7 @@ fn a_new_version_at_a_blocked_backup_unblocks_save() {
     fs::write(&hidden, EXTERNAL).unwrap();
     hooks::on("move-linked", || Err(io::Error::other(drill::Forced)));
     assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
-    assert_eq!(doc.take_kept_originals()[0].kept, hidden);
+    assert_eq!(doc.take_kept_originals()[0].kept, resolved_path(&hidden));
     hooks::clear();
 
     let modified = fs::metadata(&hidden).unwrap().modified().unwrap();
@@ -1123,7 +1129,7 @@ fn a_new_version_at_a_blocked_backup_unblocks_save() {
     );
     let next = fixture.files.join("Book (original 2).pdf");
     assert_eq!(fs::read(&next).unwrap(), changed);
-    assert_eq!(doc.take_kept_originals()[0].kept, next);
+    assert_eq!(doc.take_kept_originals()[0].kept, resolved_path(&next));
 }
 
 #[test]
@@ -1150,7 +1156,7 @@ fn a_changed_link_source_blocks_save_without_making_another_copy() {
     let names = fixture.beside();
     let notices = doc.take_kept_originals();
     assert_eq!(notices.len(), 1);
-    assert_eq!(notices[0].kept, hidden);
+    assert_eq!(notices[0].kept, resolved_path(&hidden));
     assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
     assert_eq!(fixture.beside(), names);
     assert!(doc.take_kept_originals().is_empty());
@@ -1885,7 +1891,7 @@ fn a_staging_name_nothing_can_prove_is_kept_beside_the_file() {
         let kept = fixture.files.join("Scan (original).pdf");
         let notices = doc.take_kept_originals();
         assert_eq!(notices.len(), 1);
-        assert_eq!(notices[0].kept, kept);
+        assert_eq!(notices[0].kept, resolved_path(&kept));
         assert!(!stage.exists());
         let names = fixture.beside();
         assert_eq!(names, ["Scan (original).pdf", "Scan.pdf"]);
@@ -3227,6 +3233,7 @@ fn a_locked_original_is_kept_after_the_installed_bytes_are_proved() {
 fn an_unidentified_displaced_file_is_never_described_as_a_backup() {
     use super::kept_notices::{self, KeptOriginal};
     let (fixture, book) = drill("unknown-displaced", "save", "s3-staged");
+    let book = resolved_path(&book);
     let displaced = publication::displaced_path(&book);
     fs::write(&displaced, EXTERNAL).unwrap();
     let mut doc = fixture.reopen();
@@ -3278,7 +3285,7 @@ fn a_folder_without_an_id_is_named_once_and_its_files_are_left_alone() {
     let notices = doc.take_kept_originals();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].cause, KeptCause::UnknownFolder);
-    assert_eq!(notices[0].kept, book.parent().unwrap());
+    assert_eq!(notices[0].kept, resolved_path(&book).parent().unwrap());
     drop(doc);
     assert!(fixture.reopen().take_kept_originals().is_empty());
     assert_eq!(fs::read(temp).unwrap(), concat(&[ORIGINAL, EDIT_A]));
@@ -3321,7 +3328,15 @@ fn a_verified_link_is_saved_and_its_unproved_source_is_named() {
 
 #[test]
 fn a_folder_swap_during_save_keeps_the_live_record() {
-    for point in ["s3-reserved", "s3-staged"] {
+    // Windows forbids renaming a directory while the reserved staging file handle is still open
+    // at s3-reserved; s3-copied runs after Windows drops that handle and still before journal.stage,
+    // exercising the same pre-staging pending_publish retention path.
+    let pre_stage = if cfg!(windows) {
+        "s3-copied"
+    } else {
+        "s3-reserved"
+    };
+    for point in [pre_stage, "s3-staged"] {
         let fixture = Fixture::new("live-drive-swap");
         let book = fixture.file("Book.pdf", ORIGINAL);
         let mut doc = fixture.open_from(&book);
@@ -3332,7 +3347,7 @@ fn a_folder_swap_during_save_keeps_the_live_record() {
         hooks::on(point, move || {
             fs::rename(&folder, &moved)?;
             fs::create_dir(&folder)?;
-            if point == "s3-reserved" {
+            if point == pre_stage {
                 return Err(io::Error::other(drill::Forced));
             }
             Ok(())
@@ -3532,7 +3547,7 @@ fn recovery_waits_for_the_original_folder_at_the_same_path() {
     assert_eq!(fs::read(&displaced).unwrap(), EXTERNAL);
     let notices = doc.take_kept_originals();
     assert_eq!(notices.len(), 1);
-    assert_eq!(notices[0].original, book);
+    assert_eq!(notices[0].original, resolved_path(&book));
     assert_eq!(notices[0].cause, KeptCause::Unavailable);
     let strings = crate::shell::catalog::Strings::new(crate::shell::catalog::language("en"));
     let text = super::kept_notices::format_notice(&notices[0], &strings);
