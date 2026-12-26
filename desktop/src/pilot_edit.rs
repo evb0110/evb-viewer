@@ -100,7 +100,7 @@ fn modified_at() -> String {
 #[cfg(test)]
 thread_local! {
     /// Walks over the live annotations on this thread.
-    static LIVE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static LIVE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn entity(kind: Kind, page_index: u32, author: Option<String>, fields: Value) -> Entity {
@@ -658,6 +658,7 @@ fn edits_fit(
                 .values()
                 .map(|note| note.annotation().page_index),
         )
+        .chain(recovered.review.page_indices())
         .chain(recovered.late.iter().map(late_edits::LateEdit::page_index))
         .collect();
     // Bookmarks, labels and the opening page name pages of the whole document.
@@ -857,6 +858,8 @@ pub struct PilotEdit {
     paging: bool,
     /// How many pages the Assistant took out since the last Save, for the next write of the drafts.
     removed_by_assistant: u32,
+    /// In transit to or from the draft writer. The shared document owns live review edits.
+    pub(crate) review: crate::ocr::review::Drafts,
     /// How the change that made `bytes` current affected page order.
     moved: Option<(u64, PageChange)>,
     /// Recovered work that waits for the read of the bytes.
@@ -1454,6 +1457,7 @@ impl PilotEdit {
             bytes: 0,
             paging: false,
             removed_by_assistant: 0,
+            review: Default::default(),
             moved: None,
             late: Vec::new(),
             is_partly_recovered: false,
@@ -1823,6 +1827,7 @@ impl PilotEdit {
             edits.generation = recovered.generation;
             Arc::make_mut(&mut edits.history).recover(recovered.entities, recovered.changed_fields);
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
+            edits.review = recovered.review;
             notes = recovered.notes;
             edits.late = recovered.late;
             edits.is_partly_recovered = recovered.unread;
@@ -2301,9 +2306,22 @@ impl PilotEdit {
 
     /// Saved sticky notes the bytes hold unchanged. A note's writer gives it no appearance, and the view
     /// engine draws none for it, so the view draws its icon (pdf.js does in the predecessor).
-    pub fn note_icons(&self) -> impl Iterator<Item = &Entity> {
-        self.live()
+    pub fn note_icons_on(&self, page_index: u32) -> impl Iterator<Item = &Entity> {
+        self.on_page(page_index)
             .filter(|entity| entity.kind == Kind::Note && !entity.is_dirty())
+    }
+
+    /// The live annotations of zero-based `page_index`, in history order.
+    pub fn on_page(&self, page_index: u32) -> impl Iterator<Item = &Entity> {
+        self.history.annotations().on_page(page_index)
+    }
+
+    /// The live pictures the bytes do not hold as they are now: the view paints them itself.
+    pub fn changed_pictures(&self) -> impl Iterator<Item = &Entity> {
+        self.history
+            .annotations()
+            .pictures()
+            .filter(|entity| entity.is_dirty())
     }
 
     /// The live annotations the bytes hold.
@@ -2347,8 +2365,17 @@ impl PilotEdit {
     /// The pending annotations the view paints itself: every changed annotation but a FreeText note whose
     /// engine preview shows it. The engine's slice hides what they replace.
     pub fn overlays(&self) -> impl Iterator<Item = &Entity> {
-        self.pending()
-            .filter(|entity| entity.kind != Kind::TextBox || self.preview(entity).is_none())
+        self.live().filter(|entity| self.overlaid(entity))
+    }
+
+    /// The `overlays` of zero-based `page_index`.
+    pub fn overlays_on(&self, page_index: u32) -> impl Iterator<Item = &Entity> {
+        self.on_page(page_index)
+            .filter(|entity| self.overlaid(entity))
+    }
+
+    fn overlaid(&self, entity: &Entity) -> bool {
+        entity.is_dirty() && (entity.kind != Kind::TextBox || self.preview(entity).is_none())
     }
 
     /// Captures the source for this committed field value. Run the returned shaper on a worker.
@@ -2920,7 +2947,7 @@ impl PilotEdit {
         notes: &NoteDrafts,
         permit: &std::sync::Weak<()>,
     ) -> (Result<Option<String>, Error>, Option<DocumentProjection>) {
-        let unsaved = self.dirty() || !notes.is_empty();
+        let unsaved = self.dirty() || !notes.is_empty() || self.review.pending().is_some();
         let held = |slot: &Option<DocumentDirectory>| {
             slot.as_ref()
                 .is_some_and(DocumentDirectory::holds_unsaved_work)
@@ -2973,7 +3000,8 @@ impl PilotEdit {
         }
         // A real-app drill holds a draft write in flight while the system ends the session (W42).
         crate::store::drill::delay_at("drafts");
-        let pending = self.history.pending() || !notes.is_empty();
+        let pending =
+            self.history.pending() || !notes.is_empty() || self.review.pending().is_some();
         if slot.is_none() && !pending {
             return Ok(None);
         }

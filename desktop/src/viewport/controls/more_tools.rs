@@ -6,6 +6,7 @@
 //! (`Viewer::chosen`) come from there.
 use super::{Choice, Dialog, Panel, Viewer, status_bar::format_bytes};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     field::{CancelSearch, CommitSearch, Down, End},
     shell::{
@@ -1495,12 +1496,8 @@ impl Viewer {
                 } => {
                     let is_submenu = matches!(target, RowTarget::Submenu(_));
                     let selected = list_focused && !disabled && dialog.selected == index;
-                    let text_color = if selected || primary {
-                        theme.primary
-                    } else {
-                        theme.text
-                    };
-                    let icon_color = if selected { theme.primary } else { theme.muted };
+                    let text_color = if primary { theme.primary } else { theme.text };
+                    let icon_color = theme.muted;
                     let mut el = div()
                         .id(SharedString::from(format!("more-tools-{index}-{id}")))
                         .role(match kind {
@@ -1527,13 +1524,15 @@ impl Viewer {
                         .rounded(px(tokens::CONTROL_RADIUS))
                         .text_size(px(text_size * scale))
                         .text_color(text_color)
-                        .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
+                        .when(selected, |s| {
+                            s.bg(theme.raised.hover).aria_active_descendant()
+                        })
                         .when(disabled, |s| {
                             s.opacity(tokens::OPACITY_DISABLED)
                                 .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                         })
                         .when(!disabled, |s| {
-                            s.hover(move |s| s.bg(theme.selected).text_color(theme.primary))
+                            s.control_states(theme.raised, false)
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     |_: &MouseDownEvent, window, _| {

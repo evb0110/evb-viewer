@@ -154,12 +154,13 @@ impl PilotEdit {
     /// A25: writes the review's word corrections into the OCR layer of the bytes `basis` read, then
     /// commits the result as `adopt_ocr` does. Runs the engine and the store: call it on a worker.
     pub fn correct_ocr(
-        &self,
+        mut self,
         basis: &OcrBasis,
         revision: &str,
+        page: &crate::ocr::review::Page,
         correction: &serde_json::Value,
         notes: &NoteDrafts,
-    ) -> Result<Adopted, Error> {
+    ) -> Result<(Adopted, crate::ocr::review::Drafts), Error> {
         let job = serde_json::json!({"kind": "pdf-operation", "options": {
             "operation": "saveMutations", "payload": {"ocrCorrection": correction}
         }});
@@ -172,7 +173,11 @@ impl PilotEdit {
         if bytes == 0 || result.report["bytes"] != bytes || result.report["appended"] != true {
             return Err(Error::new("protocol", "Incomplete OCR correction result"));
         }
-        self.adopt_ocr(basis, revision, &output, notes, &|| false)
+        self.review.applied(page, || {
+            crate::ocr::catalog::read_page(&output, page.number)
+        })?;
+        let adopted = self.adopt_ocr(basis, revision, &output, notes, &|| false)?;
+        Ok((adopted, self.review))
     }
 
     /// The UI thread's record of an adopted OCR result: one undoable file entry, and the working

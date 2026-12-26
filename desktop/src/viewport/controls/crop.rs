@@ -947,7 +947,7 @@ impl Viewer {
                     .top(px(area_rect.y as f32 * inner_h))
                     .w(px(area_rect.width as f32 * inner_w))
                     .h(px(area_rect.height as f32 * inner_h))
-                    .bg(theme.accent_soft)
+                    .bg(theme.raised.on)
                     .border(pad(tokens::DROP_INDICATOR_HEIGHT))
                     .border_color(theme.primary),
             );

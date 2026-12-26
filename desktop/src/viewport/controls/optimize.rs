@@ -11,6 +11,7 @@
 //! opens, leaving the source unchanged.
 use super::{AfterOcr, Dialog, Panel, Viewer};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
     jobs::{self, Stop},
@@ -1238,10 +1239,11 @@ impl Viewer {
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let run_choice = choice.clone();
         let run_stop = stop.clone();
-        std::thread::spawn(move || {
+        crate::worker::run("evb-optimize", move |refused| {
             let _lease = lease;
             let progress = tx.clone();
-            let result = jobs::app()
+            let result = refused
+                .map_or_else(jobs::app, Err)
                 .map_err(|error| Some(Error::from(error)))
                 .and_then(|supervisor| {
                     optimize::optimize(
@@ -2960,7 +2962,6 @@ impl Viewer {
         // Compare Presets horizontal segmented strip
         let field_border: Hsla = rgba(palette.field_border).into();
         let primary_fg: Hsla = rgba(palette.primary_fg).into();
-        let hover_tint: Hsla = Hsla::from(rgba(palette.bg_elevated)).opacity(0.5);
         let mut compare_strip = div()
             .id("optimize-compare-strip")
             .role(Role::Group)
@@ -2985,11 +2986,6 @@ impl Viewer {
                 None => label.clone(),
             };
             let disabled = dialog.is_saving;
-            let (bg, fg) = if is_current {
-                (theme.primary, primary_fg)
-            } else {
-                (gpui::transparent_black(), theme.text)
-            };
             let cmp_entity = entity.clone();
             let mut btn = div()
                 .id(("optimize-compare", index))
@@ -3016,15 +3012,14 @@ impl Viewer {
                 .border_l_1()
                 .border_t_1()
                 .border_color(field_border)
-                .bg(bg)
-                .text_color(fg)
+                .text_color(theme.text)
                 .text_size(s(tokens::TEXT_SIZE_BODY_SM))
                 .font_weight(FontWeight::MEDIUM)
                 .whitespace_nowrap()
-                .when(!disabled && !is_current, |el| {
-                    let hover_fg = theme.strong;
+                .when(disabled && is_current, |el| theme.raised.mark_on(el))
+                .when(!disabled, |el| {
                     el.keyboard_control(theme)
-                        .hover(move |st| st.bg(hover_tint).text_color(hover_fg))
+                        .control_states(theme.raised, is_current)
                 })
                 .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                     window.prevent_default();
@@ -3713,7 +3708,7 @@ fn render_alert(
 
     let accent: Hsla = match tone {
         AlertTone::Info => theme.info,
-        AlertTone::Warning => rgba(palette.warning).into(),
+        AlertTone::Warning => rgba(palette.warning_ink).into(),
         AlertTone::Success => theme.success,
     };
     let voice = match tone {
@@ -3777,7 +3772,7 @@ fn render_alert(
                     .when(disabled, |el| el.opacity(tokens::OPACITY_DISABLED))
                     .when(!disabled, |el| {
                         el.keyboard_control(theme)
-                            .hover(move |st| st.bg(theme.hover))
+                            .control_states(theme.raised, false)
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })

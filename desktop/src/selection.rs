@@ -385,6 +385,44 @@ impl Inventory {
         Some(stop.utf16 + self.text[stop.byte..start].encode_utf16().count() + unit)
     }
 
+    /// Where a logical UTF-16 offset stands in the page's searchable text, which
+    /// leaves out such things as the hyphen of a broken word.
+    pub(crate) fn searchable_offset(&self, offset: usize) -> usize {
+        if let Some(zones) = &self.zones {
+            // A selection starts with a zone, whose place in the search text is known.
+            let byte = self.stops[self.stops.partition_point(|stop| stop.utf16 <= offset) - 1].byte;
+            return self
+                .runs
+                .iter()
+                .zip(&zones.found)
+                .find(|(run, span)| run.bytes.end > byte && span.0 < span.1)
+                .map_or(offset, |(_, span)| span.0);
+        }
+        let Some(search) = &self.search else {
+            return offset;
+        };
+        let mut starts = HashMap::with_capacity(self.runs.len());
+        let (mut byte, mut utf16) = (0, 0);
+        for run in &self.runs {
+            utf16 += self.text[byte..run.bytes.start].encode_utf16().count();
+            byte = run.bytes.start;
+            starts.insert(run.index, utf16);
+        }
+        let ends = |source: &crate::search::text::Source| {
+            let end = starts.get(&(source.entry as usize))? + source.end as usize;
+            (source.end > source.start).then_some(end)
+        };
+        // The index may read the page in another order than the text layer.
+        search
+            .sources
+            .iter()
+            .enumerate()
+            .filter_map(|(unit, source)| Some((ends(source)?, unit)))
+            .filter(|&(end, _)| end > offset)
+            .min()
+            .map_or(search.sources.len(), |(_, unit)| unit)
+    }
+
     /// Map this result window through the displayed page's source spans
     /// to grapheme-aligned UTF-16 offsets.
     pub(crate) fn visual_hit_range(

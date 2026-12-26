@@ -13,6 +13,7 @@ use super::{
     tab::Panel,
 };
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     history::annotations::{Entity, Kind},
     pilot_edit::{InventoryOmission, geometry::Rect, kinds},
@@ -27,7 +28,7 @@ use crate::{
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Focusable, FontWeight, HighlightStyle, ListAlignment,
     ListState, Pixels, Role, StrikethroughStyle, StyledText, TextStyleRefinement, UnderlineStyle,
-    canvas, div, list, prelude::*, px, rgba,
+    canvas, div, list, prelude::*, px,
 };
 use serde_json::{Value, json};
 use std::{
@@ -270,20 +271,16 @@ pub(crate) fn match_byte_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
 fn search_highlights(
     text: &str,
     query: &str,
-    highlight_bg: u32,
+    highlight: HighlightStyle,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
-    let style = HighlightStyle {
-        background_color: Some(rgba(highlight_bg).into()),
-        ..Default::default()
-    };
     match_byte_ranges(text, query)
         .into_iter()
-        .map(|range| (range, style))
+        .map(|range| (range, highlight))
         .collect()
 }
 
-fn highlighted_text(text: String, query: &str, highlight_bg: u32) -> AnyElement {
-    let runs = search_highlights(&text, query, highlight_bg);
+fn highlighted_text(text: String, query: &str, highlight: HighlightStyle) -> AnyElement {
+    let runs = search_highlights(&text, query, highlight);
     if runs.is_empty() {
         return text.into_any_element();
     }
@@ -295,13 +292,13 @@ fn highlighted_text(text: String, query: &str, highlight_bg: u32) -> AnyElement 
 fn highlighted_wrapped_text(
     text: String,
     query: &str,
-    highlight_bg: u32,
+    highlight: HighlightStyle,
     max_lines: Option<usize>,
 ) -> AnyElement {
     if !crate::ui::bidi_text::has_rtl(&text) {
-        return highlighted_text(text, query, highlight_bg);
+        return highlighted_text(text, query, highlight);
     }
-    let runs = search_highlights(&text, query, highlight_bg);
+    let runs = search_highlights(&text, query, highlight);
     let mut bidi = crate::ui::bidi_text::BidiText::new(text).with_highlights(runs);
     if let Some(lines) = max_lines {
         bidi = bidi.max_lines(lines);
@@ -504,14 +501,10 @@ impl super::Document {
         let Some(edits) = &self.edits else {
             return Vec::new();
         };
-        edits
-            .live()
+        self.text
+            .placed_pages()
+            .flat_map(|number| edits.on_page(number as u32 - 1))
             .filter(|entity| entity.kind != Kind::TextBox)
-            .filter(|entity| {
-                self.text
-                    .placement(entity.page_index as usize + 1)
-                    .is_some()
-            })
             .filter_map(|entity| {
                 let number = entity.page_index as usize + 1;
                 let page = *self.pages.get(entity.page_index as usize)?;
@@ -928,8 +921,7 @@ impl Viewer {
         let dark = active.dark;
         let scale = active.scale();
         let theme = Theme::new(dark);
-        let palette = crate::ui::contrast::palette(dark);
-        let highlight_bg = palette.search_highlight_bg;
+        let highlight = crate::ui::contrast::search_match(dark);
         let strings = active.strings.clone();
         let Some(sidebar) = self.tab.sidebar.as_mut() else {
             return div().into_any_element();
@@ -1109,7 +1101,7 @@ impl Viewer {
                             .path("ph:warning-circle")
                             .flex_none()
                             .size(px(16.))
-                            .text_color(rgba(palette.warning)),
+                            .text_color(theme.warning),
                     )
                     .child(
                         div()
@@ -1279,7 +1271,7 @@ impl Viewer {
                 .size(px(tokens::SIDEBAR_ACTION_SIZE))
                 .icon_size(px(tokens::ICON_SIZE_XS))
                 .icon_color(theme.muted)
-                .hover_bg(theme.row_action_hover)
+                .states(theme.row)
                 .focus_handle(delete_focus)
                 .on_click(move |_: &ClickEvent, window, cx| {
                     cx.stop_propagation();
@@ -1306,25 +1298,52 @@ impl Viewer {
                     .border_color(theme.border)
                     .bg(gpui::rgb(u32::from_be_bytes([0, r, g, b])))
             });
+            let selected_mark = selected.then(|| {
+                div()
+                    .debug_selector(|| "note-selected-mark".into())
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .child(
+                        gpui::svg()
+                            .path("ph:check")
+                            .flex_none()
+                            .size(px(tokens::ICON_SIZE_XS))
+                            .text_color(theme.bar.on_ink),
+                    )
+            });
             let header = div()
                 .flex()
                 .items_center()
                 .gap(px(tokens::SIDEBAR_ROW_GAP))
                 .text_size(px(tokens::SIDEBAR_CAPTION_FONT_SIZE))
+                .children(selected_mark)
                 .child(
                     div()
                         .flex_none()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.primary)
-                        .child(highlighted_text(page, &query_for_rows, highlight_bg)),
+                        .font_weight(if selected {
+                            FontWeight::BOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if selected {
+                            theme.bar.on_ink
+                        } else {
+                            theme.text
+                        })
+                        .child(highlighted_text(page, &query_for_rows, highlight)),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_color(theme.muted)
-                        .child(highlighted_text(kind, &query_for_rows, highlight_bg)),
+                        .when(selected, |d| {
+                            d.font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.bar.on_ink)
+                        })
+                        .when(!selected, |d| d.text_color(theme.muted))
+                        .child(highlighted_text(kind, &query_for_rows, highlight)),
                 )
                 .children(chip)
                 .children(delete);
@@ -1378,11 +1397,7 @@ impl Viewer {
                                 .text_size(px(tokens::SIDEBAR_ROW_FONT_SIZE))
                                 .text_color(theme.text)
                                 .truncate()
-                                .child(highlighted_text(
-                                    style_label,
-                                    &query_for_rows,
-                                    highlight_bg,
-                                )),
+                                .child(highlighted_text(style_label, &query_for_rows, highlight)),
                         ),
                 );
             }
@@ -1405,7 +1420,7 @@ impl Viewer {
                 body = body.child(preview.child(highlighted_wrapped_text(
                     text.clone(),
                     &query_for_rows,
-                    highlight_bg,
+                    highlight,
                     Some(lines),
                 )));
             }
@@ -1422,7 +1437,7 @@ impl Viewer {
                     meta = meta.child(div().truncate().child(highlighted_text(
                         row.author.clone(),
                         &query_for_rows,
-                        highlight_bg,
+                        highlight,
                     )));
                 }
                 if !row.author.is_empty() && !time_label.is_empty() {
@@ -1454,14 +1469,14 @@ impl Viewer {
                                 .child(highlighted_text(
                                     author.clone(),
                                     &query_for_rows,
-                                    highlight_bg,
+                                    highlight,
                                 )),
                         )
                         // An answer opens nowhere else, so all of it is here.
                         .child(highlighted_wrapped_text(
                             text.clone(),
                             &query_for_rows,
-                            highlight_bg,
+                            highlight,
                             None,
                         )),
                 );
@@ -1495,19 +1510,10 @@ impl Viewer {
                         .border_b_1()
                         .border_color(theme.border)
                         .when(selected, |card| {
-                            card.bg(theme.selected)
-                                .rounded(px(tokens::CONTROL_RADIUS))
+                            card.rounded(px(tokens::CONTROL_RADIUS))
                                 .border_color(gpui::transparent_black())
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .top_0()
-                                        .h_full()
-                                        .w(px(tokens::FOCUS_RING_WIDTH))
-                                        .bg(theme.primary),
-                                )
                         })
+                        .control_states(theme.bar, selected)
                         .map(crate::ui::navigation_cursor)
                         .child(
                             canvas(
@@ -1581,28 +1587,21 @@ impl Viewer {
                 .rounded_md()
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if on { theme.primary } else { theme.muted })
-                .when(!on, |d| {
-                    d.hover(move |s| s.bg(theme.hover).text_color(theme.text))
-                })
-                .child(gpui::svg().path(icon).size(px(15.)).text_color(if on {
-                    theme.primary
-                } else {
-                    theme.muted
-                }))
+                .text_color(theme.muted)
+                .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .control_states(theme.bar.lifting(theme.text), on)
+                .child(
+                    gpui::svg()
+                        .path(if on {
+                            crate::shell::icons::on(icon)
+                        } else {
+                            icon
+                        })
+                        .size(px(15.))
+                        .text_color(if on { theme.primary } else { theme.muted }),
+                )
                 .when(compact, |d| d.app_tooltip(label.clone(), ""))
                 .when(!compact, |d| d.child(div().truncate().child(label)))
-                .when(on, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .bottom(px(-4.))
-                            .left(px(4.))
-                            .right(px(4.))
-                            .h(px(2.))
-                            .bg(theme.primary),
-                    )
-                })
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                     viewer.show_sidebar_panel(which, window, cx)
                 }))
@@ -2443,23 +2442,22 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        cx.update(|window, cx| {
+        let (box_row, note_row) = cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             let tree = window.debug_a11y_tree_json().unwrap();
             assert!(
                 tree.contains("Page 1 · Rectangle · Stroke 0 pt"),
                 "missing shape summary"
             );
-            let center = view.read(cx).note_bounds["box"]
-                .0
-                .scale(window.scale_factor())
-                .center();
+            let box_row = view.read(cx).note_bounds["box"].0;
+            let note_row = view.read(cx).note_bounds["note"].0;
+            let center = box_row.scale(window.scale_factor()).center();
             let theme = Theme::new(cx.global::<Settings>().active.dark);
             let paints = window.painted_quads();
             let bounds = paints
                 .iter()
                 .find(|quad| {
-                    quad.background == gpui::solid_background(theme.selected)
+                    quad.background == gpui::solid_background(theme.bar.on)
                         && quad.bounds.contains(&center)
                 })
                 .expect("missing selected fill")
@@ -2470,12 +2468,60 @@ mod tests {
                         && bounds.contains(&quad.bounds.center())
                 })
             };
-            let accent = in_row(theme.primary).expect("missing leading accent");
-            assert!(accent.bounds.right() < bounds.center().x);
+            assert!(
+                in_row(theme.primary).is_none(),
+                "selected row uses soft on fill, not a leading stripe"
+            );
             let chip = in_row(gpui::rgb(0xcc0000).into()).expect("missing colour chip");
             assert!(chip.bounds.center().x > bounds.center().x);
             let fill = in_row(gpui::rgb(0x00cc11).into()).expect("missing fill swatch");
             assert!(fill.bounds.center().y > chip.bounds.center().y);
+            (box_row, note_row)
+        });
+        let mark = cx
+            .debug_bounds("note-selected-mark")
+            .expect("selected annotation card renders a check mark");
+        assert!(mark.size.width > px(0.) && mark.size.height > px(0.));
+        assert!(
+            box_row.contains(&mark.center()),
+            "selection mark must lie inside the selected card"
+        );
+        assert!(
+            !note_row.contains(&mark.center()),
+            "unselected card must not carry the selection mark"
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.select(Some("note".into()));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let (box_row, note_row) = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let bounds = &view.read(cx).note_bounds;
+            (bounds["box"].0, bounds["note"].0)
+        });
+        let moved_mark = cx
+            .debug_bounds("note-selected-mark")
+            .expect("newly selected annotation card renders the check mark");
+        assert!(
+            note_row.contains(&moved_mark.center()) && !box_row.contains(&moved_mark.center()),
+            "selection mark must move with selection"
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.select(None);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("note-selected-mark").is_none(),
+            "unselected cards render no selection mark"
+        );
+        cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let field = viewer
                     .tab
@@ -3387,12 +3433,17 @@ mod tests {
         let (_tab_dir, view, cx) = crate::viewport::tab::tests::editable_tab("inline-ui", cx);
         cx.simulate_accessibility_activation();
         let id = inline.identity.id.clone();
+        let page_index = inline.page_index;
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let (_, mut edits) = viewer.edit_snapshot().unwrap();
                 edits.import(entities.clone(), "rev-inline").unwrap();
                 assert_eq!(edits.saved_count(), 1);
-                assert!(edits.note_icons().any(|note| note.identity.id == id));
+                assert!(
+                    edits
+                        .note_icons_on(page_index)
+                        .any(|note| note.identity.id == id)
+                );
                 assert_eq!(
                     edits
                         .update(

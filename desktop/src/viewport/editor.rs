@@ -747,15 +747,15 @@ impl Viewer {
     }
 
     pub(super) fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        self.step_history(redo, true, None, cx);
+        self.step_history(redo, false, None, cx);
     }
 
-    /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`. `shown`: the reader asked
-    /// for it here, so this view goes to what it changed.
+    /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`.
+    /// Only a reader step takes the view to what changed.
     pub(super) fn step_history(
         &mut self,
         redo: bool,
-        shown: bool,
+        by_agent: bool,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
@@ -782,7 +782,7 @@ impl Viewer {
                 self.drop_missing(&edits);
                 self.commit_edits(edits, cx);
                 self.stepped(redo, cx);
-                if shown {
+                if !by_agent {
                     self.tab.changed_places = Some((self.shown_generation(), places));
                     self.show_changed_places(cx);
                 }
@@ -793,13 +793,13 @@ impl Viewer {
                 self.ask_after_ocr(
                     AfterOcr::Step {
                         redo,
-                        shown,
+                        by_agent,
                         ticket,
                     },
                     cx,
                 );
             }
-            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, shown, stops, cx),
+            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, by_agent, stops, cx),
             Err(error) if picture_open && !note_open && error.code == "note" => {
                 self.editor.feedback_key("errors.annotation.finishPicture");
             }
@@ -814,14 +814,20 @@ impl Viewer {
         &mut self,
         ticket: StepTicket,
         redo: bool,
-        shown: bool,
+        by_agent: bool,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
         let Some(shared) = self.shared().cloned() else {
             return self.step_failed(&StepTicket::busy());
         };
-        let task = match shared.update(cx, |shared, cx| shared.run_step(ticket, cx)) {
+        let task = match shared.update(cx, |shared, cx| {
+            shared.run_step(
+                ticket,
+                by_agent.then(crate::pilot_edit::Commit::default),
+                cx,
+            )
+        }) {
             Ok(task) => task,
             Err(error) => return self.step_failed(&error),
         };
@@ -843,7 +849,7 @@ impl Viewer {
                     Ok(()) => {
                         let generation = shared.read(cx).generation;
                         if let Some(edits) = shared.read(cx).edits.clone() {
-                            if shown {
+                            if !by_agent {
                                 // This view reads the new bytes first.
                                 viewer.tab.changed_places =
                                     Some((generation, edits.stepped_places()));

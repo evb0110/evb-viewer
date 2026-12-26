@@ -6,6 +6,7 @@ use super::{
     agent::PageReceipt,
     controls::{AfterOcr, Choice},
 };
+use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
     history::pages::PageMap,
@@ -361,11 +362,13 @@ impl Viewer {
         let started = match &op {
             PageOp::Insert { sources, .. } => {
                 let files = sources.len();
-                self.start_insert(&shared, op, files, pages, generation, cx)
+                self.start_insert(&shared, (op, files), pages, generation, agent.is_some(), cx)
                     .map(|(task, stop)| (task, Some(stop)))
             }
             _ => shared
-                .update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx))
+                .update(cx, |shared, cx| {
+                    shared.run_pages(op, pages, generation, agent.is_some(), cx)
+                })
                 .map(|task| (task, None)),
         };
         let (task, inserting) = match started {
@@ -381,14 +384,12 @@ impl Viewer {
             None => "pageOps.operationInProgress",
         });
         cx.notify();
-        let document = shared.clone();
         cx.spawn(async move |this, cx| {
             let result = task.await;
             // The document took it or not, whatever became of this view.
             if let Some(receipt) = agent
                 && let Ok(Paged::Done { change, .. }) = &result
             {
-                document.update(cx, |document, cx| document.changed_by_agent(generation, cx));
                 receipt.committed(*change);
             }
             let _ = this.update(cx, |viewer, cx| {
@@ -441,10 +442,10 @@ impl Viewer {
     fn start_insert(
         &mut self,
         shared: &gpui::Entity<crate::workspace::document::SharedDocument>,
-        op: PageOp,
-        files: usize,
+        (op, files): (PageOp, usize),
         pages: Arc<[PageBox]>,
         generation: u64,
+        by_agent: bool,
         cx: &mut Context<Self>,
     ) -> Result<(gpui::Task<Result<Paged, Error>>, Stop), Error> {
         let stop = Stop::default();
@@ -456,7 +457,7 @@ impl Viewer {
             }
         };
         let task = shared.update(cx, |shared, cx| {
-            shared.run_pages_cancellable(op, pages, generation, stop.clone(), told, cx)
+            shared.run_pages_cancellable(op, pages, generation, by_agent, (stop.clone(), told), cx)
         })?;
         self.inserting = Some(Inserting {
             stop: stop.clone(),
@@ -789,7 +790,7 @@ impl Viewer {
             .text_color(theme.muted)
             .bg(theme.canvas)
             .when(enabled, |el| {
-                el.keyboard_control(theme).hover(|s| s.bg(theme.hover))
+                el.keyboard_control(theme).control_states(theme.bar, false)
             })
             .when(!enabled, |el| {
                 el.opacity(0.45)
@@ -860,7 +861,9 @@ impl Viewer {
             "after": after,
             "whiteboard": true,
         }));
-        let started = shared.update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx));
+        let started = shared.update(cx, |shared, cx| {
+            shared.run_pages(op, pages, generation, false, cx)
+        });
         let task = match started {
             Ok(task) => task,
             Err(error) => {
