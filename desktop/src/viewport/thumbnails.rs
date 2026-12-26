@@ -2591,6 +2591,45 @@ mod tests {
         viewer.page = 40;
     }
 
+    /// The grip takes the free strip beside the page list up to its scrollbar, and not the bar.
+    #[gpui::test]
+    fn the_sidebar_edge_is_caught_up_to_the_scrollbar_of_the_page_list(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("rail-edge", cx);
+        cx.simulate_resize(size(px(1200.0), px(700.0)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.toggle_sidebar(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        let (id, rail) = cx.read(|cx| {
+            let viewer = view.read(cx);
+            (viewer.sidebar_sash_id(), viewer.rail.shown.expect("rail"))
+        });
+        let line = cx
+            .read(|cx| crate::ui::sash::painted_sash(id.clone(), cx).unwrap())
+            .line;
+        for (x, caught) in [
+            (rail.right() - px(0.5), false),
+            (rail.right() + px(0.5), true),
+            (line.left() - px(0.5), true),
+            (line.right() + px(7.5), true),
+            (line.right() + px(8.5), false),
+        ] {
+            let at = point(x, rail.center().y);
+            cx.simulate_mouse_down(at, MouseButton::Left, gpui::Modifiers::none());
+            let held = cx.read(|cx| crate::ui::Sash::is_dragging(id.clone(), cx));
+            assert_eq!(
+                held,
+                caught,
+                "{x:?}, list to {:?}, line {line:?}",
+                rail.right()
+            );
+            cx.simulate_mouse_up(at, MouseButton::Left, gpui::Modifiers::none());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The moving sidebar edge asks for sharper pictures in a few steps ahead of the shown
     /// width, never for rows out of sight, and keeps the current page in its place.
     #[gpui::test]
