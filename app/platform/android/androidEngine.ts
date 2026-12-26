@@ -3,7 +3,7 @@ import type { IEngineHold, IEngineOptions, TEngineRelease } from '@contracts/eng
 import * as v from 'valibot';
 import { assertNever } from '@contracts/assertNever';
 import { BrowserLogger } from '@app/utils/browserLogger';
-import { safeGetLocalStorageItem, safeSetLocalStorageItem } from '@app/utils/localStorage';
+import { safeGetLocalStorageItem, safeRemoveLocalStorageItem, safeSetLocalStorageItem } from '@app/utils/localStorage';
 import { reportDocumentNotice } from '@app/utils/managedDocuments';
 import { evbShell } from './bridge';
 import { blobChunks, sendDocument } from './androidDocumentTransport';
@@ -71,6 +71,10 @@ async function settle(id: string, outcome?: TEngineRelease) {
     }
     try {
         await evbShell.acknowledgeEngine(id);
+        // The hint may contain a private filename. Keep it only while this acknowledgement is outstanding.
+        if (previousOutcome(id)) {
+            safeRemoveLocalStorageItem(OUTCOME_KEY);
+        }
     } catch (error) {
         BrowserLogger.warn('documents', 'Cannot acknowledge finished Android document processing', { error });
     }
@@ -174,7 +178,7 @@ async function refresh() {
     }
     const outcome = !caller ? previousOutcome(id) : undefined;
     if (outcome === 'discard') {
-        await evbShell.acknowledgeEngine(id);
+        await settle(id);
         return;
     }
     if (caller?.options.signal?.aborted) {
