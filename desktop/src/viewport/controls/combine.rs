@@ -81,6 +81,31 @@ pub(in crate::viewport) struct KeptCombined {
     run: u64,
 }
 
+impl KeptCombined {
+    /// On a confirmed exit, retire only this attempt's proven duplicate.
+    fn retire(self, cx: &mut App) {
+        let Some(store) = cx
+            .try_global::<session::Session>()
+            .and_then(|s| s.store.as_ref())
+        else {
+            return;
+        };
+        let file = self.name.file_name().unwrap_or_default().to_string_lossy();
+        let settled = crate::store::directory::DocumentDirectory::existing_generated(
+            store,
+            &file,
+            &self.adoption,
+            &self.combined.output.path,
+        )
+        .and_then(|doc| doc.map(|d| d.remove()).transpose());
+        if let Err(error) = settled {
+            crate::app_log::error(&format!("cannot settle combined document: {error}"));
+            let notice = text(cx, "combinePdf.unverifiedCopy");
+            cx.defer(move |cx| session::add_lasting_notice(notice, cx));
+        }
+    }
+}
+
 enum CombinedOutcome {
     Opened(Box<CombinedResult>),
     Kept(KeptCombined),
@@ -429,7 +454,7 @@ impl Viewer {
     }
 
     /// The combining (or finished result kept on full disk) that ends with this view.
-    pub(super) fn combine_job(&self) -> Option<Job> {
+    pub(crate) fn combine_job(&self) -> Option<Job> {
         let page = self.controls.combine_page.as_ref()?;
         if let Some((stop, _)) = &page.running {
             return (!stop.stopped()).then(|| Job {
@@ -751,8 +776,13 @@ impl Viewer {
                     }
                 });
                 // A run that was cancelled or whose page is gone opens nothing.
-                if let Some(Ran::Done(Ok(CombinedOutcome::Opened(unopened)))) = event {
-                    let _ = unopened.edits.retire(true);
+                if let Some(Ran::Done(Ok(unclaimed))) = event {
+                    match unclaimed {
+                        CombinedOutcome::Opened(unopened) => {
+                            let _ = unopened.edits.retire(true);
+                        }
+                        CombinedOutcome::Kept(kept) => cx.update(|cx| kept.retire(cx)),
+                    }
                 }
                 if done {
                     return;
@@ -1014,6 +1044,7 @@ impl Viewer {
                             "pages": pages,
                             "name": saved_path.file_name().unwrap_or_default().to_string_lossy(),
                         }));
+                        viewer.retire_kept_combine(cx);
                         viewer.controls.combine_page = None;
                         viewer.open(saved_path, cx);
                         cx.notify();
@@ -1067,10 +1098,19 @@ impl Viewer {
         if page.kept_action.is_some() {
             return;
         }
-        if page.kept.take().is_some() {
+        if page.kept.is_some() {
             page.notice = None;
+            self.retire_kept_combine(cx);
             self.record(json!({"event": "combine-kept-discarded"}));
             cx.notify();
+        }
+    }
+
+    pub(crate) fn retire_kept_combine(&mut self, cx: &mut App) {
+        if let Some(page) = self.controls.combine_page.as_mut()
+            && let Some(kept) = page.kept.take()
+        {
+            kept.retire(cx);
         }
     }
 
@@ -2196,9 +2236,7 @@ fn adopt_combined(
             })))
         }
         Err(error) => {
-            if stop.stopped() {
-                return Err(None);
-            }
+            // Even a cancelled run must hand back its adoption ID for settlement.
             if crate::pilot_edit::is_storage_refusal(&error) {
                 let size_bytes = std::fs::metadata(&combined.output.path)
                     .ok()
@@ -3469,6 +3507,109 @@ mod tests {
             inputs,
             run: Stop::default().run(),
         }
+    }
+
+    #[gpui::test]
+    fn combine_exit_retires_only_its_proven_adoption(cx: &mut gpui::TestAppContext) {
+        use std::fs;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-exit", cx);
+        let store = crate::store::Store::open(&dir.join("store")).unwrap();
+        let bytes = crate::whiteboard::build_blank_pdf(1);
+        let copy = dir.join("elsewhere.pdf");
+        for exit in ["cancel", "discard", "close", "unknown", "save"] {
+            let held = make_kept_for_test(
+                &dir.join("scratch"),
+                dir.join("Made.pdf"),
+                store.root().to_owned(),
+                vec![],
+                &bytes,
+            );
+            let scratch = held.combined.output.path.clone();
+            let folder = store.root().join("documents").join(&held.adoption);
+            drop(
+                PilotEdit::generated_in(
+                    &store,
+                    held.name.clone(),
+                    &scratch,
+                    Some(held.adoption.clone()),
+                )
+                .unwrap(),
+            );
+            if exit == "unknown" {
+                fs::write(folder.join("r1.pdf"), b"different work").unwrap();
+            }
+            view.update_in(cx, |v, w, cx| {
+                cx.global_mut::<session::Session>().store = Some(store.clone());
+                v.document = None;
+                v.status = crate::viewport::Status::Empty;
+                v.open_combine_page(w, cx);
+                if exit == "cancel" {
+                    let stop = Stop::default();
+                    v.run_combine_for_test(stop.clone());
+                    v.combine_cancel(cx);
+                    v.follow_combine(
+                        stop,
+                        futures::stream::iter([Ran::Done(Ok(CombinedOutcome::Kept(held)))]),
+                        cx,
+                    );
+                } else {
+                    v.controls.combine_page.as_mut().unwrap().kept = Some(held);
+                    match exit {
+                        "save" => v.combine_write_kept(copy.clone(), cx),
+                        "close" => v.close_confirmed(cx),
+                        _ => v.combine_discard_kept(cx),
+                    }
+                }
+            });
+            cx.run_until_parked();
+            assert!(!scratch.exists(), "{exit}");
+            if exit == "unknown" {
+                assert_eq!(fs::read(folder.join("r1.pdf")).unwrap(), b"different work");
+                assert!(folder.join("manifest.json").exists());
+            } else {
+                assert!(!folder.exists(), "{exit}");
+            }
+        }
+        assert_eq!(fs::read(copy).unwrap(), bytes);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn combine_reuses_a_manifestless_id_only_for_identical_bytes() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(&dir.path().join("store")).unwrap();
+        let bytes = crate::whiteboard::build_blank_pdf(1);
+        let held = make_kept_for_test(
+            &dir.path().join("scratch"),
+            dir.path().join("Made.pdf"),
+            store.root().to_owned(),
+            vec![],
+            &bytes,
+        );
+        let folder = store.root().join("documents").join(&held.adoption);
+        fs::create_dir_all(&folder).unwrap();
+        let adopt = || {
+            PilotEdit::generated_in(
+                &store,
+                held.name.clone(),
+                &held.combined.output.path,
+                Some(held.adoption.clone()),
+            )
+        };
+        let revision = folder.join("r1.pdf");
+        fs::write(&revision, vec![0; bytes.len()]).unwrap();
+        assert!(adopt().is_err());
+        assert_eq!(fs::read(&revision).unwrap(), vec![0; bytes.len()]);
+        fs::write(&revision, &bytes).unwrap();
+        fs::write(folder.join("other"), b"unknown").unwrap();
+        assert!(adopt().is_err());
+        assert!(folder.join("other").exists());
+        fs::remove_file(folder.join("other")).unwrap();
+        let made = adopt().unwrap();
+        assert_eq!(made.directory_id(), Some(held.adoption));
+        assert_eq!(fs::read(revision).unwrap(), bytes);
+        made.retire(true).unwrap();
     }
 
     #[test]

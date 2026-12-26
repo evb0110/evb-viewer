@@ -509,37 +509,10 @@ impl DocumentDirectory {
         id: Option<String>,
         bytes: &Path,
     ) -> Result<Self, StoreError> {
-        // A retry can find its first commit after a failed read-back. Accept
-        // only the initial generated manifest and the exact checked PDF.
-        if let Some(id) = id.as_deref().filter(|id| manifest::is_store_id(id)) {
-            let dir = store.root.join(DOCUMENTS_DIR).join(id);
-            if !fsio::list(&dir)?.is_empty() {
-                let unknown =
-                    || StoreError::Uncertain("Cannot verify the generated document".into());
-                let raw = fs::read(dir.join(MANIFEST_NAME))?;
-                let found = manifest::decode_bytes(&raw).map_err(|_| unknown())?;
-                let ext = extension_of(file);
-                let mut initial = Manifest::new(ext.clone(), Some(file.into()));
-                let length = file_len(bytes)?;
-                let mut revision = Revision::new(1, format!("r1.{ext}"), length);
-                revision.text_identity =
-                    found.current.as_ref().and_then(|r| r.text_identity.clone());
-                if revision.text_identity.is_none()
-                    || file_len(&dir.join(&revision.file))? != length
-                {
-                    return Err(unknown());
-                }
-                initial.current = Some(revision);
-                if found != initial || store.refused.contains(id) {
-                    return Err(unknown());
-                }
-                let mut doc = Self::blank(store, id.into(), found);
-                if !doc.holds_bytes_of(bytes)? {
-                    return Err(unknown());
-                }
-                doc.see_new_files();
-                return Ok(doc);
-            }
+        if let Some(id) = id.as_deref()
+            && let Some(doc) = Self::existing_generated(store, file, id, bytes)?
+        {
+            return Ok(doc);
         }
         let init = Init::Source {
             source: Source::Path(bytes),
@@ -548,6 +521,69 @@ impl DocumentDirectory {
             destination: None,
         };
         Self::create(store, Name::File(file), id, init)
+    }
+
+    /// Retry and abandonment share this proof. Never create a document merely
+    /// to discard it, or remove an unknown file from a refused directory.
+    pub(crate) fn existing_generated(
+        store: &Store,
+        file: &str,
+        id: &str,
+        bytes: &Path,
+    ) -> Result<Option<Self>, StoreError> {
+        let unknown = || StoreError::Uncertain("Cannot verify the generated document".into());
+        if !manifest::is_store_id(id) || store.refused.contains(id) {
+            return Err(unknown());
+        }
+        let dir = store.root.join(DOCUMENTS_DIR).join(id);
+        let names = fsio::list(&dir)?;
+        if names.is_empty() {
+            return Ok(None);
+        }
+        let ext = extension_of(file);
+        let revision_name = format!("r1.{ext}");
+        if !fs::symlink_metadata(&dir)?.is_dir()
+            || !names.contains(&revision_name)
+            || !fs::symlink_metadata(dir.join(&revision_name))?.is_file()
+        {
+            return Err(unknown());
+        }
+        let path = dir.join(MANIFEST_NAME);
+        if names.len() == 1 && !path.try_exists()? {
+            // Only a complete, identical copy without a commit point is redundant.
+            let copy = dir.join(revision_name);
+            let length = file_len(bytes)?;
+            if file_len(&copy)? != length || !witness::same_bytes(&copy, bytes, length)? {
+                return Err(unknown());
+            }
+            fsio::remove(&copy)?;
+            return Ok(None);
+        }
+        if names.len() != 2
+            || !names.iter().any(|n| n == MANIFEST_NAME)
+            || !fs::symlink_metadata(&path)?.is_file()
+        {
+            return Err(unknown());
+        }
+        let raw = fs::read(path)?;
+        let found = manifest::decode_bytes(&raw).map_err(|_| unknown())?;
+        let mut initial = Manifest::new(ext.clone(), Some(file.into()));
+        let length = file_len(bytes)?;
+        let mut revision = Revision::new(1, format!("r1.{ext}"), length);
+        revision.text_identity = found.current.as_ref().and_then(|r| r.text_identity.clone());
+        if revision.text_identity.is_none() || file_len(&dir.join(&revision.file))? != length {
+            return Err(unknown());
+        }
+        initial.current = Some(revision);
+        if found != initial {
+            return Err(unknown());
+        }
+        let mut doc = Self::blank(store, id.into(), found);
+        if !doc.holds_bytes_of(bytes)? {
+            return Err(unknown());
+        }
+        doc.see_new_files();
+        Ok(Some(doc))
     }
 
     /// Opens a directory after a crash or a clean close alike: the three recovery steps.

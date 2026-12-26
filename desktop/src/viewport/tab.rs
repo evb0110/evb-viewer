@@ -1705,6 +1705,7 @@ impl Viewer {
     /// Release after confirming every discard in the close request. A
     /// transfer uses release() instead and retains this tab's draft.
     pub fn close_confirmed(&mut self, cx: &mut Context<Self>) {
+        self.retire_kept_combine(cx);
         self.tab.cold = None;
         self.remember(cx);
         let discard = self.unsaved(cx);

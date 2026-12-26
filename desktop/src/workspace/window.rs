@@ -3781,6 +3781,13 @@ impl WorkspaceWindow {
             let Some(viewer) = self.tabs.get(&tab) else {
                 continue;
             };
+            if viewer
+                .read(cx)
+                .combine_job()
+                .is_some_and(|job| answers.covers_job(&job))
+            {
+                viewer.update(cx, |viewer, cx| viewer.retire_kept_combine(cx));
+            }
             let Some(shared) = viewer.read(cx).shared().cloned() else {
                 continue;
             };
@@ -3818,6 +3825,13 @@ impl WorkspaceWindow {
             let Some(viewer) = self.tabs.get(&tab).cloned() else {
                 continue;
             };
+            if viewer
+                .read(cx)
+                .combine_job()
+                .is_some_and(|job| answers.covers_job(&job))
+            {
+                viewer.update(cx, |viewer, cx| viewer.retire_kept_combine(cx));
+            }
             let note = viewer.read(cx).unsaved_note_draft(cx);
             let note_confirmed = note
                 .as_ref()
