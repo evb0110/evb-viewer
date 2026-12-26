@@ -132,8 +132,13 @@ impl Server {
                 }
                 let stream = stream.unwrap();
                 let timeout = Some(Duration::from_secs(5));
-                stream.set_read_timeout(timeout).unwrap();
-                stream.set_write_timeout(timeout).unwrap();
+                // macOS refuses a limit once the client is gone.
+                if (stream.set_read_timeout(timeout))
+                    .and_then(|()| stream.set_write_timeout(timeout))
+                    .is_err()
+                {
+                    continue;
+                }
                 let mut tls = StreamOwned::new(ServerConnection::new(tls.clone()).unwrap(), stream);
                 let mut lines = BufReader::new(&mut tls).lines();
                 // The unknown-CA test fails the handshake before sending a request.
@@ -175,8 +180,10 @@ impl Server {
                 });
                 if reply.stalled {
                     let limit = Some(Duration::from_secs(30));
-                    tls.sock.set_read_timeout(limit).unwrap();
-                    let _ = tls.read(&mut [0]);
+                    // Without a limit it must not wait.
+                    if tls.sock.set_read_timeout(limit).is_ok() {
+                        let _ = tls.read(&mut [0]);
+                    }
                 }
             }
         });

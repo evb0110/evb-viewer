@@ -879,6 +879,10 @@ describe('release mirror publisher', () => {
                     if (object) {
                         return { Body: objectBody(object.bytes) };
                     }
+                    if (command.input.Key === 'evb-viewer/transactions/v1.3.0.json') {
+                        const record = { schemaVersion: 1, releaseTag: 'v1.3.0', activatedChannel: { tag: 'v1.3.0' } };
+                        return { ETag: '"record"', Body: objectBody(Buffer.from(JSON.stringify(record))) };
+                    }
                     const missing = new Error('missing');
                     Object.assign(missing, { $metadata: { httpStatusCode: 404 } });
                     throw missing;
@@ -918,8 +922,9 @@ describe('release mirror publisher', () => {
         expect(puts.at(-1)?.input.IfMatch).toBeUndefined();
         expect(puts.at(-1)?.input.CacheControl).toBe('no-cache, no-store, must-revalidate');
         expect(deletions[0]?.input.Delete?.Objects).toEqual([{ Key: 'evb-viewer/releases/v1.0.0/asset' }]);
-        // 1 upfront prefix list replaces 3 per-object HeadObject pre-checks (16 -> 14).
-        expect(client.send).toHaveBeenCalledTimes(14);
+        // 1 upfront prefix list replaces 3 per-object HeadObject pre-checks, and
+        // 1 read of the record of v1.3.0 shows that it was live.
+        expect(client.send).toHaveBeenCalledTimes(15);
     });
 
     it('stages immutable release objects without publishing the stable channel', async () => {

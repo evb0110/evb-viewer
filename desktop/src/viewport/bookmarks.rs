@@ -36,6 +36,8 @@ use std::{
 
 const BOOKMARK_ROW_HEIGHT: f32 = 42.0;
 const BOOKMARK_DRAG_START: f32 = 4.0;
+/// The longest name the reader can give a bookmark. A longer one that came with the file stays.
+const MAX_TITLE_BYTES: usize = 4_096;
 /// Matches Stable's `BOOKMARK_DROP_EDGE_ZONE_RATIO` (`DocumentBookmarkTreeItem.vue`).
 const BOOKMARK_DROP_EDGE_ZONE_RATIO: f32 = 0.28;
 const BOOKMARK_DRAG_EDGE_ZONE: f32 = 40.0;
@@ -2194,7 +2196,8 @@ impl Viewer {
             return;
         };
         let label = text(cx, "bookmarks.editBookmark");
-        let field = cx.new(|cx| Field::inline_search(&title, label, cx));
+        let field =
+            cx.new(|cx| Field::inline_search(&title, label, cx).with_max_bytes(MAX_TITLE_BYTES));
         field.update(cx, |field, cx| field.select_all_text(window, cx));
         let focus = field.focus_handle(cx);
         let blur = std::rc::Rc::new(cx.on_blur(&focus, window, |viewer, window, cx| {
@@ -2226,6 +2229,39 @@ impl Viewer {
             return;
         }
         self.finish_rename_with(true, false, window, cx);
+    }
+
+    /// Commits a rename as it stands, composition included.
+    pub(super) fn keep_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_rename_with(true, false, window, cx);
+    }
+
+    /// Opens the first bookmark for renaming and types over its title.
+    #[cfg(test)]
+    pub(crate) fn type_bookmark_title(
+        &mut self,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::EntityInputHandler as _;
+        self.toggle_sidebar(window, cx);
+        self.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
+        self.toggle_bookmark_edit_mode(window, cx);
+        let _ = self.sync_outline();
+        self.outline().expect("outline").selection = Selection::single(Some(vec![0]));
+        self.start_rename(window, cx);
+        let rename = self.outline().and_then(|outline| outline.rename.as_ref());
+        let field = rename.expect("the title is open").field.clone();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, title, window, cx);
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_typing_bookmark_title(&self) -> bool {
+        let sidebar = self.tab.sidebar.as_ref();
+        sidebar.is_some_and(|sidebar| sidebar.outline.rename.is_some())
     }
 
     fn finish_rename(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -4664,6 +4700,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The system ends the app while an input method still composes a title.
+    #[gpui::test]
+    fn a_title_in_composition_is_kept_when_the_system_ends_the_app(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let items = vec![json!({"title": "Original", "pageIndex": 0, "items": []})];
+        let (dir, view, cx) = outline_tab("bookmark-composition", items, cx);
+        set_editing(&view, cx);
+        select_path(&view, &[0], cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.start_rename(window, cx);
+                let rename = viewer.outline().and_then(|outline| outline.rename.as_ref());
+                let field = rename.expect("rename active").field.clone();
+                field.update(cx, |field, cx| {
+                    field.replace_text_in_range(None, "Chapter ", window, cx);
+                    field.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                    assert!(field.is_composing());
+                });
+                viewer.commit_rename_on_leave(window, cx);
+                assert!(viewer.is_typing_bookmark_title());
+                viewer.keep_typed_values(window, cx);
+                let (_, edits) = viewer.edit_snapshot().unwrap();
+                let bookmarks = edits.metadata().bookmarks.as_ref().unwrap();
+                assert_eq!(bookmarks[0]["title"], "Chapter ni");
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn bookmark_rename_commits_on_blur_pencil_panel_switch_save_and_keeps_old_on_empty_or_escape(
         cx: &mut gpui::TestAppContext,
@@ -4710,6 +4775,24 @@ mod tests {
         // Enter Edit Mode.
         cx.update(|window, _| window.activate_window());
         set_editing(&view, cx);
+
+        // A pasted text that is too long ends at the limit, on a whole letter.
+        start_and_type(&[0], &"я€".repeat(1_000), cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.finish_rename(true, window, cx));
+        });
+        assert_eq!(title_of(0, cx), "я€".repeat(819));
+        // Where nothing more fits, typing over a selection deletes nothing.
+        cx.update(|window, cx| {
+            let long = "a".repeat(5_000);
+            let field = cx.new(|cx| {
+                Field::inline_search(&long, "Name".into(), cx).with_max_bytes(MAX_TITLE_BYTES)
+            });
+            field.update(cx, |field, cx| {
+                field.replace_text_in_range(Some(0..10), "b", window, cx);
+                assert_eq!(field.text(), long);
+            });
+        });
 
         // 1. Clicking elsewhere (blurring focus to reading surface) commits and closes rename.
         start_and_type(&[0], "After Blur", cx);

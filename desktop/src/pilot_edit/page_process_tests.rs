@@ -771,6 +771,47 @@ fn page_operation_keeps_view_and_store_in_step_after_directory_sync_fails() {
     assert_eq!(numbers(&reopened.lease_current().unwrap().path), ["2", "3"]);
 }
 
+/// The disk stops answering while the new manifest gets its name: the reader must not hear that nothing
+/// changed. Closing then keeps the changed pages if they are there, and only then.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_page_operation_the_disk_no_longer_shows_is_uncertain() {
+    use crate::store::{directory::DocumentDirectory, drill::testing};
+
+    for landed in [true, false] {
+        let mut check = check(&format!("page-manifest-lost-{landed}"), 4);
+        // The first operation gives the document its directory; undone, nothing is unsaved.
+        run(&mut check, PageOp::Delete { pages: vec![0] }).unwrap();
+        assert!(check.edits.undo());
+        let clean = {
+            let slot = check.edits.document.directory.lock().unwrap();
+            !slot.as_ref().unwrap().state().dirty
+        };
+        assert!(clean);
+        let store = check.edits.document.store.clone().unwrap();
+        let id = check.edits.directory_id().unwrap();
+        let folder = store.root().join("documents").join(&id);
+        let access = testing::lose_change(folder.join("manifest.json"), landed);
+        let lost = run(&mut check, PageOp::Delete { pages: vec![0] });
+        testing::clear();
+        assert_eq!(
+            lost.unwrap_err().user_reason,
+            Some(engine::UserReason::ChangeUncertain)
+        );
+        access();
+        check.edits.retire(false).unwrap();
+        assert_eq!(folder.exists(), landed);
+        if landed {
+            let reopened = DocumentDirectory::open(&store, &id).unwrap();
+            assert!(reopened.state().dirty);
+            assert_eq!(
+                numbers(&reopened.lease_current().unwrap().path),
+                ["2", "3", "4"]
+            );
+        }
+    }
+}
+
 /// As above for Undo and Redo of a page change, which restore a kept revision.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
@@ -3360,7 +3401,7 @@ fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
     doc.edits.import_metadata(initial_meta.clone());
 
     // Page edit first: rotate page 0 by 90 degrees (must end at 90, never applied twice).
-    assert_eq!(
+    assert!(matches!(
         run(
             &mut doc,
             PageOp::Rotate {
@@ -3369,10 +3410,8 @@ fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
             },
         )
         .unwrap(),
-        Paged::Done {
-            text_lost: Vec::new(),
-        }
-    );
+        Paged::Done { text_lost, .. } if text_lost.is_empty()
+    ));
     let pages = boxes(&doc);
 
     // Bookmarks, page labels, and opening page in the same save.
@@ -4603,6 +4642,222 @@ fn a_value_set_back_after_a_page_move_survives_a_crash() {
     }
 }
 
+/// A bookmark, label or opening page changed twice, once under a page change and once over it, and then a
+/// Save that fails or is cut at each of its points, or an undo past it. Whichever bytes the next start
+/// opens, the drafts over them hold the rest. `EVB_ALL_CUT_SAVES` runs all 150 cases instead of 15.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn changed_bookmarks_labels_and_opening_page_survive_a_cut_save_and_an_undo_past_it() {
+    use crate::{
+        history::{
+            ledger::Direction,
+            metadata::{Metadata, Opening},
+        },
+        store::{
+            directory::DocumentDirectory,
+            drill::{Forced, testing},
+        },
+    };
+    let read = |path: &Path| super::metadata::read(path, 3).unwrap();
+    let shown = |of: &Metadata| {
+        (
+            cr2_outline_titles(of.bookmarks.as_deref().unwrap()),
+            of.labels.clone(),
+            of.opening,
+        )
+    };
+    let alter = |of: &Metadata, part: &str, round: usize| {
+        let mut next = of.clone();
+        match part {
+            "bookmarks" => {
+                next.bookmarks.as_mut().unwrap()[0]["title"] =
+                    serde_json::json!(["Renamed", "Third"][round]);
+            }
+            "labels" => next.labels.as_mut().unwrap()[1].prefix = ["A-", "B-"][round].into(),
+            _ => next.opening = Some(Opening([Some(1), None][round])),
+        }
+        next
+    };
+    let points = [
+        "none",
+        "s2-drafts-written",
+        "s2-revision-written",
+        "commit",
+        "s2a-committed",
+        "s3-reserved",
+        "s3-staged",
+        "s4-checked",
+        "s4-replaced",
+        "s5-before-acknowledge",
+    ];
+    let ends = [
+        ("cut", 0),
+        ("failed", 0),
+        ("failed", 1),
+        ("failed", 2),
+        ("failed", 3),
+    ];
+    let all = std::env::var_os("EVB_ALL_CUT_SAVES").is_some();
+    // What the next start opens, by the revision its drafts were written over.
+    let mut opened = std::collections::BTreeMap::<(bool, bool), u32>::new();
+    let mut failures = Vec::new();
+    let mut runs = 0;
+    for (nth_part, part) in ["bookmarks", "labels", "opening"].into_iter().enumerate() {
+        for (nth_point, point) in points.into_iter().enumerate() {
+            for (nth_end, (end, steps)) in ends.into_iter().enumerate() {
+                // Every part with every end, and every point at least once.
+                if !all && nth_point != (5 + 3 * nth_part + 4 * nth_end) % points.len() {
+                    continue;
+                }
+                let case = format!("cut-save-{part}-{point}-{end}-{steps}");
+                let mut check = check_pdf(&case, linked_book);
+                reread(&mut check);
+                let first = alter(check.edits.metadata(), part, 0);
+                assert!(check.edits.set_metadata(first).unwrap());
+                run(
+                    &mut check,
+                    PageOp::Rotate {
+                        pages: vec![1],
+                        angle: 90,
+                    },
+                )
+                .unwrap();
+                reread(&mut check);
+                let second = alter(check.edits.metadata(), part, 1);
+                assert!(check.edits.set_metadata(second).unwrap());
+                store_drafts(&check);
+
+                let pages = boxes(&check);
+                let ticket = check
+                    .edits
+                    .begin_save(None, &check.revision, pages.clone(), false)
+                    .unwrap();
+                if end == "cut" {
+                    // Nothing after the point runs, as after a kill.
+                    testing::on(point, || std::panic::resume_unwind(Box::new(Forced)));
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
+                    testing::clear();
+                } else {
+                    testing::on(point, || Err(std::io::Error::other(Forced)));
+                    let done = ticket.run();
+                    testing::clear();
+                    let _ = check.edits.finish_save(done);
+                    store_drafts(&check);
+                    // The second change, the page change, the first change.
+                    for _ in 0..steps {
+                        assert!(check.edits.step(Direction::Undo, false).unwrap(), "{case}");
+                    }
+                    if steps != 2 {
+                        store_drafts(&check);
+                    }
+                }
+                let wanted = shown(check.edits.metadata());
+
+                let store = check.edits.document.store.clone().unwrap();
+                let id = {
+                    let slot = check.edits.document.directory.lock();
+                    let slot = slot.unwrap_or_else(std::sync::PoisonError::into_inner);
+                    slot.as_ref().unwrap().id().to_owned()
+                };
+                let source = check.source.clone();
+                drop(check);
+                let directory = DocumentDirectory::open(&store, &id).unwrap();
+                let drafts = directory.drafts().unwrap().is_some();
+                let (mut edits, _) =
+                    PilotEdit::recover(source.clone(), &store, directory, "tab", |page| {
+                        pages.get(page as usize).copied()
+                    })
+                    .unwrap();
+                let working = edits.working().map(|lease| lease.path.clone());
+                *opened.entry((working.is_some(), drafts)).or_default() += 1;
+                let bytes = working.unwrap_or_else(|| source.clone());
+                let revision = engine::file_revision(&source).unwrap();
+                edits
+                    .import(PilotEdit::read_annotations(&bytes).unwrap(), &revision)
+                    .unwrap();
+                edits.import_metadata(read(&bytes));
+                runs += 1;
+                if shown(edits.metadata()) != wanted {
+                    failures.push(format!("{case}: recovered {:?}", shown(edits.metadata())));
+                }
+                if edits.dirty() {
+                    edits.save(None, &revision, &pages).unwrap();
+                }
+                if shown(&read(&source)) != wanted {
+                    failures.push(format!("{case}: saved {:?}", shown(&read(&source))));
+                }
+            }
+        }
+    }
+    println!(
+        "CUT {runs} runs, (store copy, drafts) {opened:?}, {} lost",
+        failures.len()
+    );
+    assert!(failures.is_empty(), "{failures:#?}");
+    assert_eq!(opened.len(), 4, "a start with and without each");
+}
+
+/// One session edits, saves, undoes, saves as a copy and saves again. Each Save must reach the file, on every
+/// kind of volume the documents' folder can be on, and leave nothing beside it. Someone else holds each
+/// version of the file open, as a second window or another program does.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn saves_of_one_session_follow_each_other_on_this_volume() {
+    let mut check = check("one-session", 6);
+    let folder = check.source.parent().unwrap().to_owned();
+    let copy = check.source.with_file_name("one-session copy.pdf");
+    let (mut failed, mut held, mut wanted) = (Vec::new(), Vec::new(), Vec::new());
+    for step in [
+        "first",
+        "second",
+        "third",
+        "undo",
+        "save as",
+        "after save as",
+    ] {
+        let on_copy = step.ends_with("save as");
+        let target = if on_copy { &copy } else { &check.source }.clone();
+        if step == "undo" {
+            assert!(check.edits.undo());
+            wanted.pop();
+        } else {
+            highlight(&mut check, wanted.len() as u32);
+            wanted.push(wanted.len() as u32);
+        }
+        held.extend(fs::File::open(&target));
+        let pages = boxes(&check);
+        let to = (step == "save as").then_some(copy.as_path());
+        let saved = check.edits.save(to, &check.revision, &pages);
+        let answer = match &saved {
+            Ok(saved) => format!("{saved:?}"),
+            Err(error) => format!("REFUSED [{}] {}", error.code, error.message),
+        };
+        let found = target.exists().then(|| highlighted(&target));
+        let mut beside: Vec<_> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| !["one-session.pdf", "one-session copy.pdf"].contains(&name.as_str()))
+            .collect();
+        beside.sort();
+        println!("VOLUME SAVE {step}: {answer}, marks {found:?}, beside {beside:?}");
+        if saved.is_err() || found.as_ref() != Some(&wanted) {
+            failed.push(step);
+        }
+        if saved.is_ok() {
+            reread(&mut check);
+        }
+    }
+    drop((check, held));
+    let mut left: Vec<_> = fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    println!("VOLUME SAVE after the session: {left:?}, refused {failed:?}");
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(left, ["one-session copy.pdf", "one-session.pdf"]);
+}
+
 /// A draft as the released Electron app leaves it, saved here into the real file: what the reader changed or
 /// removed there is changed or gone, and every other part is as the file had it.
 #[test]
@@ -4814,4 +5069,27 @@ fn a_save_never_keeps_another_programs_version_as_the_opened_one() {
             }
         }
     }
+}
+
+/// A06.03: the engine of an extraction is one of the supervisor's jobs, so Quit and Cancel reach it.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
+    use crate::jobs::{self, Stop};
+    let check = check("extract-supervised", 3);
+    let chosen = check.source.with_file_name("extract-supervised-out.pdf");
+    let supervisor = jobs::app().unwrap();
+    // A quitting supervisor admits nothing: an extraction outside it would still write.
+    assert!(supervisor.stop_all(false, std::time::Instant::now()));
+    let extract = || {
+        let source = output_source(&check);
+        let copy = source.choose_copy(chosen.clone(), &Default::default())?;
+        source.extract(vec![0], copy, &Default::default(), &Stop::default())
+    };
+    assert_eq!(extract().unwrap_err().code, "shutting-down");
+    assert!(!chosen.exists());
+    supervisor.reopen();
+    extract().unwrap();
+    assert_eq!(engine::read_page_sizes(&chosen).unwrap().page_count, 1);
+    assert_eq!(supervisor.running(), 0);
 }

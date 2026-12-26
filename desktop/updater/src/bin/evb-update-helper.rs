@@ -12,7 +12,9 @@
 //! settings from its command line or environment: the staging directory is
 //! the one it runs from, and the running version and Developer ID team are
 //! compiled in. It reports on stdout and reads `commit` or `cancel` on stdin.
-//! `--recover` resolves an interrupted transaction in its directory.
+//! `--recover` resolves an interrupted transaction in its directory. EVB Viewer
+//! Next starts it as `evb-update-helper --move` in the staging directory of EVB
+//! Viewer, which it then installs by the same steps.
 //!
 //! It is versioned and identified by the property list embedded below, so
 //! `codesign` signs it as [`HELPER_IDENTIFIER`] at the release
@@ -83,9 +85,23 @@ fn main() -> ExitCode {
         (Some(flag), None) if flag == "--install" => evb_updater::linux::install(),
         #[cfg(target_os = "linux")]
         (Some(flag), Some(staging)) if flag == "--relaunch" => {
-            evb_updater::linux::relaunch(staging.as_ref())
+            let (tag, notice, incomplete) = (args.next(), args.next(), args.next());
+            let patience = evb_updater::linux::PATIENCE;
+            #[cfg(feature = "fixture")]
+            let patience = std::env::var("EVB_UPDATE_HELPER_PATIENCE_MS")
+                .ok()
+                .and_then(|time| time.parse().ok())
+                .map_or(patience, std::time::Duration::from_millis);
+            evb_updater::linux::relaunch(
+                staging.as_ref(),
+                tag.as_ref().and_then(|tag| tag.to_str()),
+                notice.as_ref().and_then(|notice| notice.to_str()),
+                incomplete.as_ref().and_then(|notice| notice.to_str()),
+                patience,
+            )
         }
         (Some(flag), None) if flag == "--handoff" => run(Mode::Handoff),
+        (Some(flag), None) if flag == "--move" => run(Mode::Move),
         (Some(flag), None) if flag == "--recover" => run(Mode::Recover),
         (Some(flag), None) if flag == "--build-info" => {
             println!("{}", evb_updater::build_info(env!("CARGO_BIN_NAME")));
@@ -115,6 +131,8 @@ const HANDOFF_SCHEMA: u32 = evb_updater::linux::HANDOFF_SCHEMA;
 
 enum Mode {
     Handoff,
+    /// EVB Viewer Next installs EVB Viewer.
+    Move,
     Recover,
 }
 
@@ -126,7 +144,9 @@ fn run(mode: Mode) -> ExitCode {
         HELPER_EXECUTABLE, HandoffManifest, HelperConfig, LaunchServices, MacVerifier, Recheck,
         Rechecked, Recovery, Timeouts, recover, run_handoff,
     };
-    use evb_updater::{CheckRequest, PublisherVerifier, Refusal, ReleaseTag, Updater};
+    use evb_updater::{
+        CheckRequest, PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag, Updater,
+    };
 
     struct Selector(Result<(Updater, ReleaseTag), Refusal>);
 
@@ -160,6 +180,7 @@ fn run(mode: Mode) -> ExitCode {
         return ExitCode::from(USAGE);
     };
 
+    let moves = matches!(mode, Mode::Move);
     if let Mode::Recover = mode {
         #[cfg(feature = "fixture")]
         let recover =
@@ -192,6 +213,11 @@ fn run(mode: Mode) -> ExitCode {
         use evb_updater::macos::fixture;
         let config = HelperConfig {
             policy: Ok(fixture::POLICY),
+            own: Ok(if moves {
+                fixture::NEXT_POLICY
+            } else {
+                fixture::POLICY
+            }),
             recheck: &fixture::LocalRecheck,
             make_verifier: MacVerifier::fixture,
             launcher: &fixture::FixtureLaunch,
@@ -200,24 +226,37 @@ fn run(mode: Mode) -> ExitCode {
         return ExitCode::from(run_handoff(staging, &exe, &config, &mut stdin, &mut stdout));
     }
 
-    let selector = Selector(Updater::for_this_build().and_then(|updater| {
-        let running = ReleaseTag::this_build().ok_or(Refusal::UnsupportedTrustPath(
-            "no running version was compiled into the helper",
-        ))?;
-        Ok((updater, running))
-    }));
+    let selector = Selector(if moves {
+        // Whatever version it has, it is newer than Next.
+        Updater::for_successor().map(|updater| (updater, evb_updater::successor::before_any()))
+    } else {
+        Updater::for_this_build().and_then(|updater| {
+            let running = ReleaseTag::this_build().ok_or(Refusal::UnsupportedTrustPath(
+                "no running version was compiled into the helper",
+            ))?;
+            Ok((updater, running))
+        })
+    });
     // Without an updater nothing is trusted and the session refuses before the app quits.
     let policy = selector
         .0
         .as_ref()
         .map(|(updater, _)| *updater.policy())
         .map_err(Clone::clone);
+    let own = evb_updater::Target::this_build()
+        .ok_or(Refusal::UnsupportedTarget("unknown system or architecture"))
+        .and_then(PublisherPolicy::for_this_build);
     let config = HelperConfig {
         policy,
+        own,
         recheck: &selector,
         make_verifier: MacVerifier::new,
         launcher: &LaunchServices,
-        timeouts: Timeouts::default(),
+        timeouts: if moves {
+            Timeouts::of_a_move()
+        } else {
+            Timeouts::default()
+        },
     };
     ExitCode::from(run_handoff(staging, &exe, &config, &mut stdin, &mut stdout))
 }

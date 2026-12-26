@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use evb_updater::windows::{
     APP_EXECUTABLE, AppExit, AuthenticodeVerifier, HANDOFF_FILE, Handoff, HandoffChannel,
-    InstallerExit, LAUNCHER_EXECUTABLE, LOCK_FILE, Outcome, Platform, RESULT_FILE, Recheck,
-    StagedInstaller, Timeouts, installation_image, installer_directory, nsis_arguments,
-    run_handoff,
+    InstallerExit, LAUNCHER_EXECUTABLE, LOCK_FILE, Outcome, Platform, RESULT_FILE, Recheck, Scope,
+    StagedInstaller, Timeouts, installation_image, installed_scope, installer_directory,
+    nsis_arguments, run_handoff,
 };
-use evb_updater::{PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
+use evb_updater::{Blocked, Problem, PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
 
 const VERSION: &str = "0.1.700-nightly.20261220.1";
 const PUBLISHER: &str = "Example Publisher";
@@ -65,6 +65,7 @@ impl Fixture {
             "schema": 1,
             "app_pid": 4242,
             "install_dir": self.install,
+            "version": VERSION,
             "channel": "nightly",
             "cohort": "07070707-0707-4707-8707-070707070707",
         });
@@ -121,6 +122,7 @@ struct FakePlatform {
     /// Processes reported inside the installation, one list per poll.
     residual: RefCell<Vec<Vec<PathBuf>>>,
     locked: Cell<Option<&'static str>>,
+    scope: Result<Scope, Blocked>,
     installer_exit: InstallerExit,
     signer: &'static str,
     app_signer: &'static str,
@@ -130,7 +132,7 @@ struct FakePlatform {
     /// The new version has no update launcher, as in the Electron edition.
     drops_launcher: bool,
     events: RefCell<Vec<String>>,
-    installer_args: RefCell<Vec<[String; 3]>>,
+    installer_args: RefCell<Vec<[String; 4]>>,
     launches: RefCell<Vec<PathBuf>>,
     verified: RefCell<Vec<PathBuf>>,
 }
@@ -142,6 +144,7 @@ impl FakePlatform {
             app: AppExit::Exited,
             residual: RefCell::new(Vec::new()),
             locked: Cell::new(None),
+            scope: Ok(Scope::ThisUser),
             installer_exit: InstallerExit::Code(0),
             signer: PUBLISHER,
             app_signer: PUBLISHER,
@@ -205,10 +208,14 @@ impl Platform for FakePlatform {
         }
     }
 
+    fn scope(&self, _install_dir: &Path) -> Result<Scope, Blocked> {
+        self.scope.clone()
+    }
+
     fn run_installer(
         &self,
         installer: &Path,
-        args: &[String; 3],
+        args: &[String; 4],
         _install_dir: &Path,
         _timeouts: Timeouts,
     ) -> io::Result<InstallerExit> {
@@ -227,7 +234,7 @@ impl Platform for FakePlatform {
         self.installer_args.borrow_mut().push(args.clone());
         if !self.attempts.borrow().is_empty() {
             let attempt = self.attempts.borrow_mut().remove(0);
-            let dir = Path::new(args[2].strip_prefix("/D=").unwrap());
+            let dir = Path::new(args[3].strip_prefix("/D=").unwrap());
             let app = dir.join(APP_EXECUTABLE);
             if let Some(bytes) = attempt.app {
                 fs::write(&app, bytes).unwrap();
@@ -246,7 +253,7 @@ impl Platform for FakePlatform {
             .replace_app
             .unwrap_or(self.installer_exit == InstallerExit::Code(0))
         {
-            let dir = Path::new(args[2].strip_prefix("/D=").unwrap());
+            let dir = Path::new(args[3].strip_prefix("/D=").unwrap());
             fs::write(dir.join(APP_EXECUTABLE), b"new app").unwrap();
             if self.drops_launcher {
                 fs::remove_file(dir.join(LAUNCHER_EXECUTABLE)).unwrap();
@@ -395,12 +402,7 @@ fn installs_silently_into_the_existing_directory_and_relaunches() {
 
     let outcome = fixture.run(&platform, &selector);
 
-    assert_eq!(
-        outcome,
-        Outcome::Installed {
-            version: VERSION.to_owned()
-        }
-    );
+    assert_eq!(outcome, Outcome::Installed);
     let staging = fs::canonicalize(&fixture.staging).unwrap();
     assert_eq!(
         *selector.requests.borrow(),
@@ -416,6 +418,7 @@ fn installs_silently_into_the_existing_directory_and_relaunches() {
         *platform.installer_args.borrow(),
         [[
             "--updated".to_owned(),
+            "/currentuser".to_owned(),
             "/S".to_owned(),
             format!("/D={expected}")
         ]]
@@ -448,12 +451,7 @@ fn a_new_version_without_an_update_launcher_is_installed_and_started() {
 
     let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
 
-    assert_eq!(
-        outcome,
-        Outcome::Installed {
-            version: VERSION.to_owned()
-        }
-    );
+    assert_eq!(outcome, Outcome::Installed);
     assert!(!fixture.install.join(LAUNCHER_EXECUTABLE).exists());
     assert_eq!(
         *platform.events.borrow(),
@@ -468,12 +466,7 @@ fn enrolled_build_checks_the_pin_on_installer_and_installed_app() {
 
     let outcome = fixture.run(&platform, &FakeSelector::new(ENROLLED));
 
-    assert_eq!(
-        outcome,
-        Outcome::Installed {
-            version: VERSION.to_owned()
-        }
-    );
+    assert_eq!(outcome, Outcome::Installed);
     let verified = platform.verified.borrow();
     assert_eq!(verified.len(), 2);
     assert!(verified[0].ends_with(installer_name()));
@@ -761,6 +754,80 @@ fn selector_busy_writes_no_result() {
 }
 
 #[test]
+fn the_setup_is_told_which_installation_to_replace() {
+    let fixture = Fixture::new();
+    let mut platform = FakePlatform::new();
+    platform.scope = Ok(Scope::AllUsers);
+    fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+    assert_eq!(platform.installer_args.borrow()[0][1], "/allusers");
+
+    let fixture = Fixture::new();
+    let mut platform = FakePlatform::new();
+    platform.scope = Err(Blocked::new(Problem::ByHand, "not recorded"));
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+    assert_eq!(
+        outcome,
+        Outcome::Deferred {
+            reason: "not recorded".to_owned(),
+            problem: Problem::ByHand,
+            relaunched: true,
+        }
+    );
+    assert!(!platform.ran_installer());
+    assert_eq!(platform.launches.borrow().len(), 1);
+}
+
+#[test]
+fn an_installation_is_only_known_by_one_record_of_its_own_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = |name: &str| {
+        let dir = root.path().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        dir.to_str().unwrap().to_owned()
+    };
+    let (own, shared) = (dir("own"), dir("shared"));
+    let gone = root.path().join("gone").to_str().unwrap().to_owned();
+    let some = |dir: &String| Ok(Some(dir.clone()));
+    let scope = |ours: &str, this_user, all_users| {
+        installed_scope(Path::new(ours), this_user, all_users).map_err(|blocked| blocked.problem)
+    };
+    // Both copies are installed: each is known as what it is.
+    assert_eq!(scope(&own, some(&own), some(&shared)), Ok(Scope::ThisUser));
+    assert_eq!(
+        scope(&shared, some(&own), some(&shared)),
+        Ok(Scope::AllUsers)
+    );
+    assert_eq!(scope(&own, some(&own), Ok(None)), Ok(Scope::ThisUser));
+    assert_eq!(scope(&shared, Ok(None), some(&shared)), Ok(Scope::AllUsers));
+    assert_eq!(scope(&own, some(&own), some(&gone)), Ok(Scope::ThisUser));
+    // Anything else stops before the download.
+    for (this_user, all_users) in [
+        (Ok(None), Ok(None)),
+        (Ok(None), some(&shared)),
+        (some(&own), some(&own)),
+        (some(&own), Err(io::ErrorKind::PermissionDenied.into())),
+        (Err(io::ErrorKind::PermissionDenied.into()), some(&own)),
+    ] {
+        assert_eq!(scope(&own, this_user, all_users), Err(Problem::ByHand));
+    }
+}
+
+/// The case that happens is a folder on a network drive, which no test computer
+/// has. A name that ends with a dot is refused by the same check.
+#[test]
+fn a_folder_that_the_setup_cannot_take_is_known_before_the_app_closes() {
+    let root = tempfile::tempdir().unwrap();
+    let ours = fs::canonicalize(root.path()).unwrap().join("EVB Viewer.");
+    fs::create_dir(&ours).unwrap();
+    assert!(installer_directory(&ours).is_err());
+    let recorded = ours.to_str().unwrap().to_owned();
+    assert_eq!(
+        installed_scope(&ours, Ok(Some(recorded)), Ok(None)).map_err(|blocked| blocked.problem),
+        Err(Problem::ByHand)
+    );
+}
+
+#[test]
 fn installer_outside_the_staging_directory_is_not_run() {
     let fixture = Fixture::new();
     let platform = FakePlatform::new();
@@ -856,6 +923,7 @@ fn app_that_does_not_exit_defers_and_nothing_else_happens() {
         outcome,
         Outcome::Deferred {
             reason: "the app did not exit".to_owned(),
+            problem: Problem::StillRunning,
             relaunched: false
         }
     );
@@ -873,12 +941,7 @@ fn reused_process_id_counts_as_exited() {
 
     let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
 
-    assert_eq!(
-        outcome,
-        Outcome::Installed {
-            version: VERSION.to_owned()
-        }
-    );
+    assert_eq!(outcome, Outcome::Installed);
 }
 
 #[test]
@@ -895,6 +958,7 @@ fn lingering_worker_defers_and_restarts_the_working_version() {
         outcome,
         Outcome::Deferred {
             reason: "evb-engine.exe is still running from the installation".to_owned(),
+            problem: Problem::StillRunning,
             relaunched: true
         }
     );
@@ -912,12 +976,7 @@ fn worker_that_exits_within_the_wait_lets_the_install_proceed() {
 
     let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
 
-    assert_eq!(
-        outcome,
-        Outcome::Installed {
-            version: VERSION.to_owned()
-        }
-    );
+    assert_eq!(outcome, Outcome::Installed);
 }
 
 #[test]
@@ -932,6 +991,7 @@ fn locked_executable_defers_installation() {
         outcome,
         Outcome::Deferred {
             reason: format!("{APP_EXECUTABLE} is still in use"),
+            problem: Problem::StillRunning,
             relaunched: true
         }
     );
@@ -962,6 +1022,106 @@ fn failed_installer_starts_the_working_version_again() {
 }
 
 #[test]
+fn the_result_names_what_was_in_the_way() {
+    for (code, problem) in [
+        (32, "still-running"),
+        (112, "no-space"),
+        (1223, "not-authorized"),
+        (1260, "needs-administrator"),
+        (2, "other"),
+    ] {
+        let fixture = Fixture::new();
+        let platform = FakePlatform {
+            installer_exit: InstallerExit::Code(code),
+            ..FakePlatform::new()
+        };
+
+        fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+        let result = fixture.result();
+        assert_eq!(result["outcome"], "installer-failed");
+        assert_eq!(result["relaunched"], true);
+        assert_eq!(result["problem"], problem, "{code}");
+    }
+}
+
+/// The app finds out from it whether a newer version came another way since.
+#[test]
+fn every_result_names_the_version_that_was_to_be_installed() {
+    let with_exit = |installer_exit| FakePlatform {
+        installer_exit,
+        ..FakePlatform::new()
+    };
+    let missing_app = FakePlatform::new();
+    *missing_app.attempts.borrow_mut() = vec![Attempt::new(InstallerExit::Code(0), None)];
+    let ready = || FakeSelector::new(UNENROLLED);
+    let refusing = |refusal| FakeSelector::refusing(refusal);
+    for (platform, selector, expected) in [
+        (FakePlatform::new(), ready(), "installed"),
+        (
+            FakePlatform {
+                app: AppExit::StillRunning,
+                ..FakePlatform::new()
+            },
+            ready(),
+            "deferred",
+        ),
+        (
+            FakePlatform::new(),
+            refusing(Refusal::Unavailable("offline".to_owned())),
+            "deferred",
+        ),
+        (
+            FakePlatform::new(),
+            refusing(Refusal::Integrity("other bytes".to_owned())),
+            "rejected",
+        ),
+        (
+            with_exit(InstallerExit::Code(2)),
+            ready(),
+            "installer-failed",
+        ),
+        (
+            with_exit(InstallerExit::Code(3010)),
+            ready(),
+            "reboot-required",
+        ),
+        (
+            with_exit(InstallerExit::TimedOut),
+            ready(),
+            "installer-still-running",
+        ),
+        (missing_app, ready(), "recovery-required"),
+        (
+            FakePlatform {
+                fail_launch: true,
+                ..FakePlatform::new()
+            },
+            ready(),
+            "installed-unverified",
+        ),
+    ] {
+        let fixture = Fixture::new();
+        fixture.run(&platform, &selector);
+        let result = fixture.result();
+        assert_eq!(result["outcome"], expected);
+        assert_eq!(result["version"], VERSION, "{expected}");
+    }
+}
+
+#[test]
+fn another_version_than_the_one_asked_for_is_not_installed() {
+    let fixture = Fixture::new();
+    fixture.write_handoff(serde_json::json!({ "version": "0.1.1" }));
+    let platform = FakePlatform::new();
+
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+    assert!(matches!(outcome, Outcome::Rejected { .. }), "{outcome:?}");
+    assert!(!platform.ran_installer());
+}
+
+#[test]
 fn reboot_request_leaves_the_app_closed() {
     for code in [3010, 1641] {
         let fixture = Fixture::new();
@@ -972,13 +1132,7 @@ fn reboot_request_leaves_the_app_closed() {
 
         let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
 
-        assert_eq!(
-            outcome,
-            Outcome::RebootRequired {
-                version: VERSION.to_owned(),
-                code
-            }
-        );
+        assert_eq!(outcome, Outcome::RebootRequired { code });
         assert!(platform.launches.borrow().is_empty());
     }
 }
@@ -1013,20 +1167,19 @@ fn second_launcher_on_the_same_staging_directory_is_busy() {
 
     // Once released, a retry runs normally.
     let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
-    assert_eq!(
-        outcome,
-        Outcome::Installed {
-            version: VERSION.to_owned()
-        }
-    );
+    assert_eq!(outcome, Outcome::Installed);
 }
 
 #[test]
 fn nsis_directory_argument_is_last_unquoted_and_local() {
     assert_eq!(
-        nsis_arguments(r"C:\Users\Тест User\AppData\Local\Programs\evb-viewer"),
+        nsis_arguments(
+            r"C:\Users\Тест User\AppData\Local\Programs\evb-viewer",
+            Scope::ThisUser
+        ),
         [
             "--updated".to_owned(),
+            "/currentuser".to_owned(),
             "/S".to_owned(),
             r"/D=C:\Users\Тест User\AppData\Local\Programs\evb-viewer".to_owned()
         ]
@@ -1228,12 +1381,7 @@ fn real_selector_rechecks_the_build_version_and_independent_rest_digest() {
                 assert!(server.requests().is_empty());
             }
             Some(_) if valid => {
-                assert_eq!(
-                    outcome,
-                    Outcome::Installed {
-                        version: VERSION.into()
-                    }
-                );
+                assert_eq!(outcome, Outcome::Installed);
                 assert!(platform.ran_installer());
                 assert!(server.requests().iter().any(|(path, headers)| {
                     path == "/landing/api/releases/next"
@@ -1278,12 +1426,7 @@ fn failed_install_with_missing_app_rechecks_and_retries_once() {
         Attempt::new(InstallerExit::Code(0), Some(b"new app")),
     ];
     let selector = FakeSelector::new(ENROLLED);
-    assert_eq!(
-        fixture.run(&platform, &selector),
-        Outcome::Installed {
-            version: VERSION.to_owned()
-        }
-    );
+    assert_eq!(fixture.run(&platform, &selector), Outcome::Installed);
     assert_eq!(platform.installer_args.borrow().len(), 2);
     assert_eq!(selector.requests.borrow().len(), 2);
     assert_eq!(
@@ -1477,10 +1620,7 @@ fn successful_setup_with_missing_executable_notifies_without_retry() {
             .push(Attempt::new(InstallerExit::Code(code), None));
         assert_eq!(
             fixture.run(&platform, &FakeSelector::new(UNENROLLED)),
-            Outcome::RebootRequired {
-                version: VERSION.to_owned(),
-                code
-            }
+            Outcome::RebootRequired { code }
         );
         assert_eq!(platform.installer_args.borrow().len(), 1);
         assert!(platform.launches.borrow().is_empty());

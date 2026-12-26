@@ -2635,7 +2635,7 @@ mod tests {
         for (reason, says) in [
             (NotStored::FileChanged, "changed after it was opened"),
             (NotStored::TooManyPages, "more than 20000 pages"),
-            (NotStored::Failed, "could not be written"),
+            (NotStored::Failed, "could not be saved"),
         ] {
             cx.update(|_, cx| {
                 let shared = view.read(cx).shared().cloned().unwrap();
@@ -3305,6 +3305,7 @@ mod tests {
                         input: dir.join("sample.pdf"),
                         generation: document.generation,
                         file_revision: None,
+                        copy_of: None,
                     };
                     let detection = document.scan.options.detection_signature();
                     let serial = document.scan.begin(basis.clone(), 4).serial;
@@ -4192,7 +4193,7 @@ mod tests {
         let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-keys", cx);
         cx.simulate_accessibility_activation();
         cx.simulate_resize(size(px(1440.), px(900.)));
-        let half = |half, x: f64| Shown {
+        let half = |half, x: f64, canvas_content| Shown {
             half,
             image: preview::image_of(image::RgbaImage::new(100, 300), 0),
             canvas_size: (100.0, 300.0),
@@ -4209,31 +4210,37 @@ mod tests {
                 w: 0.4,
                 h: 0.8,
             }),
-            canvas_content: Area {
-                x: 0.1,
-                y: 0.1,
-                w: 0.8,
-                h: 0.8,
-            },
+            canvas_content,
             fold_clip: (0.0, 0.0),
             margin_geometry: None,
+        };
+        let rendered = |canvas_content| {
+            Arc::new(Rendered {
+                key: Key {
+                    page: 1,
+                    settings: String::new(),
+                    records: 0,
+                    generation: 0,
+                },
+                original: preview::image_of(image::RgbaImage::new(200, 300), 0),
+                turned: (200, 300),
+                rotation: 0,
+                outputs: vec![
+                    half(Half::Left, 0.0, canvas_content),
+                    half(Half::Right, 0.5, canvas_content),
+                ],
+                detected: true,
+            })
         };
         cx.update(|window, cx| {
             window.activate_window();
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
-                viewer.scan.set_shown_rendered(Arc::new(Rendered {
-                    key: Key {
-                        page: 1,
-                        settings: String::new(),
-                        records: 0,
-                        generation: 0,
-                    },
-                    original: preview::image_of(image::RgbaImage::new(200, 300), 0),
-                    turned: (200, 300),
-                    rotation: 0,
-                    outputs: vec![half(Half::Left, 0.0), half(Half::Right, 0.5)],
-                    detected: true,
+                viewer.scan.set_shown_rendered(rendered(Area {
+                    x: 0.1,
+                    y: 0.1,
+                    w: 0.8,
+                    h: 0.8,
                 }));
                 viewer.scan.preview_view_mode = PreviewViewMode::Original;
                 viewer.scan.zone_editing = true;
@@ -4382,6 +4389,64 @@ mod tests {
         );
         tab_to(&corner, cx);
         assert_eq!(corner_in_view(cx), Some(true));
+
+        // It also scrolls after a handle the arrow keys move: on a cleaned page when the new
+        // preview comes, on the original at once.
+        cx.simulate_keystrokes("shift-down");
+        let moved = Area {
+            x: 0.1,
+            y: 0.8,
+            w: 0.8,
+            h: 0.1,
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan.set_shown_rendered(rendered(moved));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let in_view = cx.read(|cx| {
+            let scan = &view.read(cx).scan;
+            let halves = &scan.output_bounds;
+            let (_, sheet) = halves.iter().find(|(half, _)| *half == Half::Left).unwrap();
+            let area = overlays::cleaned_content_bounds(*sheet, moved);
+            scan.preview_ui.stage_bounds.unwrap().contains(&area.origin)
+        });
+        assert!(in_view, "the corner is where the new preview has it");
+
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        tab_to(&cutter, cx);
+        for (key, presses) in [("shift-left", 6), ("shift-right", 12)] {
+            for _ in 0..presses {
+                cx.simulate_keystrokes(key);
+                cx.run_until_parked();
+                let split = page(cx).manual_split.unwrap().x_normalized as f32;
+                cx.read(|cx| {
+                    let scan = &view.read(cx).scan;
+                    let (sheet, stage) =
+                        (scan.image.unwrap(), scan.preview_ui.stage_bounds.unwrap());
+                    let x = sheet.left() + sheet.size.width * split;
+                    assert!(
+                        stage.left() <= x && x <= stage.right(),
+                        "{key}: the cut at {split} is at {x:?}, outside {stage:?}"
+                    );
+                });
+            }
+        }
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan.preview_view_mode = PreviewViewMode::Cleaned;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
 
         // Pages keep their own size: there is no place to choose, by pointer or by key.
         let press = MouseDownEvent {
@@ -4604,6 +4669,7 @@ mod tests {
                 let basis_v1 = crate::scan::job::Basis {
                     input: std::path::PathBuf::from("/tmp/book.pdf"),
                     file_revision: Some("rev-1".to_owned()),
+                    copy_of: None,
                     generation: 1,
                 };
                 let basis_v2 = crate::scan::job::Basis {
@@ -4872,6 +4938,7 @@ mod tests {
                             input: dir.join("sample.pdf"),
                             generation: doc.generation,
                             file_revision: None,
+                            copy_of: None,
                         };
                         let detection = doc.scan.options.detection_signature();
                         let serial = doc.scan.begin(basis.clone(), 1).serial;
@@ -5025,6 +5092,7 @@ mod tests {
                         input: dir.join("sample.pdf"),
                         generation: doc.generation,
                         file_revision: None,
+                        copy_of: None,
                     };
                     let detection = doc.scan.options.detection_signature();
                     let serial = doc.scan.begin(basis.clone(), 1).serial;
@@ -5202,12 +5270,10 @@ mod tests {
                 toast.actions.len()
             };
             assert_eq!(
-                buttons(&|document, cx| document.end_ocr(
-                    Finish::Cancelled,
-                    1,
-                    &Pages::All { count: 8 },
-                    cx
-                )),
+                buttons(&|document, cx| {
+                    let run = document.admit_ocr_for_test(Pages::All { count: 8 });
+                    document.end_ocr(&run, Finish::Cancelled, 1, cx)
+                }),
                 2
             );
             let mut applied = |first, last, errors: &[&str]| {
@@ -5217,7 +5283,8 @@ mod tests {
                         ..Outline::default()
                     };
                     let pages = Pages::Ranges(vec![(first, last)]);
-                    document.ocr_committed(Adopted { after: 2 }, &pages, outline, cx);
+                    let run = document.admit_ocr_for_test(pages);
+                    document.ocr_committed(&run, Adopted { after: 2 }, outline, cx);
                 })
             };
             assert_eq!(applied(1, 1, &[]), 2, "seven pages are left");
@@ -5415,6 +5482,49 @@ mod tests {
                     !viewer.scan_rotation_matches(&page_after_undo, cx),
                     "stale 90° preview must suppress crop handles after undo back to 0°"
                 );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn nothing_is_drawn_on_the_picture_of_the_page_before(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-other-page", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let generation = viewer.shared().map(|s| s.read(cx).generation).unwrap_or(0);
+                viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    key: Key {
+                        page: 1,
+                        settings: String::new(),
+                        records: 0,
+                        generation,
+                    },
+                    original: preview::image_of(image::RgbaImage::new(200, 300), 0),
+                    turned: (200, 300),
+                    rotation: 0,
+                    outputs: Vec::new(),
+                    detected: true,
+                }));
+                let bounds = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(300.)));
+                viewer.scan_edit(|o| o.match_page_size = true, cx);
+                viewer.scan.output_bounds = vec![(Half::Full, bounds)];
+                let press = MouseDownEvent {
+                    position: point(px(100.), px(100.)),
+                    click_count: 1,
+                    ..Default::default()
+                };
+                let mut drags_on = |page: u32, viewer: &mut Viewer| {
+                    viewer.scan.page = page;
+                    viewer.scan.placement_drag = None;
+                    viewer.scan_placement_press(Half::Full, &press, cx);
+                    let own = viewer.scan_options(cx).page(page);
+                    let editable = viewer.scan_rotation_matches(&own, cx);
+                    (editable, viewer.scan.placement_drag.take().is_some())
+                };
+                assert_eq!(drags_on(1, viewer), (true, true));
+                assert_eq!(drags_on(2, viewer), (false, false));
             });
         });
         let _ = std::fs::remove_dir_all(dir);

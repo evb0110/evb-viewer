@@ -4,12 +4,14 @@
 //! profile aside is the one commit point: before it Next still owns its work and the import
 //! starts over, after it the staged copies only have to be put in place. This app never
 //! deletes the renamed profile: a backup can bring that folder and this record back without the
-//! store that took the work in.
+//! store that took the work in. Only its page previews go, which can show protected PDFs.
 use super::{Chosen, inspection, left_out, space};
 use crate::{
     assistant::secrets,
+    jobs::scratch,
     ocr::registry,
-    stable_import,
+    output::{Recovered, recover},
+    preview_cache, stable_import,
     store::{
         drill, fsio, kept_notices, lease,
         manifest::{self, DOCUMENTS_DIR},
@@ -44,13 +46,16 @@ const SETTLED: Duration = Duration::from_secs(10 * 60);
 const ADOPTED: &str = "next-imports";
 /// A whiteboard on its way. Always this name, so that the next import removes what a cut one left.
 const PART: &str = ".evb-next-import.tmp";
+/// Where both the store and the profile record their unfinished exports.
+const EXPORTS: &str = "export-recovery";
 /// What a copy must leave free on the disk.
 const RESERVE: u64 = 64 << 20;
 const JOURNAL: &str = ".evb-atomic-replace.json";
 const DISPLACED: &str = ".evb-replaced";
+const PREVIEWS: &str = "preview-cache";
 /// What Next keeps for itself: locks, marks of one run and caches. Whatever is at the top of its
 /// profile and neither here nor carried over may be the user's, so it is left and named.
-pub(super) const OWN: [&str; 16] = [
+pub(super) const OWN: [&str; 17] = [
     LOCK,
     "native-instance",
     HANDOVER_FILE,
@@ -58,12 +63,13 @@ pub(super) const OWN: [&str; 16] = [
     stable_import::MARKER_FILE,
     evb_updater::health::LEGACY_MARKER_FILE,
     evb_updater::health::CANDIDATE_RECORD_FILE,
+    evb_updater::health::FEED_SILENCE_FILE,
     ".last-panic",
     ".graphics-start",
     // How many files a Combine from the file manager missed.
     "native-combine-missed",
     "native-combine-missed.lock",
-    "preview-cache",
+    PREVIEWS,
     crate::crash_report::DIR,
     // EVB Viewer has its own address and token, and writes its own extension for Pi.
     "agent-mcp/bearer-token",
@@ -316,7 +322,8 @@ fn file_of(root: &Path, id: &str) -> Option<String> {
 fn is_present(root: &Path, dir: &str, name: &str) -> bool {
     let path = root.join(dir).join(name);
     if dir == DOCUMENTS_DIR {
-        is_file(&path.join(manifest::MANIFEST_NAME)) && inspection::document(&path).is_ok()
+        is_file(&path.join(manifest::MANIFEST_NAME))
+            && matches!(inspection::document(&path), Ok(true))
     } else {
         inspection::window(&path).is_ok()
     }
@@ -469,6 +476,10 @@ fn work(next: &Path) -> io::Result<String> {
             let file = real.join(&name);
             let path = format!("{dir}/{name}");
             add(&path);
+            // A record of an export is no work of the store, and settling it takes it away.
+            if name == EXPORTS && dir == "document-store" {
+                continue;
+            }
             if kind.is_dir() {
                 dirs.push(path);
             } else if kind.is_file() {
@@ -530,14 +541,36 @@ fn next_profile() -> io::Result<PathBuf> {
     beside(&crate::application::profile_spelling()?)
 }
 
-/// Runs under this profile's instance claim, before anything reads its settings or store.
-pub(crate) fn run(profile: &Path, chosen: &mut Chosen) -> Option<Notice> {
-    let moved = next_profile().and_then(|next| run_in(&next, profile, chosen, space::available));
-    moved.unwrap_or_else(|error| {
+/// Runs under this profile's instance claim, before anything reads its settings or store. Also
+/// answers what became of the exports that Next did not finish.
+pub(crate) fn run(profile: &Path, chosen: &mut Chosen) -> (Option<Notice>, Recovered) {
+    let mut exports = Recovered::default();
+    let moved = next_profile()
+        .and_then(|next| run_in(&next, profile, chosen, space::available, &mut exports));
+    let notice = moved.unwrap_or_else(|error| {
         log::warn!("taking over EVB Viewer Next waits for the next start: {error}");
         Some(match error.kind() {
             io::ErrorKind::StorageFull => Notice::Full,
             _ => Notice::Later,
+        })
+    });
+    (notice, exports)
+}
+
+/// Settles the exports that this profile of Next did not finish. `exports` outlives a failure of
+/// the import, because the record of a kept original is gone then. A record that cannot be settled
+/// yet stays, goes with the profile when that is set aside, and gets another try at every start.
+fn settle_exports(next: &Path, exports: &mut Recovered) {
+    let store = next.join("document-store");
+    exports.extend(recover([store.as_path(), next]));
+}
+
+/// Whether this store or profile may still record an export that is not settled.
+fn holds_exports(dir: &Path) -> bool {
+    files_in(&dir.join(EXPORTS)).map_or(true, |records| {
+        records.keys().any(|path| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            name != scratch::OWNER_FILE && !is_leftover(name)
         })
     })
 }
@@ -547,8 +580,13 @@ pub(super) fn run_in(
     profile: &Path,
     chosen: &mut Chosen,
     free: fn(&Path) -> io::Result<u64>,
+    exports: &mut Recovered,
 ) -> io::Result<Option<Notice>> {
-    let pending: Vec<_> = receipts(profile)?
+    let receipts = receipts(profile)?;
+    for receipt in &receipts {
+        settle_exports(&aside(next, &receipt.id), exports);
+    }
+    let pending: Vec<_> = receipts
         .into_iter()
         .filter(|receipt| !receipt.placed)
         .collect();
@@ -617,10 +655,12 @@ pub(super) fn run_in(
         log::warn!("{} leads to a folder of both apps", path.display());
         return Ok(Some(Notice::Shared(path)));
     }
+    settle_exports(next, exports);
     let id = fsio::random_hex(8);
     let receipt = prepare(next, profile, &root, &staging.join(&id), id.clone(), free)
         .and_then(|receipt| commit(next, &id, lock).map(|()| receipt))
         .inspect_err(|_| discard(next, profile, &staging, &id))?;
+    exports.follow(next, &aside(next, &id));
     drill::point("next-committed")?;
     if !finish(receipt, profile, &staging, &root)? {
         return Ok(Some(Notice::Unfinished(aside(next, &id))));
@@ -727,8 +767,18 @@ fn aside(next: &Path, id: &str) -> PathBuf {
     next.with_file_name(format!("{} moved {id}", crate::version::NEXT_NAME))
 }
 
+/// The lock of Next's profile, held while its work is copied.
+struct ProfileLock(File);
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        // A fork in another thread can keep the file open until exec.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Next holds this lock while it runs. A Next that is just handing over gets time to quit.
-fn claim(next: &Path) -> io::Result<Option<File>> {
+fn claim(next: &Path) -> io::Result<Option<ProfileLock>> {
     let path = next.join(LOCK);
     fsio::assert_no_symlink(&path)?;
     let lock = OpenOptions::new()
@@ -743,7 +793,7 @@ fn claim(next: &Path) -> io::Result<Option<File>> {
     let start = Instant::now();
     loop {
         match lock.try_lock() {
-            Ok(()) => return Ok(Some(lock)),
+            Ok(()) => return Ok(Some(ProfileLock(lock))),
             Err(fs::TryLockError::WouldBlock)
                 if handing_over && start.elapsed() < HANDOVER_WAIT =>
             {
@@ -821,6 +871,7 @@ fn prepare(
         checked
             .refused
             .iter()
+            .chain(&checked.changed)
             .map(|id| format!("{DOCUMENTS_DIR}/{id}")),
     );
     left.extend(
@@ -895,7 +946,7 @@ fn prepare(
     Ok(receipt)
 }
 
-fn commit(next: &Path, id: &str, lock: File) -> io::Result<()> {
+fn commit(next: &Path, id: &str, lock: ProfileLock) -> io::Result<()> {
     // Windows does not rename a folder with an open file in it, so Next's own open files
     // guard this moment there. Elsewhere the lock is held across the rename.
     let held = if cfg!(windows) {
@@ -1115,6 +1166,28 @@ fn place(staged: &Path, root: &Path, placed: &mut Vec<(PathBuf, PathBuf)>) -> io
     Ok(())
 }
 
+/// After the start, because it can take long: removes the page previews from the profiles that were
+/// set aside, also by an earlier version. Older versions of Next stored those of protected PDFs.
+pub(crate) fn remove_previews(profile: &Path) {
+    let removed = next_profile().and_then(|next| remove_previews_beside(&next, profile));
+    if let Err(error) = removed {
+        log::warn!("page previews of EVB Viewer Next stay until the next start: {error}");
+    }
+}
+
+pub(super) fn remove_previews_beside(next: &Path, profile: &Path) -> io::Result<()> {
+    let mut removed = Ok(());
+    for receipt in receipts(profile)? {
+        let folder = aside(next, &receipt.id);
+        let previews = folder.join(PREVIEWS);
+        // What a link leads to is not ours.
+        if is_folder(&folder)? && is_folder(&previews)? {
+            removed = removed.and(preview_cache::remove_all(&previews));
+        }
+    }
+    removed
+}
+
 /// After the start, because it can take long: moves the OCR models that are missing here.
 pub(crate) fn take_models(profile: &Path) {
     let moved = next_profile().and_then(|next| take_models_from(&next, profile));
@@ -1277,7 +1350,9 @@ fn entries(dir: &Path, left: &mut Vec<String>) -> io::Result<BTreeMap<String, fs
 /// Names what the profile holds beyond the things this import carries and the ones only Next needs.
 fn leave_unknown(next: &Path, left: &mut Vec<String>) -> io::Result<()> {
     for (name, kind) in entries(next, left)? {
-        if ["document-store", WHITEBOARD_DIRECTORY_NAME].contains(&name.as_str()) {
+        if ["document-store", WHITEBOARD_DIRECTORY_NAME].contains(&name.as_str())
+            || (name == EXPORTS && !holds_exports(next))
+        {
             continue;
         }
         if kind.is_dir() && ["assistant", "agent-mcp", "tessdata"].contains(&name.as_str()) {
@@ -1386,6 +1461,10 @@ fn spellings(from: &Path, to: &Path, names: &mut Names) -> io::Result<()> {
             kept_notices::normalize_key(from),
             kept_notices::normalize_key(to),
         ),
+        (
+            kept_notices::earlier_key(from),
+            kept_notices::normalize_key(to),
+        ),
     ] {
         names.entry(quoted(&from)).or_insert_with(|| quoted(&to));
     }
@@ -1423,7 +1502,11 @@ const WINDOW: Fields = &[
     "layout.checkpoint.notReopened.*.sourceRef",
 ];
 const SIGNED: Fields = &["rawPath", "lookupPath", "realPath"];
-const RECENTS: Fields = &["files.*.originalPath", "after.*"];
+const RECENTS: Fields = &[
+    "files.*.originalPath",
+    "files.*.readingView.sourceWitness",
+    "after.*",
+];
 const REPLACEMENT: Fields = &["sourcePath", "destinationPath", "backupPath"];
 
 /// An open object or list of a record.
@@ -1822,6 +1905,7 @@ fn copy_store(
     for (name, _) in entries(from, left)? {
         if ![DOCUMENTS_DIR, signed::DIR, WORKSPACES_DIR].contains(&name.as_str())
             && !is_leftover(&name)
+            && (name != EXPORTS || holds_exports(from))
         {
             left.push(format!("document-store/{name}"));
         }

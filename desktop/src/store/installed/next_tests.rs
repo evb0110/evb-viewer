@@ -1,5 +1,7 @@
 use super::{Chosen, inspection, next::*, prepare_in, resolve, space, tests::kill_child_at};
 use crate::{
+    output::{Cut, Recovered},
+    pilot_edit::{PilotEdit, Unrecovered},
     stable_import,
     store::{
         Store,
@@ -112,15 +114,40 @@ impl Pair {
     }
 
     fn run_with(&self, free: fn(&Path) -> io::Result<u64>) -> io::Result<Option<Notice>> {
-        let mut chosen = Chosen::find_in(&self.profile, None, &self.state)?;
-        run_in(&self.next, &self.profile, &mut chosen, free)
+        self.run_exports(free, &mut Recovered::default())
     }
 
+    fn run_exports(
+        &self,
+        free: fn(&Path) -> io::Result<u64>,
+        exports: &mut Recovered,
+    ) -> io::Result<Option<Notice>> {
+        let mut chosen = Chosen::find_in(&self.profile, None, &self.state)?;
+        run_in(&self.next, &self.profile, &mut chosen, free, exports)
+    }
+
+    /// The documents that do not simply open: the start leaves them out, or their file is another version.
     fn refused(&self) -> Vec<String> {
-        inspection::inspect(&self.root)
-            .refused
-            .into_iter()
-            .collect()
+        let checked = inspection::inspect(&self.root);
+        checked.refused.union(&checked.changed).cloned().collect()
+    }
+
+    /// What recovery answers for the draft of the whiteboard.
+    fn recover_board(&self) -> Result<(), Unrecovered> {
+        let store = Store {
+            root: self.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let page = |index| {
+            (index < 3).then_some(crate::layout::PageBox {
+                view_box: [0., 0., 600., 800.],
+                rotation: 0,
+                user_unit: 1.,
+            })
+        };
+        let directory = DocumentDirectory::open(&store, "board").unwrap();
+        PilotEdit::recover(self.board(), &store, directory, "tab", page).map(drop)
     }
 
     fn board(&self) -> PathBuf {
@@ -373,6 +400,39 @@ fn a_failure_at_any_step_leaves_the_work_with_one_owner_and_the_next_start_compl
         pair.run().unwrap();
         pair.assert_moved(&before);
     }
+}
+
+/// A child that another thread forks shares the open files until its exec, and with them the lock. The start
+/// after a failed one must not take that for a running Next.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_after_a_failed_one_is_free_while_a_forked_child_shares_the_lock() {
+    use std::{
+        cell::RefCell,
+        os::fd::{BorrowedFd, OwnedFd},
+        rc::Rc,
+    };
+    let pair = Pair::filled();
+    let before = files(&pair.next);
+    let shared = Rc::new(RefCell::new(Vec::<OwnedFd>::new()));
+    let (lock, child) = (pair.next.join("native-instance.lock"), shared.clone());
+    hooks::on("next-staged", move || {
+        for entry in fs::read_dir("/proc/self/fd")? {
+            let entry = entry?.path();
+            if fs::read_link(&entry).is_ok_and(|path| path == lock) {
+                let fd = entry.file_name().unwrap().to_str().unwrap();
+                // SAFETY: the import that runs this hook keeps the file open.
+                let fd = unsafe { BorrowedFd::borrow_raw(fd.parse().unwrap()) };
+                child.borrow_mut().push(fd.try_clone_to_owned()?);
+            }
+        }
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    assert!(pair.run().is_err());
+    hooks::clear();
+    assert!(!shared.borrow().is_empty());
+    assert!(pair.run().unwrap());
+    pair.assert_moved(&before);
 }
 
 #[test]
@@ -635,7 +695,13 @@ fn every_recent_file_moves_with_the_place_it_was_left_at() {
         let file = pair.next.join("Whiteboards").join(format!("{page}.pdf"));
         write(&file, format!("%PDF-1.7 {page}").as_bytes());
         there.opened(&file).unwrap();
-        there.remember(&file, place(page)).unwrap();
+        there
+            .remember(
+                &file,
+                &witness::path_fact(&file).unwrap().unwrap(),
+                place(page),
+            )
+            .unwrap();
         let file = pair.profile.join("Whiteboards").join(format!("{page}.pdf"));
         expected.insert(text(&file));
     }
@@ -796,6 +862,56 @@ fn every_file_of_next_is_carried_or_named_or_only_its_own() {
     assert_eq!(files(&aside), before);
 }
 
+/// Older versions of Next stored previews of protected PDFs too, and no name tells which.
+#[test]
+fn only_the_previews_leave_the_profile_that_was_set_aside() {
+    let pair = Pair::filled();
+    let cache = |name: &str| pair.next.join("preview-cache").join(name);
+    // The user's own files among the previews, and beside them.
+    write(&cache("notes.txt"), b"mine");
+    write(&cache("my folder/page.jpg"), b"mine");
+    write(&pair.next.join("later-folder/note.txt"), b"mine");
+    let (book, visited) = ("ab".repeat(32), "cd".repeat(32));
+    for name in [
+        "invoice.pdf",
+        "p000001 copy.jpg",
+        "p1.jpg",
+        "p000001.jpg.tmp",
+        "meta.json.bak",
+        "notes/p000001.jpg",
+    ] {
+        write(&cache(&format!("{visited}/{name}")), b"mine");
+    }
+    let kept = files(&pair.next);
+    let id = "0b9f6c1e-52a4-4d1f-9a57-3f0c2e8d7a61";
+    for name in ["meta.json", "p000001.jpg", "p1234567.jpg"] {
+        for folder in [&book, &visited] {
+            write(&cache(&format!("{folder}/{name}")), b"a protected page");
+            write(&cache(&format!("{folder}/{name}.{id}.tmp")), b"a part");
+        }
+    }
+    pair.run_with(space::available).unwrap();
+    let aside = pair.asides()[0].clone();
+    // A later start, which moves nothing.
+    remove_previews_beside(&pair.next, &pair.profile).unwrap();
+    assert_eq!(files(&aside), kept);
+    assert!(!aside.join("preview-cache").join(&book).exists(), "empty");
+}
+
+/// The folder of the previews can be a link to another drive with files of the user.
+#[cfg(unix)]
+#[test]
+fn a_link_among_the_set_aside_files_is_not_followed() {
+    let pair = Pair::filled();
+    let elsewhere = pair.base.join("elsewhere");
+    let page = elsewhere.join("ab".repeat(32)).join("p000001.jpg");
+    write(&page, b"not ours");
+    std::os::unix::fs::symlink(&elsewhere, pair.next.join("preview-cache")).unwrap();
+    pair.run_with(space::available).unwrap();
+    remove_previews_beside(&pair.next, &pair.profile).unwrap();
+    assert!(page.is_file());
+}
+
 #[test]
 fn a_key_reference_that_was_deleted_holds_nothing_back() {
     let pair = Pair::filled();
@@ -940,6 +1056,168 @@ fn a_running_next_is_left_alone() {
     drop(lock);
     assert!(pair.run().unwrap());
     pair.assert_moved(&before);
+}
+
+/// The two places where Next records an export: its store, and its profile for the log.
+const RECORDS: [&str; 2] = ["document-store", ""];
+
+#[test]
+fn an_export_that_was_cut_in_next_is_settled_when_its_work_moves() {
+    for at in Cut::POINTS {
+        for place in RECORDS {
+            let pair = Pair::filled();
+            let before = files(&pair.next);
+            let cut = Cut::new(pair.base.join("out"), &pair.next.join(place), at);
+            assert!(pair.run().unwrap(), "{at} in {place:?}");
+            assert_eq!(cut.files(), cut.settled(), "{at} in {place:?}");
+            pair.assert_moved(&before);
+            assert_eq!(cut.files(), cut.settled(), "{at} in {place:?}");
+        }
+    }
+}
+
+/// The last versions of Next write records without the contents of the files.
+#[test]
+fn a_cut_export_of_an_older_next_is_settled_too() {
+    for at in Cut::POINTS {
+        for place in RECORDS {
+            let pair = Pair::filled();
+            let before = files(&pair.next);
+            let store = pair.next.join(place);
+            let cut = Cut::new(pair.base.join("out"), &store, at);
+            cut.forget_contents(&store);
+            assert!(pair.run().unwrap(), "{at} in {place:?}");
+            assert_eq!(cut.files(), cut.settled_without_contents(), "{at}");
+            pair.assert_moved(&before);
+        }
+    }
+}
+
+/// The record goes with the folder that is set aside. The user is told where that is, and every
+/// start tries again.
+#[test]
+fn a_cut_export_of_next_waits_for_its_drive_in_the_folder_that_is_set_aside() {
+    for at in Cut::POINTS {
+        for place in RECORDS {
+            let pair = Pair::filled();
+            let store = pair.next.join(place);
+            let cut = Cut::new(pair.base.join("out"), &store, at);
+            cut.unplug();
+            let mut exports = Recovered::default();
+            let notice = pair.run_exports(space::available, &mut exports).unwrap();
+            let aside = pair.asides()[0].clone();
+            assert_eq!(notice, Some(Notice::Moved(vec![aside.clone()])), "{at}");
+            acknowledge(&pair.profile);
+            assert_eq!(exports.problems.len(), 1, "{at}");
+            let strings = crate::shell::catalog::Strings::default();
+            assert_eq!(exports.notices(&strings).len(), 1);
+            exports.told();
+            assert!(!pair.next.exists());
+            let left = match place {
+                "" => "export-recovery",
+                _ => "document-store/export-recovery",
+            };
+            assert_eq!(pair.records()[0]["left"], json!([left]));
+            let store = aside.join(place);
+            for _ in 0..2 {
+                let mut exports = Recovered::default();
+                let notice = pair.run_exports(space::available, &mut exports).unwrap();
+                assert_eq!(notice, None);
+                assert_eq!(exports.problems.len(), 1, "{at}");
+                // Told already, although the record has another place now.
+                assert!(exports.notices(&strings).is_empty());
+                assert!(Cut::record(&store).unwrap().is_file());
+            }
+            cut.plug();
+            for told in [1, 0] {
+                let mut exports = Recovered::default();
+                pair.run_exports(space::available, &mut exports).unwrap();
+                assert_eq!(exports.notices(&strings).len(), told, "{at}");
+                assert!(exports.problems.is_empty(), "{:?}", exports.problems);
+                assert_eq!(cut.files(), cut.settled(), "{at} in {place:?}");
+                assert_eq!(Cut::record(&store), None);
+            }
+        }
+    }
+}
+
+/// As a file that another program holds open does.
+#[test]
+fn an_export_that_fails_to_settle_does_not_hold_the_work_back() {
+    let pair = Pair::filled();
+    let store = pair.next.join("document-store");
+    let cut = Cut::new(pair.base.join("out"), &store, "export-installed");
+    hooks::on("export-restore", || {
+        Err(io::ErrorKind::PermissionDenied.into())
+    });
+    let mut exports = Recovered::default();
+    let notice = pair.run_exports(space::available, &mut exports).unwrap();
+    hooks::clear();
+    assert!(matches!(notice, Some(Notice::Moved(_))), "{notice:?}");
+    assert_eq!(exports.problems.len(), 1);
+    assert_ne!(cut.files(), cut.settled());
+    pair.run().unwrap();
+    assert_eq!(cut.files(), cut.settled());
+}
+
+/// The record of a kept original is gone with the settling, so it is told although nothing moved.
+#[test]
+fn a_kept_original_of_next_is_told_also_when_the_import_fails() {
+    let pair = Pair::filled();
+    let store = pair.next.join("document-store");
+    let out = pair.base.join("out");
+    Cut::new(out.clone(), &store, "export-installed");
+    fs::write(out.join("other"), b"third party").unwrap();
+    fs::rename(out.join("other"), out.join("old.tif")).unwrap();
+    hooks::on("next-files", || Err(io::ErrorKind::StorageFull.into()));
+    let mut exports = Recovered::default();
+    pair.run_exports(space::available, &mut exports)
+        .unwrap_err();
+    hooks::clear();
+    assert_eq!(exports.kept.len(), 1);
+    assert_eq!(fs::read(&exports.kept[0].copy).unwrap(), b"old");
+    assert_eq!(fs::read(out.join("old.tif")).unwrap(), b"third party");
+    let mut exports = Recovered::default();
+    pair.run_exports(space::available, &mut exports).unwrap();
+    assert!(exports.kept.is_empty() && exports.problems.is_empty());
+}
+
+#[test]
+fn a_cut_export_waits_while_next_runs() {
+    for at in Cut::POINTS {
+        let pair = Pair::filled();
+        let store = pair.next.join("document-store");
+        let cut = Cut::new(pair.base.join("out"), &store, at);
+        let lock = File::create(pair.next.join("native-instance.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let (before, exported) = (files(&pair.next), cut.files());
+        let mut exports = Recovered::default();
+        let notice = pair.run_exports(space::available, &mut exports).unwrap();
+        assert_eq!(notice, Some(Notice::Later));
+        assert!(exports.kept.is_empty() && exports.problems.is_empty());
+        assert_eq!((files(&pair.next), cut.files()), (before, exported), "{at}");
+        drop(lock);
+        assert!(pair.run().unwrap());
+        assert_eq!(cut.files(), cut.settled(), "{at}");
+    }
+}
+
+/// The record that a backup brings back is of an export that was settled long ago.
+#[test]
+fn a_backup_of_next_with_a_cut_export_brings_nothing_twice() {
+    for at in Cut::POINTS {
+        let pair = Pair::filled();
+        let store = pair.next.join("document-store");
+        let cut = Cut::new(pair.base.join("out"), &store, at);
+        let backup = pair.base.join("backup");
+        copy_tree(&pair.next, &backup);
+        assert!(pair.run().unwrap());
+        let work = work_in(&pair.root);
+        copy_tree(&backup, &pair.next);
+        assert!(!pair.run().unwrap(), "{at}");
+        assert_eq!(work_in(&pair.root), work, "{at}");
+        assert_eq!(cut.files(), cut.settled(), "{at}");
+    }
 }
 
 #[test]
@@ -1191,6 +1469,12 @@ fn a_document_that_lost_its_manifest_was_not_closed_by_the_user() {
     let book = pair.root.join("documents/book");
     fs::remove_file(book.join("manifest.json")).unwrap();
     let store = Store::open(&pair.root).unwrap();
+    // What is left of it can be work, until a folder is all there is.
+    DocumentDirectory::remove_leftover(&store, "book").unwrap();
+    assert!(book.join("r2.pdf").is_file());
+    for name in fsio::list(&book).unwrap() {
+        fs::remove_file(book.join(name)).unwrap();
+    }
     DocumentDirectory::remove_leftover(&store, "book").unwrap();
     assert!(!book.exists());
     copy_tree(&backup, &pair.next);
@@ -1556,10 +1840,15 @@ fn a_draft_opens_on_no_whiteboard_of_another_size_or_date() {
     let date = fs::metadata(&board).unwrap().modified().unwrap();
     put(&board, DRAWN, date);
     assert!(pair.refused().is_empty());
+    assert_eq!(pair.recover_board(), Ok(()));
+    let stored = work_in(&pair.root);
     put(&board, DRAWN, date - Duration::from_secs(2));
     assert_eq!(pair.refused(), ["board"]);
+    assert_eq!(pair.recover_board(), Err(Unrecovered::OtherPages));
     put(&board, b"%PDF-1.7 drawn by hand, and more", date);
     assert_eq!(pair.refused(), ["board"]);
+    assert_eq!(pair.recover_board(), Err(Unrecovered::OtherPages));
+    assert_eq!(work_in(&pair.root), stored);
 }
 
 /// Recovery compares the identity of a large file with the journal, and a copy has another one.
@@ -2004,7 +2293,9 @@ fn behind_a_link_the_work_of_both_apps_opens_from_one_store() {
         let before = files(&pair.next);
         let mut chosen =
             Chosen::find_in(&pair.profile, Some(spelled.clone()), &pair.state).unwrap();
-        let notice = run_in(&pair.next, &pair.profile, &mut chosen, space::available).unwrap();
+        let mut exports = Recovered::default();
+        let free = space::available;
+        let notice = run_in(&pair.next, &pair.profile, &mut chosen, free, &mut exports).unwrap();
         assert!(matches!(notice, Some(Notice::Moved(_))), "{notice:?}");
         acknowledge(&pair.profile);
         pair.assert_moved(&before);

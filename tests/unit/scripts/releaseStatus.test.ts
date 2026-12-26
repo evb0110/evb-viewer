@@ -19,6 +19,11 @@ const assets = [
     `EVB-Viewer-${version}-win-arm64-provenance.json`,
     'SHA256SUMS',
 ];
+const checksums = (names: string[]) =>
+    names
+        .filter((name) => name !== 'SHA256SUMS')
+        .map((name) => `${'a'.repeat(64)}  ${name}`)
+        .join('\n');
 const servedMirror = async ({ tag }: { tag: string }) => ({
     publicRoute: true,
     tag,
@@ -28,9 +33,11 @@ const deps = (
     isDraft = false,
     {
         conclusion = 'success',
+        recorded = releaseAssets,
         verifyMirrorObjectsFn = servedMirror,
     }: {
         conclusion?: string;
+        recorded?: string[];
         verifyMirrorObjectsFn?: (options: { tag: string }) => Promise<{
             publicRoute: boolean;
             tag: string;
@@ -38,13 +45,15 @@ const deps = (
     } = {},
 ) => ({
     env: {},
-    runCommand: () =>
-        JSON.stringify({
-            assets: releaseAssets.map((name) => ({ name })),
-            isDraft,
-            publishedAt: null,
-            tagName: 'v1.2.3',
-        }),
+    runCommand: (_command: string, args: string[]) =>
+        args[1] === 'download'
+            ? checksums(recorded)
+            : JSON.stringify({
+                  assets: releaseAssets.map((name) => ({ name })),
+                  isDraft,
+                  publishedAt: null,
+                  tagName: 'v1.2.3',
+              }),
     listWorkflowRunsFn: () => [
         {
             displayTitle: 'Release v1.2.30',
@@ -72,6 +81,35 @@ describe('release status', () => {
         expect(status.workflow?.url, 'the run of this exact tag, not of v1.2.30').toBe('https://example.test/run');
     });
 
+    it('accepts the native app, which has no Windows provenance files', async () => {
+        const native = [...assets.filter((name) => !name.endsWith('-provenance.json')), 'evb-viewer-native.json'];
+        expect((await summarizeReleaseStatus('v1.2.3', deps(native))).complete).toBe(true);
+        const half = assets.filter((name) => !name.endsWith('win-x64-provenance.json'));
+        expect((await summarizeReleaseStatus('v1.2.3', deps(half))).missing).toEqual([`EVB-Viewer-${version}-win-x64-provenance.json`]);
+    });
+
+    it('misses an Android package that the release was built with, although every file of it is gone', async () => {
+        const android = Object.values(androidAssetNames('v1.2.3'));
+        const built = [...assets, ...android];
+        expect((await summarizeReleaseStatus('v1.2.3', deps(built))).complete).toBe(true);
+        let requireAndroid: boolean | undefined;
+        const status = await summarizeReleaseStatus(
+            'v1.2.3',
+            deps(assets, false, {
+                recorded: built,
+                verifyMirrorObjectsFn: async (options: { tag: string; requireAndroid?: boolean }) => {
+                    requireAndroid = options.requireAndroid;
+                    return servedMirror(options);
+                },
+            }),
+        );
+        expect(status).toMatchObject({ complete: false, state: 'blocked', missing: android });
+        expect(requireAndroid).toBe(true);
+        const optional = `EVB-Viewer-${version}-x64-setup.exe.blockmap`;
+        const lost = await summarizeReleaseStatus('v1.2.3', deps(assets, false, { recorded: [...assets, optional] }));
+        expect(lost.missing).toEqual([optional]);
+    });
+
     it('requires a published nightly, stable latest, exact workflow and complete signed Android set', async () => {
         const tag = 'v1.2.4-nightly.20261215.5';
         const desktop = assets.map((name) => name.replace(version, tag.slice(1)));
@@ -87,6 +125,9 @@ describe('release status', () => {
                 if (args[0] === 'variable') {
                     expect(args).toEqual(['variable', 'get', 'EVB_ANDROID_TRUSTED_OTA_KEYS']);
                     return 'shared-keys\n';
+                }
+                if (args[1] === 'download') {
+                    return checksums(files);
                 }
                 return JSON.stringify(args[0] === 'api' ? latest : { ...release, assets: files.map((name) => ({ name })) });
             },
@@ -188,15 +229,7 @@ describe('release status', () => {
                 MIRROR_S3_ACCESS_KEY_ID: 'fixture',
                 MIRROR_S3_SECRET_KEY: 'fixture',
             },
-            runCommand: (command: string) =>
-                JSON.stringify(
-                    command === 'aws'
-                        ? { release: { tag: 'v1.2.3' } }
-                        : {
-                              assets: assets.map((name) => ({ name })),
-                              isDraft: false,
-                          },
-                ),
+            runCommand: deps(assets).runCommand,
         });
         expect(status.missing).toEqual([]);
         expect(status.complete).toBe(false);
@@ -208,7 +241,8 @@ describe('release status', () => {
         const status = await summarizeReleaseStatus('v1.2.3', {
             ...base,
             env: { EVB_ANDROID_SIGNING_CERT_SHA256: 'local-cert' },
-            runCommand: (_command: string, args: string[]) => (args[0] === 'variable' ? `repo-${args[2]}\n` : base.runCommand()),
+            runCommand: (_command: string, args: string[]) =>
+                args[0] === 'variable' ? `repo-${args[2]}\n` : base.runCommand(_command, args),
             verifyMirrorObjectsFn: async (options: { tag: string; env?: Record<string, string | undefined> }) => {
                 mirrorEnv = options.env ?? {};
                 return servedMirror(options);
