@@ -5435,7 +5435,7 @@ fn new_annotations_survive_a_partial_inventory() {
     pdf_with_third_page_notes(&source, &list, "");
     let original = fs::read(&source).unwrap();
     let read = || {
-        let (entities, inventory, metadata) = super::kinds::read_inventory(
+        let (entities, _, inventory, metadata) = super::kinds::read_inventory(
             &source,
             3,
             1,
