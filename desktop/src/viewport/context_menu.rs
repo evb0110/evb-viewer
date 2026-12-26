@@ -322,7 +322,7 @@ impl Viewer {
                 color: annotation_color(&entity).map(Into::into),
             });
             let is_image = entity.kind == Kind::PlacedImage;
-            let read_only = entity.fields.get("readOnly") == Some(&Value::Bool(true));
+            let read_only = super::styles::read_only_notice(&entity);
             if !is_image && NoteDraft::editing(&entity).is_some() {
                 entries.push(
                     ui::MenuItem::new(
@@ -348,7 +348,7 @@ impl Viewer {
                     .into(),
                 );
             }
-            if editable && !read_only && annotation_supports_color(&entity) {
+            if editable && read_only.is_none() && annotation_supports_color(&entity) {
                 let current = annotation_color(&entity);
                 let swatches = ANNOTATION_COLOR_SWATCHES
                     .iter()
@@ -370,13 +370,8 @@ impl Viewer {
                     swatches,
                 });
             }
-            if read_only {
-                entries.push(ui::MenuEntry::Label(
-                    strings
-                        .text("annotations.readOnlyBorderStyle")
-                        .to_owned()
-                        .into(),
-                ));
+            if let Some(key) = read_only {
+                entries.push(ui::MenuEntry::Label(strings.text(key).to_owned().into()));
             } else if editable {
                 entries.push(
                     ui::MenuItem::new(
@@ -554,11 +549,13 @@ impl Viewer {
         if self
             .editor
             .sticky_draft()
-            .is_none_or(|draft| draft.id() != id)
+            .is_some_and(|draft| draft.id() == id)
         {
+            self.recolor_sticky_draft(color, cx);
+        } else {
             self.editor.select(Some(id.to_owned()));
+            self.recolor_selection(color, cx);
         }
-        self.pick_color(color, cx);
         let now = match self.editor.sticky_draft() {
             Some(draft) if draft.id() == id => annotation_color(draft.annotation()),
             _ => self.annotation(id).and_then(annotation_color),

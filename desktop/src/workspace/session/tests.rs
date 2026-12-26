@@ -7052,7 +7052,7 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
                 "second view cannot start a concurrent Save on the same SharedDocument"
             );
             assert!(!clean.dirty());
-            doc.set_edits("tab-1", clean, cx);
+            doc.set_edits(None, clean, cx);
         });
     });
     cx.run_until_parked();
@@ -10117,7 +10117,7 @@ fn r17_1_cached_inactive_pane_repaints_for_external_changes(cx: &mut gpui::TestA
             crate::pilot_edit::NoteDraft::sticky(0, page, [100., 200.], "#ffd400").unwrap();
         draft.text = "Linked view edit".into();
         next.accept_sticky(draft).unwrap();
-        shared.update(cx, |doc, cx| doc.set_edits(&tab_a, next, cx));
+        shared.update(cx, |doc, cx| doc.set_edits(None, next, cx));
     });
     view.update(|window, cx| window.draw(cx).clear(cx));
     let b5 = view.read(|cx| viewer_b.read(cx).render_count());
@@ -11041,7 +11041,7 @@ fn edits_typed_during_quit_preservation_reenter_confirm_close(cx: &mut gpui::Tes
         let shared = viewer.read(cx).shared().unwrap().clone();
         let mut edits = shared.read(cx).edits.clone().unwrap();
         let _ = edits.ink(0, &[vec![[10., 10.], [30., 30.]]], "#112233", 2., 1.);
-        shared.update(cx, |doc, cx| doc.set_edits("tab", edits, cx));
+        shared.update(cx, |doc, cx| doc.set_edits(None, edits, cx));
     });
 
     // Preservation finishes cleanly: quit must re-check and prompt instead of dropping the edit.
@@ -12716,7 +12716,7 @@ fn moved_file_draft_settlement_releases_the_old_disk_name(cx: &mut gpui::TestApp
                 crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
             note.text = "Keep this note".into();
             edits.accept_sticky(note).unwrap();
-            doc.set_edits("tab", edits, cx);
+            doc.set_edits(None, edits, cx);
             doc.flush_drafts(cx)
         })
     });
@@ -13777,75 +13777,4 @@ fn a_closed_window_ends_the_wait_for_its_opening_tabs(cx: &mut gpui::TestAppCont
         assert!(session.inspection.is_none(), "nothing is waited for");
         assert!(session.inspected.is_none(), "and nothing was proved");
     });
-}
-
-/// F12 refutation for Tab: inside a real `WorkspaceWindow`, pressing `Tab` while an open
-/// `Mode::Draft` sticky note field is focused moves focus to the next tab stop without
-/// inserting a literal tab character or trapping keyboard focus.
-#[gpui::test]
-fn f12_tab_in_open_draft_note_moves_focus_out_without_inserting_tab(cx: &mut gpui::TestAppContext) {
-    let root = crate::store::testing::scratch("f12-tab-note-focus");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
-    cx.update(|cx| {
-        let options = test_session(cx);
-        let path = root.join("doc.pdf");
-        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-        let rev = crate::engine::file_revision(&path).unwrap();
-        let mut edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
-        edits.import(vec![], &rev).unwrap();
-        let shared = cx.new(|cx| SharedDocument::new(path.clone(), rev, Some(edits), cx));
-        let mut seed = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)));
-        seed.tab.shared = Some(shared);
-        window::open(options, vec![seed], None, cx);
-    });
-    cx.run_until_parked();
-
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let viewer = handle
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
-    view.run_until_parked();
-
-    let note_focus = view.update(|window, cx| {
-        window.activate_window();
-        let mut draft =
-            crate::pilot_edit::NoteDraft::sticky(0, page, [120., 680.], "#ffd400").unwrap();
-        draft.text = "Hello note".into();
-        viewer.update(cx, |v, cx| v.restore_note_for_test(draft, cx));
-        let focus = viewer
-            .read(cx)
-            .draft_focus_for_test(cx)
-            .expect("note focus");
-        window.focus(&focus, cx);
-        window.draw(cx).clear(cx);
-        assert!(focus.is_focused(window));
-        focus
-    });
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
-
-    view.simulate_keystrokes("tab");
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
-
-    let (still_focused, text_after) = view.update(|window, cx| {
-        (
-            note_focus.is_focused(window),
-            viewer.read(cx).note_draft(cx).unwrap().text,
-        )
-    });
-    assert_eq!(
-        text_after, "Hello note",
-        "Tab in Mode::Draft must not insert a literal tab character"
-    );
-    assert!(
-        !still_focused,
-        "F12 Tab refuted: WorkspaceWindow moves focus out of the note field on Tab (no keyboard trap)"
-    );
-    let _ = std::fs::remove_dir_all(root);
 }

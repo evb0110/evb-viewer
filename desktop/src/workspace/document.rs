@@ -717,7 +717,12 @@ impl SharedDocument {
     }
 
     /// Replaces the history after a change made in one view; every view projects it.
-    pub fn set_edits(&mut self, tab: &str, mut edits: PilotEdit, cx: &mut Context<Self>) {
+    pub fn set_edits(
+        &mut self,
+        submitted_by: Option<&str>,
+        mut edits: PilotEdit,
+        cx: &mut Context<Self>,
+    ) {
         // Editing waits while a page operation runs; its result replaces the live state.
         if self.paging {
             session::log(
@@ -727,8 +732,10 @@ impl SharedDocument {
             cx.notify();
             return;
         }
-        // Commit an admitted composition and its edit in one draft write.
-        self.notes.remove(tab);
+        // Independent edits (including style changes) must checkpoint the open words too.
+        if let Some(tab) = submitted_by {
+            self.notes.remove(tab);
+        }
         // An Undo or Redo of a file entry changed the current bytes: every view reads them again.
         let changed_bytes = self.edits.as_ref().map(PilotEdit::bytes) != Some(edits.bytes());
         let changed_store = self
@@ -940,7 +947,6 @@ impl SharedDocument {
     /// Refusal leaves the view's picture draft intact.
     pub fn accept_picture(
         &mut self,
-        tab: &str,
         lease: &std::sync::Arc<()>,
         image: Annotation,
         author: Option<String>,
@@ -972,7 +978,7 @@ impl SharedDocument {
         edits.accept_image(image)?;
         // From here on the history holds it.
         self.pictures.remove(index);
-        self.set_edits(tab, edits, cx);
+        self.set_edits(None, edits, cx);
         Ok(self.edits.as_ref().expect("the edit was admitted").clone())
     }
 

@@ -3881,7 +3881,7 @@ mod tests {
                     let mut after = NoteDraft::sticky(0, page, [80.0, 120.0], "#4da6ff").unwrap();
                     after.text = "After Run".into();
                     edits.accept_sticky(after).unwrap();
-                    doc.set_edits("tab-1", edits, cx);
+                    doc.set_edits(None, edits, cx);
                     assert_eq!(doc.generation, gen_before);
                     gen_before
                 })

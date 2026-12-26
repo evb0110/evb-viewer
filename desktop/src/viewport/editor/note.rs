@@ -201,7 +201,11 @@ impl Editor {
 
 impl Viewer {
     /// Recolours the open sticky note draft live (header, pin, and saved entity if existing).
-    pub(super) fn recolor_sticky_draft(&mut self, color: &str, cx: &mut Context<Self>) {
+    pub(in crate::viewport) fn recolor_sticky_draft(
+        &mut self,
+        color: &str,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor.busy() {
             return;
         }
@@ -430,17 +434,12 @@ impl Viewer {
         if self.editor.busy() {
             return;
         }
-        let Some(draft) = &self.editor.draft else {
+        let Some(note) = self.editor.note_draft(cx) else {
             return;
         };
-        if draft.note.markup_comment() {
-            let has_typed_text =
-                self.has_unsaved_note(cx) && !draft.field.read(cx).text().is_empty();
-            if has_typed_text {
+        if note.markup_comment() {
+            if note.has_local_changes() && !note.text.is_empty() {
                 self.keep_note_open_then(window, cx, |viewer, window, cx| {
-                    if let Some(draft) = &mut viewer.editor.draft {
-                        draft.session_undo_key = None;
-                    }
                     viewer.finish_note(super::FinishNote::DeleteComment, window, cx);
                 });
             } else {
@@ -448,7 +447,18 @@ impl Viewer {
             }
             return;
         }
-        let id = draft.note.id().to_owned();
+        if !note.is_existing() && !note.has_local_changes() {
+            self.cancel_note(window, cx);
+            return;
+        }
+        // Deleted sticky notes still carry their contents through recovery and Undo.
+        if note.too_long_for_recovery() {
+            self.editor
+                .feedback_key("errors.workspace.recoveryNoteTooLong");
+            cx.notify();
+            return;
+        }
+        let id = note.id().to_owned();
         self.after_note(window, cx, move |viewer, _, cx| {
             viewer.editor.select(Some(id));
             viewer.delete_annotation(cx);
@@ -1221,7 +1231,7 @@ mod tests {
                     .insert("readOnly".into(), serde_json::Value::Bool(true));
                 viewer.open_draft(Ok(NoteDraft::editing(&ro).unwrap()), window, cx);
                 let controls = viewer.style_controls(cx).unwrap();
-                assert!(controls.read_only);
+                assert_eq!(controls.read_only, Some("errors.annotation.lockedNote"));
                 assert!(!controls.has_color);
                 viewer.pick_color("#16a34a", cx);
                 assert_eq!(viewer.current_color(cx), Some("#2563eb"));
@@ -2392,144 +2402,6 @@ mod tests {
             (f32::from(reopened.origin.x - dragged.origin.x)).abs() <= 2.0
                 && (f32::from(reopened.origin.y - dragged.origin.y)).abs() <= 2.0,
             "reopened note must keep its dragged position: dragged={dragged:?} reopened={reopened:?}"
-        );
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    /// F12 proof: verifies vertical wheel scroll over both a short and an overflowing
-    /// `Mode::Draft` sticky note card compared against the scrollable PDF page beside it.
-    #[gpui::test]
-    fn f12_draft_note_wheel_scroll_is_dead_zone_for_short_and_overflowing_notes(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (dir, view, cx) = editable_tab("f12-wheel", cx);
-        cx.simulate_resize(size(px(1200.), px(600.)));
-
-        // Open a short sticky note on a zoomed page so the page itself is scrollable.
-        cx.update(|window, cx| {
-            window.activate_window();
-            view.update(cx, |viewer, cx| {
-                viewer.tab.sidebar = None;
-                viewer.zoom = crate::viewport::Zoom::Manual(2.0);
-                let page = viewer.document.as_ref().unwrap().pages[0];
-                let mut draft = NoteDraft::sticky(0, page, [120., 680.], "#f59e0b").unwrap();
-                draft.text = "Short note".into();
-                viewer.open_draft(Ok(draft), window, cx);
-            });
-            window.draw(cx).clear(cx);
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-
-        let card = cx.debug_bounds("note-window").unwrap();
-        let outside = cx.read(|cx| {
-            let area = view.read(cx).page_hitbox.as_ref().unwrap().bounds;
-            let candidate = area.origin + point(px(24.), px(24.));
-            if card.contains(&candidate) {
-                area.bottom_right() - point(px(24.), px(24.))
-            } else {
-                candidate
-            }
-        });
-        assert!(!card.contains(&outside));
-
-        // Positive control: wheel outside the note card scrolls the PDF page.
-        let before_outside = cx.read(|cx| view.read(cx).scroll.top);
-        cx.simulate_event(gpui::ScrollEvent {
-            position: outside,
-            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-120.))),
-            touch_phase: gpui::TouchPhase::Moved,
-            ..Default::default()
-        });
-        cx.run_until_parked();
-        let after_outside = cx.read(|cx| view.read(cx).scroll.top);
-        assert!(
-            after_outside > before_outside,
-            "positive control: wheel over the PDF page beside the note must scroll: before={before_outside} after={after_outside}"
-        );
-
-        // Reset page scroll and wheel over the short note card.
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.scroll.top = 0.0;
-                cx.notify();
-            });
-            window.draw(cx).clear(cx);
-        });
-        cx.run_until_parked();
-        let short_center = cx.debug_bounds("note-window").unwrap().center();
-        cx.simulate_event(gpui::ScrollEvent {
-            position: short_center,
-            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-120.))),
-            touch_phase: gpui::TouchPhase::Moved,
-            ..Default::default()
-        });
-        cx.run_until_parked();
-        let after_short = cx.read(|cx| view.read(cx).scroll.top);
-        assert_eq!(
-            after_short, 0.0,
-            "F12 proven: note-window's .occlude() blocks ancestor area.on_scroll, making a short note a scroll dead zone"
-        );
-
-        // Replace text with 40 lines (overflowing the card), caret at top (first_line == 0).
-        let long_text = (0..40)
-            .map(|i| format!("Line {i}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.scroll.top = 0.0;
-                let field = viewer.editor.draft.as_ref().unwrap().field.clone();
-                field.update(cx, |f, cx| {
-                    f.set_text(&long_text, window, cx);
-                    f.select_range_for_test(0, 0, window, cx);
-                });
-                cx.notify();
-            });
-            window.draw(cx).clear(cx);
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-
-        let long_center = cx.debug_bounds("note-window").unwrap().center();
-        let before_long_line = cx.read(|cx| {
-            view.read(cx)
-                .editor
-                .draft
-                .as_ref()
-                .unwrap()
-                .field
-                .read(cx)
-                .first_line_for_test()
-        });
-        assert_eq!(before_long_line, 0);
-        cx.simulate_event(gpui::ScrollEvent {
-            position: long_center,
-            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-120.))),
-            touch_phase: gpui::TouchPhase::Moved,
-            ..Default::default()
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-
-        let after_long_page = cx.read(|cx| view.read(cx).scroll.top);
-        let after_long_line = cx.read(|cx| {
-            view.read(cx)
-                .editor
-                .draft
-                .as_ref()
-                .unwrap()
-                .field
-                .read(cx)
-                .first_line_for_test()
-        });
-        assert_eq!(
-            after_long_line, 0,
-            "F12 proven: Field(Mode::Draft) has no wheel scroll handler, so overflowing note text does not scroll"
-        );
-        assert_eq!(
-            after_long_page, 0.0,
-            "F12 proven: overflowing note also blocks page scroll via .occlude()"
         );
         let _ = fs::remove_dir_all(dir);
     }

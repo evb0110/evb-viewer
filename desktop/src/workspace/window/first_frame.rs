@@ -630,11 +630,11 @@ fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
                 let mut note = NoteDraft::sticky(0, PAGE, [100., 200.], "#ffd400").unwrap();
                 note.text = "Note".into();
                 next.accept_sticky(note).unwrap();
-                shared.update(cx, |document, cx| document.set_edits(&pdf, next, cx));
+                shared.update(cx, |document, cx| document.set_edits(None, next, cx));
             })
         });
         rig.view
-            .update(|_, cx| shared.update(cx, |document, cx| document.set_edits(&pdf, clean, cx)));
+            .update(|_, cx| shared.update(cx, |document, cx| document.set_edits(None, clean, cx)));
     }
 
     rig.finish();

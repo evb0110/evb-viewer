@@ -1119,6 +1119,10 @@ impl NoteDraft {
         self.recovered
     }
 
+    pub(crate) fn too_long_for_recovery(&self) -> bool {
+        recovery::is_too_long(self)
+    }
+
     pub(crate) fn is_existing(&self) -> bool {
         self.existing
     }

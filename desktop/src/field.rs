@@ -374,6 +374,14 @@ impl Field {
         self.set_caret(self.text.len(), Affinity::Downstream, true, window, cx);
     }
 
+    /// Rebuilding from the text alone would discard some of the reader's editing state.
+    pub(crate) fn needs_live_editor(&self) -> bool {
+        self.is_composing()
+            || !self.undo.is_empty()
+            || !self.redo.is_empty()
+            || self.caret() != (self.text.len(), self.text.len())
+    }
+
     /// The committed text, none while a composition is open.
     pub fn entry(&self) -> Option<&str> {
         if self.composition.is_some() {
@@ -459,11 +467,6 @@ impl Field {
     #[cfg(test)]
     pub(crate) fn paragraph_metrics(&self) -> (bool, usize, f32, f32) {
         (self.bare, self.head, self.font_size, self.line_height)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn first_line_for_test(&self) -> usize {
-        self.first_line
     }
 
     /// A FreeText field occupies the content area inside the PDF label.
@@ -4093,69 +4096,5 @@ mod tests {
         visual.update(|_, cx| {
             assert_eq!(field.read(cx).text(), "keep");
         });
-    }
-
-    /// F10 proof/refutation: `set_note_width` / `set_label_layout` called every frame does NOT
-    /// clear `field.layout`, whereas `FieldElement::prepaint` unconditionally re-shapes text on
-    /// every unchanged paint frame (`!Rc::ptr_eq`).
-    #[gpui::test]
-    fn f10_set_label_layout_keeps_cached_layout_while_prepaint_reshapes_every_frame(
-        cx: &mut TestAppContext,
-    ) {
-        let (field, visual) = cx.add_window_view(|_, cx| {
-            Field::note(
-                "Line one\nLine two\nLine three",
-                "Sticky note".to_owned(),
-                cx,
-            )
-        });
-        let content = gpui::size(px(300.), px(120.));
-        let ink = gpui::black();
-
-        let layout_1 = visual.update(|window, cx| {
-            field.update(cx, |f, _| {
-                f.set_note_width(px(348.));
-                f.set_label_layout(content, 16.32, ink);
-            });
-            window.draw(cx).clear(cx);
-            field
-                .read(cx)
-                .layout
-                .as_ref()
-                .expect("laid out on frame 1")
-                .clone()
-        });
-
-        // Calling set_note_width + set_label_layout again with unchanged args keeps field.layout.
-        visual.update(|_, cx| {
-            field.update(cx, |f, _| {
-                f.set_note_width(px(348.));
-                f.set_label_layout(content, 16.32, ink);
-            });
-            let after_set = field
-                .read(cx)
-                .layout
-                .as_ref()
-                .expect("set_label_layout does not clear cached layout");
-            assert!(
-                Rc::ptr_eq(&layout_1, after_set),
-                "set_label_layout itself leaves field.layout intact"
-            );
-        });
-
-        // Drawing an identical second frame still allocates a brand-new shaped Layout in prepaint.
-        let layout_2 = visual.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            field
-                .read(cx)
-                .layout
-                .as_ref()
-                .expect("laid out on frame 2")
-                .clone()
-        });
-        assert!(
-            !Rc::ptr_eq(&layout_1, &layout_2),
-            "FieldElement::prepaint unconditionally re-shapes unchanged text on every frame"
-        );
     }
 }

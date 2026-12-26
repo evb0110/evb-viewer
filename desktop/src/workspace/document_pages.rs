@@ -867,7 +867,7 @@ mod draft_receipts {
                         match edits.begin_step(direction, false).unwrap() {
                             Step::Done(changed) => {
                                 assert!(changed);
-                                doc.set_edits("left", edits, cx);
+                                doc.set_edits(None, edits, cx);
                             }
                             Step::File(ticket) => doc.run_step(*ticket, cx).unwrap().detach(),
                         }
@@ -956,7 +956,7 @@ mod draft_receipts {
             .adopt_ocr(&basis, &doc.revision, &candidate, &notes, &|| false)
             .unwrap();
         edits.apply_pages_for_test(PageMap::delete(2, &[1]).unwrap(), Vec::new());
-        doc.set_edits("left", edits, cx);
+        doc.set_edits(None, edits, cx);
     }
 
     /// The change itself starts a write of the drafts, and the Assistant's mark comes while it runs. The
@@ -1257,7 +1257,7 @@ mod draft_receipts {
             .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
             .unwrap();
         edits.ocr_adopted(adopted);
-        cx.update(|cx| shared.update(cx, |doc, cx| doc.set_edits("tab", edits, cx)));
+        cx.update(|cx| shared.update(cx, |doc, cx| doc.set_edits(None, edits, cx)));
         let committed = cx.read(|cx| shared.read(cx).view_path());
         let generation = cx.read(|cx| shared.read(cx).generation);
         assert_eq!(std::fs::read(&committed).unwrap(), bytes);

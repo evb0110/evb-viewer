@@ -698,13 +698,13 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if controls.read_only {
+        if let Some(key) = controls.read_only {
             self.retain_style_numbers(&[]);
             return div()
                 .debug_selector(|| "annotation-read-only-notice".into())
                 .text_xs()
                 .text_color(theme.muted)
-                .child(labels.text("annotations.readOnlyBorderStyle").to_owned())
+                .child(labels.text(key).to_owned())
                 .into_any_element();
         }
         let active_number_fields: Vec<&'static str> = controls
@@ -1935,7 +1935,7 @@ mod tests {
                 viewer.editor.select(Some(rect_id.clone()));
                 let controls = viewer.style_controls(cx).expect("rectangle controls");
                 assert_eq!(controls.target, Target::Selected);
-                assert!(!controls.read_only);
+                assert!(controls.read_only.is_none());
                 assert!(controls.has_color);
                 assert_eq!(controls.steppers.len(), 2);
                 assert!(controls.fill.is_some());

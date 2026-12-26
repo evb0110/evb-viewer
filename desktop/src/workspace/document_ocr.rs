@@ -543,7 +543,7 @@ mod tests {
                     "OCR file entry must undo"
                 );
                 assert!(edits.same_page_order());
-                doc.set_edits("tab-1", edits, cx);
+                doc.set_edits(None, edits, cx);
 
                 assert!(
                     doc.review.correction(&p1).is_some(),
@@ -723,7 +723,7 @@ mod tests {
                 document.update(cx, |document, cx| {
                     let mut edits = document.edits.clone().unwrap();
                     assert!(edits.step(direction, false).unwrap());
-                    document.set_edits("tab-1", edits, cx);
+                    document.set_edits(None, edits, cx);
                     document.offers_ocr()
                 })
             })

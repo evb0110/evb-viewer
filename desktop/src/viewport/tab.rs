@@ -716,7 +716,7 @@ impl Viewer {
     /// Whether this tab must stay warm and cannot be released to cold (W22).
     pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
         self.unsaved(cx)
-            || self.editor.editing_label().is_some()
+            || self.editor.needs_live_field(cx)
             || matches!(self.status, Status::Opening)
             || self.tab.reopening
             || self.exporting()
@@ -915,11 +915,6 @@ impl Viewer {
         self.editor.restore_note(note, cx);
         self.sync_note(cx);
         cx.notify();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn draft_focus_for_test(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
-        self.editor.draft_focus(cx)
     }
 
     pub fn note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
@@ -3538,7 +3533,6 @@ pub(super) mod tests {
         let mut options = test_options();
         options.log = Some(log_path.clone());
         cx.update(|cx| {
-            crate::field::install(cx);
             cx.set_global(Settings::load(None));
             crate::application::install_test_workspace(cx);
             session::install(
@@ -3718,7 +3712,6 @@ pub(super) mod tests {
         let mut options = test_options();
         options.log = Some(log.clone());
         cx.update(|cx| {
-            crate::field::install(cx);
             cx.set_global(Settings::load(None));
             crate::application::install_test_workspace(cx);
             session::install(
@@ -4869,7 +4862,6 @@ pub(super) mod tests {
         fs::write(&file, b"%PDF-1.4\n%%EOF\n").unwrap();
         let options = test_options();
         cx.update(|cx| {
-            crate::field::install(cx);
             cx.set_global(Settings::load(None));
             crate::application::install_test_workspace(cx);
             session::install(
@@ -4984,7 +4976,6 @@ pub(super) mod tests {
 
         let options = test_options();
         cx.update(|cx| {
-            crate::field::install(cx);
             cx.set_global(Settings::load(None));
             crate::application::install_test_workspace(cx);
             session::install(

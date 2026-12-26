@@ -209,7 +209,7 @@ mod tests {
                 older
                     .ink(0, &[vec![[0.5, 0.5], [0.6, 0.7]]], "#0000ff", 3., 1.)
                     .unwrap();
-                shared.set_edits("other-view", older, cx);
+                shared.set_edits(None, older, cx);
                 shared.finish_save(ticket.run(), cx).unwrap();
                 assert!(!shared.save_failed());
                 assert!(shared.dirty(), "the later line still waits for a Save");
