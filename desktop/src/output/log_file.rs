@@ -47,16 +47,18 @@ impl LogFile {
         .map_err(|error| Failure::from(error).report(strings).diagnostic_text())
     }
 
-    /// Writes the log as it is now, unless another file has taken the place since.
-    pub fn save(
+    /// Writes the log for `period` as it is now, unless another file has taken the place since.
+    pub(crate) fn save(
         self,
+        period: app_log::Period,
+        now: jiff::Timestamp,
         language: &str,
         graphics: &str,
         strings: &Strings,
     ) -> Result<PathBuf, String> {
         let report = |failure: Failure| failure.report(strings).diagnostic_text();
-        let text =
-            app_log::take_snapshot(language, graphics).map_err(|error| report(error.into()))?;
+        let text = app_log::take_snapshot_for(period, language, graphics, now)
+            .map_err(|error| report(error.into()))?;
         self.destination
             .write(&self.records, &|| Ok(()), |file| {
                 file.write_all(text.as_bytes())

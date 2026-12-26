@@ -857,6 +857,10 @@ pub fn run(
             ahead: Default::default(),
         });
         cx.on_window_closed(move |cx, _| {
+            #[cfg(not(target_os = "macos"))]
+            if session::workspaces(cx).is_empty() && !session::quit_ended(cx) {
+                session::close_about_window(cx);
+            }
             if cx.windows().is_empty() && !session::quit_ended(cx) {
                 if should_quit_when_last_window_closes(diagnostic, session::is_quitting(cx)) {
                     shutdown::quit(cx);

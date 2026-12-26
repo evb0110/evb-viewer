@@ -1311,7 +1311,9 @@ fn a_file_that_appears_or_changes_after_the_choice_is_not_replaced_by_the_log(
     cx.run_until_parked();
     let path = root.join("log.txt");
     let save = |cx: &mut gpui::TestAppContext| {
-        cx.update(save_log);
+        cx.update(|cx| {
+            save_log_for_period(crate::app_log::Period::All, jiff::Timestamp::now(), cx)
+        });
         cx.run_until_parked();
         cx.simulate_new_path_selection(|_| Some(path.clone()));
         cx.run_until_parked();
@@ -5824,14 +5826,31 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
     view.simulate_click(row.center(), gpui::Modifiers::none());
     view.run_until_parked();
     view.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(
-        handle
-            .update(&mut view, |w, _, cx| {
-                w.active_viewer().unwrap().read(cx).is_settings_page()
-            })
-            .unwrap(),
-        "Help > About/Acknowledgements must open Settings"
-    );
+    if cfg!(target_os = "macos") {
+        assert!(
+            handle
+                .update(&mut view, |w, _, cx| {
+                    w.active_viewer().unwrap().read(cx).is_settings_page()
+                })
+                .unwrap(),
+            "Help > Acknowledgements must open Settings on macOS"
+        );
+    } else {
+        assert!(
+            view.read(about_window).is_some(),
+            "Help > About must open the small About window on Windows and Linux"
+        );
+        assert!(
+            !handle
+                .update(&mut view, |w, _, cx| {
+                    w.active_viewer().unwrap().read(cx).is_settings_page()
+                })
+                .unwrap(),
+            "Help > About must not switch the Start tab to Settings on Windows and Linux"
+        );
+        view.update(|_, cx| close_about_window(cx));
+        view.run_until_parked();
+    }
     assert_no_menu_open("Start > Help > About/Acknowledgements", &mut view);
 
     // 2. From PDF tab: test submenu items across File, View, Pages, Annotate, Scan & OCR, Help.
@@ -13777,4 +13796,226 @@ fn a_closed_window_ends_the_wait_for_its_opening_tabs(cx: &mut gpui::TestAppCont
         assert!(session.inspection.is_none(), "nothing is waited for");
         assert!(session.inspected.is_none(), "and nothing was proved");
     });
+}
+
+#[gpui::test]
+fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::app_log::{Period, PeriodOverview, PeriodSummary};
+    let root = crate::store::testing::scratch("save-log-dialog")
+        .canonicalize()
+        .unwrap();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().store = Some(Store::open(&root.join("store")).unwrap());
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_accessibility_activation();
+    view.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
+
+    view.update(|_, cx| save_log(cx));
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert_eq!(
+        handle
+            .update(&mut view, |w, _, cx| w
+                .active_viewer()
+                .unwrap()
+                .read(cx)
+                .dialog_kind())
+            .unwrap(),
+        Some("save-log")
+    );
+    assert!(view.debug_bounds("save-log-privacy").is_some());
+    for selector in [
+        "save-log-periods-0",
+        "save-log-periods-1",
+        "save-log-periods-2",
+        "save-log-periods-3",
+    ] {
+        assert!(
+            view.debug_bounds(selector).is_some(),
+            "period card {selector} must be rendered"
+        );
+    }
+    assert!(
+        view.debug_bounds("save-log-limit-note").is_none(),
+        "non-truncated default period must not show the 20 MB limit note"
+    );
+
+    // Inject an overview where "Everything kept" exceeds 20 MB and verify the last
+    // choice switches to "Newest 20 MB" with a "From <date>" line and shows the limit note.
+    let from_ts: jiff::Timestamp = "2026-12-24T09:15:00.000Z".parse().unwrap();
+    let overview = PeriodOverview {
+        periods: [
+            PeriodSummary {
+                period: Period::Session,
+                written_bytes: 1_536,
+                total_log_bytes: 1_200,
+                truncated: false,
+                earliest: Some(from_ts),
+                written_from: Some(from_ts),
+            },
+            PeriodSummary {
+                period: Period::Last24Hours,
+                written_bytes: 24_576,
+                total_log_bytes: 24_000,
+                truncated: false,
+                earliest: Some(from_ts),
+                written_from: Some(from_ts),
+            },
+            PeriodSummary {
+                period: Period::Last7Days,
+                written_bytes: 524_288,
+                total_log_bytes: 520_000,
+                truncated: false,
+                earliest: Some(from_ts),
+                written_from: Some(from_ts),
+            },
+            PeriodSummary {
+                period: Period::All,
+                written_bytes: 20_000_000,
+                total_log_bytes: 35_000_000,
+                truncated: true,
+                earliest: Some("2026-12-01T00:00:00.000Z".parse().unwrap()),
+                written_from: Some(from_ts),
+            },
+        ],
+    };
+    handle
+        .update(&mut view, |w, _, cx| {
+            w.active_viewer()
+                .unwrap()
+                .update(cx, |v, cx| v.set_save_log_overview_for_test(overview, cx));
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Verify a11y tree reflects "Newest 20 MB" + "From ..." + size for the 4th radio button.
+    let fourth_card = view.update(|window, _| {
+        let nodes = crate::ui::a11y_nodes(window);
+        nodes
+            .values()
+            .find(|node| {
+                node["aria"]["role"] == "RadioButton" && node["aria"]["label"] == "Newest 20 MB"
+            })
+            .cloned()
+    });
+    let fourth_card = fourth_card.expect("last choice must say 'Newest 20 MB' when > 20 MB kept");
+    let desc = fourth_card["aria"]["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        desc.contains("From ") && desc.contains("MB"),
+        "4th choice description must include its date and size, got: {desc}"
+    );
+
+    // Click the 4th card to select it and verify the 20 MB limit note appears.
+    let card_bounds = view.debug_bounds("save-log-periods-3").unwrap();
+    view.simulate_click(card_bounds.center(), gpui::Modifiers::none());
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        view.debug_bounds("save-log-limit-note").is_some(),
+        "selecting a truncated period must show the 20 MB limit note"
+    );
+
+    // Click the primary Save Log button and verify the log file is written cleanly.
+    let destination = root.join("chosen-log.txt");
+    let save_button = view.debug_bounds("dialog-button-1").unwrap();
+    view.simulate_click(save_button.center(), gpui::Modifiers::none());
+    view.run_until_parked();
+    assert_eq!(
+        handle
+            .update(&mut view, |w, _, cx| w
+                .active_viewer()
+                .unwrap()
+                .read(cx)
+                .dialog_kind())
+            .unwrap(),
+        None
+    );
+    drop(view);
+    cx.simulate_new_path_selection(|_| Some(destination.clone()));
+    cx.run_until_parked();
+    let written = std::fs::read_to_string(&destination).unwrap();
+    assert!(written.contains("This log may contain document names."));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn about_window_is_single_instance_accessible_and_does_not_block_restart_or_close(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().settled = true;
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| workspaces(cx).len()), 1);
+    assert!(cx.read(about_window).is_none());
+
+    // Opening About creates a single non-workspace window.
+    cx.update(show_about_window);
+    cx.run_until_parked();
+    let first = cx.read(about_window).expect("About window must open");
+    assert_eq!(cx.read(|cx| workspaces(cx).len()), 1);
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+
+    // Opening About again reuses the existing window rather than creating a second one.
+    cx.update(show_about_window);
+    cx.run_until_parked();
+    let second = cx.read(about_window).expect("About window must stay open");
+    assert_eq!(first.window_id(), second.window_id());
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+
+    // About window must not block update restart or alter single-window close detection.
+    assert!(
+        cx.read(can_restart),
+        "open About window must not block can_restart"
+    );
+    assert_eq!(
+        cx.read(|cx| ends_app(Scope::Window, cx)),
+        !cfg!(target_os = "macos"),
+        "open About window must not prevent last workspace window close from ending the app"
+    );
+
+    // Draw About window and verify key content and accessibility names.
+    let mut about_cx = gpui::VisualTestContext::from_window(first.into(), cx);
+    about_cx.simulate_accessibility_activation();
+    about_cx.update(|window, cx| window.draw(cx).clear(cx));
+    for selector in [
+        "about-window",
+        "about-window-title",
+        "about-window-version",
+        "about-window-copyright",
+        "about-window-acknowledgements",
+        "about-window-close",
+    ] {
+        assert!(
+            about_cx.debug_bounds(selector).is_some(),
+            "About window must render {selector}"
+        );
+    }
+    let unnamed = about_cx.update(|window, _| crate::ui::a11y_unnamed("about-window", window));
+    assert!(
+        unnamed.is_empty(),
+        "About window unnamed a11y nodes: {unnamed:#?}"
+    );
+
+    // Escape closes the About window cleanly.
+    about_cx.simulate_keystrokes("escape");
+    about_cx.run_until_parked();
+    drop(about_cx);
+    assert!(cx.read(about_window).is_none());
+    assert_eq!(cx.read(|cx| cx.windows().len()), 1);
 }

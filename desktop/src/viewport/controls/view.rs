@@ -2807,17 +2807,20 @@ impl Viewer {
         let strings = &cx.global::<Settings>().active.strings;
         let now_ms = crate::workspace::recent::current_time_ms();
         let compact_table = recent_table_is_compact(main_width, scale);
-        let narrow_controls = main_width <= 520.0 * scale;
+        // Layout regimes depend only on available width (never on `any_gone`), so
+        // Clear History stays in the exact same position when "Remove unavailable"
+        // appears or disappears, including at narrow widths in long locales (German).
+        let one_row_header = main_width >= 800.0 * scale;
+        let stacked_actions = main_width <= 560.0 * scale;
+        let icon_only_actions = main_width <= 380.0 * scale;
         let any_gone = session::has_gone_recent(cx);
-        // The search gives way to a third control, so the row never wraps.
-        let search_shrinks = narrow_controls || any_gone;
 
         let title = text(cx, "emptyState.recentFiles");
         let clear = text(cx, "emptyState.clearHistory");
         let clear_aria = text(cx, "emptyState.clearRecentFiles");
         let remove_gone = text(cx, "emptyState.removeUnavailable");
         let remove_gone_hint = text(cx, "emptyState.removeUnavailableHint");
-        let mut search_box = crate::ui::search_field(
+        let search_box = crate::ui::search_field(
             &search,
             "recent-search",
             search_placeholder,
@@ -2825,114 +2828,170 @@ impl Viewer {
             cx,
         )
         .neutral_small();
-        if !search_shrinks {
-            search_box = search_box.width(px(tokens::START_SEARCH_WIDTH * scale));
-        }
-        let header = div()
-            .flex()
-            .flex_none()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(tokens::START_RECENT_HEADER_GAP * scale))
-            .pb(px(tokens::SPACE_MD * scale))
-            .child(
-                div()
-                    .id("recent-title")
-                    .heading(2)
-                    .aria_label(title.clone())
-                    .font_family(crate::ui::display_font(cx))
-                    .text_size(px(tokens::TEXT_SIZE_DISPLAY * scale))
-                    .font_weight(gpui::FontWeight::NORMAL)
-                    .text_color(theme.strong)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale))
-                    .child(
-                        div()
-                            .debug_selector(|| "recent-search-box".into())
-                            .when(search_shrinks, |d| {
-                                d.flex_1().min_w(px(tokens::START_SEARCH_MIN_WIDTH * scale))
-                            })
-                            .when(!narrow_controls, |d| {
-                                d.max_w(px(tokens::START_SEARCH_WIDTH * scale))
-                            })
-                            .child(search_box),
-                    )
-                    .when(any_gone, |row| {
-                        row.child(
-                            div()
-                                .id("recent-remove-unavailable")
-                                .debug_selector(|| "recent-remove-unavailable".into())
-                                .role(Role::Button)
-                                .keyboard_control(theme)
-                                .aria_label(remove_gone.clone())
-                                .aria_description(remove_gone_hint.clone())
-                                .app_tooltip(remove_gone_hint, "")
+        let search_wrapper = div()
+            .debug_selector(|| "recent-search-box".into())
+            .when(stacked_actions, |d| d.w_full())
+            .when(!stacked_actions, |d| {
+                d.flex_1()
+                    .min_w(px(tokens::START_SEARCH_MIN_WIDTH * scale))
+                    .max_w(px(tokens::START_SEARCH_WIDTH * scale))
+            })
+            .child(search_box);
+
+        let action_buttons = |row: gpui::Div| {
+            row.when(any_gone, |row| {
+                let tooltip = if icon_only_actions {
+                    remove_gone.clone()
+                } else {
+                    remove_gone_hint.clone()
+                };
+                row.child(
+                    div()
+                        .id("recent-remove-unavailable")
+                        .debug_selector(|| "recent-remove-unavailable".into())
+                        .role(Role::Button)
+                        .keyboard_control(theme)
+                        .aria_label(remove_gone.clone())
+                        .aria_description(remove_gone_hint.clone())
+                        .app_tooltip(tooltip, "")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_1p5()
+                        .h(px(tokens::CONTROL_HEIGHT_SM * scale))
+                        .px_2()
+                        .rounded_md()
+                        .text_size(px(tokens::TEXT_SIZE_UI * scale))
+                        .text_color(theme.text)
+                        .whitespace_nowrap()
+                        .hover(move |s| s.bg(theme.hover))
+                        .child(
+                            svg()
+                                .path("ph:x-circle")
+                                .size(px(tokens::CONTROL_ICON_MD * scale))
                                 .flex_none()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .text_size(px(tokens::TEXT_SIZE_UI * scale))
-                                .text_color(theme.muted)
-                                .whitespace_nowrap()
-                                .hover(move |s| s.bg(theme.hover).text_color(theme.text))
-                                .child(remove_gone)
-                                .on_click(|_: &ClickEvent, _, cx| {
-                                    session::remove_gone_recent(cx);
-                                }),
+                                .text_color(theme.muted),
                         )
-                    })
-                    .when(!entries.is_empty(), |row| {
-                        row.child(
+                        .when(!icon_only_actions, |b| b.child(remove_gone))
+                        .on_click(|_: &ClickEvent, _, cx| {
+                            session::remove_gone_recent(cx);
+                        }),
+                )
+            })
+            .when(!entries.is_empty(), |row| {
+                row.child(
+                    div()
+                        .id("clear-history")
+                        .debug_selector(|| "clear-history".into())
+                        .role(Role::Button)
+                        .keyboard_control(theme)
+                        .aria_label(clear_aria.clone())
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_1p5()
+                        .h(px(tokens::CONTROL_HEIGHT_SM * scale))
+                        .px_2()
+                        .rounded_md()
+                        .text_size(px(tokens::TEXT_SIZE_UI * scale))
+                        .text_color(theme.text)
+                        .whitespace_nowrap()
+                        .hover(move |s| s.bg(theme.hover))
+                        .child(
+                            svg()
+                                .path("ph:trash")
+                                .size(px(tokens::CONTROL_ICON_MD * scale))
+                                .flex_none()
+                                .text_color(theme.muted),
+                        )
+                        .when(!icon_only_actions, |b| b.child(clear))
+                        .when(icon_only_actions, |b| b.app_tooltip(clear_aria.clone(), ""))
+                        .on_click(cx.listener(|viewer, click: &ClickEvent, window, cx| {
+                            // Ignore a rapid double click that could otherwise land on Clear.
+                            if click.click_count() > 1 {
+                                return;
+                            }
+                            viewer.dispatch(Action::ClearRecent, Origin::Toolbar, None, window, cx);
+                        })),
+                )
+            })
+        };
+
+        let title_el = div()
+            .id("recent-title")
+            .heading(2)
+            .aria_label(title.clone())
+            .flex_none()
+            .font_family(crate::ui::display_font(cx))
+            .text_size(px(tokens::TEXT_SIZE_DISPLAY * scale))
+            .font_weight(gpui::FontWeight::NORMAL)
+            .text_color(theme.strong)
+            .child(title);
+
+        let header = if one_row_header {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_between()
+                .gap(px(tokens::START_RECENT_HEADER_GAP * scale))
+                .pb(px(tokens::SPACE_MD * scale))
+                .child(title_el)
+                .child(action_buttons(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale))
+                        .child(search_wrapper),
+                ))
+        } else if !stacked_actions {
+            div()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .gap(px(tokens::SPACE_MD * scale))
+                .pb(px(tokens::SPACE_MD * scale))
+                .child(title_el)
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale))
+                        .child(search_wrapper)
+                        .child(action_buttons(
                             div()
-                                .id("clear-history")
-                                .debug_selector(|| "clear-history".into())
-                                .role(Role::Button)
-                                .keyboard_control(theme)
-                                .aria_label(clear_aria.clone())
                                 .flex()
                                 .flex_none()
                                 .items_center()
-                                .gap_1p5()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .text_size(px(tokens::TEXT_SIZE_UI * scale))
-                                .text_color(theme.text)
-                                .whitespace_nowrap()
-                                .hover(move |s| s.bg(theme.hover))
-                                .child(
-                                    svg()
-                                        .path("ph:trash")
-                                        .size(px(tokens::CONTROL_ICON_MD * scale))
-                                        .flex_none()
-                                        .text_color(theme.muted),
-                                )
-                                .when(!narrow_controls, |b| b.child(clear))
-                                .when(narrow_controls, |b| b.app_tooltip(clear_aria.clone(), ""))
-                                .on_click(cx.listener(|viewer, click: &ClickEvent, window, cx| {
-                                    // This button moves under a double click on "Remove unavailable".
-                                    if click.click_count() > 1 {
-                                        return;
-                                    }
-                                    viewer.dispatch(
-                                        Action::ClearRecent,
-                                        Origin::Toolbar,
-                                        None,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        )
-                    }),
-            );
+                                .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale)),
+                        )),
+                )
+        } else {
+            div()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .gap(px(tokens::SPACE_MD * scale))
+                .pb(px(tokens::SPACE_MD * scale))
+                .child(title_el)
+                .child(search_wrapper)
+                .when(!entries.is_empty(), |col| {
+                    col.child(action_buttons(
+                        div()
+                            .flex()
+                            .w_full()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale)),
+                    ))
+                })
+        };
 
         let body: AnyElement = if load_failed && entries.is_empty() {
             let err_text = text(cx, "errors.recent.load");
@@ -3564,6 +3623,9 @@ impl Viewer {
         if matches!(dialog.panel, Panel::MoreTools(_)) {
             return Some(self.more_tools_overlay(dialog, window, cx));
         }
+        if let Panel::SaveLog(save_log) = &dialog.panel {
+            return Some(self.save_log_overlay(dialog, save_log, window, cx));
+        }
         let entity = cx.entity();
         let dismiss = {
             let entity = entity.clone();
@@ -3856,7 +3918,8 @@ impl Viewer {
             | Panel::Password(_)
             | Panel::Unprotected(_)
             | Panel::Optimize(_)
-            | Panel::MoreTools(_) => {
+            | Panel::MoreTools(_)
+            | Panel::SaveLog(_) => {
                 unreachable!("rendered above")
             }
         }

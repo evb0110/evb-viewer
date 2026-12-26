@@ -42,6 +42,7 @@ mod ocr;
 mod optimize;
 mod output;
 mod protected;
+mod save_log;
 mod settings_page;
 mod status_bar;
 mod stop_ocr;
@@ -169,6 +170,8 @@ enum Panel {
     Optimize(Box<optimize::OptimizeDialog>),
     /// Searchable "More tools" directory sheet (`CompactTaskMenu.vue`).
     MoreTools(Box<more_tools::MoreToolsDialog>),
+    /// Save diagnostic log for a chosen period.
+    SaveLog(Box<save_log::SaveLogDialog>),
 }
 
 struct Dialog {
@@ -369,6 +372,7 @@ impl Controls {
             Panel::Unprotected(_) => "unprotected",
             Panel::Optimize(_) => "optimize",
             Panel::MoreTools(_) => "more-tools",
+            Panel::SaveLog(_) => "save-log",
             Panel::ConfirmClose { .. } => "confirm-close",
             Panel::AgentSave(_) => "assistant-save",
             Panel::StopOcr(_) => "stop-ocr",
@@ -1155,7 +1159,8 @@ impl Viewer {
                 | Panel::Unprotected(_)
                 | Panel::AgentSave(_)
                 | Panel::StopOcr(_)
-                | Panel::MoreTools(_) => false,
+                | Panel::MoreTools(_)
+                | Panel::SaveLog(_) => false,
             }
     }
 
@@ -2163,6 +2168,7 @@ impl Viewer {
             Panel::AgentSave(_) => ("assistant-save", vec!["cancel".into(), "save".into()]),
             Panel::Optimize(_) => ("optimize", self.optimize_rows()),
             Panel::MoreTools(sheet) => ("more-tools", sheet.row_ids()),
+            Panel::SaveLog(_) => ("save-log", Vec::new()),
             Panel::ConfirmClose { .. } => ("confirm-close", Vec::new()),
             Panel::StopOcr(_) => ("stop-ocr", Vec::new()),
             _ => ("other", Vec::new()),
@@ -2853,7 +2859,7 @@ impl Viewer {
         };
         dialog.selected = index;
         match &dialog.panel {
-            Panel::Updates { .. } | Panel::PrintConfirm { .. } => {}
+            Panel::Updates { .. } | Panel::PrintConfirm { .. } | Panel::SaveLog(_) => {}
             Panel::ClearRecent => {
                 self.dismiss(window, cx);
                 if index == 1 {
@@ -2973,6 +2979,7 @@ impl Viewer {
                 Panel::Unprotected(notice) => notice.len(),
                 Panel::Optimize(_) => return self.optimize_key(event, window, cx),
                 Panel::MoreTools(_) => return self.more_tools_key(event, window, cx),
+                Panel::SaveLog(_) => return self.save_log_key(event, window, cx),
                 Panel::Ocr(_) => unreachable!("handled above"),
             };
             let selected = dialog.selected;

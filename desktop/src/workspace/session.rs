@@ -17,6 +17,7 @@ pub use history::{
 };
 
 use super::{
+    about,
     checkpoint::{self, Checkpoints, Claim, Stored, TabState},
     close::{self, Changes, Confirmations, Decision, Scope},
     document::{self, SharedDocument},
@@ -39,7 +40,10 @@ use crate::{
     viewport::{Opened, Options, opening_state},
 };
 use futures::{FutureExt as _, Stream, StreamExt as _, channel::oneshot, future};
-use gpui::{AnyWindowHandle, App, AsyncApp, Context, Entity, Global, WeakEntity, Window, WindowId};
+use gpui::{
+    AnyWindowHandle, App, AsyncApp, Context, Entity, Global, WeakEntity, Window, WindowHandle,
+    WindowId,
+};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -358,6 +362,9 @@ pub struct Session {
     closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
+    /// Standalone About window on Windows and Linux (at most one at a time).
+    about_window: Option<WindowHandle<about::AboutWindow>>,
+    about_opening: bool,
     /// The tab whose Combine list takes a selection from Explorer, and when its last picture came.
     /// A tab keeps its id in another window.
     combining: Option<(String, Instant)>,
@@ -435,6 +442,8 @@ pub fn install(
         orderly_end: false,
         closed_tabs: Vec::new(),
         front: None,
+        about_window: None,
+        about_opening: false,
         combining: None,
         held: Vec::new(),
         stable_import: None,
@@ -903,16 +912,27 @@ pub fn workspaces(cx: &App) -> Vec<WorkspaceHandle> {
         .collect()
 }
 
+fn is_about_window(window: AnyWindowHandle, cx: &App) -> bool {
+    cx.try_global::<Session>()
+        .and_then(|session| session.about_window)
+        .is_some_and(|about| about.window_id() == window.window_id())
+}
+
 /// A restart may not skip a failed claim, a non-workspace window or a busy tab. A restored tab that
 /// is still opening is busy, one whose file is gone is not.
 fn restart_state(cx: &App) -> crate::viewport::RestartState {
     let session = cx.global::<Session>();
     let windows = workspaces(cx);
+    let non_auxiliary_windows = cx
+        .windows()
+        .into_iter()
+        .filter(|&window| !is_about_window(window, cx))
+        .count();
     if !(session.settled || session.inspected.is_some())
         || session.quitting.is_some()
         || !session.extracting.is_empty()
         || windows.is_empty()
-        || windows.len() != cx.windows().len()
+        || windows.len() != non_auxiliary_windows
     {
         return crate::viewport::RestartState::Busy;
     }
@@ -951,7 +971,15 @@ pub fn front(cx: &App) -> Option<WorkspaceHandle> {
 /// Activates the front window, or opens a fresh empty workspace window when none
 /// remain (macOS W21 Dock reopen and windowless File > New Tab).
 pub fn reopen(cx: &mut App) {
-    if let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) {
+    if let Some(handle) = front(cx) {
+        let _ = handle.update(cx, |_, window, _| activate_if_inactive(window));
+        return;
+    }
+    if let Some(window) = cx
+        .active_window()
+        .filter(|&w| !is_about_window(w, cx))
+        .or_else(|| cx.windows().into_iter().find(|&w| !is_about_window(w, cx)))
+    {
         let _ = window.update(cx, |_, window, _| activate_if_inactive(window));
         return;
     }
@@ -985,8 +1013,27 @@ pub(crate) fn with_front_window(cx: &mut App, run: impl FnOnce(&mut App) + 'stat
     .detach();
 }
 
-/// Saves a diagnostic snapshot independently of the active document.
+/// Opens the Save Log period-picker dialog in the front workspace window.
 pub(crate) fn save_log(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    with_front_window(cx, |cx| {
+        if let Some(handle) = front(cx) {
+            let _ = handle.update(cx, |workspace, window, cx| {
+                activate_if_inactive(window);
+                workspace.open_save_log_dialog(window, cx);
+            });
+        }
+    });
+}
+
+/// Prompts for a save location and writes a diagnostic log snapshot for `period`.
+pub(crate) fn save_log_for_period(
+    period: crate::app_log::Period,
+    now: jiff::Timestamp,
+    cx: &mut App,
+) {
     use crate::{
         app_log,
         output::log_file::LogFile,
@@ -996,7 +1043,7 @@ pub(crate) fn save_log(cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
     }
-    with_front_window(cx, |cx| {
+    with_front_window(cx, move |cx| {
         let Some(handle) = front(cx) else { return };
         let Ok(gpu) = handle.update(cx, |_, window, _| crate::task_manager::gpu_info(window))
         else {
@@ -1033,7 +1080,10 @@ pub(crate) fn save_log(cx: &mut App) {
                 #[cfg(test)]
                 crate::store::drill::point("export:chosen").unwrap();
                 cx.background_executor()
-                    .spawn(async move { file.save(language, &graphics, &words).map(Some) })
+                    .spawn(async move {
+                        file.save(period, now, language, &graphics, &words)
+                            .map(Some)
+                    })
                     .await
             }
             .await;
@@ -1204,6 +1254,70 @@ pub fn show_about(cx: &mut App) {
             });
         }
     });
+}
+
+/// Opens the small standalone About window (Windows and Linux) or activates it if already open.
+pub fn show_about_window(cx: &mut App) {
+    if !cx.has_global::<Session>() || quit_ended(cx) {
+        return;
+    }
+    // Defer out of any active window update (for example a menu click handler).
+    cx.defer(|cx| {
+        if !cx.has_global::<Session>() || quit_ended(cx) {
+            return;
+        }
+        if let Some(existing) = cx.global::<Session>().about_window {
+            if existing
+                .update(cx, |_, window, _| activate_if_inactive(window))
+                .is_ok()
+            {
+                return;
+            }
+            cx.global_mut::<Session>().about_window = None;
+        }
+        if cx.global::<Session>().about_opening {
+            return;
+        }
+        cx.global_mut::<Session>().about_opening = true;
+        let task = about::open(cx);
+        cx.spawn(async move |cx| {
+            let opened = task.await;
+            let _ = cx.update(|cx| {
+                if !cx.has_global::<Session>() {
+                    return;
+                }
+                cx.global_mut::<Session>().about_opening = false;
+                if let Ok(handle) = opened {
+                    if quit_ended(cx) {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    } else {
+                        cx.global_mut::<Session>().about_window = Some(handle);
+                    }
+                }
+            });
+        })
+        .detach();
+    });
+}
+
+/// Closes the standalone About window if it is currently open.
+pub fn close_about_window(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    if let Some(handle) = cx.global_mut::<Session>().about_window.take() {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    }
+}
+
+/// Returns the standalone About window handle if it is currently open.
+#[cfg(test)]
+pub(crate) fn about_window(cx: &App) -> Option<WindowHandle<about::AboutWindow>> {
+    let handle = cx.try_global::<Session>()?.about_window?;
+    cx.windows()
+        .into_iter()
+        .any(|window| window.window_id() == handle.window_id())
+        .then_some(handle)
 }
 
 /// Opens Settings in the front window with the keyboard shortcuts unfolded.
@@ -1822,7 +1936,7 @@ pub(super) fn window_opens(cx: &mut App) {
 pub(super) fn ends_app(scope: Scope, cx: &App) -> bool {
     match scope {
         Scope::Tab => false,
-        Scope::Window => !cfg!(target_os = "macos") && cx.windows().len() <= 1,
+        Scope::Window => !cfg!(target_os = "macos") && workspaces(cx).len() <= 1,
         Scope::Quit | Scope::UpdateRestart => true,
     }
 }
@@ -2090,6 +2204,7 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
     }
     let answers = std::mem::take(&mut quitting.answers);
     stop_extractions(cx);
+    close_about_window(cx);
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
             if clean {

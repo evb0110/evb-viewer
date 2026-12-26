@@ -159,7 +159,21 @@ impl FileSink {
 }
 
 static SINK: OnceLock<FileSink> = OnceLock::new();
+static STARTED_AT: OnceLock<jiff::Timestamp> = OnceLock::new();
 static GRAPHICS_LOGGED: AtomicBool = AtomicBool::new(false);
+
+fn timestamp_now_millis() -> jiff::Timestamp {
+    let now = jiff::Timestamp::now();
+    // Truncate to millisecond precision for compact, sortable timestamps.
+    let secs = now.as_second();
+    let millis = now.subsec_nanosecond() / 1_000_000;
+    jiff::Timestamp::new(secs, millis * 1_000_000).unwrap_or(now)
+}
+
+/// When this process started (millisecond precision, matching log line timestamps).
+pub(crate) fn started_at() -> jiff::Timestamp {
+    *STARTED_AT.get_or_init(timestamp_now_millis)
+}
 
 /// Platform log directory for interactive profile runs.
 pub fn default_log_dir() -> Option<PathBuf> {
@@ -199,6 +213,7 @@ fn init_in(dir: PathBuf) {
     if SINK.get().is_some() {
         return;
     }
+    let _ = started_at();
     let Some(sink) = FileSink::start(Config::default_in(dir)) else {
         return;
     };
@@ -280,7 +295,114 @@ pub fn reveal(cx: &mut gpui::App) {
 }
 
 const LOG_EXPORT_LIMIT: usize = 20_000_000;
+const OMITTED_LOG_NOTICE: &str = "[Older log lines omitted; newest log limit is 20 MB]\n";
 static LAST_UPDATE_HANDOFF: OnceLock<String> = OnceLock::new();
+
+/// How much of the log history to export.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Period {
+    /// Lines logged since this app process started.
+    #[default]
+    Session,
+    /// Lines from the last 24 hours.
+    Last24Hours,
+    /// Lines from the last 7 days.
+    Last7Days,
+    /// Everything kept across active and rotated log files (capped at 20 MB).
+    All,
+}
+
+impl Period {
+    pub(crate) const ALL: [Self; 4] =
+        [Self::Session, Self::Last24Hours, Self::Last7Days, Self::All];
+
+    pub(crate) fn cutoff(
+        self,
+        now: jiff::Timestamp,
+        session_start: jiff::Timestamp,
+    ) -> Option<jiff::Timestamp> {
+        match self {
+            Self::Session => Some(session_start),
+            Self::Last24Hours => Some(
+                now.checked_sub(jiff::SignedDuration::from_hours(24))
+                    .unwrap_or(jiff::Timestamp::MIN),
+            ),
+            Self::Last7Days => Some(
+                now.checked_sub(jiff::SignedDuration::from_hours(24 * 7))
+                    .unwrap_or(jiff::Timestamp::MIN),
+            ),
+            Self::All => None,
+        }
+    }
+}
+
+/// Measured export size and date bounds for one log period.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PeriodSummary {
+    pub(crate) period: Period,
+    /// Estimated file size written to disk (header + kept log lines + trailers).
+    pub(crate) written_bytes: u64,
+    /// Total raw log bytes matching this period before the 20 MB cap.
+    pub(crate) total_log_bytes: u64,
+    /// Whether the matching log lines exceed the 20 MB export limit.
+    pub(crate) truncated: bool,
+    /// Earliest timestamp seen in this period.
+    pub(crate) earliest: Option<jiff::Timestamp>,
+    /// Earliest timestamp included within the written 20 MB tail for this period.
+    pub(crate) written_from: Option<jiff::Timestamp>,
+}
+
+/// Measured export summaries for all four log periods.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PeriodOverview {
+    pub(crate) periods: [PeriodSummary; 4],
+}
+
+impl PeriodOverview {
+    pub(crate) fn get(&self, period: Period) -> &PeriodSummary {
+        self.periods
+            .iter()
+            .find(|summary| summary.period == period)
+            .expect("every Period variant is represented")
+    }
+}
+
+fn parse_line_timestamp(line: &str) -> Option<jiff::Timestamp> {
+    let prefix = line.split(' ').next()?;
+    let bytes = prefix.as_bytes();
+    if !(20..=35).contains(&bytes.len())
+        || bytes[4] != b'-'
+        || !bytes[..4].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    prefix.parse::<jiff::Timestamp>().ok()
+}
+
+fn read_regular_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    crate::store::fsio::assert_no_symlink(path)?;
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::other("not a regular log file"));
+    }
+    drop(file);
+    fs::read(path).map(Some)
+}
+
+fn regular_file_len(path: &Path) -> io::Result<Option<u64>> {
+    crate::store::fsio::assert_no_symlink(path)?;
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(Some(meta.len())),
+        Ok(_) => Err(io::Error::other("not a regular log file")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
 
 pub(crate) fn record_update_handoff(result: &str) {
     let safe = redact(result);
@@ -358,6 +480,32 @@ fn snapshot(
     handoff: Option<&str>,
     limit: usize,
 ) -> io::Result<String> {
+    let now = timestamp_now_millis();
+    snapshot_for_period(
+        config,
+        profile,
+        home,
+        header,
+        handoff,
+        limit,
+        Period::All,
+        now,
+        started_at(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn snapshot_for_period(
+    config: &Config,
+    profile: &Path,
+    home: Option<&Path>,
+    header: &str,
+    handoff: Option<&str>,
+    limit: usize,
+    period: Period,
+    now: jiff::Timestamp,
+    session_start: jiff::Timestamp,
+) -> io::Result<String> {
     use std::fmt::Write as _;
     let lock = if config.dir.try_exists()? {
         let lock = open_log_lock(config)?;
@@ -366,23 +514,29 @@ fn snapshot(
     } else {
         None
     };
-    let mut parts = Vec::new();
-    let (mut remaining, mut truncated) = (limit, false);
-    for i in 0..=config.max_backups {
-        let path = if i == 0 {
-            config.log_path()
-        } else {
-            backup_path(&config.log_path(), i)
-        };
-        let (bytes, cut) = export_tail(&path, remaining)?;
-        remaining = if cut {
-            0
-        } else {
-            remaining.saturating_sub(bytes.len())
-        };
-        truncated |= cut;
-        parts.push(bytes);
-    }
+    let (parts, truncated) = match period.cutoff(now, session_start) {
+        None => {
+            let mut parts = Vec::new();
+            let (mut remaining, mut truncated) = (limit, false);
+            for i in 0..=config.max_backups {
+                let path = if i == 0 {
+                    config.log_path()
+                } else {
+                    backup_path(&config.log_path(), i)
+                };
+                let (bytes, cut) = export_tail(&path, remaining)?;
+                remaining = if cut {
+                    0
+                } else {
+                    remaining.saturating_sub(bytes.len())
+                };
+                truncated |= cut;
+                parts.push(bytes);
+            }
+            (parts, truncated)
+        }
+        Some(cutoff) => collect_period_chunks(config, cutoff, limit)?,
+    };
     drop(lock);
     let home = home.filter(|p| p.parent().is_some()).map(home_pattern);
     let append = |out: &mut String, text: &str| {
@@ -402,7 +556,7 @@ fn snapshot(
     let mut output = String::new();
     append(&mut output, header);
     if truncated || start > 0 {
-        output.push_str("[Older log lines omitted; newest log limit is 20 MB]\n");
+        output.push_str(OMITTED_LOG_NOTICE);
     }
     output.push_str(&logs[start..]);
     let marker = profile.join(evb_updater::health::LEGACY_MARKER_FILE);
@@ -429,6 +583,262 @@ fn snapshot(
     Ok(output)
 }
 
+/// Collects raw log chunks for lines with timestamp `>= cutoff` in reverse chronological order
+/// (matching `export_tail`'s order before the caller reverses), capped at `limit` bytes.
+fn collect_period_chunks(
+    config: &Config,
+    cutoff: jiff::Timestamp,
+    limit: usize,
+) -> io::Result<(Vec<Vec<u8>>, bool)> {
+    let mut chunks = Vec::new();
+    let mut remaining = limit;
+    let mut truncated = false;
+    // Untimestamped continuation lines at the top of a newer file wait for their timestamped
+    // header line in the older file. Stored in reverse order of appearance.
+    let mut pending_lines: Vec<Vec<u8>> = Vec::new();
+
+    'files: for i in 0..=config.max_backups {
+        let path = if i == 0 {
+            config.log_path()
+        } else {
+            backup_path(&config.log_path(), i)
+        };
+        let Some(bytes) = read_regular_file(&path)? else {
+            continue;
+        };
+        let mut end = bytes.len();
+        let mut file_entries: Vec<Vec<u8>> = Vec::new();
+        while end > 0 {
+            let line_end = end;
+            let search_end = if bytes[end - 1] == b'\n' {
+                end - 1
+            } else {
+                end
+            };
+            let start = bytes[..search_end]
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or(0, |pos| pos + 1);
+            let mut text_end = search_end;
+            if text_end > start && bytes[text_end - 1] == b'\r' {
+                text_end -= 1;
+            }
+            let ts = std::str::from_utf8(&bytes[start..text_end])
+                .ok()
+                .and_then(parse_line_timestamp);
+            let line_slice = &bytes[start..line_end];
+            end = start;
+
+            let Some(ts) = ts else {
+                pending_lines.push(line_slice.to_vec());
+                continue;
+            };
+            let mut entry = Vec::with_capacity(
+                line_slice.len() + pending_lines.iter().map(Vec::len).sum::<usize>(),
+            );
+            entry.extend_from_slice(line_slice);
+            for cont in pending_lines.drain(..).rev() {
+                entry.extend_from_slice(&cont);
+            }
+            if ts < cutoff {
+                continue;
+            }
+            if entry.len() <= remaining {
+                remaining -= entry.len();
+                file_entries.push(entry);
+            } else {
+                truncated = true;
+                if !file_entries.is_empty() {
+                    let mut combined = Vec::new();
+                    for part in file_entries.into_iter().rev() {
+                        combined.extend_from_slice(&part);
+                    }
+                    chunks.push(combined);
+                }
+                break 'files;
+            }
+        }
+        if !file_entries.is_empty() {
+            let mut combined = Vec::new();
+            for part in file_entries.into_iter().rev() {
+                combined.extend_from_slice(&part);
+            }
+            chunks.push(combined);
+        }
+    }
+    Ok((chunks, truncated))
+}
+
+fn measure_periods_in(
+    config: &Config,
+    profile: &Path,
+    home: Option<&Path>,
+    header: &str,
+    handoff: Option<&str>,
+    limit: usize,
+    now: jiff::Timestamp,
+    session_start: jiff::Timestamp,
+) -> io::Result<PeriodOverview> {
+    use std::fmt::Write as _;
+
+    let home = home.filter(|p| p.parent().is_some()).map(home_pattern);
+    let redacted_len = |text: &str| -> u64 {
+        let mut out = String::new();
+        for line in text.lines() {
+            let safe = redact(line);
+            let _ = match &home {
+                Some(p) => writeln!(out, "{}", p.replace_all(&safe, "~")),
+                None => writeln!(out, "{safe}"),
+            };
+        }
+        out.len() as u64
+    };
+    let mut overhead_bytes = redacted_len(header);
+    let marker = profile.join(evb_updater::health::LEGACY_MARKER_FILE);
+    if marker.try_exists()? {
+        let (bytes, cut) = export_tail(&marker, 64 * 1024)?;
+        overhead_bytes += "\n--- update-health.json ---\n".len() as u64;
+        if cut {
+            overhead_bytes += "[Older record text omitted]\n".len() as u64;
+        }
+        overhead_bytes += redacted_len(&String::from_utf8_lossy(&bytes));
+    }
+    if let Some(handoff) = handoff {
+        overhead_bytes += "\n--- Last update handoff result ---\n".len() as u64;
+        overhead_bytes += redacted_len(handoff);
+    }
+
+    struct Acc {
+        period: Period,
+        cutoff: Option<jiff::Timestamp>,
+        written_log_bytes: u64,
+        total_log_bytes: u64,
+        truncated: bool,
+        earliest: Option<jiff::Timestamp>,
+        written_from: Option<jiff::Timestamp>,
+    }
+
+    let mut accs = Period::ALL.map(|period| Acc {
+        period,
+        cutoff: period.cutoff(now, session_start),
+        written_log_bytes: 0,
+        total_log_bytes: 0,
+        truncated: false,
+        earliest: None,
+        written_from: None,
+    });
+    let min_bounded_cutoff = accs
+        .iter()
+        .filter_map(|acc| acc.cutoff)
+        .min()
+        .unwrap_or(jiff::Timestamp::MIN);
+    let mut pending_bytes: u64 = 0;
+    let mut all_older_than_bounded = false;
+
+    for i in 0..=config.max_backups {
+        let path = if i == 0 {
+            config.log_path()
+        } else {
+            backup_path(&config.log_path(), i)
+        };
+        if accs[3].truncated && all_older_than_bounded {
+            if let Some(len) = regular_file_len(&path)? {
+                accs[3].total_log_bytes = accs[3].total_log_bytes.saturating_add(len);
+            }
+            continue;
+        }
+        let Some(bytes) = read_regular_file(&path)? else {
+            continue;
+        };
+        let mut end = bytes.len();
+        let mut saw_any_timestamp = false;
+        let mut saw_any_within_bounded = false;
+        while end > 0 {
+            let line_end = end;
+            let search_end = if bytes[end - 1] == b'\n' {
+                end - 1
+            } else {
+                end
+            };
+            let start = bytes[..search_end]
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or(0, |pos| pos + 1);
+            let line_bytes = (line_end - start) as u64;
+            let mut text_end = search_end;
+            if text_end > start && bytes[text_end - 1] == b'\r' {
+                text_end -= 1;
+            }
+            let ts = std::str::from_utf8(&bytes[start..text_end])
+                .ok()
+                .and_then(parse_line_timestamp);
+            end = start;
+
+            let Some(ts) = ts else {
+                pending_bytes = pending_bytes.saturating_add(line_bytes);
+                continue;
+            };
+            saw_any_timestamp = true;
+            let entry_bytes = line_bytes.saturating_add(pending_bytes);
+            pending_bytes = 0;
+            if ts >= min_bounded_cutoff {
+                saw_any_within_bounded = true;
+            }
+            for acc in &mut accs {
+                if acc.cutoff.is_some_and(|c| ts < c) {
+                    continue;
+                }
+                acc.total_log_bytes = acc.total_log_bytes.saturating_add(entry_bytes);
+                acc.earliest = Some(acc.earliest.map_or(ts, |prev| prev.min(ts)));
+                if !acc.truncated {
+                    if acc.written_log_bytes.saturating_add(entry_bytes) <= limit as u64 {
+                        acc.written_log_bytes += entry_bytes;
+                        acc.written_from = Some(ts);
+                    } else {
+                        acc.truncated = true;
+                    }
+                }
+            }
+        }
+        if saw_any_timestamp && !saw_any_within_bounded {
+            all_older_than_bounded = true;
+        }
+    }
+
+    // Any untimestamped lines at the start of the oldest log file belong only to `Period::All`.
+    if pending_bytes > 0 {
+        let all = &mut accs[3];
+        all.total_log_bytes = all.total_log_bytes.saturating_add(pending_bytes);
+        if !all.truncated {
+            if all.written_log_bytes.saturating_add(pending_bytes) <= limit as u64 {
+                all.written_log_bytes += pending_bytes;
+            } else {
+                all.truncated = true;
+            }
+        }
+    }
+
+    Ok(PeriodOverview {
+        periods: accs.map(|acc| {
+            let omitted = if acc.truncated {
+                OMITTED_LOG_NOTICE.len() as u64
+            } else {
+                0
+            };
+            PeriodSummary {
+                period: acc.period,
+                written_bytes: overhead_bytes
+                    .saturating_add(omitted)
+                    .saturating_add(acc.written_log_bytes),
+                total_log_bytes: acc.total_log_bytes,
+                truncated: acc.truncated,
+                earliest: acc.earliest,
+                written_from: acc.written_from,
+            }
+        }),
+    })
+}
+
 fn active_config() -> io::Result<Config> {
     SINK.get()
         .map(|s| s.config.clone())
@@ -440,20 +850,57 @@ pub(crate) fn log_dir() -> io::Result<PathBuf> {
     active_config().map(|config| config.dir)
 }
 
-/// The log as it is now, without private paths and secrets.
-pub(crate) fn take_snapshot(language: &str, graphics: &str) -> io::Result<String> {
+/// Measures sizes and date bounds for every export period off the UI thread.
+pub(crate) fn measure_periods(
+    language: &str,
+    graphics: &str,
+    now: jiff::Timestamp,
+    session_start: jiff::Timestamp,
+) -> io::Result<PeriodOverview> {
     let config = active_config()?;
-    if SINK.get().is_some_and(|sink| !sink.flush(FLUSH_TIMEOUT)) {
-        return Err(io::Error::other("log flush did not finish"));
+    if let Some(sink) = SINK.get() {
+        let _ = sink.flush(FLUSH_TIMEOUT);
     }
-    snapshot(
+    measure_periods_in(
         &config,
         &crate::application::profile_root()?,
         dirs::home_dir().as_deref(),
         &export_header(language, graphics),
         LAST_UPDATE_HANDOFF.get().map(String::as_str),
         LOG_EXPORT_LIMIT,
+        now,
+        session_start,
     )
+}
+
+/// The log as it is now for `period`, without secrets and with home directory paths shortened.
+pub(crate) fn take_snapshot_for(
+    period: Period,
+    language: &str,
+    graphics: &str,
+    now: jiff::Timestamp,
+) -> io::Result<String> {
+    let config = active_config()?;
+    if SINK.get().is_some_and(|sink| !sink.flush(FLUSH_TIMEOUT)) {
+        return Err(io::Error::other("log flush did not finish"));
+    }
+    snapshot_for_period(
+        &config,
+        &crate::application::profile_root()?,
+        dirs::home_dir().as_deref(),
+        &export_header(language, graphics),
+        LAST_UPDATE_HANDOFF.get().map(String::as_str),
+        LOG_EXPORT_LIMIT,
+        period,
+        now,
+        started_at(),
+    )
+}
+
+/// The log as it is now, without private paths and secrets.
+#[allow(dead_code)]
+pub(crate) fn take_snapshot(language: &str, graphics: &str) -> io::Result<String> {
+    take_snapshot_for(Period::All, language, graphics, timestamp_now_millis())
 }
 
 fn build_details() -> String {
@@ -625,12 +1072,7 @@ fn write_stderr_line(line: &str) {
 }
 
 fn format_timestamp_now() -> String {
-    let now = jiff::Timestamp::now();
-    // Truncate to millisecond precision for compact, sortable timestamps.
-    let secs = now.as_second();
-    let millis = now.subsec_nanosecond() / 1_000_000;
-    let rounded = jiff::Timestamp::new(secs, millis * 1_000_000).unwrap_or(now);
-    rounded.to_string()
+    timestamp_now_millis().to_string()
 }
 
 fn format_line(level: Level, message: &str) -> String {
@@ -1345,6 +1787,175 @@ mod snapshot_tests {
                 .file_name()
                 .to_string_lossy()
                 .ends_with(".tmp"))
+        );
+    }
+
+    #[test]
+    fn snapshot_for_period_filters_session_day_week_and_all_across_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::default_in(dir.path().to_owned());
+        let now: jiff::Timestamp = "2026-12-26T12:00:00.000Z".parse().unwrap();
+        let session_start: jiff::Timestamp = "2026-12-26T11:30:00.000Z".parse().unwrap();
+
+        fs::write(
+            backup_path(&config.log_path(), 2),
+            "2026-12-10T08:00:00.000Z INFO  [pid=1] older-than-week\n",
+        )
+        .unwrap();
+        fs::write(
+            backup_path(&config.log_path(), 1),
+            "2026-12-22T09:00:00.000Z INFO  [pid=2] within-week\n",
+        )
+        .unwrap();
+        fs::write(
+            config.log_path(),
+            concat!(
+                "2026-12-26T06:00:00.000Z INFO  [pid=3] within-day\n",
+                "continuation-of-within-day\n",
+                "2026-12-26T11:30:00.000Z INFO  [pid=4] startup-session\n",
+                "2026-12-26T11:45:00.000Z WARN  [pid=4] recent-session\n",
+            ),
+        )
+        .unwrap();
+
+        let run = |period: Period| {
+            snapshot_for_period(
+                &config,
+                dir.path(),
+                None,
+                "header",
+                None,
+                LOG_EXPORT_LIMIT,
+                period,
+                now,
+                session_start,
+            )
+            .unwrap()
+        };
+
+        let session = run(Period::Session);
+        assert!(session.contains("startup-session"), "{session}");
+        assert!(session.contains("recent-session"), "{session}");
+        assert!(!session.contains("within-day"), "{session}");
+        assert!(!session.contains("continuation-of-within-day"), "{session}");
+        assert!(!session.contains("within-week"), "{session}");
+        assert!(!session.contains("older-than-week"), "{session}");
+
+        let day = run(Period::Last24Hours);
+        assert!(day.contains("within-day"), "{day}");
+        assert!(day.contains("continuation-of-within-day"), "{day}");
+        assert!(day.contains("startup-session"), "{day}");
+        assert!(!day.contains("within-week"), "{day}");
+        assert!(!day.contains("older-than-week"), "{day}");
+        assert!(day.find("within-day").unwrap() < day.find("startup-session").unwrap());
+
+        let week = run(Period::Last7Days);
+        assert!(week.contains("within-week"), "{week}");
+        assert!(week.contains("within-day"), "{week}");
+        assert!(!week.contains("older-than-week"), "{week}");
+        assert!(week.find("within-week").unwrap() < week.find("within-day").unwrap());
+
+        let all = run(Period::All);
+        assert!(all.contains("older-than-week"), "{all}");
+        assert!(all.contains("within-week"), "{all}");
+        assert!(all.contains("recent-session"), "{all}");
+        assert!(all.find("older-than-week").unwrap() < all.find("within-week").unwrap());
+    }
+
+    #[test]
+    fn measure_periods_reports_exact_sizes_truncation_and_written_from_date() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::default_in(dir.path().to_owned());
+        let now: jiff::Timestamp = "2026-12-26T12:00:00.000Z".parse().unwrap();
+        let session_start: jiff::Timestamp = "2026-12-26T11:30:00.000Z".parse().unwrap();
+
+        let line_old = "2026-12-10T08:00:00.000Z INFO  [pid=1] old-entry\n";
+        let line_week = "2026-12-23T09:00:00.000Z INFO  [pid=2] week-entry\n";
+        let line_day = "2026-12-26T08:00:00.000Z INFO  [pid=3] day-entry\n";
+        let line_session = "2026-12-26T11:45:00.000Z INFO  [pid=4] session-entry\n";
+
+        fs::write(
+            backup_path(&config.log_path(), 1),
+            format!("{line_old}{line_week}"),
+        )
+        .unwrap();
+        fs::write(config.log_path(), format!("{line_day}{line_session}")).unwrap();
+
+        // Untruncated case: measured written_bytes matches actual snapshot byte count.
+        let overview = measure_periods_in(
+            &config,
+            dir.path(),
+            None,
+            "header",
+            None,
+            LOG_EXPORT_LIMIT,
+            now,
+            session_start,
+        )
+        .unwrap();
+        for period in Period::ALL {
+            let summary = overview.get(period);
+            let actual = snapshot_for_period(
+                &config,
+                dir.path(),
+                None,
+                "header",
+                None,
+                LOG_EXPORT_LIMIT,
+                period,
+                now,
+                session_start,
+            )
+            .unwrap();
+            assert!(!summary.truncated, "{period:?} should not be truncated");
+            assert_eq!(
+                summary.written_bytes,
+                actual.len() as u64,
+                "measured bytes must match actual snapshot for {period:?}"
+            );
+        }
+        assert_eq!(
+            overview.get(Period::All).earliest,
+            Some("2026-12-10T08:00:00.000Z".parse().unwrap())
+        );
+
+        // Truncated case: cap allows only the newest two lines (`line_day` + `line_session`).
+        let cap = line_day.len() + line_session.len();
+        let capped = measure_periods_in(
+            &config,
+            dir.path(),
+            None,
+            "header",
+            None,
+            cap,
+            now,
+            session_start,
+        )
+        .unwrap();
+        assert!(!capped.get(Period::Session).truncated);
+        assert!(!capped.get(Period::Last24Hours).truncated);
+        assert!(capped.get(Period::Last7Days).truncated);
+        assert!(capped.get(Period::All).truncated);
+        assert_eq!(
+            capped.get(Period::All).written_from,
+            Some("2026-12-26T08:00:00.000Z".parse().unwrap())
+        );
+        let actual_capped_all = snapshot_for_period(
+            &config,
+            dir.path(),
+            None,
+            "header",
+            None,
+            cap,
+            Period::All,
+            now,
+            session_start,
+        )
+        .unwrap();
+        assert!(actual_capped_all.contains(OMITTED_LOG_NOTICE));
+        assert_eq!(
+            capped.get(Period::All).written_bytes,
+            actual_capped_all.len() as u64
         );
     }
 
