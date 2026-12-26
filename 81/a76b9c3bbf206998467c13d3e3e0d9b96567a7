@@ -1,0 +1,11 @@
+native/evb-ml/models/arabic_digits_v1.data.json
+  ai_agent 1-416
+native/evb-ml/models/arabic_digits_v1.md
+  ai_agent 8-12,85-97
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "81a76b9c3bbf206998467c13d3e3e0d9b96567a7",
+  "prompts": {}
+}
