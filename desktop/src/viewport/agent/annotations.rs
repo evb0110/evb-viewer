@@ -128,28 +128,6 @@ fn start(input: &Map<String, Value>) -> Option<[f64; 2]> {
     Some([x, y])
 }
 
-/// A CSS hex colour as the history stores it, `#rrggbb`.
-fn hex(color: &str) -> Option<String> {
-    let value = color.trim().to_lowercase();
-    let digits = value.strip_prefix('#')?;
-    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    match digits.len() {
-        3 => Some(
-            digits
-                .chars()
-                .flat_map(|c| [c, c])
-                .fold("#".to_owned(), |mut s, c| {
-                    s.push(c);
-                    s
-                }),
-        ),
-        6 => Some(value),
-        _ => None,
-    }
-}
-
 /// The PDF subtype a reader of the file would see.
 fn subtype(entity: &Entity) -> &str {
     let field = |key: &str| entity.fields.get(key).and_then(Value::as_str);
@@ -545,7 +523,8 @@ impl Viewer {
             }
             "annotation.update_text_markup_color" => {
                 let entity = self.agent_find(input)?;
-                let color = string(input, "color").and_then(hex);
+                let color =
+                    string(input, "color").and_then(crate::shell::settings::normalize_hex_rgb_opt);
                 let (Kind::TextMarkup, Some(color)) = (entity.kind, color) else {
                     return Err("Text markup annotation color could not be updated.".into());
                 };
@@ -725,7 +704,7 @@ impl Viewer {
         let positive = |key| number(input, key).filter(|n| *n > 0.);
         let opacity = positive("opacity").map(|n| n.min(1.));
         let width = positive("strokeWidth");
-        let color = string(input, "color").and_then(hex);
+        let color = string(input, "color").and_then(crate::shell::settings::normalize_hex_rgb_opt);
         if tool == "draw" {
             let mut lines = strokes(input);
             if lines.is_empty() {
@@ -800,7 +779,8 @@ impl Viewer {
             match input.get("fillColor") {
                 Some(Value::Null) => fields["fill"] = Value::Null,
                 Some(Value::String(fill)) => {
-                    fields["fill"] = hex(fill).map_or(Value::Null, Into::into)
+                    fields["fill"] = crate::shell::settings::normalize_hex_rgb_opt(fill)
+                        .map_or(Value::Null, Into::into)
                 }
                 _ => {}
             }
