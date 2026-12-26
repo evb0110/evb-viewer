@@ -516,10 +516,9 @@ impl RenderOnce for Dialog {
                     ),
             );
         if let (Some(label), Some(dismiss)) = (self.close_label.clone(), self.on_dismiss.clone()) {
-            let ring = self.close_ring
-                && selected.is_none()
-                && self.focus.is_focused(window)
-                && (self.autofocus_close || window.last_input_was_keyboard());
+            let close_active =
+                self.close_ring && selected.is_none() && self.focus.is_focused(window);
+            let ring = close_active && (self.autofocus_close || window.last_input_was_keyboard());
             let back = self.on_back.is_some();
             let icon = if back { "ph:arrow-left" } else { "ph:x" };
             let close = self.on_back.unwrap_or(dismiss);
@@ -529,6 +528,7 @@ impl RenderOnce for Dialog {
                     .debug_selector(|| "dialog-close".into())
                     .role(Role::Button)
                     .aria_label(label.clone())
+                    .when(close_active, |button| button.aria_active_descendant())
                     .app_tooltip(label, "")
                     .flex_none()
                     .flex()

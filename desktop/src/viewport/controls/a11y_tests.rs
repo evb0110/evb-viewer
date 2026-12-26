@@ -44,6 +44,19 @@ fn every_document_screen_names_its_controls(cx: &mut TestAppContext) {
             viewer.show_sidebar_panel(panel, window, cx)
         }));
     }
+    bad.extend(look("search all", &view, cx, |viewer, window, cx| {
+        viewer.show_sidebar_panel(SidebarPanel::Search, window, cx);
+        viewer.set_search_scope(crate::viewport::search_all::SearchScope::All, window, cx);
+    }));
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.set_search_scope(
+                crate::viewport::search_all::SearchScope::Current,
+                window,
+                cx,
+            );
+        })
+    });
 
     for (surface, action) in [
         ("OCR", Action::Reader(Command::Ocr)),

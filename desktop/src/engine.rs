@@ -57,6 +57,7 @@ pub enum UserReason {
     AnnotationGone,
     ReadOnlyLabel,
     LockedNote,
+    LockedReply,
     IncompleteThread,
     FreeTextEmpty,
     TextBoxMoved,

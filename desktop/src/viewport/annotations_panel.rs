@@ -779,6 +779,7 @@ impl Viewer {
                 }
                 None => div()
                     .id("style-color-custom")
+                    .debug_selector(|| "style-color-custom".into())
                     .flex_none()
                     .size(px(swatch_size))
                     .border_1()
@@ -789,12 +790,13 @@ impl Viewer {
                     .justify_center()
                     .text_xs()
                     .text_color(theme.muted)
-                    .hover(|s| s.bg(theme.bar.pressed))
+                    .control_states(theme.bar, false)
                     .child("…"),
             };
+            let color_trigger_focus = self.ensure_style_trigger_focus(Property::Color, cx);
             let custom_el = custom_el
                 .role(Role::Button)
-                .keyboard_swatch(theme)
+                .keyboard_swatch(&color_trigger_focus, theme)
                 .aria_label(custom_label.clone())
                 .aria_toggled(gpui::Toggled::from(custom_rgb.is_some()))
                 .app_tooltip(custom_label, "")
@@ -817,7 +819,8 @@ impl Viewer {
                     }
                 }));
             let color_popover = self.ensure_style_popover(Property::Color, cx);
-            let color_popover_content = self.style_color_popover_content(Property::Color, cx);
+            let color_popover_content =
+                self.style_color_popover_content(Property::Color, window, cx);
             let custom_trigger = ui::popover(
                 &color_popover,
                 "style-color-popover",
@@ -983,10 +986,15 @@ impl Viewer {
                 if current.mixed {
                     num_el = num_el.placeholder(mixed_label.clone());
                 }
+                let commit_number = number_entity.clone();
+                let cancel_number = number_entity.clone();
                 let field_slot = div()
                     .debug_selector(move || debug_id.into())
                     .capture_action(cx.listener(
-                        |viewer, _: &crate::field::CommitSearch, window, cx| {
+                        move |viewer, _: &crate::field::CommitSearch, window, cx| {
+                            if commit_number.read(cx).field().read(cx).is_composing() {
+                                return;
+                            }
                             let target = viewer.focus_handle(cx);
                             cx.defer_in(window, move |_, window, cx| {
                                 window.focus(&target, cx);
@@ -994,7 +1002,10 @@ impl Viewer {
                         },
                     ))
                     .capture_action(cx.listener(
-                        |viewer, _: &crate::field::CancelSearch, window, cx| {
+                        move |viewer, _: &crate::field::CancelSearch, window, cx| {
+                            if cancel_number.read(cx).field().read(cx).is_composing() {
+                                return;
+                            }
                             let target = viewer.focus_handle(cx);
                             cx.defer_in(window, move |_, window, cx| {
                                 window.focus(&target, cx);
@@ -1058,11 +1069,12 @@ impl Viewer {
             let rgb = selected.and_then(crate::shell::settings::parse_hex_rrggbb);
             let bg_muted: Hsla = rgba(palette.bg_muted).into();
             let bg_accented: Hsla = rgba(palette.bg_accented).into();
+            let fill_trigger_focus = self.ensure_style_trigger_focus(Property::Fill, cx);
             let fill_well = div()
                 .id("annotation-fill-well")
                 .debug_selector(|| "annotation-fill-well".into())
                 .role(Role::Button)
-                .keyboard_swatch(theme)
+                .keyboard_swatch(&fill_trigger_focus, theme)
                 .aria_label(fill_label.clone())
                 .app_tooltip(
                     if well_tip.is_empty() {
@@ -1120,7 +1132,7 @@ impl Viewer {
                     }
                 }));
             let fill_popover = self.ensure_style_popover(Property::Fill, cx);
-            let fill_popover_content = self.style_color_popover_content(Property::Fill, cx);
+            let fill_popover_content = self.style_color_popover_content(Property::Fill, window, cx);
             let fill_trigger = ui::popover(
                 &fill_popover,
                 "style-fill-popover",
@@ -1151,7 +1163,9 @@ impl Viewer {
                 .text_size(meta_size)
                 .child(no_fill_label)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| viewer.pick_fill(None, cx)));
+                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                    viewer.pick_fill(None, cx);
+                }));
 
             let fill_bounds_entity = cx.entity();
             let mut fill_controls = div()
@@ -2696,7 +2710,7 @@ mod tests {
         type_color("#22c55e", cx);
         // Beside the open picker: a press on the picker itself chooses nothing yet.
         let picker = cx.debug_bounds("style-color-popover-content").unwrap();
-        let beside = gpui::point(px(8.), px(700.));
+        let beside = gpui::point(px(2.), px(700.));
         assert!(!picker.contains(&beside));
         press(beside, cx);
         assert_eq!(field("strokeColor", cx), "#22c55e");

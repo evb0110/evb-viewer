@@ -456,7 +456,7 @@ fn acquire_log_lock(config: &Config) -> io::Result<Option<LogLock>> {
 }
 
 pub(crate) fn record_update_handoff(result: &str) {
-    let safe = redact(result);
+    let safe = redact_private_paths(result);
     info(&format!("update handoff result: {safe}"));
     let _ = LAST_UPDATE_HANDOFF.set(safe);
 }
@@ -1094,6 +1094,39 @@ pub fn redact(input: &str) -> String {
         .into_owned()
 }
 
+/// Redacts secrets, credentials, URL queries/fragments, and private user home
+/// directory prefixes (both the current user's home directory and standard
+/// macOS/Linux/Windows user-home prefixes) to `~` while keeping relative suffixes.
+pub(crate) fn redact_private_paths(input: &str) -> String {
+    let mut safe = redact(input);
+    if let Some(pattern) = current_home_pattern() {
+        safe = pattern.replace_all(&safe, "~").into_owned();
+    }
+    private_user_home_regex()
+        .replace_all(&safe, "~")
+        .into_owned()
+}
+
+fn current_home_pattern() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| {
+        dirs::home_dir()
+            .filter(|home| home.parent().is_some())
+            .map(|home| home_pattern(&home))
+    })
+    .as_ref()
+}
+
+fn private_user_home_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)(?:/(?:Users|home)/[^/\s"'<>|:,;)]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^/\\\s"'<>|:,;)]+)"#,
+        )
+        .expect("valid private user home regex")
+    })
+}
+
 fn collapse_newlines(input: &str) -> String {
     if !input.contains(['\n', '\r']) {
         return input.to_owned();
@@ -1470,7 +1503,11 @@ impl log::Log for LogBridge {
             log::Level::Info => Level::Info,
             log::Level::Debug | log::Level::Trace => Level::Debug,
         };
-        emit(level, *record.args());
+        if record.target().starts_with("evb_desktop::updates") {
+            emit_str(level, &redact_private_paths(&record.args().to_string()));
+        } else {
+            emit(level, *record.args());
+        }
     }
 
     fn flush(&self) {
@@ -1501,6 +1538,26 @@ mod tests {
         let _child = lock.0.try_clone().unwrap();
         drop(lock);
         snapshot(&config, dir.path(), None, "", None, 100).unwrap();
+    }
+
+    #[test]
+    fn updater_warning_hides_both_home_paths_on_stderr() {
+        // Isolate the process-wide logger and capture the actual diagnostic.
+        if std::env::var_os("EVB_WARNING_CHILD").is_some() {
+            install_log_bridge();
+            log::warn!(target: "evb_desktop::updates",
+                "a copy is kept at /Users/alice/Library/Caches/copy.app: failed at /home/jane/stage");
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("updater_warning_hides_both_home_paths_on_stderr")
+            .env("EVB_WARNING_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("a copy is kept at ~/Library/Caches/copy.app: failed at ~/stage"));
+        assert!(!stderr.contains("alice") && !stderr.contains("jane"));
     }
 
     #[test]

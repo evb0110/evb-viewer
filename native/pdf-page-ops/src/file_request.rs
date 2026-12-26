@@ -931,14 +931,20 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         let len = self.source_len(0)?;
         self.sink_len.set(0);
         let page_slice = if pages.is_empty() { None } else { Some(pages) };
-        let page_count = write_annotation_parse_from_source(
+        let (page_count, locked_reply_parents) = write_annotation_parse_from_source(
             self.source(0),
             len,
             modified_at,
             page_slice,
             |bytes| self.sink().write_all(bytes).map_err(io_domain_error),
         )?;
-        Ok(written_response(page_count))
+        let mut response = written_response(page_count);
+        if !locked_reply_parents.is_empty() {
+            response.data.extend(serde_json::to_vec(&serde_json::json!({
+                "lockedReplyParents": locked_reply_parents,
+            }))?);
+        }
+        Ok(response)
     }
 
     fn annotation_name_index_to_sink(

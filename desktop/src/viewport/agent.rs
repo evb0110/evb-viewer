@@ -308,7 +308,7 @@ impl Viewer {
                 .ok_or_else(|| format!("Tab {} does not have an open document.", view.tab.id))?;
             let source = match &doc.source {
                 super::Source::Pdf(_) => crate::search::Source::Pdf {
-                    path: doc.path.clone(),
+                    grant: doc.grant.clone(),
                     pages: doc.pages.len() as u32,
                 },
                 super::Source::Djvu(_) => {
