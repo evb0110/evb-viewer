@@ -56,7 +56,8 @@ pub use ocr::{Adopted, OcrBasis};
 mod metadata;
 mod pages;
 pub use pages::{
-    EqualizeOutcome, EqualizePage, Margins, OutputEdits, PageOp, Paged, PagesDone, extract_name,
+    EqualizeOutcome, EqualizePage, Margins, OutputEdits, PageOp, PageProgress, Paged, PagesDone,
+    extract_name,
 };
 mod protected;
 mod step;
@@ -1576,7 +1577,7 @@ impl PilotEdit {
     /// Reads the annotations the bytes at `path` hold; runs the engine, so call it on a worker.
     #[allow(dead_code)]
     pub fn read_annotations(path: &Path) -> Result<Vec<Entity>, Error> {
-        kinds::read(path)
+        kinds::read(path, &Stop::default()).map(|(entities, _)| entities)
     }
 
     /// Applying edits and page operations require the inventory of the original bytes.

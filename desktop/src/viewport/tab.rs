@@ -364,8 +364,12 @@ pub enum TabEvent {
         path: Option<PathBuf>,
         view: Box<ViewState>,
     },
+    /// The PDF that Extract to New PDF wrote here opens in a new tab beside this one.
+    PagesExtracted(crate::output::pdf_copy::Written),
     /// A recent file opens in a new tab and this one stays.
     OpenInNewTab(PathBuf),
+    /// What became of files dropped on the page list, when not all of them went in.
+    DropNotice(String),
     /// A finished cleanup follows its source tab without interrupting another reader.
     ScanOutput {
         document: Entity<SharedDocument>,
@@ -804,6 +808,10 @@ impl Viewer {
     pub fn shows(&self, grant: &crate::application::grant::Grant, cx: &gpui::App) -> bool {
         if let Some(shared) = self.owner() {
             return shared.read(cx).shows(grant);
+        }
+        // What this tab will read or bring back is not known yet.
+        if grant.written().is_some() {
+            return false;
         }
         if let Some(cold) = &self.tab.cold {
             return crate::store::fsio::leads_to_one_file(&cold.path, &grant.path);
@@ -1429,6 +1437,15 @@ impl Viewer {
             }
             document.project(edits);
         }
+        if let Some(super::controls::Choice::Bookmark(target, _)) =
+            self.controls.menu_choice_matching(
+                |choice| matches!(choice, super::controls::Choice::Bookmark(..)),
+                cx,
+            )
+            && self.bookmark_target_path(&target, cx).is_none()
+        {
+            self.controls.mark_menu_stale();
+        }
         if matches!(moved, Ok(None)) {
             self.follow_note_draft(None, cx);
         } else {
@@ -1707,7 +1724,11 @@ impl Viewer {
         }
         self.tab._observe = None;
         if let Some(shared) = self.tab.shared.take() {
-            shared.update(cx, |shared, cx| shared.detach(discarded, cx));
+            let view = cx.weak_entity();
+            shared.update(cx, |shared, cx| {
+                shared.leave_scan(&view, cx);
+                shared.detach(discarded, cx);
+            });
         }
         self.tab.history = History::default();
         self.tab.sidebar = None;
