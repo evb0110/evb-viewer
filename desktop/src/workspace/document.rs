@@ -107,7 +107,7 @@ pub struct SharedDocument {
     /// Page boxes of the open PDF, for file-border rounding during annotation import.
     pages: std::sync::Arc<[crate::layout::PageBox]>,
     preview_pages_generation: u64,
-    /// Completeness of the background annotation inventory once settled (ED-36).
+    /// Interrupted reads have no live annotation history yet.
     inventory: Option<AnnotationInventory>,
     /// The document's OCR settings and run (M20).
     pub ocr: crate::ocr::session::Session,
@@ -332,12 +332,14 @@ impl SharedDocument {
 
     /// Completeness of the background annotation inventory, once settled (ED-36).
     pub fn inventory(&self) -> Option<&AnnotationInventory> {
-        self.inventory.as_ref()
+        self.inventory
+            .as_ref()
+            .or_else(|| self.edits.as_ref()?.inventory())
     }
 
     /// Whether the last read of the file's annotations failed.
     pub fn annotations_unreadable(&self) -> bool {
-        self.inventory.as_ref().is_some_and(|inventory| {
+        self.inventory().is_some_and(|inventory| {
             inventory
                 .omissions
                 .contains(&crate::pilot_edit::InventoryOmission::DocumentParseFailure)
@@ -494,7 +496,9 @@ impl SharedDocument {
                     .text("bookmarks.untitled"),
             );
             edits.import_metadata(metadata);
-            Ok((count, inventory))
+            let report = inventory.to_json();
+            edits.set_inventory(inventory);
+            Ok((count, report))
         });
         if was_recovering
             && result.is_ok()
@@ -521,8 +525,8 @@ impl SharedDocument {
                 return;
             }
         };
-        let inv_json = inventory.to_json();
-        self.inventory = Some(inventory);
+        let inv_json = inventory;
+        self.inventory = None;
         session::log(
             serde_json::json!({
                 "event": "annotations-read",
@@ -1274,7 +1278,7 @@ impl SharedDocument {
             )));
         }
         let unread = self.importing.is_none()
-            && self.inventory.is_some()
+            && self.inventory().is_some()
             && self
                 .edits
                 .as_ref()
