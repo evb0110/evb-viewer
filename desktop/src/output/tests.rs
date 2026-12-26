@@ -385,3 +385,81 @@ fn a_document_without_a_folder_is_proposed_the_readers_documents() {
     let reader = dirs::document_dir().or_else(dirs::home_dir);
     assert_eq!(folder(new), reader.unwrap_or_else(|| PathBuf::from(".")));
 }
+
+#[test]
+fn snapshot_requires_grant_and_lease_of_the_same_working_revision() {
+    use crate::store::directory::{DocumentDirectory, Init, Name, Source as DirSource};
+    use crate::viewport::{Opened, Readers};
+
+    let root = crate::store::testing::scratch("snapshot-grant-lease");
+    let original_path = root.join("Book.pdf");
+    let original_bytes = b"%PDF-1.4\n% original\n";
+    let working_bytes = b"%PDF-1.4\n% working-copy\n";
+    fs::write(&original_path, original_bytes).unwrap();
+    let store = Store::open(&root.join("store")).unwrap();
+    let directory = DocumentDirectory::create(
+        &store,
+        Name::File("Book.pdf"),
+        None,
+        Init::Source {
+            source: DirSource::Bytes(working_bytes),
+            imported: false,
+            open_only: false,
+            destination: None,
+        },
+    )
+    .unwrap();
+    let lease = Arc::new(directory.lease_current().expect("working revision lease"));
+    let working_grant = Grant::acquire(lease.path.clone()).unwrap();
+    let original_grant = Grant::acquire(original_path.clone()).unwrap();
+
+    // Matching grant and lease from the same revision produce an exact snapshot.
+    let matching = Source {
+        grant: working_grant.clone(),
+        destination: original_path.clone(),
+        lease: Some(lease.clone()),
+        edits: None,
+        components: None,
+        total: 1,
+        owner: 1,
+        store: store.clone(),
+    };
+    assert_eq!(matching.snapshot_bytes_for_test().unwrap(), working_bytes);
+
+    // Joining an older grant with a different working lease is refused.
+    let mismatched = Source {
+        grant: original_grant.clone(),
+        destination: original_path,
+        lease: Some(lease.clone()),
+        edits: None,
+        components: None,
+        total: 1,
+        owner: 1,
+        store,
+    };
+    assert_eq!(
+        mismatched.snapshot_bytes_for_test().unwrap_err().code,
+        "revision"
+    );
+
+    // Opened itself refuses to bind a grant to a lease of another path, and preserves a matching one.
+    let readers = Readers::default();
+    let page = PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let _inert = readers.inert_pdf(lease.path.clone(), page);
+    let reopened = Opened::from_grant(working_grant, None, readers.clone(), Some(lease.clone()))
+        .expect("matching lease opens");
+    assert_eq!(reopened.lease().map(|held| &held.path), Some(&lease.path));
+    assert_eq!(
+        Opened::from_grant(original_grant, None, readers, Some(lease))
+            .err()
+            .unwrap()
+            .code,
+        "revision"
+    );
+
+    let _ = fs::remove_dir_all(root);
+}

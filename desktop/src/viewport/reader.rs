@@ -65,6 +65,7 @@ pub(crate) struct Readers {
 
 pub(super) struct Reader {
     grant: Grant,
+    lease: Option<Arc<ReadLease>>,
     revision: String,
     pages: std::sync::RwLock<Vec<PageBox>>,
     viewport_pages: Arc<[u32]>,
@@ -237,6 +238,7 @@ impl Readers {
         let page_count = pages.len();
         let reader = Arc::new(Reader {
             grant: grant.clone(),
+            lease: lease.clone(),
             revision,
             pages: std::sync::RwLock::new(pages),
             viewport_pages,
@@ -273,6 +275,10 @@ impl Readers {
 }
 
 impl Reader {
+    pub(super) fn lease(&self) -> Option<Arc<ReadLease>> {
+        self.lease.clone()
+    }
+
     pub(super) fn pages(&self) -> Vec<PageBox> {
         self.pages.read().unwrap().clone()
     }
@@ -381,6 +387,7 @@ impl Reader {
         let (wake, _) = mpsc::sync_channel(1);
         Arc::new(Self {
             grant,
+            lease: None,
             revision: "test".into(),
             pages: std::sync::RwLock::new(pages),
             viewport_pages: Arc::from([]),
