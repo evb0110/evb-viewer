@@ -839,6 +839,8 @@ pub struct Viewer {
     )>,
     /// Zoom to Area is armed for the next drag.
     area_armed: bool,
+    /// The press that is down began on a form field, with nothing else there to use it.
+    form_press: Option<(u64, Point<Pixels>)>,
     capture: capture::Capture,
     rail: thumbnails::Rail,
     /// The text review beside the pages (A25).
@@ -1027,6 +1029,7 @@ impl Viewer {
             drag: None,
             link_tab_press: None,
             area_armed: false,
+            form_press: None,
             capture: Default::default(),
             rail: thumbnails::Rail::default(),
             review: Default::default(),
@@ -2842,6 +2845,15 @@ impl Viewer {
         {
             return;
         }
+        let on_field = event.button == MouseButton::Left
+            && self.form_press.take().is_some_and(|(id, start)| {
+                let moved = event.position - start;
+                f32::from(moved.x).hypot(f32::from(moved.y)) < annotations::DRAG_START
+                    && self
+                        .document
+                        .as_ref()
+                        .is_some_and(|doc| doc.id == id && doc.text.form_field_at(event.position))
+            });
         if let Some(eraser) = &self.editor.eraser {
             if event.button == eraser.button {
                 self.erase_to(event.position, &sample);
@@ -2864,6 +2876,9 @@ impl Viewer {
                 && f32::from(moved.x).hypot(f32::from(moved.y)) < annotations::DRAG_START
             {
                 self.editor.select(None);
+                if on_field {
+                    self.tell_form(cx);
+                }
             }
             cx.notify();
             return;
@@ -2893,6 +2908,33 @@ impl Viewer {
             return;
         }
         self.release_text(event.position, cx);
+        if on_field
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|doc| !doc.text.has_selection())
+        {
+            self.tell_form(cx);
+        }
+    }
+
+    /// A new tool owns the next press. A button from the previous notice cannot take it back.
+    fn retire_form_notice(&mut self) {
+        self.form_press = None;
+        self.controls.form_notice = None;
+    }
+
+    /// The reader clicked a form field, which nothing here fills in. Said once per document.
+    fn tell_form(&mut self, cx: &mut Context<Self>) {
+        let Some(shared) = self.shared().cloned() else {
+            return;
+        };
+        if !shared.update(cx, |shared, _| {
+            std::mem::replace(&mut shared.form_told, true)
+        }) {
+            self.controls.form_notice = self.document.as_ref().map(|doc| doc.id);
+            cx.notify();
+        }
     }
 
     pub(super) fn on_key(
@@ -2901,6 +2943,9 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.keystroke.key == "escape" {
+            self.form_press = None;
+        }
         // Keys in the scan cleanup workspace are its own (A22), its undo included; a dialog's come first.
         if self.accepts_input() && self.scan_key(event, window, cx) {
             cx.stop_propagation();

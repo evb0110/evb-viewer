@@ -129,6 +129,17 @@ enum Annotation {
         url: Option<String>,
         action: Option<String>,
     },
+    #[serde(rename_all = "camelCase")]
+    Widget {
+        rect: Option<[f64; 4]>,
+        #[serde(default)]
+        password: bool,
+        field_type: Option<String>,
+        #[serde(default)]
+        read_only: bool,
+        #[serde(default)]
+        push_button: bool,
+    },
     #[serde(other)]
     Other,
 }
@@ -257,6 +268,8 @@ struct Page {
     /// Precompiled nested accessibility plan when this page is tagged.
     tagged_plan: Option<Arc<structure::TaggedPlan>>,
     links: Arc<Vec<Link>>,
+    /// Where the page shows form fields that a reader would fill in, read along with the links.
+    fields: Arc<Vec<[f64; 4]>>,
 }
 
 impl Page {
@@ -407,6 +420,7 @@ impl Layer {
                     structure: None,
                     tagged_plan: None,
                     links: Arc::default(),
+                    fields: Arc::default(),
                 }
             });
             page.placement = placement;
@@ -634,6 +648,7 @@ impl Layer {
                 }
                 let notes = Arc::make_mut(&mut page.notes);
                 let links = Arc::make_mut(&mut page.links);
+                let fields = Arc::make_mut(&mut page.fields);
                 for entry in batch.annotations {
                     match entry {
                         Annotation::FreeText {
@@ -666,6 +681,18 @@ impl Layer {
                             if let Some(remaining) = link_left.checked_sub(cost) {
                                 link_left = remaining;
                                 links.push(link);
+                            }
+                        }
+                        Annotation::Widget {
+                            rect: Some(rect),
+                            password: false,
+                            field_type: Some(kind),
+                            read_only: false,
+                            push_button: false,
+                        } if for_links && matches!(kind.as_str(), "Tx" | "Ch" | "Btn") => {
+                            if let Some(remaining) = link_left.checked_sub(size_of_val(&rect)) {
+                                link_left = remaining;
+                                fields.push(rect);
                             }
                         }
                         _ => {}
@@ -773,7 +800,10 @@ impl Layer {
     pub fn link_bytes(&self) -> usize {
         self.pages
             .values()
-            .map(|page| page.links.iter().map(link_bytes).sum::<usize>())
+            .map(|page| {
+                page.links.iter().map(link_bytes).sum::<usize>()
+                    + size_of_val(page.fields.as_slice())
+            })
             .sum()
     }
 
@@ -833,19 +863,27 @@ impl Layer {
     }
 
     pub fn link_key(&self, position: Point<Pixels>) -> Option<LinkKey> {
-        let (number, [x, y]) = self.pdf_point(position)?;
+        let (number, point) = self.pdf_point(position)?;
         self.pages[&number]
             .links
             .iter()
             .enumerate()
             .find_map(|(index, link)| {
-                let [l, b, r, t] = link.rect;
-                let inside = x >= l.min(r) && x <= l.max(r) && y >= b.min(t) && y <= b.max(t);
-                (inside && matches!(link.target, Target::Ready(_))).then_some(LinkKey {
-                    page: number,
-                    index,
-                })
+                (contains(link.rect, point) && matches!(link.target, Target::Ready(_))).then_some(
+                    LinkKey {
+                        page: number,
+                        index,
+                    },
+                )
             })
+    }
+
+    /// Whether `position` is on a form field that a reader would fill in.
+    pub fn form_field_at(&self, position: Point<Pixels>) -> bool {
+        self.pdf_point(position).is_some_and(|(number, point)| {
+            let fields = &self.pages[&number].fields;
+            fields.iter().any(|&rect| contains(rect, point))
+        })
     }
 
     pub fn target_at(&self, position: Point<Pixels>) -> Option<LinkTarget> {
@@ -1792,6 +1830,10 @@ fn quads_fraction(placement: Placement, quads: &[[f64; 8]]) -> Option<(f64, [f64
 
 fn note_bytes(note: &Note) -> usize {
     size_of::<Note>() + note.name.capacity() + note.text.capacity()
+}
+
+fn contains([l, b, r, t]: [f64; 4], [x, y]: [f64; 2]) -> bool {
+    x >= l.min(r) && x <= l.max(r) && y >= b.min(t) && y <= b.max(t)
 }
 
 fn link_bytes(link: &Link) -> usize {

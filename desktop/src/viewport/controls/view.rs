@@ -2303,6 +2303,56 @@ impl Viewer {
             );
         }
 
+        if let Some(id) = self.controls.form_notice
+            && self.document.as_ref().is_some_and(|doc| doc.id == id)
+        {
+            let close = move |viewer: &gpui::WeakEntity<Viewer>, cx: &mut App| {
+                let _ = viewer.update(cx, |viewer, cx| {
+                    if viewer.controls.form_notice == Some(id) {
+                        viewer.controls.form_notice = None;
+                        cx.notify();
+                    }
+                });
+            };
+            let (dismissed, expired) = (weak.clone(), weak.clone());
+            let mut item = ToastItem::new(
+                format!("viewer-form-{tab_id}-{id}"),
+                ToastTone::Info,
+                text(cx, "annotations.formFieldTitle"),
+            )
+            // Long enough to reach the button.
+            .lifetime(ToastLifetime::Failure)
+            .on_dismiss(move |_, cx| close(&dismissed, cx))
+            .on_expire(move |cx| close(&expired, cx));
+            if self.can_annotate() {
+                let place = weak.clone();
+                item = item
+                    .description(text(cx, "annotations.formFieldDescription"))
+                    .action(ToastAction::new(
+                        "form-text-box",
+                        text(cx, "annotations.formFieldAction"),
+                        move |window, cx| {
+                            let _ = place.update(cx, |viewer, cx| {
+                                if viewer.controls.form_notice != Some(id)
+                                    || viewer.document.as_ref().is_none_or(|doc| doc.id != id)
+                                {
+                                    return;
+                                }
+                                viewer.controls.form_notice = None;
+                                cx.notify();
+                                if viewer.can_annotate()
+                                    && viewer.tool_in_hand(cx)
+                                        != Some(crate::viewport::editor::Tool::Text)
+                                {
+                                    viewer.platform(Action::TextBox, window, cx);
+                                }
+                            });
+                        },
+                    ));
+            }
+            items.push(item);
+        }
+
         if let Some((reason, detail)) = self.controls.copy_notice.clone() {
             let dismiss_viewer = weak.clone();
             let expire_viewer = weak.clone();

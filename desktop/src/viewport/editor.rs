@@ -938,6 +938,9 @@ impl Viewer {
             && !self.editor.foreign_annotation_event(source, None)
         {
             self.editor.in_hand = source;
+            if self.tool_in_hand(cx).is_some() {
+                self.retire_form_notice();
+            }
             cx.notify();
         }
     }
@@ -953,6 +956,7 @@ impl Viewer {
     /// Text selection. With something selected the reader goes on with that, so Text selection
     /// stays. Whatever takes the presses on the page next calls this first: only one does at a time.
     pub(super) fn end_tool(&mut self) {
+        self.retire_form_notice();
         self.drag = None;
         self.area_armed = false;
         if self.editor.busy() {
@@ -992,6 +996,7 @@ impl Viewer {
             return;
         }
         self.cancel_capture(cx);
+        self.retire_form_notice();
         self.drag = None;
         self.area_armed = false;
         // A shortcut can arrive while the last pointer to move was the pen.

@@ -129,6 +129,8 @@ pub struct SharedDocument {
     pub requires_save_as: bool,
     /// The document is a repaired copy that may lack pages of its damaged file.
     pub pages_missing: bool,
+    /// The reader was told that this form cannot be filled in here.
+    pub form_told: bool,
     views: usize,
     /// The views whose Scan Cleanup workspace shows this document's review.
     pub(super) scan_views: Vec<gpui::WeakEntity<crate::viewport::Viewer>>,
@@ -302,6 +304,7 @@ impl SharedDocument {
             version: projection.version,
             requires_save_as: projection.requires_save_as,
             pages_missing: projection.pages_missing,
+            form_told: false,
             protected: edits.as_ref().is_some_and(PilotEdit::opened_decrypted),
             unsaved_pages: Self::recovered_removals(edits.as_ref()),
             review: edits

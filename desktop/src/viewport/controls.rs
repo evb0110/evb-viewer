@@ -298,6 +298,8 @@ pub(super) struct Controls {
     update_status_focus: FocusHandle,
     /// The document whose XFA notice the reader closed: it is told once per open.
     pub(super) xfa_dismissed: Option<PathBuf>,
+    /// The open document showing the form-field notice.
+    pub(super) form_notice: Option<u64>,
     #[cfg(test)]
     pub(super) submitted_print_queue: Option<Option<String>>,
 }
@@ -351,6 +353,7 @@ impl Controls {
             recent_click: None,
             update_status_focus: cx.focus_handle(),
             xfa_dismissed: None,
+            form_notice: None,
             #[cfg(test)]
             submitted_print_queue: None,
         }

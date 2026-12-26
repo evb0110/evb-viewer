@@ -9953,7 +9953,7 @@ type SplitPane = (String, String, Entity<crate::viewport::Viewer>);
 
 /// Helper: opens a window with two multi-page PDFs split side-by-side
 /// (Pane A left, Pane B right) with Pane A active.
-fn two_pane_pdf_split(
+pub(crate) fn two_pane_pdf_split(
     root: &std::path::Path,
     cx: &mut gpui::TestAppContext,
 ) -> (
