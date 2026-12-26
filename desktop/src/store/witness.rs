@@ -586,7 +586,7 @@ pub fn choice(path: &Path) -> io::Result<Option<String>> {
 /// and before now. The question of the system whether to replace the file cannot have been about it then.
 /// A drive whose clock is wrong says no more than one that does not tell when a file was made.
 pub fn came_since(path: &Path, closed: std::time::SystemTime) -> bool {
-    let Ok(found) = fs::symlink_metadata(path) else {
+    let Ok(found) = std::fs::symlink_metadata(path) else {
         return false;
     };
     let now = std::time::SystemTime::now();
