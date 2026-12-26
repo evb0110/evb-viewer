@@ -80,7 +80,7 @@ pub(in crate::viewport) struct KeptCombined {
 }
 
 enum CombinedOutcome {
-    Opened(CombinedResult),
+    Opened(Box<CombinedResult>),
     Kept(KeptCombined),
 }
 
@@ -130,7 +130,7 @@ impl Drop for CombinePage {
     }
 }
 
-type Ran = combine_progress::Ran<Box<Result<CombinedOutcome, Option<Error>>>>;
+type Ran = combine_progress::Ran<Result<CombinedOutcome, Option<Error>>>;
 
 fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
@@ -716,7 +716,7 @@ impl Viewer {
                     let name = combine::combined_name(&files);
                     adopt_combined(&store, name, combined, files, &stop)
                 });
-            reporter.done(Box::new(result));
+            reporter.done(result);
         });
         self.follow_combine(run, events, cx);
         cx.notify();
@@ -739,9 +739,7 @@ impl Viewer {
                     }
                 });
                 // A run that was cancelled or whose page is gone opens nothing.
-                if let Some(Ran::Done(result)) = event
-                    && let Ok(CombinedOutcome::Opened(unopened)) = *result
-                {
+                if let Some(Ran::Done(Ok(CombinedOutcome::Opened(unopened)))) = event {
                     let _ = unopened.edits.retire(true);
                 }
                 if done {
@@ -752,7 +750,7 @@ impl Viewer {
             let _ = this.update(cx, |viewer, cx| {
                 if viewer.combining(&run) {
                     let error = Error::new("protocol", "The combine ended without a result");
-                    viewer.combine_event(Ran::Done(Box::new(Err(Some(error)))), cx);
+                    viewer.combine_event(Ran::Done(Err(Some(error))), cx);
                 }
             });
         })
@@ -1070,12 +1068,11 @@ impl Viewer {
                 }
             }
             Ran::Done(result) => {
-                let result = *result;
                 if let Some(page) = self.controls.combine_page.as_mut() {
                     page.running = None;
                 }
                 match result {
-                    Ok(CombinedOutcome::Opened(pending)) => self.open_combined_result(pending, cx),
+                    Ok(CombinedOutcome::Opened(pending)) => self.open_combined_result(*pending, cx),
                     Ok(CombinedOutcome::Kept(kept)) => {
                         let pages = kept.combined.pages;
                         if let Some(page) = self.controls.combine_page.as_mut() {
@@ -2305,7 +2302,7 @@ mod tests {
                 viewer.open_combine_page(window, cx);
                 viewer.combine_add_paths(vec![input.clone()], cx);
                 viewer.combine_event(
-                    Ran::Done(Box::new(Err(Some(Error::new("input", input.display()))))),
+                    Ran::Done(Err(Some(Error::new("input", input.display())))),
                     cx,
                 );
 
@@ -2327,7 +2324,7 @@ mod tests {
                     ("input", format!("huge.png\n{huge}"), "huge.png: "),
                 ] {
                     viewer.combine_event(
-                        Ran::Done(Box::new(Err(Some(Error::new(code, message))))),
+                        Ran::Done(Err(Some(Error::new(code, message)))),
                         cx,
                     );
                     let toast = viewer.combine_toast("test", &view, cx).unwrap();
@@ -2493,7 +2490,7 @@ mod tests {
         std::fs::write(&copy, b"%PDF-1.4 earlier\n").unwrap();
         let kept = KeptOriginal::new(&book, copy.clone(), KeptCause::OtherProgram);
         cx.update(|cx| session::remember_kept_originals(vec![kept.clone()], cx));
-        reporter.done(Box::new(Ok(CombinedOutcome::Opened(CombinedResult {
+        reporter.done(Ok(CombinedOutcome::Opened(Box::new(CombinedResult {
             edits,
             name,
             pages: 1,
@@ -3457,7 +3454,7 @@ mod tests {
                 );
                 let kept_path = kept.combined.output.path.clone();
                 let kept_scratch_dir = kept_path.parent().unwrap().to_path_buf();
-                viewer.combine_event(Ran::Done(Box::new(Ok(CombinedOutcome::Kept(kept)))), cx);
+                viewer.combine_event(Ran::Done(Ok(CombinedOutcome::Kept(kept))), cx);
 
                 assert!(viewer.combine_busy());
                 assert!(viewer.combine_has_kept());
@@ -3800,12 +3797,12 @@ fn adopt_combined(
                 let _ = edits.retire(true);
                 return Err(None);
             }
-            Ok(CombinedOutcome::Opened(CombinedResult {
+            Ok(CombinedOutcome::Opened(Box::new(CombinedResult {
                 edits,
                 name,
                 pages: combined.pages,
                 text_lost: combined.text_lost,
-            }))
+            })))
         }
         Err(error) => {
             if stop.stopped() {

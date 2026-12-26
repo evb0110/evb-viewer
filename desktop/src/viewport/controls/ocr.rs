@@ -3294,9 +3294,12 @@ mod tests {
                 let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
                 let kept = KeptOcr {
                     candidate: run::Candidate { output },
+                    revision: basis
+                        .file_revision
+                        .clone()
+                        .expect("linked fixture reads the original file"),
                     basis,
                     outline: Default::default(),
-                    revision: doc.revision.clone(),
                     generation: doc.generation,
                     bytes_version,
                     protected: doc.protected,

@@ -10,7 +10,7 @@ use crate::{
         run::{self, Event, Finish, Request},
         session::{self as ocr_session, KeptOcr, Outcome, Run, Status},
     },
-    pilot_edit::{Committed, OcrBasis, PilotEdit},
+    pilot_edit::{Committed, PilotEdit},
 };
 use futures::StreamExt;
 use gpui::Context;
