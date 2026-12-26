@@ -50,7 +50,7 @@ fn the_four_opt_in_combinations_start_only_what_they_name(cx: &mut gpui::TestApp
                 state.external.is_some(),
                 mcp,
                 "{assistant} {mcp}: {:?}",
-                state.guide.error
+                state.guide.error()
             );
             // Reading never starts a provider or the embedded server.
             assert!(state.chats.is_none());
@@ -114,17 +114,11 @@ fn a_busy_external_port_is_reported_in_the_guide_without_moving_clients(
         let state = cx.global::<Assistant>();
         assert!(state.external.is_none());
         assert_eq!(state.guide.url, format!("http://127.0.0.1:{port}"));
-        assert!(
-            state
-                .guide
-                .error
-                .as_ref()
-                .is_some_and(|error| !error.is_empty())
-        );
+        assert!(state.guide.error().is_some_and(|error| !error.is_empty()));
     });
     cx.update(|cx| Settings::set_agent_mcp(false, cx));
     cx.run_until_parked();
-    assert!(cx.read(|cx| cx.global::<Assistant>().guide.error.is_none()));
+    assert!(cx.read(|cx| cx.global::<Assistant>().guide.error().is_none()));
     cx.update(shutdown);
 }
 
@@ -385,11 +379,18 @@ fn external_mcp_is_off_even_if_its_codex_entry_stays(cx: &mut gpui::TestAppConte
     std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600)).unwrap();
     rig.assert_off(cx);
     assert!(rig.codex_config().contains("evb_viewer_dev"));
-    let error = cx.read(|cx| cx.global::<Assistant>().guide.error.clone().unwrap());
+    let error = cx.read(|cx| cx.global::<Assistant>().guide.error().cloned().unwrap());
     assert!(
         error.starts_with("External MCP is off") && error.contains("read-only"),
         "{error}"
     );
+    cx.update(refresh_guide);
+    cx.run_until_parked();
+    assert!(cx.read(|cx| cx.global::<Assistant>().guide.error().is_some()));
+    std::fs::remove_file(&config_path).unwrap();
+    cx.update(refresh_guide);
+    cx.run_until_parked();
+    assert!(cx.read(|cx| cx.global::<Assistant>().guide.error().is_none()));
     cx.update(shutdown);
 }
 
@@ -408,7 +409,7 @@ fn an_entry_changed_by_hand_is_named_when_external_mcp_goes_off(cx: &mut gpui::T
     cx.run_until_parked();
     rig.assert_off(cx);
     assert_eq!(rig.codex_config(), changed);
-    let error = cx.read(|cx| cx.global::<Assistant>().guide.error.clone());
+    let error = cx.read(|cx| cx.global::<Assistant>().guide.error().cloned());
     let error = error.expect("the guide says that it is still there");
     assert!(
         error.starts_with("External MCP is off") && error.contains("evb_viewer_dev"),
@@ -478,7 +479,7 @@ fn external_mcp_can_be_switched_off_while_it_is_still_starting(cx: &mut gpui::Te
         cx.read(|cx| {
             let state = cx.global::<Assistant>();
             assert!(state.external.is_none());
-            assert!(!state.guide.busy && state.guide.error.is_none());
+            assert!(!state.guide.busy && state.guide.error().is_none());
         });
         cx.update(shutdown);
     }
@@ -488,7 +489,7 @@ fn external_mcp_can_be_switched_off_while_it_is_still_starting(cx: &mut gpui::Te
     rig.ask(cx);
     cx.update(|cx| answer(true, cx));
     cx.run_until_parked();
-    let error = cx.read(|cx| cx.global::<Assistant>().guide.error.clone());
+    let error = cx.read(|cx| cx.global::<Assistant>().guide.error().cloned());
     assert!(
         rig.stored(),
         "initial enable was not stored (guide.error={error:?})"
@@ -505,7 +506,7 @@ fn external_mcp_can_be_switched_off_while_it_is_still_starting(cx: &mut gpui::Te
     cx.run_until_parked();
     let (has_external, error) = cx.read(|cx| {
         let state = cx.global::<Assistant>();
-        (state.external.is_some(), state.guide.error.clone())
+        (state.external.is_some(), state.guide.error().cloned())
     });
     assert!(
         rig.stored(),
@@ -548,7 +549,7 @@ fn external_mcp_that_cannot_start_stays_off(cx: &mut gpui::TestAppContext) {
     assert!(!rig.codex_config().contains("evb_viewer_dev"));
     cx.read(|cx| {
         let guide = &cx.global::<Assistant>().guide;
-        assert!(!guide.busy && guide.error.is_some());
+        assert!(!guide.busy && guide.error().is_some());
     });
     drop(owner);
     cx.update(shutdown);
@@ -968,7 +969,7 @@ fn external_mcp_rebinds_after_close_while_sibling_threads_spawn_processes(
             open_external(
                 Box::new(|started, cx| {
                     if let Some(Err(error)) = started {
-                        cx.global_mut::<Assistant>().guide.error = Some(error);
+                        cx.global_mut::<Assistant>().guide.error = Some(error.into());
                     }
                 }),
                 cx,
@@ -980,7 +981,7 @@ fn external_mcp_rebinds_after_close_while_sibling_threads_spawn_processes(
             assert!(
                 state.external.is_some(),
                 "rebind failed on round {round}: {:?}",
-                state.guide.error
+                state.guide.error()
             );
         });
         assert!(serves_http(port), "server not serving on round {round}");
@@ -1000,7 +1001,9 @@ fn repair_refusal_keeps_external_mcp_serving(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| answer(true, cx));
     cx.run_until_parked();
     assert!(rig.stored() && serves_http(rig.port));
-    std::fs::write(rig.codex_home.path().join("config.toml"), "[broken").unwrap();
+    let configured = rig.codex_config();
+    let path = rig.codex_home.path().join("config.toml");
+    std::fs::write(&path, "[broken").unwrap();
     rig.window
         .update(cx, |_, window, cx| repair(window, cx))
         .unwrap();
@@ -1009,13 +1012,23 @@ fn repair_refusal_keeps_external_mcp_serving(cx: &mut gpui::TestAppContext) {
     assert!(rig.stored() && serves_http(rig.port));
     cx.read(|cx| {
         let guide = &cx.global::<Assistant>().guide;
-        assert!(
-            !guide.busy
-                && guide
-                    .error
-                    .as_ref()
-                    .is_some_and(|s| s.contains("config.toml"))
-        );
+        assert!(!guide.busy && guide.error().is_some_and(|s| s.contains("config.toml")));
+    });
+    std::fs::write(&path, "").unwrap();
+    cx.update(refresh_guide);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let guide = &cx.global::<Assistant>().guide;
+        assert_eq!(guide.registration, Some(Registration::Missing));
+        assert!(guide.error().is_some());
+    });
+    std::fs::write(&path, configured).unwrap();
+    cx.update(refresh_guide);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let guide = &cx.global::<Assistant>().guide;
+        assert_eq!(guide.registration, Some(Registration::Configured));
+        assert!(guide.error().is_none());
     });
     cx.update(shutdown);
 }

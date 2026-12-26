@@ -304,6 +304,22 @@ pub enum Pending {
     Repair,
 }
 
+/// Reading the entry can confirm a manual fix, but cannot confirm a server
+/// start, a directory sync or the disposition of a separate Unix conflict file.
+struct Notice {
+    message: String,
+    resolved_by: Option<Registration>,
+}
+
+impl From<String> for Notice {
+    fn from(message: String) -> Self {
+        Self {
+            message: super::sanitize(&message),
+            resolved_by: None,
+        }
+    }
+}
+
 /// What the setup guide shows, read when it opens and after each change.
 #[derive(Default)]
 pub struct Guide {
@@ -316,7 +332,7 @@ pub struct Guide {
     pub busy: bool,
     /// The user switched External MCP off. What is still under way or failed is about Codex's entry.
     pub off: bool,
-    pub error: Option<String>,
+    error: Option<Notice>,
     query_error: Option<(ConfigError, String)>,
     query: u64,
     pub copied: Option<&'static str>,
@@ -327,7 +343,7 @@ impl Guide {
         self.query_error
             .as_ref()
             .map(|(_, message)| message)
-            .or(self.error.as_ref())
+            .or_else(|| self.error.as_ref().map(|notice| &notice.message))
     }
 
     #[cfg(windows)]
@@ -588,7 +604,7 @@ fn apply(cx: &mut App) {
         assistant.applied.1 = true;
         let failed = |started: Option<Result<(), String>>, cx: &mut App| {
             if let Some(Err(error)) = started {
-                cx.global_mut::<Assistant>().guide.error = Some(error);
+                cx.global_mut::<Assistant>().guide.error = Some(error.into());
             }
         };
         open_external(Box::new(failed), cx);
@@ -844,7 +860,17 @@ fn populate_guide(codex: Option<codex::Codex>, query: u64, cx: &mut App) {
             });
             let guide = &mut cx.global_mut::<Assistant>().guide;
             match state {
-                Ok(state) => guide.registration = Some(state),
+                Ok(state) => {
+                    if guide
+                        .error
+                        .as_ref()
+                        .and_then(|notice| notice.resolved_by.as_ref())
+                        == Some(&state)
+                    {
+                        guide.error = None;
+                    }
+                    guide.registration = Some(state);
+                }
                 Err(error) => guide.query_error = Some(error),
             }
             trace_guide(cx);
@@ -932,7 +958,7 @@ fn register_external(cx: &mut App) {
         match error {
             None => unregister_external(cx),
             Some(error) => {
-                assistant.guide.error = Some(error);
+                assistant.guide.error = Some(error.into());
                 if !was_on {
                     put_back(cx);
                 }
@@ -964,7 +990,7 @@ fn register_codex(was_on: bool, cx: &mut App) {
                 _ if !enabled => unregister_external(cx),
                 Ok(state) => assistant.guide.registration = state,
                 Err(error) => {
-                    assistant.guide.error = Some(super::sanitize(&error));
+                    assistant.guide.error = Some(error);
                     if !was_on {
                         put_back(cx);
                     }
@@ -1018,12 +1044,18 @@ fn unregister_external(cx: &mut App) {
             match result {
                 Ok(state) => {
                     if state == Some(Registration::Mismatched) {
-                        guide.error = Some(kept.replace("{name}", &name));
+                        guide.error = Some(Notice {
+                            message: kept.replace("{name}", &name),
+                            resolved_by: Some(Registration::Missing),
+                        });
                     }
                     guide.registration = state;
                 }
                 Err(error) => {
-                    guide.error = Some(left.replace("{error}", &super::sanitize(&error)));
+                    guide.error = Some(Notice {
+                        message: left.replace("{error}", &error.message),
+                        ..error
+                    });
                 }
             }
             trace_guide(cx);
@@ -1034,7 +1066,7 @@ fn unregister_external(cx: &mut App) {
 }
 
 /// Adds or removes EVB's entry in Codex's settings. `None`: there is no Codex.
-fn change_codex(add: bool, cx: &mut App) -> gpui::Task<Result<Option<Registration>, String>> {
+fn change_codex(add: bool, cx: &mut App) -> gpui::Task<Result<Option<Registration>, Notice>> {
     let assistant = cx.global::<Assistant>();
     let profile = assistant.profile.clone().unwrap_or_default();
     let port = assistant.port();
@@ -1059,7 +1091,15 @@ fn change_codex(add: bool, cx: &mut App) -> gpui::Task<Result<Option<Registratio
         } else {
             codex.unregister(&name, &launch, &token).map(Some)
         }
-        .map_err(|error| error.message(&strings))
+        .map_err(|error| Notice {
+            message: super::sanitize(&error.message(&strings)),
+            resolved_by: match error {
+                ConfigError::Unconfirmed => None,
+                ConfigError::Conflict(_) if cfg!(unix) => None,
+                _ if add => Some(Registration::Configured),
+                _ => Some(Registration::Missing),
+            },
+        })
     })
 }
 
