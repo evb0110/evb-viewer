@@ -2044,6 +2044,11 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn add_kept_notice(&mut self, kept: KeptOriginal, cx: &mut Context<Self>) {
+        if let Some(profile) = session::profile(cx)
+            && kept_notices::is_dismissed(&profile, &kept)
+        {
+            return;
+        }
         let strings = &cx.global::<Settings>().active.strings;
         let text = kept_notices::format_notice(&kept, strings);
         if let Some(existing) = self.notices.iter_mut().find(|notice| {
@@ -2052,6 +2057,13 @@ impl WorkspaceWindow {
                 .as_ref()
                 .is_some_and(|shown| shown.original == kept.original && shown.kept == kept.kept)
         }) {
+            if existing
+                .kept_original
+                .as_ref()
+                .is_some_and(|shown| !kept.replaces(shown))
+            {
+                return;
+            }
             existing.text = text;
             existing.persistent = true;
             existing.kept_original = Some(kept);
@@ -2678,15 +2690,16 @@ impl WorkspaceWindow {
             if let Some(kept) = removed.kept_original
                 && let Some(profile) = session::profile(cx)
             {
-                let place = kept.original.clone();
-                files::run_detached(place, cx.background_executor(), move || {
-                    if let Err(error) = kept_notices::forget(&profile, &kept) {
+                let display = kept.original.display().to_string();
+                let persist = kept_notices::begin_forget(profile, kept);
+                let work = files::run_apart(cx.background_executor(), move || {
+                    if let Err(error) = persist() {
                         stderr_line!(
-                            "evb-viewer-next: could not forget kept-original notice for {}: {error}",
-                            kept.original.display()
+                            "evb-viewer-next: could not forget kept-original notice for {display}: {error}"
                         );
                     }
                 });
+                cx.background_executor().spawn(work).detach();
             }
             if let Some(failure_id) = removed.scan_failure {
                 session::acknowledge_scan_write_failure(failure_id, cx);

@@ -2840,6 +2840,8 @@ export default {
                 'Uma versão anterior deste PDF foi mantida ao lado como {path}. Se este PDF estiver certo, você pode excluir {path}. Este aviso volta sempre que você abrir este PDF, até que você o feche.',
             unclearVersionKept:
                 'Uma versão anterior deste PDF, ou de outro cujo nome só difere nas letras maiúsculas, foi mantida como {path}. Compare os arquivos antes de excluir {path}. Este aviso volta sempre que você abrir um dos dois PDFs, até que você o feche.',
+            unverifiedVersionKept:
+                'Há um arquivo em {path}, onde uma versão anterior deste PDF deveria ser mantida, mas o EVB Viewer não pôde verificar se é essa versão. Compare os dois arquivos antes de fazer qualquer coisa. Este aviso volta sempre que você abrir este PDF, até que você o feche.',
             browserStorageTitle: 'O armazenamento do navegador não está disponível',
             browserStorageDescription: '“{name}” está aberto na memória, mas não reaparecerá após recarregar.',
             xfaFormUnsupportedTitle: 'Formulário XFA não suportado',

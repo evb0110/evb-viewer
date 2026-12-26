@@ -28,10 +28,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{LazyLock, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -46,11 +46,12 @@ pub enum KeptCause {
     Earlier,
     /// It is a copy of `original` or of a PDF whose name differs from that only in case.
     Unclear,
+    /// A file is at the expected recovery place, but the app could not check that it is the kept version.
+    Unverified,
 }
 
 /// The earlier version of `original` that a Save kept beside it.
 #[derive(Clone, Debug, Eq)]
-#[cfg_attr(not(test), derive(PartialEq))]
 pub struct KeptOriginal {
     pub original: PathBuf,
     pub kept: PathBuf,
@@ -58,13 +59,24 @@ pub struct KeptOriginal {
     /// Which copy it is, as another one can get the same name later. None for one that is on the list without one,
     /// from 0.1.637 or an earlier build.
     receipt: Option<String>,
+    /// Dismissal generation observed before `find` read the list; `None` for newly created notices.
+    found_at: Option<u64>,
+    /// Admission order of this copy in the list file, when read by `find`.
+    order: Option<u64>,
 }
 
-#[cfg(test)]
 impl PartialEq for KeptOriginal {
-    /// What the reader sees of it.
+    /// What the reader sees of it in tests, or its full identity in production.
     fn eq(&self, other: &Self) -> bool {
-        (&self.original, &self.kept, self.cause) == (&other.original, &other.kept, other.cause)
+        #[cfg(test)]
+        {
+            (&self.original, &self.kept, self.cause) == (&other.original, &other.kept, other.cause)
+        }
+        #[cfg(not(test))]
+        {
+            (&self.original, &self.kept, self.cause, &self.receipt)
+                == (&other.original, &other.kept, other.cause, &other.receipt)
+        }
     }
 }
 
@@ -76,6 +88,27 @@ impl KeptOriginal {
             kept,
             cause,
             receipt: known.or_else(|| Some(fsio::random_hex(8))),
+            found_at: None,
+            order: None,
+        }
+    }
+
+    /// Whether `self` should replace an already-shown notice for the same `(original, kept)` pair.
+    pub(crate) fn replaces(&self, shown: &Self) -> bool {
+        let Some(incoming_at) = self.found_at else {
+            return true;
+        };
+        let Some(shown_at) = shown.found_at else {
+            return false;
+        };
+        if self.receipt == shown.receipt {
+            return shown.cause == KeptCause::Unverified && self.cause != KeptCause::Unverified;
+        }
+        match (self.order, shown.order) {
+            (Some(mine), Some(theirs)) => mine > theirs,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => incoming_at >= shown_at,
         }
     }
 }
@@ -103,6 +136,9 @@ struct Record {
     receipt: String,
     /// When it was written or told, in milliseconds since 1970.
     seen: u64,
+    /// Monotonic admission order in this list file, assigned when the receipt is first admitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    order: Option<u64>,
     /// The copy got the plain key too.
     plain: bool,
     /// Where the file was before it got its name, and its metadata fact, which a move leaves as it is.
@@ -164,6 +200,117 @@ fn is_older(seen: u64, than: Duration) -> bool {
 }
 
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Process-local receipt dismissal state: owns admission/dismissal ordering across asynchronous note,
+/// dismissal, and lookup workers without asking any drive.
+#[derive(Default)]
+struct DismissedLocal {
+    /// Receipts dismissed in this process (including ones whose initial `note` has not run yet).
+    receipts: HashSet<(PathBuf, String)>,
+    /// Legacy receipt-less entries dismissed in this process: `(profile, original, kept) -> (generation, in_flight)`.
+    legacy: HashMap<(PathBuf, PathBuf, PathBuf), (u64, usize)>,
+    generation: u64,
+}
+
+static DISMISSED_LOCAL: LazyLock<Mutex<DismissedLocal>> =
+    LazyLock::new(|| Mutex::new(DismissedLocal::default()));
+
+fn dismissal_generation() -> u64 {
+    DISMISSED_LOCAL
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .generation
+}
+
+fn record_dismissal(profile: &Path, notice: &KeptOriginal) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let mut state = DISMISSED_LOCAL
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    state.generation = state.generation.saturating_add(1);
+    let generation = state.generation;
+    if let Some(receipt) = &notice.receipt {
+        state.receipts.insert((profile.to_owned(), receipt.clone()));
+        None
+    } else {
+        let key = (
+            profile.to_owned(),
+            notice.original.clone(),
+            notice.kept.clone(),
+        );
+        let entry = state.legacy.entry(key.clone()).or_insert((0, 0));
+        entry.0 = generation;
+        entry.1 += 1;
+        Some(key)
+    }
+}
+
+fn finish_legacy_dismissal(key: &(PathBuf, PathBuf, PathBuf)) {
+    let mut state = DISMISSED_LOCAL
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    state.generation = state.generation.saturating_add(1);
+    let generation = state.generation;
+    if let Some(entry) = state.legacy.get_mut(key) {
+        entry.0 = generation;
+        entry.1 = entry.1.saturating_sub(1);
+    }
+}
+
+fn is_receipt_dismissed(profile: &Path, receipt: &str) -> bool {
+    let state = DISMISSED_LOCAL
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    state
+        .receipts
+        .contains(&(profile.to_owned(), receipt.to_owned()))
+}
+
+/// Whether `notice` has already been dismissed in this process (either by its exact receipt or by a
+/// newer dismissal generation for a legacy entry). Asks no drive.
+pub(crate) fn is_dismissed(profile: &Path, notice: &KeptOriginal) -> bool {
+    let state = DISMISSED_LOCAL
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if let Some(receipt) = &notice.receipt {
+        state
+            .receipts
+            .contains(&(profile.to_owned(), receipt.clone()))
+    } else {
+        state
+            .legacy
+            .get(&(
+                profile.to_owned(),
+                notice.original.clone(),
+                notice.kept.clone(),
+            ))
+            .is_some_and(|&(dismissed_at, in_flight)| {
+                in_flight > 0 || notice.found_at.unwrap_or(0) < dismissed_at
+            })
+    }
+}
+
+struct LegacyDismissGuard(Option<(PathBuf, PathBuf, PathBuf)>);
+
+impl Drop for LegacyDismissGuard {
+    fn drop(&mut self) {
+        if let Some(key) = self.0.take() {
+            finish_legacy_dismissal(&key);
+        }
+    }
+}
+
+/// Synchronously marks `notice` dismissed for this process with no drive I/O and returns the
+/// background persistence task that removes it from the profile's list file.
+pub(crate) fn begin_forget(
+    profile: PathBuf,
+    notice: KeptOriginal,
+) -> impl FnOnce() -> io::Result<()> + Send + 'static {
+    let legacy = LegacyDismissGuard(record_dismissal(&profile, &notice));
+    move || {
+        let _legacy = legacy;
+        forget(&profile, &notice)
+    }
+}
 
 pub fn path(profile: &Path) -> PathBuf {
     profile.join(FILE_NAME)
@@ -514,6 +661,7 @@ struct Copy {
     held: Held,
     receipt: Option<String>,
     seen: u64,
+    order: Option<u64>,
     from: Option<(String, String)>,
     version: Option<String>,
     taken: bool,
@@ -578,6 +726,18 @@ impl Copy {
         )
     }
 
+    /// Whether this entry was admitted strictly before `other` in this list file.
+    /// Legacy entries without an admission order predate ordered entries and fall back to `seen`
+    /// only when comparing two legacy entries.
+    fn admitted_before(&self, other: &Self) -> bool {
+        match (self.order, other.order) {
+            (Some(mine), Some(theirs)) => mine < theirs,
+            (None, Some(_)) => true,
+            (Some(_), None) => false,
+            (None, None) => self.seen < other.seen,
+        }
+    }
+
     /// Whether this copy's hidden pre-move file is proven absent or replaced by another version.
     /// An unreadable or unreachable hidden path counts as present so its receipt is not retired.
     fn hidden_is_gone(&self) -> bool {
@@ -619,6 +779,29 @@ fn dismissed(key: &str, kept: &str) -> Option<Record> {
     (record.cause == DISMISSED).then_some(record)
 }
 
+/// Next monotonic admission order for a newly admitted receipt in `notices`.
+fn next_order(notices: &Notices) -> u64 {
+    notices
+        .iter()
+        .filter_map(|(key, kept)| parts(key, kept).1.and_then(any_record))
+        .filter_map(|record| record.order)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1)
+}
+
+/// Whether two stored PDF keys can belong to the same PDF (exact, case-folded, or same filename via symlink),
+/// checked purely on path strings without touching any drive.
+fn same_pdf_key(a: &str, b: &str) -> bool {
+    if a == b || folded(&plain(a)) == folded(&plain(b)) {
+        return true;
+    }
+    match (Path::new(a).file_name(), Path::new(b).file_name()) {
+        (Some(a), Some(b)) => folded(&a.to_string_lossy()) == folded(&b.to_string_lossy()),
+        _ => false,
+    }
+}
+
 /// Writes down that the reader has dismissed `copy`, if the list it came from can bring it again.
 fn dismiss(notices: &mut Notices, copy: &Copy) {
     let Some(receipt) = copy.receipt.clone().filter(|_| copy.taken) else {
@@ -628,6 +811,7 @@ fn dismiss(notices: &mut Notices, copy: &Copy) {
         cause: DISMISSED.into(),
         receipt,
         seen: now(),
+        order: copy.order,
         plain: false,
         from: None,
         version: None,
@@ -692,6 +876,7 @@ fn copies(notices: &Notices) -> Vec<Copy> {
                 cause,
                 held,
                 seen: record.as_ref().map_or(0, |record| record.seen),
+                order: record.as_ref().and_then(|record| record.order),
                 from: record.as_ref().and_then(|record| record.from.clone()),
                 version: record.as_ref().and_then(|record| record.version.clone()),
                 taken: record.as_ref().is_some_and(|record| record.taken),
@@ -714,6 +899,7 @@ fn add(notices: &mut Notices, copy: Copy) {
             cause: name_of(copy.cause).into(),
             receipt: copy.receipt.unwrap_or_else(|| fsio::random_hex(8)),
             seen: if copy.seen == 0 { now() } else { copy.seen },
+            order: copy.order,
             plain: is_free || copy.held == Held::Left,
             from: copy.from,
             version: copy.version,
@@ -810,6 +996,7 @@ pub(super) fn expect(
     let listed = RefCell::new(None);
     let written = change(&profile, |notices| {
         wanted.settle(notices, &name);
+        let order = next_order(notices);
         let told = wanted.copies(notices);
         // It stays where the same version was listed already.
         *listed.borrow_mut() = told
@@ -839,6 +1026,7 @@ pub(super) fn expect(
             held: Held::Own,
             receipt: Some(receipt.clone()),
             seen: 0,
+            order: Some(order),
             from: if from == name { None } else { place.clone() },
             version: (from == name).then(|| fact.clone()).flatten(),
             taken: false,
@@ -860,7 +1048,7 @@ pub(super) fn expect(
 }
 
 /// Records that the copy `expect` wrote down now holds `kept` on disk, updates its version fact,
-/// and retires any superseded entries for `kept` whose own hidden copy is gone.
+/// and retires any earlier superseded entries for `kept` whose own hidden copy is gone.
 pub(super) fn established(original: &Path, kept: &Path) {
     let Some((profile, receipt)) = expected(|expected| {
         let expected = expected.as_ref()?;
@@ -871,27 +1059,41 @@ pub(super) fn established(original: &Path, kept: &Path) {
     }) else {
         return;
     };
+    if is_receipt_dismissed(&profile, &receipt) {
+        return;
+    }
     let wanted = Wanted::new(original);
     let name = kept.to_string_lossy().into_owned();
-    let current = FileState::of(kept);
-    let version = current.fact().map(str::to_owned);
     let changed = change(&profile, |notices| {
         let mut told = wanted.copies(notices);
-        let Some(own) = told
-            .iter_mut()
-            .find(|copy| copy.receipt.as_deref() == Some(receipt.as_str()))
+        let Some(index) = told
+            .iter()
+            .position(|copy| copy.receipt.as_deref() == Some(receipt.as_str()))
         else {
             // Already dismissed by the reader before we got here.
             return;
         };
+        let has_newer = told.iter().enumerate().any(|(i, copy)| {
+            i != index && copy.kept == name && !copy.admitted_before(&told[index])
+        });
+        let current = if has_newer {
+            FileState::Unknown
+        } else {
+            FileState::of(kept)
+        };
+        let version = current.fact().map(str::to_owned);
+        let own = &mut told[index];
         let fallback = own.from.take().map(|(_, fact)| fact);
-        if let Some(version) = version.clone().or(fallback) {
+        if let Some(version) = version.or(fallback) {
             own.version = Some(version);
         }
+        let own_snapshot = told[index].clone();
         let (kept_copies, retired): (Vec<_>, Vec<_>) = told.into_iter().partition(|copy| {
             copy.receipt.as_deref() == Some(receipt.as_str())
+                || has_newer
                 || !current.is_present()
                 || copy.kept != name
+                || !copy.admitted_before(&own_snapshot)
                 || !copy.hidden_is_gone()
         });
         tell(notices, &wanted, kept_copies);
@@ -953,7 +1155,7 @@ pub struct Noted(String);
 /// have dismissed it since.
 pub fn note(profile: &Path, notice: &KeptOriginal) -> io::Result<Noted> {
     if let Some(receipt) = &notice.receipt
-        && is_listed(profile, notice)
+        && (is_receipt_dismissed(profile, receipt) || is_listed(profile, notice))
     {
         return Ok(Noted(receipt.clone()));
     }
@@ -963,11 +1165,14 @@ pub fn note(profile: &Path, notice: &KeptOriginal) -> io::Result<Noted> {
     let _held = WRITE_LOCK
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
+    let receipt = (notice.receipt.clone()).unwrap_or_else(|| fsio::random_hex(8));
+    if is_receipt_dismissed(profile, &receipt) {
+        return Ok(Noted(receipt));
+    }
     let file = path(profile);
     let mut notices = read_to_change(&file)?;
-    let receipt = (notice.receipt.clone()).unwrap_or_else(|| fsio::random_hex(8));
     let is_known = notices.iter().any(|(key, its)| {
-        let record = parts(key, its).1.and_then(record);
+        let record = parts(key, its).1.and_then(any_record);
         record.is_some_and(|record| record.receipt == receipt)
     });
     if !is_known {
@@ -975,6 +1180,7 @@ pub fn note(profile: &Path, notice: &KeptOriginal) -> io::Result<Noted> {
             cause: name_of(notice.cause).into(),
             receipt: receipt.clone(),
             seen: now(),
+            order: Some(next_order(&notices)),
             plain: false,
             from: None,
             version: None,
@@ -1001,32 +1207,46 @@ fn is_listed(profile: &Path, notice: &KeptOriginal) -> bool {
 
 /// Puts what `note` wrote of a copy in its place, beside those remembered before.
 pub fn remember_noted(profile: &Path, notice: &KeptOriginal, noted: &Noted) -> io::Result<()> {
+    if is_receipt_dismissed(profile, &noted.0) {
+        return Ok(());
+    }
     let wanted = Wanted::new(&notice.original);
     let kept = notice.kept.to_string_lossy().into_owned();
-    let current = FileState::of(&notice.kept);
-    let version = current.fact().map(str::to_owned);
     let is_it = |copy: &Copy| copy.receipt.as_ref() == Some(&noted.0);
     change(profile, |notices| {
+        if is_receipt_dismissed(profile, &noted.0) {
+            return;
+        }
         // Gone means that the reader has dismissed it.
         let Some(mut own) = copies(notices).into_iter().find(is_it) else {
             return;
         };
-        if own.version.is_none() {
-            own.version = version.clone();
-        }
         notices.retain(|key, its| {
             let record = parts(key, its).1.and_then(record);
             record.is_none_or(|record| record.receipt != noted.0)
         });
         wanted.settle(notices, &kept);
-        let (mut told, retired): (Vec<_>, Vec<_>) =
-            wanted.copies(notices).into_iter().partition(|copy| {
-                !current.is_present()
-                    || copy.kept != kept
-                    || !copy.hidden_is_gone()
-                    || (copy.matches_fact(version.as_deref())
-                        && !own.matches_fact(version.as_deref()))
-            });
+        let existing = wanted.copies(notices);
+        let has_newer = existing
+            .iter()
+            .any(|copy| copy.kept == kept && !copy.admitted_before(&own));
+        let current = if has_newer {
+            FileState::Unknown
+        } else {
+            FileState::of(&notice.kept)
+        };
+        let version = current.fact().map(str::to_owned);
+        if !has_newer && own.version.is_none() {
+            own.version = version.clone();
+        }
+        let (mut told, retired): (Vec<_>, Vec<_>) = existing.into_iter().partition(|copy| {
+            has_newer
+                || !current.is_present()
+                || copy.kept != kept
+                || !copy.admitted_before(&own)
+                || !copy.hidden_is_gone()
+                || (copy.matches_fact(version.as_deref()) && !own.matches_fact(version.as_deref()))
+        });
         told.push(own);
         tell(notices, &wanted, told);
         retired.iter().for_each(|copy| dismiss(notices, copy));
@@ -1058,6 +1278,7 @@ fn change(profile: &Path, edit: impl Fn(&mut Notices)) -> io::Result<()> {
         let mut notices = before.clone();
         expire(&mut notices);
         edit(&mut notices);
+        let _ = drill::point("kept-list-edited");
         held = lock();
         let now = read_to_change(&file)?;
         if now != before {
@@ -1089,7 +1310,8 @@ pub(super) fn merge(
     profile: &Path,
     rename: impl Fn(&str) -> String,
 ) -> io::Result<()> {
-    let found = copies(&read_map(&path(from))?);
+    let mut found = copies(&read_map(&path(from))?);
+    found.sort_by_key(|copy| (copy.order, copy.seen));
     let added = found.into_iter().map(|mut copy| {
         // The list is one of this app, also where an earlier build wrote no record.
         if copy.held == Held::Plain {
@@ -1118,6 +1340,9 @@ pub(super) fn merge(
         } else if let Some(version) = legacy_version(Path::new(&copy.kept)) {
             copy.taken = true;
             copy.receipt = Some(receipt_of(&orig_pdf, &orig_kept, &version));
+            copy.version = FileState::of(Path::new(&copy.kept))
+                .fact()
+                .map(str::to_owned);
         } else {
             // Without a verified version, never suppress a possibly newer copy under the same name.
             copy.taken = false;
@@ -1159,7 +1384,11 @@ pub(super) fn merge(
             {
                 continue;
             }
-            add(notices, copy.clone());
+            let mut copy = copy.clone();
+            if copy.receipt.is_some() {
+                copy.order = Some(next_order(notices));
+            }
+            add(notices, copy);
         }
     })
 }
@@ -1167,48 +1396,66 @@ pub(super) fn merge(
 /// The copies of `original` on the list. For one whose file did not get its name the notice names the place where it
 /// still is. A copy that is not there now, or cannot be asked for, stays and is not told.
 pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
+    let found_at = dismissal_generation();
     let Ok(notices) = read_map(&path(profile)) else {
         return Vec::new();
     };
     let wanted = Wanted::new(original);
-    let mut told: BTreeMap<PathBuf, ((bool, u64), KeptOriginal)> = BTreeMap::new();
+    type Rank = (bool, Option<u64>, u64);
+    let mut told: BTreeMap<PathBuf, (Rank, KeptOriginal)> = BTreeMap::new();
     let mut is_dated = true;
     for copy in copies(&notices) {
-        let cause = match (wanted.claim(&copy.pdf, &copy.kept), copy.held) {
+        if copy
+            .receipt
+            .as_deref()
+            .is_some_and(|receipt| is_receipt_dismissed(profile, receipt))
+        {
+            continue;
+        }
+        let mut cause = match (wanted.claim(&copy.pdf, &copy.kept), copy.held) {
             (Claim::No, _) => continue,
             (Claim::Unclear, _) => KeptCause::Unclear,
             (Claim::Sure, Held::Left) => KeptCause::Earlier,
             (Claim::Sure, Held::Plain | Held::Own) => copy.cause,
         };
         let hidden = copy.from.as_ref().filter(|(from, _)| from != &copy.kept);
-        let (kept, proven) = match hidden
-            .map(|(from, fact)| (from, fact, FileState::of(Path::new(from))))
-        {
-            Some((from, fact, FileState::Fact(now))) if witness::is_version(&now, fact) => {
-                (PathBuf::from(from), true)
-            }
-            Some((from, _, FileState::Present)) => (PathBuf::from(from), false),
-            Some((_, _, FileState::Unknown)) => continue,
-            _ => match FileState::of(Path::new(&copy.kept)) {
-                FileState::Fact(now) => (PathBuf::from(&copy.kept), copy.matches_fact(Some(&now))),
-                FileState::Present => (PathBuf::from(&copy.kept), false),
-                FileState::Absent | FileState::Unknown => continue,
-            },
-        };
+        let (kept, proven, unreadable) =
+            match hidden.map(|(from, fact)| (from, fact, FileState::of(Path::new(from)))) {
+                Some((from, fact, FileState::Fact(now))) if witness::is_version(&now, fact) => {
+                    (PathBuf::from(from), true, false)
+                }
+                Some((from, _, FileState::Present)) => (PathBuf::from(from), false, true),
+                Some((_, _, FileState::Unknown)) => continue,
+                _ => match FileState::of(Path::new(&copy.kept)) {
+                    FileState::Fact(now) => (
+                        PathBuf::from(&copy.kept),
+                        copy.matches_fact(Some(&now)),
+                        false,
+                    ),
+                    FileState::Present => (PathBuf::from(&copy.kept), false, true),
+                    FileState::Absent | FileState::Unknown => continue,
+                },
+            };
+        if unreadable || (!proven && (copy.version().is_some() || copy.order.is_some())) {
+            cause = KeptCause::Unverified;
+        }
         is_dated &= copy.receipt.is_none() || !is_older(copy.seen, SEEN);
-        let rank = (proven, copy.seen);
+        let rank = (proven, copy.order, copy.seen);
         let notice = KeptOriginal {
             original: original.to_owned(),
             kept: kept.clone(),
             cause,
             receipt: copy.receipt,
+            found_at: Some(found_at),
+            order: copy.order,
         };
-        // Of two with one name, a version-verified entry and then the newer one wins.
+        // Of two with one name, a version-verified entry and then the later admission wins.
         if (told.get(&kept)).is_none_or(|(best, _)| *best <= rank) {
             told.insert(kept, (rank, notice));
         }
     }
-    let found: Vec<_> = told.into_values().map(|(_, notice)| notice).collect();
+    let mut found: Vec<_> = told.into_values().map(|(_, notice)| notice).collect();
+    found.retain(|notice| !is_dismissed(profile, notice));
     if !is_dated && let Err(error) = change(profile, |notices| date(notices, &found)) {
         log::warn!("the list of kept versions keeps an old date: {error}");
     }
@@ -1236,33 +1483,96 @@ fn date(notices: &mut Notices, found: &[KeptOriginal]) {
 /// Forgets one kept copy once the user dismisses its notice, and no other that has the same name. A notice without
 /// a receipt is about an entry without one.
 pub fn forget(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
-    let wanted = Wanted::new(&notice.original);
+    let _legacy = LegacyDismissGuard(record_dismissal(profile, notice));
     let kept = notice.kept.to_string_lossy();
-    let current = FileState::of(&notice.kept);
-    let current_fact = current.fact();
-    let is_it = |copy: &Copy| {
-        copy.receipt == notice.receipt && (notice.receipt.is_some() || copy.kept == kept)
-    };
+    if let Some(receipt) = notice.receipt.as_deref() {
+        return change(profile, |notices| {
+            let all = copies(notices);
+            let is_it = |copy: &Copy| copy.receipt.as_deref() == Some(receipt);
+            let exact: Vec<_> = all.iter().filter(|copy| is_it(copy)).collect();
+            if exact.is_empty() {
+                return;
+            }
+            let dismissed: Vec<_> = exact
+                .iter()
+                .copied()
+                .filter(|copy| copy.kept == kept)
+                .collect();
+            let has_earlier = !dismissed.is_empty()
+                && all.iter().any(|copy| {
+                    !is_it(copy)
+                        && copy.kept == kept
+                        && dismissed.iter().any(|it| {
+                            same_pdf_key(&copy.pdf, &it.pdf)
+                                && (copy.admitted_before(it)
+                                    || (copy.order.is_none() && it.order.is_none()))
+                        })
+                });
+            let current = if has_earlier {
+                FileState::of(&notice.kept)
+            } else {
+                FileState::Unknown
+            };
+            let current_fact = current.fact();
+            let retiring_at_kept = has_earlier && current.is_present();
+            let dismissed_matches = dismissed.iter().any(|copy| copy.matches_fact(current_fact));
+            let is_superseded = |copy: &Copy| {
+                retiring_at_kept
+                    && copy.kept == kept
+                    && dismissed.iter().any(|it| {
+                        same_pdf_key(&copy.pdf, &it.pdf)
+                            && (copy.admitted_before(it)
+                                || (copy.order.is_none()
+                                    && it.order.is_none()
+                                    && dismissed_matches
+                                    && !copy.matches_fact(current_fact)))
+                    })
+                    && copy.hidden_is_gone()
+                    && !(copy.matches_fact(current_fact) && !dismissed_matches)
+            };
+            let gone: Vec<_> = all
+                .iter()
+                .filter(|copy| is_it(copy) || is_superseded(copy))
+                .cloned()
+                .collect();
+            let mut freed_pdfs = BTreeSet::new();
+            for copy in &gone {
+                remove(notices, copy);
+                dismiss(notices, copy);
+                freed_pdfs.insert(copy.pdf.clone());
+            }
+            // If removing `gone` freed the plain key of a PDF that still has other copies,
+            // give the plain key to the best remaining copy so 0.1.637 still sees it.
+            for pdf in freed_pdfs {
+                if notices.contains_key(&pdf) {
+                    continue;
+                }
+                let mut remaining: Vec<_> = copies(notices)
+                    .into_iter()
+                    .filter(|copy| copy.pdf == pdf)
+                    .collect();
+                if remaining.is_empty() {
+                    continue;
+                }
+                if remaining.len() > 1 {
+                    remaining.sort_by_key(|copy| {
+                        (
+                            !FileState::of(Path::new(&copy.kept)).is_present(),
+                            copy.held == Held::Left,
+                        )
+                    });
+                }
+                let promote = remaining.remove(0);
+                remove(notices, &promote);
+                add(notices, promote);
+            }
+        });
+    }
+    let wanted = Wanted::new(&notice.original);
+    let is_it = |copy: &Copy| copy.receipt.is_none() && copy.kept == kept;
     change(profile, |notices| {
         let own = wanted.copies(notices);
-        let dismissed: Vec<_> = own
-            .iter()
-            .filter(|copy| notice.receipt.is_some() && is_it(copy) && copy.kept == kept)
-            .collect();
-        let retiring_at_kept = !dismissed.is_empty() && current.is_present();
-        let dismissed_matches = dismissed.iter().any(|copy| copy.matches_fact(current_fact));
-        let dismissed_seen = dismissed.iter().map(|copy| copy.seen).max();
-        let is_superseded = |copy: &Copy| {
-            retiring_at_kept
-                && copy.kept == kept
-                && copy.hidden_is_gone()
-                && !(copy.matches_fact(current_fact) && !dismissed_matches)
-                && ((dismissed_matches && !copy.matches_fact(current_fact))
-                    || dismissed_seen.is_some_and(|seen| copy.seen < seen))
-        };
-        let (gone, told): (Vec<_>, Vec<_>) = own
-            .into_iter()
-            .partition(|copy| is_it(copy) || is_superseded(copy));
+        let (gone, told): (Vec<_>, Vec<_>) = own.into_iter().partition(is_it);
         for copy in copies(notices) {
             if is_it(&copy) && wanted.claim(&copy.pdf, &copy.kept) == Claim::Unclear {
                 remove(notices, &copy);
@@ -1283,6 +1593,7 @@ pub fn format_notice(notice: &KeptOriginal, strings: &Strings) -> String {
             KeptCause::FailedSave => "errors.file.failedSaveKeptOriginal",
             KeptCause::Earlier => "errors.file.earlierVersionKept",
             KeptCause::Unclear => "errors.file.unclearVersionKept",
+            KeptCause::Unverified => "errors.file.unverifiedVersionKept",
         })
         .replace("{path}", &display)
 }

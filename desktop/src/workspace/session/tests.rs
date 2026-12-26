@@ -2380,6 +2380,160 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Dismissing a kept-original notice before its initial note worker writes keeps it absent from disk,
+/// and a late lookup result that ran before dismissal never revives it in the window.
+#[gpui::test]
+fn dismissed_kept_notice_stays_gone_before_write_and_after_late_lookup(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("ed24-dismiss-race");
+    let pdf = root.join("book.pdf");
+    let first_kept = root.join("book (original).pdf");
+    let second_kept = root.join("book (original 2).pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    std::fs::write(&first_kept, b"%PDF-1.4 first\n").unwrap();
+    std::fs::write(&second_kept, b"%PDF-1.4 second\n").unwrap();
+
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        cx.set_global(Settings::load(Some(&root)));
+        crate::ui::install(cx);
+        crate::application::install_test_workspace(cx);
+        crate::assistant::runtime::install_with(None, true, vec![], cx);
+        let options = Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: Vec::new(),
+            pause: std::time::Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        install(
+            Some(root.clone()),
+            None,
+            Recent::load(Some(&root), false).unwrap(),
+            options.clone(),
+            (900., 672.),
+            cx,
+        );
+        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+
+    // Order 1: dismissal arrives immediately on the window before `write_kept_note` runs its `note` worker.
+    let first = KeptOriginal::new(&pdf, first_kept.clone(), KeptCause::FailedSave);
+    cx.update(|cx| {
+        remember_kept_originals(vec![first.clone()], cx);
+        let handle = workspaces(cx)[0];
+        handle
+            .update(cx, |workspace, _, cx| {
+                assert_eq!(workspace.notice_texts().len(), 1);
+                workspace.dismiss_notice(0, cx);
+            })
+            .unwrap();
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.read(|cx| workspaces(cx)[0]
+            .read(cx)
+            .unwrap()
+            .notice_texts()
+            .is_empty()),
+        "dismissed notice must stay gone from the window"
+    );
+    assert_eq!(
+        crate::store::kept_notices::find(&root, &pdf),
+        [],
+        "dismissed notice must not be inserted by the later write_kept_note worker"
+    );
+
+    // Order 2: an earlier lookup result arriving after dismissal never revives the dismissed receipt,
+    // while a brand-new receipt at the same path still shows.
+    let second = KeptOriginal::new(&pdf, second_kept.clone(), KeptCause::OtherProgram);
+    crate::store::kept_notices::remember(&root, &second).unwrap();
+    let stale_lookup = crate::store::kept_notices::find(&root, &pdf);
+    assert_eq!(stale_lookup.len(), 1);
+    cx.update(|cx| {
+        let handle = workspaces(cx)[0];
+        handle
+            .update(cx, |workspace, _, cx| {
+                workspace.add_kept_notice(stale_lookup[0].clone(), cx);
+                assert_eq!(workspace.notice_texts().len(), 1);
+                workspace.dismiss_notice(0, cx);
+                // Late lookup result for the same receipt arrives after dismissal.
+                workspace.add_kept_notice(stale_lookup[0].clone(), cx);
+            })
+            .unwrap();
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.read(|cx| workspaces(cx)[0]
+            .read(cx)
+            .unwrap()
+            .notice_texts()
+            .is_empty()),
+        "late lookup result must not revive a dismissed receipt"
+    );
+    assert_eq!(crate::store::kept_notices::find(&root, &pdf), []);
+
+    // A fresh receipt at the same path is unaffected by the earlier receipt's dismissal.
+    let newer = KeptOriginal::new(&pdf, second_kept.clone(), KeptCause::FailedSave);
+    cx.update(|cx| {
+        remember_kept_originals(vec![newer.clone()], cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts().len()),
+        1
+    );
+    assert_eq!(crate::store::kept_notices::find(&root, &pdf), [newer]);
+
+    // Legacy receipt-less notice: a stale lookup captured before dismissal also never revives it.
+    let legacy_kept = root.join("book (original 3).pdf");
+    std::fs::write(&legacy_kept, b"%PDF-1.4 legacy\n").unwrap();
+    let legacy_map = serde_json::json!({
+        crate::store::kept_notices::normalize_key(&pdf): legacy_kept.to_string_lossy()
+    });
+    std::fs::write(
+        crate::store::kept_notices::path(&root),
+        legacy_map.to_string(),
+    )
+    .unwrap();
+    let stale_legacy = crate::store::kept_notices::find(&root, &pdf);
+    assert_eq!(stale_legacy.len(), 1);
+    cx.update(|cx| {
+        let handle = workspaces(cx)[0];
+        handle
+            .update(cx, |workspace, _, cx| {
+                workspace.dismiss_notice(0, cx);
+                workspace.add_kept_notice(stale_legacy[0].clone(), cx);
+                assert_eq!(workspace.notice_texts().len(), 1);
+                workspace.dismiss_notice(0, cx);
+                workspace.add_kept_notice(stale_legacy[0].clone(), cx);
+            })
+            .unwrap();
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.read(|cx| workspaces(cx)[0]
+            .read(cx)
+            .unwrap()
+            .notice_texts()
+            .is_empty()),
+        "late lookup result must not revive a dismissed legacy notice"
+    );
+    assert_eq!(crate::store::kept_notices::find(&root, &pdf), []);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// W20: a window is named by its active tab's document, on the platform and
 /// in the other windows' Window menu, and by the product with no document.
 #[gpui::test]

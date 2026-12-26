@@ -1046,7 +1046,13 @@ fn every_kept_copy_is_known_under_its_new_name() {
     assert_eq!(found.len(), 4, "{found:?}");
     assert!(found.contains(&own));
     for (copy, cause) in copies {
-        assert!(found.contains(&notice(&ours, copy, cause)), "{found:?}");
+        // `one.pdf` was written by `note` alone without a version fact, so it reports as unverified.
+        let expected = if cause == KeptCause::FailedSave {
+            KeptCause::Unverified
+        } else {
+            cause
+        };
+        assert!(found.contains(&notice(&ours, copy, expected)), "{found:?}");
     }
 }
 

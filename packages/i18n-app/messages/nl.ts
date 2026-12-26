@@ -2851,6 +2851,8 @@ export default {
                 'Een eerdere versie van deze PDF is ernaast bewaard als {path}. Is deze PDF juist, dan kunt u {path} verwijderen. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
             unclearVersionKept:
                 'Een eerdere versie van deze PDF, of van een PDF waarvan de naam alleen in hoofdletters verschilt, is bewaard als {path}. Vergelijk de bestanden voordat u {path} verwijdert. Deze melding komt bij elke opening van een van beide PDF’s terug totdat u die sluit.',
+            unverifiedVersionKept:
+                'Er staat een bestand op {path}, waar een eerdere versie van deze PDF bewaard zou worden, maar EVB Viewer kon niet controleren of het die versie is. Vergelijk de twee bestanden voordat u iets doet. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
             browserStorageTitle: 'Browseropslag is niet beschikbaar',
             browserStorageDescription: '‘{name}’ is in het geheugen geopend, maar verschijnt niet opnieuw na herladen.',
             xfaFormUnsupportedTitle: 'XFA-formulier niet ondersteund',

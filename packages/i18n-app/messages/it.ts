@@ -2846,6 +2846,8 @@ export default {
                 'Una versione precedente di questo PDF è stata conservata accanto come {path}. Se questo PDF è corretto, puoi eliminare {path}. Questo avviso ricompare a ogni apertura di questo PDF finché non lo chiudi.',
             unclearVersionKept:
                 'Una versione precedente di questo PDF, o di un altro il cui nome differisce solo per le maiuscole, è stata conservata come {path}. Confronta i file prima di eliminare {path}. Questo avviso ricompare a ogni apertura di uno dei due PDF finché non lo chiudi.',
+            unverifiedVersionKept:
+                'C’è un file in {path}, dove doveva essere conservata una versione precedente di questo PDF, ma EVB Viewer non ha potuto verificare che sia quella versione. Confronta i due file prima di fare qualsiasi cosa. Questo avviso ricompare a ogni apertura di questo PDF finché non lo chiudi.',
             browserStorageTitle: 'Lo spazio di archiviazione del browser non è disponibile',
             browserStorageDescription: '«{name}» è aperto in memoria, ma non riapparirà dopo il ricaricamento.',
             xfaFormUnsupportedTitle: 'Modulo XFA non supportato',

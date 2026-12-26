@@ -5193,10 +5193,13 @@ fn a_dismissed_notice_does_not_come_back_for_a_reused_kept_name() {
     }
 }
 
-/// A version that cannot be proven (a crash between move and post-move record with a changed stamp, or a
-/// timestamp change after recording) is never a reason for silence: the notice is still told for the visible copy.
+/// A version that cannot be proven (a crash between move and post-move record with a changed stamp or
+/// unrelated file, or a timestamp change after recording) is still told for the visible copy with the neutral
+/// unverified notice in all nine languages, without suggesting deletion; a proven copy keeps the existing notice.
 #[test]
 fn an_unproven_version_at_the_kept_name_is_still_told() {
+    use crate::shell::catalog::{Strings, language};
+
     let shift_mtime = |path: &Path, secs: u64| {
         let later = std::time::SystemTime::now() + Duration::from_secs(secs);
         fs::OpenOptions::new()
@@ -5206,8 +5209,21 @@ fn an_unproven_version_at_the_kept_name_is_still_told() {
             .set_modified(later)
             .unwrap();
     };
+    let assert_unverified_notice = |notice: &KeptOriginal| {
+        assert_eq!(notice.cause, KeptCause::Unverified);
+        let en = kept_notices::format_notice(notice, &Strings::new(language("en")));
+        let path_text = notice.kept.display().to_string();
+        assert!(en.contains(&path_text), "{en}");
+        assert!(en.contains("could not check"), "{en}");
+        assert!(en.to_lowercase().contains("compare"), "{en}");
+        assert!(
+            !en.to_lowercase().contains("delete") && !en.to_lowercase().contains("remove"),
+            "unverified notice must not suggest deletion: {en}"
+        );
+    };
 
-    // 1. Pre-move entry recorded, move completes without `established`, and the volume changes mtime.
+    // 1. Pre-move entry recorded, move completes without `established`, and the volume changes mtime
+    // (or another program puts a different file at the visible name).
     {
         let (fixture, profile) = listing("listed-unproven-moved");
         let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
@@ -5230,18 +5246,28 @@ fn an_unproven_version_at_the_kept_name_is_still_told() {
         let shown = kept_notices::find(&profile, &book);
         assert_eq!(shown.len(), 1, "{shown:?}");
         assert_eq!(shown[0].kept, kept);
-        assert_eq!(shown[0].cause, KeptCause::OtherProgram);
+        assert_unverified_notice(&shown[0]);
         kept_notices::forget(&profile, &shown[0]).unwrap();
         assert_eq!(told(&profile, &book), []);
     }
 
-    // 2. Established copy whose timestamp changes later is still told and dismissible.
+    // 2. Established copy keeps the existing notice while proven, then switches to the neutral unverified
+    // notice once its metadata no longer matches, and stays dismissible.
     {
         let (fixture, profile) = listing("listed-unproven-restamped");
         let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
         let mut doc = fixture.open_from(&book);
         let kept = save_beside_a_change(&mut doc, &book);
         hooks::clear();
+        let proven = kept_notices::find(&profile, &book);
+        assert_eq!(proven.len(), 1, "{proven:?}");
+        assert_eq!(proven[0].cause, KeptCause::OtherProgram);
+        let existing_text = kept_notices::format_notice(&proven[0], &Strings::new(language("en")));
+        assert!(
+            existing_text.contains("Another program changed this PDF"),
+            "{existing_text}"
+        );
+
         let before = witness::path_fact(&kept).unwrap().unwrap();
         shift_mtime(&kept, 120);
         let after = witness::path_fact(&kept).unwrap().unwrap();
@@ -5250,7 +5276,33 @@ fn an_unproven_version_at_the_kept_name_is_still_told() {
         let shown = kept_notices::find(&profile, &book);
         assert_eq!(shown.len(), 1, "{shown:?}");
         assert_eq!(shown[0].kept, kept);
-        assert_eq!(shown[0].cause, KeptCause::OtherProgram);
+        assert_unverified_notice(&shown[0]);
+
+        // Every supported language renders the neutral unverified notice with the path and no delete word.
+        let forbidden = [
+            ("en", &["delete", "remove"][..]),
+            ("de", &["löschen", "entfernen"][..]),
+            ("es", &["eliminar", "borrar"][..]),
+            ("fr", &["supprimer", "effacer"][..]),
+            ("it", &["eliminare", "rimuovere", "cancellare"][..]),
+            ("nl", &["verwijder", "wissen"][..]),
+            ("pt", &["eliminar", "apagar", "remover"][..]),
+            ("pt-BR", &["excluir", "apagar", "remover"][..]),
+            ("ru", &["удалит", "удалят"][..]),
+        ];
+        let path_text = kept.display().to_string();
+        for (code, words) in forbidden {
+            let text = kept_notices::format_notice(&shown[0], &Strings::new(language(code)));
+            assert!(text.contains(&path_text), "{code}: {text}");
+            let lower = text.to_lowercase();
+            for word in words {
+                assert!(
+                    !lower.contains(word),
+                    "{code}: unverified notice must not suggest deletion ({word}): {text}"
+                );
+            }
+        }
+
         kept_notices::forget(&profile, &shown[0]).unwrap();
         assert_eq!(told(&profile, &book), []);
     }
@@ -5320,7 +5372,8 @@ fn note_asks_no_drive_and_remember_noted_records_version_bounded() {
         drop(dead);
         super::reach::drills::next_start(&kept);
 
-        assert_eq!(told(&profile, &book), [(kept, KeptCause::FailedSave)]);
+        // No version was recorded while the drive was silent, so the next start reports it as unverified.
+        assert_eq!(told(&profile, &book), [(kept, KeptCause::Unverified)]);
     }
 }
 
@@ -5393,7 +5446,7 @@ fn an_unreadable_hidden_copy_is_not_retired_by_a_later_keep_or_dismissal() {
         assert!(
             shown
                 .iter()
-                .any(|it| it.kept == staged && it.cause == KeptCause::FailedSave)
+                .any(|it| it.kept == staged && it.cause == KeptCause::Unverified)
         );
         let newer = shown
             .iter()
@@ -5403,12 +5456,239 @@ fn an_unreadable_hidden_copy_is_not_retired_by_a_later_keep_or_dismissal() {
         kept_notices::forget(&profile, &newer).unwrap();
         assert_eq!(
             told(&profile, &book),
-            [(staged.clone(), KeptCause::FailedSave)]
+            [(staged.clone(), KeptCause::Unverified)]
         );
         drop(_restore);
 
         kept_notices::begin(&profile);
         assert_eq!(told(&profile, &book), [(staged, KeptCause::FailedSave)]);
+    }
+}
+
+/// Dismissing an older notice or finishing an older `remember_noted` while held at the list edit never erases
+/// a newer Save's receipt for the same kept name, regardless of wall-clock `seen` timestamps.
+#[test]
+fn dismiss_and_remember_noted_held_at_list_edit_keep_a_newer_receipt() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+
+    // 1. Dismiss held at the list edit while the kept file is removed and a newer Save records the same name.
+    // Cover both a newer Save still before `established` (so both receipts sit in the list when dismiss retries)
+    // and a completed Save.
+    for finish_established in [false, true] {
+        let (fixture, profile) = listing(&format!("listed-dismiss-race-{finish_established}"));
+        let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+        let mut doc = fixture.open_from(&book);
+        let kept = save_beside_a_change(&mut doc, &book);
+        hooks::clear();
+        let old = kept_notices::find(&profile, &book).remove(0);
+        assert_eq!(old.kept, kept);
+
+        let (paused_tx, paused_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let fired = Arc::new(AtomicBool::new(false));
+        let profile_bg = profile.clone();
+        let old_bg = old.clone();
+        let fired_bg = fired.clone();
+        let worker = std::thread::spawn(move || {
+            hooks::on("kept-list-edited", move || {
+                if !fired_bg.swap(true, Ordering::SeqCst) {
+                    let _ = paused_tx.send(());
+                    let _ = resume_rx.recv();
+                }
+                Ok(())
+            });
+            let result = kept_notices::forget(&profile_bg, &old_bg);
+            hooks::clear();
+            result
+        });
+
+        paused_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("dismiss should pause at list edit");
+
+        // Remove the old kept file and let a newer Save record the same kept name.
+        fs::remove_file(&kept).unwrap();
+        let hidden = publication::displaced_path(&book);
+        if finish_established {
+            let kept2 = save_beside_a_change(&mut doc, &book);
+            hooks::clear();
+            assert_eq!(kept2, kept);
+        } else {
+            fs::write(&hidden, EDIT_B).unwrap();
+            hooks::on("kept-listed", || Err(io::Error::other(drill::Forced)));
+            assert!(
+                publication::keep_original_beside(&hidden, &book, Some(KeptCause::FailedSave))
+                    .is_err()
+            );
+            hooks::clear();
+            fs::rename(&hidden, &kept).unwrap();
+        }
+
+        resume_tx.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+
+        let expected_cause = if finish_established {
+            KeptCause::OtherProgram
+        } else {
+            KeptCause::FailedSave
+        };
+        let shown = kept_notices::find(&profile, &book);
+        assert_eq!(
+            shown.len(),
+            1,
+            "finish_established={finish_established}: newer receipt must survive: {shown:?}"
+        );
+        assert_eq!(shown[0].kept, kept);
+        assert_eq!(shown[0].cause, expected_cause);
+        kept_notices::forget(&profile, &shown[0]).unwrap();
+        assert_eq!(told(&profile, &book), []);
+    }
+
+    // 2. `remember_noted` held at the list edit while the kept file is removed and a newer Save takes the name.
+    {
+        let (fixture, profile) = listing("listed-remember-noted-race");
+        let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+        let kept =
+            fsio::resolve_destination(&fixture.file("Book (original).pdf", EXTERNAL)).unwrap();
+        let first = KeptOriginal::new(&book, kept.clone(), KeptCause::FailedSave);
+        let noted = kept_notices::note(&profile, &first).unwrap();
+
+        let (paused_tx, paused_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let fired = Arc::new(AtomicBool::new(false));
+        let profile_bg = profile.clone();
+        let first_bg = first.clone();
+        let fired_bg = fired.clone();
+        let worker = std::thread::spawn(move || {
+            hooks::on("kept-list-edited", move || {
+                if !fired_bg.swap(true, Ordering::SeqCst) {
+                    let _ = paused_tx.send(());
+                    let _ = resume_rx.recv();
+                }
+                Ok(())
+            });
+            let result = kept_notices::remember_noted(&profile_bg, &first_bg, &noted);
+            hooks::clear();
+            result
+        });
+
+        paused_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("remember_noted should pause at list edit");
+
+        fs::remove_file(&kept).unwrap();
+        let hidden = publication::displaced_path(&book);
+        fs::write(&hidden, EDIT_B).unwrap();
+        hooks::on("kept-listed", || Err(io::Error::other(drill::Forced)));
+        assert!(
+            publication::keep_original_beside(&hidden, &book, Some(KeptCause::OtherProgram))
+                .is_err()
+        );
+        hooks::clear();
+        fs::rename(&hidden, &kept).unwrap();
+
+        resume_tx.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+
+        let shown = kept_notices::find(&profile, &book);
+        assert_eq!(shown.len(), 1, "newer receipt must survive: {shown:?}");
+        assert_eq!(shown[0].kept, kept);
+        assert_eq!(shown[0].cause, KeptCause::OtherProgram);
+        kept_notices::forget(&profile, &shown[0]).unwrap();
+        assert_eq!(told(&profile, &book), []);
+    }
+
+    // 3. Dismissal arriving before `note` writes the first record suppresses the later write, even on a silent drive.
+    {
+        let (fixture, profile) = listing("listed-dismiss-before-note");
+        let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+        let kept =
+            fsio::resolve_destination(&fixture.file("Book (original).pdf", EXTERNAL)).unwrap();
+        let notice = KeptOriginal::new(&book, kept.clone(), KeptCause::FailedSave);
+
+        let dead_book = super::reach::drills::Dead::new(&book);
+        let dead_kept = super::reach::drills::Dead::new(&kept);
+        kept_notices::forget(&profile, &notice).unwrap();
+        let noted = kept_notices::note(&profile, &notice).unwrap();
+        kept_notices::remember_noted(&profile, &notice, &noted).unwrap();
+        drop((dead_book, dead_kept));
+        super::reach::drills::next_start(&book);
+        super::reach::drills::next_start(&kept);
+
+        assert_eq!(told(&profile, &book), []);
+        let raw = fs::read_to_string(kept_notices::path(&profile)).unwrap_or_else(|_| "{}".into());
+        assert!(
+            !raw.contains("Book (original).pdf"),
+            "dismissed receipt must not be written by a later note: {raw}"
+        );
+    }
+
+    // 4. Admission order in the list file governs supersession even when wall-clock `seen` jumps backwards.
+    {
+        let (fixture, profile) = listing("listed-order-over-clock");
+        let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+        let kept = fsio::resolve_destination(&fixture.file("Book (original).pdf", EDIT_B)).unwrap();
+        let current_fact = witness::path_fact(&kept).unwrap().unwrap();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let pdf_key = kept_notices::normalize_key(&book);
+        let kept_text = kept.to_string_lossy().into_owned();
+        let record_key =
+            |cause: &str, receipt: &str, seen: u64, order: u64, version: Option<&str>| {
+                let record = json!({
+                    "cause": cause,
+                    "receipt": receipt,
+                    "seen": seen,
+                    "order": order,
+                    "plain": order == 1,
+                    "from": null,
+                    "version": version,
+                    "taken": false,
+                })
+                .to_string();
+                format!("{pdf_key}\n{record}\n{kept_text}")
+            };
+        let mut entries = serde_json::Map::new();
+        entries.insert(pdf_key.clone(), json!(&kept_text));
+        // Earlier admission (order 1) has a far-future `seen` timestamp; newer admission (order 2) has an older `seen`.
+        entries.insert(
+            record_key(
+                "other-program",
+                "aaaa1111aaaa1111",
+                now_ms + 60_000,
+                1,
+                None,
+            ),
+            json!(&kept_text),
+        );
+        entries.insert(
+            record_key(
+                "failed-save",
+                "bbbb2222bbbb2222",
+                now_ms.saturating_sub(60_000),
+                2,
+                Some(current_fact.as_str()),
+            ),
+            json!(&kept_text),
+        );
+        fs::write(
+            kept_notices::path(&profile),
+            serde_json::Value::Object(entries).to_string(),
+        )
+        .unwrap();
+
+        let shown = kept_notices::find(&profile, &book);
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(shown[0].cause, KeptCause::FailedSave);
+        // Dismissing order 2 retires order 1 despite order 1 having a larger `seen`.
+        kept_notices::forget(&profile, &shown[0]).unwrap();
+        assert_eq!(told(&profile, &book), []);
     }
 }
 

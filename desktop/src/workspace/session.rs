@@ -2197,6 +2197,9 @@ fn write_kept_note(notice: KeptOriginal, cx: &mut App) {
     let Some(profile) = profile(cx) else {
         return;
     };
+    if kept_notices::is_dismissed(&profile, &notice) {
+        return;
+    }
     let (written, noted) = oneshot::channel();
     let notes = &mut cx.global_mut::<Session>().kept_notes;
     notes.retain(|(_, noted)| !matches!(noted.peek(), Some(Ok(true))));
