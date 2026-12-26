@@ -249,6 +249,7 @@ impl Shared {
 }
 
 struct Owner {
+    inbox: Arc<super::Inbox>,
     coordinator: Coordinator,
     shared: Arc<Shared>,
 }
@@ -256,6 +257,7 @@ struct Owner {
 impl Owner {
     fn new(
         clocks: Clocks,
+        inbox: Arc<super::Inbox>,
         requests: mpsc::UnboundedSender<Request>,
         stop_jobs: impl Fn() -> bool + Send + Sync + 'static,
         sweep_jobs: impl Fn() + Send + Sync + 'static,
@@ -265,7 +267,12 @@ impl Owner {
         let preserve_shared = shared.clone();
         let cleanup_shared = shared.clone();
         let exit_shared = shared.clone();
-        let stop_jobs = Arc::new(stop_jobs);
+        let admission = inbox.clone();
+        let stop_jobs = Arc::new(move || {
+            // A forced quit can pass the workspace deadline without an answer from the UI.
+            admission.stop_accepting();
+            stop_jobs()
+        });
         let sweep_jobs = Arc::new(sweep_jobs);
         let coordinator = Coordinator::new(
             clocks,
@@ -379,6 +386,7 @@ impl Owner {
             },
         );
         Self {
+            inbox,
             coordinator,
             shared,
         }
@@ -409,6 +417,7 @@ impl Owner {
     }
 
     fn quit_without_windows(&self) {
+        self.inbox.stop_accepting();
         self.shared.allow_unpreserved.store(true, Ordering::SeqCst);
         self.shared.session_quit.store(false, Ordering::SeqCst);
         self.shared.begin_attempt();
@@ -416,6 +425,7 @@ impl Owner {
     }
 
     fn relaunch(&self) {
+        self.inbox.stop_accepting();
         self.shared.allow_unpreserved.store(true, Ordering::SeqCst);
         self.shared.session_quit.store(false, Ordering::SeqCst);
         self.shared.begin_attempt();
@@ -424,6 +434,7 @@ impl Owner {
     }
 
     fn system_shutdown(&self) {
+        self.inbox.stop_accepting();
         if !self.shared.system_started.swap(true, Ordering::SeqCst) {
             self.shared.begin_attempt();
         }
@@ -635,10 +646,11 @@ pub(crate) fn leave(
 }
 
 /// Becomes the shutdown owner of this process and installs the system's end-session handlers.
-pub fn install(cx: &mut App) {
+pub(super) fn install(inbox: Arc<super::Inbox>, cx: &mut App) {
     let (requests, mut receiver) = mpsc::unbounded();
     let owner = Owner::new(
         Clocks::BASE,
+        inbox,
         requests,
         || match jobs::existing_app() {
             Some(supervisor) => supervisor.stop_all(true, Instant::now() + Clocks::BASE.step),
@@ -737,6 +749,12 @@ pub fn quit_session(attempt: u64, allow_unpreserved: bool, _cx: &mut App) -> boo
     }
 }
 
+pub(crate) fn stop_accepting() {
+    if let Some(owner) = OWNER.get() {
+        owner.inbox.stop_accepting();
+    }
+}
+
 /// The reader's quit after every window closed: graceful.
 pub fn quit(cx: &mut App) {
     match OWNER.get() {
@@ -774,6 +792,9 @@ pub(crate) mod test_support {
 
 /// The reader's quit stopped at a prompt or a busy window: a waiting system request is refused.
 pub fn quit_cancelled() {
+    if let Some(owner) = OWNER.get() {
+        let _ = owner.inbox.wake.unbounded_send(());
+    }
     LOG_OFF.set(false);
     #[cfg(target_os = "macos")]
     gpui_platform_macos::cancel_termination();
@@ -810,6 +831,7 @@ fn sighup_requests_preservation_with_a_broken_stderr_pipe() {
     OWNER
         .set(Owner::new(
             Clocks::BASE,
+            crate::application::Inbox::new().0,
             requests,
             || true,
             || {},
@@ -851,7 +873,14 @@ fn a_stalled_exit_ends_the_process_at_its_moment() {
         return;
     }
     let (requests, _stalled) = mpsc::unbounded();
-    let owner = Owner::new(Clocks::BASE, requests, || true, || {}, |_, _, _| {});
+    let owner = Owner::new(
+        Clocks::BASE,
+        crate::application::Inbox::new().0,
+        requests,
+        || true,
+        || {},
+        |_, _, _| {},
+    );
     assert!(OWNER.set(owner).is_ok());
     thread::spawn(|| {
         thread::sleep(Duration::from_secs(30));
@@ -906,6 +935,7 @@ mod tests {
         let swept = sweeps.clone();
         let owner = Owner::new(
             clocks,
+            crate::application::Inbox::new().0,
             tx,
             move || {
                 stopped.fetch_add(1, Ordering::SeqCst);
@@ -924,6 +954,31 @@ mod tests {
             exits,
             jobs_stopped,
             sweeps,
+        }
+    }
+
+    #[test]
+    fn irreversible_exits_refuse_files_before_preservation() {
+        use crate::application::Activation;
+        for start in [
+            Owner::quit_without_windows,
+            Owner::relaunch,
+            Owner::system_shutdown,
+        ] {
+            let mut h = harness_on(UNHURRIED, true);
+            start(&h.owner);
+            assert!(
+                h.owner
+                    .inbox
+                    .send(Activation::Urls(vec!["file:///later.pdf".into()]))
+                    .is_err()
+            );
+            let Some(Request::Preserve(done)) = futures::executor::block_on(h.requests.next())
+            else {
+                panic!("missing preservation")
+            };
+            done.send(true).unwrap();
+            h.exits.recv_timeout(UNHURRIED.system).unwrap();
         }
     }
 
@@ -1147,6 +1202,7 @@ mod tests {
         let (ended, exits) = std_mpsc::channel();
         let owner = Owner::new(
             UNHURRIED,
+            crate::application::Inbox::new().0,
             tx,
             || true,
             move || {

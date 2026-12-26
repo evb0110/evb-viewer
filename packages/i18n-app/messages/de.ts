@@ -997,6 +997,7 @@ export default {
             targetWindowsUnavailable: 'Die anderen Fenster konnten nicht aufgelistet werden.',
             sourceChanged: 'Das Dokument wurde während des Verschiebens geändert.',
             rolledBack: 'Der Tab konnte nicht verschoben werden. Ihr Dokument und Ihre Änderungen bleiben in diesem Fenster.',
+            finishMove: 'Ein Tab wird in ein anderes Fenster verschoben. Versuchen Sie danach erneut, das Fenster zu schließen.',
             noTargetPane: 'Im Zielfenster ist kein Zielfeld verfügbar.',
             noTargetTab: 'Im Zielfenster ist kein Ziel-Tab verfügbar.',
             restoreFailed: 'Der Zustand des übertragenen Tabs konnte nicht wiederhergestellt werden.',

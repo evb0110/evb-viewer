@@ -412,6 +412,7 @@ export default {
             targetWindowsUnavailable: 'Could not list the other windows.',
             sourceChanged: 'The document changed while the tab was moving.',
             rolledBack: 'The tab could not be moved. Your document and edits remain in this window.',
+            finishMove: 'A tab is moving to another window. Try closing again when the move finishes.',
             noTargetPane: 'No target pane is available in the destination window.',
             noTargetTab: 'No target tab is available in the destination window.',
             restoreFailed: 'Could not restore the moved tab.',

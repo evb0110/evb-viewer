@@ -994,6 +994,8 @@ export default {
             targetWindowsUnavailable: 'Impossible de lister les autres fenêtres.',
             sourceChanged: 'Le document a changé pendant le déplacement de l’onglet.',
             rolledBack: 'Impossible de déplacer l’onglet. Votre document et vos modifications restent dans cette fenêtre.',
+            finishMove:
+                'Un onglet est en cours de déplacement vers une autre fenêtre. Réessayez de fermer une fois le déplacement terminé.',
             noTargetPane: 'Aucun panneau cible n’est disponible dans la fenêtre de destination.',
             noTargetTab: 'Aucun onglet cible n’est disponible dans la fenêtre de destination.',
             restoreFailed: 'Impossible de restaurer l’état de l’onglet transféré.',

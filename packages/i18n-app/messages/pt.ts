@@ -990,6 +990,7 @@ export default {
             targetWindowsUnavailable: 'Não foi possível listar as outras janelas.',
             sourceChanged: 'O documento foi alterado durante a movimentação do separador.',
             rolledBack: 'Não foi possível mover o separador. O documento e as suas alterações permanecem nesta janela.',
+            finishMove: 'Está a ser movido um separador para outra janela. Tente fechar novamente quando a transferência terminar.',
             noTargetPane: 'Nenhum painel de destino está disponível na janela de destino.',
             noTargetTab: 'Nenhum separador de destino está disponível na janela de destino.',
             restoreFailed: 'Falha ao restaurar o estado do separador transferido.',

@@ -124,11 +124,11 @@ fn a_lockfile_left_by_a_power_cut_is_taken_over_by_exactly_one_start() {
 #[cfg(unix)]
 mod posix {
     use super::*;
+    use crate::application::Inbox;
     use crate::application::{
         Activation, MAX_FILES, argument,
         instance::{TIMEOUT, connect},
     };
-    use futures::channel::mpsc::UnboundedSender;
     use std::{
         ffi::OsStr,
         fs,
@@ -439,18 +439,16 @@ mod posix {
         Some(files)
     }
 
-    pub(in super::super) fn receive(
-        mut stream: UnixStream,
-        sender: &UnboundedSender<Activation>,
-    ) -> io::Result<()> {
+    pub(in super::super) fn receive(mut stream: UnixStream, sender: &Inbox) -> io::Result<()> {
         let mut bytes = Vec::new();
         (&mut stream)
             .take(super::super::LIMIT as u64 + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() <= super::super::LIMIT
             && let Some(files) = urls(&bytes)
+            && let Err(event) = sender.send(Activation::Urls(files))
         {
-            let _ = sender.unbounded_send(Activation::Urls(files));
+            crate::application::hand_off(event);
         }
         // ACK always means that the profile is occupied. An unsupported payload
         // cannot authorize a second writer.
@@ -597,14 +595,14 @@ mod posix {
             let mut client = UnixStream::connect(socket).unwrap();
             instance::deadline(&client, std::time::Duration::from_secs(2)).unwrap();
             let (stream, _) = f.listener.accept().unwrap();
-            let (tx, mut rx) = futures::channel::mpsc::unbounded();
+            let (tx, _signals) = Inbox::new();
             client.write_all("START\0/book shelf\x004\0EVB Viewer\0--no-sandbox\0a #1.pdf\0ܫܠܡܐ.djvu\x004\0x\0yz".as_bytes()).unwrap();
             client.shutdown(Shutdown::Write).unwrap();
             instance::receive(stream, &tx).unwrap();
             let mut reply = Vec::new();
             client.read_to_end(&mut reply).unwrap();
             assert_eq!(reply, b"ACK");
-            let Activation::Urls(files) = rx.try_recv().unwrap() else {
+            let Activation::Urls(files) = tx.take().unwrap() else {
                 panic!("no files")
             };
             let paths: Vec<_> = files
@@ -618,7 +616,7 @@ mod posix {
                     PathBuf::from("/book shelf/ܫܠܡܐ.djvu")
                 ]
             );
-            assert!(rx.try_recv().is_err());
+            assert!(tx.take().is_none());
             drop(owner);
             assert_eq!(fs::read_dir(&f.profile).unwrap().count(), 0);
         }

@@ -988,6 +988,7 @@ export default {
             targetWindowsUnavailable: 'Não foi possível listar as outras janelas.',
             sourceChanged: 'O documento foi alterado enquanto a aba era movida.',
             rolledBack: 'Não foi possível mover a aba. O documento e suas alterações permanecem nesta janela.',
+            finishMove: 'Uma aba está sendo movida para outra janela. Tente fechar novamente quando a transferência terminar.',
             noTargetPane: 'Nenhum painel de destino está disponível na janela de destino.',
             noTargetTab: 'Nenhuma aba de destino está disponível na janela de destino.',
             restoreFailed: 'Falha ao restaurar o estado da aba transferida.',

@@ -989,6 +989,7 @@ export default {
             targetWindowsUnavailable: 'Impossibile elencare le altre finestre.',
             sourceChanged: 'Il documento è cambiato durante lo spostamento della scheda.',
             rolledBack: 'Impossibile spostare la scheda. Il documento e le modifiche restano in questa finestra.',
+            finishMove: 'Una scheda si sta spostando in un’altra finestra. Riprova a chiudere al termine dello spostamento.',
             noTargetPane: 'Nella finestra di destinazione non è disponibile alcun pannello di destinazione.',
             noTargetTab: 'Nella finestra di destinazione non è disponibile alcuna scheda di destinazione.',
             restoreFailed: 'Impossibile ripristinare lo stato della scheda trasferita.',
