@@ -458,11 +458,11 @@ fn page_count(path: &Path, stop: &Stop) -> Result<u32, Error> {
 }
 
 /// The engine jobs of `op` on a `count`-page document, its inputs after the edited one, and its map.
-/// `insert`: the PDF an insertion takes its pages from, and how many it has.
+/// `insert`: the PDFs to insert and their total page count.
 fn jobs(
     op: &PageOp,
     count: u32,
-    insert: Option<(&Path, u32)>,
+    insert: Option<(Vec<PathBuf>, u32)>,
 ) -> Result<(Vec<Value>, Vec<PathBuf>, PageMap), Error> {
     let structure = |operation: &str, pages: Vec<u32>| json!({"kind": "pdf-operation", "options": {"operation": operation, "pages": pages}});
     let mutation = |payload: Value| {
@@ -544,7 +544,7 @@ fn jobs(
             let map = PageMap::insert(count, *after, inserted).map_err(map_error)?;
             let job = json!({"kind": "pdf-operation",
                 "options": {"operation": "insertPages", "afterPage": after}});
-            (vec![job], vec![source.to_owned()], map)
+            (vec![job], source, map)
         }
         PageOp::EqualizeSizes {
             pages,
@@ -662,31 +662,46 @@ impl PageTicket {
                 "The document changed. Nothing was changed.",
             ));
         }
-        // Images and several files become one PDF first, on this worker (`prepareInsertionSourcePdf`).
+        // Keep PDFs separate through the final insert. A temporary combined
+        // form loses the source identity of a button disabled by the last rename.
         going()?;
         let mut on_progress = on_progress;
-        let insertion = match &op {
-            PageOp::Insert { sources, .. } => {
-                let mut told = |at| on_progress(PageProgress::Files(at));
-                told(Progress::new(sources.len()));
-                let made = super::combine::one_pdf_reporting(sources, stop, &mut told);
-                let made = made.map_err(|error| match error {
-                    Some(error) => failed(&op, error),
-                    None => Error::new("cancelled", "Cancelled"),
-                })?;
-                told(Progress::writing(sources.len()));
-                Some(made)
+        let mut losses = Vec::new();
+        let mut insertion_scratch = Vec::new();
+        let mut originals = vec![&source];
+        let inserted = if let PageOp::Insert { sources, .. } = &op {
+            let mut told = |at| on_progress(PageProgress::Files(at));
+            told(Progress::new(sources.len()));
+            let mut paths = Vec::new();
+            let mut total = 0u32;
+            let mut offset = 0;
+            let pdf = |path: &Path| crate::application::extension(path).eq_ignore_ascii_case("pdf");
+            for group in sources.chunk_by(|a, b| !pdf(a) && !pdf(b)) {
+                going()?;
+                let (holder, path, lost) =
+                    super::combine::one_pdf_reporting(group, stop, &mut |at| {
+                        if let Some(at) = at.in_batch(offset, sources.len()) {
+                            told(at);
+                        }
+                    })
+                    .map_err(|error| match error {
+                        Some(error) => failed(&op, error),
+                        None => Error::new("cancelled", "Cancelled"),
+                    })?;
+                insertion_scratch.extend(holder);
+                losses.extend(lost);
+                originals.push(&group[0]);
+                total = total
+                    .checked_add(page_count(&path, stop)?)
+                    .ok_or_else(|| failed(&op, "Too many pages to insert"))?;
+                paths.push(path);
+                offset += group.len();
             }
-            _ => None,
+            told(Progress::writing(sources.len()));
+            Some((paths, total))
+        } else {
+            None
         };
-        let mut losses = insertion
-            .as_ref()
-            .map(|(_, _, lost)| lost.clone())
-            .unwrap_or_default();
-        let inserted = insertion
-            .as_ref()
-            .map(|(_, path, _)| Ok::<_, Error>((path.as_path(), page_count(path, stop)?)))
-            .transpose()?;
         let (batched_jobs, extra, map) = jobs(&op, count, inserted)?;
         let batch_count = batched_jobs.len() as u64;
         let mut current = base.clone();
@@ -740,15 +755,9 @@ impl PageTicket {
             return Ok((None, equalized));
         };
         for (input, lost) in pdf_losses(&last_report["data"]) {
-            let file = match (&op, input) {
-                (_, 0) => super::combine::file_name(&source),
-                (PageOp::Insert { sources, .. }, 1) => match sources.as_slice() {
-                    [one] => super::combine::file_name(one),
-                    // A temporary PDF from several inputs has no single original name.
-                    _ => Some(String::new()),
-                },
-                _ => None,
-            };
+            let file = originals
+                .get(input)
+                .and_then(|path| super::combine::file_name(path));
             if let Some(file) = file {
                 let loss = FileLoss { file, lost };
                 if !losses.contains(&loss) {

@@ -182,6 +182,8 @@ fn check_imported_total(case: &str, first: &[u8], second: &[u8], expected: &[(&s
     for (bytes, imported_page) in [(&merged, 2), (&inserted, 1)] {
         let output = Document::load_mem(bytes).unwrap();
         assert_eq!(calculation_order(&output), owned(expected));
+        assert!(catalog_names(&output, b"JavaScript").is_empty());
+        assert_eq!(field_values(&output)[2], ("Total".into(), "3".into()));
         let page = output.get_dictionary(output.get_pages()[&imported_page]).unwrap();
         let widgets = page.get(b"Annots").unwrap().as_array().unwrap();
         let total = output.get_dictionary(widgets[2].as_reference().unwrap()).unwrap();
@@ -199,12 +201,12 @@ fn a_calculation_using_a_cached_field_from_a_dropped_document_script_is_detached
     let calc = r#"event.value=Number(qtyField.value)+Number(this.getField("B").value);"#;
     let first = scripted_invoice(["1", "2", "3"], "", init, calc);
     let second = scripted_invoice(["10", "20", "30"], "", init, calc);
-    check_imported_total("cached", &first, &second, &[("Total", calc)]);
+    check_imported_total("cached", &first, &second, &[]);
 
     // Some readers also run a field's calculation when it is missing from /CO.
     let mut unordered = Document::load_mem(&second).unwrap();
     unordered.catalog_mut().unwrap().get_mut(b"AcroForm").unwrap().as_dict_mut().unwrap().remove(b"CO");
-    check_imported_total("unordered", &first, &saved(unordered), &[("Total", calc)]);
+    check_imported_total("unordered", &first, &saved(unordered), &[]);
 }
 
 #[test]
@@ -214,7 +216,7 @@ fn a_dropped_document_helper_is_not_called_even_without_field_name_clashes() {
     let first = scripted_invoice(["1", "2", "3"], "", init, calc);
     let other = init.replace("\"A\"", "\"AX\"").replace("\"B\"", "\"BX\"");
     let second = scripted_invoice(["10", "20", "30"], "X", &other, calc);
-    check_imported_total("helper", &first, &second, &[("Total", calc)]);
+    check_imported_total("helper", &first, &second, &[]);
 }
 
 #[test]
@@ -274,8 +276,11 @@ fn format_and_validation_follow_literal_names_and_report_unsafe_scripts() {
     let second = saved(pdf);
     let mut merged = Vec::new();
     let report = merge_sources(&[(&first[..], first.len() as u64), (&second[..], second.len() as u64)], &mut merged).unwrap();
-    assert_eq!(report.disabled_actions, [FormAction::Formatting, FormAction::Validation]
-        .map(|action| DisabledAction {input: 1, action}));
+    assert_eq!(report.disabled_actions, [
+        DisabledAction {input: 0, action: FormAction::Script},
+        DisabledAction {input: 1, action: FormAction::Formatting},
+        DisabledAction {input: 1, action: FormAction::Validation},
+    ]);
     let inserted = insert_browser_pdf_pages(&first, &second, 0).unwrap().data;
     for (bytes, at) in [(&merged, 2), (&inserted, 1)] {
         let out = Document::load_mem(bytes).unwrap();
@@ -902,4 +907,165 @@ fn pure_xfa_cannot_silently_turn_into_a_blank_page() {
         .is_err());
         assert!(insert_browser_pdf_pages(a, b, 0).is_err());
     }
+}
+
+#[test]
+fn hide_actions_follow_local_names_in_chains_and_reject_unknown_targets() {
+    let hide = dictionary! {"S" => "Hide", "T" => Object::string_literal("A"), "H" => false,
+    "Next" => dictionary! {"S" => "Hide", "T" => vec![Object::string_literal("B"),Object::string_literal("A")]}};
+    let source = form_with_button("", hide);
+    let lost = button_actions(&source, &source, |pdf, host, other| {
+        for (fields, suffix) in [(host, ""), (other, "+1")] {
+            let a = form_button(pdf, fields)
+                .get(b"A")
+                .unwrap()
+                .as_dict()
+                .unwrap();
+            assert_eq!(
+                lopdf::decode_text_string(a.get(b"T").unwrap()).unwrap(),
+                format!("A{suffix}")
+            );
+            assert!(!a.get(b"H").unwrap().as_bool().unwrap());
+            let next = a.get(b"Next").unwrap().as_dict().unwrap();
+            let targets = next.get(b"T").unwrap().as_array().unwrap();
+            assert_eq!(
+                targets
+                    .iter()
+                    .map(|v| lopdf::decode_text_string(v).unwrap())
+                    .collect::<Vec<_>>(),
+                [format!("B{suffix}"), format!("A{suffix}")]
+            );
+        }
+    });
+    assert!(lost.is_empty());
+    let other = form_with_button(
+        "X",
+        dictionary! {"S" => "Hide", "T" => Object::string_literal("A")},
+    );
+    let lost = button_actions(&source, &other, |pdf, _, fields| {
+        assert!(!form_button(pdf, fields).has(b"A"))
+    });
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0].input, 1);
+}
+
+#[test]
+fn reset_selects_every_widget_and_keystrokes_use_their_own_field() {
+    let mut doc =
+        Document::load_mem(&form_with_button("", dictionary! {"S" => "ResetForm"})).unwrap();
+    let page = doc.get_pages()[&1];
+    let widgets = doc
+        .get_dictionary(page)
+        .unwrap()
+        .get(b"Annots")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .clone();
+    let k = |js: &str| dictionary! {"K" => dictionary! {"S" => "JavaScript", "JS" => Object::string_literal(js)}};
+    let group = doc.add_object(
+        dictionary! {"FT" => "Tx", "T" => Object::string_literal("A"),
+        "Kids" => widgets[..2].to_vec(), "AA" => k(r#"event.value=getField("A").value;"#)},
+    );
+    for widget in &widgets[..2] {
+        let field = doc
+            .get_dictionary_mut(widget.as_reference().unwrap())
+            .unwrap();
+        for key in [b"T".as_slice(), b"FT", b"V"] {
+            field.remove(key);
+        }
+        field.set("Parent", group);
+    }
+    let form = doc
+        .catalog_mut()
+        .unwrap()
+        .get_mut(b"AcroForm")
+        .unwrap()
+        .as_dict_mut()
+        .unwrap();
+    form.set("Fields", vec![Object::Reference(group), widgets[2].clone()]);
+    let source = saved(doc);
+    let lost = button_actions(&source, &source, |pdf, host, other| {
+        for (fields, suffix) in [(host, ""), (other, "+1")] {
+            let a = form_button(pdf, fields)
+                .get(b"A")
+                .unwrap()
+                .as_dict()
+                .unwrap();
+            let selected = a.get(b"Fields").unwrap().as_array().unwrap();
+            assert!(selected
+                .iter()
+                .any(|v| lopdf::decode_text_string(v).ok() == Some(format!("A{suffix}"))));
+            let widget = pdf
+                .get_dictionary(fields[0].as_reference().unwrap())
+                .unwrap();
+            let parent = widget.get_deref(b"Parent", pdf).unwrap().as_dict().unwrap();
+            let actions = parent.get(b"AA").unwrap().as_dict().unwrap();
+            let script = actions
+                .get(b"K")
+                .unwrap()
+                .as_dict()
+                .unwrap()
+                .get(b"JS")
+                .unwrap();
+            assert_eq!(
+                lopdf::decode_text_string(script).unwrap(),
+                format!(r#"event.value=getField("A{suffix}").value;"#)
+            );
+        }
+    });
+    assert!(lost.is_empty());
+}
+
+#[test]
+fn numeric_keystrokes_remain_active_on_text_widgets() {
+    let bytes = form_with_button("", dictionary! {"S" => "ResetForm"});
+    let mut doc = Document::load_mem(&bytes).unwrap();
+    let page = doc.get_dictionary(doc.get_pages()[&1]).unwrap();
+    let field = page.get(b"Annots").unwrap().as_array().unwrap()[0]
+        .as_reference()
+        .unwrap();
+    let js = r#"AFNumber_Keystroke(2,0,0,0,"",true);"#;
+    doc.get_dictionary_mut(field).unwrap().set(
+        "AA",
+        dictionary! {"K" => dictionary! {"S" => "JavaScript","JS" => Object::string_literal(js)}},
+    );
+    let source = saved(doc);
+    let lost = button_actions(&source, &source, |pdf, first, second| {
+        for widgets in [first, second] {
+            let field = pdf
+                .get_dictionary(widgets[0].as_reference().unwrap())
+                .unwrap();
+            assert!(field.has(b"AA"), "numeric filter disappeared");
+        }
+    });
+    assert!(lost.is_empty());
+}
+
+#[test]
+fn an_actionable_link_cannot_write_another_copy_or_import_form_data() {
+    let action = dictionary! {
+        "S" => "JavaScript", "JS" => Object::string_literal(r#"getField("A").value=77;"#),
+        "Next" => dictionary! {"S" => "ImportData", "F" => Object::string_literal("data.fdf")},
+    };
+    let mut pdf = Document::load_mem(&form_with_button("", action)).unwrap();
+    let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
+    let widgets = page.get(b"Annots").unwrap().as_array().unwrap().clone();
+    let link = pdf.get_dictionary_mut(widgets[2].as_reference().unwrap()).unwrap();
+    link.set("Subtype", "Link");
+    for key in [b"T".as_slice(), b"FT", b"Ff"] {
+        link.remove(key);
+    }
+    let form = pdf.catalog_mut().unwrap().get_mut(b"AcroForm").unwrap().as_dict_mut().unwrap();
+    form.set("Fields", widgets[..2].to_vec());
+    let input = saved(pdf);
+    let lost = button_actions(&input, &input, |out, first, second| {
+        for (page, suffix) in [(first, ""), (second, "+1")] {
+            let a = form_button(out, page).get_deref(b"A", out).unwrap().as_dict().unwrap();
+            assert_eq!(lopdf::decode_text_string(a.get(b"JS").unwrap()).unwrap(),
+                format!(r#"getField("A{suffix}").value=77;"#));
+            assert!(!a.has(b"Next"));
+        }
+    });
+    assert_eq!(lost, [0, 1].map(|input| DisabledAction {input, action: FormAction::Import}));
 }

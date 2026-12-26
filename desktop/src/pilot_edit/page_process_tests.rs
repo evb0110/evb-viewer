@@ -169,9 +169,11 @@ fn combine_and_insert_name_the_signed_hybrid_input() {
         one_pdf(&[doc.source.clone(), contract.clone()]).unwrap().2,
         expected
     );
+    let prefix = doc.source.with_file_name("another-cover.pdf");
+    numbered(&prefix, 2);
     let op = PageOp::Insert {
         after: 0,
-        sources: vec![contract],
+        sources: vec![prefix, contract],
     };
     let ticket = doc
         .edits
@@ -197,10 +199,15 @@ fn disabled_form_actions_name_the_input_in_combine_and_insert() {
     });
     let copy = doc.source.with_file_name("copy.pdf");
     fs::copy(&doc.source, &copy).unwrap();
-    let expected = [Lost::Calculation, Lost::Formatting, Lost::Validation].map(|lost| FileLoss {
-        file: "copy.pdf".into(),
-        lost,
-    });
+    let expected = ["form.pdf", "copy.pdf"]
+        .into_iter()
+        .flat_map(|file| {
+            [Lost::Calculation, Lost::Formatting, Lost::Validation].map(|lost| FileLoss {
+                file: file.into(),
+                lost,
+            })
+        })
+        .collect::<Vec<_>>();
     assert_eq!(
         one_pdf(&[doc.source.clone(), copy.clone()]).unwrap().2,
         expected

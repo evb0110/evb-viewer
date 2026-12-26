@@ -1751,7 +1751,7 @@ fn insertion_brings_pages_with_their_fields_and_files_and_leaves_scripts_behind(
         form_fields(&output),
         [field("Answer", "target"), field("Answer+1", "source"), field("Answer+2", "source")]
     );
-    assert_eq!(catalog_names(&output, b"JavaScript"), ["target"]);
+    assert!(catalog_names(&output, b"JavaScript").is_empty());
     assert_eq!(catalog_names(&output, b"EmbeddedFiles"), ["source", "source (2)", "target"]);
 
     // A target without a form takes the fields of the pages it gains.
@@ -1787,7 +1787,8 @@ fn insertion_brings_pages_with_their_fields_and_files_and_leaves_scripts_behind(
         let output = Document::load_mem(&bytes).unwrap();
         assert_eq!(form_fields(&output)[0].1, "target", "{operation}");
         if operation != "delete" {
-            assert_eq!(catalog_names(&output, b"JavaScript"), ["target"], "{operation}");
+            let scripts = if operation == "extract" { vec!["target"] } else { Vec::new() };
+            assert_eq!(catalog_names(&output, b"JavaScript"), scripts, "{operation}");
             let files = catalog_names(&output, b"EmbeddedFiles");
             let inserted = (operation == "reorder").then_some("source");
             assert!(files.iter().eq(inserted.iter().chain(["target"].iter())), "{operation}: {files:?}");

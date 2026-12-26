@@ -10,6 +10,7 @@ struct Scope<'a> {
     input: usize,
     copies: &'a HashMap<(usize, ObjectId), ObjectId>,
     roots: &'a HashSet<ObjectId>,
+    annotations: HashSet<ObjectId>,
     renames: &'a HashMap<String, String>,
     // Limit the combined expansion of large or repeated select-all actions.
     remaining: usize,
@@ -17,8 +18,70 @@ struct Scope<'a> {
 }
 
 impl Scope<'_> {
+    /// Show/Hide takes a field name, an annotation reference or an array of both.
+    /// A name must resolve in this input before a suffix can be applied.
+    fn visibility(&mut self, target: &Document, action: &mut Dictionary) -> Option<()> {
+        let original = action.get(b"T").ok()?;
+        let mut map = |item: &Object| {
+            if let Ok(id) = item.as_reference() {
+                if self.annotations.contains(&id) {
+                    return Some(Object::Reference(id));
+                }
+            }
+            let name = lopdf::decode_text_string(deref_local(target, item)?).ok()?;
+            let mut parent =
+                action_dictionary(self.source, self.source.catalog().ok()?, b"AcroForm")?;
+            for (depth, part) in name.split('.').enumerate() {
+                if depth >= CATALOG_WALK_DEPTH_LIMIT || part.is_empty() {
+                    return None;
+                }
+                let key = if depth == 0 {
+                    b"Fields".as_slice()
+                } else {
+                    b"Kids"
+                };
+                let children = deref_local(self.source, parent.get(key).ok()?)?
+                    .as_array()
+                    .ok()?;
+                self.remaining = self.remaining.checked_sub(children.len())?;
+                let mut found = None;
+                for child in children {
+                    let id = child.as_reference().ok()?;
+                    let field = self.source.get_dictionary(id).ok()?;
+                    let Some(text) = field
+                        .get(b"T")
+                        .ok()
+                        .and_then(|v| deref_local(self.source, v))
+                    else {
+                        continue;
+                    };
+                    if lopdf::decode_text_string(text).ok()? == part {
+                        let copy = self.copies.get(&(self.input, id))?;
+                        if (depth == 0 && !self.roots.contains(copy)) || found.is_some() {
+                            return None;
+                        }
+                        found = Some(field);
+                    }
+                }
+                parent = found?;
+            }
+            Some(lopdf::text_string(&calculation::renamed_field(
+                &name,
+                self.renames,
+            )?))
+        };
+        let mapped = match deref_local(target, original)? {
+            Object::Array(list) if !list.is_empty() => {
+                Object::Array(list.iter().map(map).collect::<Option<_>>()?)
+            }
+            _ => map(original)?,
+        };
+        action.set("T", mapped);
+        Some(())
+    }
+
     /// Resolve names against the original hierarchy, and references against
-    /// the already cloned action. Emit only positive terminal field references.
+    /// the already cloned action. Emit a positive list of terminal fields.
     fn select(&mut self, target: &Document, action: &mut Dictionary, submit: bool) -> Option<()> {
         let flags = match action.get(b"Flags") {
             Ok(value) => deref_local(target, value)?.as_i64().ok()?,
@@ -86,6 +149,7 @@ impl Scope<'_> {
             // Consume both selectors if the form names a field both ways.
             let listed = names.remove(&name) | references.remove(&copy) | parent_selected;
             let mut terminal = true;
+            let mut separate_widgets = false;
             if let Ok(kids) = field.get(b"Kids") {
                 let kids = deref_local(self.source, kids)?.as_array().ok()?;
                 self.remaining = self.remaining.checked_sub(kids.len())?;
@@ -95,6 +159,7 @@ impl Scope<'_> {
                     if !child.has(b"T")
                         && child.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Widget")
                     {
+                        separate_widgets = true;
                         continue;
                     }
                     terminal = false;
@@ -106,7 +171,13 @@ impl Scope<'_> {
                 if submit && renamed {
                     return None;
                 }
-                selected.push(Object::Reference(copy));
+                // PDF.js expands a name to all the widgets of a shared field.
+                // A reference to their parent alone resets none of them.
+                selected.push(if separate_widgets && !submit {
+                    lopdf::text_string(&calculation::renamed_field(&name, self.renames)?)
+                } else {
+                    Object::Reference(copy)
+                });
             }
         }
         if !names.is_empty() || !references.is_empty() || selected.is_empty() {
@@ -121,7 +192,12 @@ impl Scope<'_> {
 
     /// The shared destination walker has already bounded and expanded /Next.
     /// Dropping one action also drops its successors, never its siblings.
-    fn keep(&mut self, target: &Document, node: &mut Object, button: bool) -> bool {
+    fn keep(
+        &mut self,
+        target: &Document,
+        node: &mut Object,
+        script_kind: Option<FormAction>,
+    ) -> bool {
         let Ok(action) = node.as_dict_mut() else {
             return true;
         };
@@ -138,7 +214,12 @@ impl Scope<'_> {
                 .select(target, action, false)
                 .is_none()
                 .then_some(FormAction::Reset),
-            Some(b"JavaScript") if button => {
+            Some(b"Hide") => self
+                .visibility(target, action)
+                .is_none()
+                .then_some(FormAction::Visibility),
+            Some(b"ImportData") => Some(FormAction::Import),
+            Some(b"JavaScript") if script_kind.is_some() => {
                 let followed = action
                     .get(b"JS")
                     .ok()
@@ -148,7 +229,7 @@ impl Scope<'_> {
                     action.set("JS", lopdf::text_string(&script));
                     None
                 } else {
-                    Some(FormAction::Button)
+                    script_kind
                 }
             }
             _ => None,
@@ -162,10 +243,10 @@ impl Scope<'_> {
         }
         let remove = match action.get_mut(b"Next") {
             Ok(Object::Array(items)) => {
-                items.retain_mut(|item| self.keep(target, item, button));
+                items.retain_mut(|item| self.keep(target, item, script_kind));
                 items.is_empty()
             }
-            Ok(one) => !self.keep(target, one, button),
+            Ok(one) => !self.keep(target, one, script_kind),
             Err(_) => false,
         };
         if remove {
@@ -175,10 +256,15 @@ impl Scope<'_> {
     }
 
     fn owner(&mut self, target: &Document, dict: &mut Dictionary, button: bool) -> Result<()> {
+        let script_kind = if button {
+            FormAction::Button
+        } else {
+            FormAction::Script
+        };
         for key in [b"A".as_slice(), b"OpenAction"] {
             if dict
                 .get_mut(key)
-                .is_ok_and(|action| !self.keep(target, action, button))
+                .is_ok_and(|action| !self.keep(target, action, Some(script_kind)))
             {
                 dict.remove(key);
             }
@@ -195,8 +281,11 @@ impl Scope<'_> {
                 else {
                     continue;
                 };
-                let interactive = button && !matches!(event.as_slice(), b"C" | b"F" | b"V");
-                if self.keep(target, &mut action, interactive) {
+                // Field triggers already followed their original names, including
+                // triggers on a parent field with separate widget annotations.
+                let checked = (button || dict.has(b"FT") || dict.has(b"T"))
+                    && matches!(event.as_slice(), b"C" | b"F" | b"V" | b"K");
+                if self.keep(target, &mut action, (!checked).then_some(script_kind)) {
                     kept.set(event.clone(), action);
                 }
             }
@@ -235,6 +324,17 @@ pub(super) fn scope_actions(
             source: context.sources[input],
             input,
             copies: &context.object_map,
+            annotations: context.retained_pages[input]
+                .values()
+                .filter_map(|&page| target.get_dictionary(page).ok())
+                .filter_map(|page| {
+                    deref_local(target, page.get(b"Annots").ok()?)?
+                        .as_array()
+                        .ok()
+                })
+                .flatten()
+                .filter_map(|item| item.as_reference().ok())
+                .collect(),
             roots: &roots,
             renames: names.get(&input).unwrap_or(&empty),
             remaining: CATALOG_WALK_NODE_LIMIT,
@@ -295,7 +395,5 @@ pub(super) fn scope_actions(
         *target.get_dictionary_mut(copy)? = owner;
     }
     disabled.extend(scopes.into_iter().flat_map(|s| s.disabled));
-    disabled.sort_unstable();
-    disabled.dedup();
     Ok(disabled)
 }

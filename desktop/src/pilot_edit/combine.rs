@@ -180,6 +180,10 @@ pub enum Lost {
     Button,
     Signature,
     Xfa,
+    Script,
+    Visibility,
+    Keystroke,
+    Import,
 }
 
 /// Shared by Combine and the final Insert step, whose input numbers refer
@@ -200,6 +204,10 @@ pub(super) fn pdf_losses(report: &serde_json::Value) -> impl Iterator<Item = (us
                 "button" => Lost::Button,
                 "signature" => Lost::Signature,
                 "xfa" => Lost::Xfa,
+                "script" => Lost::Script,
+                "visibility" => Lost::Visibility,
+                "keystroke" => Lost::Keystroke,
+                "import" => Lost::Import,
                 _ => return None,
             };
             Some((index(&entry["input"])?, lost))

@@ -70,9 +70,28 @@ pub(super) fn follow_renames(script: &str, renames: &HashMap<String, String>) ->
                 }
                 _ => return None,
             },
-            [Word("Number" | "parseFloat" | "parseInt" | "AFMakeNumber"), Mark('('), tail @ ..] => {
-                tail
-            }
+            [Word(
+                "Number"
+                | "parseFloat"
+                | "parseInt"
+                | "AFMakeNumber"
+                | "AFNumber_Keystroke"
+                | "AFPercent_Keystroke"
+                | "AFDate_Keystroke"
+                | "AFDate_KeystrokeEx"
+                | "AFTime_Keystroke"
+                | "AFTime_KeystrokeEx"
+                | "AFSpecial_Keystroke"
+                | "AFSpecial_KeystrokeEx"
+                | "AFNumber_Format"
+                | "AFPercent_Format"
+                | "AFDate_Format"
+                | "AFDate_FormatEx"
+                | "AFTime_Format"
+                | "AFTime_FormatEx"
+                | "AFSpecial_Format"
+                | "AFRange_Validate",
+            ), Mark('('), tail @ ..] => tail,
             [Word("true" | "false" | "null"), tail @ ..] => tail,
             [Word(n), tail @ ..] if n.bytes().all(|b| b.is_ascii_digit()) => tail,
             [Text(_)
@@ -88,7 +107,7 @@ pub(super) fn follow_renames(script: &str, renames: &HashMap<String, String>) ->
 }
 
 /// The new name of the field `name`, which may be a child (`form.total`) or one widget (`total#1`).
-fn renamed_field(name: &str, renames: &HashMap<String, String>) -> Option<String> {
+pub(super) fn renamed_field(name: &str, renames: &HashMap<String, String>) -> Option<String> {
     let top = name.split('.').next()?;
     let top = if renames.contains_key(top) {
         top

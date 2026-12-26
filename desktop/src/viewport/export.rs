@@ -705,7 +705,6 @@ fn text_lost_message(pages: &[u32], strings: &Strings) -> String {
 
 /// The same for documents made of several files: one line for each file that lost something.
 pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String {
-    const NAMED: usize = 5;
     let message = |loss: &FileLoss| match &loss.lost {
         Lost::Text(pages) => text_lost_message(pages, strings),
         Lost::Attachments => strings.text("pageOps.attachmentsDamaged").to_owned(),
@@ -717,15 +716,13 @@ pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String 
         Lost::Button => strings.text("pageOps.buttonDisabled").to_owned(),
         Lost::Signature => strings.text("pageOps.signatureRemoved").to_owned(),
         Lost::Xfa => strings.text("pageOps.xfaRemoved").to_owned(),
+        Lost::Script => strings.text("pageOps.scriptDisabled").to_owned(),
+        Lost::Visibility => strings.text("pageOps.visibilityDisabled").to_owned(),
+        Lost::Keystroke => strings.text("pageOps.keystrokeDisabled").to_owned(),
+        Lost::Import => strings.text("pageOps.importDisabled").to_owned(),
     };
-    // One file can lose several actions. Keep the limit on named files so
-    // a separate reset or submission warning doesn't disappear at line five.
     let mut lines = Vec::new();
     for group in losses.chunk_by(|a, b| a.file == b.file && a.lost != b.lost) {
-        if lines.len() == NAMED {
-            lines.push("…".into());
-            break;
-        }
         let file = &group[0].file;
         let text = group.iter().map(message).collect::<Vec<_>>().join(" ");
         lines.push(if file.is_empty() {
@@ -2255,8 +2252,8 @@ fn lost_text_is_named_by_page_in_every_language() {
         losses_in_files(&[file("a.djvu", &[7]), file("b.djvu", &[1, 2])], &english),
         "a.djvu: Text was not kept on 1 page: 7.\nb.djvu: Text was not kept on 2 pages: 1, 2."
     );
-    let files = vec![file("a.djvu", &[7]); 9];
-    assert_eq!(losses_in_files(&files, &english).lines().count(), 6);
+    let files: Vec<_> = (1..=9).map(|i| file(&format!("{i}.djvu"), &[7])).collect();
+    assert!(losses_in_files(&files, &english).contains("9.djvu: Text was not kept on 1 page: 7."));
     let many: Vec<u32> = (1..=25).collect();
     assert!(text_lost_message(&many, &english).ends_with("19, 20 and 5 more."));
     for locale in ["de", "es", "fr", "it", "nl", "pt", "pt-BR", "ru"] {

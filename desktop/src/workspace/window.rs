@@ -1834,7 +1834,15 @@ impl WorkspaceWindow {
             return;
         }
         let message = losses_in_files(lost, &cx.global::<Settings>().active.strings);
-        let item = ui::ToastItem::new(id, ui::ToastTone::Warning, message);
+        let item = if message.lines().count() > 5 {
+            let summary = message.lines().take(5).collect::<Vec<_>>().join("\n");
+            ui::ToastItem::new(id, ui::ToastTone::Warning, format!("{summary}\n…"))
+                .details(message.clone())
+                .copy_text(message)
+                .lifetime(ui::ToastLifetime::Persistent)
+        } else {
+            ui::ToastItem::new(id, ui::ToastTone::Warning, message)
+        };
         self.toasts.update(cx, |host, cx| host.push(item, cx));
     }
 

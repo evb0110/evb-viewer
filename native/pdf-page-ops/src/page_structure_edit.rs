@@ -360,9 +360,9 @@ pub(crate) fn edit_page_structure<S: ByteSource>(
             page_subset(raw_sources, docs, page_lists, &selected(pages)?, edit)?
         }
         PageStructureEdit::Insert { after_page } => {
-            let [insertion_pages] = other_page_lists else {
-                return Err("insertPages: takes the document and one insertion PDF".into());
-            };
+            if other_page_lists.is_empty() {
+                return Err("insertPages: missing insertion PDF".into());
+            }
             if after_page > page_count {
                 return Err("Invalid afterPage".into());
             }
@@ -370,10 +370,17 @@ pub(crate) fn edit_page_structure<S: ByteSource>(
             let sequence = before
                 .iter()
                 .map(primary)
-                .chain(insertion_pages.iter().map(|page_id| PageCloneSource {
-                    document_index: 1,
-                    page_id: *page_id,
-                }))
+                .chain(
+                    other_page_lists
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(index, pages)| {
+                            pages.iter().map(move |&page_id| PageCloneSource {
+                                document_index: index + 1,
+                                page_id,
+                            })
+                        }),
+                )
                 .chain(after.iter().map(primary))
                 .collect::<Vec<_>>();
             page_subset(sources, &documents, &source_page_lists, &sequence, edit)?
@@ -511,6 +518,10 @@ pub enum FormAction {
     Button,
     Signature,
     Xfa,
+    Script,
+    Visibility,
+    Keystroke,
+    Import,
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
@@ -1294,13 +1305,39 @@ fn add_imported_fields(
             .map(|name| (name.clone(), name.clone()))
             .collect(),
     );
+    let mut disabled = Vec::new();
+    // A document initializer runs against the entire new catalog. Leaving
+    // the first one active would let it iterate over later inputs' fields.
+    for (input, &source) in clone_context.sources.iter().enumerate() {
+        if input == 0 && roots.is_empty() {
+            continue;
+        }
+        let original = source.catalog()?;
+        let named = action_dictionary(source, original, b"Names")
+            .is_some_and(|names| names.has(b"JavaScript"));
+        let dropped_event = input != 0 && has_document_scripts(source, original);
+        if named || dropped_event {
+            disabled.push(DisabledAction {
+                input,
+                action: FormAction::Script,
+            });
+        }
+        if input == 0 && named {
+            if let Some(mut names) =
+                action_dictionary(&clone_context.target, catalog, b"Names").cloned()
+            {
+                names.remove(b"JavaScript");
+                catalog.set("Names", names);
+            }
+        }
+    }
     if roots.is_empty() && fields.len() == carried {
         return form_actions::scope_actions(
             clone_context,
             catalog,
             outlines,
             &renames_by_source,
-            Vec::new(),
+            disabled,
         );
     }
 
@@ -1531,9 +1568,17 @@ fn add_imported_fields(
         form.set("NeedAppearances", Object::Boolean(true));
     }
 
+    // No document has a private script namespace in the result. Apply the
+    // same field checks and calculation order projection to the primary.
+    if carried != 0 {
+        let primary = form_nodes(clone_context.sources[0], |_, _| true)
+            .into_iter()
+            .filter_map(|id| Some((id, *clone_context.object_map.get(&(0, id))?)))
+            .collect();
+        imported_fields.insert(0, primary);
+    }
     let mut imported_order = Vec::new();
-    let mut disabled = Vec::new();
-    let shares_fields = carried != 0 || imported_fields.len() > 1;
+    let shares_fields = imported_fields.len() > 1;
     for (source_index, fields) in imported_fields {
         let source = clone_context.sources[source_index];
         let catalog = source.catalog()?;
@@ -1569,12 +1614,10 @@ fn add_imported_fields(
             }));
         }
     }
-    if !imported_order.is_empty() {
-        let mut order = resolved(&clone_context.target, form.get(b"CO").ok())
-            .and_then(|order| order.as_array().ok().cloned())
-            .unwrap_or_default();
-        order.append(&mut imported_order);
-        form.set("CO", order);
+    if imported_order.is_empty() {
+        form.remove(b"CO");
+    } else {
+        form.set("CO", imported_order);
     }
 
     form.set("Fields", fields);
@@ -1588,7 +1631,7 @@ fn add_imported_fields(
     )
 }
 
-/// Only the primary catalog supplies the combined document's script environment.
+/// Imported field scripts may depend on an initializer or a catalog event.
 fn has_document_scripts(source: &Document, catalog: &Dictionary) -> bool {
     let dictionary = |key: &[u8]| {
         let value = catalog.get(key).ok()?;
@@ -1596,7 +1639,13 @@ fn has_document_scripts(source: &Document, catalog: &Dictionary) -> bool {
     };
     dictionary(b"Names").is_some_and(|names| names.has(b"JavaScript"))
         || dictionary(b"OpenAction").is_some_and(|action| action.has(b"JS") || action.has(b"Next"))
-        || dictionary(b"AA").is_some_and(|actions| !actions.is_empty())
+        || dictionary(b"AA").is_some_and(|actions| {
+            actions.iter().any(|(_, value)| {
+                deref_local(source, value)
+                    .and_then(|v| v.as_dict().ok())
+                    .is_some_and(|action| action.has(b"JS") || action.has(b"Next"))
+            })
+        })
 }
 
 /// Rewrite the copy of /AA, leaving other fields sharing the same dictionary
@@ -1627,6 +1676,7 @@ impl ImportedForm<'_> {
             (b"C", FormAction::Calculation),
             (b"F", FormAction::Formatting),
             (b"V", FormAction::Validation),
+            (b"K", FormAction::Keystroke),
         ] {
             let Some(action) = action_dictionary(self.source, original, key) else {
                 continue;
