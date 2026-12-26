@@ -1,0 +1,110 @@
+desktop/src/viewport/controls/protected.rs
+  s_90bbe477b3f723::t_0a810df62ea199 19,89-90,92-94,99-127,677,693-695,705-706,720-721,753-766,769,846,852-858
+packages/i18n-app/messages/ptBr.ts
+  s_90bbe477b3f723::t_0a810df62ea199 2214-2215
+native/evb-ocr/src/arabic_numbers/mod.rs
+  s_90bbe477b3f723::t_0a810df62ea199 1-894
+packages/i18n-app/messages/fr.ts
+  s_90bbe477b3f723::t_0a810df62ea199 2229-2230
+desktop/src/pilot_edit/combine.rs
+  s_90bbe477b3f723::t_0a810df62ea199 157-160
+native/evb-ocr/Cargo.toml
+  s_90bbe477b3f723::t_0a810df62ea199 16
+CONTRIBUTING.md
+  s_90bbe477b3f723::t_0a810df62ea199 27-29
+desktop/src/viewport/editor/save_tests.rs
+  s_90bbe477b3f723::t_0a810df62ea199 665-668,1341-1347,1381-1387,3451,3558,3586-3856
+  s_90bbe477b3f723::t_868122b4709d64 3859-3895
+native/evb-engine/src/ocr/recognize.rs
+  s_90bbe477b3f723::t_0a810df62ea199 24-27,47,57-60,62,167,175-176,184-188,624-626,674,696
+native/evb-ocr/src/arabic_numbers/shapes.rs
+  s_90bbe477b3f723::t_0a810df62ea199 1-399
+desktop/src/viewport/controls/view.rs
+  s_90bbe477b3f723::t_0a810df62ea199 2658-2659,3842-3847,3850-3870,3934,3940,3946,5346
+native/evb-ml/models/arabic_digits_v1.md
+  s_90bbe477b3f723::t_0a810df62ea199 1-108
+native/evb-ocr/src/arabic_numbers/tests/table.rs
+  s_90bbe477b3f723::t_0a810df62ea199 1-382
+packages/i18n-app/messages/de.ts
+  s_90bbe477b3f723::t_0a810df62ea199 2236-2237
+desktop/src/pilot_edit.rs
+  s_90bbe477b3f723::t_0a810df62ea199 4192,4205-4206
+desktop/src/viewport/controls/status_bar.rs
+  s_90bbe477b3f723::t_0a810df62ea199 120-124,397,626
+desktop/src/viewport/export.rs
+  s_90bbe477b3f723::t_c0ad5dbe08e389 1595-1598,1600-1641
+native/evb-ml/src/lib.rs
+  s_90bbe477b3f723::t_0a810df62ea199 10,140-175,177,179-185,189,193,197-206
+desktop/src/shell/commands.rs
+  s_90bbe477b3f723::t_0a810df62ea199 228
+native/evb-ocr/src/arabic_numbers/edit.rs
+  s_90bbe477b3f723::t_0a810df62ea199 1-376
+packages/i18n-app/messages/pt.ts
+  s_90bbe477b3f723::t_0a810df62ea199 2219-2220
+native/evb-ml/models/arabic_digits_v1.data.json
+  s_90bbe477b3f723::t_0a810df62ea199 1-447
+native/evb-engine/tests/ocr.rs
+  s_90bbe477b3f723::t_0a810df62ea199 452,530-575,583,624
+native/evb-ml/src/arabic_digits.rs
+  s_90bbe477b3f723::t_0a810df62ea199 1-108
+packages/i18n-app/messages/es.ts
+  s_90bbe477b3f723::t_0a810df62ea199 2213-2214
+packages/i18n-app/messages/it.ts
+  s_90bbe477b3f723::t_0a810df62ea199 2221-2222
+desktop/src/workspace/session/tests.rs
+  s_90bbe477b3f723::t_0a810df62ea199 5764-5774,14105-14170
+native/evb-ocr/src/lib.rs
+  s_90bbe477b3f723::t_0a810df62ea199 4,18-41,167-186,223-226,237-240,260-270,296,345-360,362,369-372,378-392
+desktop/src/viewport/controls/stop_ocr.rs
+  s_90bbe477b3f723::t_0a810df62ea199 123-127,761
+docs/user/assistant.md
+  s_90bbe477b3f723::t_0a810df62ea199 17
+native/evb-native-support/src/job.rs
+  s_90bbe477b3f723::t_0a810df62ea199 3-6,52-56
+docs/release-channels.md
+  s_90bbe477b3f723::t_0a810df62ea199 3-9
+desktop/src/pilot_edit/tests.rs
+  s_90bbe477b3f723::t_0a810df62ea199 118,126-128
+docs/user/workspace.md
+  s_90bbe477b3f723::t_0a810df62ea199 12-25,102-107
+desktop/src/viewport/controls.rs
+  s_90bbe477b3f723::t_0a810df62ea199 52,137-154,163,1132-1136,1155-1161,2498-2501,2720-2735,2945,2948-2958,2963,3017
+docs/visual-review.md
+  s_90bbe477b3f723::t_0a810df62ea199 115-118
+native/evb-engine/src/lib.rs
+  s_90bbe477b3f723::t_0a810df62ea199 71-74
+native/evb-ocr/src/arabic_numbers/numbers.rs
+  s_90bbe477b3f723::t_0a810df62ea199 1-495
+desktop/src/pilot_edit/pages.rs
+  s_90bbe477b3f723::t_0a810df62ea199 1002-1006
+native/evb-ocr/src/arabic_numbers/rules.rs
+  s_90bbe477b3f723::t_0a810df62ea199 1-233
+desktop/src/workspace/document.rs
+  s_90bbe477b3f723::t_0a810df62ea199 141-142,320,380-405,1512-1516
+README.md
+  s_90bbe477b3f723::t_0a810df62ea199 49-80
+packages/i18n-app/messages/nl.ts
+  s_90bbe477b3f723::t_0a810df62ea199 2223-2224
+native/evb-engine/src/ocr/mod.rs
+  s_90bbe477b3f723::t_0a810df62ea199 309-311,1274,1345-1348
+packages/i18n-app/messages/ru.ts
+  s_90bbe477b3f723::t_0a810df62ea199 2286-2287
+packages/i18n-app/messages/en.ts
+  s_90bbe477b3f723::t_0a810df62ea199 2194-2195
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "17faf89604a3fba1f13c594c6ec8da21787b7f2b",
+  "prompts": {},
+  "sessions": {
+    "s_90bbe477b3f723": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bc573630-bd02-4374-ab23-f2c1275d5af4",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
