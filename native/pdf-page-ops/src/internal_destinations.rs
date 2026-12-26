@@ -120,34 +120,56 @@ fn parse_required_coordinate(source: &Document, object: &Object) -> Option<f64> 
     parse_nullable_coordinate(source, object)?
 }
 
+fn parse_optional_coordinate(source: &Document, object: Option<&Object>) -> Option<Option<f64>> {
+    match object {
+        None => Some(None),
+        Some(object) => parse_nullable_coordinate(source, object),
+    }
+}
+
 fn parse_destination_mode(source: &Document, array: &[Object]) -> Option<ResolvedDestinationMode> {
+    if array.len() == 1 {
+        return Some(ResolvedDestinationMode::Fit);
+    }
     let mode = deref_local(source, array.get(1)?)?.as_name().ok()?;
     match mode {
-        b"XYZ" if array.len() == 5 => Some(ResolvedDestinationMode::Xyz {
-            left: parse_nullable_coordinate(source, &array[2])?,
-            top: parse_nullable_coordinate(source, &array[3])?,
-            zoom: parse_nullable_coordinate(source, &array[4])?,
+        b"XYZ" => Some(ResolvedDestinationMode::Xyz {
+            left: parse_optional_coordinate(source, array.get(2))?,
+            top: parse_optional_coordinate(source, array.get(3))?,
+            zoom: parse_optional_coordinate(source, array.get(4))?,
         }),
-        b"Fit" if array.len() == 2 => Some(ResolvedDestinationMode::Fit),
-        b"FitB" if array.len() == 2 => Some(ResolvedDestinationMode::FitB),
-        b"FitH" if array.len() == 3 => Some(ResolvedDestinationMode::FitH(
-            parse_nullable_coordinate(source, &array[2])?,
-        )),
-        b"FitBH" if array.len() == 3 => Some(ResolvedDestinationMode::FitBH(
-            parse_nullable_coordinate(source, &array[2])?,
-        )),
-        b"FitV" if array.len() == 3 => Some(ResolvedDestinationMode::FitV(
-            parse_nullable_coordinate(source, &array[2])?,
-        )),
-        b"FitBV" if array.len() == 3 => Some(ResolvedDestinationMode::FitBV(
-            parse_nullable_coordinate(source, &array[2])?,
-        )),
-        b"FitR" if array.len() == 6 => Some(ResolvedDestinationMode::FitR {
-            left: parse_required_coordinate(source, &array[2])?,
-            bottom: parse_required_coordinate(source, &array[3])?,
-            right: parse_required_coordinate(source, &array[4])?,
-            top: parse_required_coordinate(source, &array[5])?,
-        }),
+        b"Fit" => Some(ResolvedDestinationMode::Fit),
+        b"FitB" => Some(ResolvedDestinationMode::FitB),
+        b"FitH" => Some(ResolvedDestinationMode::FitH(parse_optional_coordinate(
+            source,
+            array.get(2),
+        )?)),
+        b"FitBH" => Some(ResolvedDestinationMode::FitBH(parse_optional_coordinate(
+            source,
+            array.get(2),
+        )?)),
+        b"FitV" => Some(ResolvedDestinationMode::FitV(parse_optional_coordinate(
+            source,
+            array.get(2),
+        )?)),
+        b"FitBV" => Some(ResolvedDestinationMode::FitBV(parse_optional_coordinate(
+            source,
+            array.get(2),
+        )?)),
+        b"FitR" => {
+            if array.len() < 6 {
+                for item in &array[2..] {
+                    parse_nullable_coordinate(source, item)?;
+                }
+                return Some(ResolvedDestinationMode::Fit);
+            }
+            Some(ResolvedDestinationMode::FitR {
+                left: parse_required_coordinate(source, &array[2])?,
+                bottom: parse_required_coordinate(source, &array[3])?,
+                right: parse_required_coordinate(source, &array[4])?,
+                top: parse_required_coordinate(source, &array[5])?,
+            })
+        }
         _ => None,
     }
 }
