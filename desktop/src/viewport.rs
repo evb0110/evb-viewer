@@ -797,6 +797,8 @@ pub struct Viewer {
     released: bool,
     /// Read-ahead tiles of the last plan, just past the viewport.
     ahead: Vec<TileKey>,
+    /// Prefix needed for the next view. Farther rows are speculative.
+    near_ahead: usize,
     /// Render-overscan rail thumbnails of the last plan (SB-T5).
     rail_overscan: Vec<TileKey>,
     quiet: quiet::Quiet,
@@ -987,6 +989,7 @@ impl Viewer {
             tab: tab::Tab::default(),
             pane_visible: true,
             ahead: Vec::new(),
+            near_ahead: 0,
             rail_overscan: Vec::new(),
             quiet: quiet::Quiet::default(),
             hand: false,
@@ -2649,7 +2652,7 @@ impl Viewer {
         if let Some(pilot) = &mut self.pilot {
             pilot.observe_wheel(event, self.origin, self.viewport);
         }
-        let now = self.wheel.now();
+        let now = cx.background_executor().now();
         if self.geometry.is_none() || !self.wheel.accept(event, (dx, dy), intent.zooms(), now) {
             return;
         }
@@ -2657,7 +2660,7 @@ impl Viewer {
         self.cancel_reveal();
         self.input(
             "wheel",
-            json!({"dx": dx, "dy": dy, "zoom": intent.zooms(), "coasting": self.motion().coasting}),
+            json!({"dx": dx, "dy": dy, "zoom": intent.zooms(), "coasting": self.wheel.motion(now).coasting}),
         );
         match intent {
             wheel::Intent::Zoom { rate } => self.zoom_by(
@@ -2690,7 +2693,7 @@ impl Viewer {
         if let Some(factor) = factor
             && self.geometry.is_some()
         {
-            self.wheel.zoom(Instant::now());
+            self.wheel.zoom(cx.background_executor().now());
             self.dismiss_note_tooltip(cx);
             self.cancel_reveal();
             self.zoom_by(factor, event.position, ZOOM_GRACE, cx);
@@ -3136,7 +3139,7 @@ impl Viewer {
         self.sync_whiteboard_flow(cx);
         let geometry = self.fit(viewport, scale_factor);
         let now = cx.background_executor().now();
-        let driven = self.dragging_pages() || self.motion().moving;
+        let driven = self.dragging_pages() || self.wheel.motion(now).moving;
         let (top, height) = if self.continuous {
             (self.scroll.top, geometry.content_height)
         } else {
@@ -3186,7 +3189,7 @@ impl Viewer {
         if !settling && self.engine_asks(cx).pages {
             self.zoom_settles = None;
             self.zoom_timer = None;
-            self.plan(&placed, viewport, scale_factor);
+            self.plan(&placed, viewport, scale_factor, driven);
             self.send_requests(cx);
         }
         let mut frame = self.frame(&placed, bounds, scale_factor);
@@ -3400,7 +3403,7 @@ impl Viewer {
             .find(available)
     }
 
-    fn plan(&mut self, placed: &[Placed], viewport: (f64, f64), scale_factor: f32) {
+    fn plan(&mut self, placed: &[Placed], viewport: (f64, f64), scale_factor: f32, driven: bool) {
         let sf = f64::from(scale_factor);
         let device = (
             (viewport.0 * sf).ceil() as i64,
@@ -3430,17 +3433,25 @@ impl Viewer {
         wanted.extend(rail_wanted.iter().cloned());
         // Direction-aware leading-edge read-ahead (V-R04, V-R17): 1/2/4 pages
         // by tier, plus adjacent horizontal tiles when zoomed wider than view.
-        let ahead = self.plan_read_ahead(placed, viewport, scale_factor, &wanted);
+        let (ahead, near) = self.plan_read_ahead(placed, viewport, scale_factor, &wanted, driven);
+        self.near_ahead = near;
         let other = wanted
             .iter()
             .chain(&rail_overscan)
             .chain(&ahead)
             .cloned()
             .collect::<Vec<_>>();
-        let bases = placed
-            .iter()
-            .filter_map(|page| self.page_base(page, &viewport_wanted, &other))
-            .collect::<Vec<_>>();
+        // A zoom underlay occupies the reader even after cancellation. Defer
+        // it for the whole gesture, including a modifier repaint in the pause
+        // between the last wheel step and a zoom shortcut.
+        let bases = if self.continuous && driven {
+            Vec::new()
+        } else {
+            placed
+                .iter()
+                .filter_map(|page| self.page_base(page, &viewport_wanted, &other))
+                .collect()
+        };
         let changed = wanted != self.planned;
         if changed {
             self.generation += 1;
@@ -3494,13 +3505,14 @@ impl Viewer {
         viewport: (f64, f64),
         scale_factor: f32,
         wanted: &[TileKey],
-    ) -> Vec<TileKey> {
+        active_motion: bool,
+    ) -> (Vec<TileKey>, usize) {
         let Some(geometry) = &self.geometry else {
-            return Vec::new();
+            return (Vec::new(), 0);
         };
         let budget_pages = self.ledger.policy().read_ahead_pages;
         if budget_pages == 0 {
-            return Vec::new();
+            return (Vec::new(), 0);
         }
         let sf = f64::from(scale_factor);
         let device = (
@@ -3510,8 +3522,6 @@ impl Viewer {
         let mut seen: std::collections::HashSet<TileKey> = wanted.iter().cloned().collect();
         let mut ahead = Vec::new();
         let dir_y = if self.scroll_dir.1 < 0 { -1 } else { 1 };
-        let motion = self.motion();
-        let active_motion = motion.moving || motion.coasting;
 
         if !self.continuous {
             // Paged mode: at rest, prepare both adjacent turn rows (direction of
@@ -3584,10 +3594,12 @@ impl Viewer {
                     }
                 }
             }
-            return ahead;
+            let near = ahead.len();
+            return (ahead, near);
         }
 
-        let mut push_placed = |candidates: &[Placed], dir_y: i8| {
+        let mut near = 0;
+        let mut push_placed = |candidates: &[Placed], immediate: bool| {
             for page in candidates {
                 let visible = [
                     -page.origin.0,
@@ -3608,6 +3620,9 @@ impl Viewer {
                         ahead.push(key);
                     }
                 }
+            }
+            if immediate {
+                near = ahead.len();
             }
         };
 
@@ -3630,24 +3645,17 @@ impl Viewer {
                     };
                     let mut horiz = self.place_at(geometry, probe_scroll, scale_factor);
                     horiz.sort_by_key(|page| page.page);
-                    push_placed(&horiz, dir_y);
+                    push_placed(&horiz, true);
                 }
             }
         }
 
-        // 2. Immediate viewport step(s) in the vertical scroll direction (covers
-        // remaining rows of partially visible pages plus incoming pages in that
-        // direction; during slow/medium motion, step 2 viewports ahead when the
-        // tier allows so incoming pages arrive already sharp with 0 blurred stage).
+        // 2. Finish the nearer rows first. Keep the same lead at speed,
+        // when the first row of the next page has the least time to arrive.
         let max_top = (geometry.content_height - geometry.viewport_height).max(0.0);
-        let step_count = if active_motion && !self.fast_motion() && budget_pages >= 2 {
-            2
-        } else {
-            1
-        };
-        for step in 1..=step_count {
-            let next_top = (self.scroll.top + f64::from(dir_y) * f64::from(step) * viewport.1)
-                .clamp(0.0, max_top);
+        for step in 1..=self.ledger.policy().read_ahead_views() {
+            let next_top =
+                (self.scroll.top + f64::from(dir_y) * step as f64 * viewport.1).clamp(0.0, max_top);
             if (next_top - self.scroll.top).abs() > 1.0 {
                 let mut next_placed = self.place_at(
                     geometry,
@@ -3662,7 +3670,7 @@ impl Viewer {
                 } else {
                     next_placed.sort_by_key(|page| page.page);
                 }
-                push_placed(&next_placed, dir_y);
+                push_placed(&next_placed, step == 1);
             }
         }
 
@@ -3719,7 +3727,7 @@ impl Viewer {
                 }
             }
         }
-        ahead
+        (ahead, near)
     }
 
     /// The one answer for every request, while something moves or after it.
