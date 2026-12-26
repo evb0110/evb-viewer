@@ -101,8 +101,16 @@ impl<'d, 'r> StreamTextReader<'d, 'r> {
         }
         if let Some(oid) = id {
             if let Some(cached) = self.cache.get(&(oid, max)) {
-                let text = cached.as_ref()?;
-                return self.charge(text.len()).then(|| text.clone());
+                let len = cached.as_ref()?.len();
+                return self
+                    .charge(len)
+                    .then(|| {
+                        self.cache
+                            .get(&(oid, max))
+                            .and_then(Option::as_ref)
+                            .cloned()
+                    })
+                    .flatten();
             }
         }
         let lim = max.min(MAX_FORM_TOTAL_DECODED_BYTES.saturating_sub(self.total_bytes));
@@ -709,7 +717,12 @@ fn opt_at<'a>(w: &[FormWidget], opts: &'a [Option<String>], i: usize) -> Option<
 fn select_radio(w: &mut [FormWidget], opts: &[Option<String>], target: usize, unison: bool) {
     if unison {
         if let Some(t) = opt_at(w, opts, target) {
-            (0..w.len()).for_each(|i| w[i].is_selected = opt_at(w, opts, i) == Some(t));
+            for (i, widget) in w.iter_mut().enumerate() {
+                widget.is_selected = opts
+                    .get(widget.kid_index.unwrap_or(i))
+                    .and_then(Option::as_deref)
+                    == Some(t);
+            }
             return;
         }
         if opts.is_empty() {

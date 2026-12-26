@@ -211,7 +211,7 @@ fn checkbox_empty_v_bogus_v_and_distinct_export_widgets() {
     assert!(matches!(&d.kind, FormFieldKind::CheckBox(cb) if cb.checked && cb.value == "YesB"));
     assert_eq!(
         d.widgets.iter().map(|x| x.is_selected).collect::<Vec<_>>(),
-        vec![false, true]
+        [false, true]
     );
 }
 
@@ -295,7 +295,7 @@ fn radio_numeric_opt_short_opt_unison_broken_middle_kid_and_ambiguous_fail_close
             .iter()
             .map(|x| x.is_selected)
             .collect::<Vec<_>>(),
-        vec![false, true, false]
+        [false, true, false]
     );
     let bm = f(&form, "brokenMid");
     assert_eq!(bm.widgets[1].kid_index, Some(2));
@@ -851,9 +851,9 @@ fn tab_order_row_column_rotated_and_hostile_struct_tree() {
             .map(|r| form.fields[r.field_index].full_name.as_str())
             .collect::<Vec<_>>()
     };
-    assert_eq!(names(0), vec!["tl", "tr", "bl", "br"]);
-    assert_eq!(names(1), vec!["s2", "s1"]);
-    assert_eq!(names(2), vec!["rotB", "rotA"]);
+    assert_eq!(names(0), ["tl", "tr", "bl", "br"]);
+    assert_eq!(names(1), ["s2", "s1"]);
+    assert_eq!(names(2), ["rotB", "rotA"]);
 }
 
 #[test]
