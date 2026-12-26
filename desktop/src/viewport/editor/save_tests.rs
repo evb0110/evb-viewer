@@ -3754,7 +3754,7 @@ fn a_superseded_copy_asks_for_no_folder_after_protection(cx: &mut gpui::TestAppC
     let (dir, view, cx) = editable_tab("copy-retry-question", cx);
     let grant = crate::application::grant::Grant::acquire(dir.join("sample.pdf")).unwrap();
     let other = cx.update(|window, cx| {
-        view.update(cx, |viewer, cx| leave_open_edit(viewer, cx));
+        view.update(cx, leave_open_edit);
         let shared = view.read(cx).shared().unwrap().clone();
         cx.new(|cx| test_tab("other", shared, &grant, window, cx))
     });

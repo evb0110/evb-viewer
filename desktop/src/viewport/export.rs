@@ -1632,7 +1632,12 @@ mod tests {
             cx.update(|_, cx| {
                 let viewer = view.read(cx);
                 assert!(!viewer.exporting());
-                assert!(viewer.export.outcome.as_ref().unwrap().warn, "{name}");
+                let outcome = viewer.export.outcome.as_ref().unwrap();
+                let told = [&outcome.description, &outcome.detail].map(Option::as_deref);
+                let told = told.map(Option::unwrap_or_default).join(" ") + &outcome.line;
+                // No engine runs here, so an export that began would fail too, for another reason.
+                let changed = crate::store::replace::changed().to_string();
+                assert!(outcome.warn && told.contains(&changed), "{name}: {told}");
             });
             assert_eq!(fs::read(&path).unwrap(), b"of another program", "{name}");
             let _ = fs::remove_dir_all(dir);

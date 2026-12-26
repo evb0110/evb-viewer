@@ -304,12 +304,13 @@ impl<G, T> Queue<G, T> {
 /// without another question to the drive.
 pub(crate) struct Refused {
     pub(crate) error: Error,
-    pub(crate) grant: Option<Grant>,
+    /// Boxed, as it goes with every open.
+    pub(crate) grant: Option<Box<Grant>>,
 }
 
 impl Refused {
     fn new(error: Error, grant: Grant) -> Self {
-        let grant = crate::pilot_edit::opens_prepared(&error.code).then_some(grant);
+        let grant = crate::pilot_edit::opens_prepared(&error.code).then(|| Box::new(grant));
         Self { error, grant }
     }
 }
@@ -820,7 +821,7 @@ fn pump(cx: &mut App) {
                 Ok(opened) => session::present_in(opened, new_tab, target, cx),
                 // M18: a protected or damaged PDF opens through its working copy.
                 Err(Refused { error, grant }) if crate::pilot_edit::opens_prepared(&error.code) => {
-                    session::open_prepared_in(path, grant, new_tab, target, cx)
+                    session::open_prepared_in(path, grant.as_deref(), new_tab, target, cx)
                 }
                 Err(Refused { error, .. }) if error.code == "image" => {
                     session::open_image_in(path, target, cx)
@@ -1140,7 +1141,7 @@ pub fn run(
             let readers = cx.global::<session::Session>().readers.clone();
             files::run(path.clone(), cx.background_executor(), move || {
                 Opened::open(path.clone(), edits, readers, None).map_err(|error| Refused {
-                    grant: Grant::acquire(path).ok(),
+                    grant: Grant::acquire(path).ok().map(Box::new),
                     error,
                 })
             })

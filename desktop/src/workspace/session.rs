@@ -1377,13 +1377,13 @@ pub(crate) fn present_in(
 /// else a view opens it through its working copy.
 ///
 /// `grant` finds the open tab.
-pub fn open_prepared(path: PathBuf, grant: Option<Grant>, new_tab: bool, cx: &mut App) {
+pub fn open_prepared(path: PathBuf, grant: Option<&Grant>, new_tab: bool, cx: &mut App) {
     open_prepared_in(path, grant, new_tab, None, cx);
 }
 
 pub(crate) fn open_prepared_in(
     path: PathBuf,
-    grant: Option<Grant>,
+    grant: Option<&Grant>,
     new_tab: bool,
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
@@ -1395,7 +1395,7 @@ pub(crate) fn open_prepared_in(
         for handle in workspaces(cx) {
             let shown = handle
                 .update(cx, |workspace, window, cx| {
-                    workspace.reveal_prepared(&path, &grant, window, cx)
+                    workspace.reveal_prepared(&path, grant, window, cx)
                 })
                 .unwrap_or(false);
             if shown {
@@ -2767,7 +2767,7 @@ pub async fn start(
         {
             let path = options.file.clone().unwrap_or_default();
             // Nothing is awaited here: every other file waits for the start.
-            cx.update(|cx| open_prepared(path, grant, false, cx));
+            cx.update(|cx| open_prepared(path, grant.as_deref(), false, cx));
         }
         Some(Err(error)) if restored > 0 => {
             cx.update(|cx| {
