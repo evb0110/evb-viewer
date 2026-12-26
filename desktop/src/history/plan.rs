@@ -48,6 +48,9 @@ pub struct Plan {
     /// What the read-back must find, as the store held it at the frontier.
     pub expected: Vec<Entity>,
     pub changed_object_refs: Vec<String>,
+    /// For existing annotations in `expected` that have a text field, whether that
+    /// text differs from the working bytes (`false` on geometry/colour-only edits).
+    pub text_changed: HashMap<String, bool>,
 }
 
 const MAX_TARGETED_OBJECT_REFS: usize = 128;
@@ -349,6 +352,7 @@ pub fn build(dirty: &[&Entity], entities: &[&Entity]) -> Plan {
         steps,
         expected,
         changed_object_refs: refs,
+        text_changed: HashMap::new(),
     }
 }
 

@@ -467,15 +467,13 @@ pub(crate) fn parse_text_box_entry(
     // Admit the visible rectangle once before recovering private layout
     // coordinates, which may cross the page edge for rotated text.
     pdf_rect_to_marker_rect(rect, page_view, page_rotation).map_err(|error| error.to_string())?;
-    let text = match read_optional_annotation_text(document, dict, b"Contents")? {
-        Some(text) => text,
-        None => {
-            if resolve_optional(document, dict, b"RC")?.is_some() {
-                return Err("FreeText has rich text without plain text contents".to_string());
-            }
-            String::new()
-        }
-    };
+    let plain_text = read_optional_annotation_text(document, dict, b"Contents")?;
+    if plain_text.as_deref().is_none_or(str::is_empty)
+        && crate::annotation_parse::dict_has_non_empty_rich_text(document, dict)?
+    {
+        return Err("FreeText has rich text without plain text contents".to_string());
+    }
+    let text = plain_text.unwrap_or_default();
     let (font_size, color) = parse_default_appearance(document, dict)?;
     // The editor draws a solid border; another style keeps its producer's
     // appearance, and the label is selectable and copyable but not editable.
@@ -871,11 +869,12 @@ pub(crate) fn validate_text_box_document_postconditions_with_index(
         };
         let dict = document.dictionary(annot_ref)?;
         let effective_modified_at = shape_pdf_date(editor.modified_at, modified_at);
-        validate_annotation_text_fields(
+        validate_annotation_text_fields_with_intent(
             dict,
             &editor.text,
             &effective_modified_at,
             "FreeText editor",
+            editor.text_changed,
         )?;
         if editor.author.is_some() {
             validate_optional_author(dict, editor.author.as_deref(), "FreeText editor")?;
@@ -983,6 +982,8 @@ pub(crate) struct TextBoxMutation {
     #[serde(default)]
     pub(crate) annotation_id: Option<String>,
     pub(crate) text: String,
+    #[serde(default)]
+    pub(crate) text_changed: Option<bool>,
     pub(crate) rect: [f64; 4],
     pub(crate) rotation: u16,
     pub(crate) font_size: f64,

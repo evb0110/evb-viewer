@@ -154,12 +154,13 @@ pub(crate) fn update_note_text(
     for update in updates {
         let target_id = (update.object_number, update.generation_number);
         ensure_nonzero_annotation_object_id(target_id, "Note text update target")?;
-        if update_annotation_text_by_ref_with_listing(
+        if update_annotation_text_by_ref_with_intent(
             document,
             &listing,
             target_id,
             &update.text,
             modified_at,
+            RichTextIntent::from_flag(update.text_changed),
         )? {
             updated_count += 1;
         }
@@ -752,7 +753,11 @@ pub(crate) fn set_text_box_fields(
         page_rotation,
         rect,
     );
-    drop_stale_rich_text(dict, &editor.text);
+    drop_stale_rich_text_with_intent(
+        dict,
+        &editor.text,
+        RichTextIntent::from_flag(editor.text_changed),
+    );
     dict.set("Contents", text_object(&editor.text));
     let effective_modified_at = shape_pdf_date(editor.modified_at, modified_at);
     dict.set(
@@ -1352,6 +1357,27 @@ pub(crate) fn append_annots_to_page(
 mod deletes;
 pub(crate) use deletes::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RichTextIntent {
+    /// Legacy callers without explicit text-change intent: keep `/RC` when the
+    /// existing plain `/Contents` (treating missing or `Null` as empty) matches `text`.
+    ComparePlain,
+    /// The reader explicitly edited or cleared the text: remove `/RC`.
+    ChangedOrCleared,
+    /// The reader did not edit the text (e.g. move, resize, or recolour): keep `/RC`.
+    Unchanged,
+}
+
+impl RichTextIntent {
+    pub(crate) fn from_flag(text_changed: Option<bool>) -> Self {
+        match text_changed {
+            Some(true) => Self::ChangedOrCleared,
+            Some(false) => Self::Unchanged,
+            None => Self::ComparePlain,
+        }
+    }
+}
+
 /// Sets a note's text on the annotation `target_id` names, its popup and its
 /// parent. A legacy FreeText note marker becomes a native `/Text` note.
 /// `false` when `target_id` is no annotation.
@@ -1364,15 +1390,23 @@ pub(crate) fn update_annotation_text_by_ref(
 ) -> Result<bool> {
     ensure_nonzero_annotation_object_id(target_id, "Note text update target")?;
     let listing = AnnotationListing::new(document);
-    update_annotation_text_by_ref_with_listing(document, &listing, target_id, text, modified_at)
+    update_annotation_text_by_ref_with_intent(
+        document,
+        &listing,
+        target_id,
+        text,
+        modified_at,
+        RichTextIntent::ComparePlain,
+    )
 }
 
-pub(crate) fn update_annotation_text_by_ref_with_listing(
+pub(crate) fn update_annotation_text_by_ref_with_intent(
     document: &mut impl PdfObjectStore,
     listing: &AnnotationListing,
     target_id: ObjectId,
     text: &str,
     modified_at: &str,
+    intent: RichTextIntent,
 ) -> Result<bool> {
     ensure_nonzero_annotation_object_id(target_id, "Note text update target")?;
     let target = match resolve_note_target(document, target_id) {
@@ -1415,19 +1449,31 @@ pub(crate) fn update_annotation_text_by_ref_with_listing(
     }
 
     if target.target_is_popup {
-        set_annotation_object_contents(document, target.annotation_id, text, modified_at)?;
+        set_annotation_object_contents_with_intent(
+            document,
+            target.annotation_id,
+            text,
+            modified_at,
+            intent,
+        )?;
     }
     take_in_contents(document, target_id)?;
     {
         let target_dict = document.dictionary_mut(target_id)?;
-        set_annotation_dict_contents(target_dict, text, modified_at);
+        set_annotation_dict_contents_with_intent(target_dict, text, modified_at, intent);
         if let Ok(Object::Dictionary(popup_dict)) = target_dict.get_mut(b"Popup") {
-            set_annotation_dict_contents(popup_dict, text, modified_at);
+            set_annotation_dict_contents_with_intent(popup_dict, text, modified_at, intent);
         }
     }
     if let Some(popup_id) = target.popup_ref {
         if popup_id != target_id {
-            set_annotation_object_contents(document, popup_id, text, modified_at)?;
+            set_annotation_object_contents_with_intent(
+                document,
+                popup_id,
+                text,
+                modified_at,
+                intent,
+            )?;
         }
     }
     if converted_legacy_marker {
@@ -1438,25 +1484,47 @@ pub(crate) fn update_annotation_text_by_ref_with_listing(
 
 /// Sets the text of the annotation stored as `object_id`, when that object is
 /// a dictionary.
-pub(crate) fn set_annotation_object_contents(
+pub(crate) fn set_annotation_object_contents_with_intent(
     document: &mut impl PdfObjectStore,
     object_id: ObjectId,
     text: &str,
     modified_at: &str,
+    intent: RichTextIntent,
 ) -> Result<()> {
     if matches!(
         document.stored_object(object_id),
         Some(Object::Dictionary(_))
     ) {
         take_in_contents(document, object_id)?;
-        set_annotation_dict_contents(document.dictionary_mut(object_id)?, text, modified_at);
+        set_annotation_dict_contents_with_intent(
+            document.dictionary_mut(object_id)?,
+            text,
+            modified_at,
+            intent,
+        );
     }
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn set_annotation_dict_contents(dict: &mut Dictionary, text: &str, modified_at: &str) {
-    drop_stale_rich_text(dict, text);
-    dict.set("Contents", note_contents(text));
+    set_annotation_dict_contents_with_intent(dict, text, modified_at, RichTextIntent::ComparePlain);
+}
+
+pub(crate) fn set_annotation_dict_contents_with_intent(
+    dict: &mut Dictionary,
+    text: &str,
+    modified_at: &str,
+    intent: RichTextIntent,
+) {
+    let keep_absent_rich_only = intent == RichTextIntent::Unchanged
+        && text.is_empty()
+        && dict.has(b"RC")
+        && matches!(dict.get(b"Contents"), Err(_) | Ok(Object::Null));
+    drop_stale_rich_text_with_intent(dict, text, intent);
+    if !keep_absent_rich_only {
+        dict.set("Contents", note_contents(text));
+    }
     set_annotation_modified_at(dict, modified_at);
 }
 
@@ -1491,11 +1559,26 @@ pub(crate) fn take_in_contents(
     Ok(())
 }
 
-/// Drops the formatted copy (`/RC`) of an annotation's text when `text` replaces another one: a program
-/// that prefers it would go on showing the old text. The same text, as a move sends it, keeps the
-/// formatting. An absent, null, or unreadable `/Contents` does not match an explicit plain-text write.
-pub(crate) fn drop_stale_rich_text(dict: &mut Dictionary, text: &str) {
-    let old = dict.get(b"Contents").ok().and_then(pdf_string_to_text);
+/// Drops the formatted copy (`/RC`) of an annotation's text when the reader
+/// changed or cleared it: a program that prefers `/RC` would go on showing the
+/// old text. Geometry- or colour-only edits keep `/RC` intact.
+pub(crate) fn drop_stale_rich_text_with_intent(
+    dict: &mut Dictionary,
+    text: &str,
+    intent: RichTextIntent,
+) {
+    match intent {
+        RichTextIntent::Unchanged => return,
+        RichTextIntent::ChangedOrCleared => {
+            dict.remove(b"RC");
+            return;
+        }
+        RichTextIntent::ComparePlain => {}
+    }
+    let old = match dict.get(b"Contents") {
+        Err(_) | Ok(Object::Null) => Some(String::new()),
+        Ok(value) => pdf_string_to_text(value),
+    };
     let lines = |text: &str| {
         text.trim_matches('\0')
             .replace("\r\n", "\n")

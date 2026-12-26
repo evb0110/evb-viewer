@@ -101,11 +101,369 @@ pub(crate) fn normalize_mutation_bookmark_entries(
         .collect()
 }
 
-/// Walks the PDF's `/Outlines` tree in lockstep with the serialized bookmark
-/// DTOs and records `sourceActionItem` on every outline item whose `/A` entry
-/// must survive untouched (non-`GoTo` actions, actions with `/Next` chains, or
-/// unresolvable `GoTo` actions) unless the reader changes that bookmark's target.
-pub(crate) fn attach_source_action_items(
+struct ObservedOutlineItem {
+    item_id: ObjectId,
+    has_non_null_action: bool,
+    has_non_null_dest: bool,
+    is_plain_goto: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ExpectedOutlineFrame {
+    expected_id: ObjectId,
+    orig_item_id: ObjectId,
+    depth: usize,
+    hops: usize,
+}
+
+enum ObserverPhase {
+    WaitingCatalog(Option<ObjectId>),
+    WaitingOutlines(ObjectId, usize),
+    Walking,
+    Done,
+}
+
+struct OutlineObserverState {
+    phase: ObserverPhase,
+    stack: Vec<ExpectedOutlineFrame>,
+    walk: CatalogWalkState,
+    visited: HashSet<ObjectId>,
+    pending_action: Option<(usize, ObjectId, usize)>,
+    observed: Vec<ObservedOutlineItem>,
+    saw_inline_item: bool,
+}
+
+impl OutlineObserverState {
+    fn new(root_id: Option<ObjectId>) -> Self {
+        Self {
+            phase: ObserverPhase::WaitingCatalog(root_id),
+            stack: Vec::new(),
+            walk: CatalogWalkState::default(),
+            visited: HashSet::new(),
+            pending_action: None,
+            observed: Vec::new(),
+            saw_inline_item: false,
+        }
+    }
+
+    fn seed_first(&mut self, outlines: &Dictionary) {
+        match outlines.get(b"First").ok() {
+            Some(Object::Reference(first_id)) => {
+                self.stack.push(ExpectedOutlineFrame {
+                    expected_id: *first_id,
+                    orig_item_id: *first_id,
+                    depth: 0,
+                    hops: 0,
+                });
+                self.phase = ObserverPhase::Walking;
+            }
+            Some(Object::Dictionary(_)) => {
+                self.saw_inline_item = true;
+                self.phase = ObserverPhase::Done;
+            }
+            _ => {
+                self.phase = ObserverPhase::Done;
+            }
+        }
+    }
+
+    fn action_is_plain_goto<D: PdfObjectSource>(document: &D, action: &Dictionary) -> bool {
+        action
+            .get(b"S")
+            .ok()
+            .and_then(|value| document.resolved(value).ok())
+            .and_then(|value| value.as_name().ok())
+            .is_some_and(|kind| kind == b"GoTo")
+            && action.get(b"Next").ok().is_none_or(Object::is_null)
+    }
+
+    fn prune_visited_top(&mut self) {
+        while let Some(top) = self.stack.last() {
+            if self.walk.exhausted() || self.visited.contains(&top.orig_item_id) {
+                self.stack.pop();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn observe<D: PdfObjectSource>(&mut self, inner: &D, id: ObjectId, object: Option<&Object>) {
+        match self.phase {
+            ObserverPhase::Done => {}
+            ObserverPhase::WaitingCatalog(Some(root_id)) if id == root_id => {
+                if let Some(Object::Dictionary(catalog)) = object {
+                    match catalog.get(b"Outlines").ok() {
+                        Some(Object::Reference(outlines_id)) => {
+                            self.phase = ObserverPhase::WaitingOutlines(*outlines_id, 0);
+                        }
+                        Some(Object::Dictionary(outlines)) => {
+                            self.seed_first(outlines);
+                        }
+                        _ => self.phase = ObserverPhase::Done,
+                    }
+                } else {
+                    self.phase = ObserverPhase::Done;
+                }
+            }
+            ObserverPhase::WaitingCatalog(_) => {}
+            ObserverPhase::WaitingOutlines(outlines_id, hops) if id == outlines_id => {
+                match object {
+                    Some(Object::Reference(next_id)) if hops < PDF_REFERENCE_LIMIT => {
+                        self.phase = ObserverPhase::WaitingOutlines(*next_id, hops + 1);
+                    }
+                    Some(Object::Dictionary(outlines)) => {
+                        self.seed_first(outlines);
+                    }
+                    _ => self.phase = ObserverPhase::Done,
+                }
+            }
+            ObserverPhase::WaitingOutlines(_, _) => {}
+            ObserverPhase::Walking => {
+                if let Some((entry_idx, action_id, hops)) = self.pending_action {
+                    if id == action_id {
+                        match object {
+                            Some(Object::Reference(next_id)) if hops < PDF_REFERENCE_LIMIT => {
+                                self.pending_action = Some((entry_idx, *next_id, hops + 1));
+                            }
+                            Some(Object::Dictionary(action_dict)) => {
+                                if let Some(entry) = self.observed.get_mut(entry_idx) {
+                                    entry.is_plain_goto =
+                                        Self::action_is_plain_goto(inner, action_dict);
+                                }
+                                self.pending_action = None;
+                            }
+                            _ => {
+                                self.pending_action = None;
+                            }
+                        }
+                        if self.stack.is_empty() && self.pending_action.is_none() {
+                            self.phase = ObserverPhase::Done;
+                        }
+                        return;
+                    }
+                }
+
+                self.prune_visited_top();
+                let Some(top) = self.stack.last().copied() else {
+                    if self.pending_action.is_none() {
+                        self.phase = ObserverPhase::Done;
+                    }
+                    return;
+                };
+                if id != top.expected_id {
+                    return;
+                }
+
+                // A new outline item is starting; any unresolved pending action
+                // from the previous item will not be resolved later.
+                self.pending_action = None;
+
+                match object {
+                    Some(Object::Reference(next_id)) if top.hops < PDF_REFERENCE_LIMIT => {
+                        if let Some(frame) = self.stack.last_mut() {
+                            frame.expected_id = *next_id;
+                            frame.hops += 1;
+                        }
+                    }
+                    Some(Object::Dictionary(dict)) => {
+                        self.stack.pop();
+                        let orig_ref = Object::Reference(top.orig_item_id);
+                        if !self.walk.enter(&orig_ref) {
+                            return;
+                        }
+                        self.visited.insert(top.orig_item_id);
+                        let has_non_null_dest =
+                            dict.get(b"Dest").ok().is_some_and(|v| !v.is_null());
+                        let raw_action = dict.get(b"A").ok().filter(|v| !v.is_null());
+                        let has_non_null_action = raw_action.is_some();
+                        let is_plain_goto = match raw_action {
+                            Some(Object::Dictionary(action_dict)) if !has_non_null_dest => {
+                                Self::action_is_plain_goto(inner, action_dict)
+                            }
+                            _ => false,
+                        };
+                        let entry_idx = self.observed.len();
+                        self.observed.push(ObservedOutlineItem {
+                            item_id: top.orig_item_id,
+                            has_non_null_action,
+                            has_non_null_dest,
+                            is_plain_goto,
+                        });
+                        if !has_non_null_dest {
+                            if let Some(Object::Reference(action_id)) = raw_action {
+                                self.pending_action = Some((entry_idx, *action_id, 0));
+                            }
+                        }
+
+                        match dict.get(b"Next").ok() {
+                            Some(Object::Reference(next_id)) => {
+                                self.stack.push(ExpectedOutlineFrame {
+                                    expected_id: *next_id,
+                                    orig_item_id: *next_id,
+                                    depth: top.depth,
+                                    hops: 0,
+                                });
+                            }
+                            Some(Object::Dictionary(_)) => {
+                                self.saw_inline_item = true;
+                            }
+                            _ => {}
+                        }
+                        if top.depth + 1 < CATALOG_WALK_DEPTH_LIMIT {
+                            match dict.get(b"First").ok() {
+                                Some(Object::Reference(first_id)) => {
+                                    self.stack.push(ExpectedOutlineFrame {
+                                        expected_id: *first_id,
+                                        orig_item_id: *first_id,
+                                        depth: top.depth + 1,
+                                        hops: 0,
+                                    });
+                                }
+                                Some(Object::Dictionary(_)) => {
+                                    self.saw_inline_item = true;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if self.stack.is_empty() && self.pending_action.is_none() {
+                            self.phase = ObserverPhase::Done;
+                        }
+                    }
+                    _ => {
+                        self.stack.pop();
+                        if self.stack.is_empty() && self.pending_action.is_none() {
+                            self.phase = ObserverPhase::Done;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct OutlineSourceObserver<'a, D: PdfObjectSource> {
+    inner: &'a D,
+    state: std::cell::RefCell<OutlineObserverState>,
+}
+
+impl<'a, D: PdfObjectSource> OutlineSourceObserver<'a, D> {
+    fn new(inner: &'a D) -> Self {
+        Self {
+            inner,
+            state: std::cell::RefCell::new(OutlineObserverState::new(inner.root_id().ok())),
+        }
+    }
+}
+
+impl<D: PdfObjectSource> PdfObjectSource for OutlineSourceObserver<'_, D> {
+    fn located_pages(&self) -> Option<&crate::page_locator::LocatedPages> {
+        self.inner.located_pages()
+    }
+
+    fn header_version(&self) -> Option<&str> {
+        self.inner.header_version()
+    }
+
+    fn real_spelling(&self, id: ObjectId, path: &[u8], value: f32) -> Option<&str> {
+        self.inner.real_spelling(id, path, value)
+    }
+
+    fn has_real_spellings(&self) -> bool {
+        self.inner.has_real_spellings()
+    }
+
+    fn stored_object(&self, object_id: ObjectId) -> Option<&Object> {
+        let object = self.inner.stored_object(object_id);
+        self.state
+            .borrow_mut()
+            .observe(self.inner, object_id, object);
+        object
+    }
+
+    fn page_ids(&self) -> BTreeMap<u32, ObjectId> {
+        self.inner.page_ids()
+    }
+
+    fn root_id(&self) -> Result<ObjectId> {
+        self.inner.root_id()
+    }
+}
+
+fn count_bookmark_json_nodes(bookmarks: &[serde_json::Value]) -> usize {
+    bookmarks.iter().fold(0usize, |total, item| {
+        let children = item
+            .get("items")
+            .and_then(serde_json::Value::as_array)
+            .map_or(0, |kids| count_bookmark_json_nodes(kids));
+        total.saturating_add(1).saturating_add(children)
+    })
+}
+
+fn entry_has_resolved_target(entry: &serde_json::Map<String, serde_json::Value>) -> bool {
+    entry.get("pageIndex").is_some_and(|v| !v.is_null())
+        || entry.get("namedDest").is_some_and(|v| !v.is_null())
+        || entry
+            .get("originalDestination")
+            .is_some_and(|v| !v.is_null())
+}
+
+fn apply_observed_source_actions(
+    bookmarks: &mut [serde_json::Value],
+    observed: &[ObservedOutlineItem],
+    cursor: &mut usize,
+) {
+    for value in bookmarks {
+        let Some(entry) = value.as_object_mut() else {
+            continue;
+        };
+        if let Some(obs) = observed.get(*cursor) {
+            *cursor += 1;
+            if obs.has_non_null_action
+                && !obs.has_non_null_dest
+                && !(obs.is_plain_goto && entry_has_resolved_target(entry))
+            {
+                entry.insert(
+                    "sourceActionItem".to_string(),
+                    serde_json::json!({"num": obs.item_id.0, "gen": obs.item_id.1}),
+                );
+            }
+        }
+        if let Some(children) = entry
+            .get_mut("items")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            apply_observed_source_actions(children, observed, cursor);
+        }
+    }
+}
+
+/// Reads the PDF catalog in a single `/Outlines` traversal and attaches
+/// `sourceActionItem` to every bookmark whose `/A` entry must survive untouched
+/// unless the reader changes that bookmark's target.
+pub(crate) fn read_pdf_document_catalog_with_source_actions(
+    document: &impl PdfObjectSource,
+) -> serde_json::Value {
+    let observer = OutlineSourceObserver::new(document);
+    let mut catalog = crate::catalog::read_pdf_document_catalog(&observer);
+    let state = observer.state.into_inner();
+    if let Some(bookmarks) = catalog
+        .as_object_mut()
+        .and_then(|map| map.get_mut("bookmarks"))
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        if !state.saw_inline_item && count_bookmark_json_nodes(bookmarks) == state.observed.len() {
+            let mut cursor = 0usize;
+            apply_observed_source_actions(bookmarks, &state.observed, &mut cursor);
+        } else {
+            attach_source_action_items_fallback(document, bookmarks);
+        }
+    }
+    catalog
+}
+
+/// Fallback for non-spec PDFs that embed outline items as direct inline
+/// dictionaries instead of indirect references.
+fn attach_source_action_items_fallback(
     document: &impl PdfObjectSource,
     bookmarks: &mut [serde_json::Value],
 ) {
@@ -193,21 +551,9 @@ fn should_attach_source_action(
         return false;
     }
     let action_dict = resolve_catalog_dictionary(document, raw_action, "outline action").ok();
-    let is_plain_goto = action_dict.is_some_and(|action| {
-        action
-            .get(b"S")
-            .ok()
-            .and_then(|value| document.resolved(value).ok())
-            .and_then(|value| value.as_name().ok())
-            .is_some_and(|kind| kind == b"GoTo")
-            && action.get(b"Next").ok().is_none_or(Object::is_null)
-    });
-    let has_resolved_target = entry.get("pageIndex").is_some_and(|v| !v.is_null())
-        || entry.get("namedDest").is_some_and(|v| !v.is_null())
-        || entry
-            .get("originalDestination")
-            .is_some_and(|v| !v.is_null());
-    !(is_plain_goto && has_resolved_target)
+    let is_plain_goto = action_dict
+        .is_some_and(|action| OutlineObserverState::action_is_plain_goto(document, action));
+    !(is_plain_goto && entry_has_resolved_target(entry))
 }
 
 fn source_bookmark_action(
@@ -221,10 +567,34 @@ fn source_bookmark_action(
     let dict = document
         .dictionary(id)
         .map_err(|_| "Bookmark source action item was not found in the document")?;
-    if matches!(
-        dict.get(b"Type").and_then(Object::as_name),
-        Ok(b"Page" | b"Pages" | b"Catalog" | b"Annot")
-    ) {
+    // ISO 32000-1 Table 153: an outline item has optional /Type /Outline,
+    // required /Title string, required indirect /Parent, and none of the
+    // annotation/action/XObject discriminator keys (/Subtype, /Rect, /S).
+    if let Ok(raw_type) = dict.get(b"Type") {
+        if !raw_type.is_null()
+            && document
+                .resolved(raw_type)
+                .ok()
+                .and_then(|value| value.as_name().ok())
+                != Some(b"Outline".as_slice())
+        {
+            return Err("Bookmark source action item is not an outline item".into());
+        }
+    }
+    if dict.has(b"Subtype") || dict.has(b"Rect") || dict.has(b"S") {
+        return Err("Bookmark source action item is not an outline item".into());
+    }
+    let title_ok = dict
+        .get(b"Title")
+        .ok()
+        .and_then(|value| document.resolved(value).ok())
+        .is_some_and(|value| matches!(value, Object::String(..)));
+    let parent_ok = dict
+        .get(b"Parent")
+        .ok()
+        .and_then(|value| value.as_reference().ok())
+        .is_some_and(|parent_id| parent_id.0 > 0 && parent_id != id);
+    if !title_ok || !parent_ok {
         return Err("Bookmark source action item is not an outline item".into());
     }
     let action = dict

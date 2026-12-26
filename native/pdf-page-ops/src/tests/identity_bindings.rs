@@ -36,6 +36,7 @@
             author: None,
             created_at: None,
             modified_at: None,
+            text_changed: None,
         }
     }
 

@@ -418,47 +418,52 @@ pub(crate) fn validate_note_text_document_postconditions(
     for update in updates {
         let target_id = (update.object_number, update.generation_number);
         let target_dict = document.dictionary(target_id)?;
-        validate_annotation_text_fields(
+        validate_annotation_text_fields_with_intent(
             target_dict,
             &update.text,
             modified_at,
             "target annotation",
+            update.text_changed,
         )?;
 
         if let Ok(Object::Dictionary(popup_dict)) = target_dict.get(b"Popup") {
-            validate_annotation_text_fields(
+            validate_annotation_text_fields_with_intent(
                 popup_dict,
                 &update.text,
                 modified_at,
                 "embedded popup",
+                update.text_changed,
             )?;
         }
         if let Some(popup_id) = note_popup_ref(document, target_dict) {
             let popup_dict = document.dictionary(popup_id)?;
-            validate_annotation_text_fields(
+            validate_annotation_text_fields_with_intent(
                 popup_dict,
                 &update.text,
                 modified_at,
                 "popup annotation",
+                update.text_changed,
             )?;
         }
 
         if annotation_subtype(target_dict) == "popup" {
             if let Ok(Object::Dictionary(parent_dict)) = target_dict.get(b"Parent") {
-                validate_annotation_text_fields(
+                validate_annotation_text_fields_with_intent(
                     parent_dict,
                     &update.text,
                     modified_at,
                     "embedded popup parent",
+                    update.text_changed,
                 )?;
             }
             if let Some(parent_id) = annotation_related_ref(target_dict, b"Parent") {
                 let parent_dict = document.dictionary(parent_id)?;
-                validate_annotation_text_fields(
+                validate_annotation_text_fields_with_intent(
                     parent_dict,
                     &update.text,
                     modified_at,
                     "popup parent annotation",
+                    update.text_changed,
                 )?;
             }
         }
@@ -902,19 +907,42 @@ pub(crate) fn validate_placed_image_appearance(
     Ok(())
 }
 
+fn keeps_absent_rich_only_contents(
+    dict: &Dictionary,
+    expected_text: &str,
+    text_changed: Option<bool>,
+) -> bool {
+    text_changed == Some(false)
+        && expected_text.is_empty()
+        && dict.has(b"RC")
+        && matches!(dict.get(b"Contents"), Err(_) | Ok(Object::Null))
+}
+
 pub(crate) fn validate_annotation_text_fields(
     dict: &Dictionary,
     expected_text: &str,
     modified_at: &str,
     label: &str,
 ) -> Result<()> {
-    let contents = dict
-        .get(b"Contents")
-        .ok()
-        .and_then(pdf_string_to_text)
-        .ok_or_else(|| format!("{label} is missing Contents"))?;
-    if contents != expected_text {
-        return Err(format!("{label} Contents did not match requested text").into());
+    validate_annotation_text_fields_with_intent(dict, expected_text, modified_at, label, None)
+}
+
+pub(crate) fn validate_annotation_text_fields_with_intent(
+    dict: &Dictionary,
+    expected_text: &str,
+    modified_at: &str,
+    label: &str,
+    text_changed: Option<bool>,
+) -> Result<()> {
+    if !keeps_absent_rich_only_contents(dict, expected_text, text_changed) {
+        let contents = dict
+            .get(b"Contents")
+            .ok()
+            .and_then(pdf_string_to_text)
+            .ok_or_else(|| format!("{label} is missing Contents"))?;
+        if contents != expected_text {
+            return Err(format!("{label} Contents did not match requested text").into());
+        }
     }
 
     let modified = dict
@@ -1609,7 +1637,7 @@ pub(crate) fn validate_markup_target(
     target_subtype: &str,
     color: Option<&str>,
     opacity: Option<f64>,
-    contents: Option<&str>,
+    contents: Option<(&str, Option<bool>)>,
     author: Option<&str>,
 ) -> Result<()> {
     let dict = document.dictionary(object_id)?;
@@ -1645,8 +1673,8 @@ pub(crate) fn validate_markup_target(
             return Err("Text-markup target author did not match requested value".into());
         }
     }
-    if let Some(expected_contents) = contents {
-        validate_markup_contents(document, dict, expected_contents)?;
+    if let Some((expected_contents, text_changed)) = contents {
+        validate_markup_contents(document, dict, expected_contents, text_changed)?;
     }
     if target_subtype != "Highlight" && read_markup_quad_points(document, dict).is_none() {
         return Err("Text-markup target is missing QuadPoints after rewrite".into());
@@ -1658,8 +1686,12 @@ fn validate_markup_contents(
     document: &impl PdfObjectSource,
     dict: &Dictionary,
     expected_contents: &str,
+    text_changed: Option<bool>,
 ) -> Result<()> {
     let validate_contents = |dictionary: &Dictionary, label: &str| -> Result<()> {
+        if keeps_absent_rich_only_contents(dictionary, expected_contents, text_changed) {
+            return Ok(());
+        }
         let actual_contents = dictionary
             .get(b"Contents")
             .ok()
@@ -1715,7 +1747,9 @@ fn validate_markup_document_postconditions_with_index(
                     &hint.subtype,
                     hint.color.as_deref(),
                     hint.opacity,
-                    hint.contents.as_deref(),
+                    hint.contents
+                        .as_deref()
+                        .map(|text| (text, hint.text_changed)),
                     hint.author.as_deref(),
                 )?;
                 if read_markup_quad_points(document, document.dictionary(object_id)?).is_none() {
@@ -1764,7 +1798,9 @@ fn validate_new_markup_target(
         hint.color.as_deref(),
         hint.opacity
             .or_else(|| (hint.subtype == "Highlight").then_some(1.0)),
-        hint.contents.as_deref(),
+        hint.contents
+            .as_deref()
+            .map(|text| (text, hint.text_changed)),
         hint.author.as_deref(),
     )?;
     let page_view = resolve_page_view(document, page_id)?;

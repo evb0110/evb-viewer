@@ -21,7 +21,7 @@ use crate::{
 use serde_json::{Map, Value, json};
 use std::{
     borrow::Cow,
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fs::File,
     io::{BufRead, BufReader, Write},
     path::Path,
@@ -530,7 +530,12 @@ pub(super) fn text_box(entity: &Entity, page: PageBox) -> Result<Value, Error> {
     Ok(request)
 }
 
+#[cfg(test)]
 pub(super) fn markup(entity: &Entity) -> Result<Value, Error> {
+    markup_with_text_intent(entity, None)
+}
+
+fn markup_with_text_intent(entity: &Entity, text_changed: Option<bool>) -> Result<Value, Error> {
     let lines: Vec<Rect> = serde_json::from_value(field(entity, "quadPoints"))
         .ok()
         .filter(|lines: &Vec<Rect>| !lines.is_empty() && lines.iter().all(Rect::valid))
@@ -540,11 +545,17 @@ pub(super) fn markup(entity: &Entity) -> Result<Value, Error> {
     let mut record = json!({
         "source": "editor", "appAnnotationId": entity.identity.id,
         "annotationId": entity.identity.pdf_ref,
-        "subtype": field(entity, "subtype"), "contents": field(entity, "contents"),
+        "subtype": field(entity, "subtype"),
         "pageIndex": entity.page_index, "markerRect": bounds, "markupGeometry": lines,
         "color": field(entity, "color"), "opacity": field(entity, "opacity"),
         "author": entity.author, "createdAt": created, "modifiedAt": modified,
     });
+    if !(entity.identity.pdf_ref.is_some() && text_changed == Some(false)) {
+        record["contents"] = field(entity, "contents");
+    }
+    if let Some(changed) = text_changed {
+        record["textChanged"] = Value::Bool(changed);
+    }
     if entity.identity.pdf_ref.is_none()
         && let Some(recovery) = entity.fields.get("recoveryData")
     {
@@ -1134,10 +1145,22 @@ pub(super) fn batches<'a>(
 }
 
 /// The `saveMutations` request that writes `written` and deletes `deletes` on a document of `pages`.
+#[cfg(test)]
 pub(super) fn payload(
     written: &[Entity],
     deletes: &[Target],
     pages: &[PageBox],
+) -> Result<Value, Error> {
+    payload_with_text_intent(written, deletes, pages, &HashMap::new())
+}
+
+/// Like `payload`, carrying explicit per-annotation `textChanged` intent from the save frontier so
+/// geometry- or colour-only edits keep `/RC` while explicit text edits or clears remove it.
+pub(super) fn payload_with_text_intent(
+    written: &[Entity],
+    deletes: &[Target],
+    pages: &[PageBox],
+    text_changed: &HashMap<String, bool>,
 ) -> Result<Value, Error> {
     let mut payload = json!({});
     if !deletes.is_empty() {
@@ -1158,10 +1181,17 @@ pub(super) fn payload(
     let mut hints = Vec::new();
     let mut shapes = Vec::new();
     for entity in written {
+        let changed = text_changed.get(&entity.identity.id).copied();
         match entity.kind {
-            Kind::TextMarkup => hints.push(markup(entity)?),
-            Kind::TextBox => push(&mut payload, "textBoxes", text_box(entity, page(entity)?)?),
-            Kind::Note => note(entity, &mut payload)?,
+            Kind::TextMarkup => hints.push(markup_with_text_intent(entity, changed)?),
+            Kind::TextBox => {
+                let mut record = text_box(entity, page(entity)?)?;
+                if let Some(changed) = changed {
+                    record["textChanged"] = Value::Bool(changed);
+                }
+                push(&mut payload, "textBoxes", record);
+            }
+            Kind::Note => note(entity, &mut payload, changed)?,
             Kind::Shape => shapes.push(shape(entity)?),
             Kind::PlacedImage => placed_image(entity, &mut payload)?,
         }
@@ -1176,7 +1206,7 @@ pub(super) fn payload(
 }
 
 /// A sticky note: a new `/Text` annotation, or its saved object's text and geometry updated in place.
-fn note(entity: &Entity, payload: &mut Value) -> Result<(), Error> {
+fn note(entity: &Entity, payload: &mut Value, text_changed: Option<bool>) -> Result<(), Error> {
     let position = rect_of(entity.fields.get("position"))
         .filter(Rect::valid)
         .ok_or_else(|| Error::new("note", "A note has no position"))?;
@@ -1189,12 +1219,17 @@ fn note(entity: &Entity, payload: &mut Value) -> Result<(), Error> {
         .unwrap_or(false);
     match object(entity.identity.pdf_ref.as_deref()) {
         Some((object_number, generation_number)) => {
-            push(
-                payload,
-                "updates",
-                json!({"objectNumber": object_number, "generationNumber": generation_number,
-                    "text": contents}),
-            );
+            if text_changed != Some(false) {
+                let mut update = json!({
+                    "objectNumber": object_number,
+                    "generationNumber": generation_number,
+                    "text": contents,
+                });
+                if let Some(changed) = text_changed {
+                    update["textChanged"] = Value::Bool(changed);
+                }
+                push(payload, "updates", update);
+            }
             push(
                 payload,
                 "geometryUpdates",

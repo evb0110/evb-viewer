@@ -461,6 +461,11 @@ pub(crate) fn merge_subtype_hints(
             .contents
             .clone()
             .or_else(|| incoming.contents.clone()),
+        text_changed: match (existing.text_changed, incoming.text_changed) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (None, None) => None,
+        },
         id: existing.id.clone().or_else(|| incoming.id.clone()),
         page_markup_index: existing.page_markup_index.or(incoming.page_markup_index),
         source: existing.source.clone().or_else(|| incoming.source.clone()),

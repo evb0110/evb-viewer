@@ -535,7 +535,11 @@ fn create_markup_annotation(
         );
     }
     if let Some(contents) = hint.contents.as_deref() {
-        drop_stale_rich_text(&mut dict, contents);
+        drop_stale_rich_text_with_intent(
+            &mut dict,
+            contents,
+            RichTextIntent::from_flag(hint.text_changed),
+        );
         dict.set(
             "Contents",
             Object::String(encode_pdf_text_string(contents), StringFormat::Hexadecimal),
@@ -589,6 +593,7 @@ struct MarkupRewrite<'a> {
     color: Option<&'a str>,
     opacity: Option<f64>,
     contents: Option<&'a str>,
+    text_changed: Option<bool>,
     author: Option<&'a str>,
     identity_name: Option<&'a str>,
     modified_at: &'a str,
@@ -606,6 +611,7 @@ fn apply_markup_rewrite_to_object_with_options(
         color,
         opacity,
         contents,
+        text_changed,
         author,
         identity_name,
         modified_at,
@@ -775,12 +781,13 @@ fn apply_markup_rewrite_to_object_with_options(
     }
     if let Some(contents) = contents {
         let listing = listing.get_or_init(|| AnnotationListing::new(document));
-        update_annotation_text_by_ref_with_listing(
+        update_annotation_text_by_ref_with_intent(
             document,
             listing,
             candidate.object_id,
             contents,
             modified_at,
+            RichTextIntent::from_flag(text_changed),
         )?;
     }
     Ok(true)
@@ -931,6 +938,7 @@ fn rewrite_page_markup_subtypes_with_listing(
                     color: hint.color.as_deref(),
                     opacity: hint.opacity,
                     contents: hint.contents.as_deref(),
+                    text_changed: hint.text_changed,
                     author: hint.author.as_deref(),
                     identity_name: markup_annotation_name(&hint).as_deref(),
                     modified_at,
@@ -954,6 +962,7 @@ fn rewrite_page_markup_subtypes_with_listing(
                     color: hint.color.as_deref(),
                     opacity: hint.opacity,
                     contents: hint.contents.as_deref(),
+                    text_changed: hint.text_changed,
                     author: hint.author.as_deref(),
                     identity_name: markup_annotation_name(&hint).as_deref(),
                     modified_at,
@@ -977,6 +986,7 @@ fn rewrite_page_markup_subtypes_with_listing(
                     color: hint.color.as_deref(),
                     opacity: hint.opacity,
                     contents: hint.contents.as_deref(),
+                    text_changed: hint.text_changed,
                     author: hint.author.as_deref(),
                     identity_name: markup_annotation_name(&hint).as_deref(),
                     modified_at,
@@ -1008,6 +1018,7 @@ fn rewrite_page_markup_subtypes_with_listing(
                 color: hint.color.as_deref(),
                 opacity: hint.opacity,
                 contents: hint.contents.as_deref(),
+                text_changed: hint.text_changed,
                 author: hint.author.as_deref(),
                 identity_name: markup_annotation_name(&hint).as_deref(),
                 modified_at,

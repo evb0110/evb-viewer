@@ -561,8 +561,9 @@ fn load_for_mutations<S: ByteSource + ?Sized>(
     if let Some(path) = plan.bookmarks_continuation_path {
         target.load_outlines_continuation_path(path)?;
     }
+    let mut loaded_source_actions = HashSet::new();
     for &id in &plan.source_action_items {
-        load_bookmark_source_action_item(target, id)?;
+        load_bookmark_source_action_item(target, id, &mut loaded_source_actions)?;
     }
 
     let mut touched_located_ids = BTreeMap::new();
@@ -672,7 +673,7 @@ struct MutationLoadPlan<'a> {
     touched_pages: std::collections::BTreeSet<u32>,
     addressed_annotations: Vec<ObjectId>,
     restored_images: Vec<ObjectId>,
-    source_action_items: Vec<ObjectId>,
+    source_action_items: BTreeSet<ObjectId>,
 }
 
 impl<'a> MutationLoadPlan<'a> {
@@ -746,7 +747,7 @@ impl<'a> MutationLoadPlan<'a> {
             touched_pages.insert(page_index);
         }
         let mut has_bookmark_raw_refs = false;
-        let mut source_action_items = Vec::new();
+        let mut source_action_items = BTreeSet::new();
         if let Some(bookmarks) = &mutations.bookmarks {
             collect_bookmark_load_targets(
                 &bookmarks.items,
@@ -862,17 +863,35 @@ impl<'a> MutationLoadPlan<'a> {
 fn load_bookmark_source_action_item<S: ByteSource + ?Sized>(
     target: &mut TargetedLoader<'_, '_, S>,
     id: ObjectId,
+    loaded: &mut HashSet<ObjectId>,
 ) -> Result<()> {
-    if !index_has_object(target.index, id) {
+    if !loaded.insert(id) || !index_has_object(target.index, id) {
         return Ok(());
     }
     target.ensure_object(id)?;
-    let mut action_ref = target
-        .document
-        .dictionary(id)
-        .ok()
-        .and_then(|dict| dict.get(b"A").ok())
-        .and_then(|value| value.as_reference().ok());
+    let (type_ref, title_ref, mut action_ref) = match target.document.dictionary(id) {
+        Ok(dict) => (
+            dict.get(b"Type").ok().and_then(|v| v.as_reference().ok()),
+            dict.get(b"Title").ok().and_then(|v| v.as_reference().ok()),
+            dict.get(b"A").ok().and_then(|v| v.as_reference().ok()),
+        ),
+        Err(_) => (None, None, None),
+    };
+    for mut extra_ref in [type_ref, title_ref].into_iter().flatten() {
+        let mut seen_extra = HashSet::new();
+        for _ in 0..=PDF_REFERENCE_LIMIT {
+            if !seen_extra.insert(extra_ref) || !index_has_object(target.index, extra_ref) {
+                break;
+            }
+            if loaded.insert(extra_ref) {
+                target.ensure_object(extra_ref)?;
+            }
+            match target.document.objects.get(&extra_ref) {
+                Some(Object::Reference(next)) => extra_ref = *next,
+                _ => break,
+            }
+        }
+    }
     let mut seen = HashSet::new();
     let mut resolved_action_id = None;
     for _ in 0..=PDF_REFERENCE_LIMIT {
@@ -882,7 +901,9 @@ fn load_bookmark_source_action_item<S: ByteSource + ?Sized>(
         if !seen.insert(ref_id) || !index_has_object(target.index, ref_id) {
             break;
         }
-        target.ensure_object(ref_id)?;
+        if loaded.insert(ref_id) {
+            target.ensure_object(ref_id)?;
+        }
         match target.document.objects.get(&ref_id) {
             Some(Object::Reference(next)) => action_ref = Some(*next),
             Some(Object::Dictionary(_)) => {
@@ -912,7 +933,7 @@ fn load_bookmark_source_action_item<S: ByteSource + ?Sized>(
         None => (None, None),
     };
     for extra in [s_ref, d_ref].into_iter().flatten() {
-        if index_has_object(target.index, extra) {
+        if loaded.insert(extra) && index_has_object(target.index, extra) {
             target.ensure_object(extra)?;
         }
     }
@@ -923,7 +944,7 @@ fn collect_bookmark_load_targets(
     items: &[MutationBookmarkEntry],
     touched_pages: &mut std::collections::BTreeSet<u32>,
     has_raw_refs: &mut bool,
-    source_action_items: &mut Vec<ObjectId>,
+    source_action_items: &mut BTreeSet<ObjectId>,
 ) {
     use evb_native_support::pdf_catalog::BookmarkSourceTarget;
     for item in items {
@@ -932,7 +953,7 @@ fn collect_bookmark_load_targets(
         }
         if let Some(source_item) = item.source_action_item {
             if source_item.num > 0 {
-                source_action_items.push((source_item.num, source_item.gen));
+                source_action_items.insert((source_item.num, source_item.gen));
             }
         }
         if let Some(original) = &item.original_destination {

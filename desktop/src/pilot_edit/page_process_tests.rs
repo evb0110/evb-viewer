@@ -6301,3 +6301,99 @@ fn undo_restores_deleted_highlight_replies_in_pdf_and_sidebar() {
     );
     doc.edits.retire(true).unwrap();
 }
+
+/// Block 2 (#3890): Save As with lossless optimization enabled must not orphan live or
+/// undo/redo `sourceActionItem` bookmark references so later bookmark renames and Undo+Save
+/// continue preserving opaque actions and `/Next` chains.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn optimized_save_as_preserves_opaque_bookmark_action_across_later_rename_and_undo() {
+    let padding = "x".repeat(4096);
+    let mut doc = check_pdf("bookmark-opt-save-as", |path| {
+        write_pdf(
+            path,
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> >>".into(),
+                "<< /Type /Outlines /First 6 0 R /Last 8 0 R /Count 3 >>".into(),
+                "<< /Title (Intro) /Parent 5 0 R /Next 7 0 R /Dest [3 0 R /Fit] >>".into(),
+                "<< /Title (Embedded) /Parent 5 0 R /Prev 6 0 R /Next 8 0 R /A << /S /GoToR /F << /Type /Filespec /F (a.pdf) /EF << /F 9 0 R >> >> /D [0 /Fit] >> >>".into(),
+                "<< /Title (Chained) /Parent 5 0 R /Prev 7 0 R /A << /S /URI /URI (https://example.invalid/) /Next << /S /GoTo /D [4 0 R /Fit] >> >> >>".into(),
+                "<< /Length 4 >>\nstream\n%PDF\nendstream".into(),
+                // Unreferenced bloat object that lossless rewrite would prune if it ran.
+                format!("<< /Length {} >>\nstream\n{padding}\nendstream", padding.len()),
+            ],
+        );
+    });
+
+    let pages = boxes(&doc);
+    doc.edits
+        .import_metadata(super::metadata::read(&doc.source, 2).unwrap());
+    let initial = doc.edits.metadata().clone();
+    let initial_items = initial.bookmarks.as_ref().unwrap();
+    assert_eq!(initial_items.len(), 3);
+    assert!(initial_items[1].get("sourceActionItem").is_some());
+    assert!(initial_items[2].get("sourceActionItem").is_some());
+
+    // 1. Rename unrelated bookmark 0, then Save As with optimize_lossless = true.
+    let mut renamed1 = initial.clone();
+    renamed1.bookmarks.as_mut().unwrap()[0]["title"] = serde_json::json!("Intro renamed once");
+    assert!(doc.edits.set_metadata(renamed1).unwrap());
+    let copy = doc.source.with_file_name("optimized-copy.pdf");
+    let ticket = doc
+        .edits
+        .begin_save_with_options(
+            Some(&copy),
+            crate::store::publication::Expected::Missing,
+            &doc.revision,
+            pages.clone(),
+            false,
+            true,
+        )
+        .unwrap();
+    let done = ticket.run();
+    assert_eq!(doc.edits.finish_save(done).unwrap(), super::Saved::Done);
+
+    // 2. Rename again on the live session (without reimporting metadata) and Save.
+    let mut renamed2 = doc.edits.metadata().clone();
+    renamed2.bookmarks.as_mut().unwrap()[0]["title"] = serde_json::json!("Intro renamed twice");
+    assert!(doc.edits.set_metadata(renamed2).unwrap());
+    let copy_rev = engine::file_revision(&copy).unwrap();
+    doc.edits
+        .save(None, &copy_rev, &pages)
+        .expect("second rename after optimized Save As must keep valid sourceActionItem refs");
+    let after_second = catalog(&copy);
+    assert_eq!(after_second["bookmarks"][0]["title"], "Intro renamed twice");
+    assert!(
+        after_second["bookmarks"][1]
+            .get("sourceActionItem")
+            .is_some()
+    );
+    assert!(
+        after_second["bookmarks"][2]
+            .get("sourceActionItem")
+            .is_some()
+    );
+
+    // 3. Undo and Save again: must succeed and keep both opaque actions intact.
+    assert!(doc.edits.undo());
+    let copy_rev = engine::file_revision(&copy).unwrap();
+    doc.edits
+        .save(None, &copy_rev, &pages)
+        .expect("Undo + Save after optimized Save As must keep valid sourceActionItem refs");
+    let after_undo = catalog(&copy);
+    assert_eq!(after_undo["bookmarks"][0]["title"], "Intro renamed once");
+    assert!(after_undo["bookmarks"][1].get("sourceActionItem").is_some());
+    assert!(after_undo["bookmarks"][2].get("sourceActionItem").is_some());
+    let copy_bytes = fs::read(&copy).unwrap();
+    let copy_text = String::from_utf8_lossy(&copy_bytes);
+    assert!(copy_text.contains("/GoToR"), "opaque GoToR action survived");
+    assert!(
+        copy_text.contains("https://example.invalid/"),
+        "chained URI action survived"
+    );
+
+    doc.edits.retire(true).unwrap();
+}

@@ -447,6 +447,8 @@ pub(crate) struct NoteTextUpdate {
     pub(crate) object_number: u32,
     pub(crate) generation_number: u16,
     pub(crate) text: String,
+    #[serde(default)]
+    pub(crate) text_changed: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -832,6 +834,8 @@ pub(crate) struct MarkupSubtypeHint {
     pub(crate) opacity: Option<f64>,
     #[serde(default)]
     pub(crate) contents: Option<String>,
+    #[serde(default)]
+    pub(crate) text_changed: Option<bool>,
     #[serde(default)]
     pub(crate) author: Option<String>,
     #[serde(default)]

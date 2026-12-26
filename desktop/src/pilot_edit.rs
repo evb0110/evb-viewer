@@ -1090,6 +1090,9 @@ pub struct SaveTicket {
     repair: bool,
     /// W25 `optimizePdfOnSaveAs`: force lossless Save As rewrite when true.
     optimize_lossless: bool,
+    /// Skip full lossless Save As rewrite while live or undo/redo history holds bookmark
+    /// `sourceActionItem` references that depend on existing outline object IDs.
+    preserve_source_action_items: bool,
     #[cfg(test)]
     fake_publish: Option<fn() -> Saved>,
 }
@@ -3471,6 +3474,7 @@ impl PilotEdit {
             .history
             .metadata()
             .pending(pages.len() as u32, &self.untitled);
+        let preserve_source_action_items = self.history.has_bookmark_source_action_items();
         Ok(SaveTicket {
             source: self.source.clone(),
             revision: revision.to_owned(),
@@ -3486,6 +3490,7 @@ impl PilotEdit {
             pages,
             repair,
             optimize_lossless,
+            preserve_source_action_items,
             #[cfg(test)]
             fake_publish: self.fake_publish,
         })
@@ -3699,6 +3704,7 @@ impl SaveTicket {
             pages,
             repair,
             optimize_lossless,
+            preserve_source_action_items,
             #[cfg(test)]
             fake_publish,
         } = self;
@@ -3769,6 +3775,7 @@ impl SaveTicket {
                         &pages,
                         repair,
                         optimize_lossless,
+                        preserve_source_action_items,
                     );
                     directory.leave_meanwhile(files);
                     done
@@ -4010,6 +4017,7 @@ fn publish(
     pages: &[PageBox],
     repair: bool,
     optimize_lossless: bool,
+    preserve_source_action_items: bool,
 ) -> (Outcome, Result<Saved, Error>, Vec<KeptOriginal>) {
     let target = save_as
         .map(Path::to_owned)
@@ -4058,7 +4066,16 @@ fn publish(
         // The store would read the destination, which no longer holds the opened bytes.
         matches!(base.kept, Kept::Opened(_)).then(|| (None, input.clone(), Vec::new()))
     } else {
-        match write(&input, deletes, written, metadata, pages, Some(slot), None) {
+        match write(
+            &input,
+            deletes,
+            written,
+            &pending.plan.text_changed,
+            metadata,
+            pages,
+            Some(slot),
+            None,
+        ) {
             Ok((scratch, output, bindings)) => Some((Some(scratch), output, bindings)),
             // Bytes that open but take no appended revision (a terminal startxref past where a strict
             // reader looks, `normalizePdfAppendBase`): the edits go on the repaired copy, as the open of a
@@ -4093,6 +4110,7 @@ fn publish(
                     &repaired.path,
                     deletes,
                     written,
+                    &pending.plan.text_changed,
                     metadata,
                     pages,
                     Some(slot),
@@ -4134,7 +4152,9 @@ fn publish(
     };
     // W25 / §7: Save As runs the lossless-rewrite policy (forced when
     // `optimizePdfOnSaveAs` is enabled, or for large PDFs on non-Low hosts when off).
-    let (optimized, output) = if save_as.is_some() && !repair {
+    // Skip full rewrite while live or undo/redo history holds bookmark
+    // `sourceActionItem` references that point at existing outline object IDs.
+    let (optimized, output) = if save_as.is_some() && !repair && !preserve_source_action_items {
         let candidate_source = output.as_deref().unwrap_or(&input);
         match try_optimize_save_as(candidate_source, pages.len(), optimize_lossless) {
             Some((opt_scratch, opt_path)) => (Some(opt_scratch), Some(opt_path)),
@@ -4304,42 +4324,60 @@ fn run_engine(
 /// The engine writes the frozen edits onto `input`; the result lives in the returned scratch. A picture
 /// Undo brought back goes to its image object in the file, which an optimized or repaired file has lost:
 /// then its own copy is written. Without a copy the refusal names the picture.
+#[allow(clippy::too_many_arguments)]
 fn write(
     input: &Path,
     deletes: &[Removal],
     written: &[Entity],
+    text_changed: &HashMap<String, bool>,
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
     slot: Option<&Slot>,
     stop: Option<&Stop>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let stopped = || stop.is_some_and(Stop::stopped);
-    write_all(input, deletes, written, metadata, pages, slot, stop)
-        .or_else(|error| {
-            // A stopped copy says nothing about its pictures.
-            if stopped() {
-                return Err(error);
-            }
-            let error = match with_own_pictures(written) {
-                Some(copies) => {
-                    match write_all(input, deletes, &copies, metadata, pages, slot, stop) {
-                        Ok(saved) => return Ok(saved),
-                        Err(cancelled) if stopped() => return Err(cancelled),
-                        Err(_) => error,
-                    }
-                }
-                None => error,
-            };
-            Err(lost_picture(input, written, pages, &error, stop).unwrap_or(error))
-        })
-        .map_err(|error| match slot {
-            // A copy needs scratch space, but the engine also reads the original.
-            Some(_) if error.user_reason.is_none() && !stopped() => {
-                let needed = std::fs::metadata(input).map_or(0, |file| file.len());
-                name_full_disk(error, &std::env::temp_dir(), needed)
-            }
-            _ => error,
-        })
+    write_all(
+        input,
+        deletes,
+        written,
+        text_changed,
+        metadata,
+        pages,
+        slot,
+        stop,
+    )
+    .or_else(|error| {
+        // A stopped copy says nothing about its pictures.
+        if stopped() {
+            return Err(error);
+        }
+        let error = match with_own_pictures(written) {
+            Some(copies) => match write_all(
+                input,
+                deletes,
+                &copies,
+                text_changed,
+                metadata,
+                pages,
+                slot,
+                stop,
+            ) {
+                Ok(saved) => return Ok(saved),
+                Err(cancelled) if stopped() => return Err(cancelled),
+                Err(_) => error,
+            },
+            None => error,
+        };
+        Err(lost_picture(input, written, pages, &error, stop).unwrap_or(error))
+    })
+    .map_err(|error| match slot {
+        // A copy needs scratch space, but the engine also reads the original.
+        Some(_) if error.user_reason.is_none() && !stopped() => {
+            let needed = std::fs::metadata(input).map_or(0, |file| file.len());
+            name_full_disk(error, &std::env::temp_dir(), needed)
+        }
+        _ => error,
+    })
 }
 
 /// Only the system's own refusal proves a full disk. Less room than the `needed` bytes is a hint beside
@@ -4408,7 +4446,18 @@ fn lost_picture(
     let takes = |picture: &Entity| {
         let alone = std::slice::from_ref(picture);
         let metadata = serde_json::Map::new();
-        write_all(input, &[], alone, &metadata, pages, None, stop).is_ok()
+        let text_changed = HashMap::new();
+        write_all(
+            input,
+            &[],
+            alone,
+            &text_changed,
+            &metadata,
+            pages,
+            None,
+            stop,
+        )
+        .is_ok()
     };
     let lost = written.iter().find(|entity| {
         if !is_restored_picture(entity) || entity.image_data.is_some() || takes(entity) {
@@ -4463,10 +4512,12 @@ fn with_own_pictures(written: &[Entity]) -> Option<Vec<Entity>> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_all(
     input: &Path,
     deletes: &[Removal],
     written: &[Entity],
+    text_changed: &HashMap<String, bool>,
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
     slot: Option<&Slot>,
@@ -4481,7 +4532,8 @@ fn write_all(
     let first = batches
         .next()
         .ok_or_else(|| Error::new("save", "There are no pending edits to save"))?;
-    let mut payload = kinds::payload(first.written, first.deletes, pages)?;
+    let mut payload =
+        kinds::payload_with_text_intent(first.written, first.deletes, pages, text_changed)?;
     if let Value::Object(map) = &mut payload {
         map.extend(first.metadata);
     }
@@ -4491,7 +4543,8 @@ fn write_all(
     // Each append reads its predecessor's private PDF. Only the last one reaches
     // the store, after every batch has returned its new object references.
     for batch in batches {
-        let mut payload = kinds::payload(batch.written, batch.deletes, pages)?;
+        let mut payload =
+            kinds::payload_with_text_intent(batch.written, batch.deletes, pages, text_changed)?;
         if let Value::Object(map) = &mut payload {
             map.extend(batch.metadata);
         }

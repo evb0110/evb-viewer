@@ -477,6 +477,7 @@ mod tests {
                         stable_key: "page-rotated-text".to_string(),
                         annotation_id: None,
                         text: "Project 8 recovered annotation".to_string(),
+                        text_changed: None,
                         rect: [source.x1, source.y1, source.x2, source.y2],
                         rotation: authored_rotation,
                         font_size: 22.0,

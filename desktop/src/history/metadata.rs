@@ -33,6 +33,24 @@ pub(crate) fn bookmark_depth(items: &[Value]) -> usize {
     peak
 }
 
+fn bookmarks_hold_source_action_items(items: &[Value]) -> bool {
+    let mut pending = vec![items];
+    while let Some(level) = pending.pop() {
+        for item in level {
+            if item
+                .get("sourceActionItem")
+                .is_some_and(|value| !value.is_null())
+            {
+                return true;
+            }
+            if let Some(children) = item.get("items").and_then(Value::as_array) {
+                pending.push(children.as_slice());
+            }
+        }
+    }
+    false
+}
+
 /// One `/PageLabels` range: from one-based `start_page` on, `prefix` and numbers from `start_number` in
 /// `style` (`D`, `R`, `r`, `A`, `a`, or none for the prefix alone).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,6 +295,12 @@ impl Metadata {
         });
         labels + bookmarks
     }
+
+    pub fn has_source_action_items(&self) -> bool {
+        self.bookmarks
+            .as_deref()
+            .is_some_and(bookmarks_hold_source_action_items)
+    }
 }
 
 /// One metadata change: the snapshot before and after, as Electron's metadata command holds them.
@@ -290,6 +314,10 @@ impl MetadataCommand {
     pub fn bytes(&self) -> u64 {
         self.before.bytes() + self.after.bytes()
     }
+
+    pub fn has_source_action_items(&self) -> bool {
+        self.before.has_source_action_items() || self.after.has_source_action_items()
+    }
 }
 
 /// The live and working metadata of one side of a file entry; the saved file's is the document's.
@@ -297,6 +325,12 @@ impl MetadataCommand {
 pub struct MetadataSide {
     current: Arc<Metadata>,
     working: Arc<Metadata>,
+}
+
+impl MetadataSide {
+    pub fn has_source_action_items(&self) -> bool {
+        self.current.has_source_action_items() || self.working.has_source_action_items()
+    }
 }
 
 /// Parts a crash left unsaved, applied over the first read of the bytes that holds them (Electron's
@@ -327,6 +361,17 @@ pub struct MetadataStore {
 impl MetadataStore {
     pub fn current(&self) -> &Metadata {
         &self.current
+    }
+
+    pub fn has_source_action_items(&self) -> bool {
+        self.current.has_source_action_items()
+            || self.working.has_source_action_items()
+            || self.saved.has_source_action_items()
+            || self
+                .recovered
+                .as_ref()
+                .and_then(|parts| parts.bookmarks.as_deref())
+                .is_some_and(bookmarks_hold_source_action_items)
     }
 
     /// Takes a read of the bytes; with `preserve_saved_baseline` only the working bytes hold it.

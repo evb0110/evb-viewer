@@ -3069,3 +3069,241 @@ fn renaming_bookmark_preserves_action_chains_and_page_edits_still_remap_next_got
         );
     }
 }
+
+#[test]
+fn source_action_item_rejects_non_outline_dictionaries_with_actions() {
+    let mut document = create_opening_page_test_document(1);
+    let outlines_id = document.new_object_id();
+    let uri_action = dictionary! {
+        "S" => "URI",
+        "URI" => Object::string_literal("https://example.invalid/doc"),
+    };
+    let real_outline = document.add_object(dictionary! {
+        "Title" => Object::string_literal("Real"),
+        "Parent" => outlines_id,
+        "A" => uri_action.clone(),
+    });
+    document.set_object(
+        outlines_id,
+        dictionary! {
+            "Type" => "Outlines",
+            "First" => real_outline,
+            "Last" => real_outline,
+            "Count" => 1,
+            "A" => uri_action.clone(),
+        },
+    );
+    document
+        .get_dictionary_mut(document.root_id().unwrap())
+        .unwrap()
+        .set("Outlines", outlines_id);
+
+    // Non-outline dictionaries that happen to carry /A (e.g. reused object IDs after rewrite).
+    let link_annot = document.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Link",
+        "Rect" => vec![0.into(), 0.into(), 100.into(), 20.into()],
+        "A" => uri_action.clone(),
+    });
+    let typeless_link = document.add_object(dictionary! {
+        "Subtype" => "Link",
+        "Rect" => vec![0.into(), 0.into(), 100.into(), 20.into()],
+        "Title" => Object::string_literal("Not an outline"),
+        "Parent" => outlines_id,
+        "A" => uri_action.clone(),
+    });
+    let generic_dict = document.add_object(dictionary! {
+        "A" => uri_action.clone(),
+    });
+    let action_dict = document.add_object(dictionary! {
+        "Type" => "Action",
+        "S" => "URI",
+        "A" => uri_action.clone(),
+    });
+
+    for (label, bad_id) in [
+        ("outlines-root", outlines_id),
+        ("link-annot", link_annot),
+        ("typeless-link", typeless_link),
+        ("generic-dict", generic_dict),
+        ("action-dict", action_dict),
+    ] {
+        let mutations = read_native_mutations_bytes(
+            &serde_json::to_vec(&serde_json::json!({
+                "bookmarks": {
+                    "totalPages": 1,
+                    "untitledLabel": "Untitled",
+                    "items": [{
+                        "title": "Spoofed",
+                        "sourceActionItem": {"num": bad_id.0, "gen": bad_id.1},
+                        "items": []
+                    }],
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut copy = document.clone();
+        let err = set_bookmarks(&mut copy, mutations.bookmarks.as_ref().unwrap(), None)
+            .expect_err(&format!("{label}: non-outline sourceActionItem must fail"));
+        assert!(
+            err.to_string().contains("not an outline item"),
+            "{label}: unexpected error: {err}"
+        );
+    }
+
+    // Real outline item still succeeds.
+    let valid_mutations = read_native_mutations_bytes(
+        &serde_json::to_vec(&serde_json::json!({
+            "bookmarks": {
+                "totalPages": 1,
+                "untitledLabel": "Untitled",
+                "items": [{
+                    "title": "Real renamed",
+                    "sourceActionItem": {"num": real_outline.0, "gen": real_outline.1},
+                    "items": []
+                }],
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut copy = document.clone();
+    set_bookmarks(&mut copy, valid_mutations.bookmarks.as_ref().unwrap(), None).unwrap();
+    let targets = outline_targets(&copy);
+    assert_eq!(targets[0].0, "Real renamed");
+    assert_eq!(targets[0].2, Some(Object::Dictionary(uri_action)));
+}
+
+#[test]
+fn catalog_read_visits_each_outline_item_once() {
+    struct CountingSource<'a> {
+        inner: &'a Document,
+        reads: std::cell::RefCell<HashMap<ObjectId, usize>>,
+    }
+
+    impl PdfObjectSource for CountingSource<'_> {
+        fn stored_object(&self, object_id: ObjectId) -> Option<&Object> {
+            *self.reads.borrow_mut().entry(object_id).or_insert(0) += 1;
+            self.inner.stored_object(object_id)
+        }
+
+        fn page_ids(&self) -> BTreeMap<u32, ObjectId> {
+            self.inner.page_ids()
+        }
+
+        fn root_id(&self) -> Result<ObjectId> {
+            self.inner.root_id()
+        }
+    }
+
+    let mut document = create_opening_page_test_document(2);
+    let pages = document.get_pages();
+    let page1_id = pages[&1];
+    let page2_id = pages[&2];
+    let outlines_id = document.new_object_id();
+
+    let indirect_uri_action = document.add_object(dictionary! {
+        "S" => "URI",
+        "URI" => Object::string_literal("https://example.invalid/indirect"),
+    });
+    let indirect_goto_chain = document.add_object(dictionary! {
+        "S" => "GoTo",
+        "D" => vec![Object::Reference(page1_id), "Fit".into()],
+        "Next" => dictionary! {
+            "S" => "GoTo",
+            "D" => vec![Object::Reference(page2_id), "Fit".into()],
+        },
+    });
+    let indirect_plain_goto = document.add_object(dictionary! {
+        "S" => "GoTo",
+        "D" => vec![Object::Reference(page1_id), "Fit".into()],
+    });
+
+    let root_plain = document.add_object(dictionary! {
+        "Title" => Object::string_literal("Plain GoTo"),
+        "Parent" => outlines_id,
+        "A" => indirect_plain_goto,
+    });
+    let child_chain = document.add_object(dictionary! {
+        "Title" => Object::string_literal("Child Chain"),
+        "Parent" => root_plain,
+        "A" => indirect_goto_chain,
+    });
+    let root_uri = document.add_object(dictionary! {
+        "Title" => Object::string_literal("Indirect URI"),
+        "Parent" => outlines_id,
+        "Prev" => root_plain,
+        "A" => indirect_uri_action,
+    });
+    let root_direct_gotor = document.add_object(dictionary! {
+        "Title" => Object::string_literal("Direct GoToR"),
+        "Parent" => outlines_id,
+        "Prev" => root_uri,
+        "A" => dictionary! {
+            "S" => "GoToR",
+            "F" => Object::string_literal("other.pdf"),
+            "D" => vec![0.into(), "Fit".into()],
+        },
+    });
+    document.get_dictionary_mut(root_plain).unwrap().set("First", child_chain);
+    document.get_dictionary_mut(root_plain).unwrap().set("Last", child_chain);
+    document.get_dictionary_mut(root_plain).unwrap().set("Count", 1);
+    document.get_dictionary_mut(root_plain).unwrap().set("Next", root_uri);
+    document.get_dictionary_mut(root_uri).unwrap().set("Next", root_direct_gotor);
+    document.set_object(
+        outlines_id,
+        dictionary! {
+            "Type" => "Outlines",
+            "First" => root_plain,
+            "Last" => root_direct_gotor,
+            "Count" => 4,
+        },
+    );
+    document
+        .get_dictionary_mut(document.root_id().unwrap())
+        .unwrap()
+        .set("Outlines", outlines_id);
+
+    let counting = CountingSource {
+        inner: &document,
+        reads: std::cell::RefCell::new(HashMap::new()),
+    };
+    let catalog = read_pdf_document_catalog_with_opening_page(&counting);
+    let bookmarks = catalog["bookmarks"].as_array().unwrap();
+    assert_eq!(bookmarks.len(), 3);
+    // Plain GoTo with resolved page does not attach sourceActionItem.
+    assert!(bookmarks[0].get("sourceActionItem").is_none());
+    // Child GoTo+Next attaches sourceActionItem.
+    assert_eq!(
+        bookmarks[0]["items"][0]["sourceActionItem"],
+        serde_json::json!({"num": child_chain.0, "gen": child_chain.1})
+    );
+    // Indirect URI and Direct GoToR attach sourceActionItem.
+    assert_eq!(
+        bookmarks[1]["sourceActionItem"],
+        serde_json::json!({"num": root_uri.0, "gen": root_uri.1})
+    );
+    assert_eq!(
+        bookmarks[2]["sourceActionItem"],
+        serde_json::json!({"num": root_direct_gotor.0, "gen": root_direct_gotor.1})
+    );
+
+    let reads = counting.reads.borrow();
+    for (name, id) in [
+        ("root_plain", root_plain),
+        ("child_chain", child_chain),
+        ("root_uri", root_uri),
+        ("root_direct_gotor", root_direct_gotor),
+        ("indirect_uri_action", indirect_uri_action),
+        ("indirect_goto_chain", indirect_goto_chain),
+        ("indirect_plain_goto", indirect_plain_goto),
+    ] {
+        assert_eq!(
+            reads.get(&id).copied(),
+            Some(1),
+            "{name} ({id:?}) should be read exactly once during catalog walk, got {:?}",
+            reads.get(&id)
+        );
+    }
+}

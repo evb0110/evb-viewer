@@ -1768,14 +1768,8 @@ pub(crate) fn read_pdf_opening_page_index(document: &impl PdfObjectSource) -> Re
 pub(crate) fn read_pdf_document_catalog_with_opening_page(
     document: &impl PdfObjectSource,
 ) -> serde_json::Value {
-    let mut catalog = read_pdf_document_catalog(document);
+    let mut catalog = crate::outline::read_pdf_document_catalog_with_source_actions(document);
     if let Some(map) = catalog.as_object_mut() {
-        if let Some(bookmarks) = map
-            .get_mut("bookmarks")
-            .and_then(serde_json::Value::as_array_mut)
-        {
-            crate::outline::attach_source_action_items(document, bookmarks);
-        }
         match read_pdf_opening_page_index(document) {
             Ok(page_index) => {
                 map.insert(

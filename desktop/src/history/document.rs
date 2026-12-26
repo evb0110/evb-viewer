@@ -160,6 +160,20 @@ impl DocumentHistory {
         &self.metadata
     }
 
+    /// Whether live metadata, undo/redo commands, or file-checkpoint sides carry bookmark
+    /// `sourceActionItem` references that depend on existing PDF outline object IDs.
+    pub fn has_bookmark_source_action_items(&self) -> bool {
+        self.metadata.has_source_action_items()
+            || self.ledger.commands().any(|command| match command {
+                Command::Metadata(meta) => meta.has_source_action_items(),
+                Command::Annotation(_) | Command::File(_) => false,
+            })
+            || self
+                .sides
+                .values()
+                .any(|side| side.metadata.has_source_action_items())
+    }
+
     /// Takes the metadata read of the bytes; with `preserve_saved_baseline` only the working bytes'.
     pub fn read_metadata(&mut self, read: Metadata, preserve_saved_baseline: bool) {
         self.metadata.read(read, preserve_saved_baseline);
@@ -592,13 +606,25 @@ impl DocumentHistory {
         self.annotations.set_recovered_changes(changed_fields);
     }
 
+    fn populate_text_changed(&self, plan: &mut Plan) {
+        for entity in &plan.expected {
+            if !entity.deleted
+                && let Some(changed) = self.annotations.text_changed_since_working(entity)
+            {
+                plan.text_changed
+                    .insert(entity.identity.id.clone(), changed);
+            }
+        }
+    }
+
     /// S1: freezes the edits this Save writes against the byte revision `revision` names. Later edits
     /// get later revisions and stay dirty.
     pub fn begin_save(&mut self, revision: Option<String>) -> PendingSave {
         let frontier = self.annotations.begin_save(revision);
         let dirty = self.annotations.dirty_entities();
         let entities: Vec<&Entity> = self.annotations.list().collect();
-        let plan = plan::build(&dirty, &entities);
+        let mut plan = plan::build(&dirty, &entities);
+        self.populate_text_changed(&mut plan);
         PendingSave {
             frontier,
             plan,
@@ -611,7 +637,9 @@ impl DocumentHistory {
     pub fn pending_plan(&self) -> Plan {
         let dirty = self.annotations.dirty_entities();
         let entities: Vec<&Entity> = self.annotations.list().collect();
-        plan::build(&dirty, &entities)
+        let mut plan = plan::build(&dirty, &entities);
+        self.populate_text_changed(&mut plan);
+        plan
     }
 
     /// Takes over the running Saves of `current`, the history this one replaces.

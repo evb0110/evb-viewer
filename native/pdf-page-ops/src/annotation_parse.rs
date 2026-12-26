@@ -958,11 +958,14 @@ fn parse_note_entry(
     if annotation_is_hidden(document, dict)? {
         return Err("Note is hidden".to_string());
     }
-    let read_only = force_read_only || annotation_is_restricted(document, dict)?;
+    let plain_contents = read_optional_annotation_text(document, dict, b"Contents")?;
+    let rich_only = plain_contents.as_deref().is_none_or(str::is_empty)
+        && dict_has_non_empty_rich_text(document, dict)?;
+    let read_only = force_read_only || annotation_is_restricted(document, dict)? || rich_only;
     let rect = read_annotation_rect(document, dict)?;
     let position = pdf_rect_to_note_marker_rect(rect, page_view, page_rotation)
         .map_err(|error| error.to_string())?;
-    let contents = read_optional_annotation_text(document, dict, b"Contents")?.unwrap_or_default();
+    let contents = plain_contents.unwrap_or_default();
     let color = read_annotation_color(document, dict);
     let open = read_optional(document, dict, b"Open", Object::as_bool)?.unwrap_or(false);
     let (created_at, modified_at, zoneless_dates) = read_annotation_dates(document, dict);
@@ -1492,6 +1495,12 @@ fn parse_highlight_entry(
     if annotation_is_restricted(document, dict)? {
         return Err("Text markup has visibility or edit restrictions".to_string());
     }
+    let plain_contents = read_optional_annotation_text(document, dict, b"Contents")?;
+    if plain_contents.as_deref().is_none_or(str::is_empty)
+        && dict_has_non_empty_rich_text(document, dict)?
+    {
+        return Err("Text markup has rich text without plain text contents".to_string());
+    }
     let quad_points = parse_highlight_quad_points(document, dict, page_view, page_rotation)?;
     let color = read_annotation_color(document, dict).unwrap_or_else(|| {
         if subtype == "Highlight" {
@@ -1516,7 +1525,7 @@ fn parse_highlight_entry(
         quad_points,
         color,
         opacity: read_shape_opacity(document, dict),
-        contents: read_optional_annotation_text(document, dict, b"Contents")?.unwrap_or_default(),
+        contents: plain_contents.unwrap_or_default(),
         recovery_data: None,
     })
 }
@@ -2205,6 +2214,31 @@ pub(crate) fn annotation_is_restricted(
             & (2 | 32 | 64 | 128 | 512)
             != 0,
     )
+}
+
+pub(crate) fn dict_has_non_empty_rich_text(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+) -> std::result::Result<bool, String> {
+    let has_rc = |target: &Dictionary| -> std::result::Result<bool, String> {
+        let Some(rc) = resolve_optional(document, target, b"RC")? else {
+            return Ok(false);
+        };
+        Ok(match rc {
+            Object::String(..) => pdf_string_to_text(rc).is_none_or(|text| !text.trim().is_empty()),
+            Object::Stream(stream) => !stream.content.is_empty(),
+            _ => true,
+        })
+    };
+    if has_rc(dict)? {
+        return Ok(true);
+    }
+    if let Some(Object::Dictionary(popup)) = resolve_optional(document, dict, b"Popup")? {
+        if has_rc(popup)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Delegate shapes to the embedded shape index parser so the two read paths
@@ -3932,6 +3966,7 @@ mod tests {
                     created_at: None,
                     modified_at: None,
                     contents: Some("app text".to_string()),
+                    text_changed: None,
                     id: Some("app-highlight".to_string()),
                     page_markup_index: Some(0),
                     source: Some("editor".to_string()),

@@ -4767,6 +4767,7 @@ fn save_as_it_is(edits: &PilotEdit, save_as: Option<&Path>) -> Result<(), String
         &[],
         false,
         false,
+        false,
     );
     result.map(drop).map_err(|error| error.code)
 }
@@ -5158,4 +5159,124 @@ fn deleting_highlight_with_replies_restores_recovery_data_and_locked_reply_refus
             ("Carol".to_owned(), "Carol nested".to_owned()),
         ]
     );
+}
+
+#[test]
+fn text_change_intent_distinguishes_move_recolour_and_explicit_clear() {
+    let mut edit = PilotEdit::new(PathBuf::from("/tmp/rc-intent.pdf"), None);
+    let note = kinds::from_parse(&json!({
+        "kind": "note",
+        "pageIndex": 0,
+        "objectNumber": 10,
+        "generationNumber": 0,
+        "name": "note-rich",
+        "contents": "Original note",
+        "author": "Alice",
+        "createdAt": null,
+        "modifiedAt": null,
+        "position": { "left": 0.1, "top": 0.2, "width": 0.04, "height": 0.04 },
+        "color": "#ffd966",
+        "open": false,
+        "readOnly": false,
+        "replies": []
+    }))
+    .unwrap();
+    let locked_note = kinds::from_parse(&json!({
+        "kind": "note",
+        "pageIndex": 0,
+        "objectNumber": 11,
+        "generationNumber": 0,
+        "name": "note-rich-only",
+        "contents": "",
+        "author": "Alice",
+        "createdAt": null,
+        "modifiedAt": null,
+        "position": { "left": 0.3, "top": 0.2, "width": 0.04, "height": 0.04 },
+        "color": "#ffd966",
+        "open": false,
+        "readOnly": true,
+        "replies": []
+    }))
+    .unwrap();
+    let hl = kinds::from_parse(&json!({
+        "kind": "highlight",
+        "pageIndex": 0,
+        "objectNumber": 12,
+        "generationNumber": 0,
+        "name": "hl-rich",
+        "subtype": "Highlight",
+        "contents": "Original comment",
+        "author": "Alice",
+        "createdAt": null,
+        "modifiedAt": null,
+        "quadPoints": [{ "left": 0.1, "top": 0.4, "width": 0.3, "height": 0.04 }],
+        "color": "#ffff00",
+        "opacity": 1.0,
+        "replies": []
+    }))
+    .unwrap();
+    let note_id = note.identity.id.clone();
+    let locked_id = locked_note.identity.id.clone();
+    let hl_id = hl.identity.id.clone();
+    edit.import(vec![note, locked_note, hl], "rev-1").unwrap();
+
+    // Rich-text-only read-only note cannot be moved, recoloured, or deleted.
+    assert_eq!(
+        edit.recolor(&locked_id, "#22aa44").unwrap_err().user_reason,
+        Some(crate::engine::UserReason::LockedNote)
+    );
+    assert_eq!(
+        edit.remove(&locked_id).unwrap_err().user_reason,
+        Some(crate::engine::UserReason::LockedNote)
+    );
+
+    // Move note only -> textChanged = false, payload omits "updates".
+    edit.move_by(&note_id, 0.1, 0.05).unwrap();
+    let plan = edit.history.pending_plan();
+    assert_eq!(plan.text_changed.get(&note_id), Some(&false));
+    let payload =
+        kinds::payload_with_text_intent(&plan.expected, &[], &[page()], &plan.text_changed)
+            .unwrap();
+    assert!(
+        payload.get("updates").is_none(),
+        "move-only note must not emit text updates"
+    );
+    assert_eq!(payload["geometryUpdates"].as_array().unwrap().len(), 1);
+
+    // Recolour note + recolour highlight only -> textChanged = false for both;
+    // highlight payload omits "contents" and carries textChanged: false.
+    edit.recolor(&note_id, "#22aa44").unwrap();
+    edit.recolor(&hl_id, "#33cc66").unwrap();
+    let plan = edit.history.pending_plan();
+    assert_eq!(plan.text_changed.get(&note_id), Some(&false));
+    assert_eq!(plan.text_changed.get(&hl_id), Some(&false));
+    let payload =
+        kinds::payload_with_text_intent(&plan.expected, &[], &[page()], &plan.text_changed)
+            .unwrap();
+    assert!(payload.get("updates").is_none());
+    let hint = &payload["markup"]["hints"][0];
+    assert!(
+        hint.get("contents").is_none(),
+        "recolour-only highlight must omit contents"
+    );
+    assert_eq!(hint["textChanged"], json!(false));
+
+    // Explicit clear on note and highlight -> textChanged = true, empty contents written.
+    let mut note_draft = NoteDraft::editing(edit.get(&note_id).unwrap()).unwrap();
+    note_draft.text.clear();
+    edit.accept_sticky(note_draft).unwrap();
+    let mut hl_draft = NoteDraft::editing(edit.get(&hl_id).unwrap()).unwrap();
+    hl_draft.text.clear();
+    edit.accept_sticky(hl_draft).unwrap();
+    let plan = edit.history.pending_plan();
+    assert_eq!(plan.text_changed.get(&note_id), Some(&true));
+    assert_eq!(plan.text_changed.get(&hl_id), Some(&true));
+    let payload =
+        kinds::payload_with_text_intent(&plan.expected, &[], &[page()], &plan.text_changed)
+            .unwrap();
+    assert_eq!(payload["updates"][0]["text"], json!(""));
+    assert_eq!(payload["updates"][0]["textChanged"], json!(true));
+    let hint = &payload["markup"]["hints"][0];
+    assert_eq!(hint["contents"], json!(""));
+    assert_eq!(hint["textChanged"], json!(true));
 }

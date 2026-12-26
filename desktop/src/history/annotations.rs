@@ -620,6 +620,22 @@ impl AnnotationStore {
         self.list().filter(|entity| entity.is_dirty()).collect()
     }
 
+    /// Whether `entity`'s text field differs from what the working bytes hold.
+    /// Returns `None` for new annotations not yet in the working bytes or kinds without text.
+    pub fn text_changed_since_working(&self, entity: &Entity) -> Option<bool> {
+        let key = match entity.kind {
+            Kind::Note | Kind::TextMarkup => "contents",
+            Kind::TextBox => "text",
+            Kind::Shape | Kind::PlacedImage => return None,
+        };
+        let working = self
+            .working
+            .get(entity.id())
+            .filter(|entry| !entry.deleted())?;
+        let changed = entity.changed_since(Some(working));
+        Some(changed.iter().any(|field| field == key))
+    }
+
     /// The annotations whose state the working bytes do not hold, each with the semantic fields that
     /// differ from them (`pendingChanges`): what a recovery draft records.
     pub fn pending_changes(&self) -> Vec<(&Entity, Vec<String>)> {

@@ -33,7 +33,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -148,6 +148,7 @@ pub struct PageTicket {
     count: u32,
     deletes: Vec<Removal>,
     written: Vec<Entity>,
+    text_changed: HashMap<String, bool>,
     metadata: serde_json::Map<String, Value>,
     pages: Arc<[PageBox]>,
     /// What history names already; the store keeps it with both sides of the new entry.
@@ -283,6 +284,7 @@ impl PilotEdit {
             ));
         }
         let plan = self.history.pending_plan();
+        let text_changed = plan.text_changed;
         let (deleted, written): (Vec<Entity>, Vec<Entity>) =
             plan.expected.into_iter().partition(|entity| entity.deleted);
         Ok(PageTicket {
@@ -294,6 +296,7 @@ impl PilotEdit {
             document: self.document.clone(),
             deletes: deleted.into_iter().map(Removal::of).collect(),
             written,
+            text_changed,
             metadata: self
                 .history
                 .metadata()
@@ -414,22 +417,22 @@ pub struct OutputEdits {
     document: Arc<Slot>,
     deletes: Vec<Removal>,
     written: Vec<Entity>,
+    text_changed: HashMap<String, bool>,
     metadata: serde_json::Map<String, Value>,
     pages: Arc<[PageBox]>,
 }
 
 impl PilotEdit {
     pub fn output_edits(&self, pages: Arc<[PageBox]>) -> OutputEdits {
-        let (deleted, written): (Vec<_>, _) = self
-            .history
-            .pending_plan()
-            .expected
-            .into_iter()
-            .partition(|entity| entity.deleted);
+        let plan = self.history.pending_plan();
+        let text_changed = plan.text_changed;
+        let (deleted, written): (Vec<_>, _) =
+            plan.expected.into_iter().partition(|entity| entity.deleted);
         OutputEdits {
             document: self.document.clone(),
             deletes: deleted.into_iter().map(Removal::of).collect(),
             written,
+            text_changed,
             metadata: self
                 .history
                 .metadata()
@@ -446,6 +449,7 @@ impl OutputEdits {
             input,
             &self.deletes,
             &self.written,
+            &self.text_changed,
             &self.metadata,
             &self.pages,
             stop,
@@ -455,11 +459,13 @@ impl OutputEdits {
 
 /// The current bytes with every unsaved edit in them, read where `input` is: `input` itself when there
 /// is none. The private copy lives in the returned scratch.
+#[allow(clippy::too_many_arguments)]
 fn with_edits(
     slot: &Slot,
     input: &Path,
     deletes: &[Removal],
     written: &[Entity],
+    text_changed: &HashMap<String, bool>,
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
     stop: &Stop,
@@ -468,7 +474,16 @@ fn with_edits(
         return Ok((None, input.to_owned()));
     }
     let (slot, stop) = (Some(slot), Some(stop));
-    let (scratch, output, _) = write(input, deletes, written, metadata, pages, slot, stop)?;
+    let (scratch, output, _) = write(
+        input,
+        deletes,
+        written,
+        text_changed,
+        metadata,
+        pages,
+        slot,
+        stop,
+    )?;
     Ok((Some(scratch), output))
 }
 
@@ -677,6 +692,7 @@ impl PageTicket {
             count,
             deletes,
             written,
+            text_changed,
             metadata,
             pages,
             mut kept,
@@ -700,6 +716,7 @@ impl PageTicket {
             &input.path,
             &deletes,
             &written,
+            &text_changed,
             &metadata,
             &pages,
             stop,

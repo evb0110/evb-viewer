@@ -34,9 +34,9 @@ fn formatted_text_stays_with_the_same_text_and_goes_with_another() {
         (Some(Object::string_literal("first line\nsecond line")), other, false),
         (Some(Object::string_literal("first line")), "", false),
         (Some(Object::string_literal("")), "", true),
-        (None, "", false),
+        (None, "", true),
         (None, other, false),
-        (Some(Object::Null), "", false),
+        (Some(Object::Null), "", true),
         // A text that cannot be read is not an empty one.
         (Some(Object::Integer(7)), "", false),
         (Some(Object::Reference((999, 0))), "", false),
@@ -85,8 +85,8 @@ fn formatted_text_of_an_inline_popup_is_compared_with_a_text_stored_as_an_object
         (Some(Object::string_literal("old text")), "new text", false),
         (Some(Object::string_literal("old text")), "", false),
         (Some(Object::string_literal("")), "", true),
-        (Some(Object::Null), "", false),
-        (None, "", false),
+        (Some(Object::Null), "", true),
+        (None, "", true),
         (Some(Object::Integer(7)), "", false),
     ] {
         let mut document = Document::with_version("1.7");
@@ -240,6 +240,7 @@ fn saves_a_changed_note_whose_popup_names_no_parent_but_not_a_foreign_one() {
                 object_number: target_id.0,
                 generation_number: target_id.1,
                 text: "changed".to_string(),
+                text_changed: None,
             }],
             geometry_updates: vec![NoteGeometryUpdate {
                 object_number: target_id.0,
@@ -393,6 +394,7 @@ fn saves_a_changed_note_whose_popup_is_not_in_the_file() {
                 object_number: target_id.0,
                 generation_number: target_id.1,
                 text: "changed".to_string(),
+                text_changed: None,
             }],
             geometry_updates: vec![NoteGeometryUpdate {
                 object_number: target_id.0,
@@ -588,6 +590,7 @@ fn reports_missing_note_text_update_targets() {
         object_number: 404,
         generation_number: 0,
         text: "missing".to_string(),
+        text_changed: None,
     }];
 
     assert!(update_note_text(&mut document, &updates, "D:20260609123456Z").is_err());
@@ -611,6 +614,7 @@ fn appends_note_text_update_as_incremental_revision() {
                 object_number: target_id.0,
                 generation_number: target_id.1,
                 text: "incremental hello".to_string(),
+                text_changed: None,
             }],
             ..NativeMutationsFile::default()
         },
@@ -658,6 +662,7 @@ fn validates_incremental_append_tail_without_full_document_load() {
                 object_number: target_id.0,
                 generation_number: target_id.1,
                 text: "tail validation".to_string(),
+                text_changed: None,
             }],
             ..NativeMutationsFile::default()
         },
@@ -697,6 +702,7 @@ fn rejects_incremental_append_tail_with_corrupt_object_header() {
                 object_number: target_id.0,
                 generation_number: target_id.1,
                 text: "tail corruption".to_string(),
+                text_changed: None,
             }],
             ..NativeMutationsFile::default()
         },
@@ -749,6 +755,7 @@ fn append_note_text_update_requires_output_copy() {
                 object_number: target_id.0,
                 generation_number: target_id.1,
                 text: "incremental hello".to_string(),
+                text_changed: None,
             }],
             ..NativeMutationsFile::default()
         },
@@ -861,6 +868,7 @@ fn appends_note_text_update_when_input_and_output_are_same_file() {
                 object_number: target_id.0,
                 generation_number: target_id.1,
                 text: "same path update".to_string(),
+                text_changed: None,
             }],
             ..NativeMutationsFile::default()
         },
@@ -901,6 +909,7 @@ fn appends_private_staged_mutations_in_place_and_rolls_back_failed_revisions() {
                 object_number: target_id.0,
                 generation_number: target_id.1,
                 text: "private staged update".to_string(),
+                text_changed: None,
             }],
             ..NativeMutationsFile::default()
         },
@@ -921,6 +930,7 @@ fn appends_private_staged_mutations_in_place_and_rolls_back_failed_revisions() {
                 object_number: 404,
                 generation_number: 0,
                 text: "must roll back".to_string(),
+                text_changed: None,
             }],
             ..NativeMutationsFile::default()
         },
@@ -964,6 +974,7 @@ fn windows_in_place_append_succeeds_when_delete_sharing_is_denied() {
             object_number: target_id.0,
             generation_number: target_id.1,
             text: "update without delete sharing".to_string(),
+            text_changed: None,
         }],
         ..NativeMutationsFile::default()
     };
@@ -1021,6 +1032,7 @@ fn rejects_private_staged_append_to_a_distinct_output_path() {
                 object_number: target_id.0,
                 generation_number: target_id.1,
                 text: "must be rejected".to_string(),
+                text_changed: None,
             }],
             ..NativeMutationsFile::default()
         },
@@ -2075,6 +2087,7 @@ fn first_edit_converts_only_the_target_marker_and_preserves_its_payload() {
                 object_number: target_id.0,
                 generation_number: target_id.1,
                 text: "edited note".to_string(),
+                text_changed: None,
             }],
             ..NativeMutationsFile::default()
         },
@@ -2175,6 +2188,7 @@ fn editing_a_marker_through_its_popup_converts_the_parent_note() {
                 object_number: popup_id.0,
                 generation_number: popup_id.1,
                 text: "popup edit".to_string(),
+                text_changed: None,
             }],
             ..NativeMutationsFile::default()
         },
@@ -2399,6 +2413,7 @@ fn appends_and_updates_visible_free_text_editor_as_incremental_revision() {
                     author: None,
                     created_at: None,
                     modified_at: None,
+                    text_changed: None,
                 }],
                 ..NativeMutationsFile::default()
             },
@@ -2485,6 +2500,7 @@ fn text_box_create_round_trips_canonical_properties_and_metadata() {
                 author: Some("Ada Lovelace".to_string()),
                 created_at: Some(created_at),
                 modified_at: Some(modified_at),
+                text_changed: None,
             }],
             ..NativeMutationsFile::default()
         },
@@ -2596,6 +2612,7 @@ fn combined_note_geometry_and_text_box_save_preserves_entity_modified_at() {
                 author: None,
                 created_at: None,
                 modified_at: Some(1_780_000_060_000),
+                text_changed: None,
             }],
             ..NativeMutationsFile::default()
         },
@@ -2652,6 +2669,7 @@ fn combined_note_geometry_and_text_box_save_preserves_entity_modified_at() {
                 author: None,
                 created_at: None,
                 modified_at: Some(second_modified_at),
+                text_changed: None,
             }],
             ..NativeMutationsFile::default()
         },
@@ -2882,6 +2900,7 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
                 author: None,
                 created_at: None,
                 modified_at: None,
+                text_changed: None,
             }],
             ..NativeMutationsFile::default()
         },
@@ -2948,6 +2967,7 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
         annotation_id: Some(format_pdf_object_ref(foreign_id)), text: "edited foreign text".to_string(),
         rect: [20.0, 25.0, 160.0, 80.0], rotation: 0, font_size: 18.0, color: [200, 0, 0],
         author: None, created_at: None, modified_at: None,
+        text_changed: None,
     };
     let edit = NativeMutationsFile { text_boxes: vec![edit], ..NativeMutationsFile::default() };
     apply_native_mutations(&mut legacy, &edit, "D:20260831140000Z").unwrap();
@@ -2991,6 +3011,7 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
             annotation_id: Some(format_pdf_object_ref(foreign_id)), text: text.to_string(),
             rect: [20.0, 25.0, 160.0, 80.0], rotation: 0, font_size: 12.0, color,
             author: None, created_at: None, modified_at: None,
+            text_changed: None,
         };
         let edit = NativeMutationsFile { text_boxes: vec![edit], ..NativeMutationsFile::default() };
         apply_native_mutations(&mut unfilled, &edit, "D:20260831140000Z").unwrap();
@@ -3024,6 +3045,7 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
         annotation_id: Some(format_pdf_object_ref(foreign_id)), text: "Fill probe".to_string(),
         rect: [20.0, 25.0, 160.0, 80.0], rotation: 0, font_size: 12.0, color: [245, 158, 11],
         author: None, created_at: None, modified_at: None,
+        text_changed: None,
     };
     let edit = NativeMutationsFile { text_boxes: vec![edit], ..NativeMutationsFile::default() };
     apply_native_mutations(&mut inline, &edit, "D:20260831140000Z").unwrap();
@@ -3134,6 +3156,7 @@ fn updates_imported_free_text_editor_by_pdf_reference_without_duplication() {
                 author: None,
                 created_at: None,
                 modified_at: None,
+                text_changed: None,
             }],
             ..NativeMutationsFile::default()
         },
@@ -3202,6 +3225,7 @@ fn incremental_mixed_free_text_mutations_preserve_every_page_annotation() {
                     author: None,
                     created_at: None,
                     modified_at: None,
+                    text_changed: None,
                 },
                 TextBoxMutation {
                     source: None,
@@ -3218,6 +3242,7 @@ fn incremental_mixed_free_text_mutations_preserve_every_page_annotation() {
                     author: None,
                     created_at: None,
                     modified_at: None,
+                    text_changed: None,
                 },
             ],
             ..NativeMutationsFile::default()
@@ -3274,6 +3299,7 @@ fn accepts_pdfjs_free_text_border_rounding_past_the_page_edge() {
         author: None,
         created_at: None,
         modified_at: None,
+        text_changed: None,
     };
     let page_view = PdfRect {
         x1: 0.0,
@@ -3537,6 +3563,7 @@ fn appended_revision_reads_written_objects_over_the_untouched_base_revision() {
             object_number: target_id.0,
             generation_number: target_id.1,
             text: "overlaid text".to_string(),
+            text_changed: None,
         }],
         "D:20260609123456Z",
     )
@@ -3585,6 +3612,7 @@ fn appended_revision_postconditions_reject_text_that_was_not_written() {
             object_number: target_id.0,
             generation_number: target_id.1,
             text: "written text".to_string(),
+            text_changed: None,
         }],
         "D:20260609123456Z",
     )
@@ -3597,6 +3625,7 @@ fn appended_revision_postconditions_reject_text_that_was_not_written() {
                 object_number: target_id.0,
                 generation_number: target_id.1,
                 text: "some other text".to_string(),
+                text_changed: None,
             }],
             ..NativeMutationsFile::default()
         },
@@ -3633,6 +3662,7 @@ fn append_compares_a_seeded_output_past_the_first_read_chunk() {
             object_number: target_id.0,
             generation_number: target_id.1,
             text: "chunked seed".to_string(),
+            text_changed: None,
         }],
         ..NativeMutationsFile::default()
     };
@@ -3697,6 +3727,7 @@ fn unicode_text_boxes_append_reopen_with_verified_font_subsets() {
                 author: None,
                 created_at: None,
                 modified_at: None,
+            text_changed: None,
         };
         let mutations = NativeMutationsFile { text_boxes: vec![editor], ..NativeMutationsFile::default() };
         append_native_mutations(&pdf_path, &pdf_path, &mutations, "D:20260908000000Z").unwrap();
@@ -3747,6 +3778,7 @@ fn text_box_appearance_shrinks_text_that_needs_more_lines_than_its_box() {
             page_index: 0, stable_key: "fit".to_string(), annotation_id: None, text: text.to_string(),
             rect: [10.0, 10.0, 10.0 + width, 10.0 + height], rotation: 0, font_size: 16.0,
             color: [0, 0, 0], author: None, created_at: None, modified_at: None,
+            text_changed: None,
         };
         let rect = PdfRect { x1: 10.0, y1: 10.0, x2: 10.0 + width, y2: 10.0 + height };
         let mut document = Document::with_version("1.7");
@@ -3778,6 +3810,7 @@ fn narrow_text_box_keeps_its_size_when_lines_end_in_spaces() {
         text: "A word. A phrase. A word. A phrase. A word. A phrase.".to_string(),
         rect: [540.0, 220.0, 600.6584, 671.7922], rotation: 0, font_size: 22.0,
         color: [17, 24, 39], author: None, created_at: None, modified_at: None,
+        text_changed: None,
     };
     let [x1, y1, x2, y2] = editor.rect;
     let geometry = crate::text_box_font::geometry(PdfRect { x1, y1, x2, y2 }, 0, 0).unwrap();
@@ -3832,6 +3865,7 @@ fn edited_foreign_text_boxes_reopen_at_the_size_they_draw_whole() {
             page_index: 0, stable_key: "foreign".to_string(),
             annotation_id: Some(format!("{} {} R", foreign_id.0, foreign_id.1)), text: text.to_string(), rect: rect.map(|v| v + 1e-5),
             rotation: 0, font_size: 22.0, color: [245, 158, 11], author: None, created_at: None, modified_at: None,
+            text_changed: None,
         };
         let mutations = NativeMutationsFile { text_boxes: vec![editor], ..NativeMutationsFile::default() };
         append_native_mutations(&pdf_path, &pdf_path, &mutations, "D:20261012000000Z").unwrap();
@@ -3874,6 +3908,7 @@ fn text_boxes_of_one_save_share_one_font_subset() {
             text: format!("Box {index}: AV office ffi, pp. 12-15"),
             rect: [5.0, 5.0 + f64::from(index % 4) * 22.0, 195.0, 25.0 + f64::from(index % 4) * 22.0],
             rotation: 0, font_size: 12.0, color: [17, 24, 39], author: None, created_at: None, modified_at: None,
+            text_changed: None,
         }).collect();
         let mutations = NativeMutationsFile { text_boxes, ..NativeMutationsFile::default() };
         append_native_mutations(&pdf_path, &pdf_path, &mutations, "D:20261012000000Z").unwrap();
@@ -3905,6 +3940,7 @@ fn text_box_rotation_preserves_canonical_rect_for_every_page_rotation() {
                 page_index: 0, stable_key: "rotated-text".to_string(), annotation_id: None,
                 text: "Привет שלום".to_string(), rect: [60.0, 25.0, 140.0, 75.0], rotation,
                 font_size: 10.0, color: [0, 0, 0], author: None, created_at: None, modified_at: None,
+                text_changed: None,
             };
             let mutation = NativeMutationsFile { text_boxes: vec![editor], ..Default::default() };
             apply_native_mutations(&mut document, &mutation, "D:20260908000000Z").unwrap();
@@ -3938,6 +3974,7 @@ fn text_box_rotation_preserves_canonical_rect_for_every_page_rotation() {
                 page_index: 0, stable_key: "rotated-text".to_string(), annotation_id: None,
                 text: "Привет שלום".to_string(), rect: [60.00001, 25.0, 139.99998, 75.0], rotation,
                 font_size: 10.0, color: [200, 0, 0], author: None, created_at: None, modified_at: None,
+                text_changed: None,
             };
             let marker_rect = MarkerRect { left: text.rect.left + 2e-8, ..text.rect };
             let marker = NoteGeometryUpdate { object_number: id.0, generation_number: id.1, page_index: 0, marker_rect, color: None, open: None };
@@ -3993,6 +4030,7 @@ fn rotated_text_box_accepts_canonical_rect_outside_page_when_visible_bounds_fit(
         page_index: 0, stable_key: "rotated-edge-text".to_string(), annotation_id: None,
         text: "Edge".to_string(), rect: [-15.0, 40.0, 65.0, 60.0], rotation: 90,
         font_size: 10.0, color: [0, 0, 0], author: None, created_at: None, modified_at: None,
+        text_changed: None,
     };
     let mutation = NativeMutationsFile { text_boxes: vec![editor], ..Default::default() };
     apply_native_mutations(&mut document, &mutation, "D:20260908000000Z").unwrap();
@@ -4863,6 +4901,7 @@ fn pdf_1_7_note_append_is_byte_identical_and_omits_ap() {
             object_number: marker_id.0,
             generation_number: marker_id.1,
             text: "converted on 1.7".to_string(),
+            text_changed: None,
         }],
         ..NativeMutationsFile::default()
     };
@@ -5010,6 +5049,7 @@ fn pdf_2_0_preserves_imported_text_note_ap_on_text_geometry_and_recovery() {
             object_number: note_id.0,
             generation_number: note_id.1,
             text: "Edited text".to_string(),
+            text_changed: None,
         }],
         ..NativeMutationsFile::default()
     };
@@ -5158,6 +5198,7 @@ fn pdf_2_0_converted_legacy_markers_get_note_icon_ap_while_untouched_marker_stay
                 object_number: marker_a.0,
                 generation_number: marker_a.1,
                 text: "A updated".to_string(),
+                text_changed: None,
             }],
             ..NativeMutationsFile::default()
         };
@@ -5421,6 +5462,7 @@ fn evb_affine_copy_keeps_editable_geometry_and_appearance_through_save() {
                         author: None,
                         created_at: None,
                         modified_at: None,
+                        text_changed: None,
                     };
                 apply_native_mutations(
                     &mut doc,
@@ -5618,6 +5660,7 @@ fn evb_affine_copy_refuses_mirror_singular_nonfinite_and_keeps_foreign_matrix() 
         author: None,
         created_at: None,
         modified_at: None,
+        text_changed: None,
     };
     apply_native_mutations(
         &mut doc,
@@ -5744,6 +5787,7 @@ fn rich_text_without_plain_contents_stays_non_editable_and_editable_label_keeps_
                 modified_at: None,
                 source: None,
                 original_appearance: None,
+                text_changed: None,
             }],
             ..Default::default()
         };
@@ -5783,5 +5827,419 @@ fn rich_text_without_plain_contents_stays_non_editable_and_editable_label_keeps_
             Some(""),
             "append {append}: clear must write empty /Contents"
         );
+    }
+}
+
+#[test]
+fn note_and_markup_move_recolour_and_explicit_clear_handle_rc_with_direct_and_indirect_popups() {
+    // 1. Rich-text-only notes stay read-only, and rich-text-only highlights/FreeText stay Foreign,
+    //    whether /Contents is missing, Null, or empty "" and whether /RC lives on the annotation
+    //    or on a direct/indirect /Popup dictionary.
+    for variant in [
+        "missing-direct-rc",
+        "null-direct-rc",
+        "empty-direct-rc",
+        "missing-direct-popup-rc",
+        "missing-indirect-popup-rc",
+    ] {
+        let (mut doc, page_id) = create_test_document();
+        let rc = Object::string_literal("<body><p>Formatted only</p></body>");
+        let build_popup = |doc: &mut Document, indirect: bool, with_rc: bool| -> Object {
+            let mut popup = dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Popup",
+                "Rect" => vec![80.into(), 80.into(), 180.into(), 140.into()],
+            };
+            if with_rc {
+                popup.set("RC", rc.clone());
+            }
+            if indirect {
+                Object::Reference(doc.add_object(popup))
+            } else {
+                Object::Dictionary(popup)
+            }
+        };
+
+        let mut note = dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Rect" => vec![20.into(), 20.into(), 44.into(), 44.into()],
+            "NM" => Object::string_literal(format!("note-rich-{variant}")),
+        };
+        let mut hl = dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Highlight",
+            "Rect" => vec![20.into(), 100.into(), 140.into(), 120.into()],
+            "QuadPoints" => vec![
+                20.into(), 120.into(), 140.into(), 120.into(),
+                20.into(), 100.into(), 140.into(), 100.into(),
+            ],
+            "NM" => Object::string_literal(format!("hl-rich-{variant}")),
+        };
+        let mut ft = dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "FreeText",
+            "Rect" => vec![20.into(), 140.into(), 140.into(), 170.into()],
+            "DA" => Object::string_literal("/Helv 12 Tf 0 0 0 rg"),
+            "NM" => Object::string_literal(format!("ft-rich-{variant}")),
+        };
+        match variant {
+            "missing-direct-rc" => {
+                note.set("RC", rc.clone());
+                hl.set("RC", rc.clone());
+                ft.set("RC", rc.clone());
+            }
+            "null-direct-rc" => {
+                for d in [&mut note, &mut hl, &mut ft] {
+                    d.set("Contents", Object::Null);
+                    d.set("RC", rc.clone());
+                }
+            }
+            "empty-direct-rc" => {
+                for d in [&mut note, &mut hl, &mut ft] {
+                    d.set("Contents", Object::string_literal(""));
+                    d.set("RC", rc.clone());
+                }
+            }
+            "missing-direct-popup-rc" => {
+                note.set("Popup", build_popup(&mut doc, false, true));
+                hl.set("Popup", build_popup(&mut doc, false, true));
+                ft.set("Popup", build_popup(&mut doc, false, true));
+            }
+            "missing-indirect-popup-rc" => {
+                note.set("Popup", build_popup(&mut doc, true, true));
+                hl.set("Popup", build_popup(&mut doc, true, true));
+                ft.set("Popup", build_popup(&mut doc, true, true));
+            }
+            _ => unreachable!(),
+        }
+        let note_id = doc.add_object(note);
+        let hl_id = doc.add_object(hl);
+        let ft_id = doc.add_object(ft);
+        doc.get_dictionary_mut(page_id).unwrap().set(
+            "Annots",
+            vec![
+                Object::Reference(note_id),
+                Object::Reference(hl_id),
+                Object::Reference(ft_id),
+            ],
+        );
+        let parsed = collect_parsed_annotations(&doc, "D:20261012000000Z").unwrap();
+        assert_eq!(parsed.len(), 3, "{variant}");
+        match &parsed[0] {
+            PdfAnnotationParseEntry::Note(n) => {
+                assert!(n.read_only, "{variant}: rich-only Note must be read_only");
+            }
+            other => panic!("{variant}: expected read-only Note, got {other:?}"),
+        }
+        assert!(
+            matches!(parsed[1], PdfAnnotationParseEntry::Foreign(_)),
+            "{variant}: rich-only Highlight must remain Foreign"
+        );
+        assert!(
+            matches!(parsed[2], PdfAnnotationParseEntry::Foreign(_)),
+            "{variant}: rich-only FreeText must remain Foreign"
+        );
+    }
+
+    // 2. Move, recolour, and explicit clear tested separately for notes and highlights with both
+    //    direct and indirect popup dictionaries, across both full-save and incremental append.
+    for append in [false, true] {
+        for indirect_popup in [false, true] {
+            for absent_contents in [false, true] {
+                let (mut doc, page_id) = create_test_document();
+                let rc = Object::string_literal("<body><p><b>Styled comment</b></p></body>");
+                let mut note_popup = dictionary! {
+                    "Type" => "Annot",
+                    "Subtype" => "Popup",
+                    "Rect" => vec![60.into(), 20.into(), 180.into(), 90.into()],
+                    "RC" => rc.clone(),
+                };
+                let mut hl_popup = dictionary! {
+                    "Type" => "Annot",
+                    "Subtype" => "Popup",
+                    "Rect" => vec![60.into(), 110.into(), 180.into(), 170.into()],
+                    "RC" => rc.clone(),
+                };
+                if !absent_contents {
+                    note_popup.set("Contents", Object::string_literal("Styled comment"));
+                    hl_popup.set("Contents", Object::string_literal("Styled comment"));
+                }
+                let (note_popup_obj, note_popup_id) = if indirect_popup {
+                    let id = doc.add_object(note_popup);
+                    (Object::Reference(id), Some(id))
+                } else {
+                    (Object::Dictionary(note_popup), None)
+                };
+                let (hl_popup_obj, hl_popup_id) = if indirect_popup {
+                    let id = doc.add_object(hl_popup);
+                    (Object::Reference(id), Some(id))
+                } else {
+                    (Object::Dictionary(hl_popup), None)
+                };
+
+                let mut note_dict = dictionary! {
+                    "Type" => "Annot",
+                    "Subtype" => "Text",
+                    "Rect" => vec![20.into(), 20.into(), 44.into(), 44.into()],
+                    "C" => vec![1.0_f32.into(), 0.9_f32.into(), 0.2_f32.into()],
+                    "NM" => Object::string_literal("note-rc"),
+                    "RC" => rc.clone(),
+                    "Popup" => note_popup_obj,
+                };
+                let mut hl_dict = dictionary! {
+                    "Type" => "Annot",
+                    "Subtype" => "Highlight",
+                    "Rect" => vec![20.into(), 110.into(), 140.into(), 130.into()],
+                    "QuadPoints" => vec![
+                        20.into(), 130.into(), 140.into(), 130.into(),
+                        20.into(), 110.into(), 140.into(), 110.into(),
+                    ],
+                    "C" => vec![1.0_f32.into(), 1.0_f32.into(), 0.0_f32.into()],
+                    "NM" => Object::string_literal("hl-rc"),
+                    "RC" => rc.clone(),
+                    "Popup" => hl_popup_obj,
+                };
+                if !absent_contents {
+                    note_dict.set("Contents", Object::string_literal("Styled comment"));
+                    hl_dict.set("Contents", Object::string_literal("Styled comment"));
+                }
+                let note_id = doc.add_object(note_dict);
+                let hl_id = doc.add_object(hl_dict);
+                let mut annots = vec![Object::Reference(note_id), Object::Reference(hl_id)];
+                if let Some(id) = note_popup_id {
+                    annots.push(Object::Reference(id));
+                }
+                if let Some(id) = hl_popup_id {
+                    annots.push(Object::Reference(id));
+                }
+                doc.get_dictionary_mut(page_id)
+                    .unwrap()
+                    .set("Annots", annots);
+
+                let save = |source: &Document, mutations: &NativeMutationsFile| -> Document {
+                    if append {
+                        let mut bytes = Vec::new();
+                        source.clone().save_to(&mut bytes).unwrap();
+                        Document::load_mem(
+                            &append_native_mutations_to_bytes(&bytes, mutations, "D:20261012000000Z")
+                                .unwrap()
+                                .data,
+                        )
+                        .unwrap()
+                    } else {
+                        let mut next = source.clone();
+                        apply_native_mutations(&mut next, mutations, "D:20261012000000Z").unwrap();
+                        next
+                    }
+                };
+                fn popup_dict(
+                    doc: &Document,
+                    owner: ObjectId,
+                    indirect_id: Option<ObjectId>,
+                ) -> &Dictionary {
+                    match indirect_id {
+                        Some(id) => doc.get_dictionary(id).unwrap(),
+                        None => doc
+                            .get_dictionary(owner)
+                            .unwrap()
+                            .get(b"Popup")
+                            .unwrap()
+                            .as_dict()
+                            .unwrap(),
+                    }
+                }
+                let plain = if absent_contents { "" } else { "Styled comment" };
+                let case = format!("append={append} indirect={indirect_popup} absent={absent_contents}");
+
+                // (a) Move only (`text_changed: Some(false)`): /RC stays on note, highlight, and both popups.
+                let moved = save(
+                    &doc,
+                    &NativeMutationsFile {
+                        updates: vec![NoteTextUpdate {
+                            object_number: note_id.0,
+                            generation_number: note_id.1,
+                            text: plain.to_string(),
+                            text_changed: Some(false),
+                        }],
+                        geometry_updates: vec![NoteGeometryUpdate {
+                            object_number: note_id.0,
+                            generation_number: note_id.1,
+                            page_index: 0,
+                            marker_rect: MarkerRect {
+                                left: 0.25,
+                                top: 0.25,
+                                width: 0.04,
+                                height: 0.04,
+                            },
+                            color: Some(Some("#ffe633".to_string())),
+                            open: Some(false),
+                        }],
+                        markup: Some(MarkupMutation {
+                            hints: vec![MarkupSubtypeHint {
+                                subtype: "Highlight".to_string(),
+                                page_index: 0,
+                                marker_rect: MarkerRect {
+                                    left: 0.15,
+                                    top: 0.35,
+                                    width: 0.4,
+                                    height: 0.08,
+                                },
+                                markup_geometry: Some(vec![MarkerRect {
+                                    left: 0.15,
+                                    top: 0.35,
+                                    width: 0.4,
+                                    height: 0.08,
+                                }]),
+                                annotation_id: Some(format!("{} {} R", hl_id.0, hl_id.1)),
+                                app_annotation_id: Some("hl-rc".to_string()),
+                                color: Some("#ffff00".to_string()),
+                                author: None,
+                                created_at: None,
+                                modified_at: None,
+                                contents: Some(plain.to_string()),
+                                text_changed: Some(false),
+                                id: None,
+                                page_markup_index: Some(0),
+                                source: Some("editor".to_string()),
+                                opacity: Some(1.0),
+                                recovery_data: None,
+                            }],
+                        }),
+                        ..Default::default()
+                    },
+                );
+                assert_eq!(moved.get_dictionary(note_id).unwrap().get(b"RC").unwrap(), &rc, "move note {case}");
+                assert_eq!(popup_dict(&moved, note_id, note_popup_id).get(b"RC").unwrap(), &rc, "move note popup {case}");
+                assert_eq!(moved.get_dictionary(hl_id).unwrap().get(b"RC").unwrap(), &rc, "move hl {case}");
+                assert_eq!(popup_dict(&moved, hl_id, hl_popup_id).get(b"RC").unwrap(), &rc, "move hl popup {case}");
+                if absent_contents {
+                    assert!(
+                        !moved.get_dictionary(note_id).unwrap().has(b"Contents"),
+                        "move must not fabricate empty /Contents over rich-only note ({case})"
+                    );
+                    assert!(
+                        !moved.get_dictionary(hl_id).unwrap().has(b"Contents"),
+                        "move must not fabricate empty /Contents over rich-only highlight ({case})"
+                    );
+                }
+
+                // (b) Recolour only (`text_changed: Some(false)`): /RC stays on note, highlight, and both popups.
+                let recoloured = save(
+                    &moved,
+                    &NativeMutationsFile {
+                        geometry_updates: vec![NoteGeometryUpdate {
+                            object_number: note_id.0,
+                            generation_number: note_id.1,
+                            page_index: 0,
+                            marker_rect: MarkerRect {
+                                left: 0.25,
+                                top: 0.25,
+                                width: 0.04,
+                                height: 0.04,
+                            },
+                            color: Some(Some("#22aa44".to_string())),
+                            open: Some(false),
+                        }],
+                        markup: Some(MarkupMutation {
+                            hints: vec![MarkupSubtypeHint {
+                                subtype: "Highlight".to_string(),
+                                page_index: 0,
+                                marker_rect: MarkerRect {
+                                    left: 0.15,
+                                    top: 0.35,
+                                    width: 0.4,
+                                    height: 0.08,
+                                },
+                                markup_geometry: Some(vec![MarkerRect {
+                                    left: 0.15,
+                                    top: 0.35,
+                                    width: 0.4,
+                                    height: 0.08,
+                                }]),
+                                annotation_id: Some(format!("{} {} R", hl_id.0, hl_id.1)),
+                                app_annotation_id: Some("hl-rc".to_string()),
+                                color: Some("#33cc66".to_string()),
+                                author: None,
+                                created_at: None,
+                                modified_at: None,
+                                contents: None,
+                                text_changed: Some(false),
+                                id: None,
+                                page_markup_index: Some(0),
+                                source: Some("editor".to_string()),
+                                opacity: Some(0.8),
+                                recovery_data: None,
+                            }],
+                        }),
+                        ..Default::default()
+                    },
+                );
+                assert_eq!(recoloured.get_dictionary(note_id).unwrap().get(b"RC").unwrap(), &rc, "recolour note {case}");
+                assert_eq!(popup_dict(&recoloured, note_id, note_popup_id).get(b"RC").unwrap(), &rc, "recolour note popup {case}");
+                assert_eq!(recoloured.get_dictionary(hl_id).unwrap().get(b"RC").unwrap(), &rc, "recolour hl {case}");
+                assert_eq!(popup_dict(&recoloured, hl_id, hl_popup_id).get(b"RC").unwrap(), &rc, "recolour hl popup {case}");
+
+                // (c) Explicit clear (`text_changed: Some(true)` with ""): /RC is removed from
+                //     note, highlight, and both direct and indirect popups, and /Contents becomes "".
+                let cleared = save(
+                    &recoloured,
+                    &NativeMutationsFile {
+                        updates: vec![NoteTextUpdate {
+                            object_number: note_id.0,
+                            generation_number: note_id.1,
+                            text: String::new(),
+                            text_changed: Some(true),
+                        }],
+                        markup: Some(MarkupMutation {
+                            hints: vec![MarkupSubtypeHint {
+                                subtype: "Highlight".to_string(),
+                                page_index: 0,
+                                marker_rect: MarkerRect {
+                                    left: 0.15,
+                                    top: 0.35,
+                                    width: 0.4,
+                                    height: 0.08,
+                                },
+                                markup_geometry: Some(vec![MarkerRect {
+                                    left: 0.15,
+                                    top: 0.35,
+                                    width: 0.4,
+                                    height: 0.08,
+                                }]),
+                                annotation_id: Some(format!("{} {} R", hl_id.0, hl_id.1)),
+                                app_annotation_id: Some("hl-rc".to_string()),
+                                color: Some("#33cc66".to_string()),
+                                author: None,
+                                created_at: None,
+                                modified_at: None,
+                                contents: Some(String::new()),
+                                text_changed: Some(true),
+                                id: None,
+                                page_markup_index: Some(0),
+                                source: Some("editor".to_string()),
+                                opacity: Some(0.8),
+                                recovery_data: None,
+                            }],
+                        }),
+                        ..Default::default()
+                    },
+                );
+                assert!(!cleared.get_dictionary(note_id).unwrap().has(b"RC"), "clear note {case}");
+                assert!(!popup_dict(&cleared, note_id, note_popup_id).has(b"RC"), "clear note popup {case}");
+                assert_eq!(
+                    pdf_string_to_text(cleared.get_dictionary(note_id).unwrap().get(b"Contents").unwrap()).as_deref(),
+                    Some(""),
+                    "clear note contents {case}"
+                );
+                assert!(!cleared.get_dictionary(hl_id).unwrap().has(b"RC"), "clear hl {case}");
+                assert!(!popup_dict(&cleared, hl_id, hl_popup_id).has(b"RC"), "clear hl popup {case}");
+                assert_eq!(
+                    pdf_string_to_text(cleared.get_dictionary(hl_id).unwrap().get(b"Contents").unwrap()).as_deref(),
+                    Some(""),
+                    "clear hl contents {case}"
+                );
+            }
+        }
     }
 }

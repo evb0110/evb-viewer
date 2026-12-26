@@ -1784,6 +1784,7 @@ mod bounded_input_tests {
                     color: Some("#ffdf40".to_string()),
                     // Far more than a text field of 65,536 characters: a comment is saved whole.
                     contents: Some("x".repeat(300_000)),
+                    text_changed: None,
                     created_at: None,
                     modified_at: None,
                     id: None,
@@ -1832,6 +1833,7 @@ mod bounded_input_tests {
                     author: None,
                     color: Some("#ffdf40".to_string()),
                     contents: None,
+                    text_changed: None,
                     created_at: None,
                     modified_at: None,
                     id: None,
