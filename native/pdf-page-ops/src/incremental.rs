@@ -3247,6 +3247,16 @@ mod targeted_incremental_tests {
         let error = error.downcast_ref::<NativeError>().unwrap();
         assert_eq!(error.code, NativeErrorCode::InvalidRequest);
         assert!(error.message.contains("stream length"));
+
+        // Looking up the text layer does not extend the original PDF.
+        let report = crate::ocr_layer::visibility::evb_ocr_text_only_json_from_source(
+            bytes.as_slice(),
+            bytes.len() as u64,
+            &[2],
+        )
+        .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&report).unwrap();
+        assert_eq!(report["pages"], serde_json::json!([]));
     }
 
     #[test]

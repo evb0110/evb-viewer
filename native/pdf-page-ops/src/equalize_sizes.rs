@@ -193,7 +193,7 @@ struct EqualizeAppendBase<S: ByteSource> {
 
 /// Targeted append-base open: loads only page-tree geometry, touched pages'
 /// metadata/annotations/patterns, navigation roots, and bounded struct nodes.
-/// Untouched pages' images, fonts, and content streams stay unread on disk.
+/// Untouched pages need content boundary checks but no image, font or page body decoding.
 fn open_equalize_sizes_append_base<S: ByteSource>(
     bytes: S,
     len: u64,
