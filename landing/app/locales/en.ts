@@ -457,7 +457,7 @@ export default {
             macosHeading: 'macOS (DMG):',
             macosLi1: 'Open the DMG and drag EVB Viewer into Applications.',
             macosLi2:
-                'macOS builds are signed and notarized by Apple. Launch EVB Viewer from Applications; future updates install in the app.',
+                'macOS builds are Developer ID signed and notarized by Apple. Launch EVB Viewer from Applications; future updates install in the app.',
             windowsHeading: 'Windows (EXE):',
             windowsLi1: 'Run the installer EXE from Downloads.',
             windowsLi2: 'If SmartScreen appears, click {moreInfo}, then {runAnyway}.',
@@ -574,14 +574,14 @@ export default {
                 'Zoom, page layout, rotate view, page navigation, Hand/Text Select, Screenshot, Sidebar, Fullscreen, split and maximize panes, Pen Tablet Mode, New Whiteboard',
             menuAnnotate: 'Annotate',
             menuAnnotateActions:
-                'Highlight, underline, strikethrough, squiggly, text, note, draw, shapes, insert image, and toggle keep-tool-active',
+                'Annotations panel (highlight, underline, strikethrough, squiggly, text, draw, shapes), Add Note, Insert Image from File, Paste Image from Clipboard',
             menuScanOcr: 'Scan & OCR',
-            menuScanOcrActions: 'Clean Scan, Recognize text (OCR), Review text, and Stop',
+            menuScanOcrActions: 'Clean up scan, Recognize text (OCR), Review text',
             menuWindow: 'Window',
             menuWindowActions: 'Move a tab to a new or existing window, or merge windows',
             menuHelp: 'Help',
             menuHelpActions:
-                'User Guide, Keyboard Shortcuts, Report a Problem, Troubleshooting (Task Manager and logs), Check for Updates (Windows/Linux), Acknowledgements, About EVB Viewer',
+                'User Guide, Keyboard Shortcuts, Report a Problem, Troubleshooting (Task Manager and logs), Acknowledgements, and Check for Updates / About EVB Viewer (Windows/Linux)',
             shortcutOpenFile: 'Open file',
             shortcutSave: 'Save',
             shortcutSaveAs: 'Save As',
@@ -604,8 +604,8 @@ export default {
         accessibility: {
             heading: 'Screen readers and keyboard access',
             intro: 'The desktop app exposes its menus, toolbar, sidebar, Settings, dialogs, and visible PDF pages to OS screen readers (VoiceOver on macOS, Narrator and NVDA on Windows, Orca on Linux).',
-            li1: 'Tagged PDFs expose headings, links, figures with alt text, and text runs; untagged PDFs expose text runs in reading order.',
-            li2: 'Known limits: screen-reader text-range selection is not supported yet (use Select All and Copy or pointer selection), annotations are read through the Annotations sidebar rather than inline in the page tree, image-only scans need OCR first, Scan Cleanup handles are not yet keyboard-operable, and on Linux disabled buttons may be reported as enabled due to an upstream AT-SPI issue.',
+            li1: 'Tagged PDFs expose headings, links, figures with alt text, and text runs; untagged PDFs expose text runs in reading order, and page annotations are exposed after the page text as well as in the Annotations sidebar.',
+            li2: 'Known limits: screen-reader text-range selection is not supported on PDF pages yet (use Select All and Copy or pointer selection), image-only scans need OCR first, and Scan Cleanup handles are not yet keyboard-operable.',
             li3: 'Automated accessibility-tree checks pass; hands-on live speech testing across VoiceOver, Narrator, NVDA, and Orca is still in progress.',
         },
         license: {

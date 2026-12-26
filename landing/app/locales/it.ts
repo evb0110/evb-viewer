@@ -464,7 +464,7 @@ export default {
             macosHeading: 'macOS (DMG):',
             macosLi1: 'Apri il DMG e trascina EVB Viewer in Applicazioni.',
             macosLi2:
-                'Le build macOS sono firmate e notarizzate da Apple. Avvia EVB Viewer da Applicazioni; i futuri aggiornamenti si installano nell’app.',
+                'Le build macOS sono firmate con Developer ID e notarizzate da Apple. Avvia EVB Viewer da Applicazioni; i futuri aggiornamenti si installano nell’app.',
             windowsHeading: 'Windows (EXE):',
             windowsLi1: 'Esegui l’installer EXE da Download.',
             windowsLi2: 'Se appare SmartScreen, fai clic su {moreInfo}, poi su {runAnyway}.',
@@ -585,14 +585,14 @@ export default {
                 'Zoom, layout di pagina, ruota vista, navigazione pagine, Mano/Selezione testo, Cattura area, Barra laterale, Schermo intero, dividi e ingrandisci riquadri, Modalità tavoletta grafica, Nuova lavagna',
             menuAnnotate: 'Annota',
             menuAnnotateActions:
-                'Evidenzia, sottolinea, barra, linea ondulata, testo, nota, disegna, forme, inserisci immagine e mantieni strumento attivo',
+                'Pannello Annotazioni (evidenzia, sottolinea, barra, linea ondulata, testo, disegna, forme), Aggiungi nota, Inserisci immagine da file, Incolla immagine dagli appunti',
             menuScanOcr: 'Scansione e OCR',
-            menuScanOcrActions: 'Pulisci scansione, Riconosci testo (OCR), Rivedi testo e Interrompi',
+            menuScanOcrActions: 'Pulisci scansione, Riconosci testo (OCR), Rivedi testo',
             menuWindow: 'Finestra',
             menuWindowActions: 'Spostare una scheda in una finestra nuova o esistente oppure unire più finestre',
             menuHelp: 'Aiuto',
             menuHelpActions:
-                'Guida utente, Scorciatoie da tastiera, Segnala un problema, Risoluzione dei problemi (Gestione attività e log), Controlla aggiornamenti (Windows/Linux), Ringraziamenti, Informazioni su EVB Viewer',
+                'Guida utente, Scorciatoie da tastiera, Segnala un problema, Risoluzione dei problemi (Gestione attività e log), Ringraziamenti e Controlla aggiornamenti / Informazioni su EVB Viewer (Windows/Linux)',
             shortcutOpenFile: 'Apri file',
             shortcutSave: 'Salva',
             shortcutSaveAs: 'Salva con nome',
@@ -616,8 +616,8 @@ export default {
         accessibility: {
             heading: 'Screen reader e accesso da tastiera',
             intro: 'L’app desktop espone menu, barra degli strumenti, barra laterale, Impostazioni, finestre di dialogo e pagine PDF visibili agli screen reader di sistema (VoiceOver su macOS, Assistente vocale e NVDA su Windows, Orca su Linux).',
-            li1: 'I PDF con tag espongono titoli, link, figure con testo alternativo e blocchi di testo; i PDF senza tag espongono il testo in ordine di lettura.',
-            li2: 'Limiti noti: la selezione di intervalli di testo tramite screen reader non è ancora supportata (usa Seleziona tutto e Copia oppure il puntatore), le annotazioni si leggono dal pannello Annotazioni anziché nell’albero della pagina, le scansioni solo immagine richiedono prima l’OCR, le maniglie di Pulizia scansioni non sono ancora utilizzabili da tastiera e su Linux i pulsanti disabilitati possono essere annunciati come abilitati a causa di un limite dell’adattatore AT-SPI.',
+            li1: 'I PDF con tag espongono titoli, link, figure con testo alternativo e blocchi di testo; i PDF senza tag espongono il testo in ordine di lettura, e le annotazioni della pagina sono esposte dopo il testo della pagina oltre che nel pannello Annotazioni.',
+            li2: 'Limiti noti: la selezione di intervalli di testo tramite screen reader sulle pagine PDF non è ancora supportata (usa Seleziona tutto e Copia oppure il puntatore), le scansioni solo immagine richiedono prima l’OCR e le maniglie di Pulizia scansioni non sono ancora utilizzabili da tastiera.',
             li3: 'I controlli automatici dell’albero di accessibilità sono superati; i test vocali dal vivo su VoiceOver, Assistente vocale, NVDA e Orca sono ancora in corso.',
         },
         license: {

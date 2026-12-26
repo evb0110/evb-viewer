@@ -99,22 +99,22 @@ The native desktop app exposes its menus, toolbar, sidebar, Settings, dialogs,
 status announcements, and visible PDF pages through each system's accessibility
 interface (VoiceOver on macOS, Narrator and NVDA on Windows, and Orca on Linux).
 For tagged PDFs, the page tree exposes headings, links, figures with alt text,
-and text runs; for untagged PDFs, it exposes text runs in reading order.
+and text runs; for untagged PDFs, it exposes text runs in reading order. Page
+annotations are exposed after the page text as well as in the Annotations
+sidebar. On Windows, system contrast themes are followed automatically.
 
 Current limitations:
 
 - **Live speech testing is still in progress.** Automated accessibility tree
   checks pass, but end-to-end speech output across VoiceOver, Narrator, NVDA,
   and Orca has not yet been fully verified by hand.
-- **No screen-reader text-range selection.** Assistive technology cannot drag
-  arbitrary character ranges on a PDF page; use keyboard shortcuts such as
-  Select All and Copy, or pointer selection.
-- **Annotations are not in the page reading tree.** Sticky notes, highlights,
-  shapes, and stamps are currently read and managed through the Annotations
-  sidebar rather than inline inside the page tree.
+- **No screen-reader text-range selection on PDF pages.** Assistive technology
+  cannot drag arbitrary character ranges on a PDF page; use keyboard shortcuts
+  such as Select All and Copy, or pointer selection.
 - **Scanned pages without OCR have no text.** Run **Scan & OCR → Recognize text
   (OCR)** first so a screen reader can read image-only scans.
 - **Scan Cleanup handles.** The cut line and content box handles in Scan Cleanup
   cannot yet be adjusted with the keyboard alone.
-- **Linux disabled buttons.** On Linux, some disabled buttons may be announced
-  as enabled due to an upstream AT-SPI adapter limitation.
+- **High-contrast and text-size overrides.** High-contrast themes on macOS and
+  Linux and OS text-size overrides are not yet followed automatically; use
+  **Interface scale** in Settings to adjust UI size.

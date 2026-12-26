@@ -471,7 +471,7 @@ export default {
             macosHeading: 'macOS (DMG) :',
             macosLi1: 'Ouvrez le DMG et faites glisser EVB Viewer dans Applications.',
             macosLi2:
-                'Les builds macOS sont signés et notariés par Apple. Lancez EVB Viewer depuis Applications ; les futures mises à jour s’installent dans l’application.',
+                'Les builds macOS sont signés avec un certificat Developer ID et notariés par Apple. Lancez EVB Viewer depuis Applications ; les futures mises à jour s’installent dans l’application.',
             windowsHeading: 'Windows (EXE) :',
             windowsLi1: 'Lancez l’installateur EXE depuis Téléchargements.',
             windowsLi2: 'Si SmartScreen apparaît, cliquez sur {moreInfo}, puis sur {runAnyway}.',
@@ -570,7 +570,7 @@ export default {
             li2: 'Recherchez une langue par nom ou code ; le sélecteur les regroupe sous Sélectionnées, Installées et Disponibles au téléchargement.',
             li3: 'Vous pouvez annuler un OCR en cours et suivre la progression page par page.',
             li4: 'Une fois l’OCR terminé, le document est recherchable et prêt pour l’export texte.',
-            li5: '{command} est disponible depuis le menu Fichier, Plus d’outils, Relire le texte et la boîte de dialogue OCR après la reconnaissance.',
+            li5: '{command} est disponible depuis le menu Fichier, Plus d’outils, Réviser le texte et la boîte de dialogue OCR après la reconnaissance.',
             li6: '{exportImages} et {exportTiff} proposent la sélection de portée des pages (toutes/courante/plage/sélectionnées).',
             li7: '{captureRegion} copie une région sélectionnée dans le presse-papiers ; appuyez sur {esc} pour annuler le mode capture.',
         },
@@ -593,14 +593,14 @@ export default {
                 'Zoom, mise en page, faire pivoter la vue, navigation de pages, Main/Sélection de texte, Capturer une zone, Barre latérale, Plein écran, fractionner et agrandir les volets, Mode tablette graphique, Nouveau tableau blanc',
             menuAnnotate: 'Annoter',
             menuAnnotateActions:
-                'Surligner, souligner, barrer, ligne ondulée, texte, note, dessiner, formes, insérer une image et garder l’outil actif',
+                'Panneau Annotations (surligner, souligner, barrer, ligne ondulée, texte, dessiner, formes), Ajouter une note, Insérer une image depuis un fichier, Coller une image depuis le presse-papiers',
             menuScanOcr: 'Scan et OCR',
-            menuScanOcrActions: 'Nettoyer le scan, Reconnaître le texte (OCR), Relire le texte et Arrêter',
+            menuScanOcrActions: 'Nettoyer le scan, Reconnaître le texte (OCR), Réviser le texte',
             menuWindow: 'Fenêtre',
             menuWindowActions: 'Déplacer un onglet vers une nouvelle fenêtre ou une fenêtre existante, ou fusionner des fenêtres',
             menuHelp: 'Aide',
             menuHelpActions:
-                'Guide utilisateur, Raccourcis clavier, Signaler un problème, Dépannage (Gestionnaire de tâches et journaux), Vérifier les mises à jour (Windows/Linux), Remerciements, À propos d’EVB Viewer',
+                'Guide utilisateur, Raccourcis clavier, Signaler un problème, Dépannage (Gestionnaire de tâches et journaux), Remerciements, ainsi que Rechercher des mises à jour et À propos d’EVB Viewer (Windows/Linux)',
             shortcutOpenFile: 'Ouvrir un fichier',
             shortcutSave: 'Enregistrer',
             shortcutSaveAs: 'Enregistrer sous',
@@ -624,8 +624,8 @@ export default {
         accessibility: {
             heading: 'Lecteurs d’écran et accès clavier',
             intro: 'L’application de bureau expose ses menus, sa barre d’outils, sa barre latérale, ses Réglages, ses boîtes de dialogue et les pages PDF visibles aux lecteurs d’écran du système (VoiceOver sur macOS, Narrateur et NVDA sur Windows, Orca sur Linux).',
-            li1: 'Les PDF balisés exposent titres, liens, figures avec texte alternatif et blocs de texte ; les PDF non balisés exposent le texte dans l’ordre de lecture.',
-            li2: 'Limites connues : la sélection de plages de texte par lecteur d’écran n’est pas encore prise en charge (utilisez Tout sélectionner et Copier ou la sélection au pointeur), les annotations sont lues dans le panneau Annotations plutôt que dans l’arbre de page, les scans image uniquement nécessitent d’abord l’OCR, les poignées de nettoyage de scan ne sont pas encore manipulables au clavier, et sous Linux les boutons désactivés peuvent être annoncés comme actifs en raison d’une limite de l’adaptateur AT-SPI.',
+            li1: 'Les PDF balisés exposent titres, liens, figures avec texte alternatif et blocs de texte ; les PDF non balisés exposent le texte dans l’ordre de lecture, et les annotations de la page sont exposées après le texte de la page ainsi que dans le panneau Annotations.',
+            li2: 'Limites connues : la sélection de plages de texte par lecteur d’écran n’est pas encore prise en charge sur les pages PDF (utilisez Tout sélectionner et Copier ou la sélection au pointeur), les scans image uniquement nécessitent d’abord l’OCR et les poignées de nettoyage de scan ne sont pas encore manipulables au clavier.',
             li3: 'Les vérifications automatisées de l’arbre d’accessibilité réussissent ; les essais vocaux en conditions réelles avec VoiceOver, Narrateur, NVDA et Orca sont encore en cours.',
         },
         license: {

@@ -461,7 +461,7 @@ export default {
             macosHeading: 'macOS (DMG):',
             macosLi1: 'Open de DMG en sleep EVB Viewer naar Programma’s.',
             macosLi2:
-                'macOS-builds zijn door Apple ondertekend en genotariseerd. Start EVB Viewer vanuit Programma’s; toekomstige updates worden in de app geïnstalleerd.',
+                'macOS-builds zijn ondertekend met een Developer ID en door Apple genotariseerd. Start EVB Viewer vanuit Programma’s; toekomstige updates worden in de app geïnstalleerd.',
             windowsHeading: 'Windows (EXE):',
             windowsLi1: 'Voer de EXE-installer uit vanuit Downloads.',
             windowsLi2: 'Als SmartScreen verschijnt, klik op {moreInfo} en daarna op {runAnyway}.',
@@ -581,14 +581,14 @@ export default {
                 'Zoom, pagina-indeling, weergave roteren, paginanavigatie, Hand-/Tekstselectie, Gebied vastleggen, Zijbalk, Volledig scherm, panelen splitsen en maximaliseren, Tekentabletmodus, Nieuw whiteboard',
             menuAnnotate: 'Annoteren',
             menuAnnotateActions:
-                'Markeren, onderstrepen, doorstrepen, golflijn, tekst, notitie, tekenen, vormen, afbeelding invoegen en hulpmiddel actief houden',
+                'Paneel Annotaties (markeren, onderstrepen, doorstrepen, golflijn, tekst, tekenen, vormen), Notitie toevoegen, Afbeelding uit bestand invoegen, Afbeelding van klembord plakken',
             menuScanOcr: 'Scan en OCR',
-            menuScanOcrActions: 'Scan opschonen, Tekst herkennen (OCR), Tekst controleren en Stoppen',
+            menuScanOcrActions: 'Scan opschonen, Tekst herkennen (OCR), Tekst controleren',
             menuWindow: 'Venster',
             menuWindowActions: 'Een tabblad naar een nieuw of bestaand venster verplaatsen of vensters samenvoegen',
             menuHelp: 'Help',
             menuHelpActions:
-                'Gebruikershandleiding, Sneltoetsen, Probleem melden, Probleemoplossing (Taakbeheer en logboeken), Controleren op updates (Windows/Linux), Erkenningen, Over EVB Viewer',
+                'Gebruikershandleiding, Sneltoetsen, Probleem melden, Probleemoplossing (Taakbeheer en logboeken), Erkenningen en Controleren op updates / Over EVB Viewer (Windows/Linux)',
             shortcutOpenFile: 'Bestand openen',
             shortcutSave: 'Opslaan',
             shortcutSaveAs: 'Opslaan als',
@@ -612,8 +612,8 @@ export default {
         accessibility: {
             heading: 'Schermlezers en toetsenbordtoegang',
             intro: 'De desktop-app stelt menu’s, werkbalk, zijbalk, Instellingen, dialoogvensters en zichtbare PDF-pagina’s beschikbaar aan schermlezers van het besturingssysteem (VoiceOver op macOS, Verteller en NVDA op Windows, Orca op Linux).',
-            li1: 'PDF’s met tags bieden koppen, links, afbeeldingen met alt-tekst en tekstblokken; PDF’s zonder tags bieden tekst in leesvolgorde.',
-            li2: 'Bekende beperkingen: tekstbereikselectie via een schermlezer wordt nog niet ondersteund (gebruik Alles selecteren en Kopiëren of selectie met de muis), annotaties worden gelezen via het paneel Annotaties in plaats van in de paginastructuur, puur gescande afbeeldingen vereisen eerst OCR, de grepen voor Scan opschonen zijn nog niet met het toetsenbord te bedienen en op Linux kunnen uitgeschakelde knoppen als ingeschakeld worden gemeld door een beperking in de AT-SPI-adapter.',
+            li1: 'PDF’s met tags bieden koppen, links, afbeeldingen met alt-tekst en tekstblokken; PDF’s zonder tags bieden tekst in leesvolgorde, en pagina-annotaties zijn zowel na de paginatekst als in het paneel Annotaties beschikbaar.',
+            li2: 'Bekende beperkingen: tekstbereikselectie via een schermlezer wordt op PDF-pagina’s nog niet ondersteund (gebruik Alles selecteren en Kopiëren of selectie met de muis), puur gescande afbeeldingen vereisen eerst OCR en de grepen voor Scan opschonen zijn nog niet met het toetsenbord te bedienen.',
             li3: 'Geautomatiseerde controles van de toegankelijkheidsboom slagen; praktijktests met spraakuitvoer in VoiceOver, Verteller, NVDA en Orca lopen nog.',
         },
         license: {

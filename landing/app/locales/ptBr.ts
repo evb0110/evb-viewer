@@ -467,7 +467,7 @@ export default {
             macosHeading: 'macOS (DMG):',
             macosLi1: 'Abra o DMG e arraste o EVB Viewer para a pasta Applications.',
             macosLi2:
-                'As compilações para macOS são assinadas e autenticadas pela Apple. Inicie o EVB Viewer pela pasta Applications; futuras atualizações são instaladas no aplicativo.',
+                'As compilações para macOS são assinadas com Developer ID e autenticadas pela Apple. Inicie o EVB Viewer pela pasta Applications; futuras atualizações são instaladas no aplicativo.',
             windowsHeading: 'Windows (EXE):',
             windowsLi1: 'Execute o instalador EXE da pasta Downloads.',
             windowsLi2: 'Se o SmartScreen aparecer, clique em {moreInfo}, depois em {runAnyway}.',
@@ -587,14 +587,14 @@ export default {
                 'Zoom, disposição das páginas, girar visualização, navegação de páginas, Mão/Seleção de texto, Capturar região, Barra lateral, Tela cheia, dividir e maximizar painéis, Modo mesa digitalizadora, Novo quadro branco',
             menuAnnotate: 'Anotar',
             menuAnnotateActions:
-                'Destacar, sublinhar, tachar, linha ondulada, texto, nota, desenhar, formas, inserir imagem e manter ferramenta ativa',
+                'Painel Anotações (destacar, sublinhar, tachar, linha ondulada, texto, desenhar, formas), Adicionar nota, Inserir imagem do arquivo, Colar imagem da área de transferência',
             menuScanOcr: 'Digitalização e OCR',
-            menuScanOcrActions: 'Limpar digitalização, Reconhecer texto (OCR), Revisar texto e Parar',
+            menuScanOcrActions: 'Limpar digitalização, Reconhecer texto (OCR), Revisar texto',
             menuWindow: 'Janela',
             menuWindowActions: 'Mover uma aba para uma janela nova ou existente ou combinar janelas',
             menuHelp: 'Ajuda',
             menuHelpActions:
-                'Guia do usuário, Atalhos de teclado, Relatar um problema, Solução de problemas (Gerenciador de tarefas e logs), Verificar atualizações (Windows/Linux), Agradecimentos, Sobre o EVB Viewer',
+                'Guia do usuário, Atalhos de teclado, Relatar um problema, Solução de problemas (Gerenciador de tarefas e logs), Agradecimentos e Verificar atualizações / Sobre o EVB Viewer (Windows/Linux)',
             shortcutOpenFile: 'Abrir arquivo',
             shortcutSave: 'Salvar',
             shortcutSaveAs: 'Salvar Como',
@@ -618,8 +618,8 @@ export default {
         accessibility: {
             heading: 'Leitores de tela e acesso por teclado',
             intro: 'O aplicativo desktop expõe menus, barra de ferramentas, barra lateral, Configurações, caixas de diálogo e páginas PDF visíveis aos leitores de tela do sistema (VoiceOver no macOS, Narrador e NVDA no Windows, Orca no Linux).',
-            li1: 'PDFs com tags expõem títulos, links, figuras com texto alternativo e blocos de texto; PDFs sem tags expõem o texto em ordem de leitura.',
-            li2: 'Limites conhecidos: a seleção de trechos de texto via leitor de tela ainda não é suportada (use Selecionar Tudo e Copiar ou a seleção com o ponteiro), as anotações são lidas pelo painel Anotações em vez da árvore da página, digitalizações apenas de imagem exigem OCR primeiro, as alças da Limpeza de digitalizações ainda não funcionam pelo teclado e no Linux botões desativados podem ser anunciados como ativos devido a uma limitação do adaptador AT-SPI.',
+            li1: 'PDFs com tags expõem títulos, links, figuras com texto alternativo e blocos de texto; PDFs sem tags expõem o texto em ordem de leitura, e as anotações da página ficam expostas após o texto da página, além do painel Anotações.',
+            li2: 'Limites conhecidos: a seleção de trechos de texto via leitor de tela em páginas PDF ainda não é suportada (use Selecionar Tudo e Copiar ou a seleção com o ponteiro), digitalizações apenas de imagem exigem OCR primeiro e as alças da Limpeza de digitalizações ainda não funcionam pelo teclado.',
             li3: 'As verificações automáticas da árvore de acessibilidade passam; os testes reais com leitura em voz alta no VoiceOver, Narrador, NVDA e Orca ainda estão em andamento.',
         },
         license: {

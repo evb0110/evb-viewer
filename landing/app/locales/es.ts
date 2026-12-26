@@ -467,7 +467,7 @@ export default {
             macosHeading: 'macOS (DMG):',
             macosLi1: 'Abre el DMG y arrastra EVB Viewer a Aplicaciones.',
             macosLi2:
-                'Las compilaciones de macOS están firmadas y notarizadas por Apple. Inicia EVB Viewer desde Aplicaciones; las futuras actualizaciones se instalan en la aplicación.',
+                'Las compilaciones de macOS están firmadas con Developer ID y notarizadas por Apple. Inicia EVB Viewer desde Aplicaciones; las futuras actualizaciones se instalan en la aplicación.',
             windowsHeading: 'Windows (EXE):',
             windowsLi1: 'Ejecuta el instalador EXE desde Descargas.',
             windowsLi2: 'Si aparece SmartScreen, haz clic en {moreInfo} y luego en {runAnyway}.',
@@ -588,14 +588,14 @@ export default {
                 'Zoom, disposición de páginas, girar vista, navegación de páginas, Mano/Selección de texto, Capturar región, Barra lateral, Pantalla completa, dividir y maximizar paneles, Modo tableta digitalizadora, Nueva pizarra',
             menuAnnotate: 'Anotar',
             menuAnnotateActions:
-                'Resaltar, subrayar, tachar, línea ondulada, texto, nota, dibujar, formas, insertar imagen y mantener herramienta activa',
+                'Panel Anotaciones (resaltar, subrayar, tachar, línea ondulada, texto, dibujar, formas), Añadir nota, Insertar imagen desde archivo, Pegar imagen desde el portapapeles',
             menuScanOcr: 'Escaneo y OCR',
-            menuScanOcrActions: 'Limpiar escaneo, Reconocer texto (OCR), Revisar texto y Detener',
+            menuScanOcrActions: 'Limpiar escaneo, Reconocer texto (OCR), Revisar texto',
             menuWindow: 'Ventana',
             menuWindowActions: 'Mover una pestaña a una ventana nueva o existente, o combinar ventanas',
             menuHelp: 'Ayuda',
             menuHelpActions:
-                'Guía de usuario, Atajos de teclado, Informar de un problema, Solución de problemas (Administrador de tareas y registros), Buscar actualizaciones (Windows/Linux), Agradecimientos, Acerca de EVB Viewer',
+                'Guía de usuario, Atajos de teclado, Informar de un problema, Solución de problemas (Administrador de tareas y registros), Agradecimientos y Buscar actualizaciones / Acerca de EVB Viewer (Windows/Linux)',
             shortcutOpenFile: 'Abrir archivo',
             shortcutSave: 'Guardar',
             shortcutSaveAs: 'Guardar como',
@@ -619,8 +619,8 @@ export default {
         accessibility: {
             heading: 'Lectores de pantalla y acceso por teclado',
             intro: 'La aplicación de escritorio expone sus menús, barra de herramientas, barra lateral, Configuración, diálogos y páginas PDF visibles a los lectores de pantalla del sistema (VoiceOver en macOS, Narrador y NVDA en Windows, Orca en Linux).',
-            li1: 'Los PDF etiquetados exponen encabezados, enlaces, figuras con texto alternativo y bloques de texto; los PDF sin etiquetar exponen el texto en orden de lectura.',
-            li2: 'Límites conocidos: todavía no se admite la selección de rangos de texto mediante lector de pantalla (usa Seleccionar todo y Copiar o selección con puntero), las anotaciones se leen desde el panel Anotaciones y no dentro del árbol de página, los escaneos solo de imagen necesitan OCR primero, los controles de recorte de Limpiar escaneo aún no se manejan por teclado y en Linux los botones desactivados pueden anunciarse como activos por un problema del adaptador AT-SPI.',
+            li1: 'Los PDF etiquetados exponen encabezados, enlaces, figuras con texto alternativo y bloques de texto; los PDF sin etiquetar exponen el texto en orden de lectura, y las anotaciones de la página se exponen después del texto de la página además de en el panel Anotaciones.',
+            li2: 'Límites conocidos: todavía no se admite la selección de rangos de texto mediante lector de pantalla en páginas PDF (usa Seleccionar todo y Copiar o selección con puntero), los escaneos solo de imagen necesitan OCR primero y los controles de recorte de Limpiar escaneo aún no se manejan por teclado.',
             li3: 'Las comprobaciones automáticas del árbol de accesibilidad pasan; las pruebas de lectura en vivo con VoiceOver, Narrador, NVDA y Orca siguen en curso.',
         },
         license: {

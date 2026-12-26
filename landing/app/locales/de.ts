@@ -470,7 +470,7 @@ export default {
             macosHeading: 'macOS (DMG):',
             macosLi1: 'Öffne das DMG und ziehe EVB Viewer in den Programme-Ordner.',
             macosLi2:
-                'macOS-Builds sind von Apple signiert und beglaubigt. Starte EVB Viewer aus dem Programme-Ordner; weitere Updates werden direkt in der App installiert.',
+                'macOS-Builds sind mit einer Developer ID signiert und von Apple beglaubigt. Starte EVB Viewer aus dem Programme-Ordner; weitere Updates werden direkt in der App installiert.',
             windowsHeading: 'Windows (EXE):',
             windowsLi1: 'Starte den EXE-Installer aus dem Downloads-Ordner.',
             windowsLi2: 'Wenn SmartScreen erscheint, klicke auf {moreInfo} und dann auf {runAnyway}.',
@@ -592,14 +592,14 @@ export default {
                 'Zoom, Seitenlayout, Ansicht drehen, Seitennavigation, Hand-/Textauswahl, Bereich aufnehmen, Seitenleiste, Vollbild, Bereiche teilen und maximieren, Grafiktablett-Modus, Neues Whiteboard',
             menuAnnotate: 'Kommentieren',
             menuAnnotateActions:
-                'Hervorheben, Unterstreichen, Durchstreichen, Wellenlinie, Text, Notiz, Zeichnen, Formen, Bild einfügen und Werkzeug aktiv halten',
+                'Seitenleiste „Anmerkungen“ (Hervorheben, Unterstreichen, Durchstreichen, Wellenlinie, Text, Zeichnen, Formen), Notiz hinzufügen, Bild aus Datei einfügen, Bild aus Zwischenablage einfügen',
             menuScanOcr: 'Scan & OCR',
-            menuScanOcrActions: 'Scan bereinigen, Text erkennen (OCR), Text prüfen und Stopp',
+            menuScanOcrActions: 'Scan bereinigen, Text erkennen (OCR), Text prüfen',
             menuWindow: 'Fenster',
             menuWindowActions: 'Tab in ein neues oder bestehendes Fenster verschieben, Fenster zusammenführen',
             menuHelp: 'Hilfe',
             menuHelpActions:
-                'Benutzerhandbuch, Tastenkürzel, Problem melden, Fehlerbehebung (Task-Manager und Protokolle), Nach Updates suchen (Windows/Linux), Danksagungen, Über EVB Viewer',
+                'Benutzerhandbuch, Tastenkürzel, Problem melden, Fehlerbehebung (Task-Manager und Protokolle), Danksagungen sowie Nach Updates suchen und Über EVB Viewer (Windows/Linux)',
             shortcutOpenFile: 'Datei öffnen',
             shortcutSave: 'Speichern',
             shortcutSaveAs: 'Speichern unter',
@@ -623,8 +623,8 @@ export default {
         accessibility: {
             heading: 'Screenreader und Tastaturbedienung',
             intro: 'Die Desktop-App stellt Menüs, Werkzeugleiste, Seitenleiste, Einstellungen, Dialoge und sichtbare PDF-Seiten für Screenreader des Betriebssystems bereit (VoiceOver unter macOS, Sprachausgabe und NVDA unter Windows, Orca unter Linux).',
-            li1: 'PDF-Dateien mit Struktur-Tags stellen Überschriften, Links, Abbildungen mit Alternativtext und Textläufe bereit; ungetaggte PDFs stellen Textläufe in Lesereihenfolge bereit.',
-            li2: 'Bekannte Einschränkungen: Textbereichsauswahl über Screenreader wird noch nicht unterstützt (nutze „Alles auswählen“ und Kopieren oder die Zeigerauswahl), Annotationen werden in der Annotationen-Seitenleiste statt im Seitenbaum gelesen, reine Bildscans benötigen zuerst OCR, die Anfasser der Scan-Bereinigung sind noch nicht per Tastatur bedienbar, und unter Linux können deaktivierte Schaltflächen wegen einer Upstream-AT-SPI-Einschränkung als aktiv gemeldet werden.',
+            li1: 'PDF-Dateien mit Struktur-Tags stellen Überschriften, Links, Abbildungen mit Alternativtext und Textläufe bereit; ungetaggte PDFs stellen Textläufe in Lesereihenfolge bereit, und Seitenanmerkungen erscheinen sowohl nach dem Seitentext als auch in der Seitenleiste „Anmerkungen“.',
+            li2: 'Bekannte Einschränkungen: Textbereichsauswahl über Screenreader wird auf PDF-Seiten noch nicht unterstützt (nutze „Alles auswählen“ und Kopieren oder die Zeigerauswahl), reine Bildscans benötigen zuerst OCR und die Anfasser der Scan-Bereinigung sind noch nicht per Tastatur bedienbar.',
             li3: 'Automatisierte Prüfungen des Barrierefreiheitsbaums laufen erfolgreich; praktische Sprachausgabe-Tests mit VoiceOver, Sprachausgabe, NVDA und Orca laufen noch.',
         },
         license: {

@@ -110,10 +110,10 @@ is queued as a steer: the current turn stops and your correction goes in
 without losing the conversation. **Stop** interrupts outright. Each turn shows
 the tools it called.
 
-Claude shows each completed text message as a separate item, so progress stays
-alongside the final answer. Text appears when Claude completes a message;
-thinking and tool activity can appear while it works. Each tool shows its own
-success or failure as soon as its result arrives, even while the turn continues.
+Claude streams each text message incrementally and keeps each completed message
+as a separate item, so progress stays alongside the final answer. Tool activity
+appears while it works, and each tool shows its own success or failure as soon
+as its result arrives, even while the turn continues.
 
 You can paste or attach images to a message, which is the fastest way to ask
 about a page that is rendering oddly. You can attach images to a message sent
@@ -129,7 +129,7 @@ wrong with the selected instance, in that provider's own words:
 - **Sign in**: the instance has no login. Sign in through the provider CLI (`codex login`, `claude auth login`, or `pi` + `/login`, setting `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, or `PI_CODING_AGENT_DIR` for custom homes), then use **Refresh**.
 - **Did not answer**: Codex allows 30 seconds from spawn to `initialize` and
   20 seconds per follow-up request; Claude and Pi allow 20 seconds per status
-  check, and CLI `--version` checks time out after 3 seconds. On expiry EVB
+  request, and CLI `--version` checks time out after 3 seconds. On expiry EVB
   reports the provider as not answering. A provider that refreshes an expired
   login cannot do so without network access, so check the connection, or switch
   to another instance meanwhile.
