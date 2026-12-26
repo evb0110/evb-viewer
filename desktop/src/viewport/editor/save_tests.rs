@@ -3893,3 +3893,78 @@ fn a_file_that_takes_the_chosen_name_before_the_app_looks_is_not_replaced(
     assert_eq!(fs::read(&picked).unwrap(), b"of another program");
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Two panes choose where a copy goes. The drive of the first choice is slow, so the second one is there before it:
+/// then the first writes nothing, says so, and leaves what the second has found.
+#[gpui::test]
+fn an_older_choice_for_a_copy_never_publishes_after_a_newer_one(cx: &mut gpui::TestAppContext) {
+    let (views, cx) = linked(cx, "older-copy");
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        let (a, b) = (views.a.clone(), views.b.clone());
+        (a, b, views.shared.clone(), views.dir.clone())
+    });
+    cx.update(|_, cx| {
+        for view in [&a, &b] {
+            let serial = shared.update(cx, |shared, _| shared.admit_copy());
+            view.update(cx, |viewer, _| viewer.editor.copy_choice = Some(serial));
+        }
+        b.update(cx, |viewer, cx| {
+            let error = crate::engine::Error::new("io", "failed");
+            viewer.save_refused_intent(error, SaveKind::SaveAs, cx);
+        });
+        let newest = shared.read(cx).failed_save;
+        for intent in [
+            FailedSave::SaveAs {
+                path: dir.join("older.pdf"),
+                fact: None,
+            },
+            FailedSave::NewCopy(dir.join("older.pdf")),
+        ] {
+            a.update(cx, |viewer, cx| {
+                viewer.editor.feedback_key("");
+                viewer.publish_with_receipt(intent, None, cx);
+                assert_eq!(viewer.editor.last_publish_target, None);
+                assert!(viewer.editor.notice.is_some(), "the reader is told");
+            });
+            assert_eq!(shared.read(cx).failed_save, newest);
+        }
+        assert!(!shared.read(cx).saving);
+    });
+    assert!(!dir.join("older.pdf").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A place for a copy was chosen while the document was busy. Nothing was tried, but the reader still wants it.
+#[gpui::test]
+fn a_chosen_copy_refused_by_a_busy_document_is_told_and_stays_unresolved(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (views, cx) = linked(cx, "busy-copy");
+    let (a, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (views.a.clone(), views.shared.clone(), views.dir.clone())
+    });
+    for is_saving in [true, false] {
+        cx.update(|_, cx| {
+            shared.update(cx, |shared, cx| {
+                shared.clear_save_failure(cx);
+                (shared.saving, shared.paging) = (is_saving, !is_saving);
+            });
+            a.update(cx, |viewer, cx| {
+                viewer.editor.feedback_key("");
+                let path = dir.join("copy.pdf");
+                viewer.publish_with_receipt(FailedSave::SaveAs { path, fact: None }, None, cx);
+                assert!(viewer.editor.notice.is_some());
+            });
+            shared.update(cx, |shared, _| {
+                (shared.saving, shared.paging) = (false, false);
+                assert!(shared.unresolved_copy);
+                let kind = shared.failed_save.map(|failed| failed.kind);
+                assert_eq!(kind, Some(SaveKind::SaveAs));
+            });
+        });
+    }
+    assert!(!dir.join("copy.pdf").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
