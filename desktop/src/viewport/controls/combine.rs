@@ -1010,8 +1010,7 @@ impl Viewer {
         let primary_fg: Hsla = gpui::rgba(palette.primary_fg).into();
         let primary_hover: Hsla = gpui::rgba(palette.primary_hover).into();
         let app_bg: Hsla = gpui::rgba(palette.bg).into();
-        let pane_width = self.effective_pane_width(window);
-        let layout = super::settings_page::start_layout(pane_width, scale);
+        let layout = self.start_layout(scale, window, cx);
         // Match `CombinePdfPage.vue` `@container (max-width: 991px)` and `@container (max-width: 520px)`.
         let wide_split = layout.main_width >= 992.0;
         let narrow_header = layout.main_width <= COMBINE_NARROW_WIDTH;

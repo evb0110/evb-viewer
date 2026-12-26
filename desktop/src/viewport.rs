@@ -774,6 +774,9 @@ pub struct Viewer {
     scroll: Scroll,
     /// Last committed scroll position, used to derive scroll direction and motion.
     last_scroll: Scroll,
+    /// At a jump landing, two partially visible facing pages can tie. Keep the
+    /// requested page until the reader moves away from this position.
+    spread_landing: Option<Scroll>,
     /// Last non-zero scroll direction `(x, y)` (`-1`, `0`, `+1`) for read-ahead (V-R04).
     scroll_dir: (i8, i8),
     /// The page the indicator shows; in single mode the page shown.
@@ -1005,6 +1008,7 @@ impl Viewer {
             rotation: 0,
             scroll: Scroll::default(),
             last_scroll: Scroll::default(),
+            spread_landing: None,
             scroll_dir: (0, 1),
             page: 1,
             layout_cache: std::cell::RefCell::new(layout::LayoutCache::default()),
@@ -2434,13 +2438,15 @@ impl Viewer {
         if count == 0 {
             return;
         }
-        let target = page.clamp(1, count);
-        self.hold_for_jump(target);
-        self.page = target;
-        let geometry = self.layout(self.viewport, self.scale_factor);
-        self.scroll =
-            geometry.scroll_for_anchor(&Anchor::page_start(self.geometry_page(self.page)), None);
-        self.geometry = Some(geometry);
+        self.position_anchor(Anchor::page_start(page.clamp(1, count)));
+    }
+
+    fn position_anchor(&mut self, anchor: Anchor) {
+        self.hold_for_jump(anchor.page);
+        self.page = anchor.page;
+        self.land(&anchor);
+        self.spread_landing =
+            (self.continuous && self.view_mode != layout::ViewMode::Single).then_some(self.scroll);
         self.resize_anchor = None;
         self.rested = false;
     }
@@ -2459,11 +2465,8 @@ impl Viewer {
                 .history
                 .explicit_jump(key, live, self.navigation_rows());
         }
-        let target = page.clamp(1, count);
-        self.hold_for_jump(target);
-        self.page = target;
-        let anchor = Anchor {
-            page: self.geometry_page(self.page),
+        self.position_anchor(Anchor {
+            page: page.clamp(1, count),
             page_x_fraction: 0.5,
             page_y_fraction: fraction.clamp(0., 1.),
             viewport_x_fraction: 0.5,
@@ -2471,12 +2474,7 @@ impl Viewer {
             affinity: layout::Affinity::Center,
             row_gap_fraction: None,
             pointer_y: None,
-        };
-        let geometry = self.layout(self.viewport, self.scale_factor);
-        self.scroll = geometry.scroll_for_anchor(&anchor, None);
-        self.geometry = Some(geometry);
-        self.resize_anchor = None;
-        self.rested = false;
+        });
     }
 
     /// An explicit jump to `fraction` down `page`, placed at the top edge of the view without
@@ -3174,6 +3172,14 @@ impl Viewer {
         self.geometry = Some(geometry);
     }
 
+    fn indicated_page(&self, geometry: &Geometry, scroll: Scroll) -> usize {
+        if self.spread_landing == Some(scroll) {
+            self.page
+        } else {
+            geometry.page_indicator(scroll, self.page)
+        }
+    }
+
     /// Fits the pages to `viewport`. The top edge keeps what it shows.
     fn fit(&mut self, viewport: (f64, f64), scale_factor: f32, cx: &gpui::App) -> Arc<Geometry> {
         let first_layout = self.geometry.is_none();
@@ -3230,8 +3236,11 @@ impl Viewer {
                 self.last_scroll = self.scroll;
             }
         }
+        if self.spread_landing != Some(self.scroll) {
+            self.spread_landing = None;
+        }
         if self.continuous {
-            self.page = geometry.page_indicator(self.scroll, self.page);
+            self.page = self.indicated_page(&geometry, self.scroll);
         }
         geometry
     }
@@ -3255,7 +3264,7 @@ impl Viewer {
             && let Some(geometry) = &self.geometry
         {
             // A fling passes several pages in a frame, so last frame's number is already wrong.
-            self.page = geometry.page_indicator(geometry.settled(self.scroll), self.page);
+            self.page = self.indicated_page(geometry, geometry.settled(self.scroll));
         }
     }
 
@@ -6225,6 +6234,26 @@ mod tests {
         assert_eq!((r270.size(0).width.0, r270.size(0).height.0), (3, 2));
         let b270 = r270.as_bytes(0).unwrap();
         assert_eq!(&b270[3 * 4..4 * 4], &[10, 20, 30, 255]);
+    }
+
+    #[gpui::test]
+    fn a_facing_jump_keeps_its_page_until_scroll(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.continuous = true;
+            viewer.view_mode = layout::ViewMode::Facing;
+            viewer.zoom = Zoom::Manual(1.);
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(400.)));
+            viewer.prepare(bounds, 1., false, cx);
+            viewer.jump(2);
+            viewer.prepare(bounds, 1., false, cx);
+            assert_eq!(viewer.page, 2);
+            viewer.scroll_by(0., 80.);
+            viewer.prepare(bounds, 1., false, cx);
+            assert_eq!(viewer.page, 1, "scrolling restores the partial-tie rule");
+            viewer.scroll_by(0., -80.);
+            viewer.prepare(bounds, 1., false, cx);
+            assert_eq!(viewer.page, 1, "scrolling back must not replay the jump");
+        });
     }
 
     /// L03: growing a viewport near the end of a document clamps scroll, and
