@@ -303,6 +303,18 @@ impl Strings {
         self.number_format().decimal
     }
 
+    /// Report the size of the finished PDF, not a guarantee of the space needed for adoption.
+    pub(crate) fn finished_pdf(&self, folder: &std::path::Path, bytes: Option<u64>) -> String {
+        let message = match bytes.filter(|&len| len > 0) {
+            Some(len) => self
+                .text("errors.disk.finishedPdf")
+                .replace("{size}", &self.format_bytes(len)),
+            None => self.text("errors.disk.finishedPdfWrite").to_owned(),
+        };
+        let hint = message.replace("{path}", &folder.display().to_string());
+        format!("{hint} {}", self.text("errors.disk.finishedPdfLifetime"))
+    }
+
     /// What to do when the latest edits of `file` have no recovery copy.
     pub(crate) fn unprotected_edits(&self, error: &crate::engine::Error, file: String) -> String {
         let hint = NoticeText::FileName("errors.workspace.recoveryProtectionHint", file);
@@ -627,6 +639,22 @@ mod tests {
                 for (key, entry) in strings.entries.iter() {
                     assert!(!entry.to_string().contains("{app}"), "{code} {key}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn finished_pdf_notice_explains_its_lifetime_in_every_language() {
+        for (index, (code, _)) in LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            let limit = strings.text("errors.disk.finishedPdfLifetime");
+            assert!(
+                !limit.is_empty() && limit != "errors.disk.finishedPdfLifetime",
+                "{code}"
+            );
+            for bytes in [None, Some(8192)] {
+                let notice = strings.finished_pdf(std::path::Path::new("store"), bytes);
+                assert!(notice.contains(limit), "{code}: {notice}");
             }
         }
     }

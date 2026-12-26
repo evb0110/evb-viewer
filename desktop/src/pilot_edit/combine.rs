@@ -25,6 +25,8 @@ use std::{
 
 /// Upper bound on pages counted in a single multi-page TIFF file before leaving the count unknown.
 const MAX_TIFF_PAGES: u32 = 200_000;
+/// A name for startup notices only. It never proves a copy can be removed.
+pub(crate) const ADOPTION_PREFIX: &str = "combine-";
 
 /// Each image page 210 mm wide when the reader asks for equal widths (`PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS`).
 pub const MATCHED_IMAGE_PAGE_WIDTH_POINTS: f64 = 595.276;
@@ -1349,13 +1351,18 @@ pub fn one_pdf_reporting(
 
 impl PilotEdit {
     /// A new unsaved document of `bytes` in `store`, which Save offers to write as `name`.
-    pub fn generated_in(store: &Store, name: PathBuf, bytes: &Path) -> Result<PilotEdit, Error> {
+    pub fn generated_in(
+        store: &Store,
+        name: PathBuf,
+        bytes: &Path,
+        id: Option<String>,
+    ) -> Result<PilotEdit, Error> {
         let file = name
             .file_name()
             .map(|file| file.to_string_lossy().into_owned())
             .ok_or_else(|| Error::new("name", "The document has no file name"))?;
         let directory =
-            DocumentDirectory::generated(store, &file, None, bytes).map_err(store_error)?;
+            DocumentDirectory::generated(store, &file, id, bytes).map_err(store_error)?;
         let mut edits = PilotEdit::with_opened(name, Some(store.clone()), None);
         edits.unpublished = directory.snapshot().needs_publication();
         *edits.document.directory.lock().unwrap() = Some(directory);

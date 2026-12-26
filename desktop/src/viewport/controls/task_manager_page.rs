@@ -715,6 +715,9 @@ impl Viewer {
     }
 
     pub(crate) fn open_task_manager_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.combine_busy() {
+            return;
+        }
         self.close_menu(window, cx);
         self.commit_inline_editors(window, cx);
         self.controls.settings_page = None;

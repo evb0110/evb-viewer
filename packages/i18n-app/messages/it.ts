@@ -1386,6 +1386,14 @@ export default {
         copyLogs: 'Copia log',
         logsCopied: 'Log copiati',
         logsCopyFailed: 'Impossibile copiare i log',
+        keptTitle: 'Il risultato OCR è pronto',
+        keptUncertain:
+            'Non è chiaro se il risultato sia stato applicato. Resta disponibile. EVB Viewer verifica la copia salvata prima di riprovare o scartare il risultato.',
+        keptClosingTitle: 'Scartare il risultato OCR per {name}?',
+        unresolvedClosingDescription:
+            'EVB Viewer non ha potuto verificare se è stato applicato l’OCR. Alla chiusura il risultato temporaneo dell’OCR andrà perso. I dati di recupero non verificati rimarranno sul disco.',
+        keptClosingDescription: 'Chiudendo verrà scartato il risultato OCR completato.',
+        discardPending: 'Scarta il risultato',
     },
     djvu: {
         sourceTextOmitted:
@@ -1951,6 +1959,11 @@ export default {
             other: 'Impossibile aggiungere {count} file. Apri l’app e riprova.',
         }),
         discardPending: 'Scarta il risultato',
+        keptTitle: 'Il PDF unito è pronto',
+        keptClosingTitle: 'Scartare il PDF unito?',
+        recoveredCopy: 'Nell’app è rimasto un PDF unito. Verifica se ne hai già salvato una copia.',
+        unverifiedCopy: 'EVB Viewer non ha potuto eliminare la copia di lavoro precedente. Potrebbe riapparire alla riapertura dell’app.',
+        keptClosingDescription: 'Chiudendo verrà scartato il PDF unito completato.',
         leaveWhileRunning: 'Annulla l’unione o attendi che termini.',
         matchImagePageWidths: 'Uniforma la larghezza delle pagine immagine',
         matchImagePageWidthsHint:
@@ -2616,6 +2629,10 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdfLifetime: 'EVB Viewer conserva questo risultato solo mentre l’app è aperta. Salvalo o riprova prima di chiudere.',
+            finishedPdf: 'Il PDF completato occupa {size}. Libera spazio sul disco in cui EVB Viewer salva i dati ({path}), poi riprova.',
+            finishedPdfWrite:
+                'EVB Viewer non ha potuto salvare il PDF completato. Controlla lo spazio libero e i permessi di scrittura in {path}, poi riprova.',
             appFull: 'Il disco in cui EVB Viewer salva i propri dati è pieno. Libera spazio e riprova.',
             full: 'Spazio su disco o quota insufficiente per completare questa operazione. Libera spazio e riprova.',
             temporaryFull: 'Il disco per i file temporanei è pieno. Libera spazio e riprova.',
