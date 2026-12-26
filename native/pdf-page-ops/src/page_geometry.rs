@@ -429,29 +429,28 @@ fn apply_restored_crop_box_on_store(
     Ok(())
 }
 
-/// Collects a page's effective `/Resources` dictionary and inherited indirect
-/// resource IDs iteratively up to [`PAGE_TREE_DEPTH_LIMIT`], matching
-/// `lopdf::Document::get_page_resources` without `lopdf`'s 100-level recursive
-/// nesting cap.
-pub(crate) fn collect_page_resources(
-    document: &Document,
+/// Collects a page's `/Resources` dictionaries iteratively from nearest (the
+/// page itself) to farthest (the root `/Pages` node) up to
+/// [`PAGE_TREE_DEPTH_LIMIT`], preserving inheritance order across any mix of
+/// direct and indirect `/Resources` dictionaries without `lopdf`'s 100-level
+/// recursive nesting cap.
+pub(crate) fn collect_page_resources<'a>(
+    document: &'a Document,
     page_id: ObjectId,
-) -> lopdf::Result<(Option<&Dictionary>, Vec<ObjectId>)> {
-    let mut resource_dict = None;
-    let mut resource_ids = Vec::new();
+) -> lopdf::Result<Vec<&'a Dictionary>> {
+    let mut resources = Vec::new();
     let Ok(mut page_node) = document.get_dictionary(page_id) else {
-        return Ok((resource_dict, resource_ids));
+        return Ok(resources);
     };
     let mut already_seen = HashSet::from([page_id]);
     loop {
         match page_node.get(b"Resources") {
-            Ok(Object::Reference(resource_id)) => resource_ids.push(*resource_id),
-            // Callers inspect the direct dictionary after inherited IDs so it
-            // overrides them; only capture an ancestor's direct dictionary when
-            // nothing nearer supplied `/Resources`.
-            Ok(Object::Dictionary(dict)) if resource_dict.is_none() && resource_ids.is_empty() => {
-                resource_dict = Some(dict);
+            Ok(Object::Reference(resource_id)) => {
+                if let Ok(dict) = document.get_dictionary(*resource_id) {
+                    resources.push(dict);
+                }
             }
+            Ok(Object::Dictionary(dict)) => resources.push(dict),
             _ => {}
         }
         let Ok(parent_id) = page_node.get(b"Parent").and_then(Object::as_reference) else {
@@ -465,7 +464,7 @@ pub(crate) fn collect_page_resources(
         }
         page_node = document.get_dictionary(parent_id)?;
     }
-    Ok((resource_dict, resource_ids))
+    Ok(resources)
 }
 
 #[cfg(test)]
@@ -545,10 +544,10 @@ mod resource_depth_tests {
     fn collect_page_resources_handles_deep_trees_up_to_limit_and_cycles() {
         for depth in [1usize, 100, 101, 128, 200, 255] {
             let (doc, page_id, resources_id) = deep_tree_document(depth);
-            let (direct, ids) = collect_page_resources(&doc, page_id)
+            let expected_dict = doc.get_dictionary(resources_id).unwrap();
+            let resources = collect_page_resources(&doc, page_id)
                 .unwrap_or_else(|err| panic!("depth {depth} should succeed: {err}"));
-            assert!(direct.is_none(), "depth {depth}");
-            assert_eq!(ids, vec![resources_id], "depth {depth}");
+            assert_eq!(resources, vec![expected_dict], "depth {depth}");
 
             let sizes = crate::page_sizes::collect_page_sizes(&doc)
                 .unwrap_or_else(|err| panic!("page sizes at depth {depth} failed: {err}"));
@@ -567,12 +566,29 @@ mod resource_depth_tests {
             assert!(xobjects.has(b"Im0"), "depth {depth}");
         }
 
-        // Depth 256 exceeds PAGE_TREE_DEPTH_LIMIT (256 nodes including the leaf).
-        let (too_deep, page_id, _) = deep_tree_document(256);
-        assert!(matches!(
-            collect_page_resources(&too_deep, page_id),
-            Err(lopdf::Error::RecursionLimit)
-        ));
+        // Depth 256 and deeper exceed PAGE_TREE_DEPTH_LIMIT (256 nodes including the leaf)
+        // and stay iterative even on a small 256 KiB stack.
+        let handle = std::thread::Builder::new()
+            .name("page-resources-small-stack".into())
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let (at_limit, page_255, res_255) = deep_tree_document(255);
+                let got = collect_page_resources(&at_limit, page_255).unwrap();
+                assert_eq!(got, vec![at_limit.get_dictionary(res_255).unwrap()]);
+
+                for depth in [256usize, 512] {
+                    let (too_deep, page_id, _) = deep_tree_document(depth);
+                    assert!(
+                        matches!(
+                            collect_page_resources(&too_deep, page_id),
+                            Err(lopdf::Error::RecursionLimit)
+                        ),
+                        "depth {depth} must fail with RecursionLimit"
+                    );
+                }
+            })
+            .expect("spawn small-stack thread");
+        handle.join().expect("small-stack check must not overflow");
 
         // Self-cycle on the page leaf is rejected immediately.
         let mut self_cycle = Document::with_version("1.7");
@@ -618,6 +634,194 @@ mod resource_depth_tests {
     }
 
     #[test]
+    fn collect_page_resources_preserves_mixed_direct_and_indirect_inheritance_order() {
+        let mut doc = Document::with_version("1.7");
+        let image = |doc: &mut Document, side: i64| {
+            doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => side,
+                    "Height" => side,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 8,
+                },
+                vec![128u8; (side * side) as usize],
+            ))
+        };
+        let font = |doc: &mut Document, base: &str| {
+            doc.add_object(dictionary! {
+                "Type" => "Font",
+                "Subtype" => "Type1",
+                "BaseFont" => base,
+            })
+        };
+
+        let img_gp = image(&mut doc, 8);
+        let img_parent = image(&mut doc, 32);
+        let font_gp = font(&mut doc, "Courier");
+        let font_parent = font(&mut doc, "Times-Roman");
+        let font_page = font(&mut doc, "Helvetica");
+
+        // Case A: Page indirect -> Parent direct -> Grandparent indirect.
+        // Parent's direct /Resources must override Grandparent's indirect /Resources.
+        let gp_res_id = doc.add_object(dictionary! {
+            "XObject" => dictionary! { "Im0" => img_gp },
+            "Font" => dictionary! { "FShared" => font_gp, "FGpOnly" => font_gp },
+        });
+        let page_res_id = doc.add_object(dictionary! {
+            "Font" => dictionary! { "FPage" => font_page },
+        });
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"q 612 0 0 792 0 0 cm /Im0 Do Q".to_vec(),
+        ));
+
+        let gp_id = doc.new_object_id();
+        let parent_id = doc.new_object_id();
+        let page_a = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => parent_id,
+            "Resources" => page_res_id,
+            "Contents" => content_id,
+        });
+        // Case B: sibling page sharing the same /Pages parent and inheriting
+        // through two stacked direct /Resources dicts over an indirect root dict.
+        let mid_b_id = doc.new_object_id();
+        let page_b = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => mid_b_id,
+            "Contents" => content_id,
+        });
+        doc.objects.insert(
+            mid_b_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Parent" => parent_id,
+                "Count" => 1,
+                "Kids" => vec![page_b.into()],
+                "Resources" => dictionary! {
+                    "Font" => dictionary! { "FMid" => font_page },
+                },
+            }),
+        );
+        doc.objects.insert(
+            parent_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Parent" => gp_id,
+                "Count" => 2,
+                "Kids" => vec![page_a.into(), mid_b_id.into()],
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "Im0" => img_parent },
+                    "Font" => dictionary! { "FShared" => font_parent },
+                },
+            }),
+        );
+        doc.objects.insert(
+            gp_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Count" => 2,
+                "Kids" => vec![parent_id.into()],
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                "Resources" => gp_res_id,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => gp_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+
+        let resources_a = collect_page_resources(&doc, page_a).unwrap();
+        assert_eq!(resources_a.len(), 3);
+        let resources_b = collect_page_resources(&doc, page_b).unwrap();
+        assert_eq!(resources_b.len(), 3);
+
+        let sizes = crate::page_sizes::collect_page_sizes(&doc).unwrap();
+        assert_eq!(sizes.pages.len(), 2);
+        for page_entry in &sizes.pages {
+            let json = serde_json::to_value(page_entry).unwrap();
+            assert_eq!(json["dominantImageWidthPx"], 32);
+            assert_eq!(json["dominantImageHeightPx"], 32);
+        }
+
+        let fonts_a = crate::text_layer::page_fonts(&doc, page_a).unwrap();
+        assert_eq!(
+            fonts_a.get(b"FShared".as_slice()),
+            Some(&font_parent.into())
+        );
+        assert_eq!(fonts_a.get(b"FPage".as_slice()), Some(&font_page.into()));
+        assert_eq!(fonts_a.get(b"FGpOnly".as_slice()), Some(&font_gp.into()));
+
+        let xobjects_a = crate::text_layer::page_xobjects(&doc, page_a)
+            .unwrap()
+            .expect("parent direct XObject dict");
+        assert_eq!(
+            xobjects_a.get(b"Im0").unwrap(),
+            &Object::Reference(img_parent)
+        );
+
+        let xobjects_b = crate::text_layer::page_xobjects(&doc, page_b)
+            .unwrap()
+            .expect("grandparent direct XObject dict");
+        assert_eq!(
+            xobjects_b.get(b"Im0").unwrap(),
+            &Object::Reference(img_parent)
+        );
+    }
+
+    #[test]
+    fn collect_page_resources_allows_shared_resources_and_shared_pages_ancestors() {
+        let mut doc = Document::with_version("1.7");
+        let shared_res_id = doc.add_object(dictionary! {
+            "Font" => dictionary! {
+                "F1" => dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" }
+            },
+        });
+        let root_id = doc.new_object_id();
+        let mid_id = doc.new_object_id();
+        let p1 = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => mid_id,
+            "Resources" => shared_res_id,
+        });
+        let p2 = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => mid_id,
+        });
+        doc.objects.insert(
+            mid_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Parent" => root_id,
+                "Count" => 2,
+                "Kids" => vec![p1.into(), p2.into()],
+                "Resources" => shared_res_id,
+            }),
+        );
+        doc.objects.insert(
+            root_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Count" => 2,
+                "Kids" => vec![mid_id.into()],
+                "Resources" => shared_res_id,
+            }),
+        );
+        let shared_dict = doc.get_dictionary(shared_res_id).unwrap();
+        assert_eq!(
+            collect_page_resources(&doc, p1).unwrap(),
+            vec![shared_dict, shared_dict, shared_dict]
+        );
+        assert_eq!(
+            collect_page_resources(&doc, p2).unwrap(),
+            vec![shared_dict, shared_dict]
+        );
+    }
+
+    #[test]
     fn collect_page_resources_matches_lopdf_across_repository_fixtures() {
         let mut checked_pages = 0usize;
         for path in crate::pdf_source::repository_fixture_pdfs() {
@@ -625,7 +829,12 @@ mod resource_depth_tests {
                 continue;
             };
             for page_id in doc.get_pages().into_values() {
-                let expected = doc.get_page_resources(page_id);
+                let expected = doc.get_page_resources(page_id).map(|(direct, ids)| {
+                    direct
+                        .into_iter()
+                        .chain(ids.into_iter().filter_map(|id| doc.get_dictionary(id).ok()))
+                        .collect::<Vec<_>>()
+                });
                 let actual = collect_page_resources(&doc, page_id);
                 assert_eq!(
                     actual.as_ref().ok(),
