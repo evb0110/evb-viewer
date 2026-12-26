@@ -3415,6 +3415,12 @@ mod tests {
                 viewer.scan_set_zoom(PREVIEW_ZOOM_FIT, cx);
                 assert_eq!(viewer.scan.pan, (0.0, 0.0));
                 assert_eq!(sheet(viewer), fitted);
+
+                // Unlike a double-click, zooming out with the wheel cannot add new slack.
+                spin(viewer, -40., true, cx);
+                assert!(viewer.scan.zoom < PREVIEW_ZOOM_FIT);
+                let offset = sheet(viewer).center() - fitted.center();
+                assert!(f32::from(offset.x).abs() < 0.01 && f32::from(offset.y).abs() < 0.01);
             });
         });
         let _ = std::fs::remove_dir_all(dir);
