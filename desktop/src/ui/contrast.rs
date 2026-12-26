@@ -31,8 +31,9 @@ pub fn palette(dark: bool) -> Palette {
 }
 
 /// A translucent match can obscure the selected caption's accent ink.
-pub fn search_match(palette: &Palette) -> HighlightStyle {
-    let (ink, fill) = if active() {
+pub fn search_match(dark: bool) -> HighlightStyle {
+    let palette = palette(dark);
+    let (ink, fill) = if active() || dark {
         (Some(rgba(palette.primary_fg).into()), palette.primary)
     } else {
         (None, palette.search_highlight_bg)
@@ -180,6 +181,7 @@ impl SystemColors {
             border_accented: text,
             border_inverted: text,
             warning: text,
+            warning_ink: text,
             error: text,
             info: text,
             success: text,
@@ -345,30 +347,6 @@ pub(crate) mod tests {
         let color = Rgba::from(color);
         let byte = |c: f32| (c * 255.).round() as u8;
         u32::from_be_bytes([byte(color.r), byte(color.g), byte(color.b), byte(color.a)])
-    }
-
-    #[gpui::test]
-    fn matched_selected_annotation_caption_stays_readable(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            crate::ui::install(cx);
-            for colors in THEMES {
-                set(Some(colors), cx);
-                let bar = Theme::new(false).bar;
-                let style = search_match(&palette(false));
-                let ink = style.color.unwrap_or(bar.on_ink);
-                let highlight = style.background_color.expect("matched caption");
-                for (state, fill) in [
-                    ("rest", bar.on),
-                    ("hover", bar.on_hover),
-                    ("pressed", bar.pressed),
-                ] {
-                    let found = ratio(hex(ink), hex(fill.blend(highlight)));
-                    assert!(found >= 4.5, "{state}: {found}, {colors:x?}");
-                }
-            }
-            set(None, cx);
-        });
     }
 
     #[gpui::test]

@@ -586,7 +586,7 @@ fn code_highlights(
     dark: bool,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
     let palette = crate::ui::contrast::palette(dark);
-    let warning: gpui::Hsla = rgba(palette.warning).into();
+    let warning: gpui::Hsla = rgba(palette.warning_ink).into();
     tokenize_code(code, language)
         .into_iter()
         .filter_map(|(range, kind)| {

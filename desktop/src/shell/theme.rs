@@ -77,8 +77,7 @@ pub struct Theme {
     pub error: Hsla,
     /// The ink on a control filled with `error`.
     pub on_error: Hsla,
-    /// The error ink under its earlier name (`--app-error`). Readers move to
-    /// `error`; Stable's amber `--app-warning` is not used yet.
+    /// `--app-warning-ink` for warning labels and signs.
     pub warning: Hsla,
     /// `--app-info`.
     pub info: Hsla,
@@ -152,7 +151,7 @@ impl Theme {
             scrim: color(tokens.modal_scrim),
             error: color(tokens.error),
             on_error: color(tokens.text_inverted),
-            warning: color(tokens.error),
+            warning: color(tokens.warning_ink),
             info: color(tokens.info),
             success: color(tokens.success),
         }
@@ -206,8 +205,18 @@ impl Theme {
             delete_fg,
         ) = if dark {
             (
-                0x3d3520ff, 0xe8dfc0ff, 0xf0e8d0ff, 0xe8dfc0cc, 0xe8dfc0b8, 0xe8dfc0ad, 0x5c503080,
-                0x00000038, 0xe8dfc0ff, 0xdc505059, 0x00000038, 0xf08080ff,
+                0x3d3520ff,
+                0xe8dfc0ff,
+                0xf0e8d0ff,
+                0xe8dfc0cc,
+                0xe8dfc0b8,
+                0xe8dfc0ad,
+                0x5c503080,
+                0x00000038,
+                0xe8dfc0ff,
+                0xdc505059,
+                0x00000038,
+                tokens.error,
             )
         } else {
             (
@@ -256,19 +265,19 @@ mod tests {
         let (light, dark) = (Theme::new(false), Theme::new(true));
         assert_eq!(light.canvas, hex(0xf3f2efff));
         assert_eq!(dark.canvas, hex(0x191a19ff));
-        assert_eq!(light.muted, hex(0x64625dff));
+        assert_eq!(light.muted, hex(0x585751ff));
         assert_eq!(light.tab_bar, hex(0xeeede8ff));
         assert_eq!(dark.tab_bar, hex(0x171816ff));
         assert_eq!(light.elevated, hex(0xf5f4f0ff));
         assert_eq!(dark.elevated, hex(0x302f2dff));
         assert_eq!(
             (light.error, dark.error),
-            (hex(0xe7000bff), hex(0xff6467ff))
+            (hex(0xb4000aff), hex(0xffb6b6ff))
         );
-        assert_eq!((light.info, dark.info), (hex(0x2b7fffff), hex(0x51a2ffff)));
+        assert_eq!((light.info, dark.info), (hex(0x1052aeff), hex(0x9ecfffff)));
         assert_eq!(
             (light.success, dark.success),
-            (hex(0x086724ff), hex(0x54bf66ff))
+            (hex(0x086724ff), hex(0x68e27dff))
         );
     }
 
@@ -296,7 +305,7 @@ mod tests {
         assert_eq!(dark.bg, hex(0x3d3520ff));
         assert_eq!(dark.text, hex(0xe8dfc0ff));
         assert_eq!(dark.text_heading, hex(0xf0e8d0ff));
-        assert_eq!(dark.delete_fg, hex(0xf08080ff));
+        assert_eq!(dark.delete_fg, hex(0xffb6b6ff));
         // Header and pin tints follow the note's accent colour.
         let blue = Theme::note(false, Some([0x25, 0x63, 0xeb]));
         assert_ne!(light.title_bg, blue.title_bg);

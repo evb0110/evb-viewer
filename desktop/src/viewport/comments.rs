@@ -28,7 +28,7 @@ use crate::{
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Focusable, FontWeight, HighlightStyle, ListAlignment,
     ListState, Pixels, Role, StrikethroughStyle, StyledText, TextStyleRefinement, UnderlineStyle,
-    canvas, div, list, prelude::*, px, rgba,
+    canvas, div, list, prelude::*, px,
 };
 use serde_json::{Value, json};
 use std::{
@@ -847,8 +847,7 @@ impl Viewer {
         let dark = active.dark;
         let scale = active.scale();
         let theme = Theme::new(dark);
-        let palette = crate::ui::contrast::palette(dark);
-        let highlight = crate::ui::contrast::search_match(&palette);
+        let highlight = crate::ui::contrast::search_match(dark);
         let strings = active.strings.clone();
         let Some(sidebar) = self.tab.sidebar.as_mut() else {
             return div().into_any_element();
@@ -1014,7 +1013,7 @@ impl Viewer {
                             .path("ph:warning-circle")
                             .flex_none()
                             .size(px(16.))
-                            .text_color(rgba(palette.warning)),
+                            .text_color(theme.warning),
                     )
                     .child(
                         div()
