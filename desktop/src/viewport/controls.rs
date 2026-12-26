@@ -36,6 +36,7 @@ mod agent_save;
 mod combine;
 mod crop;
 mod equalize;
+mod extract;
 mod more_tools;
 pub(in crate::viewport) mod numbering;
 mod ocr;
@@ -43,6 +44,7 @@ mod optimize;
 mod output;
 mod protected;
 mod settings_page;
+pub(crate) use settings_page::AboutFrom;
 mod status_bar;
 mod stop_ocr;
 mod task_manager_page;
@@ -150,6 +152,8 @@ enum Panel {
     StopOcr(stop_ocr::StopOcrDialog),
     /// A03 (M18): crop margins and the pages they apply to.
     Crop(crop::CropDialog),
+    /// Extract Pages options when document-wide attachments or metadata are present (#3578).
+    Extract(extract::ExtractDialog),
     /// D49 (Next only): Make Pages the Same Size.
     Equalize(Box<equalize::EqualizeDialog>),
     Output(Box<output::OutputDialog>),
@@ -364,6 +368,7 @@ impl Controls {
         Some(match &self.dialog.as_ref()?.panel {
             Panel::Ocr(_) => "ocr",
             Panel::Crop(_) => "crop",
+            Panel::Extract(_) => "extract",
             Panel::Equalize(_) => "equalize",
             Panel::Output(_) => "output",
             Panel::Unprotected(_) => "unprotected",
@@ -1157,6 +1162,7 @@ impl Viewer {
                 Panel::Ocr(_)
                 | Panel::ClearRecent
                 | Panel::Crop(_)
+                | Panel::Extract(_)
                 | Panel::Output(_)
                 | Panel::PrintConfirm { .. }
                 | Panel::Unprotected(_)
@@ -2163,6 +2169,7 @@ impl Viewer {
         let (kind, rows): (&str, Vec<String>) = match &dialog.panel {
             Panel::Ocr(_) => ("ocr", self.ocr_row_ids(cx)),
             Panel::Crop(_) => ("crop", Vec::new()),
+            Panel::Extract(state) => ("extract", state.rows()),
             Panel::Equalize(_) => ("equalize", self.equalize_rows()),
             Panel::Output(dialog) => ("output", dialog.ids()),
             Panel::Password(_) => ("password", self.password_rows(cx)),
@@ -2772,7 +2779,7 @@ impl Viewer {
             ExtractPages => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 if !targets.pages.is_empty() {
-                    self.extract_pages(targets, None, cx);
+                    self.request_extract_pages(targets, None, window, cx);
                 }
             }
             AddWhiteboardPage => {
@@ -2872,6 +2879,16 @@ impl Viewer {
             }
             Panel::Ocr(_) | Panel::Output(_) => {}
             Panel::Crop(_) => return self.crop_row(index, delta, window, cx),
+            Panel::Extract(state) if index == state.count() + 1 => {
+                return self.confirm_extract_dialog(window, cx);
+            }
+            Panel::Extract(state) if index == state.count() => return self.dismiss(window, cx),
+            Panel::Extract(_) => {
+                if let Panel::Extract(state) = &mut dialog.panel {
+                    state.toggle(index);
+                    cx.notify();
+                }
+            }
             Panel::Equalize(_) => return,
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
@@ -2947,6 +2964,7 @@ impl Viewer {
             let len = match &dialog.panel {
                 Panel::Updates { .. } => return self.updates_key(event, window, cx),
                 Panel::ClearRecent | Panel::AgentSave(_) | Panel::StopOcr(_) => 2,
+                Panel::Extract(state) => state.count() + 2,
                 Panel::PrintConfirm { .. } => return self.print_confirm_key(event, window, cx),
                 Panel::ConfirmClose { changes, .. } if changes.without_save() => 2,
                 Panel::ConfirmClose { .. } => 3,
@@ -3029,7 +3047,9 @@ impl Viewer {
                 return true;
             }
             if self.controls.settings_page.is_some() {
-                self.close_settings_page(window, cx);
+                if !self.leave_about(window, cx) {
+                    self.close_settings_page(window, cx);
+                }
                 return true;
             }
         }
