@@ -1817,10 +1817,6 @@ impl Viewer {
 
     /// The `save-as` command: a destination from the picker, which proposes the current name, a copy's
     /// name for a protected PDF, or another one beside a damaged original that must stay.
-    pub(super) fn save_as(&mut self, cx: &mut Context<Self>) {
-        self.save_as_with_receipt(None, cx);
-    }
-
     pub(super) fn save_as_with_receipt(
         &mut self,
         receipt: Option<SaveReceipt>,
