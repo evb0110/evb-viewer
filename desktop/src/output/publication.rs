@@ -657,19 +657,22 @@ impl Entry {
         if let Some(stat) = witness::path_stat(&self.temp)? {
             // A swap leaves the original under the staging name. Even identical exports are
             // distinct files. Resolve that ambiguity before allowing any unlink.
+            let matches_stage = if self.staged.is_some() {
+                self.is_export(&self.temp)?
+            } else {
+                self.owns(&stat) && (reached != Reached::Cut || stat.size == 0)
+            };
+            // Matching length alone does not identify an unrelated file as the
+            // original. It only prevents a destructive choice between two matches.
             let may_be_original = reached == Reached::Cut
                 && self.before.is_some()
                 && self.staged.is_some()
                 && !self.backup.try_exists()?
                 && (self.before.as_ref() == Some(&stat.fact())
-                    || holds(&self.temp, self.approved.as_deref())
-                    || (self.approved.is_none()
+                    || (matches_stage
+                        && (self.approved.is_none() || self.approved == self.exported)
                         && witness::same_length(self.before.as_deref(), Some(&stat.fact()))));
-            let is_staged = if self.staged.is_some() {
-                !may_be_original && self.is_export(&self.temp)?
-            } else {
-                self.owns(&stat) && (reached != Reached::Cut || stat.size == 0)
-            };
+            let is_staged = matches_stage && !may_be_original;
             never_left = is_staged && stat.nlink == 1;
             if is_staged || linked_names(&self.temp, &self.backup)? {
                 remove_hidden(&self.temp)?;
@@ -1324,6 +1327,9 @@ impl Record {
         let asked = target.clone();
         let limit = reach::patience().min(reach::BRIEF);
         if let Some(recovery) = reach::within(&target, limit, move || {
+            if reach::still_wanted().is_err() {
+                return Recovered::default();
+            }
             recover_record(&store, &record, Some(&asked))
         }) {
             return recovery;
