@@ -3126,7 +3126,7 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
                 .agent_tabs()
                 .1
                 .into_iter()
-                .find(|(_, pane, ..)| *pane != first_pane)
+                .find(|(_, pane, ..)| pane.as_str() != first_pane.as_str())
                 .unwrap()
                 .1;
             w.open_split_menu(&other, window, cx);
@@ -3509,6 +3509,11 @@ fn the_drawn_title_row_keeps_window_menu_and_captions_clear_of_split_panes(
             view.debug_bounds("window-menu-bar-slot").is_none(),
             "drawn title row must not show an inline menu bar at {width}"
         );
+        assert!(
+            view.debug_bounds(Box::leak(format!("pane-split-{pane}").into_boxed_str()))
+                .is_none(),
+            "split button must live in the shared toolbar, not the pane tab strip"
+        );
         let mut bounds = |selector: String| {
             view.debug_bounds(Box::leak(selector.into_boxed_str()))
                 .expect("drawn")
@@ -3516,11 +3521,6 @@ fn the_drawn_title_row_keeps_window_menu_and_captions_clear_of_split_panes(
         let window_menu = bounds("window-menu".into());
         assert!(window_menu.size.width > px(0.));
         let captions = bounds("caption-controls".into());
-        assert!(
-            view.debug_bounds(Box::leak(format!("pane-split-{pane}").into_boxed_str()))
-                .is_none(),
-            "split button must live in the shared toolbar, not the pane tab strip"
-        );
         for control in [
             bounds(format!("tab-{tab}")),
             bounds(format!("new-tab-{pane}")),
@@ -12981,7 +12981,7 @@ fn design5_new_split_side_starts_fit_width_without_sidebar_while_old_side_stays_
             w.agent_tabs()
                 .1
                 .into_iter()
-                .find(|(_, pane, ..)| *pane != first_pane)
+                .find(|(_, pane, ..)| pane.as_str() != first_pane.as_str())
                 .unwrap()
                 .3
         })
