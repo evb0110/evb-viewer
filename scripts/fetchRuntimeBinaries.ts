@@ -3,21 +3,21 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getErrorMessage } from '@contracts/getErrorMessage';
+import { getErrorMessage } from '../packages/contracts/getErrorMessage.ts';
 import {
     fetchVerifiedRuntimeArchive,
     fetchVerifiedRuntimeDataArchive,
     validateRuntimeBinaryManifest,
     type TRuntimeBinaryArchiveTransport,
-} from '@scripts/runtimeBinaryArchive';
+} from './runtimeBinaryArchive.ts';
 import {
     NATIVE_RESOURCE_PLATFORM_ARCHES,
     parseNativeResourcePlatformArch,
     type TNativeToolResourceFamilyId,
     type TNativeResourcePlatformArch,
-} from '@scripts/nativeResourceManifest';
-import { RUNTIME_BINARY_MANIFEST } from '@scripts/runtimeBinaryManifest';
-import { validateRuntimeBinaryArchivePaths } from '@scripts/validateRuntimeBinaryArchivePaths';
+} from './nativeResourceManifest.ts';
+import { RUNTIME_BINARY_MANIFEST } from './runtimeBinaryManifest.ts';
+import { validateRuntimeBinaryArchivePaths } from './validateRuntimeBinaryArchivePaths.ts';
 import { pruneLocalCacheDirectory, resolveLocalArtifactCacheDir } from './lib/local-artifact-cache.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
