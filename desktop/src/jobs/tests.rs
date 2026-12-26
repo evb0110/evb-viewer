@@ -996,13 +996,25 @@ r = json.loads(sys.stdin.readline())
 opts = r["job"]["options"]
 source = Path(r["inputs"][0])
 scratch = Path(r["scratch"])
+tail = Path(__file__).parent / "tail-result"
 def result(report, output=None):
     print(json.dumps({"type":"result", "result":{"output":output, "report":report}}))
 if r["job"]["kind"] == "pdf-operation":
     result({"data":{"pageCount":4, "pages":[{"pageNumber":p,"xPoints":0,"yPoints":0,"widthPoints":500,"heightPoints":700,"rotation":0,"userUnit":1} for p in range(1,5)]}})
+elif tail.exists() and tail.read_text() == "no-pages-to-process":
+    assert opts.get("selectOnly") and [p["pageNumber"] for p in opts["pages"]["pages"]] == [4]
+    result({"outcome":"no-pages-to-process", "requestedPages":1, "skippedPages":1})
 elif opts.get("selectOnly"):
     result({"outcome":"selected", "neededModels":["eng"], "optionalModels":["fra"]})
-elif (tail := Path(__file__).parent / "tail-result").exists():
+elif tail.exists() and tail.read_text() == "partial":
+    assert not opts.get("finishedOnly") and [p["pageNumber"] for p in opts["pages"]["pages"]] == [2,3,4]
+    (scratch / "recognized").write_text("2")
+    tail.with_name("checkpoint").write_text(str(scratch / "recognized"))
+    (scratch / "output").write_bytes(source.read_bytes() + b"read-2")
+    result({"outcome":"written", "requestedPages":3, "recognizedPages":1,
+            "diagnostics":[{"code":"OCR_NO_TEXT_RECOGNIZED","pageNumber":3}],
+            "errors":["Page 4 failed"], "unreadPages":[4]}, "output")
+elif tail.exists():
     result({"outcome":tail.read_text(), "requestedPages":3, "recognizedPages":0})
 elif (source.parent / "skip-only").exists():
     if not opts.get("finishedOnly"):
@@ -1202,7 +1214,7 @@ else:
         );
         assert!(finished.commit.get().is_none());
     }
-    fs::remove_file(tail).unwrap();
+    fs::remove_file(&tail).unwrap();
     cx.update(|cx| {
         second.update(cx, |doc, cx| {
             assert!(doc.ocr_rest().is_none());
@@ -1234,6 +1246,47 @@ else:
     assert_eq!(again.pages, Pages::of(&[2, 3, 4]));
     keep(&first, cx);
     assert_eq!(left(&first, cx), [3, 4]);
+
+    // Let Continue finish normally. The store has space for the copy only
+    // once the reader's checkpoint is gone. Page 3 was blank, only 4 failed.
+    step(Direction::Undo, cx);
+    fs::write(&tail, "partial").unwrap();
+    let checkpoint = root.join("checkpoint");
+    let copied = root.join("copied");
+    let receipt = copied.clone();
+    hooks::on("revision-directory-sync", move || {
+        if Path::new(&fs::read_to_string(&checkpoint)?).exists() {
+            return Err(io::Error::from_raw_os_error(libc::ENOSPC));
+        }
+        fs::write(&receipt, b"")
+    });
+    let partial =
+        cx.update(|cx| first.update(cx, |doc, cx| doc.start_ocr(Start::Continue, cx).unwrap()));
+    wait(&first, false, cx);
+    hooks::clear();
+    assert!(
+        copied.exists() && partial.commit.get().is_some(),
+        "{:?}",
+        partial.outcome()
+    );
+    assert!(
+        matches!(partial.outcome(), Some(Outcome::Applied { outline })
+        if !outline.stopped && outline.textless == 1)
+    );
+    assert_eq!(left(&first, cx), [4]);
+    step(Direction::Undo, cx);
+    assert_eq!(left(&first, cx), [2, 3, 4]);
+    step(Direction::Redo, cx);
+    assert_eq!(left(&first, cx), [4]);
+
+    fs::write(&tail, "no-pages-to-process").unwrap();
+    let done =
+        cx.update(|cx| first.update(cx, |doc, cx| doc.start_ocr(Start::Continue, cx).unwrap()));
+    wait(&first, false, cx);
+    fs::remove_file(tail).unwrap();
+    assert!(matches!(done.outcome(), Some(Outcome::NothingToDo { .. })));
+    assert!(done.commit.get().is_none());
+    cx.read(|cx| assert!(first.read(cx).ocr_rest().is_none()));
 
     // A new run did have French. Removing it must refuse continuation
     // before reading, without changing either the document or the selection.

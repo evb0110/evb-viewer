@@ -4862,7 +4862,7 @@ mod tests {
                     };
                     let pages = Pages::Ranges(vec![(first, last)]);
                     let run = document.admit_ocr_for_test(pages);
-                    document.ocr_committed(&run, &run.pages, Adopted { after: 2 }, outline, cx);
+                    document.ocr_committed(&run, None, Adopted { after: 2 }, outline, cx);
                 })
             };
             assert_eq!(applied(1, 1, &[]), 2, "seven pages are left");

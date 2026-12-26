@@ -156,6 +156,11 @@ impl Session {
             )
     }
 
+    /// Cancelling the writer, including a retry, discards the pages it is keeping.
+    pub fn stop_discards_pages(&self) -> bool {
+        self.can_keep() || self.run.as_ref().is_some_and(|run| run.handle.keeping())
+    }
+
     /// Stops reading and goes on to add the finished pages to the document.
     pub fn keep(&mut self) {
         if self.can_keep()
@@ -365,7 +370,7 @@ pub fn outcome(outcome: &Outcome, unsaved: bool, strings: &Strings) -> (String, 
             if let Some(counts) = counts(outline, unsaved, strings) {
                 lines.insert(0, counts);
             }
-            let title = if !outline.unread.is_empty() {
+            let title = if outline.stopped && !outline.unread.is_empty() {
                 "ocr.stopped"
             } else if warn {
                 "ocr.partialComplete"

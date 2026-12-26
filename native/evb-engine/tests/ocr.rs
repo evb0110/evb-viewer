@@ -641,6 +641,7 @@ fn ocr_empty_replacement_guard_and_page_failure_isolation() {
     .unwrap();
     assert_eq!(empty_report.outcome, OcrOutcome::NoTextRecognized);
     assert!(empty_report.errors.is_empty());
+    assert!(empty_report.unread_pages.is_empty());
     assert!(empty_host.output().is_none());
     assert!(!empty_host.words_ready.get());
 
@@ -683,6 +684,7 @@ fn ocr_empty_replacement_guard_and_page_failure_isolation() {
     .unwrap();
     assert_eq!(iso_report.outcome, OcrOutcome::Written);
     assert_eq!(iso_report.recognized_pages, 1);
+    assert_eq!(iso_report.unread_pages, [2]);
     let progress = iso_host.progress_log.borrow();
     assert_eq!(progress.first(), Some(&(0, 2)));
     assert!(progress.contains(&(1, 2)));

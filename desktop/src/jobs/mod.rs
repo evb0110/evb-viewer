@@ -369,7 +369,7 @@ impl OcrWork {
         self.settle(true);
     }
 
-    /// Only after adoption or an explicit discard.
+    /// After validation for normal results. Keep needs the pages until adoption or discard.
     pub fn retire(&self) {
         self.settle(false);
     }

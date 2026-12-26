@@ -289,7 +289,7 @@ pub struct OcrReport {
     #[serde(default)]
     #[cfg_attr(test, ts(as = "Option<u32>", optional))]
     pub skipped_pages: u32,
-    /// The pages a `finishedOnly` job found no finished result for, ascending.
+    /// Pages without a finished result after a stop or recognition failure, ascending.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(test, ts(as = "Option<Vec<u32>>", optional))]
     pub unread_pages: Vec<u32>,
@@ -464,7 +464,6 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
     let mut unread_pages = Vec::new();
     if options.finished_only == Some(true) {
         unread_pages.extend(pages_to_recognize.drain(..).map(|page| page.page_number));
-        unread_pages.sort_unstable();
     }
 
     if !pages_to_recognize.is_empty() {
@@ -599,6 +598,8 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                         });
                     }
                     Err(err) => {
+                        // A continuation needs every failed page, even beyond the message limit.
+                        unread_pages.push(page.page_number);
                         page_errors.insert(ord_idx, format!("Page {}: {err}", page.page_number));
                         break;
                     }
@@ -887,6 +888,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
     }
 
     drop(pdf);
+    unread_pages.sort_unstable();
 
     if accepted_pages.is_empty() {
         host.progress(requested_pages, requested_pages)?;

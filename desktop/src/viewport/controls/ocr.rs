@@ -1388,7 +1388,7 @@ impl Viewer {
                             .whitespace_normal()
                             .child(t("ocr.keepReading")),
                     );
-                    let stop = if session.can_keep() {
+                    let stop = if session.stop_discards_pages() {
                         "ocr.stopDiscard"
                     } else {
                         "ocr.cancel"
@@ -2314,7 +2314,14 @@ impl Viewer {
                     let document = document.downgrade();
                     toast = toast.action(ToastAction::new(
                         "ocr-status-cancel",
-                        text(cx, "common.cancel"),
+                        text(
+                            cx,
+                            if session.stop_discards_pages() {
+                                "ocr.stopDiscard"
+                            } else {
+                                "common.cancel"
+                            },
+                        ),
                         move |_, cx| {
                             let _ = document.update(cx, |document, cx| document.cancel_ocr(cx));
                         },
@@ -2597,13 +2604,18 @@ mod tests {
             assert_eq!(ocr.status, Status::Running(Phase::Keeping));
             assert!(ocr.run.as_ref().unwrap().handle.keeping());
             assert!(!ocr.run.as_ref().unwrap().handle.cancelled() && !ocr.stopping);
-            assert_eq!(toast(cx).actions[1].label.as_ref(), "Cancel");
+            assert_eq!(toast(cx).actions[1].label.as_ref(), "Stop and discard");
+            doc.update(cx, |doc, _| {
+                doc.ocr.status = Status::Running(Phase::Validating);
+            });
+            assert_eq!(toast(cx).actions[1].label.as_ref(), "Stop and discard");
 
             doc.update(cx, |doc, _| {
                 doc.ocr.status = Status::Finished(Outcome::Applied {
                     outline: Outline {
                         read: 1_400,
                         textless: 1,
+                        stopped: true,
                         unread: vec![7],
                         ..Outline::default()
                     },

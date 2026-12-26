@@ -140,7 +140,7 @@ export type OcrReport = { outcome: OcrOutcome, pageCount: number, requestedPages
  */
 skippedPages?: number,
 /**
- * The pages a `finishedOnly` job found no finished result for, ascending.
+ * Pages without a finished result after a stop or recognition failure, ascending.
  */
 unreadPages?: Array<number>, neededModels: Array<string>, optionalModels: Array<string>, errors: Array<string>, diagnostics: Array<OcrDiagnostic>, omittedCount: number, resultSha256?: string, };
 

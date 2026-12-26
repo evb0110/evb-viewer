@@ -512,7 +512,12 @@ impl Viewer {
                 let strings = strings(cx);
                 Some(Ok(match outcome {
                     Outcome::Applied { outline } if !outline.unread.is_empty() => {
-                        json!({"ok": true, "warning": strings.text("ocr.stopped"), "ocr": ocr})
+                        let warning = if outline.stopped {
+                            "ocr.stopped"
+                        } else {
+                            "ocr.partialComplete"
+                        };
+                        json!({"ok": true, "warning": strings.text(warning), "ocr": ocr})
                     }
                     Outcome::Applied { .. } => json!({"ok": true, "ocr": ocr}),
                     Outcome::NothingToDo { .. } => {
@@ -1500,6 +1505,7 @@ mod tests {
                 let run = doc.ocr.run.clone().unwrap();
                 let outline = crate::ocr::run::Outline {
                     read: 1,
+                    stopped: true,
                     unread: vec![2, 3],
                     ..Default::default()
                 };

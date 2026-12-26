@@ -88,8 +88,9 @@ pub struct Outline {
     pub read: u32,
     /// The pages that got none and had none of their own.
     pub textless: u32,
-    /// After a stop, the pages the run did not finish, ascending.
+    /// Pages left unfinished by a stop or a recognition failure, ascending.
     pub unread: Vec<u32>,
+    pub stopped: bool,
 }
 
 impl Outline {
@@ -144,6 +145,7 @@ impl Outline {
             read: count("recognizedPages"),
             textless,
             unread,
+            stopped: false,
         }
     }
 
@@ -348,17 +350,18 @@ pub fn start(
             RECOVERING.set(false);
             let crashed = outcome.is_err();
             let finish = outcome.unwrap_or_else(|_| failed("worker-crashed", Outline::default()));
-            let finish = if run.cancelled() {
+            let mut finish = if run.cancelled() {
                 Finish::Cancelled
             } else {
                 finish
             };
-            if matches!(finish, Finish::Cancelled | Finish::NothingToDo(_))
-                || (crashed && !run.keeping())
-            {
-                run.work.retire();
-            } else if !run.keeping() && matches!(finish, Finish::Failed { .. }) {
-                run.work.release();
+            // The validated PDF has its own scratch. Free the page files before
+            // the store copies it, unless Keep may need them for another try.
+            match &mut finish {
+                Finish::Written(_, outline) if run.keeping() => outline.stopped = true,
+                Finish::Failed { .. } if run.keeping() => {}
+                Finish::Failed { .. } if !crashed => run.work.release(),
+                _ => run.work.retire(),
             }
             events(Event::Finished(finish));
         })?;

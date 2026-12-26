@@ -192,9 +192,11 @@ impl SharedDocument {
                             if handle.cancelled() {
                                 document.finish_ocr(&run, Outcome::Cancelled, cx);
                             } else if current {
-                                // A blank continuation finished reading, but wrote no file step.
+                                // Blank pages and pages with their own text finish the
+                                // selection without writing a file step.
                                 if continuing
-                                    && matches!(&other, Finish::Failed { code, .. } if code == "no-text")
+                                    && (matches!(&other, Finish::NothingToDo(_))
+                                        || matches!(&other, Finish::Failed { code, .. } if code == "no-text"))
                                     && document.ocr.current(&run)
                                     && let Some(edits) = &mut document.edits
                                     && edits.file_revision() == read
@@ -233,21 +235,20 @@ impl SharedDocument {
                             edits.adopt_ocr(&basis, &revision, candidate.path(), &notes, &|| {
                                 stopped.cancelled()
                             });
-                        if result.is_ok()
-                            || result
-                                .as_ref()
-                                .is_err_and(|error| error.code == "cancelled")
+                        if stopped.keeping()
+                            && (result.is_ok() || result.as_ref().is_err_and(|error| error.code == "cancelled"))
                         {
                             stopped.work.retire();
-                        } else if !stopped.keeping() {
-                            stopped.work.release();
                         }
                         drop(candidate);
                         result
                     })
                     .await;
                 let _ = this.update(cx, |document, cx| match committed {
-                    Ok(adopted) => document.ocr_committed(&run, &chosen, adopted, outline, cx),
+                    Ok(adopted) => {
+                        let selection = (continuing || outline.stopped).then_some(&chosen);
+                        document.ocr_committed(&run, selection, adopted, outline, cx);
+                    }
                     Err(error) if error.code == "cancelled" => {
                         document.finish_ocr(&run, Outcome::Cancelled, cx)
                     }
@@ -350,7 +351,7 @@ impl SharedDocument {
     pub(crate) fn ocr_committed(
         &mut self,
         run: &Arc<Run>,
-        chosen: &Pages,
+        selection: Option<&Pages>,
         adopted: crate::pilot_edit::Adopted,
         outline: run::Outline,
         cx: &mut Context<Self>,
@@ -361,7 +362,8 @@ impl SharedDocument {
         if self.ocr.current(run) {
             self.ocr.applied_command = self.edits.as_ref().and_then(PilotEdit::last_command_key);
         }
-        if !outline.unread.is_empty()
+        if let Some(chosen) = selection
+            && !outline.unread.is_empty()
             && let Some(edits) = &mut self.edits
         {
             edits.set_ocr_rest(Some(ocr_session::Rest {
@@ -750,7 +752,7 @@ mod tests {
             document.update(cx, |doc, cx| {
                 let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
                 let before = doc.edits.as_ref().unwrap().content();
-                doc.ocr_committed(&run, &run.pages, adopted, run::Outline::default(), cx);
+                doc.ocr_committed(&run, None, adopted, run::Outline::default(), cx);
                 let edits = doc.edits.as_ref().unwrap();
                 let after = edits.content();
                 assert_ne!(before, after);
@@ -847,7 +849,7 @@ mod tests {
                         .unwrap();
                     let pages = Pages::Ranges(vec![(page, page)]);
                     let run = document.admit_ocr_for_test(pages);
-                    document.ocr_committed(&run, &run.pages, adopted, Default::default(), cx);
+                    document.ocr_committed(&run, None, adopted, Default::default(), cx);
                     document.offers_ocr()
                 })
             })
@@ -890,12 +892,13 @@ mod tests {
                     .unwrap();
                 let outline = run::Outline {
                     read: 1,
+                    stopped: true,
                     unread: vec![2],
                     ..Default::default()
                 };
                 let all = Pages::All { count: 2 };
                 let run = document.admit_ocr_for_test(all.clone());
-                document.ocr_committed(&run, &all, adopted, outline, cx);
+                document.ocr_committed(&run, Some(&all), adopted, outline, cx);
                 assert!(document.offers_ocr(), "page 2 was not read");
                 let left = document.ocr_rest().expect("page 2 is left");
                 assert_eq!(left.unread, Pages::Ranges(vec![(2, 2)]));
