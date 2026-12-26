@@ -252,21 +252,6 @@ impl Slot {
         Ok(())
     }
 
-    /// The open handle still names this file. A change of modification
-    /// time alone need not force a full comparison at the first edit.
-    fn touched(&self, path: &Path) -> bool {
-        self.content.get().is_none()
-            && self.sample.get().is_some()
-            && self.opened.as_ref().is_some_and(|opened| {
-                let file = opened.lock().unwrap();
-                store::witness::metadata_fact(&file).is_ok_and(|fact| {
-                    store::witness::same_length(self.fact(), Some(&fact))
-                        && store::witness::path_fact(path).ok().flatten().as_ref() == Some(&fact)
-                })
-            })
-            && self.check_opening(path).is_ok()
-    }
-
     /// Keeps a copy of the stored draft, of which not everything came back, before an edit replaces it.
     fn keep_draft_copy(&self) -> Result<(), String> {
         let (Some(store), Some(directory)) = (&self.store, &*self.directory.lock().unwrap()) else {
@@ -469,7 +454,6 @@ impl Slot {
         // open handle here, once, and keep that proof for publication.
         if self.seen.is_some()
             && store::witness::path_fact(path)?.as_deref() != self.fact()
-            && !self.touched(path)
             && self.unchanged(path).is_none()
         {
             return Err(changed());
@@ -517,26 +501,6 @@ impl Slot {
             return Ok(Base {
                 path: lease.path.clone(),
                 kept: Kept::Working(lease),
-            });
-        }
-        if destination.is_none()
-            && !self.changed_since_crash
-            && !self.disproved.load(Ordering::Relaxed)
-            && directory.snapshot().opened_content().is_none()
-            && let Some(path) = directory
-                .snapshot()
-                .destination
-                .as_deref()
-                .map(PathBuf::from)
-            && self.touched(&path)
-            && let Some(fact) = store::witness::path_fact(&path)?
-        {
-            self.describe_opened(directory)?;
-            directory.rebaseline(fact.clone()).map_err(store_error)?;
-            self.replaced.store(false, Ordering::Relaxed);
-            return Ok(Base {
-                path,
-                kept: Kept::Destination(fact),
             });
         }
         if let Some((path, fact)) = destination {
@@ -1469,7 +1433,6 @@ fn ensure_directory<'a>(
                     engine::handle_revision(&file.lock().unwrap())
                         .is_ok_and(|opened| opened != revision)
                 }))
-            && !document.touched(source)
             && document.unchanged(source).is_none();
         let created = if moved || other {
             // The file was moved, deleted or replaced after it opened: its bytes are still the open
