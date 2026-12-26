@@ -3,7 +3,7 @@
 
 use super::witness;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -229,11 +229,53 @@ pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
     }
     #[cfg(test)]
     super::reach::drills::copy(source);
-    if let Err(error) = fs::copy(source, target) {
+    if let Err(error) = copy_bytes(source, target) {
         let _ = fs::remove_file(target);
         return Err(error);
     }
     Ok(())
+}
+
+/// A larger file is copied in pieces, so that others see that its Save goes on (`lease::beat`).
+const LARGE: u64 = if cfg!(test) { 64 << 10 } else { 16 << 20 };
+const PIECE: u64 = if cfg!(test) { 16 << 10 } else { 1 << 20 };
+/// So much is brought to the disk at once, or the last flush would show no progress.
+const FLUSHED: u64 = 32 << 20;
+
+fn copy_bytes(source: &Path, target: &Path) -> io::Result<()> {
+    let from = File::open(source)?;
+    let found = from.metadata()?;
+    if found.len() <= LARGE {
+        return fs::copy(source, target).map(drop);
+    }
+    if reflink_copy::reflink(source, target).is_ok() {
+        return fs::set_permissions(target, found.permissions());
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(found.permissions().mode());
+    }
+    let to = options.open(target)?;
+    let mut unflushed = 0;
+    loop {
+        super::reach::still_wanted()?;
+        let copied = io::copy(&mut (&from).take(PIECE), &mut &to)?;
+        if copied == 0 {
+            break;
+        }
+        super::drill::point("piece-copied")?;
+        unflushed += copied;
+        if unflushed >= FLUSHED {
+            // The flush that counts comes with the last step.
+            let _ = to.sync_data();
+            unflushed = 0;
+        }
+        super::lease::beat();
+    }
+    to.set_permissions(found.permissions())
 }
 
 /// `copyNewWorkingFile`: a private copy its owner can read and write, whatever the source's permissions.

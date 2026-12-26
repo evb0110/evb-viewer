@@ -4194,6 +4194,62 @@ fn a_second_step_on_a_file_is_refused_when_the_first_does_not_end() {
     lease::lock_destination(&book).unwrap();
 }
 
+/// A large file can take longer than others wait for a drive that does not answer.
+#[test]
+fn a_second_step_waits_for_a_copy_that_gets_on() {
+    use super::{lease, reach::drills};
+    let fixture = Fixture::new("slow-copy");
+    let book = fixture.file("Book.pdf", &vec![b'x'; 128 << 10]);
+    let first = lease::lock_destination(&book).unwrap();
+    let (done, second) = std::sync::mpsc::channel();
+    let asked = book.clone();
+    std::thread::spawn(move || {
+        // Only for its short limit.
+        let _drive = drills::Dead::new(&asked.with_file_name("Elsewhere.pdf"));
+        let refused = lease::lock_destination(&asked).err();
+        let _ = done.send(refused.map(|error| error.kind()));
+    });
+    hooks::on("piece-copied", || {
+        // chance-ok: this is the slow drive, eight pieces of it take twice the limit
+        std::thread::sleep(Duration::from_millis(400));
+        Ok(())
+    });
+    fsio::copy_new(&book, &fixture.files.join("Copy.pdf")).unwrap();
+    hooks::clear();
+    drop(first);
+    assert_eq!(second.recv_timeout(Duration::from_secs(20)).unwrap(), None);
+    let copy = fs::read(fixture.files.join("Copy.pdf")).unwrap();
+    assert_eq!(copy, fs::read(&book).unwrap());
+}
+
+/// The record of a replacement is a file. A folder that takes its name belongs to somebody else.
+#[test]
+fn the_end_of_a_replacement_removes_no_folder() {
+    let fixture = Fixture::new("journal-folder");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let target = fixture.file("Other.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    hooks::on("s4-in-place", || Err(io::Error::other(drill::Forced)));
+    let files = fixture.files.clone();
+    let kept = std::rc::Rc::new(std::cell::RefCell::new(PathBuf::new()));
+    let made = kept.clone();
+    hooks::on("s4-journal-displaced", move || {
+        let names = fsio::list(&files)?;
+        let journal = names
+            .iter()
+            .find(|name| name.ends_with(".evb-atomic-replace.json"));
+        let folder = files.join(journal.unwrap());
+        fs::remove_file(&folder)?;
+        fs::create_dir(&folder)?;
+        *made.borrow_mut() = folder.join("mine.txt");
+        fs::write(folder.join("mine.txt"), b"mine")
+    });
+    let _ = save_as(&mut doc, &target);
+    hooks::clear();
+    assert_eq!(fs::read(&*kept.borrow()).unwrap(), b"mine");
+}
+
 /// A document of another profile, with an edit of its own.
 #[cfg(unix)]
 fn elsewhere(store: &Store, id: &str, file: &Path) -> DocumentDirectory {

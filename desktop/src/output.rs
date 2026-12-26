@@ -20,6 +20,7 @@ use publication::{Destination, Part};
 use std::{
     io,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,6 +241,16 @@ pub struct OutputNotice {
     pub detail: Option<String>,
     receipt: Option<String>,
 }
+/// Refuses a file that took the chosen name after the chooser `closed`, while the worker still waited or its drive
+/// was slow. Nobody was asked whether to replace it.
+pub fn in_time(path: &Path, closed: SystemTime, strings: &Strings) -> Result<(), OutputNotice> {
+    if crate::store::witness::came_since(path, closed) {
+        let error = crate::store::replace::changed();
+        return Err(OutputNotice::selection_failure(path, error, strings));
+    }
+    Ok(())
+}
+
 impl OutputNotice {
     // Only the chooser identifies the path that could not be accessed.
     // Later stages may instead have failed in the recovery journal.
@@ -383,7 +394,8 @@ impl Export {
         job
     }
 
-    /// Approves `path` with the file that is there now. Call it when the chooser closes.
+    /// Approves `path` with the file that is there now. Call it on a worker once the chooser has closed, and
+    /// `in_time` after it.
     pub fn choose(
         &self,
         source: &Source,

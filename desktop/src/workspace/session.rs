@@ -1036,10 +1036,10 @@ pub(crate) fn save_log(cx: &mut App) {
                 else {
                     return Ok(None);
                 };
-                // The reader approved the file as it is now, not as the worker finds it.
+                let closed = std::time::SystemTime::now();
                 let (place, chosen) = (path.clone(), words.clone());
                 let file = files::run(place.clone(), cx.background_executor(), move || {
-                    LogFile::choose(path, records, &chosen)
+                    LogFile::choose_since(closed, path, records, &chosen)
                 })
                 .await?;
                 #[cfg(test)]
@@ -1376,15 +1376,6 @@ pub(crate) fn present_in(
 /// `grant` finds the open tab.
 pub fn open_prepared(path: PathBuf, grant: Option<Grant>, new_tab: bool, cx: &mut App) {
     open_prepared_in(path, grant, new_tab, None, cx);
-}
-
-/// The grant `open_prepared` looks for an open tab with.
-pub(crate) async fn grant_of(path: &Path, cx: &mut AsyncApp) -> Option<Grant> {
-    let file = path.to_owned();
-    files::run(path.to_owned(), cx.background_executor(), move || {
-        Grant::acquire(file).ok()
-    })
-    .await
 }
 
 pub(crate) fn open_prepared_in(
@@ -2650,7 +2641,7 @@ fn claim_reading(
 /// front. Without a profile (diagnostic runs) only `initial` opens.
 pub async fn start(
     options: Options,
-    initial: Option<Result<Opened, Error>>,
+    initial: Option<Result<Opened, crate::application::Refused>>,
     cx: &mut AsyncApp,
 ) -> bool {
     let mut empty_start = options.file.is_none() && initial.is_none();
@@ -2758,6 +2749,11 @@ pub async fn start(
             .strings;
         Some(strings.count("errors.workspace.panicRecovery", tabs))
     });
+    let (initial, grant) = match initial {
+        Some(Err(refused)) => (Some(Err(refused.error)), refused.grant),
+        Some(Ok(opened)) => (Some(Ok(opened)), None),
+        None => (None, None),
+    };
     match initial {
         // M18: an image given at start opens as a new PDF of its pages.
         Some(Err(error)) if error.code == "image" && options.file.is_some() => {
@@ -2771,7 +2767,7 @@ pub async fn start(
                 && options.file.is_some() =>
         {
             let path = options.file.clone().unwrap_or_default();
-            let grant = grant_of(&path, cx).await;
+            // Nothing is awaited here: every other file waits for the start.
             cx.update(|cx| open_prepared(path, grant, false, cx));
         }
         Some(Err(error)) if restored > 0 => {

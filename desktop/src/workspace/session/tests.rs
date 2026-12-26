@@ -13371,6 +13371,95 @@ fn moved_file_draft_settlement_releases_the_old_disk_name(cx: &mut gpui::TestApp
     assert_eq!(std::fs::read(path).unwrap(), replacement);
 }
 
+/// A reader can begin before a Save and end after it. It has the replaced file under the document's name, and must
+/// not become the disk version of what was saved.
+#[gpui::test]
+fn a_reader_from_before_a_save_never_joins_the_saved_document(cx: &mut gpui::TestAppContext) {
+    use crate::application::grant::Grant;
+    let root = tempfile::tempdir().unwrap();
+    let path = full_name(&root.path().join("Book.pdf"));
+    std::fs::write(&path, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let before = Grant::acquire(path.clone()).unwrap();
+    let staged = root.path().join("staged");
+    std::fs::write(&staged, crate::whiteboard::build_blank_pdf(2)).unwrap();
+    std::fs::rename(&staged, &path).unwrap();
+    let after = Grant::acquire(path.clone()).unwrap();
+    cx.update(|cx| {
+        test_session(cx);
+        let doc = cx.new(|cx| SharedDocument::new(path, "saved".into(), None, cx));
+        doc.update(cx, |doc, _| {
+            doc.saved_for_test();
+            assert!(!doc.shows(&before));
+            doc.adopt_grant(&before);
+            // It is still without a file of its own, so the right one is known by its version.
+            assert!(doc.shows(&after));
+            doc.adopt_grant(&after);
+            assert!(doc.shows(&after));
+            assert!(!doc.shows(&before));
+        });
+    });
+}
+
+/// The drive of a protected file can stop to answer once its open has ended. Showing the open tab of that file asks
+/// it nothing, and the next file does not wait. What was cancelled shows nothing.
+#[gpui::test]
+fn showing_a_protected_file_asks_its_drive_nothing(cx: &mut gpui::TestAppContext) {
+    use crate::store::drill::testing as hooks;
+    let (root, handle, mut view) = window_of("prepared-asks-nothing", &["one.pdf", "two.pdf"], cx);
+    let [first, second] = cx.read(|cx| {
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        [tabs[0].0.clone(), tabs[1].0.clone()]
+    });
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&first, window, cx)
+        })
+        .unwrap();
+    view.run_until_parked();
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().active_viewer().unwrap().clone());
+    viewer.update(&mut view, |viewer, cx| {
+        drop(viewer.linked_seed(cx).unwrap())
+    });
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&second, window, cx)
+        })
+        .unwrap();
+    view.run_until_parked();
+    let files = [
+        (root.join("one.pdf"), "encrypted"),
+        (root.join("two.pdf"), "file-type"),
+    ];
+    for is_cancelled in [true, false] {
+        view.update(|_, cx| crate::application::refuse_for_test(&files, cx));
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counts = asked.clone();
+        hooks::on("grant-acquired", move || {
+            counts.set(counts.get() + 1);
+            Ok(())
+        });
+        view.update(|_, cx| {
+            if is_cancelled {
+                crate::application::cancel(cx);
+            }
+            crate::application::present_for_test(cx);
+        });
+        view.run_until_parked();
+        hooks::clear();
+        assert_eq!(asked.get(), 0);
+        cx.read(|cx| {
+            assert_eq!(crate::application::pending(cx), 0);
+            let workspace = handle.read(cx).unwrap();
+            let shown = if is_cancelled { &second } else { &first };
+            assert_eq!(workspace.agent_tabs().0, Some(shown));
+            assert_eq!(workspace.agent_tabs().1.len(), 2);
+            let notices = workspace.toasts().read(cx).dismissible_count();
+            assert_eq!(notices, usize::from(!is_cancelled));
+        });
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Moves the shown tab through the Move Tab to New Window command.
 fn move_shown_tab(handle: WorkspaceHandle, cx: &mut gpui::TestAppContext) {
     handle

@@ -12,6 +12,7 @@ use std::{
     fs::File,
     io,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 /// An approved destination for a new PDF.
@@ -30,6 +31,20 @@ pub struct Written {
 }
 
 impl PdfCopy {
+    /// As `select`, for a worker that begins after the chooser `closed`.
+    pub fn select_since(
+        closed: SystemTime,
+        path: PathBuf,
+        inputs: &[&Path],
+        store: &Path,
+        strings: &Strings,
+    ) -> Result<Self, Error> {
+        let copy = Self::select(path, inputs, store, strings)?;
+        super::in_time(&copy.path, closed, strings)
+            .map_err(|notice| Error::new("destination", notice.line))?;
+        Ok(copy)
+    }
+
     /// Captures the destination's state. A name without `.pdf` gets it, but never replaces a file.
     pub fn select(
         mut path: PathBuf,

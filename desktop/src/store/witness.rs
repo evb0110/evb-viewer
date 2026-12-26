@@ -110,6 +110,7 @@ fn read_first(file: &mut File, length: u64, mut each: impl FnMut(&[u8])) -> io::
         super::drill::testing::count_read(read as u64);
         each(&buffer[..read]);
         left -= read as u64;
+        super::lease::beat();
     }
     Ok(())
 }
@@ -300,6 +301,7 @@ fn compare(
         }
         each(&buffers.0[..count]);
         rest -= count as u64;
+        super::lease::beat();
     }
     Ok(true)
 }
@@ -580,6 +582,21 @@ pub fn choice(path: &Path) -> io::Result<Option<String>> {
         Some(approval) if !tells_last_change(&approval) => file_witness(path, true),
         approval => Ok(approval),
     }
+}
+
+/// Whether another program made or wrote the file at `path` after `closed`, when the chooser gave this name to the reader,
+/// and before now. The question of the system whether to replace the file cannot have been about it then.
+/// A drive whose clock is wrong says no more than one that does not tell when a file was made.
+pub fn came_since(path: &Path, closed: std::time::SystemTime) -> bool {
+    let Ok(found) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    let now = std::time::SystemTime::now();
+    let times = [found.created(), found.modified()];
+    times
+        .into_iter()
+        .flatten()
+        .any(|time| time > closed && time <= now)
 }
 
 /// The content of the file a reader approved by `approval`; `None` where it is another one by now, or changes

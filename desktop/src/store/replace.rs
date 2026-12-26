@@ -741,7 +741,7 @@ fn journaled_replace(
     if let Err(promotion) = promoted {
         match (inspect(&backup), inspect(destination)) {
             (PathState::Missing, PathState::File) => {
-                let _ = fsio::remove_on_drive(&journal_path(destination));
+                let _ = fsio::retry_windows(|| fs::remove_file(journal_path(destination)));
             }
             (PathState::Unsafe, _) | (_, PathState::Unsafe) => {}
             _ => {
@@ -765,7 +765,8 @@ fn journaled_replace(
     }
     fsio::sync_parent(destination);
     if fsio::remove_on_drive(&backup).is_ok() {
-        let _ = fsio::remove_on_drive(&journal_path(destination));
+        // Never a folder that took the name.
+        let _ = fsio::retry_windows(|| fs::remove_file(journal_path(destination)));
     }
     Ok(())
 }

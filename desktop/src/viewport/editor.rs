@@ -2244,18 +2244,8 @@ impl Viewer {
         self.editor.busy = Some(BusyKind::Saving);
         self.editor.feedback_key("");
         self.sync_loading_delays(cx);
-        let chosen = match &intent {
-            FailedSave::SaveAs { path, fact } => Some((path.clone(), fact.clone())),
-            _ => None,
-        };
         // Never behind other work on a drive that does not answer: Save As to another one is the way out.
-        let work = files::run_apart(cx.background_executor(), move || {
-            let done = ticket.run();
-            // A finished Save asks its drive nothing more.
-            let is_changed = done.is_conflict()
-                && chosen.is_some_and(|(path, fact)| is_name_taken_since(path, fact));
-            (done, is_changed)
-        });
+        let work = files::run_apart(cx.background_executor(), move || ticket.run());
         let slow = shared.downgrade();
         cx.spawn(async move |_, cx| {
             cx.background_executor()
@@ -2266,16 +2256,18 @@ impl Viewer {
         })
         .detach();
         cx.spawn(async move |this, cx| {
-            let (done, is_changed) = work.await;
+            let done = work.await;
             // Settle once on the document. Only a live view of this document may
             // continue a request by asking the reader for another destination.
-            let (result, partial, later, own, attached, repick) =
+            let (result, partial, later, own, attached, repick, changed) =
                 shared.update(cx, |document, cx| {
                     let result = document.finish_save(done, cx);
                     let attached = this
                         .upgrade()
                         .filter(|view| view.read(cx).shared() == Some(&shared));
-                    let mut repick = None;
+                    let mut repick = false;
+                    // Asked only of a real conflict, once this Save is settled for everybody else.
+                    let mut changed = None;
                     if let Err(error) = &result {
                         if let Some(view) = &attached {
                             if let Some(failure) = &mut document.failed_save {
@@ -2286,18 +2278,18 @@ impl Viewer {
                                     .map(|doc| (view.entity_id(), doc.id));
                             }
                             if error.code == "conflict"
-                                && is_changed
-                                && let FailedSave::SaveAs { path, .. } = &intent
+                                && let FailedSave::SaveAs { path, fact } = &intent
                             {
-                                repick = Some(Some(path.clone()));
+                                changed = Some((path.clone(), fact.clone()));
                             } else if error.code == "save-as" && !save_as {
                                 document.failed_save = None;
-                                repick = Some(None);
+                                repick = true;
                             }
                         } else {
                             Self::detached_save_error(error, document, cx);
                         }
-                        if repick.is_none()
+                        if !repick
+                            && changed.is_none()
                             && let Some(receipt) = receipt.take()
                         {
                             receipt.finish(Err(error.to_string()));
@@ -2310,6 +2302,7 @@ impl Viewer {
                         document.destination(),
                         attached,
                         repick,
+                        changed,
                     )
                 });
             if result.is_ok()
@@ -2390,13 +2383,13 @@ impl Viewer {
                     }
                     Err(error) => {
                         let failed = shared.read(cx).failed_save;
-                        if let Some(changed) = repick {
-                            if changed.is_some() {
-                                viewer.show_save_failure(&error, failed, cx);
-                            }
-                            viewer.pick_save_as(changed, receipt.take(), cx);
+                        if repick {
+                            viewer.pick_save_as(None, receipt.take(), cx);
                         } else {
                             viewer.show_save_failure(&error, failed, cx);
+                        }
+                        if let Some((path, fact)) = changed {
+                            viewer.ask_name_if_taken(path, fact, error, receipt.take(), cx);
                         }
                     }
                 }
@@ -2405,6 +2398,44 @@ impl Viewer {
         })
         .detach();
         cx.notify();
+    }
+}
+
+impl Viewer {
+    /// After a Save As that met a conflict: when another file took the name since the reader chose it, asks for the
+    /// name again, unless the reader has gone on meanwhile. The refusal stays on view either way.
+    fn ask_name_if_taken(
+        &mut self,
+        path: std::path::PathBuf,
+        fact: Option<String>,
+        error: Error,
+        receipt: Option<SaveReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(shared) = self.shared().cloned() else {
+            return;
+        };
+        let told = self.told_failure();
+        let asked = path.clone();
+        let work = files::run_apart(cx.background_executor(), move || {
+            is_name_taken_since(asked, fact)
+        });
+        cx.spawn(async move |this, cx| {
+            let is_taken = work.await;
+            let mut receipt = receipt;
+            let _ = this.update(cx, |viewer, cx| {
+                let is_last = viewer.shared() == Some(&shared)
+                    && viewer.told_failure() == told
+                    && shared.read(cx).failed_save == told.1;
+                if is_taken && is_last && !viewer.editor.busy() {
+                    viewer.pick_save_as(Some(path), receipt.take(), cx);
+                }
+            });
+            if let Some(receipt) = receipt {
+                receipt.finish(Err(error.to_string()));
+            }
+        })
+        .detach();
     }
 }
 

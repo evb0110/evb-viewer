@@ -23,7 +23,7 @@ const TOLD: &str = "told";
 const MAX_PLAN_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A place the reader approved, with the file that was there then. Only `select` makes one, and it is
-/// called when the chooser closes, so a worker cannot approve what it finds later.
+/// called once the chooser has closed. `output::in_time` refuses what came before that call.
 pub struct Destination {
     path: PathBuf,
     /// The `witness::choice` of the file the export may replace.
@@ -108,6 +108,7 @@ impl Destination {
     /// Only the exact path returned by the chooser can replace a file. A name that appears
     /// or changes while the engine renders has never been approved for replacement.
     pub(super) fn select(path: &Path, inputs: &[&Path], store: &Path) -> io::Result<Self> {
+        drill::point("chooser-closed")?;
         let path = fsio::resolve_destination(path)?;
         check_target(&path, store)?;
         // The one who asked for an earlier write may have stopped waiting for it, but it can still change

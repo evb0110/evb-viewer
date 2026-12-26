@@ -3776,7 +3776,17 @@ fn a_drive_that_dies_after_a_save_as_holds_nothing_back(cx: &mut gpui::TestAppCo
 
         let dead = Rc::new(RefCell::new(None));
         let (dies, target) = (dead.clone(), copy.clone());
+        // The refused Save is over for every view before its drive is asked.
+        let is_settled = Rc::new(std::cell::Cell::new(false));
+        let (sees, settled) = (is_settled.clone(), is_settled);
+        let _seen = cx.update(|_, cx| {
+            let shared = view.read(cx).shared().unwrap().clone();
+            cx.observe(&shared, move |shared, cx| {
+                sees.set(shared.read(cx).save_failed());
+            })
+        });
         hooks::on("save-as-compared", move || {
+            assert!(settled.get());
             *dies.borrow_mut() = Some(Dead::new(&target));
             Ok(())
         });

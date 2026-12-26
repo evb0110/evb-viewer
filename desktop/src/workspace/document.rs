@@ -665,16 +665,20 @@ impl SharedDocument {
         }
         match &self.grant {
             Some(own) => own.same_document(grant),
-            None => grant.names(&self.destination, self.version.as_deref()),
+            None => self.joins(grant),
         }
+    }
+
+    /// Whether `grant` is the file this document saved. A reader that began before the Save can come late: it has
+    /// the replaced file under the same name.
+    fn joins(&self, grant: &Grant) -> bool {
+        let version = self.version.as_deref();
+        grant.names(&self.destination, version) && !grant.is_another_file(version)
     }
 
     /// A view that attaches late can still hold the file a Save As left behind.
     pub fn adopt_grant(&mut self, grant: &Grant) {
-        if self.published_destination
-            && self.grant.is_none()
-            && grant.names(&self.destination, self.version.as_deref())
-        {
+        if self.published_destination && self.grant.is_none() && self.joins(grant) {
             self.grant = Some(grant.clone());
             if let Some(on_disk) = &mut self.scan.on_disk {
                 on_disk

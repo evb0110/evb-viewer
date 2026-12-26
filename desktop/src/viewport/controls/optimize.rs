@@ -14,6 +14,7 @@ use crate::shell::status::{Message as _, Voice};
 use crate::{
     engine::Error,
     jobs::{self, Stop, files},
+    output::pdf_copy::PdfCopy,
     pilot_edit::{
         PilotEdit,
         optimize::{
@@ -46,7 +47,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const DEFAULT_CUSTOM_DPI: u32 = 300;
@@ -1638,8 +1639,9 @@ impl Viewer {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let chosen = response.await;
+            let closed = SystemTime::now();
             let _ = this.update(cx, |viewer, cx| {
-                viewer.finish_optimize_save_pick(chosen, source, cx);
+                viewer.finish_optimize_save_pick(chosen, closed, source, cx);
             });
         })
         .detach();
@@ -1648,12 +1650,13 @@ impl Viewer {
     fn finish_optimize_save_pick<E: std::fmt::Display>(
         &mut self,
         chosen: Result<Result<Option<PathBuf>, E>, futures::channel::oneshot::Canceled>,
+        closed: SystemTime,
         source: PathBuf,
         cx: &mut Context<Self>,
     ) {
         self.controls.set_picker(false);
         match chosen {
-            Ok(Ok(Some(path))) => self.optimize_write(path, source, cx),
+            Ok(Ok(Some(path))) => self.optimize_write(path, closed, source, cx),
             Ok(Ok(None)) => {
                 if let Some((_, dialog)) = self.optimize_dialog() {
                     dialog.is_saving = false;
@@ -1681,7 +1684,14 @@ impl Viewer {
         cx.notify();
     }
 
-    fn optimize_write(&mut self, destination: PathBuf, source: PathBuf, cx: &mut Context<Self>) {
+    /// `closed`: when the chooser gave `destination` to the reader.
+    fn optimize_write(
+        &mut self,
+        destination: PathBuf,
+        closed: SystemTime,
+        source: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
         // PR-X07: re-check the source revision after the destination chooser closes.
         let current = self.shared().map(|shared| {
             let shared = shared.read(cx);
@@ -1714,48 +1724,33 @@ impl Viewer {
             .store
             .as_ref()
             .map(|store| store.root().to_path_buf());
-        let mut protected = vec![source.as_path()];
+        let mut protected = vec![source.clone()];
         if let Some(doc) = &self.document {
-            protected.push(doc.grant.path.as_path());
+            protected.push(doc.grant.path.clone());
         }
-        let copy = match store {
-            Some(store) => {
-                crate::output::pdf_copy::PdfCopy::select(destination, &protected, &store, &strings)
-            }
-            None => Err(crate::engine::Error::new(
-                "destination",
-                strings.text("errors.export.writeFailed"),
-            )),
-        };
-        let copy = match copy {
-            Ok(copy) => copy,
-            Err(error) => {
-                self.record(json!({"event": "optimize-save-failed", "code": error.code}));
-                if let Some((_, dialog)) = self.optimize_dialog() {
-                    dialog.is_saving = false;
-                    dialog.save_error = Some(error.message);
-                }
-                cx.notify();
-                return;
-            }
-        };
         // Fault 2: keep `State::Ready(candidate, made)` intact while writing so a failed save
         // never discards the candidate or forces re-optimization.
         if let Some((_, dialog)) = self.optimize_dialog() {
             dialog.is_saving = true;
             dialog.save_error = None;
         }
-        let task = files::run(
-            candidate.output.path.clone(),
-            cx.background_executor(),
-            move || {
-                let written = copy.write(&candidate.output.path, &strings);
-                (
-                    written.map(|path| (path, candidate.original, candidate.optimized)),
-                    source,
-                )
-            },
-        );
+        let task = files::run(destination.clone(), cx.background_executor(), move || {
+            let protected: Vec<_> = protected.iter().map(PathBuf::as_path).collect();
+            let copy = match store {
+                Some(store) => {
+                    PdfCopy::select_since(closed, destination, &protected, &store, &strings)
+                }
+                None => Err(crate::engine::Error::new(
+                    "destination",
+                    strings.text("errors.export.writeFailed"),
+                )),
+            };
+            let written = copy.and_then(|copy| copy.write(&candidate.output.path, &strings));
+            (
+                written.map(|path| (path, candidate.original, candidate.optimized)),
+                source,
+            )
+        });
         cx.spawn(async move |this, cx| {
             let (written, source) = task.await;
             let _ = this.update(cx, |viewer, cx| match written {
@@ -4226,7 +4221,7 @@ mod tests {
                     generation,
                 );
                 // Writing over `source` fails with a "destination" error in `optimize::save_copy`.
-                viewer.optimize_write(source.clone(), source.clone(), cx);
+                viewer.optimize_write(source.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         cx.run_until_parked();
@@ -4341,10 +4336,12 @@ mod tests {
         // Chooser returns `target` while it is absent.
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.optimize_write(target.clone(), source.clone(), cx);
+                viewer.optimize_write(target.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         // Controlled pause after choice: another writer creates `target` before promotion.
+        // chance-ok: the clock of the file system goes in steps, and the file must be newer than the choice
+        std::thread::sleep(Duration::from_millis(30));
         std::fs::write(&target, other_bytes).unwrap();
         cx.run_until_parked();
 
@@ -4360,7 +4357,7 @@ mod tests {
         let retry = dir.join("retry.pdf");
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.optimize_write(retry.clone(), source.clone(), cx);
+                viewer.optimize_write(retry.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         cx.run_until_parked();
@@ -4383,10 +4380,12 @@ mod tests {
         // Chooser returns `target` while it holds `approved_bytes`.
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.optimize_write(target.clone(), source.clone(), cx);
+                viewer.optimize_write(target.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         // Controlled pause after choice: another writer replaces `target`.
+        // chance-ok: the clock of the file system goes in steps, and the file must be newer than the choice
+        std::thread::sleep(Duration::from_millis(30));
         let replacement = dir.join("replacement-writer.pdf");
         std::fs::write(&replacement, other_bytes).unwrap();
         std::fs::rename(&replacement, &target).unwrap();
@@ -4404,7 +4403,7 @@ mod tests {
         let retry = dir.join("retry.pdf");
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.optimize_write(retry.clone(), source.clone(), cx);
+                viewer.optimize_write(retry.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         cx.run_until_parked();
@@ -4423,7 +4422,7 @@ mod tests {
 
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.optimize_write(source.clone(), source.clone(), cx);
+                viewer.optimize_write(source.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         cx.run_until_parked();
@@ -4435,7 +4434,7 @@ mod tests {
         let retry = dir.join("retry.pdf");
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.optimize_write(retry.clone(), source.clone(), cx);
+                viewer.optimize_write(retry.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         cx.run_until_parked();
@@ -4461,7 +4460,7 @@ mod tests {
 
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.optimize_write(target.clone(), source.clone(), cx);
+                viewer.optimize_write(target.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         cx.run_until_parked();
@@ -4490,7 +4489,7 @@ mod tests {
 
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.optimize_write(target.clone(), source.clone(), cx);
+                viewer.optimize_write(target.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         cx.run_until_parked();
@@ -4503,7 +4502,7 @@ mod tests {
         let retry = dir.join("retry.pdf");
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.optimize_write(retry.clone(), source.clone(), cx);
+                viewer.optimize_write(retry.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         cx.run_until_parked();
@@ -4859,7 +4858,12 @@ mod tests {
                 // Explicit cancel stays silent and writes nothing.
                 viewer.optimize_dialog().unwrap().1.is_saving = true;
                 viewer.controls.set_picker(true);
-                viewer.finish_optimize_save_pick::<&str>(Ok(Ok(None)), source.clone(), cx);
+                viewer.finish_optimize_save_pick::<&str>(
+                    Ok(Ok(None)),
+                    SystemTime::now(),
+                    source.clone(),
+                    cx,
+                );
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
                 assert!(!dialog.is_saving);
                 assert_eq!(dialog.save_error, None);
@@ -4869,7 +4873,12 @@ mod tests {
                 // Portal error surfaces save_error and writes nothing.
                 viewer.optimize_dialog().unwrap().1.is_saving = true;
                 viewer.controls.set_picker(true);
-                viewer.finish_optimize_save_pick(Ok(Err("portal error")), source.clone(), cx);
+                viewer.finish_optimize_save_pick(
+                    Ok(Err("portal error")),
+                    SystemTime::now(),
+                    source.clone(),
+                    cx,
+                );
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
                 assert!(!dialog.is_saving);
                 assert_eq!(dialog.save_error.as_deref(), Some(expected_err.as_str()));
@@ -4885,6 +4894,7 @@ mod tests {
                 viewer.controls.set_picker(true);
                 viewer.finish_optimize_save_pick::<&str>(
                     Err(futures::channel::oneshot::Canceled),
+                    SystemTime::now(),
                     source.clone(),
                     cx,
                 );
@@ -4903,6 +4913,7 @@ mod tests {
                 viewer.optimize_dialog().unwrap().1.is_saving = true;
                 viewer.finish_optimize_save_pick::<&str>(
                     Ok(Ok(Some(stale_dest.clone()))),
+                    SystemTime::now(),
                     source.clone(),
                     cx,
                 );
@@ -4922,6 +4933,7 @@ mod tests {
                 viewer.controls.set_picker(true);
                 viewer.finish_optimize_save_pick::<&str>(
                     Ok(Ok(Some(dest.clone()))),
+                    SystemTime::now(),
                     source.clone(),
                     cx,
                 );
@@ -4941,6 +4953,7 @@ mod tests {
                 viewer.controls.set_picker(true);
                 viewer.finish_optimize_save_pick(
                     Ok(Err("late portal failure")),
+                    SystemTime::now(),
                     source.clone(),
                     cx,
                 );
