@@ -906,6 +906,96 @@ fn a_quit_stays_until_a_kept_version_is_written_down(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// An original recovered at startup goes through the tracked local note path: a Quit waits for
+/// its local receipt without queuing behind the reader's folder, holds if the profile disk refuses,
+/// and retries on the next Quit.
+#[gpui::test]
+fn a_quit_waits_for_a_kept_version_recovered_at_startup(cx: &mut TestAppContext) {
+    use crate::store::{fsio, kept_notices, manifest, publication};
+    let root = crate::store::testing::scratch("startup-kept-note-waits");
+    let root = fsio::resolve_destination(&root).unwrap();
+    let disk = Disk::open(&root, cx);
+    let profile = root.join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    let pdf = root.join("Book.pdf");
+    std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+
+    // First session creates a store directory and workspace checkpoint for Book.pdf.
+    cx.update(|cx| {
+        cx.global_mut::<Session>().profile = Some(profile.clone());
+        let seed = disk.seed("Book.pdf", Some(written("Before crash")), cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    end(cx);
+
+    // Simulate an interrupted publish whose displaced original is brought back at the next start.
+    let displaced = publication::displaced_path(&pdf);
+    std::fs::write(&displaced, b"%PDF-1.4 externally modified before crash\n").unwrap();
+    let docs_dir = disk.store.root().join(manifest::DOCUMENTS_DIR);
+    let doc_dir = std::fs::read_dir(&docs_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let manifest_path = doc_dir.join(manifest::MANIFEST_NAME);
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    record["pendingPublish"] = serde_json::json!({
+        "destination": pdf.to_string_lossy(),
+        "witness": "size:999",
+    });
+    std::fs::write(&manifest_path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+
+    // Block the profile's kept-notices file so the initial local receipt fails.
+    let list = kept_notices::path(&profile);
+    std::fs::create_dir_all(&list).unwrap();
+    let _readers = cx.update(|cx| {
+        cx.global_mut::<Session>().orderly_end = false;
+        cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE)
+    });
+
+    // Start the session: claim_with recovers the displaced original and surfaces the kept notice.
+    let options = disk.options.clone();
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    disk.settle(cx);
+    assert_eq!(cx.read(|cx| workspaces(cx).len()), 1);
+
+    // Quit must hold while the profile disk refuses to store the startup kept-original notice.
+    cx.update(quit);
+    disk.settle(cx);
+    assert_eq!(
+        cx.read(|cx| workspaces(cx).len()),
+        1,
+        "quit must wait for and hold on an unwritten startup kept-original notice"
+    );
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts().read(cx);
+        assert!(toasts.item_for_test("quit-preservation-held").is_some());
+    });
+
+    // Make the profile writable: the next Quit retries the local receipt and completes.
+    std::fs::remove_dir(&list).unwrap();
+    cx.update(quit);
+    disk.settle(cx);
+    assert!(
+        cx.read(|cx| workspaces(cx).is_empty()),
+        "quit must complete once the local receipt is written"
+    );
+    let written_list = std::fs::read_to_string(&list).unwrap();
+    assert!(
+        written_list.contains("Book (original).pdf"),
+        "startup kept-original notice must be persisted locally: {written_list}"
+    );
+
+    cx.update(cancel_quit);
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// #3235: a picture that is still being placed comes back where it was, and a cancelled one does not.
 #[gpui::test]
 fn a_picture_being_placed_comes_back_where_it_was(cx: &mut TestAppContext) {

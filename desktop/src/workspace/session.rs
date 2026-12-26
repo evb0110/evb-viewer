@@ -3529,22 +3529,10 @@ pub async fn start(
         || !unchecked_copies.is_empty()
         || !unproved.is_empty()
     {
-        if let Some(profile) = cx.update(|cx| profile(cx)) {
-            for notice in &kept_originals {
-                let (profile, notice) = (profile.clone(), notice.clone());
-                let file = notice.original.clone();
-                let remember = move || {
-                    if let Err(error) = crate::store::kept_notices::remember(&profile, &notice) {
-                        stderr_line!(
-                            "evb-viewer-next: could not persist kept-original notice for {}: {error}",
-                            notice.original.display()
-                        );
-                    }
-                };
-                files::run_detached(file, cx.background_executor(), remember);
-            }
-        }
         let shown = cx.update(|cx| {
+            for notice in &kept_originals {
+                write_kept_note(notice.clone(), cx);
+            }
             front(cx).is_some_and(|handle| {
                 handle
                     .update(cx, |workspace, _, cx| {
