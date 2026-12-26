@@ -151,7 +151,7 @@ fn the_button_says_what_it_cleans(cx: &mut TestAppContext) {
     let scope = |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).scan_scope(cx));
     let select = |cx: &mut VisualTestContext, pages: &[u32]| {
         let pages = pages.iter().copied().collect();
-        cx.update(|_, cx| view.update(cx, |viewer, _| viewer.scan.selected = pages));
+        cx.update(|_, cx| view.update(cx, |viewer, _| viewer.scan.selected.replace(pages)));
         draw(cx);
     };
     let whole = foot::Scope {
@@ -1336,7 +1336,7 @@ fn scan_one_row_screenshots() {
             );
             fill_rect(&mut img, page_l, margin_y + h / 11, text_w, 1, faint);
             // Chapter bar on page 1 left
-            let start_row = if side == 0 && seed % 3 == 0 {
+            let start_row = if side == 0 && seed.is_multiple_of(3) {
                 fill_rect(
                     &mut img,
                     page_l,
@@ -1355,7 +1355,7 @@ fn scan_one_row_screenshots() {
                     break;
                 }
                 let para_break = (row + seed + side * 3) % 7 == 6;
-                let indent = if (row + seed + side * 3) % 7 == 0 {
+                let indent = if (row + seed + side * 3).is_multiple_of(7) {
                     text_w / 12
                 } else {
                     0
@@ -1363,7 +1363,7 @@ fn scan_one_row_screenshots() {
                 let rw = if para_break {
                     (text_w * 5) / 8
                 } else {
-                    let jitter = ((row * 17 + seed * 13 + side * 7) % 9) as u32;
+                    let jitter = (row * 17 + seed * 13 + side * 7) % 9;
                     text_w.saturating_sub(indent + (text_w * jitter) / 90)
                 };
                 fill_rect(&mut img, page_l + indent, y, rw, line_h, ink);
@@ -1409,7 +1409,7 @@ fn scan_one_row_screenshots() {
             rule,
         );
         fill_rect(&mut img, pad_x, pad_y - h / 48, text_w, 1, rule);
-        let start_row = if side == 0 && seed % 3 == 0 {
+        let start_row = if side == 0 && seed.is_multiple_of(3) {
             fill_rect(
                 &mut img,
                 pad_x,
@@ -1428,7 +1428,7 @@ fn scan_one_row_screenshots() {
                 break;
             }
             let para_break = (row + seed + side * 3) % 7 == 6;
-            let indent = if (row + seed + side * 3) % 7 == 0 {
+            let indent = if (row + seed + side * 3).is_multiple_of(7) {
                 text_w / 12
             } else {
                 0
@@ -1436,7 +1436,7 @@ fn scan_one_row_screenshots() {
             let rw = if para_break {
                 (text_w * 5) / 8
             } else {
-                let jitter = ((row * 17 + seed * 13 + side * 7) % 9) as u32;
+                let jitter = (row * 17 + seed * 13 + side * 7) % 9;
                 text_w.saturating_sub(indent + (text_w * jitter) / 90)
             };
             fill_rect(&mut img, pad_x + indent, y, rw, line_h, ink);
@@ -1993,4 +1993,231 @@ fn scan_one_row_screenshots() {
     }
 
     let _ = std::fs::remove_dir_all(tmp_dir);
+}
+
+#[gpui::test]
+fn top_row_caches_text_shaping_across_frames_and_resizes(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("foot-shape-cache", 12, cx);
+    let shape_calls =
+        |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).scan.toolbar_cache.shape_calls());
+    let initial = shape_calls(cx);
+    assert_eq!(initial, 6, "first frame shapes the six top-row labels once");
+
+    // Repeated frames, Original <-> Cleaned switches, and single-page navigation must not re-shape.
+    for page in 1..=6 {
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.scan_page_to(page, cx);
+                v.scan.preview_view_mode = if page % 2 == 0 {
+                    PreviewViewMode::Cleaned
+                } else {
+                    PreviewViewMode::Original
+                };
+                cx.notify();
+            });
+        });
+        draw(cx);
+    }
+    assert_eq!(
+        shape_calls(cx),
+        initial,
+        "repeated frames and paging must reuse cached text widths"
+    );
+
+    // Resizing the window across wide, medium, and narrow widths must not call shape_line again,
+    // while still dropping and restoring the middle status and title accurately.
+    for width in [960., 760., 560., 1280.] {
+        cx.simulate_resize(gpui::size(px(width), px(760.)));
+        draw(cx);
+    }
+    assert_eq!(
+        shape_calls(cx),
+        initial,
+        "window resizes must reuse cached text widths without calling shape_line"
+    );
+
+    // Changing to a multi-page selection shapes ONLY the new primary button label (+1, not +6).
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scan.selected.replace(BTreeSet::from([2, 3, 5]));
+            cx.notify();
+        });
+    });
+    draw(cx);
+    let after_scope = shape_calls(cx);
+    assert_eq!(
+        after_scope,
+        initial + 1,
+        "scope change must re-shape only the primary button label"
+    );
+    draw(cx);
+    assert_eq!(shape_calls(cx), after_scope);
+
+    // Switching language invalidates and shapes once for the new locale, then caches again.
+    cx.update(|window, cx| {
+        cx.global_mut::<Settings>().active.strings =
+            crate::shell::catalog::Strings::new(crate::shell::catalog::language("de"));
+        window.refresh();
+    });
+    draw(cx);
+    let after_lang = shape_calls(cx);
+    assert_eq!(after_lang, after_scope + 6);
+    for _ in 0..4 {
+        draw(cx);
+    }
+    assert_eq!(
+        shape_calls(cx),
+        after_lang,
+        "subsequent frames in the new language must not re-shape"
+    );
+
+    // Switching UI scale invalidates once, then caches again.
+    cx.update(|window, cx| {
+        cx.global_mut::<Settings>()
+            .active
+            .set_scale_override_for_test(Some(1.25));
+        window.refresh();
+    });
+    draw(cx);
+    let after_scale = shape_calls(cx);
+    assert_eq!(after_scale, after_lang + 6);
+    draw(cx);
+    assert_eq!(shape_calls(cx), after_scale);
+    cx.update(|_, cx| {
+        cx.global_mut::<Settings>()
+            .active
+            .set_scale_override_for_test(None);
+    });
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn top_row_does_not_walk_pages_on_repeated_frames_or_single_page_navigation(
+    cx: &mut TestAppContext,
+) {
+    let total_pages: usize = 500;
+    let (dir, view, cx) = open("foot-walk-cache", total_pages, cx);
+
+    // Settle detection with 250 spreads (500 outputs) + 250 singles (250 outputs) = 750 pages,
+    // and 2 low-confidence pages worth a look.
+    cx.update(|_, cx| {
+        let shared = view.read(cx).shared().unwrap().clone();
+        shared.update(cx, |doc, cx| {
+            let generation = doc.generation;
+            let basis = Basis {
+                input: dir.join("walk.pdf"),
+                generation,
+                file_revision: None,
+                copy_of: None,
+            };
+            let detection = doc.scan.options.detection_signature();
+            let pages: Vec<PageRecord> = (1..=total_pages as u32)
+                .map(|page| {
+                    let mut rec = record(page, matches!(page, 10 | 20));
+                    rec.layout = if page % 2 == 1 {
+                        Layout::Spread
+                    } else {
+                        Layout::Single
+                    };
+                    rec
+                })
+                .collect();
+            let serial = doc.scan.begin(basis.clone(), total_pages as u32).serial;
+            assert!(
+                doc.scan
+                    .settle(serial, Ok(Records::for_test(&dir, basis, detection, pages)))
+            );
+            cx.notify();
+        });
+    });
+    draw(cx);
+
+    let counts = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let cache = &view.read(cx).scan.toolbar_cache;
+            (cache.doc_summary_walks, cache.scope_walks)
+        })
+    };
+    let (walks_after_settle, scope_walks_after_settle) = counts(cx);
+    assert_eq!(scope_walks_after_settle, 0);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).scan_exact_output_counts(cx)),
+        Some((500, 750))
+    );
+
+    // Ten repeated frames with paging, Original <-> Cleaned toggles, zone toggles, and resizes
+    // must trigger ZERO document page walks and ZERO scope walks.
+    for step in 0..10u32 {
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.scan_page_to(step + 1, cx);
+                v.scan.preview_view_mode = if step % 2 == 0 {
+                    PreviewViewMode::Cleaned
+                } else {
+                    PreviewViewMode::Original
+                };
+                cx.notify();
+            });
+        });
+        cx.simulate_resize(gpui::size(px(1100. + (step as f32) * 15.), px(780.)));
+        draw(cx);
+    }
+    assert_eq!(
+        counts(cx),
+        (walks_after_settle, 0),
+        "repeated frames, paging, and resizes must not walk all pages again"
+    );
+
+    // Multi-selecting a subset walks ONLY the selected pages once and leaves doc_summary intact.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scan.selected.replace(BTreeSet::from([3, 4, 5]));
+            cx.notify();
+        });
+    });
+    draw(cx);
+    assert_eq!(counts(cx), (walks_after_settle, 1));
+    for _ in 0..5 {
+        draw(cx);
+    }
+    assert_eq!(
+        counts(cx),
+        (walks_after_settle, 1),
+        "repeated frames with multi-selection must not re-walk selected pages"
+    );
+
+    // Editing an option invalidates doc_summary once and updates exact counts immediately.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scan_edit(|o| o.edit_page(1, |p| p.excluded = true), cx);
+        });
+    });
+    draw(cx);
+    let (walks_after_edit, scope_after_edit) = counts(cx);
+    assert_eq!(walks_after_edit, walks_after_settle + 1);
+    assert_eq!(scope_after_edit, 2);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).scan_exact_output_counts(cx)),
+        Some((499, 748))
+    );
+    for _ in 0..5 {
+        draw(cx);
+    }
+    assert_eq!(counts(cx), (walks_after_edit, scope_after_edit));
+
+    // Toggling skip_blank_pages invalidates once and hides exact count.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scan_edit(|o| o.skip_blank_pages = true, cx);
+        });
+    });
+    draw(cx);
+    assert_eq!(counts(cx).0, walks_after_edit + 1);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).scan_exact_output_counts(cx)),
+        None
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
 }

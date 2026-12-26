@@ -686,15 +686,19 @@ pub(super) fn detail_tile_geometry(
 
 impl Viewer {
     /// Whether the stage shows the source page: chosen, held for comparison, or all there is.
-    pub(super) fn scan_showing_original(&self, options: &Options) -> bool {
+    pub(super) fn scan_showing_original_with(&self, preserve_original_quality: bool) -> bool {
         if let Some(drag) = &self.scan.cutter_drag {
             return drag.original;
         }
         self.scan.drag.is_some()
             || self.scan.zone_drag.is_some()
-            || options.preserve_original_quality
+            || preserve_original_quality
             || self.scan.compare_original_held
             || self.scan.preview_view_mode == PreviewViewMode::Original
+    }
+
+    pub(super) fn scan_showing_original(&self, options: &Options) -> bool {
+        self.scan_showing_original_with(options.preserve_original_quality)
     }
 
     /// Whether matched-size paper dimensions have settled for `shown`: either `shown` was
@@ -724,8 +728,18 @@ impl Viewer {
         if !self.scan.auto_switch_to_cleaned {
             return false;
         }
-        let options = self.scan_options(cx);
-        if options.preserve_original_quality {
+        let (preserve_original_quality, match_page_size, current_generation) = self
+            .shared()
+            .map(|shared| {
+                let doc = shared.read(cx);
+                (
+                    doc.scan.options.preserve_original_quality,
+                    doc.scan.options.match_page_size,
+                    Some(doc.generation),
+                )
+            })
+            .unwrap_or((false, false, None));
+        if preserve_original_quality {
             return false;
         }
         if self.scan.preview_view_mode != PreviewViewMode::Original
@@ -735,14 +749,13 @@ impl Viewer {
             self.scan.auto_switch_to_cleaned = false;
             return false;
         }
-        let current_generation = self.shared().map(|shared| shared.read(cx).generation);
         if shown.key.page != self.scan.page || Some(shown.key.generation) != current_generation {
             return false;
         }
         if !shown.layout_known {
             return false;
         }
-        if options.match_page_size && !self.scan_matched_size_settled(shown, cx) {
+        if match_page_size && !self.scan_matched_size_settled(shown, cx) {
             return false;
         }
         self.scan.preview_view_mode = PreviewViewMode::Cleaned;

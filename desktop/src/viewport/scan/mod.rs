@@ -15,7 +15,7 @@ use super::Viewer;
 use crate::{
     ocr::session::fill,
     scan::{
-        job::{Layout, Summary},
+        job::Summary,
         settings::{
             Alignment, Half, LayoutMode, Options, OutputMode, PageLayout, PageOverride,
             PictureZoneLayer, Rect,
@@ -47,6 +47,85 @@ use controls::NARROW_SETTINGS_HEIGHT;
 use overlays::nudge_alignment;
 use preview::{NARROW_PREVIEW_HEIGHT, PREVIEW_ZOOM_FIT, step_preview_zoom};
 use rail::{PAGE_LIST_DEFAULT, PAGE_LIST_MAX, PAGE_LIST_MIN, ScanRail};
+
+/// Selected 1-based page set with a monotonic revision counter so the top toolbar can detect
+/// selection changes in O(1) without scanning the set on every frame.
+mod selection {
+    use std::{collections::BTreeSet, ops::Deref};
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub(super) struct SelectedPages {
+        pages: BTreeSet<u32>,
+        revision: u64,
+    }
+
+    impl SelectedPages {
+        pub(super) fn from_page(page: u32) -> Self {
+            Self {
+                pages: BTreeSet::from([page]),
+                revision: 1,
+            }
+        }
+
+        pub(super) fn revision(&self) -> u64 {
+            self.revision
+        }
+
+        pub(super) fn replace(&mut self, pages: BTreeSet<u32>) {
+            if self.pages != pages {
+                self.pages = pages;
+                self.revision = self.revision.wrapping_add(1);
+            }
+        }
+
+        pub(super) fn clear(&mut self) {
+            if !self.pages.is_empty() {
+                self.pages.clear();
+                self.revision = self.revision.wrapping_add(1);
+            }
+        }
+
+        pub(super) fn insert(&mut self, page: u32) -> bool {
+            let changed = self.pages.insert(page);
+            if changed {
+                self.revision = self.revision.wrapping_add(1);
+            }
+            changed
+        }
+
+        pub(super) fn remove(&mut self, page: &u32) -> bool {
+            let changed = self.pages.remove(page);
+            if changed {
+                self.revision = self.revision.wrapping_add(1);
+            }
+            changed
+        }
+
+        pub(super) fn retain(&mut self, f: impl FnMut(&u32) -> bool) {
+            let before = self.pages.len();
+            self.pages.retain(f);
+            if self.pages.len() != before {
+                self.revision = self.revision.wrapping_add(1);
+            }
+        }
+    }
+
+    impl Deref for SelectedPages {
+        type Target = BTreeSet<u32>;
+
+        fn deref(&self) -> &Self::Target {
+            &self.pages
+        }
+    }
+
+    impl PartialEq<BTreeSet<u32>> for SelectedPages {
+        fn eq(&self, other: &BTreeSet<u32>) -> bool {
+            self.pages == *other
+        }
+    }
+}
+
+use selection::SelectedPages;
 
 /// Under Stable's 40rem the settings go below the preview, beside an 8rem page
 /// column, and the two keep its 16rem and 12rem heights.
@@ -375,7 +454,7 @@ pub(super) struct Workspace {
     /// Settings-panel-private GPUI control entities owned by `controls.rs`.
     controls_ui: Option<controls::ScanControlsUi>,
     /// Selected 1-based page numbers for multi-page bulk editing (PR-S06).
-    selected: BTreeSet<u32>,
+    selected: SelectedPages,
     /// Anchor page for Shift+click range selection.
     anchor: Option<u32>,
     /// Active scope for per-page controls.
@@ -424,6 +503,8 @@ pub(super) struct Workspace {
     refused: Option<&'static str>,
     /// Virtualized thumbnail page rail state (PR-S14).
     pub(in crate::viewport) rail: ScanRail,
+    /// Per-width/language/font text shaping and page-walk summary caches for the single top row.
+    toolbar_cache: foot::ToolbarCache,
 }
 
 impl Default for Workspace {
@@ -447,7 +528,7 @@ impl Default for Workspace {
             technical_details_open: false,
             preview_ui: preview::PreviewUiState::default(),
             controls_ui: None,
-            selected: BTreeSet::new(),
+            selected: SelectedPages::default(),
             anchor: None,
             scope: EditScope::Page,
             preview: Kept::new(),
@@ -473,6 +554,7 @@ impl Default for Workspace {
             measured: None,
             refused: None,
             rail: ScanRail::default(),
+            toolbar_cache: foot::ToolbarCache::default(),
         }
     }
 }
@@ -593,6 +675,7 @@ impl Workspace {
         }
         self.raw_cache = LruCache::new();
         self.preview_cache = LruCache::new();
+        self.toolbar_cache.clear();
         self.clear_detail();
         freed
     }
@@ -681,7 +764,7 @@ impl Viewer {
             open: true,
             focus: Some(focus.clone()),
             page,
-            selected: BTreeSet::from([page]),
+            selected: SelectedPages::from_page(page),
             anchor: Some(page),
             ..Default::default()
         };
@@ -754,7 +837,7 @@ impl Viewer {
             open: true,
             focus: Some(focus),
             page,
-            selected: BTreeSet::from([page]),
+            selected: SelectedPages::from_page(page),
             anchor: Some(page),
             ..Default::default()
         };
@@ -943,7 +1026,7 @@ impl Viewer {
                     .filter(|&p| p >= 1 && p <= max_page)
                     .or(Some(next_page));
                 self.scan.page = next_page;
-                self.scan.selected = next_selected;
+                self.scan.selected.replace(next_selected);
                 self.scan.anchor = next_anchor;
                 if self.scan.scope == EditScope::Selected && self.scan.selected.len() < 2 {
                     self.scan.scope = EditScope::Page;
@@ -961,7 +1044,7 @@ impl Viewer {
             Err(_) => {
                 let next_page = self.scan.page.clamp(1, max_page);
                 self.scan.page = next_page;
-                self.scan.selected = BTreeSet::from([next_page]);
+                self.scan.selected.replace(BTreeSet::from([next_page]));
                 self.scan.anchor = Some(next_page);
                 self.scan.scope = EditScope::Page;
             }
@@ -1128,43 +1211,16 @@ impl Viewer {
     /// Single owner for the exact `(input_scans, output_pages)` count.
     /// Returns `None` whenever any included page's layout is not yet known or
     /// `skip_blank_pages` is on, so Scan Cleanup never displays a guessed number.
+    #[cfg(test)]
     pub(super) fn scan_exact_output_counts(&self, cx: &App) -> Option<(u32, u32)> {
         let shared = self.shared()?;
         let document = shared.read(cx);
-        let options = &document.scan.options;
-        if options.skip_blank_pages {
-            return None;
-        }
-        let total = self.scan_page_count();
-        if total == 0 {
-            return None;
-        }
         let records = document.scan.current(document.generation);
-        let mut input_pages: u32 = 0;
-        let mut output_pages: u32 = 0;
-        for page in 1..=total {
-            let own = options.page(page);
-            if own.excluded {
-                continue;
-            }
-            let delta = match own.layout_override {
-                PageLayout::Single | PageLayout::KeepLeft | PageLayout::KeepRight => 1,
-                PageLayout::Spread => 2,
-                PageLayout::Auto => match options.layout_mode {
-                    LayoutMode::ForceSingle => 1,
-                    LayoutMode::ForceTwoPage => 2,
-                    LayoutMode::Auto => {
-                        match records.and_then(|r| r.page(page)).map(|p| p.layout)? {
-                            Layout::Spread => 2,
-                            Layout::Single | Layout::Offcut => 1,
-                        }
-                    }
-                },
-            };
-            input_pages += 1;
-            output_pages += delta;
-        }
-        (input_pages > 0).then_some((input_pages, output_pages))
+        foot::exact_output_counts_for(
+            self.scan_page_count(),
+            &document.scan.options,
+            records.map(Arc::as_ref),
+        )
     }
 
     /// Whether the workspace has room for one column beside the page list only.
@@ -2875,7 +2931,7 @@ mod tests {
                 viewer.scan.rail.needs_review_only = true;
                 viewer.scan.page = 2;
                 viewer.scan.anchor = Some(1);
-                viewer.scan.selected = BTreeSet::from([2]);
+                viewer.scan.selected.replace(BTreeSet::from([2]));
 
                 let (displayed, _) = viewer.scan_rail_displayed(cx);
                 assert_eq!(displayed, vec![2, 4]);
@@ -4525,7 +4581,7 @@ mod tests {
                 viewer.pane = size(px(900.), px(900.));
                 viewer.scan.page_list_width = 128.0;
                 viewer.scan.page = 1;
-                viewer.scan.selected = BTreeSet::from([1, 2]);
+                viewer.scan.selected.replace(BTreeSet::from([1, 2]));
                 cx.notify();
             });
             window.draw(cx).clear(cx);
