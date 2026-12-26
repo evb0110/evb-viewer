@@ -27,15 +27,11 @@ pub struct AgentTab {
     pub failed: bool,
     pub dirty: bool,
     pub saving: bool,
-    /// Counts the Saves that left out recovered metadata: the document stays `dirty` after those.
-    pub partial_saves: u64,
     pub current_page: Option<u64>,
     pub page_count: Option<u64>,
     pub page_labels: Option<crate::page_labels::PageLabels>,
     /// The shared document's key: a replaced document has another.
     pub instance: Option<u64>,
-    /// Changes with every edit, undo, Save or reopen of the document.
-    pub revision: Option<String>,
     /// What the document says (`PilotEdit::content`): a Save leaves it alone, the user's edits do not.
     pub content: Option<String>,
     /// The view is reading new bytes of the same document, as after a Save.
@@ -53,12 +49,34 @@ pub struct Wait {
     pub timeout: Duration,
 }
 
-/// `answer` of a Save that was written without the recovered metadata, so its caller neither takes the
+/// The answer of a Save that was written without the recovered metadata, so its caller neither takes the
 /// Save for failed nor repeats it.
-pub fn saved_in_part(mut answer: Value) -> Value {
-    answer["pendingChangesAfterSave"] = true.into();
-    answer["recoveredChangesNotWritten"] = true.into();
-    answer["message"] = "The Save was written, except for recovered changes to bookmarks, page labels or the opening page: this PDF could not be read fully. EVB Viewer keeps these changes and tries them again on the next start. Do not repeat the Save.".into();
+pub(super) fn saved_in_part() -> Value {
+    json!({
+        "pendingChangesAfterSave": true,
+        "recoveredChangesNotWritten": true,
+        "message": "The Save was written, except for recovered changes to bookmarks, page labels or the opening page: this PDF could not be read fully. EVB Viewer keeps these changes and tries them again on the next start. Do not repeat the Save.",
+    })
+}
+
+/// The answer of a Save that was written while the document was edited on.
+pub(super) fn saved_with_later_changes() -> Value {
+    json!({
+        "pendingChangesAfterSave": true,
+        "message": "The Save was written. The document was changed after the Save began, and these later changes are not in the file yet.",
+    })
+}
+
+/// The answer of a Save of a document its file has all of.
+pub fn nothing_to_save() -> Value {
+    json!({"saved": false, "reason": "There are no pending edits to save."})
+}
+
+/// `answer` with what the end of the action says over it.
+pub fn completed(mut answer: Value, end: Value) -> Value {
+    if let (Value::Object(answer), Value::Object(end)) = (&mut answer, end) {
+        answer.extend(end);
+    }
     answer
 }
 
@@ -119,14 +137,22 @@ impl PageReceipt {
     }
 
     /// The document took the operation as `change`.
-    pub(super) fn committed(self, change: Committed) {
+    pub(super) fn committed(mut self, change: Committed) {
         let _ = self.commit.set(change);
-        self.written();
+        self.answer.send(Ok(self.payload.take()));
     }
 
-    /// The operation did what it was asked and left the document alone.
-    pub(super) fn written(mut self) {
-        self.answer.send(Ok(self.payload.take()));
+    /// An extraction ended. It leaves the document alone.
+    pub(super) fn extracted<T>(mut self, written: &Result<T, crate::engine::Error>) {
+        let unknown = Some(crate::engine::UserReason::PublicationUncertain);
+        match written {
+            Ok(_) => self.answer.send(Ok(self.payload.take())),
+            Err(error) if error.user_reason == unknown => self.answer.send(Err(format!(
+                "Result unknown. {} Check the new file before retrying.",
+                error.message
+            ))),
+            Err(_) => {}
+        }
     }
 }
 
@@ -200,9 +226,6 @@ impl Viewer {
     pub fn agent_tab(&self, cx: &App) -> AgentTab {
         let shared = self.shared().map(|s| s.read(cx));
         let document = self.document.as_ref();
-        let generation = document
-            .and_then(|d| d.edits.as_ref())
-            .map_or(0, |e| e.generation());
         let path = shared.map(|s| s.destination());
         AgentTab {
             file_name: Some(self.shown_title(cx)).filter(|t| !t.is_empty()),
@@ -212,7 +235,6 @@ impl Viewer {
             failed: matches!(self.status, Status::Failed(_)),
             dirty: self.unsaved(cx),
             saving: shared.is_some_and(|s| s.saving),
-            partial_saves: shared.map_or(0, |s| s.partial_saves()),
             current_page: document.map(|_| self.page as u64),
             page_count: document.map(|_| self.pages().len() as u64),
             page_labels: document.map(|d| {
@@ -220,7 +242,6 @@ impl Viewer {
                 d.labels.clone().with_dirty(dirty)
             }),
             instance: shared.map(|s| s.key),
-            revision: document.map(|d| format!("{}#{generation}", d.revision)),
             content: shared.map(|s| s.edits.as_ref().map_or(0, PilotEdit::content).to_string()),
             reopening: self.reopening(),
             read: document
@@ -263,13 +284,16 @@ impl Viewer {
                 .is_some_and(|shared| shared.read(cx).asks_before_save(false, cx))
     }
 
-    /// The Save command, as the toolbar runs it. Its outcome shows in
-    /// `agent_tab`: `saving` while it runs, a new `revision` when it lands.
-    pub fn agent_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The Save command, as the toolbar runs it, and the wait for how it ends.
+    pub fn agent_save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Wait {
+        let (receipt, wait) = super::editor::SaveReceipt::new(
+            "The Save did not complete; re-read the document before reporting it saved.",
+        );
         self.commit_inline_editors(window, cx);
         if self.finish_image(true, cx) {
-            self.save(cx);
+            self.save_with_receipt(Some(receipt), cx);
         }
+        wait
     }
 
     /// Subscribes to the document's shared search index at the revision this view shows.

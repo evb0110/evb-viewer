@@ -1491,7 +1491,7 @@ fn project_status(
                     kind: StatusKind::Downloading { percent: clamped },
                     announcement: Some(label.clone()),
                     label,
-                    percent_label: Some(format!("{clamped}%")),
+                    percent_label: Some(strings.format_percent(i64::from(clamped))),
                     tooltip,
                     icon: "ph:circle-notch",
                     tone: StatusTone::Muted,
@@ -4129,6 +4129,33 @@ mod tests {
                 project_status(&state, Origin::Manual, false, false, &strings).unwrap();
             assert_eq!(restarting.kind, StatusKind::Restarting);
             assert_eq!(restarting.action, None);
+        }
+    }
+
+    #[test]
+    fn project_status_downloading_percent_label_uses_locale_percent_formatting() {
+        let state = StateSummary::Downloading {
+            version: "0.1.638".into(),
+            percent: 78,
+        };
+        for (code, expected) in [
+            ("en", "78%"),
+            ("de", "78\u{a0}%"),
+            ("es", "78\u{a0}%"),
+            ("fr", "78\u{a0}%"),
+            ("it", "78%"),
+            ("nl", "78%"),
+            ("pt", "78%"),
+            ("pt-BR", "78%"),
+            ("ru", "78\u{a0}%"),
+        ] {
+            let strings = Strings::new(crate::shell::catalog::language(code));
+            let dl = project_status(&state, Origin::Manual, false, true, &strings).unwrap();
+            assert_eq!(
+                dl.percent_label.as_deref(),
+                Some(expected),
+                "{code} downloading percent label"
+            );
         }
     }
 

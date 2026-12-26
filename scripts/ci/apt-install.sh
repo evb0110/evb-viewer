@@ -133,15 +133,27 @@ rewrite_ubuntu_sources() {
     done
 }
 
+# Mirrors in the order apt tries them; empty when a snapshot is used.
+mirror_order=()
+mirror_list="$apt_etc_dir/apt-mirrors.txt"
+
+write_mirror_list() {
+    local mirror priority=0
+    for mirror in "${mirror_order[@]}"; do
+        priority=$((priority + 1))
+        printf '%s\tpriority:%s\n' "$mirror" "$priority"
+    done | as_root tee "$mirror_list" >/dev/null
+}
+
 configure_apt_mirrors() {
-    local mirror_list="$apt_etc_dir/apt-mirrors.txt"
     local probe_timeout_seconds=5
-    local source_pattern codename outcomes index mirror outcome elapsed priority
-    local -a candidates timed stalled ordered
+    local source_pattern arch codename outcomes index mirror outcome elapsed
+    local -a candidates timed stalled
 
     normalize_snapshot_url
 
-    case "$(dpkg --print-architecture)" in
+    arch=$(dpkg --print-architecture)
+    case "$arch" in
         amd64)
             source_pattern='(azure\.)?(archive|security)\.ubuntu\.com/ubuntu'
             candidates=(
@@ -178,11 +190,13 @@ CONF
     codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release 2>/dev/null || true)
     outcomes=$(mktemp -d)
 
+    # Time a package index of about 2 MB: a mirror can answer first and still
+    # load too slowly for `apt-get update` to finish.
     probe_mirror() {
         local candidate="$1" result_file="$2" started
         started=$(date +%s%N)
         if ! timeout $((probe_timeout_seconds + 3)) /usr/lib/apt/apt-helper download-file \
-            "${candidate}dists/${codename}/InRelease" "$result_file.InRelease" \
+            "${candidate}dists/${codename}/main/binary-${arch}/Packages.gz" "$result_file.Packages.gz" \
             -o Acquire::http::Timeout="$probe_timeout_seconds" \
             -o Acquire::Retries=0 \
             -o Acquire::ForceIPv4=true >/dev/null 2>&1; then
@@ -206,7 +220,7 @@ CONF
         outcome=$(cat "$outcomes/$index")
         if [ "$outcome" = stalled ]; then
             stalled+=("$mirror")
-            echo "apt mirror $mirror is not answering; keeping it as a fallback only" >&2
+            echo "apt mirror $mirror did not finish the speed probe; keeping it as a fallback only" >&2
         else
             timed+=("$outcome $mirror")
         fi
@@ -214,20 +228,16 @@ CONF
     done
     rm -rf "$outcomes"
 
-    ordered=()
+    mirror_order=()
     if [ "${#timed[@]}" -gt 0 ]; then
         while read -r elapsed mirror; do
-            ordered+=("$mirror")
-            echo "apt mirror $mirror answered probe in ${elapsed} ms" >&2
+            mirror_order+=("$mirror")
+            echo "apt mirror $mirror finished the speed probe in ${elapsed} ms" >&2
         done < <(printf '%s\n' "${timed[@]}" | sort -n)
     fi
-    ordered+=("${stalled[@]}")
+    mirror_order+=("${stalled[@]}")
 
-    priority=0
-    for mirror in "${ordered[@]}"; do
-        priority=$((priority + 1))
-        printf '%s\tpriority:%s\n' "$mirror" "$priority"
-    done | as_root tee "$mirror_list" >/dev/null
+    write_mirror_list
 
     as_root mkdir -p "$apt_etc_dir/apt.conf.d"
     as_root tee "$apt_etc_dir/apt.conf.d/80evb-mirror-failover" >/dev/null <<'CONF'
@@ -489,6 +499,11 @@ for attempt in 1 2; do
     fi
     if [ "$attempt" -lt 2 ]; then
         echo "apt install attempt ${attempt} failed; retrying" >&2
+        if [ "${#mirror_order[@]}" -gt 1 ]; then
+            # The probe can misjudge a mirror, so start the retry on the next one.
+            mirror_order=("${mirror_order[@]:1}" "${mirror_order[0]}")
+            write_mirror_list
+        fi
         sleep $((attempt * 15))
     fi
 done
