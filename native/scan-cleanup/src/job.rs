@@ -14,7 +14,10 @@ use crate::protocol::manifest_v3::{
 };
 use crate::{io::raster, CleanupOptions};
 use evb_native_support::{
-    bounded_io::deserialize_json_slice, job::Host, NativeError, NativeErrorCode,
+    batch::{decoded_batch_budget, run_ordered_stream, BatchOutput, BatchStep},
+    bounded_io::deserialize_json_slice,
+    job::Host,
+    NativeError, NativeErrorCode, NativeErrorEnvelope,
 };
 use scan_primitives::parallel::{prelude::*, ThreadPool, ThreadPoolBuilder};
 use scan_primitives::GrayImage;
@@ -55,11 +58,21 @@ impl<'a> Rasters<'a> {
         }
     }
 }
-pub fn analyze(
+/// Page workers run on other threads, so their errors must be `Send`. Keep
+/// each error's native code, such as `invalid-request` or `too-large`, which
+/// the engine envelope reads from the error type.
+pub fn sendable(error: Box<dyn std::error::Error>) -> NativeError {
+    let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
+    NativeError::new(code, message)
+}
+
+/// `raster` reads a page on this thread, `pixels` finishes it on the page's worker.
+pub fn analyze<R: Send>(
     host: &impl Host,
     pages: &[Page],
     canvas: Option<DocumentCanvas>,
-    mut raster: impl FnMut(&Page, bool) -> ResultJob<Vec<u8>>,
+    mut raster: impl FnMut(&Page, bool) -> ResultJob<R>,
+    pixels: impl Fn(R) -> ResultJob<Vec<u8>> + Sync + Send,
     mut progress: impl FnMut(usize) -> ResultJob<()>,
 ) -> ResultJob<Vec<Value>> {
     validate_document_canvas(canvas)?;
@@ -82,7 +95,9 @@ pub fn analyze(
     };
     let mut analyses = Vec::new();
     let mut completed = 0;
-    let mut pool = PagePool::default();
+    let cancel = host.cancel_flag();
+    let cancel_ref = cancel.as_deref().unwrap_or(&RUNNING);
+    let budget = decoded_batch_budget(host.memory_mb());
     loop {
         match next_analysis_step(&doc, &analyses)? {
             AnalysisStep::Finished(results) => {
@@ -92,22 +107,31 @@ pub fn analyze(
                     .collect()
             }
             AnalysisStep::Analyze(jobs) => {
-                let mut iter = jobs.into_iter().peekable();
-                while iter.peek().is_some() {
-                    let concurrency = host.workers().clamp(1, 8);
-                    let batch: Vec<_> = iter.by_ref().take(concurrency).collect();
-                    enum Prepared {
-                        Ready(Option<Box<PageResultMetadata>>),
-                        Classify {
-                            key: String,
-                            page_index: usize,
-                            alternate: bool,
-                            document_prior: Option<crate::split::DocumentPrior>,
-                            input: Vec<u8>,
-                        },
-                    }
-                    let mut prepared = Vec::with_capacity(batch.len());
-                    for job in &batch {
+                struct ClassifyWork<R> {
+                    job: AnalysisJob,
+                    key: String,
+                    page_index: usize,
+                    alternate: bool,
+                    input: R,
+                }
+                struct ReadyItem {
+                    job: AnalysisJob,
+                    metadata: Option<Box<PageResultMetadata>>,
+                }
+                struct WorkedItem {
+                    job: AnalysisJob,
+                    checkpoint_key: Option<String>,
+                    metadata: Option<Box<PageResultMetadata>>,
+                }
+                run_ordered_stream(
+                    jobs,
+                    || host.workers(),
+                    budget,
+                    cancel.as_deref(),
+                    |job| -> ResultJob<BatchStep<ClassifyWork<R>, ReadyItem>> {
+                        if cancel_ref.load(std::sync::atomic::Ordering::Relaxed) {
+                            return Err(crate::engine::cancellation_error().into());
+                        }
                         let page = &pages[job.index];
                         let alternate = job.view == AnalysisView::Alternate;
                         let options = if alternate {
@@ -131,71 +155,106 @@ pub fn analyze(
                             let (mut m, candidate): (PageResultMetadata, ReconciliationCandidate) =
                                 serde_json::from_slice(&bytes)?;
                             candidate.restore(&mut m)?;
-                            prepared.push(Prepared::Ready(Some(Box::new(m))));
+                            Ok(BatchStep::Ready(ReadyItem {
+                                job,
+                                metadata: Some(Box::new(m)),
+                            }))
                         } else {
                             match raster(page, alternate) {
-                                Ok(input) => prepared.push(Prepared::Classify {
-                                    key,
-                                    page_index: job.index,
-                                    alternate,
-                                    document_prior: job.document_prior,
-                                    input,
-                                }),
-                                Err(_) if alternate => prepared.push(Prepared::Ready(None)),
-                                Err(error) => return Err(error),
+                                Ok(input) => {
+                                    let scale = options.dpi / 72.0;
+                                    let unit = page.geometry.user_unit.unwrap_or(1.0);
+                                    let w = (page.geometry.width_points * unit * scale)
+                                        .round()
+                                        .max(1.0)
+                                        as u64;
+                                    let h = (page.geometry.height_points * unit * scale)
+                                        .round()
+                                        .max(1.0)
+                                        as u64;
+                                    let weight =
+                                        w.saturating_mul(h).saturating_mul(8).max(16 * 1024 * 1024);
+                                    Ok(BatchStep::Work {
+                                        input: ClassifyWork {
+                                            job,
+                                            key,
+                                            page_index: job.index,
+                                            alternate,
+                                            input,
+                                        },
+                                        weight,
+                                    })
+                                }
+                                Err(_) if alternate => Ok(BatchStep::Ready(ReadyItem {
+                                    job,
+                                    metadata: None,
+                                })),
+                                Err(error) => Err(error),
                             }
                         }
-                    }
-                    let classify_one = |item: Prepared| -> Result<
-                        (Option<String>, Option<PageResultMetadata>),
-                        String,
-                    > {
-                        match item {
-                            Prepared::Ready(m) => Ok((None, m.map(|m| *m))),
-                            Prepared::Classify {
-                                key,
-                                page_index,
-                                alternate,
-                                document_prior,
-                                input,
-                            } => {
-                                let page = &pages[page_index];
-                                let options = if alternate {
-                                    &page
-                                        .alternate
-                                        .as_ref()
-                                        .ok_or_else(|| "Missing alternate view".to_string())?
-                                        .options
-                                } else {
-                                    &page.options
-                                };
-                                let rasters = Rasters {
-                                    input: &input,
-                                    analysis: None,
-                                    mask: None,
-                                    background: None,
-                                };
-                                let (m, _) = classify_page(
-                                    &rasters.source(page.index),
-                                    options,
-                                    page.index,
-                                    CanvasScope::Document,
-                                    document_prior,
-                                    true,
-                                    true,
-                                    &RUNNING,
-                                )
-                                .map_err(|e| e.to_string())?;
-                                Ok((Some(key), Some(m)))
-                            }
+                    },
+                    |work, _| -> Result<WorkedItem, NativeError> {
+                        if cancel_ref.load(std::sync::atomic::Ordering::Relaxed) {
+                            return Err(crate::engine::cancellation_error());
                         }
-                    };
-                    let single_worker = concurrency == 1
-                        && matches!(prepared.first(), Some(Prepared::Classify { .. }));
-                    let results = pool.map(prepared, single_worker, classify_one)?;
-                    for (job, outcome) in batch.into_iter().zip(results) {
-                        let (checkpoint_key, metadata) = outcome?;
-                        if let (Some(key), Some(m)) = (checkpoint_key, metadata.as_ref()) {
+                        let input = match pixels(work.input) {
+                            Ok(input) => input,
+                            Err(_) if work.alternate => {
+                                return Ok(WorkedItem {
+                                    job: work.job,
+                                    checkpoint_key: None,
+                                    metadata: None,
+                                });
+                            }
+                            Err(error) => return Err(sendable(error)),
+                        };
+                        let page = &pages[work.page_index];
+                        let options = if work.alternate {
+                            &page
+                                .alternate
+                                .as_ref()
+                                .ok_or_else(|| {
+                                    NativeError::new(
+                                        NativeErrorCode::NativeFailure,
+                                        "Missing alternate view",
+                                    )
+                                })?
+                                .options
+                        } else {
+                            &page.options
+                        };
+                        let rasters = Rasters {
+                            input: &input,
+                            analysis: None,
+                            mask: None,
+                            background: None,
+                        };
+                        let (m, _) = classify_page(
+                            &rasters.source(page.index),
+                            options,
+                            page.index,
+                            CanvasScope::Document,
+                            work.job.document_prior,
+                            true,
+                            true,
+                            cancel_ref,
+                        )
+                        .map_err(sendable)?;
+                        Ok(WorkedItem {
+                            job: work.job,
+                            checkpoint_key: Some(work.key),
+                            metadata: Some(Box::new(m)),
+                        })
+                    },
+                    |_| 64 * 1024,
+                    |outcome| -> ResultJob<()> {
+                        let (job, checkpoint_key, metadata) = match outcome {
+                            BatchOutput::Ready(item) => (item.job, None, item.metadata),
+                            BatchOutput::Worked(item) => {
+                                (item.job, item.checkpoint_key, item.metadata)
+                            }
+                        };
+                        if let (Some(key), Some(m)) = (checkpoint_key, metadata.as_deref()) {
                             host.checkpoint(
                                 &key,
                                 &serde_json::to_vec(&(m, ReconciliationCandidate::of(m)))?,
@@ -203,13 +262,17 @@ pub fn analyze(
                         }
                         let alternate = job.view == AnalysisView::Alternate;
                         let rerun = job.rerun;
-                        analyses.push(PageAnalysis { job, metadata });
+                        analyses.push(PageAnalysis {
+                            job,
+                            metadata: metadata.map(|m| *m),
+                        });
                         if !alternate && !rerun {
                             completed += 1;
                         }
                         progress(completed)?;
-                    }
-                }
+                        Ok(())
+                    },
+                )?;
             }
         }
     }
@@ -280,6 +343,29 @@ pub fn render(
     ink: Option<PageInkConsistencyContext>,
     destination: Destination,
 ) -> ResultJob<(Value, Vec<Output>)> {
+    render_cancellable(
+        page,
+        rasters,
+        analysis_dpi,
+        canvas,
+        ink,
+        destination,
+        &RUNNING,
+    )
+}
+
+pub fn render_cancellable(
+    page: &Page,
+    rasters: Rasters<'_>,
+    analysis_dpi: Option<f64>,
+    canvas: Option<DocumentCanvas>,
+    ink: Option<PageInkConsistencyContext>,
+    destination: Destination,
+    is_canceled: &AtomicBool,
+) -> ResultJob<(Value, Vec<Output>)> {
+    if is_canceled.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(crate::engine::cancellation_error().into());
+    }
     let preview = destination == Destination::Preview;
     validate_document_canvas(canvas)?;
     validate_page_options(&page.options, page.index, preview)?;
@@ -297,8 +383,11 @@ pub fn render(
             tone_alpha_destination: false,
             page_ink_consistency: ink,
         },
-        &RUNNING,
+        is_canceled,
     )?;
+    if is_canceled.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(crate::engine::cancellation_error().into());
+    }
     let planes = vec![
         if destination != Destination::Pdf {
             OutputPlanes::default()
@@ -329,6 +418,9 @@ pub fn render(
     );
     let mut result = Vec::new();
     for mut output in outputs {
+        if is_canceled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(crate::engine::cancellation_error().into());
+        }
         let mut sink = Output::default();
         output.publish(&mut sink)?;
         let bytes = serde_json::to_vec(&output.result.metadata)?;

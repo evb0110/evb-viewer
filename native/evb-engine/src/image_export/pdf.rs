@@ -4,7 +4,7 @@ use super::{
 };
 use evb_native_support::{job::Host, NativeError, NativeErrorCode};
 use evb_pdf_page_ops::{
-    export_page_is_mixed, job_source, page_export_dpi, page_picture_bytes, page_slice,
+    job_source, page_export_dpi, page_picture_bytes, page_slice, ClippedPageCoverage,
     ExportPageCoverage, ExportPageDpi,
 };
 use evb_pdf_reader::{
@@ -515,6 +515,8 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
             }
             ExportFormat::Jpeg | ExportFormat::Zip => EXPORT_BUFFERED_MAX_PIXELS,
         };
+        let source = job_source(host, 0);
+        let clipped = ClippedPageCoverage::new(&source, len);
         let mut clamped: Option<ExportDpiLimit> = None;
         for &page in &pages {
             if cancel_ref.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
@@ -528,7 +530,7 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
                 evidence
             });
             let requested = picture_resolution(detected, evidence, || {
-                export_page_is_mixed(job_source(host, 0), len, page).unwrap_or(false)
+                clipped.is_mixed(page).unwrap_or(false)
             });
             let (dpi, limit) = keep_scan_pixels(
                 evidence,
