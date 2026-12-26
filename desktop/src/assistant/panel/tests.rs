@@ -1,7 +1,7 @@
 use super::{
     composer::{
-        PRESETS, composer_field_width, paste_image, paste_image_explicit, provider_disabled_reason,
-        remove_image, workflow,
+        PRESETS, PresetKind, composer_field_width, paste_image, paste_image_explicit,
+        preset_workflow, provider_disabled_reason, remove_image, send, send_preset,
     },
     header::next_instance,
     timeline::{busy_status_text, copy_transcript_text, render_markdown},
@@ -115,29 +115,71 @@ fn a_pasted_image_attaches_and_is_removed_before_sending(cx: &mut gpui::TestAppC
 }
 
 #[test]
-fn presets_carry_electrons_workflows() {
+fn presets_leave_document_unsaved_and_do_both_runs_numbering_then_bookmarks() {
+    use crate::shell::catalog::{LANGUAGES, Strings};
     use gpui::AssetSource;
-    for (_, _, icon, prompt) in PRESETS {
-        assert!(workflow(prompt).len() > 900, "{prompt}");
+
+    let ids: Vec<&str> = PRESETS.iter().map(|preset| preset.id).collect();
+    assert_eq!(ids, ["add-bookmarks", "number-pages", "do-both"]);
+    assert_eq!(
+        PRESETS[2].description_key,
+        Some("assistant.presetDoBothDescription")
+    );
+
+    for preset in &PRESETS {
+        let instructions = preset_workflow(preset.kind);
+        assert!(instructions.len() > 900, "{}", preset.id);
+        assert!(
+            instructions.contains("Do not call file.save"),
+            "{} must leave the document unsaved",
+            preset.id
+        );
+        assert!(
+            !instructions.contains("save with file.save"),
+            "{} must not instruct auto-saving",
+            preset.id
+        );
         assert!(
             crate::ui::Assets
-                .load(icon)
+                .load(preset.icon)
                 .unwrap()
                 .is_some_and(|svg| svg.starts_with(b"<svg")),
-            "missing preset icon {icon}"
+            "missing preset icon {}",
+            preset.icon
         );
     }
+
+    let bookmarks = preset_workflow(PresetKind::AddBookmarks);
+    assert!(bookmarks.starts_with("Build or correct PDF bookmarks"));
+    let numbers = preset_workflow(PresetKind::NumberPages);
+    assert!(numbers.starts_with("Reconstruct the PDF page labels"));
+    let both = preset_workflow(PresetKind::DoBoth);
+    let numbers_at = both
+        .find("Reconstruct the PDF page labels")
+        .expect("Do both must include page numbering");
+    let bookmarks_at = both
+        .find("Build or correct PDF bookmarks")
+        .expect("Do both must include bookmarks");
     assert!(
-        workflow("evb_rebuild_verified_bookmarks").starts_with("Build or correct PDF bookmarks")
+        numbers_at < bookmarks_at,
+        "Do both must number pages before adding bookmarks"
     );
-    assert!(
-        workflow("evb_number_pages_from_printed_pages")
-            .starts_with("Reconstruct the PDF page labels")
-    );
-    assert!(
-        workflow("evb_check_document_prep")
-            .starts_with("Check whether the active EVB Viewer document")
-    );
+
+    // Every new start-screen key is shipped across all nine interface languages.
+    for (index, (code, _)) in LANGUAGES.iter().enumerate() {
+        let strings = Strings::new(index);
+        for key in [
+            "assistant.checking",
+            "assistant.tryAgain",
+            "assistant.openSettings",
+            "assistant.presetDoBoth",
+            "assistant.presetDoBothDescription",
+        ] {
+            let value = strings.text(key);
+            assert!(!value.trim().is_empty(), "{code}.{key} must not be empty");
+            assert_ne!(value, key, "{code}.{key} missing translation");
+        }
+    }
 }
 
 #[gpui::test]
@@ -1311,7 +1353,7 @@ fn provider_banner_dismisses_until_status_changes(cx: &mut gpui::TestAppContext)
         ensure(&owner, cx);
         let theme = Theme::new(false);
 
-        // Checking state stays hidden before 300 ms, then renders compact status strip.
+        // Routine checking stays silent on the start screen even after 300 ms.
         cx.global_mut::<Assistant>()
             .catalogs
             .insert("codex".into(), Catalog::Checking);
@@ -1319,12 +1361,26 @@ fn provider_banner_dismisses_until_status_changes(cx: &mut gpui::TestAppContext)
         cx.global_mut::<Assistant>()
             .checking_delay
             .force_elapsed_for_test(crate::ui::motion::LOADING_REVEAL_DELAY);
-        assert!(render_provider_banner(&owner, None, theme, cx).is_some());
+        assert!(render_provider_banner(&owner, None, theme, cx).is_none());
 
-        // Failed state renders alert card until dismissed for that exact status key.
+        // An explicit retry check shows the Checking notice immediately.
+        cx.global_mut::<Assistant>()
+            .panels
+            .get_mut(&owner)
+            .unwrap()
+            .checking_requested = true;
+        assert!(render_provider_banner(&owner, None, theme, cx).is_some());
+        cx.global_mut::<Assistant>()
+            .panels
+            .get_mut(&owner)
+            .unwrap()
+            .checking_requested = false;
+
+        // Failed state renders alert card and disables presets until resolved.
         cx.global_mut::<Assistant>()
             .catalogs
             .insert("codex".into(), Catalog::Failed("CLI exited".into()));
+        assert!(provider_disabled_reason(&owner, true, cx).is_some());
         assert!(render_provider_banner(&owner, None, theme, cx).is_some());
         dismiss_banner(&owner, "codex:failed:CLI exited".into(), cx);
         let dismissed = cx.global::<Assistant>().panels[&owner]
@@ -1338,10 +1394,11 @@ fn provider_banner_dismisses_until_status_changes(cx: &mut gpui::TestAppContext)
             .insert("codex".into(), Catalog::Failed("Different error".into()));
         assert!(render_provider_banner(&owner, dismissed.as_deref(), theme, cx).is_some());
 
-        // Ready state hides the banner.
+        // Ready state hides the banner and re-enables presets.
         cx.global_mut::<Assistant>()
             .catalogs
             .insert("codex".into(), Catalog::Ready(Vec::new()));
+        assert!(provider_disabled_reason(&owner, true, cx).is_none());
         assert!(render_provider_banner(&owner, None, theme, cx).is_none());
 
         // The program is there without a login: said before a question is written, and Send waits.
@@ -1381,6 +1438,358 @@ fn provider_banner_dismisses_until_status_changes(cx: &mut gpui::TestAppContext)
             .catalogs
             .insert("codex".into(), Catalog::Checking);
         assert_eq!(reason(cx), None);
+    });
+}
+
+#[gpui::test]
+fn send_and_preset_wait_for_hidden_check_then_deliver_or_show_failure(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::assistant::{
+        providers::{
+            Driver, Instance,
+            account::{Auth, Status as AccountStatus},
+        },
+        runtime::Catalog,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let pdf_path = dir.path().join("sample.pdf");
+    std::fs::write(&pdf_path, b"%PDF-1.4\n").unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let options = crate::viewport::Options {
+        pilot: false,
+        file: None,
+        tile: 512,
+        log: None,
+        cycles: None,
+        script: Vec::new(),
+        pause: std::time::Duration::ZERO,
+        edits: None,
+        memory: None,
+    };
+    let viewer_options = options.clone();
+    cx.update(|cx| {
+        crate::field::install(cx);
+        cx.set_global(Settings::load(None));
+        Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+        crate::ui::install(cx);
+        crate::application::install_test_workspace(cx);
+        let recent = crate::workspace::recent::Recent::load(None, false).unwrap();
+        crate::workspace::session::install(None, None, recent, options, (800., 600.), cx);
+        crate::shell::install(cx);
+        runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
+        runtime::disconnect_provider_events(cx);
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.instances = Some(vec![Instance {
+            id: "codex".into(),
+            driver: Driver::Codex,
+            display_name: "Codex".into(),
+            accent_color: None,
+            enabled: true,
+            binary_path: Some(dir.path().join("missing-provider-binary")),
+            home_path: None,
+            shadow_home_path: None,
+            launch_args: None,
+            launch_args_secret: false,
+            launch_args_blob: false,
+            environment: Vec::new(),
+            custom_models: Vec::new(),
+            hidden_models: Vec::new(),
+            customized: true,
+        }]);
+        assistant.selected = Some("codex".into());
+        assistant.catalogs.insert("codex".into(), Catalog::Checking);
+    });
+
+    let opened = cx.update(|cx| {
+        cx.global::<crate::workspace::session::Session>()
+            .readers
+            .inert_pdf(pdf_path.clone(), page)
+    });
+    struct WaitHost {
+        viewer: Entity<Viewer>,
+    }
+    impl gpui::Render for WaitHost {
+        fn render(
+            &mut self,
+            _: &mut Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            div().size_full()
+        }
+    }
+    let (host, visual) = cx.add_window_view(move |window, cx| {
+        let seed = crate::viewport::TabSeed {
+            tab_id: Some("tab-wait".into()),
+            initial: Some(Ok(opened)),
+            ..Default::default()
+        };
+        let viewer = cx.new(|cx| Viewer::tab(viewer_options, seed, window, cx));
+        WaitHost { viewer }
+    });
+
+    visual.update(|window, cx| {
+        let viewer = host.read(cx).viewer.clone();
+        let owner = DocumentTab::of("tab-wait".into(), viewer.read(cx), cx);
+        ensure(&owner, cx);
+        set_open(&owner, Some(&viewer), true, window, cx);
+        let theme = Theme::new(false);
+
+        // Routine checking is silent until the user sends or picks a preset.
+        assert!(header::render_provider_banner(&owner, None, theme, cx).is_none());
+
+        // Sending while checking queues the message, preserves the draft, and reveals "Checking…".
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "Keep this draft if check fails", window, cx);
+        });
+        let target = Target {
+            owner: owner.clone(),
+            viewer: viewer.clone(),
+        };
+        send(&target, window, cx);
+        assert!(
+            cx.global::<Assistant>().panels[&owner]
+                .pending_send
+                .is_some()
+        );
+        assert_eq!(
+            field.read(cx).entry(),
+            Some("Keep this draft if check fails"),
+            "draft stays intact while waiting on the check"
+        );
+        assert!(
+            header::render_provider_banner(&owner, None, theme, cx).is_some(),
+            "waiting send must show Checking…"
+        );
+        let key = key_of(&target, cx).unwrap().0;
+        assert!(
+            cx.global::<Assistant>()
+                .chats
+                .as_ref()
+                .and_then(|c| c.get(&key))
+                .is_none(),
+            "nothing is sent before the check finishes"
+        );
+
+        // When the check fails, the queued send is dropped, the draft stays, and presets disable.
+        runtime::finish_probe(
+            "codex",
+            AccountStatus {
+                version: None,
+                auth: Auth::Unknown,
+                home: None,
+                checked: std::time::Instant::now(),
+            },
+            Catalog::Failed("Provider binary missing".into()),
+            cx,
+        );
+        assert!(
+            cx.global::<Assistant>().panels[&owner]
+                .pending_send
+                .is_none()
+        );
+        assert_eq!(
+            field.read(cx).entry(),
+            Some("Keep this draft if check fails")
+        );
+        assert!(provider_disabled_reason(&owner, true, cx).is_some());
+        assert!(
+            cx.global::<Assistant>()
+                .chats
+                .as_ref()
+                .and_then(|c| c.get(&key))
+                .is_none()
+        );
+
+        // Pressing a preset while checking waits, then delivers once the check succeeds.
+        cx.global_mut::<Assistant>()
+            .catalogs
+            .insert("codex".into(), Catalog::Checking);
+        send_preset(
+            &target,
+            text(cx, "assistant.presetDoBothDescription"),
+            PresetKind::DoBoth,
+            window,
+            cx,
+        );
+        assert!(
+            cx.global::<Assistant>().panels[&owner]
+                .pending_send
+                .is_some()
+        );
+        assert!(header::render_provider_banner(&owner, None, theme, cx).is_some());
+
+        runtime::finish_probe(
+            "codex",
+            AccountStatus {
+                version: None,
+                auth: Auth::SignedIn(None),
+                home: None,
+                checked: std::time::Instant::now(),
+            },
+            Catalog::Ready(Vec::new()),
+            cx,
+        );
+        assert!(
+            cx.global::<Assistant>().panels[&owner]
+                .pending_send
+                .is_none()
+        );
+        let convo = cx
+            .global::<Assistant>()
+            .chats
+            .as_ref()
+            .and_then(|c| c.get(&key))
+            .expect("queued preset must be sent once the check succeeds");
+        assert_eq!(convo.messages[0].text, "Number pages and add bookmarks");
+    });
+}
+
+#[gpui::test]
+fn start_screen_presets_wrap_at_320_in_german_and_expose_do_both_accessible_name(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::assistant::{
+        providers::{Driver, Instance},
+        runtime::Catalog,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let pdf_path = dir.path().join("book.pdf");
+    std::fs::write(&pdf_path, b"%PDF-1.4\n").unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let options = crate::viewport::Options {
+        pilot: false,
+        file: None,
+        tile: 512,
+        log: None,
+        cycles: None,
+        script: Vec::new(),
+        pause: std::time::Duration::ZERO,
+        edits: None,
+        memory: None,
+    };
+    let viewer_options = options.clone();
+    cx.update(|cx| {
+        crate::field::install(cx);
+        cx.set_global(Settings::load(None));
+        Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+        Settings::set_preference(PreferenceEdit::AssistantWidth(320.0), cx);
+        crate::ui::install(cx);
+        crate::application::install_test_workspace(cx);
+        let recent = crate::workspace::recent::Recent::load(None, false).unwrap();
+        crate::workspace::session::install(None, None, recent, options, (1000., 700.), cx);
+        crate::shell::install(cx);
+        let de = crate::shell::catalog::language("de");
+        Settings::set_preference(PreferenceEdit::Locale(de), cx);
+        runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.instances = Some(vec![Instance {
+            id: "codex".into(),
+            driver: Driver::Codex,
+            display_name: "Codex".into(),
+            accent_color: None,
+            enabled: true,
+            binary_path: None,
+            home_path: None,
+            shadow_home_path: None,
+            launch_args: None,
+            launch_args_secret: false,
+            launch_args_blob: false,
+            environment: Vec::new(),
+            custom_models: Vec::new(),
+            hidden_models: Vec::new(),
+            customized: true,
+        }]);
+        assistant.selected = Some("codex".into());
+        assistant
+            .catalogs
+            .insert("codex".into(), Catalog::Ready(Vec::new()));
+    });
+
+    let opened = cx.update(|cx| {
+        cx.global::<crate::workspace::session::Session>()
+            .readers
+            .inert_pdf(pdf_path.clone(), page)
+    });
+    struct StartHost {
+        viewer: Entity<Viewer>,
+    }
+    impl gpui::Render for StartHost {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let mounted = mount(Some("tab-de".into()), Some(self.viewer.clone()), window, cx);
+            div()
+                .size_full()
+                .flex()
+                .justify_end()
+                .children(mounted.map(|(el, _)| el))
+        }
+    }
+    let (host, visual) = cx.add_window_view(move |window, cx| {
+        let seed = crate::viewport::TabSeed {
+            tab_id: Some("tab-de".into()),
+            initial: Some(Ok(opened)),
+            ..Default::default()
+        };
+        let viewer = cx.new(|cx| Viewer::tab(viewer_options, seed, window, cx));
+        StartHost { viewer }
+    });
+    visual.simulate_resize(gpui::size(px(1000.), px(700.)));
+    visual.simulate_accessibility_activation();
+
+    visual.update(|window, cx| {
+        let viewer = host.read(cx).viewer.clone();
+        let owner = DocumentTab::of("tab-de".into(), viewer.read(cx), cx);
+        ensure(&owner, cx);
+        set_open(&owner, Some(&viewer), true, window, cx);
+        window.draw(cx).clear(cx);
+    });
+
+    let row = visual
+        .debug_bounds("assistant-presets")
+        .expect("preset row bounds");
+    let b0 = visual
+        .debug_bounds("add-bookmarks")
+        .expect("add-bookmarks bounds");
+    let b1 = visual
+        .debug_bounds("number-pages")
+        .expect("number-pages bounds");
+    let b2 = visual.debug_bounds("do-both").expect("do-both bounds");
+
+    for (name, b) in [("add-bookmarks", b0), ("number-pages", b1), ("do-both", b2)] {
+        assert!(
+            b.left() >= row.left() - px(1.) && b.right() <= row.right() + px(1.),
+            "{name} {b:?} must stay inside 320px preset row {row:?}"
+        );
+    }
+    assert!(
+        b1.origin.y > b0.origin.y || b2.origin.y > b0.origin.y,
+        "German presets at 320px must wrap onto a second row: {b0:?}, {b1:?}, {b2:?}"
+    );
+
+    visual.update(|window, cx| {
+        let nodes = crate::ui::a11y_nodes(window);
+        let expected_de = text(cx, "assistant.presetDoBothDescription");
+        assert!(
+            nodes
+                .values()
+                .any(|n| { n["aria"]["role"] == "Button" && n["aria"]["label"] == expected_de }),
+            "Do both button must expose full localized accessible name {expected_de:?}: {nodes:?}"
+        );
     });
 }
 
