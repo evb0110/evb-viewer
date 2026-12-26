@@ -1381,8 +1381,8 @@ export default {
                 other: '{count} pages ont reçu du texte.',
             }),
             withoutText: plural({
-                one: '{count} page n’en a pas reçu.',
-                other: '{count} pages n’en ont pas reçu.',
+                one: '{count} page n’a reçu aucun texte.',
+                other: '{count} pages n’ont reçu aucun texte.',
             }),
         },
         noPagesToProcess: 'Aucune page ne nécessitait d’OCR',

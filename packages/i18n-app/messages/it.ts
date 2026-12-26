@@ -1372,12 +1372,12 @@ export default {
         existingTextKept: 'Pagine che hanno mantenuto il testo esistente: {count}',
         result: {
             withText: plural({
-                one: '{count} pagina ora ha il testo.',
-                other: '{count} pagine ora hanno il testo.',
+                one: '{count} pagina ha ricevuto testo.',
+                other: '{count} pagine hanno ricevuto testo.',
             }),
             withoutText: plural({
-                one: '{count} pagina è rimasta senza.',
-                other: '{count} pagine sono rimaste senza.',
+                one: '{count} pagina è rimasta senza testo.',
+                other: '{count} pagine sono rimaste senza testo.',
             }),
         },
         noPagesToProcess: 'Nessuna pagina richiedeva l’OCR',

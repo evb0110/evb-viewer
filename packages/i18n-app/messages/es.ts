@@ -1368,8 +1368,8 @@ export default {
         existingTextKept: 'Páginas que conservaron su texto existente: {count}',
         result: {
             withText: plural({
-                one: '{count} página ya tiene texto.',
-                other: '{count} páginas ya tienen texto.',
+                one: '{count} página obtuvo texto.',
+                other: '{count} páginas obtuvieron texto.',
             }),
             withoutText: plural({
                 one: '{count} página quedó sin texto.',

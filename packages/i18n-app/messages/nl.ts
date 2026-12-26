@@ -1376,8 +1376,8 @@ export default {
                 other: '{count} pagina’s hebben tekst gekregen.',
             }),
             withoutText: plural({
-                one: '{count} pagina heeft geen tekst gekregen.',
-                other: '{count} pagina’s hebben geen tekst gekregen.',
+                one: '{count} pagina kreeg geen tekst.',
+                other: '{count} pagina’s kregen geen tekst.',
             }),
         },
         noPagesToProcess: 'Geen pagina’s hadden OCR nodig',
