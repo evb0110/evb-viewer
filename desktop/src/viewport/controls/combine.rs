@@ -169,8 +169,9 @@ pub(in crate::viewport) struct CombinePage {
     kept: Option<KeptCombined>,
     /// Active retry or Save As action on `kept`.
     kept_action: Option<KeptAction>,
-    /// Selected row index for keyboard reordering (`Alt+Up`/`Alt+Down`) and removal (`Delete`).
+    /// Rejected extensions and unreadable rows in the current addition.
     skipped: usize,
+    /// Selected row index for keyboard reordering (`Alt+Up`/`Alt+Down`) and removal (`Delete`).
     selected: Option<usize>,
     /// The user moved a row, so the order is theirs now.
     reordered: bool,

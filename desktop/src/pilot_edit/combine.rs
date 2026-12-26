@@ -43,6 +43,7 @@ fn extension(path: &Path) -> String {
 /// Informational inspection result for one queued Combine input.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProbeStatus {
+    /// The size check found no readable file. Reject the row just like an empty file.
     Unavailable,
     /// Page count is known for this file revision.
     Pages(u32),
@@ -1597,7 +1598,7 @@ mod tests {
             ProbeStatus::Invalid(err) if err.code == "empty-pdf"
         ));
 
-        // Missing or temporarily unreadable files return Unknown (NEVER Invalid).
+        // A missing file is refused when the initial size check fails.
         let missing = dir.path().join("gone.png");
         let missing_out = probe_file_with(None, &missing, &stop).unwrap();
         assert_eq!(missing_out.size, None);
