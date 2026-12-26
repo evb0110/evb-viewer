@@ -565,22 +565,9 @@ impl Pool {
         changed
     }
 
-    /// Updates the pool's policy and tier from a fresh `available_memory` reading.
-    /// Returns `true` when the active policy or tier changed.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn update_available(&self, available_memory: Option<u64>) -> bool {
-        self.update_available_at(available_memory, Instant::now())
-    }
-
     /// Re-reads the platform's live available physical memory and updates the pool.
     pub fn refresh_available_at(&self, now: Instant) -> bool {
         self.update_available_at(host_available_memory(), now)
-    }
-
-    /// Re-reads the platform's live available physical memory and updates the pool.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn refresh_available(&self) -> bool {
-        self.refresh_available_at(Instant::now())
     }
 
     /// A window's account. It leaves the pool when dropped.
