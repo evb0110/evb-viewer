@@ -4,10 +4,8 @@
 //! that is replaced goes through the same helper as in any update, which keeps
 //! it until the new one has drawn a page.
 
-use std::ffi::{CStr, OsStr, c_void};
 use std::fs;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -511,193 +509,15 @@ pub(super) fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
 }
 
 pub(crate) fn remove_next(own: &Path, record: &Path) -> Result<NextApp, Error> {
-    remove_next_with(
-        own,
-        Path::new(APPLICATIONS),
-        std::env::home_dir().as_deref(),
-        record,
-        || registered_bundles(Identity::Next.bundle_id()),
-    )
-}
-
-fn remove_next_with(
-    own: &Path,
-    applications: &Path,
-    home: Option<&Path>,
-    record: &Path,
-    registered: impl FnOnce() -> io::Result<Vec<PathBuf>>,
-) -> Result<NextApp, Error> {
     let name = app_name(Identity::Next);
-    let bundle_id = Identity::Next.bundle_id();
     let mut left = NextApp::Gone;
-    for dir in own.parent().into_iter().chain([applications]) {
-        match remove_app(&dir.join(&name), bundle_id, record)? {
+    for dir in own.parent().into_iter().chain([Path::new(APPLICATIONS)]) {
+        match remove_app(&dir.join(&name), Identity::Next.bundle_id(), record)? {
             NextApp::Gone => {}
             other => left = other,
         }
     }
-    if left != NextApp::Gone {
-        return Ok(left);
-    }
-    // A copy in ~/Applications or anywhere else outside /Applications is not
-    // removed silently; keep it and Next's caches rather than counting Next gone.
-    if let Some(home) = home {
-        let user_copy = home.join("Applications").join(&name);
-        if let Some(other) = existing_next(&user_copy, bundle_id)? {
-            return Ok(other);
-        }
-    }
-    let candidates = registered()
-        .map_err(|error| Error::io("looking for other copies of EVB Viewer Next", error))?;
-    for candidate in candidates {
-        if is_next_scratch(&candidate, home) {
-            continue;
-        }
-        if let Some(other) = existing_next(&candidate, bundle_id)? {
-            return Ok(other);
-        }
-    }
-    Ok(NextApp::Gone)
-}
-
-/// Throwaway extracted bundles inside Next's own verification scratch directory
-/// are not installed copies. Kept/displaced or swap bundles outside `scratch`
-/// still count so their caches are not deleted.
-fn is_next_scratch(path: &Path, home: Option<&Path>) -> bool {
-    let Some(home) = home else {
-        return false;
-    };
-    let scratch = home
-        .join("Library/Caches")
-        .join(staging_name(Identity::Next))
-        .join(SCRATCH_DIR);
-    let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
-    real(path).starts_with(real(&scratch))
-}
-
-/// Checks whether `path` is an existing copy of `bundle_id` on disk. Stale
-/// missing paths return `Ok(None)`; unreadable or broken bundles return an
-/// error so Next is never treated as gone in doubt.
-fn existing_next(path: &Path, bundle_id: &str) -> Result<Option<NextApp>, Error> {
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            return Ok(None);
-        }
-        Err(error) => return Err(Error::io("inspecting EVB Viewer Next", error)),
-    };
-    if !metadata.is_dir() || bundle::info(path)?.identifier != bundle_id {
-        return Ok(None);
-    }
-    if !bundle_idle(path) {
-        return Ok(Some(NextApp::Later));
-    }
-    Ok(Some(NextApp::Kept(path.to_owned())))
-}
-
-#[link(name = "CoreFoundation", kind = "framework")]
-#[link(name = "CoreServices", kind = "framework")]
-unsafe extern "C" {
-    fn CFStringCreateWithBytes(
-        alloc: *const c_void,
-        bytes: *const u8,
-        num_bytes: isize,
-        encoding: u32,
-        is_external_representation: u8,
-    ) -> *const c_void;
-    fn CFArrayGetCount(array: *const c_void) -> isize;
-    fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
-    fn CFURLGetFileSystemRepresentation(
-        url: *const c_void,
-        resolve_against_base: u8,
-        buffer: *mut u8,
-        max_buf_len: isize,
-    ) -> u8;
-    fn CFErrorGetCode(error: *const c_void) -> isize;
-    fn CFRelease(cf: *const c_void);
-    fn LSCopyApplicationURLsForBundleIdentifier(
-        bundle_identifier: *const c_void,
-        out_error: *mut *const c_void,
-    ) -> *const c_void;
-}
-
-struct CfRef(*const c_void);
-
-impl Drop for CfRef {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: `self.0` was created or copied by CoreFoundation/LaunchServices.
-            unsafe { CFRelease(self.0) };
-        }
-    }
-}
-
-/// Application bundles LaunchServices knows for `bundle_id`. Returns empty only
-/// when LaunchServices reports that none is registered; any other error stays
-/// an error so caches are kept when lookup fails.
-fn registered_bundles(bundle_id: &str) -> io::Result<Vec<PathBuf>> {
-    const UTF8: u32 = 0x0800_0100;
-    const APPLICATION_NOT_FOUND: isize = -10814;
-    let bytes = bundle_id.as_bytes();
-    // SAFETY: `bytes` is valid UTF-8 of `bytes.len()` bytes; allocator null means default.
-    let id = CfRef(unsafe {
-        CFStringCreateWithBytes(
-            std::ptr::null(),
-            bytes.as_ptr(),
-            bytes.len() as isize,
-            UTF8,
-            0,
-        )
-    });
-    if id.0.is_null() {
-        return Err(io::Error::other("creating CFString for bundle identifier"));
-    }
-    let mut raw_error = std::ptr::null();
-    // SAFETY: `id.0` is a valid CFStringRef and `raw_error` is a writable pointer.
-    let array = CfRef(unsafe { LSCopyApplicationURLsForBundleIdentifier(id.0, &mut raw_error) });
-    let error = CfRef(raw_error);
-    if array.0.is_null() {
-        if !error.0.is_null() {
-            // SAFETY: `error.0` is a valid CFErrorRef returned by LaunchServices.
-            let code = unsafe { CFErrorGetCode(error.0) };
-            if code == APPLICATION_NOT_FOUND {
-                return Ok(Vec::new());
-            }
-            return Err(io::Error::other(format!(
-                "LaunchServices lookup failed (error {code})"
-            )));
-        }
-        return Err(io::Error::other("LaunchServices lookup failed"));
-    }
-    // SAFETY: `array.0` is a valid CFArrayRef of CFURLRefs.
-    let count = unsafe { CFArrayGetCount(array.0) };
-    let mut found = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
-    for index in 0..count {
-        // SAFETY: `index` is within `0..count`; returned CFURLRef is borrowed from `array`.
-        let url = unsafe { CFArrayGetValueAtIndex(array.0, index) };
-        if url.is_null() {
-            return Err(io::Error::other("LaunchServices returned a null URL"));
-        }
-        let mut buffer = [0u8; 4096];
-        // SAFETY: `url` is a valid CFURLRef and `buffer` holds `buffer.len()` writable bytes.
-        let ok = unsafe {
-            CFURLGetFileSystemRepresentation(url, 1, buffer.as_mut_ptr(), buffer.len() as isize)
-        };
-        if ok == 0 {
-            return Err(io::Error::other(
-                "LaunchServices returned an unreadable application path",
-            ));
-        }
-        let path = CStr::from_bytes_until_nul(&buffer)
-            .map_err(|_| io::Error::other("unterminated application path"))?;
-        found.push(PathBuf::from(OsStr::from_bytes(path.to_bytes())));
-    }
-    Ok(found)
+    Ok(left)
 }
 
 /// The app that is being deleted. Written before it moves, so that it is known
@@ -1323,71 +1143,6 @@ mod tests {
                 app: target,
                 version
             })
-        );
-    }
-
-    #[test]
-    fn next_outside_applications_is_kept_and_lookup_errors_keep_caches() {
-        let case = case();
-        let own = case.apps.join("EVB Viewer.app");
-        let home = case.apps.parent().unwrap().join("home");
-        let user_next = home.join("Applications/EVB Viewer Next.app");
-        let desktop_next = home.join("Desktop/EVB Viewer Next.app");
-        let scratch_next = home
-            .join("Library/Caches")
-            .join(staging_name(Identity::Next))
-            .join(SCRATCH_DIR)
-            .join("bundle/EVB Viewer Next.app");
-        let apps_next = case.apps.join("EVB Viewer Next.app");
-
-        // A copy in ~/Applications keeps Next (and its caches) even when
-        // /Applications has none.
-        app(&user_next, Identity::Next.bundle_id(), "user-next");
-        assert_eq!(
-            remove_next_with(&own, &case.apps, Some(&home), &case.record(), || Ok(
-                Vec::new()
-            ))
-            .unwrap(),
-            NextApp::Kept(user_next.clone())
-        );
-        assert_eq!(mark(&user_next), "user-next");
-        fs::remove_dir_all(&user_next).unwrap();
-
-        // A copy outside /Applications registered in LaunchServices is kept,
-        // even after the copy in /Applications is removed.
-        app(&apps_next, Identity::Next.bundle_id(), "apps-next");
-        app(&desktop_next, Identity::Next.bundle_id(), "desktop-next");
-        assert_eq!(
-            remove_next_with(&own, &case.apps, Some(&home), &case.record(), || Ok(vec![
-                apps_next.clone(),
-                desktop_next.clone()
-            ]))
-            .unwrap(),
-            NextApp::Kept(desktop_next.clone())
-        );
-        assert!(!exists(&apps_next));
-        assert_eq!(mark(&desktop_next), "desktop-next");
-        fs::remove_dir_all(&desktop_next).unwrap();
-
-        // A LaunchServices lookup failure never counts Next as gone.
-        assert!(
-            remove_next_with(&own, &case.apps, Some(&home), &case.record(), || Err(
-                io::Error::other("lsd busy")
-            ))
-            .is_err()
-        );
-
-        // Stale missing entries and Next's own verification scratch do not
-        // hold caches once no installed copy remains.
-        app(&scratch_next, Identity::Next.bundle_id(), "scratch");
-        assert_eq!(
-            remove_next_with(&own, &case.apps, Some(&home), &case.record(), || Ok(vec![
-                apps_next.clone(),
-                desktop_next.clone(),
-                scratch_next.clone(),
-            ]))
-            .unwrap(),
-            NextApp::Gone
         );
     }
 }
