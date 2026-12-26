@@ -3194,6 +3194,62 @@ mod targeted_incremental_tests {
     }
 
     #[test]
+    fn a_bad_stream_length_on_another_page_stops_a_highlight_before_the_first_write() {
+        let mut doc = Document::with_version("1.5");
+        let pages = doc.new_object_id();
+        let mut body = b"0 0 10 10 re f".to_vec();
+        body.resize(1000, b' ');
+        let stream = doc.add_object(Stream::new(dictionary! {}, body));
+        let first = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages });
+        let second = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages, "Contents" => stream,
+        });
+        doc.set_object(
+            pages,
+            dictionary! {
+                "Type" => "Pages", "Kids" => vec![first.into(), second.into()], "Count" => 2,
+                "MediaBox" => vec![0.into(),0.into(),200.into(),200.into()],
+            },
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let highlight = read_native_mutations_bytes(
+            br##"{"markup":{"hints":[{
+                "source":"editor","subtype":"Highlight","pageIndex":0,
+                "appAnnotationId":"mark","color":"#ffff00",
+                "markerRect":{"left":0.1,"top":0.7,"width":0.3,"height":0.05},
+                "markupGeometry":[{"left":0.1,"top":0.7,"width":0.3,"height":0.05}]
+            }]}}"##,
+        )
+        .unwrap();
+        let date = "D:20261226000000Z";
+        let saved = append_native_mutations_to_bytes(&bytes, &highlight, date).unwrap();
+        assert!(saved.data.len() > bytes.len());
+
+        // Keep all object offsets intact. A reader following this length
+        // would paint the new appearance as part of the second page.
+        let marker = b"/Length 1000";
+        let at = bytes
+            .windows(marker.len())
+            .position(|w| w == marker)
+            .unwrap();
+        bytes[at + marker.len() - 4] = b'5';
+        let result = append_native_mutations_to_source(
+            bytes.as_slice(),
+            bytes.len() as u64,
+            &highlight,
+            date,
+            |_| panic!("the damaged base must be refused before writing a revision"),
+        );
+        let error = result.err().expect("append must fail");
+        let error = error.downcast_ref::<NativeError>().unwrap();
+        assert_eq!(error.code, NativeErrorCode::InvalidRequest);
+        assert!(error.message.contains("stream length"));
+    }
+
+    #[test]
     fn targeted_incremental_refuses_corrupt_xref_and_wrong_type_pages_without_touching_destination()
     {
         let nonce = SystemTime::now()

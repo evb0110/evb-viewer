@@ -2090,6 +2090,25 @@ fn shared_scans_charge_and_read_only_the_painted_image_and_its_dependencies() {
 }
 
 #[test]
+fn shared_scans_omit_both_inherited_images_when_the_page_draws_only_a_rectangle() {
+    let SharedScans { mut doc, page, .. } = shared_scans();
+    let paint = b"0 0 100 100 re f";
+    let stream = doc.add_object(Stream::new(Dictionary::new(), paint.to_vec()));
+    doc.get_dictionary_mut(page)
+        .unwrap()
+        .set("Contents", stream);
+    let data = save_pdf(&mut doc);
+    let source = RecordingSource::new(&data);
+    let result = read_viewer_page_slice(&source, data.len() as u64, 1, 64 * 1024).unwrap();
+    assert!(find_subslice(&result, paint).is_some());
+    for tag in [b"FrontFront".as_slice(), b"BackBack"] {
+        let image = find_subslice(&data, tag).unwrap() as u64;
+        assert!(!source.overlaps(image + 8192, image + 64 * 1024));
+        assert!(find_subslice(&result, tag).is_none());
+    }
+}
+
+#[test]
 fn shared_scans_keep_every_resource_if_direct_image_use_is_uncertain() {
     let keep = |doc: &mut Document| {
         let data = save_pdf(doc);
@@ -2124,7 +2143,6 @@ fn shared_scans_keep_every_resource_if_direct_image_use_is_uncertain() {
         "10 0 d0 /Front Do",
         "/Pattern cs /Front Do",
         "/P scn /Front Do",
-        "0 0 100 100 re f",
         "/Front Do /Back Do",
         "/Missing Do",
     ] {
