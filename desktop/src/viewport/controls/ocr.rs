@@ -217,8 +217,12 @@ impl Viewer {
             if let Status::Finished(
                 outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. }),
             ) = &doc.ocr.status
-                && !session::outcome(outcome, doc.dirty(), &cx.global::<Settings>().active.strings)
-                    .1
+                && !session::outcome(
+                    outcome,
+                    doc.dirty(),
+                    &cx.global::<Settings>().active.strings,
+                )
+                .1
                 && !(doc.ocr.unseen && !outcome.low_confidence_pages().is_empty())
             {
                 doc.ocr.status = Status::Idle;
@@ -1528,11 +1532,9 @@ impl Viewer {
                                     MouseButton::Left,
                                     |_: &MouseDownEvent, window, _| window.prevent_default(),
                                 )
-                                .on_click(cx.listener(
-                                    move |viewer, _: &ClickEvent, window, cx| {
-                                        viewer.ocr_activate(act, window, cx)
-                                    },
-                                ))
+                                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                                    viewer.ocr_activate(act, window, cx)
+                                }))
                                 .child(page_label)
                                 .child(
                                     div()

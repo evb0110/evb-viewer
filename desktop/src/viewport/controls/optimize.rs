@@ -1353,8 +1353,7 @@ impl Viewer {
                 .is_some_and(|shared| !dialog.current(generation, shared.read(cx)))
         {
             dialog.state = OptimizeDialog::changed_notice(cx);
-            let (tag, title, body) =
-                optimize_notice("optimizePdf.notice.documentChangedTitle", cx);
+            let (tag, title, body) = optimize_notice("optimizePdf.notice.documentChangedTitle", cx);
             crate::workspace::job_notice::notify(
                 tag,
                 title,

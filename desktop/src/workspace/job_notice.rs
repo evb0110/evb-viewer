@@ -155,7 +155,11 @@ pub fn file_name(path: &Path) -> Option<String> {
 fn handle_response(response: SystemNotificationResponse, cx: &mut App) {
     let target = cx
         .has_global::<JobNotices>()
-        .then(|| cx.global_mut::<JobNotices>().delivered.remove(&response.tag))
+        .then(|| {
+            cx.global_mut::<JobNotices>()
+                .delivered
+                .remove(&response.tag)
+        })
         .flatten();
     cx.dismiss_system_notification(&response.tag).detach();
     let resolved = target
@@ -416,7 +420,10 @@ mod tests {
         let shown = cx.shown_system_notifications();
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].tag, tag);
-        assert_eq!(shown[0].title.as_ref(), "OCR complete - PDF is now searchable");
+        assert_eq!(
+            shown[0].title.as_ref(),
+            "OCR complete - PDF is now searchable"
+        );
         assert_eq!(
             shown[0].body.as_ref(),
             "book-a.pdf · 2 pages got text. 1 page got none. Not saved yet."
