@@ -5328,7 +5328,7 @@ impl Render for Viewer {
                     && event.source == gpui::ScrollSource::Touch
                     && viewer.editor.pen_down();
                 if !viewer.capture.active()
-                    && !viewer.editor.drawing()
+                    && !viewer.editor.inking()
                     && viewer.editor.eraser.is_none()
                     && !palm
                 {
