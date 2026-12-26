@@ -1998,6 +1998,7 @@ impl Viewer {
         receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_shared_import(cx);
         if self.retained_output() {
             self.save_as_with_receipt(receipt, cx);
             return;
@@ -2164,6 +2165,7 @@ impl Viewer {
         receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_shared_import(cx);
         self.pick_save_as(None, receipt, cx);
     }
 

@@ -763,7 +763,7 @@ impl Viewer {
             || self.reopening()
             || self
                 .shared()
-                .is_none_or(|shared| shared.read(cx).importing_annotations())
+                .is_none_or(|shared| shared.read(cx).import_pending())
             || taken_count == 0;
         let keeps_every_tool = self.keep_every_tool(cx);
         let is_whiteboard = self.is_whiteboard(cx);
@@ -1100,7 +1100,7 @@ impl Viewer {
         };
         let (doc_id, generation, loading) = {
             let doc = shared.read(cx);
-            (doc.key, doc.generation, doc.importing_annotations())
+            (doc.key, doc.generation, doc.import_pending())
         };
         if loading {
             self.notes_import.begin((doc_id, generation, true), cx);
@@ -1857,6 +1857,7 @@ impl Viewer {
         let Some(sidebar) = self.tab.sidebar.as_mut() else {
             return;
         };
+        let is_open = sidebar.open;
         sidebar.panel = panel;
         self.note_bounds.clear();
         self.rested = false;
@@ -1889,6 +1890,13 @@ impl Viewer {
                 )
             }
         };
+        if is_open {
+            match panel {
+                Panel::Pages => self.ensure_preview_cache(cx),
+                Panel::Annotations | Panel::Bookmarks => self.ensure_shared_import(cx),
+                Panel::Search => {}
+            }
+        }
         if let Some(field) = focus {
             window.focus(&field.focus_handle(cx), cx);
         }

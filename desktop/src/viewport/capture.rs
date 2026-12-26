@@ -427,6 +427,7 @@ impl Viewer {
     }
 
     fn capture_area(&mut self, area: Rect, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_shared_import(cx);
         let plan = match self.region_plan(area) {
             Ok(Some(plan)) => plan,
             Ok(None) => return self.cancel_capture(cx),

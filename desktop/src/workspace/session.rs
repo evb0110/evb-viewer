@@ -748,6 +748,18 @@ pub fn documents(cx: &App) -> impl Iterator<Item = Entity<SharedDocument>> + use
         .into_iter()
 }
 
+/// Wakes any document whose opening annotation import and content hash were
+/// deferred until the first sharp page painted.
+pub fn wake_deferred_imports(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    let docs: Vec<_> = documents(cx).collect();
+    for doc in docs {
+        doc.update(cx, |document, cx| document.ensure_import(cx));
+    }
+}
+
 /// Queues `stored` as `window`'s checkpoint. `tag` names a crash drill point.
 pub fn checkpoint(
     window: &str,

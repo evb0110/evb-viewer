@@ -166,6 +166,9 @@ pub struct SharedDocument {
     persist: bool,
     /// The read of the bytes' annotations is running.
     importing: Option<Stop>,
+    /// True when opening annotation import and file content/sample hashing are
+    /// deferred until the first sharp page paints or a caller asks early.
+    deferred_import: bool,
     shaping_previews: bool,
     previews_again: bool,
     /// Page count already available when the reader opens the PDF.
@@ -358,6 +361,7 @@ impl SharedDocument {
             drafts: Drafts::default(),
             persist: session::persists(cx),
             importing: None,
+            deferred_import: false,
             shaping_previews: false,
             previews_again: false,
             total_pages: 0,
@@ -541,7 +545,48 @@ impl SharedDocument {
         self.importing.is_some()
     }
 
+    /// True while annotation import is either actively running or deferred
+    /// until the first sharp page paints.
+    pub fn import_pending(&self) -> bool {
+        self.importing.is_some() || self.deferred_import
+    }
+
+    #[cfg(test)]
+    pub fn import_deferred(&self) -> bool {
+        self.deferred_import
+    }
+
+    /// Defers the opening annotation import and full-file content/sample hash
+    /// until the first sharp page paints or an early caller needs them.
+    /// Recovered drafts still import immediately so crash recovery reconciles.
+    pub fn defer_import(&mut self, cx: &mut Context<Self>) {
+        if self.importing.is_some() {
+            return;
+        }
+        if self.edits.as_ref().is_none_or(PilotEdit::ready) {
+            self.refresh_previews(cx);
+            return;
+        }
+        if self
+            .edits
+            .as_ref()
+            .is_some_and(PilotEdit::recovering_drafts)
+        {
+            self.import(cx);
+            return;
+        }
+        self.deferred_import = true;
+    }
+
+    /// Starts a deferred opening annotation import and content/sample hash now.
+    pub fn ensure_import(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.deferred_import) {
+            self.import(cx);
+        }
+    }
+
     pub fn cancel_import(&mut self, cx: &mut Context<Self>) {
+        self.deferred_import = false;
         if let Some(stop) = self.importing.take() {
             stop.stop();
             self.inventory = Some(AnnotationInventory::interrupted(
@@ -556,6 +601,7 @@ impl SharedDocument {
     /// One whole-document read, shared by the linked views. Apply it to the
     /// live history so creations and undo during the read remain in it.
     pub fn import(&mut self, cx: &mut Context<Self>) {
+        self.deferred_import = false;
         if self.importing.is_some() {
             return;
         }
@@ -824,11 +870,15 @@ impl SharedDocument {
     pub fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
         self.views = self.views.saturating_sub(1);
         if self.views == 0 {
+            self.deferred_import = false;
             self.cancel_import(cx);
             self.ocr.cancel();
             self.scan.stop_all();
             self.search.clear();
             self.flush_scan_preferences_sync(cx);
+        } else if self.deferred_import {
+            // A presenting view closed before painting; do not strand linked views.
+            self.ensure_import(cx);
         }
         // An OCR result being committed settles like a Save: its directory stays for the next start.
         if self.views > 0 || self.saving || self.paging || self.ocr.applying() || self.correcting {
@@ -901,6 +951,7 @@ impl SharedDocument {
 
     /// Replaces the history after a change made in one view; every view projects it.
     pub fn set_edits(&mut self, tab: &str, mut edits: PilotEdit, cx: &mut Context<Self>) {
+        self.ensure_import(cx);
         // Editing waits while a page operation runs; its result replaces the live state.
         if self.paging {
             session::log(
@@ -998,6 +1049,7 @@ impl SharedDocument {
     /// A view can only change its own composition. An idle linked view,
     /// including a view in another window, cannot erase a different draft.
     pub fn set_note(&mut self, tab: &str, note: Option<NoteDraft>, cx: &mut Context<Self>) {
+        self.ensure_import(cx);
         let note = note.filter(NoteDraft::worth_recovering);
         if self.notes.get(tab) == note.as_ref() {
             return;
@@ -1026,6 +1078,7 @@ impl SharedDocument {
         generation: u64,
         cx: &mut Context<Self>,
     ) -> Result<std::sync::Arc<()>, Error> {
+        self.ensure_import(cx);
         self.current(generation)?;
         if self.paging {
             return Err(Error::new(
@@ -1103,6 +1156,7 @@ impl SharedDocument {
         author: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<PilotEdit, Error> {
+        self.ensure_import(cx);
         if self.paging {
             return Err(Error::new(
                 "busy",
@@ -1146,6 +1200,7 @@ impl SharedDocument {
     /// Keep the live composition when another view opens the same annotation.
     /// The move and the next recovery snapshot must include the same text.
     pub fn edit_note(&mut self, tab: &str, note: NoteDraft, cx: &mut Context<Self>) -> NoteDraft {
+        self.ensure_import(cx);
         let owner = self.note_owner(note.id()).map(str::to_owned);
         let note = owner
             .and_then(|owner| self.notes.remove(&owner))
@@ -1184,6 +1239,7 @@ impl SharedDocument {
         change: impl FnOnce(&mut crate::ocr::review::Draft),
         cx: &mut Context<Self>,
     ) {
+        self.ensure_import(cx);
         self.review.edit_shared(page, base, change);
         self.persist_drafts(cx);
         cx.notify();
@@ -1238,6 +1294,7 @@ impl SharedDocument {
         &mut self,
         cx: &mut Context<Self>,
     ) -> futures::channel::oneshot::Receiver<bool> {
+        self.ensure_import(cx);
         let (sender, receiver) = futures::channel::oneshot::channel();
         self.persist_drafts(cx);
         let Some(during) = self.during_save.clone() else {
@@ -1515,6 +1572,9 @@ impl SharedDocument {
                 "unprotected",
                 "Saving removes this PDF's password protection.",
             )));
+        }
+        if self.deferred_import {
+            self.ensure_import(cx);
         }
         let unread = self.importing.is_none()
             && self.inventory().is_some()

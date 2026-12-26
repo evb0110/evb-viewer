@@ -271,6 +271,8 @@ struct Document {
     _preview_init_task: Option<Task<()>>,
     /// Low-priority idle preview warmer; cancelled immediately on user input.
     _preview_warm_task: Option<Task<()>>,
+    /// Fallback timer waking deferred open work if a window never paints.
+    _deferred_open_fallback: Option<Task<()>>,
     /// A shared reader was busy with ordinary work when this base was offered.
     base_retry_task: Option<Task<()>>,
     /// Printed labels from the reader's catalog (A15).
@@ -1482,53 +1484,13 @@ impl Viewer {
             )
         });
         // The view joins its shared document only further down.
+        // Preview-cache hashing/scan is deferred until the first sharp page
+        // paints (or the Pages sidebar opens) so full-file SHA-256 does not
+        // compete with rendering page 1.
         let preview_cache = self
             .owner()
             .is_some_and(|shared| shared.read(cx).protected)
             .then(|| Arc::new(crate::preview_cache::DocCache::in_memory()));
-        let preview_init_task = if preview_cache.is_none()
-            && matches!(source, Source::Pdf(_))
-            && !pages.is_empty()
-            && self.ledger.policy().read_ahead
-            && crate::jobs::host_tier() != crate::jobs::HostTier::Low
-            && self.options.script.is_empty()
-            && self.options.cycles.is_none()
-            && !self.options.pilot
-        {
-            let doc_path = search_path.clone();
-            let page_count = pages.len();
-            let profile = crate::workspace::session::profile(cx);
-            Some(cx.spawn(async move |this, cx| {
-                let opened = files::run(doc_path.clone(), cx.background_executor(), move || {
-                    let root = crate::preview_cache::cache_root(profile.as_deref())?;
-                    crate::preview_cache::open_document(
-                        &root,
-                        &doc_path,
-                        page_count,
-                        crate::preview_cache::now_ms(),
-                    )
-                })
-                .await;
-                let Ok(opened) = opened else {
-                    return;
-                };
-                let _ = this.update(cx, |viewer, cx| {
-                    let Some(doc) = viewer.document.as_mut().filter(|doc| doc.id == id) else {
-                        return;
-                    };
-                    doc.preview_cache = Some(Arc::new(opened.cache));
-                    doc.preview_cached_pages = opened.pages;
-                    doc.preview_cached_jpegs = opened.jpegs;
-                    doc.preview_cached_jpeg_bytes = opened.jpeg_bytes;
-                    if viewer.rested {
-                        viewer
-                            .schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
-                    }
-                });
-            }))
-        } else {
-            None
-        };
         self.reset_djvu_banner();
         self.link_tip = Default::default();
         self.document = Some(Document {
@@ -1565,8 +1527,9 @@ impl Viewer {
             preview_writing_pages: std::collections::HashSet::new(),
             preview_warm_failed_pages: std::collections::HashSet::new(),
             idle_preview_in_flight: None,
-            _preview_init_task: preview_init_task,
+            _preview_init_task: None,
             _preview_warm_task: None,
+            _deferred_open_fallback: None,
             base_retry_task: None,
             labels: reader
                 .catalog
@@ -1596,8 +1559,104 @@ impl Viewer {
         self.attach(cx);
         crate::assistant::runtime::schedule_retire_documents(cx);
         self.commit_open_if_ready(cx);
+        #[cfg(not(test))]
+        if matches!(self.status, Status::Presenting) {
+            let fallback = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                let _ = this.update(cx, |viewer, cx| {
+                    if viewer.document.as_ref().is_some_and(|doc| doc.id == id) {
+                        viewer.wake_deferred_open(cx);
+                    }
+                });
+            });
+            if let Some(doc) = self.document.as_mut().filter(|doc| doc.id == id) {
+                doc._deferred_open_fallback = Some(fallback);
+            }
+        }
         self.sync_rest_watch(cx);
         cx.notify();
+    }
+
+    /// Wakes a deferred shared-document annotation import and content hash when
+    /// a caller asks for annotations, edits, Save, or metadata before first paint.
+    pub(super) fn ensure_shared_import(&mut self, cx: &mut Context<Self>) {
+        if let Some(shared) = self.shared().cloned() {
+            shared.update(cx, |shared, cx| shared.ensure_import(cx));
+        }
+    }
+
+    /// Starts the on-disk preview cache initialization (SHA-256 hash + directory
+    /// scan + pruning) once, after the first sharp page paints or when the Pages
+    /// sidebar is opened early.
+    pub(super) fn ensure_preview_cache(&mut self, cx: &mut Context<Self>) {
+        let protected = self.owner().is_some_and(|shared| shared.read(cx).protected);
+        let Some((id, doc_path, page_count)) = self.document.as_ref().and_then(|doc| {
+            (!protected
+                && doc.preview_cache.is_none()
+                && doc._preview_init_task.is_none()
+                && matches!(doc.source, Source::Pdf(_))
+                && !doc.pages.is_empty()
+                && self.ledger.policy().read_ahead
+                && crate::jobs::host_tier() != crate::jobs::HostTier::Low
+                && self.options.script.is_empty()
+                && self.options.cycles.is_none()
+                && !self.options.pilot)
+                .then(|| (doc.id, doc.path.clone(), doc.pages.len()))
+        }) else {
+            return;
+        };
+        let profile = crate::workspace::session::profile(cx);
+        let task = cx.spawn(async move |this, cx| {
+            let opened = files::run(doc_path.clone(), cx.background_executor(), move || {
+                let root = crate::preview_cache::cache_root(profile.as_deref())?;
+                crate::preview_cache::open_document(
+                    &root,
+                    &doc_path,
+                    page_count,
+                    crate::preview_cache::now_ms(),
+                )
+            })
+            .await;
+            let Ok(opened) = opened else {
+                return;
+            };
+            let _ = this.update(cx, |viewer, cx| {
+                let Some(doc) = viewer.document.as_mut().filter(|doc| doc.id == id) else {
+                    return;
+                };
+                doc.preview_cache = Some(Arc::new(opened.cache));
+                doc.preview_cached_pages = opened.pages;
+                doc.preview_cached_jpegs = opened.jpegs;
+                doc.preview_cached_jpeg_bytes = opened.jpeg_bytes;
+                if viewer.rested {
+                    viewer.schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
+                }
+            });
+        });
+        if let Some(doc) = self.document.as_mut().filter(|doc| doc.id == id) {
+            doc._preview_init_task = Some(task);
+        }
+    }
+
+    fn wake_deferred_open(&mut self, cx: &mut Context<Self>) {
+        if let Some(doc) = self.document.as_mut() {
+            doc._deferred_open_fallback = None;
+        }
+        crate::application::mark_first_paint_done(cx);
+        self.ensure_preview_cache(cx);
+        self.ensure_shared_import(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flush_deferred_open_for_test(&mut self, cx: &mut Context<Self>) {
+        self.wake_deferred_open(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_cache_started_for_test(&self) -> bool {
+        self.document
+            .as_ref()
+            .is_some_and(|doc| doc.preview_cache.is_some() || doc._preview_init_task.is_some())
     }
 
     /// Moves replies from the session's reader thread to this view without
@@ -4743,6 +4802,7 @@ impl Viewer {
             self.rested = true;
             self.health.clear_rest_watch();
             // The engine answered and its card is painted, so this app works.
+            self.wake_deferred_open(cx);
             crate::application::update::page_ready(cx);
             self.record(json!({"event": "unavailable", "page": self.page}));
             self.advance_script(cx);
@@ -4774,6 +4834,7 @@ impl Viewer {
         }
         self.rested_unavailable = false;
         self.rested = true;
+        self.wake_deferred_open(cx);
         crate::application::update::page_ready(cx);
         cx.defer(crate::default_app::document_rested);
         if self.can_schedule_preview_warm(cx) {
@@ -5035,6 +5096,7 @@ impl Viewer {
         }
         self.status = Status::Open;
         self.controls.dismiss_start_after_open();
+        self.wake_deferred_open(cx);
         cx.notify();
         let Some(path) = self.saved_path(cx).map(std::path::Path::to_path_buf) else {
             return;

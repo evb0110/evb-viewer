@@ -418,6 +418,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_shared_import(cx);
         if !self.tab.sidebar.as_ref().is_some_and(|s| s.open) {
             self.toggle_sidebar(window, cx);
         }
@@ -443,6 +444,7 @@ impl Viewer {
     }
 
     pub(in crate::viewport) fn toggle_sidebar_numbering(&mut self, cx: &mut Context<Self>) {
+        self.ensure_shared_import(cx);
         let next_open = self
             .tab
             .sidebar

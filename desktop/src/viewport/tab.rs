@@ -1498,11 +1498,19 @@ impl Viewer {
                 });
             let pages: std::sync::Arc<[crate::layout::PageBox]> = document.pages.clone().into();
             let joins_at = self.tab.joins_at;
+            let wants_import_now = !matches!(self.status, Status::Presenting)
+                || self.tab.sidebar.as_ref().is_some_and(|sidebar| {
+                    sidebar.open && matches!(sidebar.panel, Panel::Annotations | Panel::Bookmarks)
+                });
             shared.update(cx, |shared, cx| {
                 shared.adopt_grant(&grant);
                 if joins_at.is_none_or(|generation| generation == shared.generation) {
                     shared.set_pages(pages);
-                    shared.import(cx);
+                    if wants_import_now {
+                        shared.import(cx);
+                    } else {
+                        shared.defer_import(cx);
+                    }
                 }
             });
             let explicit = !self.tab.attached && self.tab.pending_view.is_none();
@@ -1597,6 +1605,19 @@ impl Viewer {
             // on desktop viewports) instead of zooming in to Fit Width (~307%).
             self.zoom = whiteboard_initial_zoom(self.zoom, self.viewport);
         }
+        if let Some(panel) = self
+            .tab
+            .sidebar
+            .as_ref()
+            .filter(|sidebar| sidebar.open)
+            .map(|sidebar| sidebar.panel)
+        {
+            match panel {
+                Panel::Annotations | Panel::Bookmarks => self.ensure_shared_import(cx),
+                Panel::Pages => self.ensure_preview_cache(cx),
+                Panel::Search => {}
+            }
+        }
         let all_search_changed = self.notify_all_search_document_ready(replaced_all_key, cx);
         if all_search_changed {
             self.tab.pending_all_jump = None;
@@ -1636,6 +1657,7 @@ impl Viewer {
 
     /// The view's open failed. A tab that was moving or restoring answers its window.
     pub(super) fn open_failed(&mut self, cx: &mut Context<Self>) {
+        crate::application::mark_first_paint_done(cx);
         self.tab.pending_all_jump = None;
         self.tab.pending_view = None;
         let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
@@ -2001,6 +2023,9 @@ impl Viewer {
 
     /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.
     pub(super) fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
+        if matches!(self.status, Status::Presenting) {
+            crate::application::mark_first_paint_done(cx);
+        }
         self.tab.cold = None;
         self.tab.whiteboard_append = None;
         self.tab.changed_places = None;
@@ -2173,6 +2198,7 @@ impl Viewer {
         }
         let sidebar = self.tab.sidebar.as_mut().unwrap();
         sidebar.open = !sidebar.open;
+        let opened_panel = sidebar.open.then_some(sidebar.panel);
         if sidebar.open {
             match sidebar.panel {
                 Panel::Pages => window.focus(&sidebar.focuses.rail, cx),
@@ -2199,6 +2225,11 @@ impl Viewer {
         let line = json!({"event": "sidebar", "open": sidebar.open, "panel": format!("{:?}", sidebar.panel),
             "query": sidebar.text, "selected": sidebar.selected, "page": page});
         self.record(line);
+        match opened_panel {
+            Some(Panel::Pages) => self.ensure_preview_cache(cx),
+            Some(Panel::Annotations | Panel::Bookmarks) => self.ensure_shared_import(cx),
+            Some(Panel::Search) | None => {}
+        }
         self.search_visibility_changed(cx);
         cx.notify();
     }
@@ -3099,6 +3130,7 @@ pub(super) mod tests {
             idle_preview_in_flight: None,
             _preview_init_task: None,
             _preview_warm_task: None,
+            _deferred_open_fallback: None,
             base_retry_task: None,
             labels: PageLabels::default(),
         });
@@ -4245,6 +4277,7 @@ pub(super) mod tests {
                     idle_preview_in_flight: None,
                     _preview_init_task: None,
                     _preview_warm_task: None,
+                    _deferred_open_fallback: None,
                     base_retry_task: None,
                     labels: PageLabels::default(),
                 });
@@ -6457,6 +6490,382 @@ pub(super) mod tests {
         let new_revision = engine::file_revision(&path).unwrap();
         final_edits.save(None, &new_revision, &[PAGE]).unwrap();
         assert_eq!(render(&path), expected);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn o2_open_defers_import_hash_preview_and_startup_cleanup_until_first_sharp_paint(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = crate::store::testing::scratch("o2-defer-until-paint");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        let fact = grant.fact();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        install(cx, Some(dir.clone()), None);
+        let cleanup_runs = cx.update(|cx| {
+            crate::application::install_startup_deferral_for_test(Some(dir.clone()), true, cx)
+        });
+        let reader = Reader::inert(grant.clone(), vec![PAGE]);
+        let opened = super::Opened {
+            grant: grant.clone(),
+            lease: None,
+            path: path.clone(),
+            revision,
+            pages: vec![PAGE],
+            reader,
+            source: Source::Pdf(json!({"intent": "display"})),
+            file: crate::pilot_edit::OpenedFile::open(&path),
+        };
+        let spawns_before = crate::engine::spawn_counter::snapshot();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut viewer = Viewer::new(test_options(), "o2-tab".into(), window, cx);
+            viewer.next_document += 1;
+            viewer.opened(viewer.next_document, Ok(opened), cx);
+            viewer
+        });
+        cx.run_until_parked();
+        let attach_spawns = crate::engine::spawn_counter::diff(spawns_before);
+        assert_eq!(
+            attach_spawns.total(),
+            0,
+            "attaching a presenting view must spawn zero engine processes before first sharp paint"
+        );
+
+        // While presenting page 1 (before first sharp paint), all non-critical
+        // startup and post-open work stays deferred.
+        let shared = cx.read(|cx| {
+            let viewer = view.read(cx);
+            let shared = viewer.shared().expect("shared document attached").clone();
+            let doc = shared.read(cx);
+            assert!(
+                doc.import_deferred(),
+                "annotation import must be deferred until first sharp paint"
+            );
+            assert!(!doc.importing_annotations());
+            assert!(
+                doc.edits
+                    .as_ref()
+                    .and_then(|edits| edits.opened_content(&fact))
+                    .is_none(),
+                "full-file content hash must not run before first sharp paint"
+            );
+            assert!(
+                !viewer.preview_cache_started_for_test(),
+                "preview cache SHA-256/scan must not start before first sharp paint"
+            );
+            assert_eq!(
+                cleanup_runs.load(std::sync::atomic::Ordering::Acquire),
+                0,
+                "startup scratch/preview cleanup must wait for first sharp paint"
+            );
+            shared
+        });
+
+        // First sharp page commits -> wakes startup cleanup, preview cache, and
+        // deferred annotation import + content hashing.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| viewer.commit_open_for_test(cx));
+        });
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let doc = shared.read(cx);
+            assert_eq!(cleanup_runs.load(std::sync::atomic::Ordering::Acquire), 1);
+            assert!(!doc.import_deferred());
+            assert!(
+                doc.importing_annotations() || doc.edits.as_ref().is_some_and(PilotEdit::ready),
+                "first sharp paint must start the deferred annotation import"
+            );
+            if crate::jobs::host_tier() != crate::jobs::HostTier::Low
+                && viewer.ledger.policy().read_ahead
+            {
+                assert!(
+                    viewer.preview_cache_started_for_test(),
+                    "first sharp paint must start preview cache initialization"
+                );
+            }
+        });
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| doc.cancel_import(cx));
+        });
+        cx.run_until_parked();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn o2_early_save_page_op_and_sidebar_wake_deferred_work_and_save_waits(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = crate::store::testing::scratch("o2-early-callers");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        let fact = grant.fact();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        install(cx, Some(dir.clone()), None);
+        cx.update(crate::field::install);
+
+        // 1. Early Save wakes deferred import and still refuses with busy until read settles.
+        let opened_save = super::Opened {
+            grant: grant.clone(),
+            lease: None,
+            path: path.clone(),
+            revision: revision.clone(),
+            pages: vec![PAGE],
+            reader: Reader::inert(grant.clone(), vec![PAGE]),
+            source: Source::Pdf(json!({"intent": "display"})),
+            file: crate::pilot_edit::OpenedFile::open(&path),
+        };
+        let (view_save, cx) = cx.add_window_view(|window, cx| {
+            let mut viewer = Viewer::new(test_options(), "o2-save".into(), window, cx);
+            viewer.next_document += 1;
+            viewer.opened(viewer.next_document, Ok(opened_save), cx);
+            viewer
+        });
+        cx.update(|_, cx| {
+            let shared = view_save.read(cx).shared().unwrap().clone();
+            shared.update(cx, |doc, cx| {
+                assert!(doc.import_deferred());
+                let res = doc.begin_save(
+                    crate::workspace::document::FailedSave::Save,
+                    &revision,
+                    Arc::from([PAGE]),
+                    cx,
+                );
+                assert!(
+                    matches!(res, Some(Err(ref err)) if err.code == "busy"),
+                    "early Save must wait for annotation import"
+                );
+                assert!(!doc.import_deferred());
+                assert!(doc.importing_annotations());
+                doc.cancel_import(cx);
+            });
+        });
+
+        // 2. Early page operation wakes deferred import and refuses while import prepares.
+        let path2 = dir.join("sample2.pdf");
+        fs::write(&path2, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let grant2 = Grant::acquire(path2.clone()).unwrap();
+        let rev2 = crate::engine::file_revision(&path2).unwrap();
+        let opened_pages = super::Opened {
+            grant: grant2.clone(),
+            lease: None,
+            path: path2.clone(),
+            revision: rev2,
+            pages: vec![PAGE],
+            reader: Reader::inert(grant2.clone(), vec![PAGE]),
+            source: Source::Pdf(json!({"intent": "display"})),
+            file: crate::pilot_edit::OpenedFile::open(&path2),
+        };
+        cx.update(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut viewer = Viewer::new(test_options(), "o2-pages".into(), window, cx);
+                viewer.next_document += 1;
+                viewer.opened(viewer.next_document, Ok(opened_pages), cx);
+                viewer
+            });
+            let shared = view.read(cx).shared().unwrap().clone();
+            shared.update(cx, |doc, cx| {
+                assert!(doc.import_deferred());
+                let res = doc.run_pages_cancellable(
+                    crate::pilot_edit::PageOp::Rotate {
+                        pages: vec![0],
+                        angle: 90,
+                    },
+                    Arc::from([PAGE]),
+                    0,
+                    false,
+                    (crate::jobs::Stop::default(), |_| {}),
+                    cx,
+                );
+                assert!(matches!(res, Err(ref err) if err.code == "busy"));
+                assert!(!doc.import_deferred());
+                assert!(doc.importing_annotations());
+                doc.cancel_import(cx);
+            });
+        });
+
+        // 3. Opening Pages sidebar starts preview cache while leaving import deferred;
+        // switching to Annotations sidebar wakes import immediately.
+        let path3 = dir.join("sample3.pdf");
+        fs::write(&path3, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let grant3 = Grant::acquire(path3.clone()).unwrap();
+        let rev3 = crate::engine::file_revision(&path3).unwrap();
+        let opened_sidebar = super::Opened {
+            grant: grant3.clone(),
+            lease: None,
+            path: path3.clone(),
+            revision: rev3,
+            pages: vec![PAGE],
+            reader: Reader::inert(grant3.clone(), vec![PAGE]),
+            source: Source::Pdf(json!({"intent": "display"})),
+            file: crate::pilot_edit::OpenedFile::open(&path3),
+        };
+        cx.update(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut viewer = Viewer::new(test_options(), "o2-sidebar".into(), window, cx);
+                viewer.next_document += 1;
+                viewer.opened(viewer.next_document, Ok(opened_sidebar), cx);
+                viewer
+            });
+            let shared = view.read(cx).shared().unwrap().clone();
+            assert!(shared.read(cx).import_deferred());
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                if crate::jobs::host_tier() != crate::jobs::HostTier::Low
+                    && viewer.ledger.policy().read_ahead
+                {
+                    assert!(viewer.preview_cache_started_for_test());
+                }
+                assert!(
+                    shared.read(cx).import_deferred(),
+                    "Pages sidebar must not trigger annotation import"
+                );
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+            assert!(!shared.read(cx).import_deferred());
+            assert!(shared.read(cx).importing_annotations());
+            shared.update(cx, |doc, cx| doc.cancel_import(cx));
+        });
+
+        // 4. Replacing the file on disk before deferred remember_content runs must
+        // not record the replacement's hash against the original fact.
+        let edits = PilotEdit::on(
+            path.clone(),
+            None,
+            crate::pilot_edit::OpenedFile::open(&path),
+        );
+        fs::write(
+            &path,
+            b"%PDF-1.4\n% replaced with different length\n%%EOF\n",
+        )
+        .unwrap();
+        edits.remember_content(64 << 20);
+        assert!(
+            edits.opened_content(&fact).is_none(),
+            "deferred remember_content must reject replaced file bytes"
+        );
+        cx.run_until_parked();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn o2_never_painting_error_close_and_hidden_fallback_run_deferred_work(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = crate::store::testing::scratch("o2-never-paints");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        install(cx, Some(dir.clone()), None);
+
+        // 1. Open error wakes startup cleanup.
+        let err_runs = cx.update(|cx| {
+            crate::application::install_startup_deferral_for_test(Some(dir.clone()), true, cx)
+        });
+        let (err_view, cx) = cx.add_window_view(|window, cx| {
+            let mut viewer = Viewer::new(test_options(), "o2-err".into(), window, cx);
+            viewer.options.file = Some(path.clone());
+            viewer.next_document += 1;
+            viewer.opened(
+                viewer.next_document,
+                Err(Error::new("corrupt", "broken")),
+                cx,
+            );
+            viewer
+        });
+        let _ = err_view;
+        assert_eq!(
+            err_runs.load(std::sync::atomic::Ordering::Acquire),
+            1,
+            "open error must run deferred startup cleanup"
+        );
+
+        // 2. Immediate close while Presenting wakes startup cleanup and any surviving linked view.
+        let close_runs = cx.update(|_, cx| {
+            crate::application::install_startup_deferral_for_test(Some(dir.clone()), true, cx)
+        });
+        let opened = super::Opened {
+            grant: grant.clone(),
+            lease: None,
+            path: path.clone(),
+            revision: revision.clone(),
+            pages: vec![PAGE],
+            reader: Reader::inert(grant.clone(), vec![PAGE]),
+            source: Source::Pdf(json!({"intent": "display"})),
+            file: crate::pilot_edit::OpenedFile::open(&path),
+        };
+        cx.update(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut viewer = Viewer::new(test_options(), "o2-close".into(), window, cx);
+                viewer.next_document += 1;
+                viewer.opened(viewer.next_document, Ok(opened), cx);
+                viewer
+            });
+            let shared = view.read(cx).shared().unwrap().clone();
+            // Simulate a second linked view attached to the same shared document.
+            shared.update(cx, |doc, _| doc.attach());
+            assert!(shared.read(cx).import_deferred());
+            assert_eq!(close_runs.load(std::sync::atomic::Ordering::Acquire), 0);
+            view.update(cx, |viewer, cx| viewer.close(cx));
+            assert_eq!(
+                close_runs.load(std::sync::atomic::Ordering::Acquire),
+                1,
+                "closing a presenting view must run deferred startup cleanup"
+            );
+            assert!(
+                !shared.read(cx).import_deferred() && shared.read(cx).importing_annotations(),
+                "closing a presenting view must wake deferred import for surviving linked views"
+            );
+            shared.update(cx, |doc, cx| {
+                doc.cancel_import(cx);
+                doc.detach(false, cx);
+            });
+        });
+
+        // 3. Hidden / never-painting fallback wakes startup cleanup, import, and preview cache.
+        let fallback_runs = cx.update(|_, cx| {
+            crate::application::install_startup_deferral_for_test(Some(dir.clone()), true, cx)
+        });
+        let path2 = dir.join("hidden.pdf");
+        fs::write(&path2, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let grant2 = Grant::acquire(path2.clone()).unwrap();
+        let rev2 = crate::engine::file_revision(&path2).unwrap();
+        let opened2 = super::Opened {
+            grant: grant2.clone(),
+            lease: None,
+            path: path2.clone(),
+            revision: rev2,
+            pages: vec![PAGE],
+            reader: Reader::inert(grant2.clone(), vec![PAGE]),
+            source: Source::Pdf(json!({"intent": "display"})),
+            file: crate::pilot_edit::OpenedFile::open(&path2),
+        };
+        cx.update(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut viewer = Viewer::new(test_options(), "o2-hidden".into(), window, cx);
+                viewer.next_document += 1;
+                viewer.opened(viewer.next_document, Ok(opened2), cx);
+                viewer
+            });
+            let shared = view.read(cx).shared().unwrap().clone();
+            assert!(shared.read(cx).import_deferred());
+            assert_eq!(fallback_runs.load(std::sync::atomic::Ordering::Acquire), 0);
+            crate::application::flush_deferred_startup(cx);
+            assert_eq!(fallback_runs.load(std::sync::atomic::Ordering::Acquire), 1);
+            assert!(!shared.read(cx).import_deferred());
+            assert!(shared.read(cx).importing_annotations());
+            view.update(cx, |viewer, cx| viewer.flush_deferred_open_for_test(cx));
+            if crate::jobs::host_tier() != crate::jobs::HostTier::Low
+                && view.read(cx).ledger.policy().read_ahead
+            {
+                assert!(view.read(cx).preview_cache_started_for_test());
+            }
+            shared.update(cx, |doc, cx| doc.cancel_import(cx));
+        });
+        cx.run_until_parked();
         let _ = fs::remove_dir_all(dir);
     }
 }

@@ -1150,6 +1150,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_shared_import(cx);
         if !self.targets_current(generation, cx) {
             return;
         }
@@ -1384,6 +1385,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_shared_import(cx);
         if !self.targets_current(generation, cx) {
             return;
         }

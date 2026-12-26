@@ -279,6 +279,7 @@ impl Viewer {
 
     /// The Save command, as the toolbar runs it, and the wait for how it ends.
     pub fn agent_save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Wait {
+        self.ensure_shared_import(cx);
         let (receipt, wait) = super::editor::SaveReceipt::new(
             "The Save did not complete; re-read the document before reporting it saved.",
         );
@@ -472,6 +473,7 @@ impl Viewer {
                 done(json!({"viewMode": name}))
             }
             "history.undo" | "history.redo" => {
+                self.ensure_shared_import(cx);
                 // Another step or page operation is not this one's change.
                 if self.shared().is_some_and(|s| s.read(cx).paging) {
                     return done(busy());
@@ -530,15 +532,31 @@ impl Viewer {
                 ))
             }
             id if id.starts_with("bookmarks.") || id == "toc.read" => {
+                self.ensure_shared_import(cx);
                 done(self.agent_bookmarks(id, input, cx)?)
             }
-            "page_labels.read" | "page_labels.preview" => done(self.agent_labels(id, input, cx)?),
-            id if id.starts_with("page_labels.") => done(self.agent_label_write(id, input, cx)?),
+            "page_labels.read" | "page_labels.preview" => {
+                self.ensure_shared_import(cx);
+                done(self.agent_labels(id, input, cx)?)
+            }
+            id if id.starts_with("page_labels.") => {
+                self.ensure_shared_import(cx);
+                done(self.agent_label_write(id, input, cx)?)
+            }
             "document.read_opening_page"
             | "document.set_opening_page"
-            | "document.clear_opening_page" => done(self.agent_opening(id, input, cx)?),
-            id if id.starts_with("annotation.") => self.agent_annotation(id, input, window, cx),
-            _ => self.agent_job(id, input, window, cx),
+            | "document.clear_opening_page" => {
+                self.ensure_shared_import(cx);
+                done(self.agent_opening(id, input, cx)?)
+            }
+            id if id.starts_with("annotation.") => {
+                self.ensure_shared_import(cx);
+                self.agent_annotation(id, input, window, cx)
+            }
+            _ => {
+                self.ensure_shared_import(cx);
+                self.agent_job(id, input, window, cx)
+            }
         }
     }
 

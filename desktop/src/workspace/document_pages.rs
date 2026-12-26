@@ -287,6 +287,7 @@ impl SharedDocument {
         (stop, on_progress): (Stop, impl FnMut(PageProgress) + Send + 'static),
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<Paged, Error>>, Error> {
+        self.ensure_import(cx);
         self.current(generation)?;
         if let Some(key) = self.pages_blocked() {
             return Err(Error::new("busy", key));
@@ -385,6 +386,7 @@ impl SharedDocument {
         agent: Option<Commit>,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<(), Error>>, Error> {
+        self.ensure_import(cx);
         let held = self.saving || self.paging || self.correcting || self.ocr.applying();
         let removed = self.agent_removed_after_step(&ticket, agent.is_some());
         let Some(edits) = self

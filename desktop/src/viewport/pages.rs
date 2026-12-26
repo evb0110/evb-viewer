@@ -690,6 +690,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_shared_import(cx);
         if let Some(key) = self.insert_refusal(cx) {
             let text = cx.global::<Settings>().active.strings.text(key).to_owned();
             self.record(json!({"event": "page-drop-refused", "reason": key}));
@@ -840,6 +841,7 @@ impl Viewer {
     /// Appends one blank A4 portrait page to a whiteboard through the standard
     /// page-insertion path, so the addition is one undoable edit (`PdfAnnotationsPanel.vue`).
     pub(super) fn add_whiteboard_page(&mut self, cx: &mut Context<Self>) {
+        self.ensure_shared_import(cx);
         if !self.is_whiteboard(cx) || self.editor.busy() || !self.editable() {
             return;
         }
@@ -978,6 +980,7 @@ impl Viewer {
         agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_shared_import(cx);
         if self.editor.busy() {
             return;
         }

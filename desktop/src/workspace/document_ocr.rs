@@ -25,6 +25,8 @@ impl SharedDocument {
         pages: Pages,
         cx: &mut Context<Self>,
     ) -> Result<Arc<Run>, &'static str> {
+        crate::application::run_startup_cleanup_now(cx);
+        self.ensure_import(cx);
         if self.ocr.active() {
             return Err("errors.ocr.alreadyRunning");
         }
@@ -193,6 +195,7 @@ impl SharedDocument {
         correction: serde_json::Value,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Task<Result<(), String>>> {
+        self.ensure_import(cx);
         if self.saving || self.correcting || self.paging || self.ocr.active() {
             return None;
         }

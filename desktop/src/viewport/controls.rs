@@ -911,6 +911,7 @@ impl Viewer {
         reason: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        crate::application::mark_first_paint_done(cx);
         if let Some(reason) = &reason {
             crate::app_log::error(&format!("viewer error ({key}): {reason}"));
         }

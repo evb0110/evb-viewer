@@ -171,6 +171,8 @@ impl SharedDocument {
         shown_revision: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
+        crate::application::run_startup_cleanup_now(cx);
+        self.ensure_import(cx);
         if self.scan.run.is_some() || self.scan.has_queued_run() {
             return Err("scanCleanup.errors.alreadyRunning");
         }
@@ -560,6 +562,7 @@ impl SharedDocument {
 
     /// Starts detection when the review has no records for the bytes the views show and its choices.
     pub fn ensure_scan_detection(&mut self, pages: u32, cx: &mut Context<Self>) {
+        self.ensure_import(cx);
         if !self.scan.wants_detection(self.generation) {
             return;
         }
@@ -767,6 +770,7 @@ impl SharedDocument {
         pages: u32,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_import(cx);
         self.scan_views.retain(|shown| *shown != view);
         self.scan_views.push(view);
         self.scan.enter();

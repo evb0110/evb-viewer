@@ -52,6 +52,85 @@ const LONG_OPEN: Duration = Duration::from_secs(2);
 const MAX_LONG: usize = 16;
 const FIRST_BATCH_BUDGET: Duration = Duration::from_millis(1500);
 
+/// Defer startup scratch/preview cleanup until the first sharp page paints, a
+/// caller asks early, or a fallback fires for windows that never paint.
+#[cfg(not(test))]
+const DEFERRED_STARTUP_FALLBACK: Duration = Duration::from_secs(5);
+
+struct StartupDeferral {
+    cleanup_started: bool,
+    profile: Option<PathBuf>,
+    diagnostic: bool,
+    #[cfg(test)]
+    cleanup_runs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Global for StartupDeferral {}
+
+/// Runs startup scratch/preview cleanup immediately once per process if it was
+/// deferred at launch.
+pub(crate) fn run_startup_cleanup_now(cx: &mut App) {
+    if !cx.has_global::<StartupDeferral>() {
+        return;
+    }
+    let state = cx.global_mut::<StartupDeferral>();
+    if state.cleanup_started {
+        return;
+    }
+    state.cleanup_started = true;
+    let diagnostic = state.diagnostic;
+    let profile = state.profile.clone();
+    #[cfg(test)]
+    state
+        .cleanup_runs
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    if !diagnostic {
+        cx.background_executor()
+            .spawn({
+                let executor = cx.background_executor().clone();
+                async move {
+                    let jobs = crate::jobs::app();
+                    if let Ok(root) = crate::preview_cache::cache_root(profile.as_deref()) {
+                        crate::preview_cache::remove_other_versions(&root);
+                    }
+                    if let Ok(jobs) = jobs {
+                        crate::jobs::keep_swept(jobs, executor).await;
+                    }
+                }
+            })
+            .detach();
+    }
+}
+
+/// Signals that the first sharp page painted (or that startup will not paint a
+/// page: empty start, open error, immediate close, or hidden-window fallback).
+/// Starts deferred startup cleanup and wakes any deferred document imports.
+pub(crate) fn mark_first_paint_done(cx: &mut App) {
+    run_startup_cleanup_now(cx);
+    session::wake_deferred_imports(cx);
+}
+
+#[cfg(test)]
+pub(crate) fn install_startup_deferral_for_test(
+    profile: Option<PathBuf>,
+    diagnostic: bool,
+    cx: &mut App,
+) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    let runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    cx.set_global(StartupDeferral {
+        cleanup_started: false,
+        profile,
+        diagnostic,
+        cleanup_runs: runs.clone(),
+    });
+    runs
+}
+
+#[cfg(test)]
+pub(crate) fn flush_deferred_startup(cx: &mut App) {
+    mark_first_paint_done(cx);
+}
+
 /// Only the process that claimed this Next profile can leave a crash marker.
 /// A panic hook must not borrow GPUI state or copy error details to disk.
 const PANIC_FILE: &str = ".last-panic";
@@ -1259,25 +1338,24 @@ pub fn run(
             });
         }
         stay_awake_for_jobs(crate::jobs::when_started(), cx);
-        // The first use sweeps what a session that crashed left in job scratch. The previews of
-        // protected PDFs that older versions stored go too.
-        if !diagnostic {
-            let profile = session::profile(cx);
+        // Defer job-scratch sweep and old preview-cache version cleanup until
+        // the first sharp page paints (or startup opens no page / times out) so
+        // launch I/O does not compete with opening the first PDF.
+        cx.set_global(StartupDeferral {
+            cleanup_started: false,
+            profile: session::profile(cx),
+            diagnostic,
+            #[cfg(test)]
+            cleanup_runs: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        });
+        #[cfg(not(test))]
+        cx.spawn(async move |cx| {
             cx.background_executor()
-                .spawn({
-                    let executor = cx.background_executor().clone();
-                    async move {
-                        let jobs = crate::jobs::app();
-                        if let Ok(root) = crate::preview_cache::cache_root(profile.as_deref()) {
-                            crate::preview_cache::remove_other_versions(&root);
-                        }
-                        if let Ok(jobs) = jobs {
-                            crate::jobs::keep_swept(jobs, executor).await;
-                        }
-                    }
-                })
-                .detach();
-        }
+                .timer(DEFERRED_STARTUP_FALLBACK)
+                .await;
+            let _ = cx.update(mark_first_paint_done);
+        })
+        .detach();
         update::observe_session(cx);
         crate::shell::install(cx);
         crate::assistant::runtime::install(
@@ -1306,6 +1384,7 @@ pub fn run(
         });
         cx.on_window_closed(move |cx, _| {
             if cx.windows().is_empty() && !session::quit_ended(cx) {
+                mark_first_paint_done(cx);
                 if should_quit_when_last_window_closes(diagnostic, session::is_quitting(cx)) {
                     shutdown::quit(cx);
                 } else {
@@ -1368,7 +1447,10 @@ pub fn run(
                 cx.update(|cx| submit(paths, cx));
             }
             if !to_combine.is_empty() {
-                cx.update(|cx| submit_to_combine(to_combine, cx));
+                cx.update(|cx| {
+                    submit_to_combine(to_combine, cx);
+                    mark_first_paint_done(cx);
+                });
             }
             // File associations can arrive before the startup window exists.
             let mut empty_start = no_file_argument && empty_start;
@@ -1380,6 +1462,7 @@ pub fn run(
                     update::activation_ready(startup, cx);
                 }
                 if empty_start {
+                    mark_first_paint_done(cx);
                     update::set_empty_start(true, cx);
                     cx.refresh_windows();
                 }

@@ -173,6 +173,7 @@ impl Viewer {
         how: TakeOut,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_shared_import(cx);
         if self.exporting() || self.reopening() {
             return;
         }
