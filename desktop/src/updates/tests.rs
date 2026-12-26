@@ -3066,21 +3066,17 @@ fn a_check_leaves_the_result_to_the_look_that_tells_it() {
 /// did not open is a setup at work or an installation that is not complete.
 #[test]
 fn the_own_copy_of_a_user_never_waits_for_a_setup() {
-    for (previous, awaited) in [
-        (PreviousHandoff::Finalizing, true),
-        (
-            PreviousHandoff::NotOpened(Problem::DidNotStart, "the copy".into()),
-            false,
-        ),
-        (
-            PreviousHandoff::NotOpened(Problem::NotOpened, "the image".into()),
-            false,
-        ),
-    ] {
+    let previous: [fn() -> PreviousHandoff; 3] = [
+        || PreviousHandoff::Finalizing,
+        || PreviousHandoff::NotOpened(Problem::DidNotStart, "the copy".into()),
+        || PreviousHandoff::NotOpened(Problem::NotOpened, "the image".into()),
+    ];
+    for previous in previous {
         let (probe, server) = (Probe::new(), feed());
         *probe.attempted.lock().unwrap() = None;
         *probe.newer_copy.lock().unwrap() = Some(VERSION);
-        *probe.previous.lock().unwrap() = Some(previous.clone());
+        *probe.previous.lock().unwrap() = Some(previous());
+        let previous = previous();
         let mut app = probe.start(&server, "0.1.630");
         assert!(app.look_again().is_none(), "{previous:?}");
         let told = app.told_report().unwrap().previous_handoff.as_ref();
@@ -3089,6 +3085,7 @@ fn the_own_copy_of_a_user_never_waits_for_a_setup() {
         let job = app.check().unwrap();
         assert_eq!(app.finish(job.run()), Event::Ready, "{previous:?}");
         assert_eq!(app.way(), &Way::NewerCopy);
+        let awaited = previous == PreviousHandoff::Finalizing;
         assert_eq!(app.confirm_start().is_some(), awaited);
     }
 }
