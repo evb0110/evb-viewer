@@ -43,6 +43,7 @@ mod ocr;
 mod optimize;
 mod output;
 mod protected;
+mod save_log;
 mod settings_page;
 pub(crate) use settings_page::AboutFrom;
 mod status_bar;
@@ -193,6 +194,8 @@ enum Panel {
     Optimize(Box<optimize::OptimizeDialog>),
     /// Searchable "More tools" directory sheet (`CompactTaskMenu.vue`).
     MoreTools(Box<more_tools::MoreToolsDialog>),
+    /// Save diagnostic log for a chosen period.
+    SaveLog(Box<save_log::SaveLogDialog>),
 }
 
 struct Dialog {
@@ -394,6 +397,7 @@ impl Controls {
             Panel::Unprotected(_) => "unprotected",
             Panel::Optimize(_) => "optimize",
             Panel::MoreTools(_) => "more-tools",
+            Panel::SaveLog(_) => "save-log",
             Panel::ConfirmClose { .. } => "confirm-close",
             Panel::AgentSave(_) => "assistant-save",
             Panel::StopOcr(_) => "stop-ocr",
@@ -928,6 +932,16 @@ impl Viewer {
         focus
     }
 
+    fn modal_open(&self, cx: &App) -> bool {
+        self.controls.dialog.is_some()
+            || self.converting()
+            || self
+                .controls
+                .settings_page
+                .as_ref()
+                .is_some_and(|page| page.provider_modal_open(cx))
+    }
+
     pub(super) fn focus_state(&self, window: &Window, cx: &App) -> Focus {
         // Until an open over Start commits, menus and shortcuts see Start.
         let kept = self.keeping_start_while_opening(cx);
@@ -969,7 +983,7 @@ impl Viewer {
             busy: self.editor.busy_non_save()
                 || self.controls.picker
                 || (!kept && matches!(self.status, Status::Opening)),
-            modal: self.controls.dialog.is_some() || self.converting(),
+            modal: self.modal_open(cx),
             fullscreen: shell::fullscreen(window),
             continuous: self.continuous,
             actual_size: matches!(self.zoom, Zoom::Manual(scale) if (scale - 1.0).abs() < 0.0001),
@@ -1015,7 +1029,7 @@ impl Viewer {
 
     pub(crate) fn menu_focus(&self, window: &Window, cx: &App) -> (Focus, bool, bool) {
         let mut focus = self.visual_focus_state(window, cx);
-        focus.modal = self.controls.dialog.is_some() || self.converting();
+        focus.modal = self.modal_open(cx);
         let (scan_undo, scan_redo) = if self.scan_focused(window) {
             self.scan_history_available(cx)
         } else {
@@ -1208,7 +1222,8 @@ impl Viewer {
                 | Panel::Unprotected(_)
                 | Panel::AgentSave(_)
                 | Panel::StopOcr(_)
-                | Panel::MoreTools(_) => false,
+                | Panel::MoreTools(_)
+                | Panel::SaveLog(_) => false,
             }
     }
 
@@ -2212,6 +2227,7 @@ impl Viewer {
             Panel::AgentSave(_) => ("assistant-save", vec!["cancel".into(), "save".into()]),
             Panel::Optimize(_) => ("optimize", self.optimize_rows()),
             Panel::MoreTools(sheet) => ("more-tools", sheet.row_ids()),
+            Panel::SaveLog(_) => ("save-log", Vec::new()),
             Panel::ConfirmClose { .. } => ("confirm-close", Vec::new()),
             Panel::StopOcr(_) => ("stop-ocr", Vec::new()),
             _ => ("other", Vec::new()),
@@ -2917,7 +2933,7 @@ impl Viewer {
         };
         dialog.selected = index;
         match &dialog.panel {
-            Panel::Updates { .. } | Panel::PrintConfirm { .. } => {}
+            Panel::Updates { .. } | Panel::PrintConfirm { .. } | Panel::SaveLog(_) => {}
             Panel::ClearRecent => {
                 self.dismiss(window, cx);
                 if index == 1 {
@@ -3055,6 +3071,7 @@ impl Viewer {
                 Panel::Unprotected(notice) => notice.len(),
                 Panel::Optimize(_) => return self.optimize_key(event, window, cx),
                 Panel::MoreTools(_) => return self.more_tools_key(event, window, cx),
+                Panel::SaveLog(_) => return self.save_log_key(event, window, cx),
                 Panel::Ocr(_) => unreachable!("handled above"),
             };
             let selected = dialog.selected;

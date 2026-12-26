@@ -464,6 +464,8 @@ export default {
             panic: 'Il motore nativo di pulizia della scansione ha avuto un errore imprevisto.',
             nativeFailure: 'Il motore nativo di pulizia della scansione non ha potuto completare l’operazione.',
             toolsUnavailable: 'Gli strumenti necessari per la pulizia della scansione non sono disponibili su questo sistema.',
+            temporaryFolderUnavailable:
+                'Non è possibile usare la cartella dei file temporanei. Controlla lo spazio libero e il tuo accesso a quella cartella, poi riprova.',
             sourceMissing: 'Il PDF di origine non è più disponibile. Potrebbe essere stato spostato o eliminato.',
             canceled: 'La pulizia della scansione è stata annullata.',
             detectionResultsUnavailable: 'I risultati del controllo delle pagine non sono più disponibili. Controlla di nuovo le pagine.',
@@ -2330,6 +2332,25 @@ export default {
         privacyPolicyLinkLabel: 'Informativa sulla privacy',
         backToViewer: 'Torna al visualizzatore',
         backTo: 'Torna a «{name}»',
+        copyright: 'Copyright © 2026 Eugene Barsky',
+    },
+    saveLog: {
+        title: 'Salva registro',
+        periodLabel: 'Periodo',
+        sinceStart: 'Dall’avvio dell’app',
+        last24Hours: 'Ultime 24 ore',
+        last7Days: 'Ultimi 7 giorni',
+        everythingKept: 'Tutto ciò che è conservato',
+        everythingKeptHint: 'Tutti i file di registro salvati',
+        newest20Mb: 'I 20 MB più recenti',
+        sinceDate: 'Dal {date}',
+        fromDate: 'Dal {date}',
+        limitNote: 'Verranno scritti solo i 20 MB più recenti.',
+        limitNoteFrom: 'Verranno scritti solo i 20 MB più recenti, dal {date}.',
+        privacyNotice:
+            'Il registro può includere percorsi di file, nomi di account e dettagli sull’app e sul sistema. Controllalo prima di condividerlo. Per un arresto anomalo precedente a questa sessione, scegli un periodo più lungo.',
+        calculatingSize: 'Calcolo…',
+        saveAction: 'Salva registro',
     },
     settings: {
         search: 'Cerca nelle impostazioni',
@@ -2789,7 +2810,9 @@ export default {
             originalKept:
                 '{file} è stato modificato durante l’esportazione, quindi è stato conservato. La versione precedente si trova accanto come {kept}.',
             restoredOnNextStart:
-                'Alcuni file sostituiti dall’esportazione non sono ancora stati ripristinati. EVB Viewer li ripristinerà al prossimo avvio.',
+                'EVB Viewer non ha potuto finire di controllare i file di un’esportazione incompleta. Assicurati che la loro cartella sia raggiungibile, poi riavvia EVB Viewer. Fino ad allora conserva le copie lasciate accanto ai tuoi file.',
+            nameTaken:
+                'Esiste già un file con questo nome e non è stato sostituito. Scegli un altro nome oppure seleziona quel file per sostituirlo.',
             stillHidden:
                 'Un’esportazione interrotta ha lasciato versioni precedenti dei tuoi file con nomi nascosti in {folder}: {files}. EVB Viewer riprova a ogni avvio. Puoi anche ridare tu ai file il loro nome.',
             settledOnStart: 'Un’esportazione interrotta è stata sistemata. Non devi fare nulla.',
@@ -2824,8 +2847,9 @@ export default {
             start: 'Impossibile avviare l’OCR',
             noPdfData: 'Nessun dato PDF o percorso nella risposta',
             createSearchablePdf: 'Impossibile creare il PDF ricercabile',
-            changedReload:
-                'I risultati OCR non sono stati applicati perché il documento è cambiato. Ricarica il file ed esegui di nuovo OCR.',
+            documentChanged: 'Il documento è cambiato durante l’OCR, quindi i risultati non sono stati applicati. Esegui di nuovo OCR.',
+            fileChanged:
+                'EVB Viewer non ha potuto verificare che il file sul disco sia ancora lo stesso, quindi i risultati dell’OCR non sono stati applicati. Se hai modifiche non salvate, conservale con «Salva con nome». Poi ricarica il file ed esegui di nuovo OCR.',
             noText: 'Nessun testo OCR trovato. Esegui prima l’OCR.',
             exportDocx: 'Impossibile esportare il DOCX',
             cancel: 'Impossibile annullare l’OCR',
@@ -2959,6 +2983,8 @@ export default {
                 'I segreti dell’assistente salvati dalla versione precedente non possono essere letti. Inseriscili di nuovo nelle impostazioni per: {accounts}.',
             graphicsDriverFailed:
                 'Il driver grafico non ha funzionato e ora l’app disegna senza usarlo. I documenti non sono interessati, ma lo scorrimento può essere più lento. Spesso è utile aggiornare il driver grafico.',
+            graphicsStartUnfinished:
+                'L’avvio precedente non è stato completato, quindi per ora l’app disegna senza il driver grafico. I documenti non sono interessati, ma lo scorrimento può essere più lento.',
             documentNotReopenedTitle: 'Documento non riaperto',
             pagesMissingDescription:
                 '{fileName} è danneggiato o incompleto. È aperta una copia riparata in cui potrebbero mancare delle pagine. Salvala con un nuovo nome. Il file originale resta invariato.',
@@ -2986,6 +3012,8 @@ export default {
             quitAnyway: 'Esci comunque',
             storageFull: 'Lo spazio di archiviazione è esaurito. Libera spazio e riprova.',
             storageUnavailable: 'L’accesso allo spazio di archiviazione è bloccato. Consenti l’accesso e riprova.',
+            fileUnusable:
+                'Non è stato possibile usare il file delle impostazioni. Non è stato modificato e per ora valgono le impostazioni predefinite. Controlla il file, poi riavvia EVB Viewer.',
             recovered:
                 'Non è stato possibile usare le impostazioni salvate, quindi sono stati ripristinati i valori predefiniti. Il file precedente è stato conservato come copia di recupero quando possibile.',
             recoveredWithPath:

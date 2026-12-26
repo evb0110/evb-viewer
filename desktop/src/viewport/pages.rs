@@ -539,6 +539,9 @@ impl Viewer {
             _ if error.message.contains("Cannot delete all pages") => self
                 .editor
                 .feedback_key_with_detail("errors.pageOps.deleteAll", detail),
+            _ if error.user_reason == Some(crate::engine::UserReason::OutputNameTaken) => {
+                self.editor.feedback_key("errors.export.nameTaken")
+            }
             _ if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) => self
                 .editor
                 .feedback_error("errors.pageOps.uncertain", error),
@@ -1385,6 +1388,41 @@ mod tests {
                 .text("errors.export.writeFailed");
             let detail = view.read(cx).editor.feedback_detail().unwrap_or_default();
             assert!(detail.contains(refused), "{detail}");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_completed_extract_name_collision_is_in_the_notice_title(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("extract-taken", cx);
+        cx.executor().allow_parking();
+        let dir = dir.canonicalize().unwrap();
+        let taken = dir.join("taken.pdf");
+        std::fs::write(&taken, b"original").unwrap();
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("store")).unwrap());
+            view.update(cx, |viewer, cx| {
+                let targets = viewer.page_targets();
+                viewer.extract_pages_with_options(targets, Default::default(), None, cx);
+            })
+        });
+        cx.simulate_new_path_selection(|_| Some(dir.join("taken")));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(taken).unwrap(), b"original");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let toast = viewer
+                    .collect_toasts("t", &cx.entity(), cx)
+                    .into_iter()
+                    .find(|toast| toast.id.as_ref() == "viewer-editor-t")
+                    .unwrap();
+                let strings = &cx.global::<Settings>().active.strings;
+                assert_eq!(
+                    toast.title.as_ref(),
+                    strings.text("errors.export.nameTaken")
+                );
+            });
         });
         let _ = std::fs::remove_dir_all(dir);
     }
