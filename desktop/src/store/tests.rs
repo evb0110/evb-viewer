@@ -4646,12 +4646,97 @@ fn a_version_that_never_got_on_the_list_is_told_at_the_next_start() {
     let told = told(&profile, &book);
     assert_eq!(told.len(), 1, "{told:?}");
     assert_eq!(told[0].1, KeptCause::OtherProgram);
-    assert_eq!(doc.take_kept_originals().len(), 1, "the start says so");
+    let said = doc.take_kept_originals();
+    let said: Vec<_> = said.into_iter().map(|it| (it.kept, it.cause)).collect();
+    assert_eq!(said, told, "the start says so, with the true cause");
     // The obligation is met, so the start after that is quiet.
     drop(doc);
     assert!(fixture.reopen().take_kept_originals().is_empty());
     assert_ne!(fs::read(&told[0].0).unwrap(), ORIGINAL);
     assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+/// The list takes nothing, and the app ends right after a version got its name: before the Save, or after it failed.
+#[test]
+fn a_version_that_the_list_refuses_is_recorded_before_it_gets_its_name() {
+    for is_failed_save in [false, true] {
+        for name_is_taken in [false, true] {
+            let (fixture, profile) = listing("listed-refused");
+            let list = kept_notices::path(&profile);
+            let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+            let mut doc = fixture.open_from(&book);
+            fs::create_dir(&list).unwrap();
+            append(&mut doc, EDIT_A);
+            let first = book.with_file_name("Book (original).pdf");
+            let mut kept = first.clone();
+            if name_is_taken {
+                // Between the look and the move.
+                let first = first.clone();
+                hooks::on("kept-listed", move || {
+                    if !first.exists() {
+                        fs::write(&first, EDIT_B)?;
+                    }
+                    Ok(())
+                });
+                kept = book.with_file_name("Book (original 2).pdf");
+            }
+            let version = if is_failed_save {
+                hooks::on("s4-replaced", || Err(io::Error::other(drill::Forced)));
+                ORIGINAL
+            } else {
+                fs::write(publication::displaced_path(&book), EXTERNAL).unwrap();
+                EXTERNAL
+            };
+            let moved = kept.clone();
+            hooks::on("commit", move || match moved.exists() {
+                true => Err(io::Error::other(drill::Forced)),
+                false => Ok(()),
+            });
+            assert!(save_fails(&mut doc));
+            hooks::clear();
+            drop(doc);
+            assert_eq!(fs::read(&kept).unwrap(), version);
+
+            fs::remove_dir(&list).unwrap();
+            kept_notices::begin(&profile);
+            drop(fixture.reopen());
+            assert_eq!(
+                told(&profile, &book),
+                [(kept, KeptCause::FailedSave)],
+                "failed={is_failed_save} taken={name_is_taken}"
+            );
+        }
+    }
+}
+
+/// The list refuses, the record gets the proposed name, and the app ends before the move while another file takes it.
+#[test]
+fn a_cut_before_an_owed_move_does_not_name_another_file() {
+    let (fixture, profile) = listing("listed-refused-cut");
+    let list = kept_notices::path(&profile);
+    let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+    let mut doc = fixture.open_from(&book);
+    fs::create_dir(&list).unwrap();
+    fs::write(publication::displaced_path(&book), EXTERNAL).unwrap();
+    append(&mut doc, EDIT_A);
+    let first = book.with_file_name("Book (original).pdf");
+    let taken = first.clone();
+    hooks::on("kept-listed", move || {
+        fs::write(&taken, EDIT_B)?;
+        Err(io::Error::other(drill::Forced))
+    });
+    assert!(save_fails(&mut doc));
+    hooks::clear();
+    drop(doc);
+    assert_eq!(fs::read(&first).unwrap(), EDIT_B);
+
+    fs::remove_dir(&list).unwrap();
+    kept_notices::begin(&profile);
+    drop(fixture.reopen());
+    let second = book.with_file_name("Book (original 2).pdf");
+    assert_eq!(fs::read(&first).unwrap(), EDIT_B);
+    assert_eq!(fs::read(&second).unwrap(), EXTERNAL);
+    assert_eq!(told(&profile, &book), [(second, KeptCause::FailedSave)]);
 }
 
 /// The Save is done although neither the list nor the document's own record takes the version an earlier one left.

@@ -38,6 +38,8 @@ const PROTECTION_ENDED: &str = "evbProtectionEnded";
 const INSTALLED: &str = "evbInstalled";
 /// Why the version was kept that a finished Save still has to name.
 const OTHER_PROGRAM: &str = "evbOtherProgram";
+/// Where an owed kept version still was before it got its name, and its metadata fact.
+const KEPT_FROM: &str = "evbKeptFrom";
 
 #[derive(Clone, Copy)]
 pub enum PreparedOpen {
@@ -219,7 +221,13 @@ impl PendingPublish {
     }
 
     /// The record of a finished Save whose kept version the list of kept originals did not take (`is_owed`).
-    pub(super) fn owed(destination: String, kept: &Path, cause: KeptCause) -> Self {
+    /// `from` names where the version still was before it got the name `kept`, and its metadata fact.
+    pub(super) fn owed(
+        destination: String,
+        kept: &Path,
+        cause: KeptCause,
+        from: Option<(&Path, &str)>,
+    ) -> Self {
         let mut owed = Self {
             destination,
             temp: Some(kept.to_string_lossy().into_owned()),
@@ -227,7 +235,24 @@ impl PendingPublish {
         };
         let is_other = cause == KeptCause::OtherProgram;
         owed.extra.insert(OTHER_PROGRAM.into(), is_other.into());
+        if let Some((source, fact)) = from {
+            owed.extra.insert(
+                KEPT_FROM.into(),
+                Value::Array(vec![
+                    source.to_string_lossy().into_owned().into(),
+                    fact.into(),
+                ]),
+            );
+        }
         owed.installed()
+    }
+
+    pub(super) fn kept_from(&self) -> Option<(&str, &str)> {
+        let from = self.extra.get(KEPT_FROM)?.as_array()?;
+        if from.len() != 2 {
+            return None;
+        }
+        Some((from[0].as_str()?, from[1].as_str()?))
     }
 
     pub(super) fn kept_cause(&self) -> KeptCause {
@@ -235,6 +260,10 @@ impl PendingPublish {
             Some(Value::Bool(true)) => KeptCause::OtherProgram,
             _ => KeptCause::FailedSave,
         }
+    }
+
+    pub(super) fn is_owed(&self) -> bool {
+        self.extra.contains_key(OTHER_PROGRAM)
     }
 
     pub(super) fn is_installed(&self) -> bool {
@@ -290,10 +319,25 @@ impl Manifest {
     pub(super) fn owe(&mut self, owed: Vec<PendingPublish>) {
         for owed in owed {
             let unsettled = self.unsettled.get_or_insert_default();
-            if !unsettled.contains(&owed) {
+            let is_known = unsettled.iter().any(|known| {
+                known == &owed
+                    || (known.is_owed()
+                        && owed.is_owed()
+                        && known.destination == owed.destination
+                        && known.temp == owed.temp)
+            });
+            if !is_known {
                 unsettled.push(owed);
             }
         }
+    }
+
+    /// Takes out the record of a version that did not get the name in it.
+    pub(super) fn pay(&mut self, owed: &PendingPublish) {
+        if let Some(unsettled) = &mut self.unsettled {
+            unsettled.retain(|known| known != owed);
+        }
+        self.unsettled = self.unsettled.take().filter(|left| !left.is_empty());
     }
 
     /// Recovery may have consumed the drafts into working bytes before

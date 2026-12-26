@@ -107,10 +107,28 @@ struct Record {
     plain: bool,
     /// Where the file was before it got its name, and its metadata fact, which a move leaves as it is.
     from: Option<(String, String)>,
+    /// It came from the list of another profile, which can be taken over again (`merge`).
+    #[serde(default)]
+    taken: bool,
+}
+
+/// The cause in the record of a copy of another list that was dismissed here. Such a line tells of no copy, and
+/// earlier builds pass over it.
+const DISMISSED: &str = "dismissed";
+
+fn any_record(name: &str) -> Option<Record> {
+    serde_json::from_str(name).ok()
 }
 
 fn record(name: &str) -> Option<Record> {
-    serde_json::from_str(name).ok()
+    any_record(name).filter(|record| record.cause != DISMISSED)
+}
+
+/// The receipt of a copy that another list has without one. It is the same each time that list is taken over.
+fn receipt_of(pdf: &str, kept: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let hash = Sha256::digest(format!("{pdf}\n{kept}"));
+    hash[..8].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn now() -> u64 {
@@ -358,7 +376,9 @@ impl Wanted {
     /// Takes out what `notices` tells of `kept` without saying of which PDF.
     fn settle(&self, notices: &mut Notices, kept: &str) {
         notices.retain(|key, copy| {
-            copy != kept || self.claim(parts(key, copy).0, copy) != Claim::Unclear
+            dismissed(key, copy).is_some()
+                || copy != kept
+                || self.claim(parts(key, copy).0, copy) != Claim::Unclear
         });
     }
 }
@@ -472,6 +492,7 @@ struct Copy {
     receipt: Option<String>,
     seen: u64,
     from: Option<(String, String)>,
+    taken: bool,
 }
 
 /// Whether an entry with a cause tells of `kept`, the copy under the plain key `pdf`.
@@ -491,14 +512,50 @@ fn expire(notices: &mut Notices) {
             remove(notices, &copy);
         }
     }
+    notices
+        .retain(|key, kept| dismissed(key, kept).is_none_or(|record| !is_older(record.seen, KEPT)));
+}
+
+/// The record of a copy that was dismissed.
+fn dismissed(key: &str, kept: &str) -> Option<Record> {
+    let record = parts(key, kept).1.and_then(any_record)?;
+    (record.cause == DISMISSED).then_some(record)
+}
+
+/// Writes down that the reader has dismissed `copy`, if the list it came from can bring it again.
+fn dismiss(notices: &mut Notices, copy: &Copy) {
+    let Some(receipt) = copy.receipt.clone().filter(|_| copy.taken) else {
+        return;
+    };
+    let record = Record {
+        cause: DISMISSED.into(),
+        receipt,
+        seen: now(),
+        plain: false,
+        from: None,
+        taken: true,
+    };
+    let name = serde_json::to_string(&record).expect("a record is plain JSON");
+    notices.insert(key_of(&copy.pdf, &name, &copy.kept), copy.kept.clone());
 }
 
 /// Takes `copy` out, and the plain entry that no other copy of its name has.
 fn remove(notices: &mut Notices, copy: &Copy) {
     notices.retain(|key, kept| {
         let (pdf, name) = parts(key, kept);
-        let receipt = name.and_then(record).map(|record| record.receipt);
-        name.is_none() || (pdf, &*kept, &receipt) != (&*copy.pdf, &copy.kept, &copy.receipt)
+        let Some(name) = name else {
+            return true;
+        };
+        if (pdf, &*kept) != (&*copy.pdf, &copy.kept) {
+            return true;
+        }
+        match &copy.receipt {
+            Some(receipt) => record(name).is_none_or(|found| &found.receipt != receipt),
+            None => !CAUSES
+                .iter()
+                .chain(&RECORDS)
+                .any(|(known, _)| *known == name),
+        }
     });
     if notices.get(&copy.pdf) == Some(&copy.kept) && !is_recorded(notices, &copy.pdf, &copy.kept) {
         notices.remove(&copy.pdf);
@@ -538,6 +595,7 @@ fn copies(notices: &Notices) -> Vec<Copy> {
                 held,
                 seen: record.as_ref().map_or(0, |record| record.seen),
                 from: record.as_ref().and_then(|record| record.from.clone()),
+                taken: record.as_ref().is_some_and(|record| record.taken),
                 receipt: record.map(|record| record.receipt),
             })
         })
@@ -559,6 +617,7 @@ fn add(notices: &mut Notices, copy: Copy) {
             seen: if copy.seen == 0 { now() } else { copy.seen },
             plain: is_free || copy.held == Held::Left,
             from: copy.from,
+            taken: copy.taken,
         };
         let name = serde_json::to_string(&record).expect("a record is plain JSON");
         notices.insert(key_of(&copy.pdf, &name, &copy.kept), copy.kept.clone());
@@ -668,6 +727,7 @@ pub(super) fn expect(
             receipt: Some(receipt.clone()),
             seen: 0,
             from: place.clone(),
+            taken: false,
         });
         tell(notices, &wanted, told);
     });
@@ -753,6 +813,7 @@ pub fn note(profile: &Path, notice: &KeptOriginal) -> io::Result<Noted> {
             seen: now(),
             plain: false,
             from: None,
+            taken: false,
         };
         let name = serde_json::to_string(&record).expect("a record is plain JSON");
         let key = key_of(&plain(&absolute.to_string_lossy()), &name, &kept);
@@ -845,7 +906,8 @@ fn key_here(pdf: &str, lower: bool, kept: &str) -> String {
     }
 }
 
-/// Adds the notices in `from` to those of `profile`. `rename` gives a path its name here.
+/// Adds the notices in `from` to those of `profile`. `rename` gives a path its name here. A takeover that is cut
+/// short adds them again: one that is here already, or was dismissed here since, is not added twice.
 pub(super) fn merge(
     from: &Path,
     profile: &Path,
@@ -857,25 +919,42 @@ pub(super) fn merge(
         if copy.held == Held::Plain {
             copy.held = Held::Own;
         }
+        copy.taken = true;
+        copy.receipt = (copy.receipt).or_else(|| Some(receipt_of(&copy.pdf, &copy.kept)));
         let mut pdf = rename(&copy.pdf);
         copy.kept = rename(&copy.kept);
         if let Some((from, _)) = &mut copy.from {
             *from = rename(from);
         }
-        if Path::new(&pdf).is_absolute() {
+        let wanted = if Path::new(&pdf).is_absolute() {
             pdf = key_here(&pdf, is_lower(&copy.pdf), &copy.kept);
-        }
-        Copy { pdf, ..copy }
+            Some(Wanted::new(Path::new(&pdf)))
+        } else {
+            None
+        };
+        (Copy { pdf, ..copy }, wanted)
     });
     let added: Vec<_> = added.collect();
     change(profile, |notices| {
-        for copy in &added {
-            let is_known = |known: &Copy| {
-                (&known.pdf, &known.kept, &known.receipt) == (&copy.pdf, &copy.kept, &copy.receipt)
-            };
-            if !copies(notices).iter().any(is_known) {
-                add(notices, copy.clone());
+        for (copy, wanted) in &added {
+            let is_known = notices.iter().any(|(key, kept)| {
+                let record = parts(key, kept).1.and_then(any_record);
+                record.is_some_and(|record| Some(record.receipt) == copy.receipt)
+            });
+            if is_known {
+                continue;
             }
+            // The same one without a receipt gets the record, so that its end is known too.
+            for known in copies(notices) {
+                let same_pdf = known.pdf == copy.pdf
+                    || wanted
+                        .as_ref()
+                        .is_some_and(|wanted| wanted.claim(&known.pdf, &known.kept) == Claim::Sure);
+                if known.receipt.is_none() && known.kept == copy.kept && same_pdf {
+                    remove(notices, &known);
+                }
+            }
+            add(notices, copy.clone());
         }
     })
 }
@@ -951,14 +1030,15 @@ pub fn forget(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
         copy.receipt == notice.receipt && (notice.receipt.is_some() || copy.kept == kept)
     };
     change(profile, |notices| {
+        let (gone, told): (Vec<_>, Vec<_>) = wanted.copies(notices).into_iter().partition(is_it);
         for copy in copies(notices) {
             if is_it(&copy) && wanted.claim(&copy.pdf, &copy.kept) == Claim::Unclear {
                 remove(notices, &copy);
+                dismiss(notices, &copy);
             }
         }
-        let mut told = wanted.copies(notices);
-        told.retain(|copy| !is_it(copy));
         tell(notices, &wanted, told);
+        gone.iter().for_each(|copy| dismiss(notices, copy));
     })
 }
 

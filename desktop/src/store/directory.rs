@@ -1988,6 +1988,18 @@ impl DocumentDirectory {
                         progress.borrow_mut().staged = true;
                         Ok(())
                     },
+                    owe: &mut |kept, from, cause, is_owed| {
+                        let mut this = this.borrow_mut();
+                        let owed =
+                            PendingPublish::owed(destination_text.clone(), kept, cause, from);
+                        let mut next = this.manifest.clone();
+                        if is_owed {
+                            next.owe(vec![owed]);
+                        } else {
+                            next.pay(&owed);
+                        }
+                        this.commit(next).map_err(io::Error::other)
+                    },
                 },
                 &mut kept_originals,
             )
@@ -2001,24 +2013,35 @@ impl DocumentDirectory {
         for kept in &self.kept_originals {
             if kept_notices::is_owed(&kept.kept) {
                 let destination = destination_text.clone();
-                owed.push(PendingPublish::owed(destination, &kept.kept, kept.cause));
+                owed.push(PendingPublish::owed(
+                    destination,
+                    &kept.kept,
+                    kept.cause,
+                    None,
+                ));
             }
         }
-        if let Ok(publication::Outcome::Published { kept_original, .. }) = &published {
+        if let Ok(
+            publication::Outcome::Published { kept_original, .. }
+            | publication::Outcome::Conflict { kept_original },
+        ) = &published
+        {
             // The file is saved, so these wait for the record that says so.
             if let Some(kept) = kept_original
                 .as_ref()
                 .filter(|it| kept_notices::is_owed(it))
             {
                 let (destination, cause) = (destination_text.clone(), KeptCause::OtherProgram);
-                owed.push(PendingPublish::owed(destination, kept, cause));
+                owed.push(PendingPublish::owed(destination, kept, cause, None));
             }
         } else if !owed.is_empty() {
             let mut next = self.manifest.clone();
             next.owe(std::mem::take(&mut owed));
-            // The reader hears of the Save itself, not of this.
-            if let Err(error) = self.commit(next) {
-                log::warn!("a kept version is written down nowhere: {error}");
+            if next != self.manifest {
+                // The reader hears of the Save itself, not of this.
+                if let Err(error) = self.commit(next) {
+                    log::warn!("a kept version is written down nowhere: {error}");
+                }
             }
         }
         let Progress {
@@ -2516,7 +2539,7 @@ impl DocumentDirectory {
                 settled
                     .kept_originals
                     .into_iter()
-                    .map(|kept| KeptOriginal::new(destination, kept, KeptCause::FailedSave)),
+                    .map(|(kept, cause)| KeptOriginal::new(destination, kept, cause)),
             );
             Some(settled.witness)
         };
