@@ -1,0 +1,13 @@
+desktop/src/store/kept_notices.rs
+  ai_agent 610
+desktop/src/store/installed/left_out.rs
+  ai_agent 490
+desktop/src/store/fsio.rs
+  ai_agent 89-91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "67cf04e4cf974ce17091b6997371a3018025e852",
+  "prompts": {}
+}
