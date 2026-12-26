@@ -547,9 +547,18 @@ impl Viewer {
             _ if error.user_reason == Some(crate::engine::UserReason::PublicationUncertain) => self
                 .editor
                 .feedback_error("errors.save.publicationUncertain", error),
+            "online-only-part" => self
+                .editor
+                .feedback_unchanged("errors.file.partDownloadFailed", Some(detail)),
+            _ if error.code == "online-only"
+                || crate::application::online::is_cloud_error_message(&error.message) =>
+            {
+                self.editor
+                    .feedback_unchanged("errors.file.onlineOnly", Some(detail))
+            }
             // Every other refusal comes before the store took the new pages.
             _ => self.editor.feedback_unchanged(
-                match name {
+                crate::shell::catalog::disk_full_key(error).unwrap_or(match name {
                     "rotate" => "errors.pageOps.rotate",
                     "delete" => "errors.pageOps.delete",
                     "reorder" => "errors.pageOps.reorder",
@@ -558,7 +567,7 @@ impl Viewer {
                     "removeCrop" => "errors.pageOps.removeCrop",
                     "equalizeSizes" => "errors.pageOps.equalizeSizes",
                     _ => "errors.pageOps.extract",
-                },
+                }),
                 Some(detail),
             ),
         }
@@ -1896,6 +1905,95 @@ mod tests {
                     viewer.rail_opening_page(),
                     Some(3),
                     "stale generation must reject captured ResetOpeningPage"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn page_op_failed_reports_app_and_temporary_disk_full(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("page-op-disk-full", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.page_op_failed(
+                    "rotate",
+                    &Error::new("app-disk-full", "store full").with_reason(
+                        crate::engine::UserReason::AppDiskFull(std::path::PathBuf::from("/data")),
+                    ),
+                    cx,
+                );
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.disk.appFull")
+                );
+
+                viewer.page_op_failed(
+                    "rotate",
+                    &Error::new("temporary-disk-full", "scratch full").with_reason(
+                        crate::engine::UserReason::TemporaryDiskFull(std::path::PathBuf::from(
+                            "/tmp",
+                        )),
+                    ),
+                    cx,
+                );
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.disk.temporaryFull")
+                );
+
+                #[cfg(unix)]
+                let enospc = std::io::Error::from_raw_os_error(28);
+                #[cfg(windows)]
+                let enospc = std::io::Error::from_raw_os_error(112);
+                viewer.page_op_failed(
+                    "rotate",
+                    &Error::new("io", format!("write failed: {enospc}")),
+                    cx,
+                );
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.disk.full")
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn page_op_failed_reports_online_only_without_save_actions(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("page-op-online-only", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.page_op_failed(
+                    "insert",
+                    &Error::new("online-only-part", "component read timed out"),
+                    cx,
+                );
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.file.partDownloadFailed")
+                );
+                assert!(
+                    viewer
+                        .editor
+                        .feedback_detail()
+                        .unwrap()
+                        .contains("component read timed out")
+                );
+                viewer.page_op_failed("insert", &Error::new("online-only", "remote.pdf"), cx);
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.file.onlineOnly")
+                );
+                let toast = viewer
+                    .collect_toasts("t", &cx.entity(), cx)
+                    .into_iter()
+                    .find(|t| t.id.as_ref() == "viewer-editor-t")
+                    .unwrap();
+                assert!(
+                    toast.actions.is_empty(),
+                    "non-save online-only notice must not attach Save Retry / Save As buttons"
                 );
             });
         });
