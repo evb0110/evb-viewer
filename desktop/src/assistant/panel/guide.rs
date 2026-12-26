@@ -209,6 +209,11 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
             theme.dimmed,
             t("settings.agentMcpStatusStarting"),
         ),
+        _ if g.error.is_some() => (
+            "ph:warning-circle",
+            theme.error,
+            t("settings.agentMcpStatusError"),
+        ),
         (None, ..) => (
             "ph:warning-circle",
             warning_color,
@@ -284,7 +289,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
                     .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                     .text_color(theme.error)
                     .whitespace_normal()
-                    .child(format!("{}: {error}", t("settings.agentMcpStatusError"))),
+                    .child(error),
             )
         })
         .when(
@@ -527,6 +532,13 @@ mod tests {
             "settings.agentMcpStatusServerStopped",
             "settings.agentMcpStatusStarting",
             "settings.agentMcpStatusError",
+            "settings.agentMcpHome",
+            "settings.agentMcpInvalid",
+            "settings.agentMcpReadOnly",
+            "settings.agentMcpLinked",
+            "settings.agentMcpChanged",
+            "settings.agentMcpUnsafe",
+            "settings.agentMcpUnconfirmed",
             "settings.agentMcpEntryLeft",
             "settings.agentMcpEntryKept",
             "settings.agentMcpSetupCodexTitle",

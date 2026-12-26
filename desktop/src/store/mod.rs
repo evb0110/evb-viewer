@@ -10,8 +10,8 @@
 //! - `signed`: protected signed originals.
 //! - `guard`: no write to a live profile.
 
-mod access;
-mod attributes;
+pub(crate) mod access;
+pub(crate) mod attributes;
 pub mod directory;
 pub mod drill;
 pub mod fsio;

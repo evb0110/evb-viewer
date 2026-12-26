@@ -71,8 +71,8 @@ unicode-segmentation = "1.14"
 # The private copy of an edited PDF, where the disk can share its blocks (APFS, Btrfs, XFS, ReFS).
 reflink-copy = "0.1.34"
 # Surgical updates to Codex's `config.toml` (`src/assistant/codex_registration.rs`).
-toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
-toml_parser = "1.1"
+toml_edit = "0.25"
+toml = "1.2"
 # The usage count of released builds (M23); the updater links the same client.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 url = "2"
@@ -115,6 +115,7 @@ uds_windows = "1.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_Com", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Shutdown", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
+toml_1_0 = { package = "toml", version = "0.8" }
 # The vendored renderer's file that `application::graphics` tests uses it.
 anyhow = "1"
 evb-updater = { path = "updater", features = ["fixture"] }

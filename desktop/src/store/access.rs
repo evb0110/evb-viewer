@@ -67,6 +67,27 @@ impl Kept {
     }
 }
 
+/// A foreign config may be replaced only if every right can be read back exactly.
+#[cfg(unix)]
+pub(crate) fn exact(file: &std::fs::File, _path: &Path) -> io::Result<impl PartialEq> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    Ok((meta.uid(), meta.gid(), meta.mode(), list::bytes(file)?))
+}
+
+#[cfg(windows)]
+pub(crate) fn exact(file: &std::fs::File, path: &Path) -> io::Result<impl PartialEq> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Security::{GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION};
+    Ok((
+        file.metadata()?.file_attributes(),
+        list::read_with(
+            path,
+            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION,
+        )?,
+    ))
+}
+
 /// Mode, group and access list, the last one `None` where it cannot be read.
 #[cfg(unix)]
 type Rights = (u32, u32, Option<Option<Vec<u8>>>);
@@ -369,13 +390,17 @@ mod list {
 
     /// A self-relative security descriptor that holds the access list alone, aligned as the calls want it.
     pub fn read(path: &Path) -> io::Result<Vec<u64>> {
+        read_with(path, 0)
+    }
+
+    pub(super) fn read_with(path: &Path, extra: u32) -> io::Result<Vec<u64>> {
         let path = fsio::wide(path)?;
         let mut needed = 0;
         // SAFETY: the path is NUL-terminated, and a buffer of no bytes is only asked for its size.
         unsafe {
             GetFileSecurityW(
                 path.as_ptr(),
-                DACL_SECURITY_INFORMATION,
+                DACL_SECURITY_INFORMATION | extra,
                 std::ptr::null_mut(),
                 0,
                 &mut needed,
@@ -389,7 +414,7 @@ mod list {
         let read = unsafe {
             GetFileSecurityW(
                 path.as_ptr(),
-                DACL_SECURITY_INFORMATION,
+                DACL_SECURITY_INFORMATION | extra,
                 descriptor.as_mut_ptr().cast(),
                 needed,
                 &mut needed,

@@ -11,16 +11,13 @@
 //!
 //! Removal happens only while the entry still matches EVB's own launch and token
 //! exactly; a user-edited entry is left alone and reported as needing repair.
-use super::foreign_config::{self, Edit};
+use super::foreign_config::{self, Edit, Error};
 use std::{
     ffi::{OsStr, OsString},
     ops::Range,
     path::{Path, PathBuf},
 };
-use toml_parser::{
-    ErrorSink, ParseError, Source,
-    parser::{Event, EventKind, parse_document},
-};
+use toml_edit::{Document, InlineTable, Item, Value};
 
 pub const INSTALL_URL: &str = "https://developers.openai.com/codex/app";
 
@@ -99,1054 +96,428 @@ pub struct Codex {
     pub env: Vec<(OsString, OsString)>,
 }
 
-fn redact(text: &str, token: &str) -> String {
-    if token.is_empty() {
-        text.to_owned()
-    } else {
-        text.replace(token, "<redacted>")
-    }
-}
-
 fn env_value<'a>(env: &'a [(OsString, OsString)], name: &str) -> Option<&'a OsStr> {
     env.iter()
-        .find(|(key, _)| {
+        .rfind(|(key, _)| {
             if cfg!(windows) {
                 key.eq_ignore_ascii_case(name)
             } else {
                 key == name
             }
         })
-        .map(|(_, value)| value.as_os_str())
-        .filter(|value| !value.is_empty() && !value.to_str().is_some_and(|s| s.trim().is_empty()))
-}
-
-fn format_error(error: foreign_config::Error, token: &str) -> String {
-    let text = error.to_string();
-    let full = if text.starts_with("Codex settings") || text.starts_with("Refusing to write Codex")
-    {
-        text
-    } else {
-        format!("Codex settings: {text}")
-    };
-    redact(&full, token)
+        .map(|(_, v)| v.as_os_str())
 }
 
 impl Codex {
-    fn config_path(&self) -> Result<PathBuf, String> {
-        let home = env_value(&self.env, "CODEX_HOME")
-            .map(PathBuf::from)
-            .or_else(|| {
-                let primary = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-                let fallback = if cfg!(windows) { "HOME" } else { "USERPROFILE" };
-                env_value(&self.env, primary)
-                    .or_else(|| env_value(&self.env, fallback))
-                    .map(|home| PathBuf::from(home).join(".codex"))
-            })
-            .or_else(|| dirs::home_dir().map(|home| home.join(".codex")))
-            .ok_or_else(|| "Could not determine the Codex configuration folder.".to_owned())?;
-        Ok(home.join("config.toml"))
-    }
-
-    pub fn state(&self, name: &str, launch: &Launch, token: &str) -> Result<State, String> {
-        let path = self.config_path()?;
-        let bytes = foreign_config::read_file(&path).map_err(|error| format_error(error, token))?;
-        let Some(bytes) = bytes else {
-            return Ok(State::Missing);
-        };
-        let (_, body) = decode_utf8_with_bom(&bytes)?;
-        let doc = parse_validated_toml(body).map_err(|error| redact(&error, token))?;
-        inspect_document(&doc, name, launch, token).map_err(|error| redact(&error, token))
-    }
-
-    /// Registers EVB's server. The user confirmed; an entry by the same name is replaced.
-    pub fn register(&self, name: &str, launch: &Launch, token: &str) -> Result<(), String> {
-        let path = self.config_path()?;
-        foreign_config::update_file(&path, |current| {
-            patch_for_register(current, name, launch, token)
-        })
-        .map_err(|error| format_error(error, token))
-    }
-
-    /// Removes EVB's entry only while it is exactly EVB's; returns the state left.
-    pub fn unregister(&self, name: &str, launch: &Launch, token: &str) -> Result<State, String> {
-        let path = self.config_path()?;
-        foreign_config::update_file(&path, |current| {
-            patch_for_unregister(current, name, launch, token)
-        })
-        .map_err(|error| format_error(error, token))
-    }
-}
-
-fn decode_utf8_with_bom(bytes: &[u8]) -> Result<(&'static str, &str), String> {
-    let text =
-        std::str::from_utf8(bytes).map_err(|_| "Codex settings are not valid UTF-8.".to_owned())?;
-    Ok(match text.strip_prefix('\u{FEFF}') {
-        Some(rest) => ("\u{FEFF}", rest),
-        None => ("", text),
-    })
-}
-
-fn parse_validated_toml(body: &str) -> Result<toml_edit::Document<&str>, String> {
-    toml_edit::Document::parse(body)
-        .map_err(|error| format!("Codex settings contain invalid TOML: {}", error.message()))
-}
-
-fn detect_newline(body: &str) -> &'static str {
-    if body.contains("\r\n") { "\r\n" } else { "\n" }
-}
-
-fn inspect_document(
-    doc: &toml_edit::Document<&str>,
-    name: &str,
-    launch: &Launch,
-    token: &str,
-) -> Result<State, String> {
-    let Some(servers_item) = doc.as_table().get("mcp_servers") else {
-        return Ok(State::Missing);
-    };
-    let Some(servers) = servers_item.as_table_like() else {
-        return Err("Codex settings have a non-table `mcp_servers` entry.".into());
-    };
-    let Some(entry_item) = servers.get(name) else {
-        return Ok(State::Missing);
-    };
-    let Some(entry) = entry_item.as_table_like() else {
-        return Ok(State::Mismatched);
-    };
-    let expected_command = launch.command.to_string_lossy();
-    let mut command_ok = false;
-    let mut args_ok = launch.args.is_empty();
-    let mut env_ok = false;
-    for (key, value) in entry.iter() {
-        match key {
-            "command" => {
-                command_ok = value.as_str() == Some(expected_command.as_ref());
+    fn config_path(&self) -> Result<PathBuf, Error> {
+        if let Some(home) = env_value(&self.env, "CODEX_HOME") {
+            let path = Path::new(home);
+            if home.to_string_lossy().trim().is_empty() || !path.is_dir() {
+                return Err(Error::Home);
             }
-            "args" => {
-                args_ok = value.as_array().is_some_and(|array| {
-                    array.len() == launch.args.len()
-                        && array
-                            .iter()
-                            .zip(&launch.args)
-                            .all(|(item, expected)| item.as_str() == Some(expected.as_str()))
-                });
-            }
-            "env" => {
-                env_ok = value.as_table_like().is_some_and(|env| {
-                    env.len() == 2
-                        && env.get("EVB_MCP_URL").and_then(toml_edit::Item::as_str)
-                            == Some(launch.url.as_str())
-                        && env.get("EVB_MCP_TOKEN").and_then(toml_edit::Item::as_str) == Some(token)
-                });
-            }
-            "enabled" => {
-                if value.as_bool() != Some(true) {
-                    return Ok(State::Mismatched);
-                }
-            }
-            _ => return Ok(State::Mismatched),
+            return Ok(path.join("config.toml"));
         }
+        let primary = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let home = env_value(&self.env, primary)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(dirs::home_dir)
+            .ok_or(Error::Home)?;
+        Ok(home.join(".codex/config.toml"))
     }
-    Ok(if command_ok && args_ok && env_ok {
+
+    pub fn state(&self, name: &str, launch: &Launch, token: &str) -> Result<State, Error> {
+        let bytes = foreign_config::read_file(&self.config_path()?)?.unwrap_or_default();
+        let (_, doc) = parse(&bytes)?;
+        inspect(&doc, name, launch, token)
+    }
+
+    pub fn register(&self, name: &str, launch: &Launch, token: &str) -> Result<(), Error> {
+        self.change(name, launch, token, true).map(drop)
+    }
+
+    pub fn unregister(&self, name: &str, launch: &Launch, token: &str) -> Result<State, Error> {
+        self.change(name, launch, token, false)
+    }
+
+    fn change(&self, name: &str, launch: &Launch, token: &str, add: bool) -> Result<State, Error> {
+        foreign_config::update_file(&self.config_path()?, |current| {
+            let (bom, doc) = parse(current.unwrap_or_default())?;
+            let state = inspect(&doc, name, launch, token)?;
+            if add == (state == State::Configured) {
+                return Ok(Edit::Keep(state));
+            }
+            let body = doc.raw();
+            let mut edits = Vec::new();
+            let output = if add {
+                register_edits(&doc, name, launch, token, &mut edits)?;
+                State::Configured
+            } else {
+                let entry = &doc["mcp_servers"][name];
+                if !ours(entry) || !removal_edits(&doc, name, &mut edits)? {
+                    return Ok(Edit::Keep(State::Mismatched));
+                }
+                State::Missing
+            };
+            let mut text = String::with_capacity(bom.len() + body.len() + 256);
+            text.push_str(bom);
+            edits.sort_by_key(|(span, _)| span.start);
+            let mut pos = 0;
+            for (span, replacement) in edits {
+                text.push_str(body.get(pos..span.start).ok_or(Error::Invalid)?);
+                text.push_str(&replacement);
+                pos = span.end;
+            }
+            text.push_str(body.get(pos..).ok_or(Error::Invalid)?);
+            let patched = &text[bom.len()..];
+            let after = Document::parse(patched).map_err(|_| Error::Invalid)?;
+            if inspect(&after, name, launch, token)? != output
+                || unrelated(body, name, add)? != unrelated(patched, name, add)?
+            {
+                return Err(Error::Invalid);
+            }
+            Ok(Edit::Write {
+                bytes: text.into_bytes(),
+                output,
+            })
+        })
+    }
+}
+
+fn parse(bytes: &[u8]) -> Result<(&str, Document<&str>), Error> {
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::Invalid)?;
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    Ok((
+        &text[..text.len() - body.len()],
+        Document::parse(body).map_err(|_| Error::Invalid)?,
+    ))
+}
+
+fn inspect(doc: &Document<&str>, name: &str, launch: &Launch, token: &str) -> Result<State, Error> {
+    let Some(servers) = doc.get("mcp_servers") else {
+        return Ok(State::Missing);
+    };
+    let Some(entry) = servers.as_table_like().ok_or(Error::Invalid)?.get(name) else {
+        return Ok(State::Missing);
+    };
+    let matches = entry.get("command").and_then(Item::as_str)
+        == Some(launch.command.to_string_lossy().as_ref())
+        && entry
+            .get("args")
+            .and_then(Item::as_array)
+            .is_some_and(|args| {
+                args.iter()
+                    .map(Value::as_str)
+                    .eq(launch.args.iter().map(|a| Some(a.as_str())))
+            })
+        && entry.get("env").is_some_and(|env| {
+            env.get("EVB_MCP_URL").and_then(Item::as_str) == Some(&launch.url)
+                && env.get("EVB_MCP_TOKEN").and_then(Item::as_str) == Some(token)
+        })
+        && entry
+            .get("enabled")
+            .is_none_or(|v| v.as_bool() == Some(true))
+        && entry
+            .get("type")
+            .is_none_or(|v| v.as_str() == Some("stdio"))
+        && entry.get("url").is_none();
+    Ok(if matches {
         State::Configured
     } else {
         State::Mismatched
     })
 }
 
-fn patch_for_register(
-    current: Option<&[u8]>,
-    name: &str,
-    launch: &Launch,
-    token: &str,
-) -> Result<Edit<()>, String> {
-    let (bom, body) = match current {
-        Some(bytes) => decode_utf8_with_bom(bytes)?,
-        None => ("", ""),
-    };
-    let doc = parse_validated_toml(body)?;
-    if inspect_document(&doc, name, launch, token)? == State::Configured {
-        return Ok(Edit::Keep(()));
-    }
-    let nl = detect_newline(body);
-    let patched_body = splice_register(body, name, launch, token, nl)?;
-    verify_patched(&patched_body, name, launch, token, State::Configured)?;
-    let mut out = String::with_capacity(bom.len() + patched_body.len());
-    out.push_str(bom);
-    out.push_str(&patched_body);
-    Ok(Edit::Write {
-        bytes: out.into_bytes(),
-        output: (),
-    })
+// Being usable and being ours to delete are different questions.
+fn ours(entry: &Item) -> bool {
+    entry.as_table_like().is_some_and(|t| {
+        t.iter()
+            .all(|(k, _)| matches!(k, "command" | "args" | "env"))
+    }) && entry
+        .get("env")
+        .and_then(Item::as_table_like)
+        .is_some_and(|t| t.len() == 2)
 }
 
-fn patch_for_unregister(
-    current: Option<&[u8]>,
-    name: &str,
-    launch: &Launch,
-    token: &str,
-) -> Result<Edit<State>, String> {
-    let Some(bytes) = current else {
-        return Ok(Edit::Keep(State::Missing));
-    };
-    let (bom, body) = decode_utf8_with_bom(bytes)?;
-    let doc = parse_validated_toml(body)?;
-    match inspect_document(&doc, name, launch, token)? {
-        State::Configured => {}
-        other => return Ok(Edit::Keep(other)),
+// Compare by meaning, including the user's own options in our server and environment.
+fn unrelated(body: &str, name: &str, add: bool) -> Result<toml::Table, Error> {
+    let mut root = body.parse::<toml::Table>().map_err(|_| Error::Invalid)?;
+    if let Some(servers) = root
+        .get_mut("mcp_servers")
+        .and_then(toml::Value::as_table_mut)
+    {
+        if add && let Some(entry) = servers.get_mut(name).and_then(toml::Value::as_table_mut) {
+            entry.remove("command");
+            entry.remove("args");
+            if let Some(env) = entry.get_mut("env").and_then(toml::Value::as_table_mut) {
+                env.remove("EVB_MCP_URL");
+                env.remove("EVB_MCP_TOKEN");
+                if env.is_empty() {
+                    entry.remove("env");
+                }
+            }
+            if entry.is_empty() {
+                servers.remove(name);
+            }
+        } else if !add {
+            servers.remove(name);
+        }
+        if servers.is_empty() {
+            root.remove("mcp_servers");
+        }
     }
-    let patched_body = splice_unregister(body, name)?;
-    verify_patched(&patched_body, name, launch, token, State::Missing)?;
-    let mut out = String::with_capacity(bom.len() + patched_body.len());
-    out.push_str(bom);
-    out.push_str(&patched_body);
-    Ok(Edit::Write {
-        bytes: out.into_bytes(),
-        output: State::Missing,
-    })
+    Ok(root)
 }
 
-fn verify_patched(
-    patched_body: &str,
+// DocumentMut re-encodes CRLF and the final newline, and can regroup interleaved
+// dotted keys. Use toml_edit's original spans, rendering only the changed values.
+type Edits = Vec<(Range<usize>, String)>;
+
+fn register_edits(
+    doc: &Document<&str>,
     name: &str,
     launch: &Launch,
     token: &str,
-    expected: State,
-) -> Result<(), String> {
-    let reparsed = toml_edit::Document::parse(patched_body).map_err(|_| {
-        "Refusing to write Codex settings: the updated file did not parse as valid TOML.".to_owned()
-    })?;
-    let actual = inspect_document(&reparsed, name, launch, token)?;
-    if actual != expected {
-        return Err(
-            "Refusing to write Codex settings: the updated entry did not verify cleanly.".into(),
-        );
+    edits: &mut Edits,
+) -> Result<(), Error> {
+    let body = doc.raw();
+    let nl = if body.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut env = InlineTable::new();
+    env.insert("EVB_MCP_URL", Value::from(launch.url.as_str()));
+    env.insert("EVB_MCP_TOKEN", Value::from(token));
+    let mut wanted = InlineTable::new();
+    wanted.insert(
+        "command",
+        Value::from(launch.command.to_string_lossy().as_ref()),
+    );
+    wanted.insert(
+        "args",
+        Value::Array(launch.args.iter().map(|a| a.as_str()).collect()),
+    );
+    wanted.insert("env", Value::InlineTable(env));
+    let servers = doc.get("mcp_servers");
+    let key = toml_edit::Key::new(name);
+    if let Some(entry) = servers.and_then(|s| s.get(name)) {
+        let mut parent = doc.as_item();
+        let mut prefix = String::new();
+        for (part, item) in [
+            ("mcp_servers", servers.ok_or(Error::Invalid)?),
+            (name, entry),
+        ] {
+            if explicit(item) {
+                parent = item;
+                prefix.clear();
+            } else {
+                prefix.push_str(&format!("{}.", toml_edit::Key::new(part)));
+            }
+        }
+        repair_fields(body, entry, &wanted, (parent, prefix), nl, edits)?;
+    } else if let Some(inline) = servers.and_then(Item::as_inline_table) {
+        let start = inline.span().ok_or(Error::Invalid)?.start + 1;
+        let comma = if inline.is_empty() { "" } else { "," };
+        edits.push((start..start, format!("{key} = {wanted}{comma}")));
+    } else {
+        let end = body.len();
+        let unterminated = !body.is_empty() && !body.ends_with('\n');
+        let mut block = if unterminated {
+            nl.to_owned()
+        } else {
+            String::new()
+        };
+        block.push_str(&format!("[mcp_servers.{key}]"));
+        for (field, value) in &wanted {
+            block.push_str(&format!("{nl}{field} = {value}"));
+        }
+        if !unterminated {
+            block.push_str(nl);
+        }
+        edits.push((end..end, block));
     }
     Ok(())
 }
 
-fn format_toml_key(key: &str) -> String {
-    if !key.is_empty()
-        && key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        key.to_owned()
-    } else {
-        format_toml_string(key)
-    }
+fn explicit(item: &Item) -> bool {
+    item.as_table().is_some_and(|t| !t.is_implicit())
+        || item.as_inline_table().is_some_and(|t| !t.is_dotted())
 }
 
-fn format_toml_string(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('"');
-    for ch in value.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\u{08}' => out.push_str("\\b"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\u{0C}' => out.push_str("\\f"),
-            '\r' => out.push_str("\\r"),
-            c if (c as u32) < 0x20 || c as u32 == 0x7F => {
-                use std::fmt::Write as _;
-                let _ = write!(&mut out, "\\u{:04X}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn format_args(args: &[String]) -> String {
-    let items: Vec<String> = args.iter().map(|arg| format_toml_string(arg)).collect();
-    format!("[{}]", items.join(", "))
-}
-
-fn format_standard_block(name: &str, launch: &Launch, token: &str, nl: &str) -> String {
-    let key = format_toml_key(name);
-    let command = format_toml_string(&launch.command.to_string_lossy());
-    let args = format_args(&launch.args);
-    let url = format_toml_string(&launch.url);
-    let token = format_toml_string(token);
-    format!(
-        "[mcp_servers.{key}]{nl}command = {command}{nl}args = {args}{nl}{nl}[mcp_servers.{key}.env]{nl}EVB_MCP_URL = {url}{nl}EVB_MCP_TOKEN = {token}{nl}"
-    )
-}
-
-fn format_inline_entry(launch: &Launch, token: &str) -> String {
-    let command = format_toml_string(&launch.command.to_string_lossy());
-    let args = format_args(&launch.args);
-    let url = format_toml_string(&launch.url);
-    let token = format_toml_string(token);
-    format!(
-        "{{ command = {command}, args = {args}, env = {{ EVB_MCP_URL = {url}, EVB_MCP_TOKEN = {token} }} }}"
-    )
-}
-
-#[derive(Debug)]
-struct InlineEntry {
-    key_path: Vec<String>,
-    key_start: usize,
-    val_range: Range<usize>,
-    comma_after: Option<Range<usize>>,
-}
-
-#[derive(Debug)]
-struct InlineTableInfo {
-    open_end: usize,
-    close_start: usize,
-    entries: Vec<InlineEntry>,
-}
-
-#[derive(Debug)]
-enum TopItem {
-    TableHeader {
-        path: Vec<String>,
-        line_range: Range<usize>,
-    },
-    KeyVal {
-        full_path: Vec<String>,
-        val_range: Range<usize>,
-        line_range: Range<usize>,
-        inline_table: Option<InlineTableInfo>,
-    },
-}
-
-struct FirstError(Option<ParseError>);
-
-impl ErrorSink for FirstError {
-    fn report_error(&mut self, error: ParseError) {
-        if self.0.is_none() {
-            self.0 = Some(error);
-        }
-    }
-}
-
-fn decode_key(source: &Source<'_>, event: Event) -> Result<String, String> {
-    let raw = source
-        .get(event)
-        .ok_or_else(|| "Codex settings contain an unreadable TOML key.".to_owned())?;
-    let mut decoded = String::new();
-    let mut err = FirstError(None);
-    raw.decode_key(&mut decoded, &mut err);
-    if err.0.is_some() {
-        return Err("Codex settings contain an invalid TOML key.".into());
-    }
-    Ok(decoded)
-}
-
-fn scan_top_level(body: &str) -> Result<Vec<TopItem>, String> {
-    let source = Source::new(body);
-    let tokens: Vec<_> = source.lex().collect();
-    let mut events = Vec::new();
-    let mut err = FirstError(None);
-    parse_document(&tokens, &mut events, &mut err);
-    if err.0.is_some() {
-        return Err("Codex settings contain invalid TOML.".into());
-    }
-
-    let mut items = Vec::new();
-    let mut current_table: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < events.len() {
-        match events[i].kind() {
-            EventKind::StdTableOpen | EventKind::ArrayTableOpen => {
-                let close_kind = if events[i].kind() == EventKind::StdTableOpen {
-                    EventKind::StdTableClose
-                } else {
-                    EventKind::ArrayTableClose
-                };
-                let start = events[i].span().start();
-                i += 1;
-                let mut path = Vec::new();
-                let mut end = start;
-                while i < events.len() {
-                    match events[i].kind() {
-                        EventKind::SimpleKey => {
-                            path.push(decode_key(&source, events[i])?);
-                        }
-                        kind if kind == close_kind => {
-                            end = events[i].span().end();
-                            i += 1;
-                            break;
-                        }
-                        _ => {}
-                    }
-                    i += 1;
-                }
-                current_table = path.clone();
-                items.push(TopItem::TableHeader {
-                    path,
-                    line_range: full_line_range(body, start, end),
-                });
-            }
-            EventKind::SimpleKey => {
-                let key_start = events[i].span().start();
-                let mut rel_key = Vec::new();
-                while i < events.len() {
-                    match events[i].kind() {
-                        EventKind::SimpleKey => {
-                            rel_key.push(decode_key(&source, events[i])?);
-                        }
-                        EventKind::KeyValSep => {
-                            i += 1;
-                            break;
-                        }
-                        _ => {}
-                    }
-                    i += 1;
-                }
-                let mut full_path = current_table.clone();
-                full_path.extend(rel_key);
-                let capture_inline = full_path.len() == 1 && full_path[0] == "mcp_servers";
-                let (val_range, inline_table, next_i) =
-                    parse_value_events(&source, &events, i, capture_inline)?;
-                i = next_i;
-                let line_range = full_line_range(body, key_start, val_range.end);
-                items.push(TopItem::KeyVal {
-                    full_path,
-                    val_range,
-                    line_range,
-                    inline_table,
-                });
-            }
-            _ => i += 1,
-        }
-    }
-    Ok(items)
-}
-
-fn parse_value_events(
-    source: &Source<'_>,
-    events: &[Event],
-    mut i: usize,
-    capture_inline: bool,
-) -> Result<(Range<usize>, Option<InlineTableInfo>, usize), String> {
-    while i < events.len()
-        && matches!(
-            events[i].kind(),
-            EventKind::Whitespace | EventKind::Newline | EventKind::Comment
-        )
-    {
-        i += 1;
-    }
-    let Some(first) = events.get(i).copied() else {
-        return Err("Codex settings contain an incomplete value.".into());
-    };
-    match first.kind() {
-        EventKind::Scalar => Ok((first.span().start()..first.span().end(), None, i + 1)),
-        EventKind::ArrayOpen => {
-            let start = first.span().start();
-            let mut depth = 1usize;
-            i += 1;
-            while i < events.len() {
-                match events[i].kind() {
-                    EventKind::ArrayOpen | EventKind::InlineTableOpen => depth += 1,
-                    EventKind::ArrayClose | EventKind::InlineTableClose => {
-                        depth -= 1;
-                        if depth == 0 {
-                            return Ok((start..events[i].span().end(), None, i + 1));
-                        }
-                    }
-                    _ => {}
-                }
-                i += 1;
-            }
-            Err("Codex settings contain an unclosed array.".into())
-        }
-        EventKind::InlineTableOpen => {
-            let start = first.span().start();
-            let open_end = first.span().end();
-            let inner_start = i + 1;
-            let mut depth = 1usize;
-            i += 1;
-            while i < events.len() {
-                match events[i].kind() {
-                    EventKind::ArrayOpen | EventKind::InlineTableOpen => depth += 1,
-                    EventKind::ArrayClose | EventKind::InlineTableClose => {
-                        depth -= 1;
-                        if depth == 0 {
-                            let close_start = events[i].span().start();
-                            let end = events[i].span().end();
-                            let info = if capture_inline {
-                                Some(InlineTableInfo {
-                                    open_end,
-                                    close_start,
-                                    entries: parse_inline_entries(source, &events[inner_start..i])?,
-                                })
-                            } else {
-                                None
-                            };
-                            return Ok((start..end, info, i + 1));
-                        }
-                    }
-                    _ => {}
-                }
-                i += 1;
-            }
-            Err("Codex settings contain an unclosed inline table.".into())
-        }
-        _ => Err("Codex settings contain an unexpected TOML token.".into()),
-    }
-}
-
-fn parse_inline_entries(source: &Source<'_>, events: &[Event]) -> Result<Vec<InlineEntry>, String> {
-    let mut entries = Vec::new();
-    let mut i = 0;
-    while i < events.len() {
-        while i < events.len()
-            && matches!(
-                events[i].kind(),
-                EventKind::Whitespace | EventKind::Newline | EventKind::Comment
-            )
-        {
-            i += 1;
-        }
-        if i >= events.len() {
-            break;
-        }
-        if events[i].kind() != EventKind::SimpleKey {
-            return Err("Codex settings contain an unexpected inline-table entry.".into());
-        }
-        let key_start = events[i].span().start();
-        let mut key_path = Vec::new();
-        while i < events.len() {
-            match events[i].kind() {
-                EventKind::SimpleKey => key_path.push(decode_key(source, events[i])?),
-                EventKind::KeyValSep => {
-                    i += 1;
-                    break;
-                }
-                _ => {}
-            }
-            i += 1;
-        }
-        let (val_range, _, next_i) = parse_value_events(source, events, i, false)?;
-        i = next_i;
-        while i < events.len()
-            && matches!(
-                events[i].kind(),
-                EventKind::Whitespace | EventKind::Newline | EventKind::Comment
-            )
-        {
-            i += 1;
-        }
-        let comma_after = if i < events.len() && events[i].kind() == EventKind::ValueSep {
-            let span = events[i].span();
-            i += 1;
-            Some(span.start()..span.end())
-        } else {
-            None
-        };
-        entries.push(InlineEntry {
-            key_path,
-            key_start,
-            val_range,
-            comma_after,
-        });
-    }
-    Ok(entries)
-}
-
-fn full_line_range(body: &str, start: usize, end: usize) -> Range<usize> {
-    let bytes = body.as_bytes();
-    let mut line_start = start;
-    while line_start > 0 && matches!(bytes[line_start - 1], b' ' | b'\t') {
-        line_start -= 1;
-    }
-    let mut line_end = end;
-    while line_end < bytes.len() && matches!(bytes[line_end], b' ' | b'\t') {
-        line_end += 1;
-    }
-    if line_end < bytes.len() && bytes[line_end] == b'#' {
-        while line_end < bytes.len() && bytes[line_end] != b'\n' {
-            line_end += 1;
-        }
-    }
-    if line_end < bytes.len() && bytes[line_end] == b'\r' {
-        line_end += 1;
-    }
-    if line_end < bytes.len() && bytes[line_end] == b'\n' {
-        line_end += 1;
-    }
-    line_start..line_end
-}
-
-fn preceding_blank_line(body: &str, pos: usize) -> Option<Range<usize>> {
-    let bytes = body.as_bytes();
-    if pos == 0 || bytes[pos - 1] != b'\n' {
-        return None;
-    }
-    let mut prev_end = pos - 1;
-    if prev_end > 0 && bytes[prev_end - 1] == b'\r' {
-        prev_end -= 1;
-    }
-    let mut prev_start = prev_end;
-    while prev_start > 0 && bytes[prev_start - 1] != b'\n' {
-        prev_start -= 1;
-    }
-    bytes[prev_start..prev_end]
-        .iter()
-        .all(|b| matches!(b, b' ' | b'\t'))
-        .then_some(prev_start..pos)
-}
-
-fn following_blank_line(body: &str, pos: usize) -> Option<Range<usize>> {
-    let bytes = body.as_bytes();
-    let mut cur = pos;
-    while cur < bytes.len() && matches!(bytes[cur], b' ' | b'\t') {
-        cur += 1;
-    }
-    if cur < bytes.len() && bytes[cur] == b'\r' {
-        cur += 1;
-    }
-    if cur < bytes.len() && bytes[cur] == b'\n' {
-        return Some(pos..cur + 1);
-    }
-    None
-}
-
-fn after_line_end(body: &str, pos: usize) -> usize {
-    let bytes = body.as_bytes();
-    let mut cur = pos;
-    while cur < bytes.len() && bytes[cur] != b'\n' {
-        cur += 1;
-    }
-    if cur < bytes.len() { cur + 1 } else { cur }
-}
-
-fn line_indent(body: &str, pos: usize) -> &str {
-    let bytes = body.as_bytes();
-    let mut line_start = pos;
-    while line_start > 0 && bytes[line_start - 1] != b'\n' {
-        line_start -= 1;
-    }
-    let mut indent_end = line_start;
-    while indent_end < pos && matches!(bytes[indent_end], b' ' | b'\t') {
-        indent_end += 1;
-    }
-    &body[line_start..indent_end]
-}
-
-fn apply_edits(body: &str, mut edits: Vec<(Range<usize>, String)>) -> Result<String, String> {
-    edits.sort_by_key(|(range, _)| (range.start, range.end));
-    let mut out = String::with_capacity(body.len() + 256);
-    let mut cursor = 0usize;
-    for (range, replacement) in edits {
-        if range.start < cursor || range.end < range.start || range.end > body.len() {
-            return Err("Codex settings edit spans overlapped unexpectedly.".into());
-        }
-        out.push_str(&body[cursor..range.start]);
-        out.push_str(&replacement);
-        cursor = range.end;
-    }
-    out.push_str(&body[cursor..]);
-    Ok(out)
-}
-
-fn is_owned_path(path: &[String], name: &str) -> bool {
-    path.len() >= 2 && path[0] == "mcp_servers" && path[1] == name
-}
-
-fn top_level_inline_mcp_servers(items: &[TopItem]) -> Option<&InlineTableInfo> {
-    items.iter().find_map(|item| match item {
-        TopItem::KeyVal {
-            full_path,
-            inline_table: Some(info),
-            ..
-        } if full_path.len() == 1 && full_path[0] == "mcp_servers" => Some(info),
-        _ => None,
-    })
-}
-
-fn splice_register(
+fn repair_fields(
     body: &str,
-    name: &str,
-    launch: &Launch,
-    token: &str,
+    item: &Item,
+    wanted: &InlineTable,
+    (parent, prefix): (&Item, String),
     nl: &str,
-) -> Result<String, String> {
-    let items = scan_top_level(body)?;
-    if let Some(info) = top_level_inline_mcp_servers(&items) {
-        return splice_inline_register(body, info, name, launch, token, nl);
-    }
-
-    let owned: Vec<usize> = items
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, item)| match item {
-            TopItem::TableHeader { path, .. } if is_owned_path(path, name) => Some(idx),
-            TopItem::KeyVal { full_path, .. } if is_owned_path(full_path, name) => Some(idx),
-            _ => None,
-        })
-        .collect();
-
-    // Case 1: single existing `[mcp_servers]\n<name> = { ... }` or `mcp_servers.<name> = ...`.
-    if owned.len() == 1
-        && let TopItem::KeyVal {
-            full_path,
-            val_range,
-            ..
-        } = &items[owned[0]]
-        && full_path.len() == 2
-    {
-        return apply_edits(
-            body,
-            vec![(val_range.clone(), format_inline_entry(launch, token))],
-        );
-    }
-
-    let block = format_standard_block(name, launch, token, nl);
-
-    // Case 2: at least one `[mcp_servers.<name>...]` header exists -> replace the first in place.
-    if let Some(&first_header) = owned
-        .iter()
-        .find(|&&idx| matches!(items[idx], TopItem::TableHeader { .. }))
-    {
-        let mut edits = Vec::new();
-        let mut prev_end = 0usize;
-        for &idx in &owned {
-            if idx == first_header {
-                let TopItem::TableHeader { line_range, .. } = &items[idx] else {
-                    unreachable!();
-                };
-                edits.push((line_range.clone(), block.clone()));
-                prev_end = line_range.end;
+    edits: &mut Edits,
+) -> Result<(), Error> {
+    let table = item.as_table_like().ok_or(Error::Invalid)?;
+    let mut missing = Vec::new();
+    for (key, value) in wanted {
+        let Some(old) = table.get(key) else {
+            missing.push(format!("{prefix}{key} = {value}"));
+            continue;
+        };
+        if let Some(fields) = value.as_inline_table() {
+            let anchor = if explicit(old) {
+                (old, String::new())
             } else {
-                let range = match &items[idx] {
-                    TopItem::TableHeader { line_range, .. } => {
-                        let start = preceding_blank_line(body, line_range.start)
-                            .filter(|blank| blank.start >= prev_end)
-                            .map_or(line_range.start, |blank| blank.start);
-                        start..line_range.end
-                    }
-                    TopItem::KeyVal { line_range, .. } => line_range.clone(),
-                };
-                prev_end = range.end;
-                edits.push((range, String::new()));
+                (parent, format!("{prefix}{key}."))
+            };
+            repair_fields(body, old, fields, anchor, nl, edits)?;
+        } else if !(old.as_str().is_some() && old.as_str() == value.as_str()
+            || old
+                .as_array()
+                .zip(value.as_array())
+                .is_some_and(|(a, b)| a.iter().map(Value::as_str).eq(b.iter().map(Value::as_str))))
+        {
+            let before = old.as_value().ok_or(Error::Invalid)?;
+            if annotated(body, before) {
+                return Err(Error::Unsafe);
             }
+            edits.push((before.span().ok_or(Error::Invalid)?, value.to_string()));
         }
-        return apply_edits(body, edits);
     }
+    if !missing.is_empty() {
+        let span = parent.span().ok_or(Error::Invalid)?;
+        if let Some(t) = parent.as_inline_table() {
+            let at = span.start + 1;
+            let comma = if t.is_empty() { "" } else { "," };
+            edits.push((at..at, format!("{}{comma}", missing.join(", "))));
+        } else {
+            let at = if span.is_empty() {
+                0
+            } else {
+                line_end(body, span.end)
+            };
+            let before = if at > 0 && !body[..at].ends_with('\n') {
+                nl
+            } else {
+                ""
+            };
+            edits.push((at..at, format!("{before}{}{nl}", missing.join(nl))));
+        }
+    }
+    Ok(())
+}
 
-    // Case 3: dotted keys only (no table header) or entry is missing -> delete dotted keys if any, then append.
-    let base = if owned.is_empty() {
-        body.to_owned()
-    } else {
-        delete_owned_top_items(body, &items, &owned)?
+fn line_end(body: &str, end: usize) -> usize {
+    body[end..].find('\n').map_or(body.len(), |n| end + n + 1)
+}
+
+// Only look between parsed values. A '#' in a quoted path is data.
+fn annotated(body: &str, value: &Value) -> bool {
+    let mut children: Vec<_> = match value {
+        Value::Array(array) => array.iter().collect(),
+        Value::InlineTable(table) => table.get_values().into_iter().map(|(_, v)| v).collect(),
+        _ => return false,
     };
-    Ok(append_standard_block(&base, &block, nl))
-}
-
-fn splice_unregister(body: &str, name: &str) -> Result<String, String> {
-    let items = scan_top_level(body)?;
-    if let Some(info) = top_level_inline_mcp_servers(&items) {
-        let owned: Vec<usize> = info
-            .entries
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, entry)| {
-                (entry.key_path.first().map(String::as_str) == Some(name)).then_some(idx)
-            })
-            .collect();
-        return remove_inline_entries(body, info, &owned);
+    let Some(span) = value.span() else {
+        return false;
+    };
+    children.sort_by_key(|v| v.span().map(|s| s.start));
+    let mut last = span.start;
+    for child in children {
+        let Some(at) = child.span() else { return true };
+        if body[last..at.start].contains('#') || annotated(body, child) {
+            return true;
+        }
+        last = at.end;
     }
-
-    let owned: Vec<usize> = items
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, item)| match item {
-            TopItem::TableHeader { path, .. } if is_owned_path(path, name) => Some(idx),
-            TopItem::KeyVal { full_path, .. } if is_owned_path(full_path, name) => Some(idx),
-            _ => None,
-        })
-        .collect();
-    delete_owned_top_items(body, &items, &owned)
+    body[last..span.end].contains('#')
 }
 
-fn delete_owned_top_items(
-    body: &str,
-    items: &[TopItem],
-    owned: &[usize],
-) -> Result<String, String> {
-    let mut raw_ranges: Vec<Range<usize>> = Vec::with_capacity(owned.len());
-    let mut prev_end = 0usize;
-    for &idx in owned {
-        let range = match &items[idx] {
-            TopItem::TableHeader { line_range, .. } => {
-                let start = preceding_blank_line(body, line_range.start)
-                    .filter(|blank| blank.start >= prev_end)
-                    .map_or(line_range.start, |blank| blank.start);
-                start..line_range.end
+// Follow the parsed keys, including quoted and dotted forms. An annotated
+// entry belongs to the user. Never remove its comments along with our keys.
+fn removal_edits(doc: &Document<&str>, name: &str, edits: &mut Edits) -> Result<bool, Error> {
+    let body = doc.raw();
+    let servers = &doc["mcp_servers"];
+    let entry = &servers[name];
+    if let Some(inline) = servers.as_inline_table() {
+        let mut values = inline.get_values();
+        values.sort_by_key(|(_, v)| v.span().map(|s| s.start));
+        let mut prev = inline.span().ok_or(Error::Invalid)?.start + 1;
+        let mut remove_previous: Option<usize> = None;
+        for (keys, value) in values {
+            let span = value.span().ok_or(Error::Invalid)?;
+            if keys[0].get() == name {
+                let gap = &body[prev..span.start];
+                if gap.contains('#') || annotated(body, value) {
+                    return Ok(false);
+                }
+                let start = prev
+                    + gap
+                        .find(|c: char| !c.is_whitespace() && c != ',')
+                        .ok_or(Error::Invalid)?;
+                let rest = &body[span.end..];
+                let next = span.end + rest.len() - rest.trim_start().len();
+                let mut end = span.end;
+                if body[next..].starts_with(',') {
+                    end = next + 1;
+                } else if !body[next..].starts_with('}') {
+                    return Ok(false);
+                } else if let Some(comma) = remove_previous {
+                    edits.push((comma..comma + 1, String::new()));
+                }
+                edits.push((start..end, String::new()));
+            } else {
+                let rest = &body[span.end..];
+                let next = span.end + rest.len() - rest.trim_start().len();
+                remove_previous = body[next..].starts_with(',').then_some(next);
             }
-            TopItem::KeyVal { line_range, .. } => line_range.clone(),
-        };
-        prev_end = range.end;
-        raw_ranges.push(range);
-    }
-
-    // Merge touching deletion ranges so a top-of-file removal trims one following separator line.
-    let mut merged: Vec<Range<usize>> = Vec::new();
-    for range in raw_ranges {
-        if let Some(last) = merged.last_mut()
-            && last.end == range.start
-        {
-            last.end = range.end;
-        } else {
-            merged.push(range);
+            prev = span.end;
         }
+        return Ok(true);
     }
-    if merged.first().is_some_and(|first| first.start == 0) {
-        let next_start = merged.get(1).map_or(body.len(), |r| r.start);
-        if let Some(blank) = following_blank_line(body, merged[0].end)
-            && blank.end <= next_start
-        {
-            merged[0].end = blank.end;
+    if let Some(value) = entry.as_value() {
+        if annotated(body, value) {
+            return Ok(false);
         }
+        edits.push((value.span().ok_or(Error::Invalid)?, String::new()));
     }
-
-    let edits = merged.into_iter().map(|r| (r, String::new())).collect();
-    apply_edits(body, edits)
-}
-
-fn append_standard_block(body: &str, block: &str, nl: &str) -> String {
-    if body.is_empty() {
-        return block.to_owned();
-    }
-    if body.ends_with("\r\n\r\n") || body.ends_with("\n\n") {
-        format!("{body}{block}")
-    } else if body.ends_with('\n') {
-        format!("{body}{nl}{block}")
-    } else {
-        format!("{body}{nl}{nl}{block}")
-    }
-}
-
-fn splice_inline_register(
-    body: &str,
-    info: &InlineTableInfo,
-    name: &str,
-    launch: &Launch,
-    token: &str,
-    nl: &str,
-) -> Result<String, String> {
-    let owned: Vec<usize> = info
-        .entries
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, entry)| {
-            (entry.key_path.first().map(String::as_str) == Some(name)).then_some(idx)
-        })
-        .collect();
-
-    // Single direct `<name> = <val>` entry inside `mcp_servers = { ... }`: replace value in place.
-    if owned.len() == 1 && info.entries[owned[0]].key_path.len() == 1 {
-        let range = info.entries[owned[0]].val_range.clone();
-        return apply_edits(body, vec![(range, format_inline_entry(launch, token))]);
-    }
-
-    // If there are dotted entries for `<name>` inside `mcp_servers = { ... }`, remove them first,
-    // then re-scan and insert cleanly so ranges never collide.
-    if !owned.is_empty() {
-        let cleaned = remove_inline_entries(body, info, &owned)?;
-        let items = scan_top_level(&cleaned)?;
-        let cleaned_info = top_level_inline_mcp_servers(&items)
-            .ok_or_else(|| "Codex settings lost `mcp_servers` inline table.".to_owned())?;
-        return insert_into_inline_table(&cleaned, cleaned_info, name, launch, token, nl);
-    }
-
-    insert_into_inline_table(body, info, name, launch, token, nl)
-}
-
-fn insert_into_inline_table(
-    body: &str,
-    info: &InlineTableInfo,
-    name: &str,
-    launch: &Launch,
-    token: &str,
-    nl: &str,
-) -> Result<String, String> {
-    let key = format_toml_key(name);
-    let val = format_inline_entry(launch, token);
-    let inner = &body[info.open_end..info.close_start];
-    let multiline = inner.contains('\n');
-
-    if info.entries.is_empty() {
-        if multiline {
-            let insert_at = after_line_end(body, info.open_end).min(info.close_start);
-            return apply_edits(
-                body,
-                vec![(insert_at..insert_at, format!("  {key} = {val}{nl}"))],
-            );
-        }
-        let replacement = if inner.chars().all(|c| matches!(c, ' ' | '\t')) {
-            format!(" {key} = {val} ")
-        } else {
-            return apply_edits(
-                body,
-                vec![(
-                    info.close_start..info.close_start,
-                    format!(" {key} = {val} "),
-                )],
-            );
-        };
-        return apply_edits(body, vec![(info.open_end..info.close_start, replacement)]);
-    }
-
-    let last = info.entries.last().unwrap();
-    if !multiline {
-        if let Some(comma) = &last.comma_after {
-            return apply_edits(
-                body,
-                vec![(comma.end..comma.end, format!(" {key} = {val},"))],
-            );
-        }
-        return apply_edits(
-            body,
-            vec![(
-                last.val_range.end..last.val_range.end,
-                format!(", {key} = {val}"),
-            )],
-        );
-    }
-
-    // Multiline inline table.
-    let indent = line_indent(body, last.key_start);
-    let has_trailing_comma = last.comma_after.is_some();
-    let comma_suffix = if has_trailing_comma { "," } else { "" };
-    let anchor = last
-        .comma_after
-        .as_ref()
-        .map_or(last.val_range.end, |comma| comma.end);
-    let line_after = after_line_end(body, anchor);
-
-    let mut edits = Vec::new();
-    if !has_trailing_comma {
-        edits.push((last.val_range.end..last.val_range.end, ",".to_owned()));
-    }
-    if line_after <= info.close_start {
-        edits.push((
-            line_after..line_after,
-            format!("{indent}{key} = {val}{comma_suffix}{nl}"),
-        ));
-    } else {
-        edits.push((
-            info.close_start..info.close_start,
-            format!("{nl}{indent}{key} = {val}{comma_suffix}{nl}"),
-        ));
-    }
-    apply_edits(body, edits)
-}
-
-fn entry_own_line(body: &str, info: &InlineTableInfo, entry: &InlineEntry) -> Option<Range<usize>> {
-    let bytes = body.as_bytes();
-    let mut line_start = entry.key_start;
-    while line_start > info.open_end && matches!(bytes[line_start - 1], b' ' | b'\t') {
-        line_start -= 1;
-    }
-    if line_start == info.open_end || bytes[line_start - 1] != b'\n' {
-        return None;
-    }
-    let after_end = entry
-        .comma_after
-        .as_ref()
-        .filter(|comma| !body[entry.val_range.end..comma.start].contains('\n'))
-        .map_or(entry.val_range.end, |comma| comma.end);
-    let mut line_end = after_end;
-    while line_end < info.close_start && matches!(bytes[line_end], b' ' | b'\t') {
-        line_end += 1;
-    }
-    if line_end < info.close_start && bytes[line_end] == b'\r' {
-        line_end += 1;
-    }
-    if line_end < info.close_start && bytes[line_end] == b'\n' {
-        return Some(line_start..line_end + 1);
-    }
-    None
-}
-
-fn remove_inline_entries(
-    body: &str,
-    info: &InlineTableInfo,
-    owned: &[usize],
-) -> Result<String, String> {
-    if owned.is_empty() {
-        return Ok(body.to_owned());
-    }
-    let kept: Vec<usize> = (0..info.entries.len())
-        .filter(|idx| !owned.contains(idx))
-        .collect();
-    let inner = &body[info.open_end..info.close_start];
-
-    if kept.is_empty() && !inner.contains('#') && !inner.contains('\n') {
-        return apply_edits(body, vec![(info.open_end..info.close_start, String::new())]);
-    }
-
-    let orig_had_trailing_comma = info
-        .entries
-        .last()
-        .is_some_and(|entry| entry.comma_after.is_some());
-    let last_kept = kept.last().copied();
-    let drop_last_kept_comma = last_kept.is_some_and(|lk| {
-        !orig_had_trailing_comma
-            && lk + 1 < info.entries.len()
-            && info.entries[lk].comma_after.is_some()
-    });
-
-    let bytes = body.as_bytes();
-    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-    let mut last_kept_comma_handled = false;
-
-    for &idx in owned {
-        let entry = &info.entries[idx];
-        if let Some(line_range) = entry_own_line(body, info, entry) {
-            edits.push((line_range, String::new()));
-            continue;
-        }
-        // Single-line (or shared-line) entry inside `{ ... }`.
-        if drop_last_kept_comma
-            && Some(idx) == last_kept.map(|lk| lk + 1)
-            && let Some(prev_comma) = &info.entries[idx - 1].comma_after
-            && !body[prev_comma.end..entry.key_start].contains('#')
-            && !body[prev_comma.end..entry.key_start].contains('\n')
-        {
-            let mut end = entry
-                .comma_after
-                .as_ref()
-                .map_or(entry.val_range.end, |c| c.end);
-            if entry.comma_after.is_some() {
-                while end < info.close_start && matches!(bytes[end], b' ' | b'\t') {
-                    end += 1;
+    for item in [entry, &entry["env"]] {
+        if let Some(t) = item.as_table() {
+            if !t.is_implicit() {
+                edits.push((t.span().ok_or(Error::Invalid)?, String::new()));
+            }
+            for (_, v) in t.iter() {
+                if let Some(value) = v.as_value() {
+                    if annotated(body, value) {
+                        return Ok(false);
+                    }
+                    edits.push((value.span().ok_or(Error::Invalid)?, String::new()));
                 }
             }
-            edits.push((prev_comma.start..end, String::new()));
-            last_kept_comma_handled = true;
-            continue;
         }
-        let mut end = entry
-            .comma_after
-            .as_ref()
-            .map_or(entry.val_range.end, |comma| comma.end);
-        if entry.comma_after.is_some() {
-            while end < info.close_start && matches!(bytes[end], b' ' | b'\t') {
-                end += 1;
-            }
-        }
-        edits.push((entry.key_start..end, String::new()));
     }
-
-    if drop_last_kept_comma
-        && !last_kept_comma_handled
-        && let Some(lk) = last_kept
-        && let Some(comma) = &info.entries[lk].comma_after
+    edits.sort_by_key(|(span, _)| span.start);
+    let mut last: Option<usize> = None;
+    for (span, _) in edits.iter_mut() {
+        let start = body[..span.start].rfind('\n').map_or(0, |n| n + 1);
+        let end = line_end(body, span.end);
+        if body[span.end..end].contains('#')
+            || last.is_some_and(|prev| {
+                body[prev..start]
+                    .lines()
+                    .any(|line| line.trim_start().starts_with('#'))
+            })
+        {
+            return Ok(false);
+        }
+        *span = start..end;
+        last = Some(end);
+    }
+    if last == Some(body.len())
+        && !body.ends_with('\n')
+        && edits
+            .windows(2)
+            .all(|pair| pair[0].0.end == pair[1].0.start)
+        && let Some((first, _)) = edits.first_mut()
     {
-        edits.push((comma.clone(), String::new()));
+        let before = &body[..first.start];
+        if before.ends_with('\n') {
+            first.start -= if before.ends_with("\r\n") { 2 } else { 1 };
+        }
     }
-
-    apply_edits(body, edits)
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -1184,8 +555,6 @@ mod tests {
         let config = std::fs::read_to_string(home.path().join("config.toml")).unwrap();
         assert!(config.contains(other.trim()), "{config}");
         assert!(config.contains(&format!("EVB_MCP_TOKEN = \"{token}\"")));
-        // Direct patching spawns no CLI process.
-        assert!(!home.path().join("calls.log").exists());
         // A different token or URL is not ours: nothing is removed.
         assert_eq!(
             codex
@@ -1499,20 +868,26 @@ mod tests {
             std::fs::write(&path, bytes).unwrap();
             let codex = codex(home.path());
 
-            let state_err = codex.state("evb_viewer", &launch, &token).unwrap_err();
             assert!(
-                !state_err.is_empty() && !state_err.contains(&token),
-                "{label}: {state_err}"
+                matches!(
+                    codex.state("evb_viewer", &launch, &token),
+                    Err(Error::Invalid)
+                ),
+                "{label}"
             );
-            let reg_err = codex.register("evb_viewer", &launch, &token).unwrap_err();
             assert!(
-                !reg_err.is_empty() && !reg_err.contains(&token),
-                "{label}: {reg_err}"
+                matches!(
+                    codex.register("evb_viewer", &launch, &token),
+                    Err(Error::Invalid)
+                ),
+                "{label}"
             );
-            let unreg_err = codex.unregister("evb_viewer", &launch, &token).unwrap_err();
             assert!(
-                !unreg_err.is_empty() && !unreg_err.contains(&token),
-                "{label}: {unreg_err}"
+                matches!(
+                    codex.unregister("evb_viewer", &launch, &token),
+                    Err(Error::Invalid)
+                ),
+                "{label}"
             );
             assert_eq!(std::fs::read(&path).unwrap(), bytes, "{label}");
         }
@@ -1574,60 +949,6 @@ mod tests {
     }
 
     #[test]
-    fn does_not_lose_concurrent_changes_from_another_program() {
-        let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("config.toml");
-        std::fs::write(&path, "[mcp_servers.github]\ncommand = \"gh\"\n").unwrap();
-
-        let launch_a = launch(
-            Path::new("/opt/EVB Viewer/evb-viewer"),
-            "http://127.0.0.1:38671",
-        );
-        let launch_b = launch(
-            Path::new("/opt/EVB Viewer/evb-viewer-next"),
-            "http://127.0.0.1:38672",
-        );
-        let token_a = "a".repeat(64);
-        let token_b = "b".repeat(64);
-
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-        let home_a = home.path().to_owned();
-        let home_b = home.path().to_owned();
-        let b_a = barrier.clone();
-        let b_b = barrier.clone();
-        let la = launch_a.clone();
-        let lb = launch_b.clone();
-        let ta = token_a.clone();
-        let tb = token_b.clone();
-
-        let t1 = std::thread::spawn(move || {
-            let c = codex(&home_a);
-            b_a.wait();
-            c.register("evb_viewer", &la, &ta)
-        });
-        let t2 = std::thread::spawn(move || {
-            let c = codex(&home_b);
-            b_b.wait();
-            c.register("evb_viewer_next", &lb, &tb)
-        });
-
-        t1.join().unwrap().unwrap();
-        t2.join().unwrap().unwrap();
-
-        let c = codex(home.path());
-        assert_eq!(
-            c.state("evb_viewer", &launch_a, &token_a).unwrap(),
-            State::Configured
-        );
-        assert_eq!(
-            c.state("evb_viewer_next", &launch_b, &token_b).unwrap(),
-            State::Configured
-        );
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("[mcp_servers.github]"), "{text}");
-    }
-
-    #[test]
     fn deterministic_concurrent_external_edit_during_register_is_preserved() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1664,12 +985,11 @@ mod tests {
     }
 
     #[test]
-    fn creates_missing_config_privately_and_ignores_blank_codex_home() {
+    fn creates_missing_default_config_privately() {
         let dir = tempfile::tempdir().unwrap();
         let codex = Codex {
             program: PathBuf::new(),
             env: vec![
-                ("CODEX_HOME".into(), "   ".into()),
                 ("HOME".into(), dir.path().into()),
                 ("USERPROFILE".into(), dir.path().into()),
             ],
@@ -1703,6 +1023,176 @@ mod tests {
             assert_eq!(
                 std::fs::metadata(&expected_path).unwrap().mode() & 0o777,
                 0o600
+            );
+        }
+    }
+    #[test]
+    fn repair_keeps_codex_options_comments_and_extra_environment() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config.toml");
+        let cli = codex(home.path());
+        let launch = launch(Path::new("/bin/viewer"), "url");
+        for original in [
+            "[mcp_servers.evb_viewer] # my restrictions\r\ntype = 'stdio'\r\ndisabled_tools = ['save']\r\ntool_timeout_sec = 3\r\nstartup_timeout_sec = 5\r\ncwd = '/tmp'\r\ncommand = '/bin/viewer' # keep\r\nargs = ['--mcp-proxy']\r\n[mcp_servers.evb_viewer.env]\r\nOTHER = 'yes'\r\nEVB_MCP_URL = 'url'\r\nEVB_MCP_TOKEN = \"old\" # rotate\r\n",
+            "mcp_servers = { evb_viewer = { required = true, command = '/bin/viewer', args = ['--mcp-proxy'], env = { OTHER = 'yes', EVB_MCP_URL = 'url', EVB_MCP_TOKEN = \"old\" } } }",
+            "mcp_servers.evb_viewer.command = '/bin/viewer'\nmcp_servers.evb_viewer.args = ['--mcp-proxy']\nmcp_servers.evb_viewer.env.EVB_MCP_URL = 'url'\nmcp_servers.evb_viewer.env.EVB_MCP_TOKEN = \"old\"\nmcp_servers.evb_viewer.enabled_tools = ['read']\n",
+        ] {
+            std::fs::write(&path, original).unwrap();
+            assert_eq!(
+                cli.state("evb_viewer", &launch, "old").unwrap(),
+                State::Configured
+            );
+            cli.register("evb_viewer", &launch, "new").unwrap();
+            let repaired = original.replace("\"old\"", "\"new\"");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), repaired);
+            assert_eq!(
+                cli.unregister("evb_viewer", &launch, "new").unwrap(),
+                State::Mismatched
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), repaired);
+        }
+    }
+
+    #[test]
+    fn repair_round_trips_inline_multiline_strings_and_eof_whitespace() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config.toml");
+        let cli = codex(home.path());
+        let launch = launch(Path::new("/c#/viewer"), "url");
+        for original in [
+            "mcp_servers = { github = { command = '''gh\nmcp''' } }\n",
+            "mcp_servers = { }\n",
+            "mcp_servers = {}\n",
+            "model = 'm'\n\n",
+            "# no newline",
+            "model = 'm'\r\nfoo = 1",
+        ] {
+            std::fs::write(&path, original).unwrap();
+            cli.register("evb_viewer", &launch, "token").unwrap();
+            let added = std::fs::read_to_string(&path).unwrap();
+            added.parse::<toml_1_0::Table>().unwrap();
+            if original.starts_with("mcp_servers") {
+                assert_eq!(added.lines().count(), original.lines().count(), "{added}");
+            }
+            cli.unregister("evb_viewer", &launch, "token").unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn repair_respects_the_last_explicit_home_and_refuses_a_typo() {
+        let home = tempfile::tempdir().unwrap();
+        let mut cli = codex(&home.path().join("typo"));
+        assert!(cli.config_path().is_err());
+        cli.env.push(("CODEX_HOME".into(), home.path().into()));
+        assert_eq!(cli.config_path().unwrap(), home.path().join("config.toml"));
+        cli.env.push(("CODEX_HOME".into(), " ".into()));
+        assert!(cli.config_path().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repair_two_processes_keep_both_registrations() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
+        let launch = launch(Path::new("/viewer"), "url");
+        if let Some(dir) = std::env::var_os("EVB_TEST_CODEX_WRITER") {
+            let home = Path::new(&dir);
+            let folder = std::fs::File::open(home).unwrap();
+            assert!(matches!(
+                folder.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            println!("writer ready");
+            std::io::stdout().flush().unwrap();
+            codex(home)
+                .register("evb_viewer_next", &launch, "next")
+                .unwrap();
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().to_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _guard = foreign_config::test_hooks::on_before_replace(move |_| {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "repair_two_processes_keep_both_registrations",
+                    "--nocapture",
+                ])
+                .env("EVB_TEST_CODEX_WRITER", &dir)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut reader = BufReader::new(child.stdout.take().unwrap());
+            let mut line = String::new();
+            while !line.contains("writer ready") {
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0, "{line}");
+            }
+            tx.send((child, reader)).unwrap();
+        });
+        let cli = codex(home.path());
+        cli.register("evb_viewer", &launch, "stable").unwrap();
+        let (mut child, _reader) = rx.recv().unwrap();
+        assert!(child.wait().unwrap().success());
+        for (name, token) in [("evb_viewer", "stable"), ("evb_viewer_next", "next")] {
+            assert_eq!(cli.state(name, &launch, token).unwrap(), State::Configured);
+        }
+    }
+    #[test]
+    fn repair_keeps_notes_and_handles_next_line_commas() {
+        let home = tempfile::tempdir().unwrap();
+        let cli = codex(home.path());
+        let path = home.path().join("config.toml");
+        let launch = launch(Path::new("/viewer"), "url");
+        let entry =
+            "{command='/viewer',args=['--mcp-proxy'],env={EVB_MCP_URL='url',EVB_MCP_TOKEN='test'}}";
+        let original = format!(
+            "mcp_servers = {{\n evb_viewer = {entry}\n ,\n github = {{command='gh'}}\n}}\n"
+        );
+        std::fs::write(&path, original).unwrap();
+        assert_eq!(
+            cli.unregister("evb_viewer", &launch, "test").unwrap(),
+            State::Missing
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("github = {command='gh'}") && !text.contains("evb_viewer"));
+        for note in [
+            "[mcp_servers.evb_viewer] # personal\ncommand='/viewer'\nargs=['--mcp-proxy']\nenv={EVB_MCP_URL='url',EVB_MCP_TOKEN='test'}",
+            "[mcp_servers.evb_viewer]\ncommand='/viewer'\nargs=[\n # personal\n '--mcp-proxy']\nenv={EVB_MCP_URL='url',EVB_MCP_TOKEN='test'}",
+            "mcp_servers = {evb_viewer={command='/viewer',\n # personal\nargs=['--mcp-proxy'],env={EVB_MCP_URL='url',EVB_MCP_TOKEN='test'}}}",
+        ] {
+            std::fs::write(&path, note).unwrap();
+            assert_eq!(
+                cli.unregister("evb_viewer", &launch, "test").unwrap(),
+                State::Mismatched
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), note);
+        }
+    }
+
+    #[test]
+    fn repair_adds_missing_fields_to_partial_entries_without_touching_other_servers() {
+        let home = tempfile::tempdir().unwrap();
+        let cli = codex(home.path());
+        let path = home.path().join("config.toml");
+        let launch = launch(Path::new("/viewer"), "url");
+        for text in [
+            "[mcp_servers.evb_viewer] # mine\ncommand='old'\n[mcp_servers.evb_viewer.env]\nEXTRA='value'\n",
+            "mcp_servers.evb_viewer.env.EXTRA='value'\n",
+            "mcp_servers={evb_viewer={env={EXTRA='value'}}}\n",
+            "mcp_servers={evb_viewer.env.EXTRA='value'}\n",
+            "[mcp_servers]\nevb_viewer.env.EXTRA='value'\n",
+        ] {
+            let source = format!("{text}[other]\nfoo = 1 # untouched\n");
+            std::fs::write(&path, source).unwrap();
+            cli.register("evb_viewer", &launch, "test").unwrap();
+            let result = std::fs::read_to_string(&path).unwrap();
+            assert!(result.ends_with("[other]\nfoo = 1 # untouched\n"));
+            assert!(result.contains("EXTRA='value'"));
+            result.parse::<toml_1_0::Table>().unwrap();
+            assert_eq!(
+                cli.state("evb_viewer", &launch, "test").unwrap(),
+                State::Configured
             );
         }
     }

@@ -743,12 +743,19 @@ fn populate_guide(codex: Option<codex::Codex>, cx: &mut App) {
             .spawn(async move { codex.state(&name, &launch, &token) })
             .await;
         cx.update(|cx| {
+            let state = state.map_err(|error| {
+                cx.global::<Settings>()
+                    .active
+                    .strings
+                    .text(error.key())
+                    .to_owned()
+            });
             let guide = &mut cx.global_mut::<Assistant>().guide;
             match state {
                 Ok(state) => guide.registration = Some(state),
                 // A registration query must not hide why the server failed to start.
                 Err(error) => {
-                    guide.error.get_or_insert_with(|| super::sanitize(&error));
+                    guide.error.get_or_insert(error);
                 }
             }
             trace_guide(cx);
@@ -774,7 +781,7 @@ pub fn answer(confirmed: bool, cx: &mut App) {
 }
 
 /// After the yes: saves the setting, starts the server and adds EVB's Codex entry. If one of them
-/// fails, the setting goes back, and the server with it.
+/// fails on first enable, undo that enable. Repair keeps the existing server.
 fn register_external(cx: &mut App) {
     let was_on = cx.global::<Settings>().active.agent_mcp;
     let assistant = cx.global_mut::<Assistant>();
@@ -789,7 +796,7 @@ fn register_external(cx: &mut App) {
     Settings::set_agent_mcp(true, cx);
     let started = move |started: Option<Result<(), String>>, cx: &mut App| {
         let error = match started {
-            Some(Ok(())) => return register_codex(cx),
+            Some(Ok(())) => return register_codex(was_on, cx),
             Some(Err(error)) => Some(error),
             None => None,
         };
@@ -817,7 +824,7 @@ fn put_back(cx: &mut App) {
     Settings::set_agent_mcp(false, cx);
 }
 
-fn register_codex(cx: &mut App) {
+fn register_codex(was_on: bool, cx: &mut App) {
     let task = change_codex(true, cx);
     cx.spawn(async move |cx| {
         let result = task.await;
@@ -832,7 +839,9 @@ fn register_codex(cx: &mut App) {
                 Ok(state) => assistant.guide.registration = state,
                 Err(error) => {
                     assistant.guide.error = Some(super::sanitize(&error));
-                    put_back(cx);
+                    if !was_on {
+                        put_back(cx);
+                    }
                 }
             }
             trace_guide(cx);
@@ -905,6 +914,7 @@ fn change_codex(add: bool, cx: &mut App) -> gpui::Task<Result<Option<Registratio
     let url = format!("http://127.0.0.1:{port}");
     let name = server::identity(port, false, Some(&profile)).name;
     let shell = assistant.shell.clone();
+    let strings = cx.global::<Settings>().active.strings.clone();
     let launch = std::env::current_exe()
         .map(|exe| codex::launch(&exe, &url))
         .map_err(|e| e.to_string());
@@ -922,6 +932,7 @@ fn change_codex(add: bool, cx: &mut App) -> gpui::Task<Result<Option<Registratio
         } else {
             codex.unregister(&name, &launch, &token).map(Some)
         }
+        .map_err(|error| strings.text(error.key()).to_owned())
     })
 }
 
@@ -1782,7 +1793,9 @@ pub(crate) fn sync_checking_delay(cx: &mut App) {
             .values()
             .any(|c| matches!(c, Catalog::Checking))
             || assistant.guide.busy
-            || (assistant.guide.codex.is_some() && assistant.guide.registration.is_none());
+            || (assistant.guide.codex.is_some()
+                && assistant.guide.registration.is_none()
+                && assistant.guide.error.is_none());
         (active, assistant.checking_delay.needs_sync(active))
     };
     if !needs_sync {

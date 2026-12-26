@@ -79,6 +79,17 @@ impl Attributes {
     }
 }
 
+/// A foreign file cannot silently lose even attributes we do not copy on Save.
+#[cfg(unix)]
+pub(crate) fn exact(file: &std::fs::File) -> std::io::Result<Attributes> {
+    let mut found = Attributes::default();
+    for name in sys::list(file)? {
+        let value = sys::get(file, &name)?;
+        found.0.insert(name, Some(value));
+    }
+    Ok(found)
+}
+
 /// Gives the staged file at `temp` the reader's attributes of the file at `destination`, and no other
 /// ones: a copy of an earlier revision can carry tags the reader has removed since. Best effort, as a
 /// volume without attributes must not fail the Save. Answers what it read, for `follow` to complete.

@@ -839,3 +839,31 @@ fn external_mcp_rebinds_after_close_while_sibling_threads_spawn_processes(
         "sibling threads must spawn child processes during the rebind loop"
     );
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn repair_refusal_keeps_external_mcp_serving(cx: &mut gpui::TestAppContext) {
+    let rig = Rig::new("", cx);
+    rig.ask(cx);
+    cx.update(|cx| answer(true, cx));
+    cx.run_until_parked();
+    assert!(rig.stored() && serves_http(rig.port));
+    std::fs::write(rig.codex_home.path().join("config.toml"), "[broken").unwrap();
+    rig.window
+        .update(cx, |_, window, cx| repair(window, cx))
+        .unwrap();
+    cx.update(|cx| answer(true, cx));
+    cx.run_until_parked();
+    assert!(rig.stored() && serves_http(rig.port));
+    cx.read(|cx| {
+        let guide = &cx.global::<Assistant>().guide;
+        assert!(
+            !guide.busy
+                && guide
+                    .error
+                    .as_ref()
+                    .is_some_and(|s| s.contains("config.toml"))
+        );
+    });
+    cx.update(shutdown);
+}
