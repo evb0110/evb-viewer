@@ -57,7 +57,13 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
         await restoreWasmTransfer({
             archive,
             destination: root,
-            expected: { kind: 'release', commits: [tagCommit], tree, tag, sourceRefs: [`refs/tags/${tag}`, 'refs/heads/main'] },
+            expected: {
+                kind: 'release',
+                commits: [tagCommit],
+                tree,
+                tag,
+                sourceRefs: [`refs/tags/${tag}`, 'refs/heads/main', 'refs/heads/electron'],
+            },
         });
         stageBrowserWasmCohorts(root);
     } finally {
