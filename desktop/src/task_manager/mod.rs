@@ -312,16 +312,6 @@ pub struct Sampler {
 }
 
 impl Sampler {
-    /// Reads every row's process tree and the size of the open `files`. Off the UI thread.
-    pub fn sample(
-        &mut self,
-        descriptors: Vec<RowDescriptor>,
-        caches: CacheSummary,
-        files: &[PathBuf],
-    ) -> Snapshot {
-        self.sample_with_jobs(descriptors, Vec::new(), caches, files)
-    }
-
     /// Reads internal rows and user jobs as distinct process trees (no double-counting under App).
     pub fn sample_with_jobs(
         &mut self,
@@ -748,7 +738,8 @@ mod tests {
         );
         let rows = vec![app, server.descriptor];
         let mut sampler = Sampler::default();
-        let first = sampler.sample(rows.clone(), CacheSummary::default(), &[]);
+        let first =
+            sampler.sample_with_jobs(rows.clone(), Vec::new(), CacheSummary::default(), &[]);
         assert!(first.rows[0].memory_bytes.unwrap() > 0);
         assert_eq!(first.rows[0].cpu_percent, None);
         assert_eq!(first.rows[1].memory_bytes, None);
@@ -756,7 +747,7 @@ mod tests {
             first.total_memory_bytes,
             first.rows[0].memory_bytes.unwrap()
         );
-        let second = sampler.sample(rows, CacheSummary::default(), &[]);
+        let second = sampler.sample_with_jobs(rows, Vec::new(), CacheSummary::default(), &[]);
         assert!(second.rows[0].cpu_percent.is_some());
         assert_eq!(second.total_cpu_percent, second.rows[0].cpu_percent);
     }
@@ -797,7 +788,8 @@ mod tests {
             root_pid: Some(std::process::id()),
             ..row("app", ProcessKind::App, "App", None, None, None).descriptor
         };
-        let snapshot = sampler.sample(vec![app], CacheSummary::default(), &[]);
+        let snapshot =
+            sampler.sample_with_jobs(vec![app], Vec::new(), CacheSummary::default(), &[]);
         // chance-ok: gated engine probe is held at FIFO up to 60 s so returning under 30 s proves sample does not wait
         assert!(started.elapsed() < Duration::from_secs(30));
         assert!(snapshot.total_memory_bytes > 0);
