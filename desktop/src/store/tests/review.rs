@@ -83,6 +83,18 @@ fn review_random_orders() {
     );
 }
 
+/// A recovered publication and a restore of the earlier baseline can each be
+/// followed by a clean Save after another program takes the destination.
+#[test]
+fn review_recovered_and_restored_clean_saves() {
+    for seed in [33_639_142, 33_622_912] {
+        let next = std::sync::atomic::AtomicU64::new(seed);
+        let (done, failures) = random_orders(&next, seed + 1);
+        assert_eq!(done, 1);
+        assert!(failures.is_empty(), "seed {seed}: {failures:#?}");
+    }
+}
+
 type Violations = std::collections::BTreeMap<String, (u64, u64, Vec<String>)>;
 
 fn random_orders(next: &std::sync::atomic::AtomicU64, end: u64) -> (u64, Violations) {
@@ -103,8 +115,8 @@ fn random_orders(next: &std::sync::atomic::AtomicU64, end: u64) -> (u64, Violati
         // Versions which must stay readable beside the document.
         let mut foreign: Vec<Vec<u8>> = vec![];
         let mut good = ORIGINAL.to_vec();
-        // What the document's last Save wrote, or what it opened.
-        let mut last_saved = good.clone();
+        // Actual versions installed at this path, even if acknowledging a Save failed.
+        let mut installed = BTreeMap::from([(1, good.clone())]);
         let mut revisions = BTreeMap::from([(1, good.clone())]);
         let mut report = |kind: &str, log: &[String]| {
             let hidden = log
@@ -175,8 +187,15 @@ fn random_orders(next: &std::sync::atomic::AtomicU64, end: u64) -> (u64, Violati
                         !witness::same(c.witness.as_deref(), state.baseline.as_deref())
                     });
                     let bytes = state.current.as_ref().map(|_| current_bytes(&doc));
+                    let before = fs::read(&book).ok();
+                    let known_clean = !state.dirty
+                        && !held_edits
+                        && state
+                            .current
+                            .as_ref()
+                            .is_some_and(|current| installed.get(&current.id) == bytes.as_ref());
                     let result = doc.save(SaveOptions {
-                        expected: state.current.map(|c| c.id),
+                        expected: state.current.as_ref().map(|c| c.id),
                         byte_revision: Some(state.byte_revision),
                         ..SaveOptions::default()
                     });
@@ -197,17 +216,20 @@ fn random_orders(next: &std::sync::atomic::AtomicU64, end: u64) -> (u64, Violati
                             Err(e) => format!("err {e}").chars().take(60).collect(),
                         }
                     ));
+                    let at = fs::read(&book).ok();
+                    if let (Some(current), Some(bytes)) = (&state.current, &bytes)
+                        && at.as_ref() == Some(bytes)
+                    {
+                        installed.insert(current.id, bytes.clone());
+                    }
                     if matches!(result, Ok(SaveResult::Saved { .. })) && bytes.is_some() {
-                        let at = fs::read(&book).ok();
-                        // A no-op Save of already published bytes does not refresh a
-                        // destination that an external writer has since replaced.
-                        if at != bytes && (held_edits || bytes.as_ref() != Some(&last_saved)) {
+                        // A no-op must have started clean on these exact previously
+                        // installed bytes and left the outside writer's version intact.
+                        let no_op = known_clean
+                            && at == before
+                            && at.as_ref().is_some_and(|bytes| foreign.contains(bytes));
+                        if at != bytes && !no_op {
                             report("said saved with edits, file differs", &log);
-                        }
-                        if at == bytes
-                            && let Some(at) = &at
-                        {
-                            last_saved.clone_from(at);
                         }
                         if let Some(at) = at {
                             good = at;
@@ -302,7 +324,7 @@ fn random_orders(next: &std::sync::atomic::AtomicU64, end: u64) -> (u64, Violati
                         closed_copies.push((book.clone(), before));
                         book = copy;
                         good.clone_from(&bytes);
-                        last_saved = bytes;
+                        installed = BTreeMap::from([(doc.state().current.unwrap().id, bytes)]);
                     }
                 }
                 _ => {
@@ -327,7 +349,7 @@ fn random_orders(next: &std::sync::atomic::AtomicU64, end: u64) -> (u64, Violati
                     foreign.clear();
                     good = fs::read(&book).unwrap();
                     revisions = BTreeMap::from([(1, good.clone())]);
-                    last_saved.clone_from(&good);
+                    installed = revisions.clone();
                     doc = open_described(&f, &book);
                     continue;
                 }
