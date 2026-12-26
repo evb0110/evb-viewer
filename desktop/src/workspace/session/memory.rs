@@ -633,7 +633,7 @@ mod tests {
                 .agent_tabs()
                 .1
                 .into_iter()
-                .find_map(|(_, _, shown, v)| (!shown).then_some(v))
+                .find_map(|(_, _, shown, v)| (!shown).then_some(v.clone()))
                 .unwrap()
         });
         let viewer2 = cx.read(|cx| {
