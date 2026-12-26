@@ -2537,10 +2537,7 @@ fn an_undo_does_not_approve_a_changed_file() {
 #[test]
 fn the_next_start_has_the_store_although_work_hangs_past_the_exit() {
     const CHILD: &str = "EVB_TEST_EXIT_WITH_HANGING_WORK";
-    let claim = |profile: &Path| {
-        let (sender, _) = futures::channel::mpsc::unbounded();
-        crate::application::Instance::claim(profile, &[], false, sender)
-    };
+    let claim = crate::application::Instance::claim_for_test;
     if let Some(profile) = std::env::var_os(CHILD).map(PathBuf::from) {
         let owned = super::Ownership {
             store: Some(super::installed::lock::StoreLock::new(&profile).unwrap()),

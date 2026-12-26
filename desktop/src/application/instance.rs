@@ -207,6 +207,12 @@ impl Instance {
         let _ = self.lock.unlock();
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) fn claim_for_test(profile: &Path) -> io::Result<Option<Self>> {
+        let (sender, _) = futures::channel::mpsc::unbounded();
+        Self::claim(profile, &[], false, sender)
+    }
+
     /// Lets a child process keep the lock's file open, as a thread that hangs does.
     #[cfg(all(test, unix))]
     pub(crate) fn share_lock_for_test(&self) {
@@ -214,7 +220,7 @@ impl Instance {
     }
 
     /// None if the running app took the files, or the user chose to quit.
-    pub(crate) fn claim(
+    pub(super) fn claim(
         profile: &Path,
         paths: &[PathBuf],
         combine: bool,
