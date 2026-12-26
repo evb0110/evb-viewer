@@ -13,7 +13,7 @@ use crate::{
     output::{Recovered, recover},
     preview_cache, stable_import,
     store::{
-        claims, drill, fsio, kept_notices, lease,
+        drill, fsio, kept_notices, lease,
         manifest::{self, DOCUMENTS_DIR},
         reach, replace, signed, witness,
     },
@@ -55,9 +55,8 @@ const DISPLACED: &str = ".evb-replaced";
 const PREVIEWS: &str = "preview-cache";
 /// What Next keeps for itself: locks, marks of one run and caches. Whatever is at the top of its
 /// profile and neither here nor carried over may be the user's, so it is left and named.
-pub(super) const OWN: [&str; 18] = [
+pub(super) const OWN: [&str; 17] = [
     LOCK,
-    claims::FOLDER,
     "native-instance",
     HANDOVER_FILE,
     TOKEN,
@@ -598,8 +597,6 @@ pub(super) fn run_in(
         .iter()
         .map(|receipt| aside(next, &receipt.id))
         .collect();
-    // A Save or an export that Next left in a silent drive can still change its file.
-    asides.iter().for_each(|aside| claims::join(aside));
     settle_exports(asides.iter().map(PathBuf::as_path), exports);
     let pending: Vec<_> = receipts
         .into_iter()
@@ -639,7 +636,6 @@ pub(super) fn run_in(
             {
                 // With its token under the old name nothing of it counts as committed.
                 fsio::retry_windows(|| fs::rename(&folder, next))?;
-                claims::follow(&folder, next);
                 fsio::sync_parent(next);
                 drill::point("next-restarted")?;
                 fsio::remove(&path)?;
@@ -671,7 +667,6 @@ pub(super) fn run_in(
         log::warn!("{} leads to a folder of both apps", path.display());
         return Ok(Some(Notice::Shared(path)));
     }
-    claims::join(next);
     settle_exports([next], exports);
     let id = fsio::random_hex(8);
     let receipt = prepare(next, profile, &root, &staging.join(&id), id.clone(), free)
@@ -974,7 +969,6 @@ fn commit(next: &Path, id: &str, lock: ProfileLock) -> io::Result<()> {
     };
     drill::point("next-rename")?;
     fsio::retry_windows(|| fs::rename(next, aside(next, id)))?;
-    claims::follow(next, &aside(next, id));
     fsio::sync_parent(next);
     drop(held);
     Ok(())

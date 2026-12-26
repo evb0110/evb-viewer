@@ -1210,10 +1210,10 @@ fn a_file_that_next_can_still_change_stays_claimed_after_its_work_moved() {
     use crate::store::{claims, lease};
     let pair = Pair::filled();
     let file = pair.base.join("own.pdf");
-    let left = claims::testing::left(&pair.next, &file);
+    let left = claims::testing::left(&pair.state, &file);
     for _ in 0..2 {
         // Each time as another start.
-        claims::begin(&pair.root);
+        claims::begin(&pair.state);
         let _ = pair.run().unwrap();
         assert!(!pair.next.exists());
         assert!(lease::is_left_locked(&file));
@@ -1221,7 +1221,11 @@ fn a_file_that_next_can_still_change_stays_claimed_after_its_work_moved() {
         lease::lock_destination(&pair.base.join("else.pdf")).unwrap();
     }
     drop(left);
-    // The folder has another name by now, so its owner did not find the files, but nobody holds the lock.
+    assert!(
+        fsio::list(&pair.state.join(claims::FOLDER))
+            .unwrap()
+            .is_empty()
+    );
     lease::lock_destination(&file).unwrap();
 }
 

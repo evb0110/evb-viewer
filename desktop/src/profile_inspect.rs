@@ -388,6 +388,9 @@ fn list(dir: &Path) -> io::Result<Vec<OsString>> {
 fn classify(scope: &Scope, name: &str, path: &Path, meta: &Metadata) -> Found {
     match scope {
         Scope::Profile => profile_entry(name, path, meta),
+        Scope::AppState if meta.is_dir() && name == crate::store::claims::FOLDER => {
+            known("evb", "files that a Save can still change")
+        }
         Scope::AppState => match name.strip_prefix("evb-viewer-") {
             Some(namespace) if meta.is_dir() && is_namespace(namespace) => within(
                 "app state namespace of one profile (appTempNamespace.ts)",
@@ -602,7 +605,6 @@ fn namespace_entry(name: &str, path: &Path, meta: &Metadata) -> Found {
             read_json(path, meta).and_then(|value| namespace_owner(&value, path)),
         ),
         "native-store.lock" if !dir => known("evb", "lock of the running native app"),
-        crate::store::claims::FOLDER if dir => known("evb", "files that a Save can still change"),
         "document-store" if dir => within("document store (documentStore.ts)", Scope::Store),
         "pinned-revisions" if dir => known("evb", "pinned document revisions"),
         ".evb-scan-cleanup-sidecars" if dir => known("evb", "managed native process registry"),

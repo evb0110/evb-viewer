@@ -2655,6 +2655,32 @@ impl Viewer {
                 .primary(),
             );
         }
+        if notice_key == Some("errors.save.otherUnknown") && !self.editor.busy() {
+            let (copy, again) = (weak.clone(), weak.clone());
+            let target = self.document.as_ref().map(|doc| doc.id);
+            item = item
+                .lifetime(ToastLifetime::Persistent)
+                .action(
+                    ToastAction::new(
+                        "save-new-copy",
+                        text(cx, "localPdf.saveCopy"),
+                        move |_, cx| {
+                            let _ = copy.update(cx, |viewer, cx| viewer.save_new_copy(cx));
+                        },
+                    )
+                    .primary(),
+                )
+                .action(ToastAction::new(
+                    "save-again",
+                    text(cx, "common.retry"),
+                    move |window, cx| {
+                        let _ = again.update(cx, |viewer, cx| {
+                            let save = Action::Reader(Command::Save);
+                            viewer.dispatch(save, Origin::Toolbar, target, window, cx);
+                        });
+                    },
+                ));
+        }
         if item.tone == ToastTone::Error && self.missed_reopen(cx) {
             let retry_viewer = weak.clone();
             item = item.lifetime(ToastLifetime::Persistent).action(
