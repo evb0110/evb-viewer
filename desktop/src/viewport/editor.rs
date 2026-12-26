@@ -2050,7 +2050,7 @@ impl Viewer {
         };
         #[cfg(test)]
         {
-            self.editor.last_publish_target = Some(intent.chosen().map(Path::to_owned));
+            self.editor.last_publish_target = Some(intent.chosen().map(std::path::Path::to_owned));
         }
         let ticket = shared.update(cx, |shared, cx| {
             shared.begin_save(intent.clone(), revision, pages, cx)
