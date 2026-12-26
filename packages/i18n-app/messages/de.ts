@@ -2807,6 +2807,7 @@ export default {
             },
         },
         pageOps: {
+            damaged: 'Eine für diese Änderung benötigte PDF-Datei ist beschädigt.',
             unchanged: 'Das Dokument ist unverändert.',
             uncertain:
                 'EVB Viewer kann nicht feststellen, ob die letzte Änderung an den Seiten gespeichert wurde. Um zu behalten, was Sie sehen, wählen Sie alle Seiten aus und dann „In neues PDF extrahieren“. Beenden Sie danach EVB Viewer, starten Sie es erneut und prüfen Sie die Seiten: Ist die Änderung erhalten, erscheint sie wieder als nicht gespeicherte Arbeit.',

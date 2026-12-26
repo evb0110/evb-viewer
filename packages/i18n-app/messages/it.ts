@@ -2764,6 +2764,7 @@ export default {
             },
         },
         pageOps: {
+            damaged: 'Un PDF necessario per questa modifica è danneggiato.',
             unchanged: 'Il documento è rimasto invariato.',
             uncertain:
                 'EVB Viewer non può stabilire se l’ultima modifica alle pagine è stata salvata. Per conservare ciò che vedi, seleziona tutte le pagine e scegli «Estrai in un nuovo PDF». Poi esci da EVB Viewer, riavvialo e controlla le pagine: se la modifica è stata conservata, ricompare come lavoro non salvato.',

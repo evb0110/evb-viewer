@@ -2721,6 +2721,7 @@ export default {
             },
         },
         pageOps: {
+            damaged: 'A PDF needed for this change is damaged.',
             unchanged: 'The document is unchanged.',
             uncertain:
                 'EVB Viewer cannot tell whether the last change to the pages was stored. To keep what you see, select all pages and choose “Extract to New PDF”. Then quit EVB Viewer, start it again and check the pages: if the change is there, it comes back as unsaved work.',

@@ -65,7 +65,11 @@ fn numbered_with_notes(path: &Path, count: usize, opening: Option<usize>, notes:
     write_pdf(path, objects);
 }
 
-fn write_pdf(path: &Path, mut objects: Vec<String>) {
+fn write_pdf(path: &Path, objects: Vec<String>) {
+    fs::write(path, indexed_pdf(objects).0).unwrap();
+}
+
+fn indexed_pdf(mut objects: Vec<String>) -> (Vec<u8>, Vec<usize>, usize) {
     // An Info dictionary every rewrite must carry over unchanged.
     objects.push("<< /Title (Numbered fixture) /Author (EVB tests) >>".into());
     let info = objects.len();
@@ -77,7 +81,7 @@ fn write_pdf(path: &Path, mut objects: Vec<String>) {
     }
     let xref = pdf.len();
     pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
-    for offset in offsets {
+    for offset in &offsets {
         pdf.extend(format!("{offset:010} 00000 n \n").bytes());
     }
     pdf.extend(
@@ -87,7 +91,7 @@ fn write_pdf(path: &Path, mut objects: Vec<String>) {
         )
         .bytes(),
     );
-    fs::write(path, pdf).unwrap();
+    (pdf, offsets, xref)
 }
 
 struct Check {
@@ -5705,4 +5709,262 @@ fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
     extract().unwrap();
     assert_eq!(engine::read_page_sizes(&chosen).unwrap().page_count, 1);
     assert_eq!(supervisor.running(), 0);
+}
+
+/// Append an edit, then undo it by pointing the active index back at the first definitions.
+/// Only the final /Info entry is broken. An index rebuilt by scanning for the last occurrence
+/// of each object silently brings the discarded edit back.
+fn conflicting_index(path: &Path, objects: Vec<String>, discarded: &[(usize, String)]) {
+    let (mut pdf, offsets, mut previous) = indexed_pdf(objects);
+    let info = offsets.len();
+    let mut newer = Vec::new();
+    let mut active = Vec::new();
+    for (id, body) in discarded {
+        newer.push((*id, pdf.len()));
+        active.push((*id, offsets[id - 1]));
+        pdf.extend(format!("{id} 0 obj\n{body}\nendobj\n").bytes());
+    }
+    for entries in [newer, active, vec![(info, offsets[0])]] {
+        let start = pdf.len();
+        pdf.extend(b"xref\n");
+        for (id, offset) in entries {
+            pdf.extend(format!("{id} 1\n{offset:010} 00000 n \n").bytes());
+        }
+        pdf.extend(format!(
+            "trailer\n<< /Size {} /Root 1 0 R /Info {info} 0 R /Prev {previous} >>\nstartxref\n{start}\n%%EOF\n",
+            info + 1
+        ).bytes());
+        previous = start;
+    }
+    fs::write(path, pdf).unwrap();
+}
+
+fn refuse_xref_edit(doc: &mut Check, op: PageOp) {
+    let generation = doc.edits.generation();
+    let dirty = doc.edits.dirty();
+    let error = run(doc, op).expect_err("must not retry on a reconstructed index");
+    assert_eq!(error.code, "corrupt-xref", "{error}");
+    assert_eq!(doc.edits.generation(), generation);
+    assert_eq!(doc.edits.dirty(), dirty);
+    assert!(!doc.edits.projection().pages_missing);
+    assert!(!doc.edits.needs_save_as());
+    assert!(doc.edits.working().is_none());
+    assert_eq!(fs::read(&doc.source).unwrap(), doc.original);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn damaged_xref_delete_keeps_the_indexed_page_order() {
+    let mut doc = check_pdf("xref-order", |path| {
+        conflicting_index(
+            path,
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 201 200] >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".into(),
+            ],
+            &[(2, "<< /Type /Pages /Kids [4 0 R 3 0 R] /Count 2 >>".into())],
+        );
+    });
+    let widths = |doc: &Check| {
+        boxes(doc)
+            .iter()
+            .map(|page| page.view_box[2])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(widths(&doc), [201., 200.]);
+    refuse_xref_edit(&mut doc, PageOp::Delete { pages: vec![1] });
+    assert_eq!(widths(&doc), [201., 200.]);
+    assert!(!doc.edits.can_undo());
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn damaged_xref_delete_keeps_the_indexed_content_on_identical_size_pages() {
+    let stream = |text: &str| format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len());
+    let text = |label: &str| stream(&format!("BT /F1 14 Tf 20 100 Td ({label}) Tj ET"));
+    let note = |label: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /NM (keep) /Contents ({label}) >>"
+        )
+    };
+    let field = |value: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /Rect [50 30 140 90] /FT /Tx /T (field) /V ({value}) /P 3 0 R >>"
+        )
+    };
+    let bookmark =
+        |title: &str| format!("<< /Title ({title}) /Parent 10 0 R /Dest [3 0 R /Fit] >>");
+    let mut doc = check_pdf("xref-content", |path| {
+        conflicting_index(
+            path,
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [9 0 R] >> /Outlines 10 0 R /Names << /EmbeddedFiles << /Names [(file.txt) 12 0 R] >> >> >>".into(),
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> >> /Annots [8 0 R 9 0 R] >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 6 0 R /Resources << /Font << /F1 7 0 R >> >> >>".into(),
+                text("FIRST"),
+                text("SECOND"),
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+                note("NOTE"),
+                field("VALUE"),
+                "<< /Type /Outlines /First 11 0 R /Last 11 0 R /Count 1 >>".into(),
+                bookmark("MARK"),
+                "<< /Type /Filespec /F (file.txt) /EF << /F 13 0 R >> >>".into(),
+                stream("FILE"),
+            ],
+            &[(5, text("OLD")), (8, note("OLDNOTE")), (9, field("OLDVALUE")), (11, bookmark("OLDMARK")), (13, stream("OLDFILE"))],
+        );
+    });
+    let catalog = super::metadata::read(&doc.source, 2).unwrap();
+    assert_eq!(catalog.bookmarks.as_ref().unwrap()[0]["title"], "MARK");
+    doc.edits.import_metadata(catalog.clone());
+    assert_eq!(doc.edits.get("keep").unwrap().fields["contents"], "NOTE");
+    refuse_xref_edit(&mut doc, PageOp::Delete { pages: vec![1] });
+    assert_eq!(doc.edits.metadata(), &catalog);
+    assert_eq!(doc.edits.get("keep").unwrap().fields["contents"], "NOTE");
+    assert!(!doc.edits.can_undo());
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn damaged_xref_delete_does_not_drop_an_indexed_signature() {
+    let mut doc = check_pdf("xref-signature", |path| {
+        conflicting_index(
+            path,
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>".into(),
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [5 0 R] >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>".into(),
+                "<< /Type /Annot /Subtype /Widget /FT /Sig /T (signature) /Rect [0 0 10 10] /V 6 0 R /P 3 0 R >>".into(),
+                "<< /Type /Sig /ByteRange [0 10 20 30] /Contents <01020304> >>".into(),
+            ],
+            &[
+                (5, "<< /Type /Annot /Subtype /Widget /FT /Tx /T (signature) /Rect [0 0 10 10] /V (unsigned) /P 3 0 R >>".into()),
+                (6, "<< /Type /Example >>".into()),
+            ],
+        );
+    });
+    // Check the selected signature marker, not the validity of a certificate.
+    let field = Command::new("qpdf")
+        .arg("--show-object=5")
+        .arg(&doc.source)
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&field.stdout).contains("/FT /Sig"));
+    refuse_xref_edit(&mut doc, PageOp::Delete { pages: vec![1] });
+    assert!(!doc.edits.can_undo());
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn damaged_xref_before_rotation_keeps_the_pending_note_and_its_undo() {
+    let mut doc = check_pdf("xref-note", |path| {
+        numbered(path, 2);
+        // Geometry opens, but startxref is beyond the append reader's search window.
+        let pdf = fs::read_to_string(path).unwrap();
+        fs::write(
+            path,
+            pdf.replace("%%EOF", &format!("%{}\n%%EOF", "p".repeat(1200))),
+        )
+        .unwrap();
+    });
+    let mut note = super::NoteDraft::sticky(0, boxes(&doc)[0], [45., 155.], "#ffc400").unwrap();
+    note.text = "Pending".into();
+    doc.edits.accept_sticky(note).unwrap();
+    refuse_xref_edit(
+        &mut doc,
+        PageOp::Rotate {
+            pages: vec![0],
+            angle: 90,
+        },
+    );
+    assert_eq!(rotations(&current(&doc)), [0, 0]);
+    assert_eq!(
+        doc.edits.live().next().unwrap().fields["contents"],
+        "Pending"
+    );
+    assert!(doc.edits.undo());
+    assert!(!doc.edits.dirty());
+    assert!(!doc.edits.can_undo());
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn damaged_xref_refusal_cannot_leave_an_incomplete_copy_warning_on_disk() {
+    use crate::store::{
+        directory::DocumentDirectory,
+        drill::{Forced, testing},
+    };
+
+    let mut doc = check_pdf("xref-incomplete", |path| {
+        write_pdf(
+            path,
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R /ViewerPreferences 5 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>".into(),
+                "<< /HideToolbar false >>".into(),
+            ],
+        );
+        let pdf = fs::read_to_string(path).unwrap();
+        fs::write(path, pdf.replace("5 0 obj", "9 0 obj")).unwrap();
+    });
+    // Separate any baseline import from a failure to store the edited PDF.
+    let slot = &doc.edits.document;
+    super::ensure_directory(
+        &mut slot.directory.lock().unwrap(),
+        slot,
+        &doc.source,
+        &doc.revision,
+    )
+    .unwrap();
+    let before = revision_id(&doc);
+    testing::on("s2-drafts-written", || Err(std::io::Error::other(Forced)));
+    let result = run(&mut doc, PageOp::Delete { pages: vec![1] });
+    testing::clear();
+    assert!(!doc.edits.projection().pages_missing);
+    assert!(!doc.edits.needs_save_as());
+    assert_eq!(result.unwrap_err().code, "corrupt-xref");
+    let store = doc.edits.document.store.clone().unwrap();
+    let id = doc.edits.directory_id().unwrap();
+    drop(doc);
+    let reopened = DocumentDirectory::open(&store, &id).unwrap();
+    assert_eq!(reopened.state().current.map(|r| r.id), before);
+    assert!(reopened.state().protected_original.is_none());
+    assert!(!reopened.snapshot().pages_missing());
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn cancelling_equalize_on_progress_keeps_the_pages_and_pending_edits() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut doc = check("cancel-equalize-pages", 2);
+    let pages = boxes(&doc);
+    let mut note = super::NoteDraft::sticky(0, pages[0], [45., 155.], "#ffc400").unwrap();
+    note.text = "Pending".into();
+    doc.edits.accept_sticky(note).unwrap();
+    let op = PageOp::EqualizeSizes {
+        pages: vec![0],
+        instructions: vec![super::EqualizePage {
+            page_index: 0,
+            target_width: 400.,
+            target_height: 300.,
+        }],
+    };
+    let ticket = doc.edits.begin_pages(op, &doc.revision, pages).unwrap();
+    let cancelled = AtomicBool::new(false);
+    let done = ticket.run_cancellable(&cancelled, |_, _| cancelled.store(true, Ordering::Relaxed));
+    assert_eq!(doc.edits.finish_pages(done).unwrap_err().code, "cancelled");
+    assert!(doc.edits.working().is_none());
+    assert_eq!(fs::read(&doc.source).unwrap(), doc.original);
+    assert_eq!(
+        doc.edits.live().next().unwrap().fields["contents"],
+        "Pending"
+    );
+    assert!(doc.edits.undo());
+    assert!(!doc.edits.dirty());
 }

@@ -654,10 +654,16 @@ impl PageTicket {
                 "The document changed. Nothing was changed.",
             ));
         }
+        // A rebuilt index can select an older page tree or older content even when every page
+        // is present. Keep the first refusal and the reader's edit plan on the indexed bytes.
+        let operation_error = |error: Error| match error.code.as_str() {
+            "cancelled" | "corrupt-xref" => error,
+            _ => failed(&op, error),
+        };
         // Images and several files become one PDF first, on this worker (`prepareInsertionSourcePdf`).
         let insertion = match &op {
             PageOp::Insert { sources, .. } => {
-                Some(super::combine::one_pdf(sources).map_err(|error| failed(&op, error))?)
+                Some(super::combine::one_pdf(sources).map_err(operation_error)?)
             }
             _ => None,
         };
@@ -691,13 +697,7 @@ impl PageTicket {
                         on_progress(overall as u32, 10_000);
                     }
                 })
-                .map_err(|error| {
-                    if error.code == "cancelled" {
-                        error
-                    } else {
-                        failed(&op, error)
-                    }
-                })?;
+                .map_err(operation_error)?;
             if result.output.is_some() || matches!(op, PageOp::EqualizeSizes { .. }) {
                 last_report = result.report;
             }
