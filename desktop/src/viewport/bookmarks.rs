@@ -114,34 +114,9 @@ pub(super) enum RenameKind {
 /// Which bookmark a rendered row targets while a `RenameKind::New` may be spliced into
 /// `cache.rows` ahead of `cache.tree`.
 #[derive(Clone, Debug)]
-enum RowTarget {
-    /// Rendered with no pending new bookmark spliced into `cache.rows`.
-    Direct(Path),
-    /// Rendered for a committed bookmark while `pending_id` was spliced into `cache.rows`.
-    Committed {
-        spliced_path: Path,
-        pending_id: u64,
-        identity: Option<BookmarkIdentity>,
-    },
-    /// Rendered for the uncommitted pending new bookmark row itself.
-    PendingNew { id: u64 },
-}
-
-/// Maps a spliced row path back to its committed path in `cache.tree` when a single pending new
-/// bookmark is spliced at `pending`, or `None` for the pending row itself.
-fn unshift_pending_path(spliced: &[usize], pending: &[usize]) -> Option<Path> {
-    if spliced.starts_with(pending) {
-        return None;
-    }
-    let mut path = spliced.to_vec();
-    if let Some((&idx, parent)) = pending.split_last()
-        && path.len() > parent.len()
-        && path[..parent.len()] == *parent
-        && path[parent.len()] > idx
-    {
-        path[parent.len()] -= 1;
-    }
-    Some(path)
+struct RowTarget {
+    path: Path,
+    preview: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -458,12 +433,12 @@ pub(super) struct Outline {
     /// Monotonic id for each pending `RenameKind::New` so row interactions can tell whether it
     /// actually committed into `cache.tree`.
     next_pending_id: u64,
-    /// `(pending_id, inserted_path)` of the most recent `RenameKind::New` that committed.
-    last_committed_new: Option<(u64, Path)>,
+    /// Only a successful insertion makes paths from that preview valid.
+    last_committed_new: Option<u64>,
     /// Target resolved on `MouseDown` when a `RenameKind::New` was open, so a re-render between
     /// `MouseDown` and `MouseUp` (e.g. a failed commit shifting the next sibling into the same row
     /// index) cannot redirect the subsequent `on_click` to another bookmark.
-    press_override: Option<Option<(Path, Option<BookmarkIdentity>)>>,
+    press_override: Option<Option<RowTarget>>,
     cache: Option<OutlineCache>,
 }
 
@@ -1637,8 +1612,13 @@ impl Viewer {
                             placement,
                             entry,
                             anchor,
+                            id,
                             ..
                         } => {
+                            // A relocated preview has different row paths. Discard gestures
+                            // from the previous frame even when two siblings look identical.
+                            outline.next_pending_id = outline.next_pending_id.wrapping_add(1);
+                            *id = outline.next_pending_id;
                             if let Some(anchor_id) = anchor {
                                 if let Some((new_anchor, next_anchor)) =
                                     relocate_identity(&items, anchor_id).and_then(|path| {
@@ -2426,35 +2406,11 @@ impl Viewer {
             return None;
         }
         let outline = &self.tab.sidebar.as_ref()?.outline;
-        let tree = &outline.cache.as_ref()?.tree;
-        match target {
-            RowTarget::Direct(path) => entry_at(tree, path).is_some().then(|| path.clone()),
-            RowTarget::PendingNew { id } => {
-                let (committed_id, path) = outline.last_committed_new.as_ref()?;
-                (committed_id == id && entry_at(tree, path).is_some()).then(|| path.clone())
-            }
-            RowTarget::Committed {
-                spliced_path,
-                pending_id,
-                identity,
-            } => {
-                let committed = outline
-                    .last_committed_new
-                    .as_ref()
-                    .is_some_and(|(id, _)| id == pending_id);
-                if !committed {
-                    return None;
-                }
-                identity
-                    .as_ref()
-                    .and_then(|id| {
-                        (entry_at(tree, spliced_path) == Some(&id.entry))
-                            .then(|| spliced_path.clone())
-                            .or_else(|| relocate_identity(tree, id))
-                    })
-                    .filter(|path| entry_at(tree, path).is_some())
-            }
+        if target.preview.is_some() && target.preview != outline.last_committed_new {
+            return None;
         }
+        entry_at(&outline.cache.as_ref()?.tree, &target.path)?;
+        Some(target.path.clone())
     }
 
     /// Runs on `MouseDown` for a row, chevron, or `⋯` button so a pending new bookmark transition
@@ -2466,7 +2422,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Path> {
-        if matches!(target, RowTarget::Direct(_)) {
+        if target.preview.is_none() {
             if let Some(outline) = self.outline() {
                 outline.press_override = None;
             }
@@ -2478,17 +2434,8 @@ impl Viewer {
         {
             window.focus(&focus, cx);
         }
-        let captured = resolved.as_ref().map(|path| {
-            let identity = self
-                .tab
-                .sidebar
-                .as_ref()
-                .and_then(|s| s.outline.cache.as_ref())
-                .and_then(|c| capture_identity(&c.tree, path));
-            (path.clone(), identity)
-        });
         if let Some(outline) = self.outline() {
-            outline.press_override = Some(captured);
+            outline.press_override = Some(resolved.as_ref().map(|_| target.clone()));
         }
         resolved
     }
@@ -2507,17 +2454,10 @@ impl Viewer {
         if matches!(event, ClickEvent::Mouse(_))
             && let Some(captured) = press_override
         {
-            let (path, identity) = captured?;
+            let pressed = captured?;
             self.sync_outline()?;
-            if self.has_pending_new_bookmark() {
-                return None;
-            }
-            let tree = &self.tab.sidebar.as_ref()?.outline.cache.as_ref()?.tree;
-            return match identity.as_ref() {
-                Some(id) => relocate_identity(tree, id)
-                    .or_else(|| (entry_at(tree, &path) == Some(&id.entry)).then(|| path.clone())),
-                None => entry_at(tree, &path).is_some().then_some(path),
-            };
+            let outline = &self.tab.sidebar.as_ref()?.outline;
+            return (outline.last_committed_new == pressed.preview).then_some(pressed.path);
         }
         self.resolve_row_target(target, window, cx)
     }
@@ -2993,7 +2933,7 @@ impl Viewer {
                 fallback_title,
                 ..
             } => {
-                let mut committed_path = None;
+                let mut committed = false;
                 if commit {
                     let final_title = if title.is_empty() {
                         fallback_title
@@ -3001,18 +2941,13 @@ impl Viewer {
                         title
                     };
                     entry["title"] = Value::String(final_title);
-                    let mut inserted = None;
-                    if self.edit_outline(placement.edit_name(), cx, |items| {
-                        let outcome = placement.apply(items, entry)?;
-                        inserted = outcome.selected.clone();
-                        Some(outcome)
-                    }) {
-                        committed_path = inserted;
-                    }
+                    committed = self.edit_outline(placement.edit_name(), cx, |items| {
+                        placement.apply(items, entry)
+                    });
                 }
                 if let Some(outline) = self.outline() {
-                    if let Some(path) = committed_path {
-                        outline.last_committed_new = Some((id, path));
+                    if committed {
+                        outline.last_committed_new = Some(id);
                     } else {
                         if outline.selection.cursor.as_ref() == Some(&rename.path) {
                             outline.selection = Selection::default();
@@ -3561,7 +3496,7 @@ impl Viewer {
             // Only the current entry is marked, not the chain above it.
             let current = sidebar.outline.current_row(&active_paths);
             let pending_new = rename.as_ref().and_then(|r| match r.kind {
-                RenameKind::New { id, .. } => Some((id, r.path.clone())),
+                RenameKind::New { id, .. } => Some(id),
                 RenameKind::Existing(_) => None,
             });
             let tab_stop_path = cursor
@@ -3584,12 +3519,6 @@ impl Viewer {
                 let drag_source = drag_source.clone();
                 let drop_target = drop_target.clone();
                 move |range, window, cx| {
-                    let viewer_ref = pending_new.as_ref().map(|_| entity.read(cx));
-                    let committed_entries = viewer_ref
-                        .as_ref()
-                        .and_then(|v| v.tab.sidebar.as_ref())
-                        .and_then(|s| s.outline.cache.as_ref())
-                        .map(|c| Entries::of(&c.tree));
                     range
                         .filter_map(|index| {
                             let row = shown.get(index)?;
@@ -3634,24 +3563,9 @@ impl Viewer {
                                     _ => row.title.clone(),
                                 },
                             };
-                            let row_target = match &pending_new {
-                                Some((pending_id, pending_path)) => {
-                                    if let Some(committed_path) =
-                                        unshift_pending_path(&row.path, pending_path)
-                                    {
-                                        let identity = committed_entries
-                                            .as_ref()
-                                            .and_then(|entries| entries.capture(&committed_path));
-                                        RowTarget::Committed {
-                                            spliced_path: row.path.clone(),
-                                            pending_id: *pending_id,
-                                            identity,
-                                        }
-                                    } else {
-                                        RowTarget::PendingNew { id: *pending_id }
-                                    }
-                                }
-                                None => RowTarget::Direct(row.path.clone()),
+                            let row_target = RowTarget {
+                                path: row.path.clone(),
+                                preview: pending_new,
                             };
                             let click_target = row_target.clone();
                             let drag_target = row_target.clone();
@@ -6585,16 +6499,6 @@ mod tests {
     ) {
         use gpui::EntityInputHandler as _;
 
-        assert_eq!(unshift_pending_path(&[0], &[0]), None);
-        assert_eq!(unshift_pending_path(&[1], &[0]), Some(vec![0]));
-        assert_eq!(unshift_pending_path(&[1, 0], &[0]), Some(vec![0, 0]));
-        assert_eq!(
-            unshift_pending_path(&[0, 3, 0], &[0, 2]),
-            Some(vec![0, 2, 0])
-        );
-        assert_eq!(unshift_pending_path(&[0], &[0, 0]), Some(vec![0]));
-        assert_eq!(unshift_pending_path(&[0, 2], &[0, 2]), None);
-
         let items = vec![
             json!({"title": "Alpha", "pageIndex": 1, "items": [
                 {"title": "Alpha.1", "pageIndex": 1, "items": []}
@@ -6878,6 +6782,43 @@ mod tests {
                 "Beta must not be styled when Alpha's actions button was clicked"
             );
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn an_identical_sibling_inserted_during_a_press_cannot_take_the_click(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let alpha = json!({"title": "Alpha", "pageIndex": 1, "items": []});
+        let (dir, view, cx) = outline_tab("bookmarks-held-click", vec![alpha.clone()], cx);
+        let shared = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.start_new_bookmark(NewBookmarkPlacement::Before(vec![0]), window, cx);
+            });
+            window.draw(cx).clear(cx);
+            view.read(cx).shared().expect("shared").clone()
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let button = cx.debug_bounds("bookmark-actions-1").unwrap().center();
+        cx.simulate_mouse_down(button, MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            shared.update(cx, |shared, cx| {
+                let edits = shared.edits.as_mut().unwrap();
+                let mut next = edits.metadata().clone();
+                let items = next.bookmarks.as_mut().unwrap();
+                assert_eq!(items.len(), 2, "press commits the preview");
+                items.insert(1, alpha);
+                edits.set_metadata(next).unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_up(button, MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| view.read(cx).controls.menu_open(cx)));
         let _ = std::fs::remove_dir_all(dir);
     }
 
