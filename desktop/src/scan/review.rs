@@ -1167,9 +1167,9 @@ impl Review {
         };
         let mut changed = false;
         for entry in review.entries.iter().filter(|e| e.page == page) {
-            changed |= self
-                .acknowledged_size_keys
-                .insert(size_outlier_key(entry, review));
+            changed |=
+                self.acknowledged_size_keys
+                    .insert(size_outlier_key(entry, review, &self.options));
         }
         if changed {
             self.rebuild_size_warnings();

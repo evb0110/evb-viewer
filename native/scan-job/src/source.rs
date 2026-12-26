@@ -718,16 +718,15 @@ impl ReviewTracker {
             .dominant
             .is_some_and(|key| !cohort.is_some_and(|k| near(k, key)));
         self.outputs.push(output);
-        if minority {
-            // Preserve the release's fixed minority-paper gate.
-            if material_axes(size, self.dominant_target).is_some() && !output.explicit_margins {
+        if !output.manual && !output.explicit_margins {
+            let omit = if minority {
+                material_axes(size, self.dominant_target).is_some()
+            } else {
+                self.limit.is_some_and(|limit| output.outside(limit))
+            };
+            if omit {
                 return;
             }
-        } else if !output.manual
-            && !output.explicit_margins
-            && self.limit.is_some_and(|limit| output.outside(limit))
-        {
-            return;
         }
         let consider =
             |driver: &mut Option<CroppedOutput>, extent: fn(CroppedOutput) -> f64| match driver {
@@ -1057,8 +1056,7 @@ impl CanvasAccumulator {
             self.cropped_votes
                 .add(page.key, page.size, page.crop_vote_weight);
         }
-        let explicit_margins =
-            settings["pageOverrides"][(p.index + 1).to_string()]["marginsMm"].is_object();
+        let explicit_margins = override_for(settings, p.index + 1)["marginsMm"].is_object();
         for mut output in page.outputs {
             output.explicit_margins = explicit_margins;
             let cohort_key = if self.cropped_cohorts.contains_key(&Some(page.key))
@@ -1346,6 +1344,87 @@ mod tests {
         }
         acc.begin_review();
         acc.finish_with_review(true, lossless, true).1.unwrap()
+    }
+
+    // Measure through the same sheet and override resolution used by conversion.
+    // The first right half is twice as wide as the other automatic boxes.
+    fn spread_book(main: usize, other: usize, settings: &V) -> V {
+        let mut acc = CanvasAccumulator::new(false);
+        let spreads = main / 2;
+        for i in 0..spreads + main % 2 + other {
+            let spread = i < spreads;
+            let width = if spread {
+                600.
+            } else if i < spreads + main % 2 {
+                300.
+            } else {
+                400.
+            };
+            let sheet =
+                Sheet::new(&json!({"widthPoints":width, "heightPoints":400.}), true).unwrap();
+            let output = |w: f64| {
+                json!({"contentBox": {
+                    "rotationDegrees":0, "widthNormalized": w / width, "heightNormalized":0.5
+                }})
+            };
+            let outputs = if spread {
+                json!({"left": output(120.), "right": output(if i == 0 {240.} else {120.})})
+            } else {
+                json!({"full": output(120.)})
+            };
+            let record = json!({
+                "classification": if spread {"two-page-spread"} else {"single-uncut-page"},
+                "pagePlanEvidence":{"pageNumber": i+1, "rotationDegrees":0, "outputs":outputs}
+            });
+            let page = sheet.page(i, settings, &record, false).unwrap();
+            acc.add(&page, &record, settings);
+        }
+        acc.begin_review();
+        acc.finish_with_review(true, false, true).1.unwrap()
+    }
+
+    #[test]
+    fn isolated_threshold_counts_spread_halves_only_on_the_dominant_stock() {
+        let settings = json!({"layoutMode":"auto","outputMode":"color","crop":true,"matchPageSize":true,
+            "marginsMm":{"leftMm":0,"topMm":0,"rightMm":0,"bottomMm":0}});
+        for (main, other) in [(9, 0), (9, 2), (10, 4)] {
+            assert_eq!(
+                spread_book(main, other, &settings)["targetWidthPoints"],
+                240.
+            );
+        }
+        for (main, other) in [(10, 0), (11, 0), (10, 2)] {
+            let review = spread_book(main, other, &settings);
+            assert_eq!(review["targetWidthPoints"], 120.);
+            assert_eq!(review["totalCount"], 1);
+            assert_eq!(review["entries"][1]["half"], "right");
+            assert_eq!(review["entries"][1]["scalePercent"], 50.);
+        }
+    }
+
+    #[test]
+    fn copied_margins_count_just_like_individual_page_margins() {
+        let mut settings = json!({"layoutMode":"auto","outputMode":"color","crop":true,"matchPageSize":true,
+            "marginsMm":{"leftMm":0,"topMm":0,"rightMm":0,"bottomMm":0}});
+        let chosen = json!({"marginsMm":{"leftMm":12.7,"topMm":0,"rightMm":12.7,"bottomMm":0}});
+        settings["pageOverrideDefaults"] = chosen.clone();
+        let all = spread_book(10, 0, &settings);
+        assert!((all["targetWidthPoints"].as_f64().unwrap() - 312.).abs() < 1e-6);
+        settings["pageOverrideDefaults"] = V::Null;
+        for n in 1..=5 {
+            settings["pageOverrides"][n.to_string()] = chosen.clone();
+        }
+        assert_eq!(spread_book(10, 0, &settings), all);
+        settings["pageOverrides"] = V::Null;
+        settings["marginsMm"] = chosen["marginsMm"].clone();
+        assert!(
+            (spread_book(10, 0, &settings)["targetWidthPoints"]
+                .as_f64()
+                .unwrap()
+                - 192.)
+                .abs()
+                < 1e-6
+        );
     }
 
     #[test]

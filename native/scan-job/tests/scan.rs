@@ -1260,53 +1260,39 @@ fn matched_page_size_is_independent_of_narrow_minority_crop_position(
         let src = case_dir.join("input.pdf");
         fs::write(&src, pdf)?;
         let host = Files { dir: case_dir, src };
-        let page_overrides: serde_json::Map<_, _> = (1..=total)
-            .map(|n| {
-                let w = if n == narrow { 0.76 } else { 0.9 };
-                (
-                    n.to_string(),
-                    serde_json::json!({
-                        "rotationDegrees": 0,
-                        "skewDegrees": 0,
-                        "manualContentBoxes": {
-                            "full": {
-                                "xNormalized": 0.05,
-                                "yNormalized": 0.1,
-                                "widthNormalized": w,
-                                "heightNormalized": 0.8,
-                                "rotationDegrees": 0
-                            }
-                        }
-                    }),
-                )
-            })
-            .collect();
-        let settings = serde_json::json!({
-            "layoutMode": "force-single",
-            "outputMode": "color",
-            "crop": true,
-            "matchPageSize": true,
-            "illuminationNormalization": false,
-            "marginsMm": { "leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0 },
-            "pageOverrides": page_overrides
-        });
-        let det = detect(
-            &host,
-            &DetectOptions {
-                settings: settings.clone(),
-            },
-        )?;
-        host.rename("output", "records")?;
-        let review = det.matched_size_review.ok_or("missing matchedSizeReview")?;
-        let conv = convert(
+        // Supply measured boxes as automatic evidence. Confirmed boxes
+        // deliberately bypass the minority-paper fit gate.
+        let mut evidence = serde_json::json!({"layoutDetectionComplete":true});
+        for n in 1..=total {
+            let w = if n == narrow { 0.76 } else { 0.9 };
+            evidence["layoutByPage"][n.to_string()] = serde_json::json!("single-uncut-page");
+            evidence["pagePlanEvidenceByPage"][n.to_string()] = serde_json::json!({
+                "pageNumber":n, "rotationDegrees":0, "layoutClassification":"single-uncut-page",
+                "outputs":{"full":{"contentBox":{
+                    "xNormalized":0.05,"yNormalized":0.1,"widthNormalized":w,
+                    "heightNormalized":0.8,"rotationDegrees":0
+                }}}
+            });
+        }
+        let options = ConvertOptions {
+            settings: serde_json::json!({
+                "layoutMode":"auto","outputMode":"color","crop":true,"matchPageSize":true,
+                "marginsMm":{"leftMm":0,"topMm":0,"rightMm":0,"bottomMm":0}
+            }),
+            review: Some(evidence),
+            pages: Some(vec![1]),
+            ..Default::default()
+        };
+        let review = convert(
             &host,
             &ConvertOptions {
-                settings,
-                detection: Some(true),
-                pages: Some(vec![1]),
-                ..Default::default()
+                preview: Some(1),
+                ..options.clone()
             },
-        )?;
+        )?
+        .matched_size_review
+        .ok_or("missing matchedSizeReview")?;
+        let conv = convert(&host, &options)?;
         assert_eq!(conv.summary.ok_or("missing summary")?.output_pages, 1);
         let out_pdf = host.scratch("output")?.ok_or("missing output PDF")?;
         let mut out_src = evb_pdf_page_ops::ScanSource::open(&out_pdf)?;
@@ -1523,14 +1509,26 @@ fn b4_matched_size_review_emitted_for_detection_and_base_preview(
     assert_eq!(edited_entries[0]["axes"], "height");
     assert_eq!(edited_entries[0]["role"], "sets-size");
 
-    // Minority crop exceeding 1.2x the dominant target is fitted-to-canvas without widening canvas.
+    // Automatic minority crop exceeding 1.2x is fitted until confirmed.
     let mut oversized_minority = settings.clone();
-    oversized_minority["pageOverrides"]["20"]["manualContentBoxes"]["full"]["widthNormalized"] =
-        serde_json::json!(200.0 / 260.0);
+    oversized_minority["layoutMode"] = serde_json::json!("auto");
+    let mut wide_box =
+        oversized_minority["pageOverrides"]["20"]["manualContentBoxes"]["full"].take();
+    wide_box["widthNormalized"] = serde_json::json!(200.0 / 260.0);
+    oversized_minority["pageOverrides"]["20"] = serde_json::json!({});
+    let evidence = serde_json::json!({
+        "layoutDetectionComplete":true,
+        "layoutByPage":{"20":"single-uncut-page"},
+        "pagePlanEvidenceByPage":{"20":{
+            "pageNumber":20,"rotationDegrees":0,"layoutClassification":"single-uncut-page",
+            "outputs":{"full":{"contentBox":wide_box}}
+        }}
+    });
     let fitted_preview = convert(
         &host,
         &ConvertOptions {
             settings: oversized_minority.clone(),
+            review: Some(evidence.clone()),
             detection: Some(true),
             preview: Some(20),
             ..Default::default()
@@ -1556,6 +1554,7 @@ fn b4_matched_size_review_emitted_for_detection_and_base_preview(
     oversized_minority["preserveOriginalQuality"] = serde_json::json!(true);
     let lossless = ConvertOptions {
         settings: oversized_minority,
+        review: Some(evidence),
         pages: Some(vec![20]),
         detection: Some(true),
         ..Default::default()
@@ -1583,6 +1582,40 @@ fn b4_matched_size_review_emitted_for_detection_and_base_preview(
         (displayed - placed / 260. * 100.).abs() < 0.1,
         "{displayed} vs {matrix}"
     );
+
+    // A margin override alone also protects the automatic minority crop.
+    let mut with_margins = lossless.clone();
+    with_margins.settings["pageOverrides"]["20"]["marginsMm"] =
+        serde_json::json!({"leftMm":12.7,"topMm":0,"rightMm":0,"bottomMm":0});
+    with_margins.preview = Some(20);
+    let review = convert(&host, &with_margins)?.matched_size_review.unwrap();
+    assert!((review["targetWidthPoints"].as_f64().unwrap() - 236.).abs() < 0.01);
+
+    // Confirm exactly the same measured foldout and check both exported
+    // PDFs as well as the preview. The whole book must widen to 200 pt.
+    for preserve in [false, true] {
+        let mut confirmed = lossless.clone();
+        confirmed.settings["preserveOriginalQuality"] = serde_json::json!(preserve);
+        confirmed.settings["pageOverrides"]["20"]["manualContentBoxes"]["full"] = wide_box.clone();
+        let review = convert(
+            &host,
+            &ConvertOptions {
+                preview: Some(20),
+                ..confirmed.clone()
+            },
+        )?
+        .matched_size_review
+        .unwrap();
+        assert_eq!(review["widthDriver"]["pageNumber"], 20);
+        assert!((review["targetWidthPoints"].as_f64().unwrap() - 200.).abs() < 0.01);
+        assert_eq!(review["entries"][1]["role"], "sets-size");
+        convert(&host, &confirmed)?;
+        let bytes = fs::read(dir.join("output"))?;
+        let mut pdf = evb_pdf_page_ops::ScanSource::open(&bytes)?;
+        let info: serde_json::Value = serde_json::from_slice(&pdf.inspect(1, 1)?)?;
+        let width = info["pages"][0]["widthPoints"].as_f64().unwrap();
+        assert!((width - 200.).abs() < 0.1, "lossless={preserve}: {width}");
+    }
 
     fs::remove_dir_all(dir)?;
     Ok(())

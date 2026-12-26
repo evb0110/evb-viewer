@@ -267,12 +267,35 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
     // a different crop, role or matched size asks again, as does another
     // source, revision or matching policy.
     const acknowledgedSizeOutliers = shallowRef<ReadonlySet<string>>(new Set());
-    function sizeOutlierKey(entry: IScanCleanupMatchedSizeReviewEntry, review: IScanCleanupMatchedSizeReview) {
+    function sizePageOverride(entry: IScanCleanupMatchedSizeReviewEntry) {
+        return getScanCleanupPageOverride(
+            settings.values.pageOverrides,
+            requirePageNumber(entry.pageNumber),
+            settings.values.pageOverrideDefaults,
+            settings.values.marginsMm,
+        );
+    }
+    function sizeOutlierKey(
+        entry: IScanCleanupMatchedSizeReviewEntry,
+        review: IScanCleanupMatchedSizeReview,
+        override = sizePageOverride(entry),
+    ) {
+        const crop = override.manualContentBoxes?.[entry.half === 'whole' ? 'full' : entry.half];
+        const margins = override.marginsMm ?? settings.values.marginsMm;
         return [
             entry.pageNumber,
             entry.half,
             entry.role,
             entry.axes,
+            crop?.rotationDegrees,
+            crop?.xNormalized,
+            crop?.yNormalized,
+            crop?.widthNormalized,
+            crop?.heightNormalized,
+            margins.leftMm,
+            margins.topMm,
+            margins.rightMm,
+            margins.bottomMm,
             entry.scalePercent?.toFixed(1) ?? '',
             entry.widthPoints.toFixed(1),
             entry.heightPoints.toFixed(1),
@@ -297,16 +320,8 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
         const review = matchedSizeReview.value;
         const byPage = new Map<number, IScanCleanupMatchedSizeReviewEntry[]>();
         for (const entry of review?.entries ?? []) {
-            if (review === null || acknowledgedSizeOutliers.value.has(sizeOutlierKey(entry, review))) {
-                continue;
-            }
-            const override = getScanCleanupPageOverride(
-                settings.values.pageOverrides,
-                requirePageNumber(entry.pageNumber),
-                settings.values.pageOverrideDefaults,
-                settings.values.marginsMm,
-            );
-            if (!override.excluded) {
+            const override = sizePageOverride(entry);
+            if (review !== null && !override.excluded && !acknowledgedSizeOutliers.value.has(sizeOutlierKey(entry, review, override))) {
                 byPage.set(entry.pageNumber, [...(byPage.get(entry.pageNumber) ?? []), entry]);
             }
         }

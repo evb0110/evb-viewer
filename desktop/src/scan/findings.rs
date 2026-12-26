@@ -96,11 +96,18 @@ fn entry_overflow_severity(entry: &MatchedSizeEntry, review: &MatchedSizeReview)
 /// Stable key identifying one measured matched-size outlier decision (`sizeOutlierKey`).
 /// "Keep this size" stores these keys so a changed crop, role, or target size asks again while
 /// revisiting the same measured size retains the acknowledgment.
-pub fn size_outlier_key(entry: &MatchedSizeEntry, review: &MatchedSizeReview) -> String {
+pub fn size_outlier_key(
+    entry: &MatchedSizeEntry,
+    review: &MatchedSizeReview,
+    options: &Options,
+) -> String {
+    let page = options.page(entry.page);
+    let crop = page.manual_content_boxes.get(entry.half);
+    let margins = page.margins_mm.unwrap_or(options.margins_mm);
     let target_w = review.target_width_points.unwrap_or(0.0);
     let target_h = review.target_height_points.unwrap_or(0.0);
     format!(
-        "{}:{}:{:?}:{:?}:{:.1}:{:.1}:{:.1}:{:.1}:{:.1}",
+        "{}:{}:{:?}:{:?}:{:.1}:{:.1}:{:.1}:{:.1}:{:.1}:{crop:?}:{margins:?}",
         entry.page,
         entry.half.id(),
         entry.role,
@@ -133,7 +140,7 @@ impl SizeWarnings {
         let mut by_page: BTreeMap<u32, MatchedSizeEntry> = BTreeMap::new();
         for entry in &review.entries {
             if options.page(entry.page).excluded
-                || acknowledged.contains(&size_outlier_key(entry, review))
+                || acknowledged.contains(&size_outlier_key(entry, review, options))
             {
                 continue;
             }
@@ -700,10 +707,43 @@ mod tests {
             entries: vec![size.clone()],
             ..Default::default()
         };
-        let ack = BTreeSet::from([size_outlier_key(&size, &review)]);
-        let warnings = SizeWarnings::build(Some(&review), &Options::default(), &ack);
+        let mut options = Options::default();
+        options.edit_page(2, |p| {
+            p.manual_content_boxes.full = Some(crate::scan::settings::Rect {
+                rotation_degrees: 0,
+                x_normalized: 0.1,
+                y_normalized: 0.1,
+                width_normalized: 0.6,
+                height_normalized: 0.7,
+            });
+            p.margins_mm = Some(crate::scan::settings::Margins {
+                left_mm: 4.,
+                right_mm: 8.,
+                ..Default::default()
+            });
+        });
+        let ack = BTreeSet::from([size_outlier_key(&size, &review, &options)]);
+        let warnings = SizeWarnings::build(Some(&review), &options, &ack);
         assert!(warnings.entry_for(2).is_none());
         assert!(page_findings(Some(&record), &page, warnings.entry_for(2)).is_empty());
+        let mut moved = options.clone();
+        moved.edit_page(2, |p| {
+            p.manual_content_boxes.full.as_mut().unwrap().x_normalized = 0.2
+        });
+        assert!(
+            SizeWarnings::build(Some(&review), &moved, &ack)
+                .entry_for(2)
+                .is_some()
+        );
+        options.edit_page(2, |p| {
+            let m = p.margins_mm.as_mut().unwrap();
+            std::mem::swap(&mut m.left_mm, &mut m.right_mm);
+        });
+        assert!(
+            SizeWarnings::build(Some(&review), &options, &ack)
+                .entry_for(2)
+                .is_some()
+        );
     }
 
     #[test]
