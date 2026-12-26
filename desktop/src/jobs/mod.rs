@@ -300,13 +300,21 @@ pub enum Phase {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobSummary {
     pub id: JobId,
+    pub owner: OwnerId,
     pub kind: String,
+    pub user_job: bool,
     pub input: Option<PathBuf>,
     /// A UI-only document name, never sent to the engine or used for a checkpoint.
     pub display_name: Option<String>,
+    /// Input file names recorded on the job spec (for example `images-to-pdf` inputs).
+    pub names: Vec<String>,
+    /// Extra job detail (`options.format` or `options.operation`) for display units.
+    pub detail: Option<String>,
     pub phase: Phase,
     pub engine_pid: Option<u32>,
     pub progress: Option<(u32, u32)>,
+    /// Page progress inside the current input when the engine reports it (e.g. one-file combine).
+    pub input_pages: Option<(u32, u32)>,
     /// Seconds left, once the job has run long enough to tell.
     pub left: Option<u64>,
 }
@@ -339,9 +347,33 @@ struct Job {
     phase: Phase,
     engine_pid: Option<u32>,
     progress: Option<(u32, u32)>,
+    input_pages: Option<(u32, u32)>,
     estimate: eta::Estimate,
     updates: mpsc::Sender<Update>,
     control: Option<mpsc::Sender<Msg>>,
+}
+
+impl Job {
+    /// Whether this job was started by the user and belongs in Task Manager's "Your jobs" section.
+    fn is_user_job(&self) -> bool {
+        if self.short {
+            return false;
+        }
+        match self.spec.job["kind"].as_str() {
+            Some(
+                "ocr" | "images-to-pdf" | "djvu-to-pdf" | "image-export" | "optimize"
+                | "scan-detect",
+            ) => true,
+            Some("scan-convert") => self.spec.job["options"]["preview"].is_null(),
+            Some("pdf-operation") => {
+                self.spec.job["options"]["operation"].as_str() == Some("extractPages")
+            }
+            Some("pdf-structure") => {
+                self.spec.job["options"]["kind"].as_str() == Some("lossless-rewrite")
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -439,6 +471,7 @@ impl Supervisor {
             phase: Phase::Queued,
             engine_pid: None,
             progress: None,
+            input_pages: None,
             estimate: Default::default(),
             updates,
             control: None,
@@ -490,6 +523,7 @@ impl Supervisor {
         job.phase = Phase::Queued;
         job.engine_pid = None;
         job.progress = None;
+        job.input_pages = None;
         job.estimate = Default::default();
         state.queue.push_back(id);
         self.shared.admit(&mut state);
@@ -580,15 +614,35 @@ impl Supervisor {
             .jobs
             .iter()
             .filter(|(_, job)| job.phase != Phase::Ended)
-            .map(|(&id, job)| JobSummary {
-                id,
-                kind: job.spec.job["kind"].as_str().unwrap_or_default().to_owned(),
-                input: job.spec.inputs.first().cloned(),
-                display_name: job.display_name.clone(),
-                phase: job.phase,
-                engine_pid: job.engine_pid,
-                progress: job.progress,
-                left: job.estimate.left(),
+            .map(|(&id, job)| {
+                let names = job.spec.job["options"]["names"]
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| item.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let detail = job.spec.job["options"]["format"]
+                    .as_str()
+                    .or_else(|| job.spec.job["options"]["operation"].as_str())
+                    .map(str::to_owned);
+                JobSummary {
+                    id,
+                    owner: job.spec.owner,
+                    kind: job.spec.job["kind"].as_str().unwrap_or_default().to_owned(),
+                    user_job: job.is_user_job(),
+                    input: job.spec.inputs.first().cloned(),
+                    display_name: job.display_name.clone(),
+                    names,
+                    detail,
+                    phase: job.phase,
+                    engine_pid: job.engine_pid,
+                    progress: job.progress,
+                    input_pages: job.input_pages,
+                    left: job.estimate.left(),
+                }
             })
             .collect();
         out.sort_by_key(|j| j.id);
@@ -858,7 +912,22 @@ impl Shared {
                     Report::Started { engine, .. } => job.engine_pid = Some(*engine),
                     Report::Progress(p) => {
                         job.progress = Some((p.completed, p.total));
-                        job.estimate.observe(p.completed, p.total);
+                        if let Some(pages) = p.pages.filter(|&n| n > 0) {
+                            job.input_pages = Some((p.page.unwrap_or(0), pages));
+                        } else if let Some(page) = p.page {
+                            if let Some((done, _)) = &mut job.input_pages {
+                                *done = page;
+                            }
+                        } else if p.phase.as_deref() == Some("writing") {
+                            job.input_pages = None;
+                        }
+                        if let Some((done, total)) = job.input_pages
+                            && p.total == 1
+                        {
+                            job.estimate.observe(done, total);
+                        } else {
+                            job.estimate.observe(p.completed, p.total);
+                        }
                     }
                     _ => {}
                 }
@@ -883,6 +952,7 @@ impl Shared {
             job.granted_mb = 0;
             job.engine_pid = None;
             job.progress = None;
+            job.input_pages = None;
             job.control = None;
             Self::send_to(id, job, report);
         } else {

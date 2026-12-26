@@ -1937,6 +1937,8 @@ export default {
         matchImagePageWidths: 'Bildseiten auf gleiche Breite bringen',
         matchImagePageWidthsHint:
             'Jedes Bild wird zu einer 210 mm breiten Seite (A4-Breite). Es werden keine Pixel verändert. PDF- und DjVu-Seiten behalten ihre Größe.',
+        remove: 'Entfernen',
+        passwordProtected: 'Diese PDF-Datei ist mit einem Passwort geschützt und kann nicht zusammengeführt werden.',
     },
     viewerInvariants: {
         bugReportSaved: 'Fehlerbericht gespeichert',
@@ -3119,6 +3121,9 @@ export default {
             one: '{count} Prozess',
             other: '{count} Prozesse',
         }),
+        sectionYourJobs: 'Ihre Aufgaben',
+        sectionMemoryAndProcessor: 'Arbeitsspeicher und Prozessor',
+        noJobsRunning: 'Es laufen keine Aufgaben.',
         sectionTasks: 'Aktive Aufgaben',
         sectionCaches: 'Seitenspeicher und Grafik',
         sectionComputer: 'Computer und Modus',
@@ -3151,8 +3156,19 @@ export default {
         jobCombine: 'Dateien zusammenführen',
         jobReading: 'Dokument wird gelesen',
         jobSubtitle: 'Hintergrundaufgabe',
+        jobStop: 'Stoppen',
+        jobWaiting: 'Wartet',
         jobQueued: 'In Warteschlange',
         jobStopping: 'Wird beendet…',
+        jobPagesProgress: plural({
+            one: '{completed} von {count} Seite',
+            other: '{completed} von {count} Seiten',
+        }),
+        jobFilesProgress: plural({
+            one: '{completed} von {count} Datei',
+            other: '{completed} von {count} Dateien',
+        }),
+        jobOpenTab: 'Zum Tab wechseln: {name}',
         jobProgress: 'Schritt {completed} von {total} ({percent} %)',
         jobRunning: 'Wird ausgeführt',
         assistantProgram: 'Assistent ({provider})',

@@ -15,9 +15,19 @@ use crate::{
 };
 use serde_json::json;
 use std::{
+    collections::HashSet,
+    fs::File,
+    io::{BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::Instant,
 };
+
+/// Maximum single image input size accepted by `evb-pdf-image-combine` by default (512 MiB).
+const DEFAULT_MAX_IMAGE_INPUT_BYTES: u64 = 512 * 1024 * 1024;
+/// Desktop upper pixel limit matching `evb-pdf-image-combine::job::DESKTOP_HARD_MAX_IMAGE_PIXELS`.
+const MAX_IMAGE_PIXELS: u64 = 512_000_000;
+/// Upper bound on pages counted in a single multi-page TIFF file.
+const MAX_TIFF_PAGES: u32 = 200_000;
 
 /// Each image page 210 mm wide when the reader asks for equal widths (`PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS`).
 pub const MATCHED_IMAGE_PAGE_WIDTH_POINTS: f64 = 595.276;
@@ -29,6 +39,400 @@ pub const COMBINABLE: [&str; 12] = [
 
 fn extension(path: &Path) -> String {
     crate::application::extension(path).to_ascii_lowercase()
+}
+
+/// Inspects one Combine input file off the UI thread and returns its page count, or why it cannot
+/// be combined (`Err(None)` once `stopped` is set). PDF and DjVu files are validated by `evb-engine`;
+/// images are validated from headers and dimensions without decoding pixel buffers.
+pub fn probe_file(path: &Path, stopped: &dyn Fn() -> bool) -> Result<u32, Option<Error>> {
+    if stopped() {
+        return Err(None);
+    }
+    let meta = std::fs::metadata(path).map_err(|error| {
+        let code = match error.kind() {
+            std::io::ErrorKind::NotFound => "not-found",
+            std::io::ErrorKind::PermissionDenied => "permission-denied",
+            _ => "io",
+        };
+        Some(Error::new(code, error.to_string()))
+    })?;
+    if !meta.is_file() {
+        return Err(Some(Error::new("file-type", "Not a regular file")));
+    }
+    let ext = extension(path);
+    if !COMBINABLE.contains(&ext.as_str()) {
+        return Err(Some(Error::new("file-type", "Unsupported file type")));
+    }
+    if meta.len() == 0 {
+        let code = match ext.as_str() {
+            "pdf" => "empty-pdf",
+            "djvu" | "djv" => "not-djvu-empty",
+            _ => "invalid",
+        };
+        return Err(Some(Error::new(code, "The file is empty")));
+    }
+    match ext.as_str() {
+        "pdf" => {
+            let sizes = engine::read_page_sizes_cancellable(path, stopped).map_err(|error| {
+                if stopped() {
+                    None
+                } else {
+                    Some(crate::application::pdf_open_error(path, error))
+                }
+            })?;
+            if sizes.page_count == 0 {
+                return Err(Some(Error::new("no-pages", "This PDF has no pages")));
+            }
+            Ok(sizes.page_count)
+        }
+        "djvu" | "djv" => {
+            let revision = engine::file_revision(path).map_err(Some)?;
+            crate::djvu::probe(path, revision, stopped)
+        }
+        _ => probe_image(path, &ext, meta.len(), stopped),
+    }
+}
+
+fn image_pixel_limit_error(width: u32, height: u32) -> Error {
+    Error::new(
+        "too-large",
+        format!("Image {width}x{height} exceeds the {MAX_IMAGE_PIXELS} px limit"),
+    )
+}
+
+fn check_image_dimensions(width: u32, height: u32) -> Result<(), Error> {
+    if width == 0 || height == 0 {
+        return Err(Error::new("invalid", "Image has zero dimensions"));
+    }
+    if u64::from(width).saturating_mul(u64::from(height)) > MAX_IMAGE_PIXELS {
+        return Err(image_pixel_limit_error(width, height));
+    }
+    Ok(())
+}
+
+fn max_image_input_bytes() -> u64 {
+    std::env::var("EVB_PDF_COMBINE_MAX_INPUT_MB")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| (16..=4_096).contains(value))
+        .map_or(DEFAULT_MAX_IMAGE_INPUT_BYTES, |mb| mb * 1024 * 1024)
+}
+
+fn probe_image(
+    path: &Path,
+    ext: &str,
+    file_len: u64,
+    stopped: &dyn Fn() -> bool,
+) -> Result<u32, Option<Error>> {
+    if stopped() {
+        return Err(None);
+    }
+    if file_len > max_image_input_bytes() {
+        return Err(Some(Error::new(
+            "too-large",
+            "Image file exceeds size limit",
+        )));
+    }
+    if matches!(ext, "tif" | "tiff") {
+        return probe_tiff(path, file_len, stopped);
+    }
+    if ext == "jp2" {
+        return probe_jp2(path, file_len).map_err(Some);
+    }
+    let format = match ext {
+        "png" => image::ImageFormat::Png,
+        "jpg" | "jpeg" => image::ImageFormat::Jpeg,
+        "bmp" => image::ImageFormat::Bmp,
+        "webp" => image::ImageFormat::WebP,
+        "gif" => image::ImageFormat::Gif,
+        _ => return Err(Some(Error::new("file-type", "Unsupported image format"))),
+    };
+    let file = File::open(path).map_err(|error| Some(Error::from(error)))?;
+    let (width, height) = image::ImageReader::with_format(BufReader::new(file), format)
+        .into_dimensions()
+        .map_err(|error| Some(Error::new("invalid", error.to_string())))?;
+    check_image_dimensions(width, height).map_err(Some)?;
+    Ok(1)
+}
+
+fn read_u16(bytes: &[u8], little: bool) -> u16 {
+    let arr = [bytes[0], bytes[1]];
+    if little {
+        u16::from_le_bytes(arr)
+    } else {
+        u16::from_be_bytes(arr)
+    }
+}
+
+fn read_u32(bytes: &[u8], little: bool) -> u32 {
+    let arr = [bytes[0], bytes[1], bytes[2], bytes[3]];
+    if little {
+        u32::from_le_bytes(arr)
+    } else {
+        u32::from_be_bytes(arr)
+    }
+}
+
+fn read_u64(bytes: &[u8], little: bool) -> u64 {
+    let arr = [
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ];
+    if little {
+        u64::from_le_bytes(arr)
+    } else {
+        u64::from_be_bytes(arr)
+    }
+}
+
+fn probe_tiff(
+    path: &Path,
+    file_len: u64,
+    stopped: &dyn Fn() -> bool,
+) -> Result<u32, Option<Error>> {
+    let mut file = File::open(path).map_err(|error| Some(Error::from(error)))?;
+    let mut header = [0u8; 8];
+    file.read_exact(&mut header)
+        .map_err(|_| Some(Error::new("invalid", "Truncated TIFF header")))?;
+    let little = match &header[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return Err(Some(Error::new("invalid", "Invalid TIFF byte order"))),
+    };
+    let version = read_u16(&header[2..4], little);
+    let (big_tiff, mut offset) = match version {
+        42 => (false, u64::from(read_u32(&header[4..8], little))),
+        43 => {
+            let offset_size = read_u16(&header[4..6], little);
+            let reserved = read_u16(&header[6..8], little);
+            if offset_size != 8 || reserved != 0 {
+                return Err(Some(Error::new("invalid", "Invalid BigTIFF header")));
+            }
+            let mut first = [0u8; 8];
+            file.read_exact(&mut first)
+                .map_err(|_| Some(Error::new("invalid", "Truncated BigTIFF header")))?;
+            (true, read_u64(&first, little))
+        }
+        _ => return Err(Some(Error::new("invalid", "Unsupported TIFF version"))),
+    };
+
+    let min_offset = if big_tiff { 16u64 } else { 8u64 };
+    let mut seen = HashSet::new();
+    let mut pages = 0u32;
+    while offset != 0 {
+        if stopped() {
+            return Err(None);
+        }
+        if offset < min_offset || offset >= file_len || !seen.insert(offset) {
+            return Err(Some(Error::new("invalid", "Invalid TIFF IFD offset")));
+        }
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|_| Some(Error::new("invalid", "Could not seek TIFF IFD")))?;
+
+        let (entry_count, entry_size, next_size) = if big_tiff {
+            let mut buf = [0u8; 8];
+            file.read_exact(&mut buf)
+                .map_err(|_| Some(Error::new("invalid", "Truncated BigTIFF IFD")))?;
+            (read_u64(&buf, little), 20u64, 8u64)
+        } else {
+            let mut buf = [0u8; 2];
+            file.read_exact(&mut buf)
+                .map_err(|_| Some(Error::new("invalid", "Truncated TIFF IFD")))?;
+            (u64::from(read_u16(&buf, little)), 12u64, 4u64)
+        };
+        if entry_count == 0 || entry_count > 65_536 {
+            return Err(Some(Error::new("invalid", "Invalid TIFF IFD entry count")));
+        }
+        let header_len = if big_tiff { 8u64 } else { 2u64 };
+        let entries_bytes = entry_count
+            .checked_mul(entry_size)
+            .and_then(|n| n.checked_add(header_len + next_size))
+            .and_then(|n| offset.checked_add(n))
+            .ok_or_else(|| Some(Error::new("invalid", "TIFF IFD overflow")))?;
+        if entries_bytes > file_len {
+            return Err(Some(Error::new("invalid", "Truncated TIFF IFD entries")));
+        }
+
+        let mut width: Option<u32> = None;
+        let mut height: Option<u32> = None;
+        let mut entry = [0u8; 20];
+        for _ in 0..entry_count {
+            file.read_exact(&mut entry[..entry_size as usize])
+                .map_err(|_| Some(Error::new("invalid", "Truncated TIFF entry")))?;
+            let tag = read_u16(&entry[0..2], little);
+            if tag != 256 && tag != 257 {
+                continue;
+            }
+            let field_type = read_u16(&entry[2..4], little);
+            let count = if big_tiff {
+                read_u64(&entry[4..12], little)
+            } else {
+                u64::from(read_u32(&entry[4..8], little))
+            };
+            if count != 1 {
+                continue;
+            }
+            let val_slice = if big_tiff {
+                &entry[12..20]
+            } else {
+                &entry[8..12]
+            };
+            let dim = match field_type {
+                3 => Some(u32::from(read_u16(&val_slice[0..2], little))),
+                4 => Some(read_u32(&val_slice[0..4], little)),
+                16 if big_tiff => u32::try_from(read_u64(val_slice, little)).ok(),
+                _ => None,
+            };
+            if tag == 256 {
+                width = dim;
+            } else {
+                height = dim;
+            }
+        }
+        if let (Some(w), Some(h)) = (width, height) {
+            check_image_dimensions(w, h).map_err(Some)?;
+        }
+
+        let next = if big_tiff {
+            let mut buf = [0u8; 8];
+            file.read_exact(&mut buf)
+                .map_err(|_| Some(Error::new("invalid", "Truncated TIFF next IFD")))?;
+            read_u64(&buf, little)
+        } else {
+            let mut buf = [0u8; 4];
+            file.read_exact(&mut buf)
+                .map_err(|_| Some(Error::new("invalid", "Truncated TIFF next IFD")))?;
+            u64::from(read_u32(&buf, little))
+        };
+        pages = pages
+            .checked_add(1)
+            .filter(|&count| count <= MAX_TIFF_PAGES)
+            .ok_or_else(|| Some(Error::new("too-large", "TIFF has too many pages")))?;
+        offset = next;
+    }
+    if pages == 0 {
+        return Err(Some(Error::new("invalid", "TIFF contains no pages")));
+    }
+
+    // Also validate the first page header through `image` so broken TIFF structures fail early.
+    file.seek(SeekFrom::Start(0))
+        .map_err(|error| Some(Error::from(error)))?;
+    let (width, height) =
+        image::ImageReader::with_format(BufReader::new(file), image::ImageFormat::Tiff)
+            .into_dimensions()
+            .map_err(|error| Some(Error::new("invalid", error.to_string())))?;
+    check_image_dimensions(width, height).map_err(Some)?;
+    Ok(pages)
+}
+
+fn probe_jp2(path: &Path, file_len: u64) -> Result<u32, Error> {
+    let mut file = File::open(path)?;
+    let mut lead = [0u8; 12];
+    let read = file.read(&mut lead)?;
+    if read >= 4 && lead[0..4] == [0xFF, 0x4F, 0xFF, 0x51] {
+        // Raw J2K codestream: SOC (FF 4F) + SIZ (FF 51) marker segment.
+        file.seek(SeekFrom::Start(4))?;
+        let mut siz = [0u8; 20];
+        file.read_exact(&mut siz)
+            .map_err(|_| Error::new("invalid", "Truncated J2K header"))?;
+        let lsiz = u16::from_be_bytes([siz[0], siz[1]]);
+        if lsiz < 38 {
+            return Err(Error::new("invalid", "Invalid J2K SIZ marker"));
+        }
+        let xsiz = u32::from_be_bytes([siz[4], siz[5], siz[6], siz[7]]);
+        let ysiz = u32::from_be_bytes([siz[8], siz[9], siz[10], siz[11]]);
+        let xosiz = u32::from_be_bytes([siz[12], siz[13], siz[14], siz[15]]);
+        let yosiz = u32::from_be_bytes([siz[16], siz[17], siz[18], siz[19]]);
+        let width = xsiz
+            .checked_sub(xosiz)
+            .ok_or_else(|| Error::new("invalid", "Invalid J2K image width"))?;
+        let height = ysiz
+            .checked_sub(yosiz)
+            .ok_or_else(|| Error::new("invalid", "Invalid J2K image height"))?;
+        check_image_dimensions(width, height)?;
+        return Ok(1);
+    }
+    const JP2_SIG: [u8; 12] = [
+        0x00, 0x00, 0x00, 0x0C, b'j', b'P', b' ', b' ', 0x0D, 0x0A, 0x87, 0x0A,
+    ];
+    if read < 12 || lead != JP2_SIG {
+        return Err(Error::new("invalid", "Invalid JPEG 2000 signature"));
+    }
+    let mut pos = 12u64;
+    for _ in 0..64 {
+        if pos + 8 > file_len {
+            break;
+        }
+        file.seek(SeekFrom::Start(pos))?;
+        let mut box_hdr = [0u8; 8];
+        file.read_exact(&mut box_hdr)
+            .map_err(|_| Error::new("invalid", "Truncated JP2 box"))?;
+        let lbox = u32::from_be_bytes([box_hdr[0], box_hdr[1], box_hdr[2], box_hdr[3]]);
+        let tbox = &box_hdr[4..8];
+        let (hdr_len, box_len) = match lbox {
+            0 => (8u64, file_len - pos),
+            1 => {
+                let mut xl = [0u8; 8];
+                file.read_exact(&mut xl)
+                    .map_err(|_| Error::new("invalid", "Truncated JP2 extended box"))?;
+                let len = u64::from_be_bytes(xl);
+                if len < 16 || pos.checked_add(len).is_none_or(|end| end > file_len) {
+                    return Err(Error::new("invalid", "Invalid JP2 box length"));
+                }
+                (16u64, len)
+            }
+            n if n >= 8 => {
+                let len = u64::from(n);
+                if pos.checked_add(len).is_none_or(|end| end > file_len) {
+                    return Err(Error::new("invalid", "Invalid JP2 box length"));
+                }
+                (8u64, len)
+            }
+            _ => return Err(Error::new("invalid", "Invalid JP2 box length")),
+        };
+        let payload_start = pos + hdr_len;
+        let box_end = pos + box_len;
+        if tbox == b"jp2h" {
+            let mut sub = payload_start;
+            for _ in 0..32 {
+                if sub + 8 > box_end {
+                    break;
+                }
+                file.seek(SeekFrom::Start(sub))?;
+                let mut sh = [0u8; 8];
+                file.read_exact(&mut sh)
+                    .map_err(|_| Error::new("invalid", "Truncated jp2h sub-box"))?;
+                let sl = u32::from_be_bytes([sh[0], sh[1], sh[2], sh[3]]);
+                let st = &sh[4..8];
+                let slen = if sl == 0 {
+                    box_end - sub
+                } else if sl >= 8 && sub + u64::from(sl) <= box_end {
+                    u64::from(sl)
+                } else {
+                    return Err(Error::new("invalid", "Invalid jp2h sub-box length"));
+                };
+                if st == b"ihdr" {
+                    if slen < 22 {
+                        return Err(Error::new("invalid", "Truncated JP2 ihdr box"));
+                    }
+                    let mut ihdr = [0u8; 14];
+                    file.read_exact(&mut ihdr)
+                        .map_err(|_| Error::new("invalid", "Truncated JP2 ihdr payload"))?;
+                    let height = u32::from_be_bytes([ihdr[0], ihdr[1], ihdr[2], ihdr[3]]);
+                    let width = u32::from_be_bytes([ihdr[4], ihdr[5], ihdr[6], ihdr[7]]);
+                    let components = u16::from_be_bytes([ihdr[8], ihdr[9]]);
+                    if components == 0 {
+                        return Err(Error::new("invalid", "Invalid JP2 component count"));
+                    }
+                    check_image_dimensions(width, height)?;
+                    return Ok(1);
+                }
+                sub += slen;
+            }
+            return Err(Error::new("invalid", "Missing JP2 image header box"));
+        }
+        pos = box_end;
+    }
+    Err(Error::new("invalid", "Missing JP2 header"))
 }
 
 /// A file Combine takes.
@@ -373,5 +777,123 @@ mod tests {
         );
         let kept = vec![(inputs[0].clone(), Vec::new())];
         assert!(text_lost(&inputs, kept, &json!({"pageCount": 4})).is_empty());
+    }
+
+    #[test]
+    fn probe_file_counts_images_and_multipage_tiffs_and_rejects_corrupt_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let never = || false;
+
+        // Valid PNG and JPEG count as 1 page.
+        let png = dir.path().join("photo.png");
+        let jpg = dir.path().join("scan.jpg");
+        image::RgbImage::from_pixel(12, 8, image::Rgb([10, 20, 30]))
+            .save(&png)
+            .unwrap();
+        image::RgbImage::from_pixel(16, 10, image::Rgb([40, 50, 60]))
+            .save(&jpg)
+            .unwrap();
+        assert_eq!(probe_file(&png, &never).unwrap(), 1);
+        assert_eq!(probe_file(&jpg, &never).unwrap(), 1);
+
+        // Multi-page TIFF (3 IFDs, uncompressed 4x4 grayscale) counts exact frames.
+        let tif = dir.path().join("multi.tif");
+        {
+            let mut out = Vec::new();
+            // Little-endian classic TIFF header: first IFD at offset 8.
+            out.extend_from_slice(b"II");
+            out.extend_from_slice(&42u16.to_le_bytes());
+            out.extend_from_slice(&8u32.to_le_bytes());
+            let push_entry = |buf: &mut Vec<u8>, tag: u16, ty: u16, count: u32, val: u32| {
+                buf.extend_from_slice(&tag.to_le_bytes());
+                buf.extend_from_slice(&ty.to_le_bytes());
+                buf.extend_from_slice(&count.to_le_bytes());
+                buf.extend_from_slice(&val.to_le_bytes());
+            };
+            // Each IFD: 2 (count=8) + 8*12 (entries) + 4 (next_ifd) = 102 bytes, followed by 16 pixel bytes = 118 bytes.
+            for page in 0..3u32 {
+                let ifd_start = 8 + page * 118;
+                let data_offset = ifd_start + 102;
+                let next_ifd = if page + 1 < 3 { ifd_start + 118 } else { 0 };
+                out.extend_from_slice(&8u16.to_le_bytes());
+                push_entry(&mut out, 256, 4, 1, 4); // ImageWidth = 4
+                push_entry(&mut out, 257, 4, 1, 4); // ImageLength = 4
+                push_entry(&mut out, 258, 3, 1, 8); // BitsPerSample = 8
+                push_entry(&mut out, 259, 3, 1, 1); // Compression = None
+                push_entry(&mut out, 262, 3, 1, 1); // PhotometricInterpretation = BlackIsZero
+                push_entry(&mut out, 273, 4, 1, data_offset); // StripOffsets
+                push_entry(&mut out, 278, 4, 1, 4); // RowsPerStrip = 4
+                push_entry(&mut out, 279, 4, 1, 16); // StripByteCounts = 16
+                out.extend_from_slice(&next_ifd.to_le_bytes());
+                out.extend_from_slice(&[page as u8 * 40; 16]);
+            }
+            std::fs::write(&tif, &out).unwrap();
+        }
+        assert_eq!(probe_file(&tif, &never).unwrap(), 3);
+
+        // Valid JP2 header counts as 1 page.
+        let jp2 = dir.path().join("valid.jp2");
+        let mut jp2_bytes = vec![
+            0x00, 0x00, 0x00, 0x0C, b'j', b'P', b' ', b' ', 0x0D, 0x0A, 0x87, 0x0A,
+        ];
+        // jp2h box (8 header + 22 ihdr = 30 bytes)
+        jp2_bytes.extend_from_slice(&30u32.to_be_bytes());
+        jp2_bytes.extend_from_slice(b"jp2h");
+        jp2_bytes.extend_from_slice(&22u32.to_be_bytes());
+        jp2_bytes.extend_from_slice(b"ihdr");
+        jp2_bytes.extend_from_slice(&200u32.to_be_bytes()); // height
+        jp2_bytes.extend_from_slice(&100u32.to_be_bytes()); // width
+        jp2_bytes.extend_from_slice(&3u16.to_be_bytes()); // components
+        jp2_bytes.extend_from_slice(&[7, 7, 0, 0]);
+        std::fs::write(&jp2, &jp2_bytes).unwrap();
+        assert_eq!(probe_file(&jp2, &never).unwrap(), 1);
+
+        // Corrupt PNG, corrupt TIFF, corrupt JP2, empty PDF, and missing file are rejected with clear codes.
+        let bad_png = dir.path().join("broken.png");
+        std::fs::write(&bad_png, b"not a png at all").unwrap();
+        assert_eq!(
+            probe_file(&bad_png, &never).unwrap_err().unwrap().code,
+            "invalid"
+        );
+
+        let bad_tif = dir.path().join("broken.tif");
+        std::fs::write(&bad_tif, b"II*\0\xff\xff\xff\xff").unwrap();
+        assert_eq!(
+            probe_file(&bad_tif, &never).unwrap_err().unwrap().code,
+            "invalid"
+        );
+
+        let bad_jp2 = dir.path().join("broken.jp2");
+        std::fs::write(&bad_jp2, b"corrupt jp2 payload").unwrap();
+        assert_eq!(
+            probe_file(&bad_jp2, &never).unwrap_err().unwrap().code,
+            "invalid"
+        );
+
+        let empty_pdf = dir.path().join("empty.pdf");
+        std::fs::write(&empty_pdf, b"").unwrap();
+        assert_eq!(
+            probe_file(&empty_pdf, &never).unwrap_err().unwrap().code,
+            "empty-pdf"
+        );
+
+        let missing = dir.path().join("gone.png");
+        assert_eq!(
+            probe_file(&missing, &never).unwrap_err().unwrap().code,
+            "not-found"
+        );
+
+        // Oversized JP2 dimensions exceed the pixel limit and return `too-large`.
+        let huge_jp2 = dir.path().join("huge.jp2");
+        let mut huge = jp2_bytes.clone();
+        huge[28..32].copy_from_slice(&30_000u32.to_be_bytes());
+        huge[32..36].copy_from_slice(&25_000u32.to_be_bytes());
+        std::fs::write(&huge_jp2, &huge).unwrap();
+        let err = probe_file(&huge_jp2, &never).unwrap_err().unwrap();
+        assert_eq!(err.code, "too-large");
+        assert!(err.message.contains("25000x30000"));
+
+        // Cancellation stops immediately with Err(None).
+        assert!(probe_file(&png, &|| true).unwrap_err().is_none());
     }
 }

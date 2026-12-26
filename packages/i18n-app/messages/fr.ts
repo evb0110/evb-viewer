@@ -1930,6 +1930,8 @@ export default {
         matchImagePageWidths: 'Donner la même largeur aux pages d’images',
         matchImagePageWidthsHint:
             'Chaque image devient une page de 210 mm de large (largeur A4). Aucun pixel n’est modifié. Les pages PDF et DjVu conservent leur taille.',
+        remove: 'Retirer',
+        passwordProtected: 'Ce PDF est protégé par un mot de passe et ne peut pas être combiné.',
     },
     viewerInvariants: {
         bugReportSaved: 'Rapport de bogue enregistré',
@@ -3095,6 +3097,9 @@ export default {
             one: '{count} processus',
             other: '{count} processus',
         }),
+        sectionYourJobs: 'Vos tâches',
+        sectionMemoryAndProcessor: 'Mémoire et processeur',
+        noJobsRunning: 'Aucune tâche n’est en cours.',
         sectionTasks: 'Tâches actives',
         sectionCaches: 'Mémoire des pages et graphique',
         sectionComputer: 'Ordinateur et mode',
@@ -3127,8 +3132,19 @@ export default {
         jobCombine: 'Combinaison de fichiers',
         jobReading: 'Lecture du document',
         jobSubtitle: 'Tâche en arrière-plan',
+        jobStop: 'Arrêter',
+        jobWaiting: 'En attente',
         jobQueued: 'En attente',
         jobStopping: 'Arrêt…',
+        jobPagesProgress: plural({
+            one: '{completed} sur {count} page',
+            other: '{completed} sur {count} pages',
+        }),
+        jobFilesProgress: plural({
+            one: '{completed} sur {count} fichier',
+            other: '{completed} sur {count} fichiers',
+        }),
+        jobOpenTab: 'Aller à l’onglet : {name}',
         jobProgress: 'Étape {completed} sur {total} ({percent} %)',
         jobRunning: 'En cours',
         assistantProgram: 'Assistant ({provider})',

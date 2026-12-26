@@ -903,3 +903,41 @@ fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
     );
     assert!(supervisor.forget(eid));
 }
+
+#[test]
+fn active_jobs_classifies_user_jobs_apart_from_previews_and_reads() {
+    let fixture = Fixture::new("user-job-classification");
+    let supervisor = fixture.supervisor(4);
+    let submit = |kind: &str, owner, mut options: Value| {
+        let path = fixture.pid_file(&format!("{kind}-{owner}"));
+        let gate = fs::File::create(&path).unwrap();
+        gate.lock().unwrap();
+        options["holdUntilReleased"] = json!(path);
+        let (send, recv) = mpsc::channel();
+        let mut job = spec(owner, options, false);
+        job.job["kind"] = json!(kind);
+        let id = supervisor.submit(job, send).unwrap();
+        assert!(matches!(next(&recv).report, Report::Started { .. }));
+        (gate, recv, id)
+    };
+
+    let (g1, r1, id1) = submit("ocr", 11, json!({"pages": {"pageCount": 10}}));
+    let (g2, r2, id2) = submit("scan-convert", 12, json!({"preview": 1}));
+    let (g3, r3, id3) = submit("pdf-operation", 13, json!({"operation": "extractPages"}));
+    let (g4, r4, id4) = submit("pdf-operation", 14, json!({"operation": "readAnnotations"}));
+
+    let active = supervisor.active_jobs();
+    let find = |id| active.iter().find(|job| job.id == id).unwrap();
+    assert!(find(id1).user_job);
+    assert_eq!(find(id1).owner, 11);
+    assert!(!find(id2).user_job, "scan preview is internal");
+    assert!(find(id3).user_job, "extractPages export is a user job");
+    assert_eq!(find(id3).detail.as_deref(), Some("extractPages"));
+    assert!(!find(id4).user_job, "readAnnotations is internal");
+
+    for (gate, recv, id) in [(g1, r1, id1), (g2, r2, id2), (g3, r3, id3), (g4, r4, id4)] {
+        drop(gate);
+        assert!(matches!(ending(&recv).report, Report::Completed { .. }));
+        assert!(supervisor.forget(id));
+    }
+}

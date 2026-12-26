@@ -1914,6 +1914,8 @@ export default {
         matchImagePageWidths: 'Igualar el ancho de las páginas de imagen',
         matchImagePageWidthsHint:
             'Cada imagen se convierte en una página de 210 mm de ancho (ancho A4). No se modifica ningún píxel. Las páginas PDF y DjVu conservan su tamaño.',
+        remove: 'Quitar',
+        passwordProtected: 'Este PDF está protegido con contraseña y no se puede combinar.',
     },
     viewerInvariants: {
         bugReportSaved: 'Informe de error guardado',
@@ -3063,6 +3065,9 @@ export default {
             one: '{count} proceso',
             other: '{count} procesos',
         }),
+        sectionYourJobs: 'Tus trabajos',
+        sectionMemoryAndProcessor: 'Memoria y procesador',
+        noJobsRunning: 'No hay trabajos en curso.',
         sectionTasks: 'Tareas activas',
         sectionCaches: 'Memoria de páginas y gráficos',
         sectionComputer: 'Equipo y modo',
@@ -3095,8 +3100,19 @@ export default {
         jobCombine: 'Combinar archivos',
         jobReading: 'Leyendo documento',
         jobSubtitle: 'Tarea en segundo plano',
+        jobStop: 'Detener',
+        jobWaiting: 'En espera',
         jobQueued: 'En cola',
         jobStopping: 'Deteniendo…',
+        jobPagesProgress: plural({
+            one: '{completed} de {count} página',
+            other: '{completed} de {count} páginas',
+        }),
+        jobFilesProgress: plural({
+            one: '{completed} de {count} archivo',
+            other: '{completed} de {count} archivos',
+        }),
+        jobOpenTab: 'Ir a la pestaña: {name}',
         jobProgress: 'Paso {completed} de {total} ({percent} %)',
         jobRunning: 'En curso',
         assistantProgram: 'Asistente ({provider})',

@@ -1919,6 +1919,8 @@ export default {
         matchImagePageWidths: 'Igualar a largura das páginas de imagem',
         matchImagePageWidthsHint:
             'Cada imagem vira uma página com 210 mm de largura (largura A4). Nenhum pixel é alterado. As páginas PDF e DjVu mantêm o tamanho.',
+        remove: 'Remover',
+        passwordProtected: 'Este PDF está protegido por senha e não pode ser combinado.',
     },
     viewerInvariants: {
         bugReportSaved: 'Relatório de erro salvo',
@@ -3078,6 +3080,9 @@ export default {
             one: '{count} processo',
             other: '{count} processos',
         }),
+        sectionYourJobs: 'Suas tarefas',
+        sectionMemoryAndProcessor: 'Memória e processador',
+        noJobsRunning: 'Nenhuma tarefa em execução.',
         sectionTasks: 'Tarefas ativas',
         sectionCaches: 'Memória de páginas e gráficos',
         sectionComputer: 'Computador e modo',
@@ -3110,8 +3115,19 @@ export default {
         jobCombine: 'Combinar arquivos',
         jobReading: 'Lendo documento',
         jobSubtitle: 'Tarefa em segundo plano',
+        jobStop: 'Parar',
+        jobWaiting: 'Aguardando',
         jobQueued: 'Na fila',
         jobStopping: 'Parando…',
+        jobPagesProgress: plural({
+            one: '{completed} de {count} página',
+            other: '{completed} de {count} páginas',
+        }),
+        jobFilesProgress: plural({
+            one: '{completed} de {count} arquivo',
+            other: '{completed} de {count} arquivos',
+        }),
+        jobOpenTab: 'Ir para a aba: {name}',
         jobProgress: 'Etapa {completed} de {total} ({percent}%)',
         jobRunning: 'Em execução',
         assistantProgram: 'Assistente ({provider})',

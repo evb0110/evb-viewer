@@ -1923,6 +1923,8 @@ export default {
         matchImagePageWidths: 'Afbeeldingspagina’s even breed maken',
         matchImagePageWidthsHint:
             'Elke afbeelding wordt een pagina van 210 mm breed (A4-breedte). Er worden geen pixels gewijzigd. PDF- en DjVu-pagina’s behouden hun formaat.',
+        remove: 'Verwijderen',
+        passwordProtected: 'Deze pdf is beveiligd met een wachtwoord en kan niet worden samengevoegd.',
     },
     viewerInvariants: {
         bugReportSaved: 'Foutrapport opgeslagen',
@@ -3079,6 +3081,9 @@ export default {
             one: '{count} proces',
             other: '{count} processen',
         }),
+        sectionYourJobs: 'Uw taken',
+        sectionMemoryAndProcessor: 'Geheugen en processor',
+        noJobsRunning: 'Er worden geen taken uitgevoerd.',
         sectionTasks: 'Actieve taken',
         sectionCaches: 'Paginageheugen en grafisch geheugen',
         sectionComputer: 'Computer en modus',
@@ -3110,6 +3115,17 @@ export default {
         jobExport: 'Exporteren',
         jobCombine: 'Bestanden samenvoegen',
         jobReading: 'Document lezen',
+        jobStop: 'Stoppen',
+        jobWaiting: 'Wachten',
+        jobPagesProgress: plural({
+            one: '{completed} van {count} pagina',
+            other: '{completed} van {count} pagina’s',
+        }),
+        jobFilesProgress: plural({
+            one: '{completed} van {count} bestand',
+            other: '{completed} van {count} bestanden',
+        }),
+        jobOpenTab: 'Ga naar tabblad: {name}',
         jobSubtitle: 'Achtergrondtaak',
         jobQueued: 'In wachtrij',
         jobStopping: 'Stoppen…',

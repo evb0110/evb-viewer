@@ -170,6 +170,38 @@ pub fn gpu_info(window: &gpui::Window) -> (Option<String>, Option<String>) {
     }
 }
 
+/// UI-thread descriptor for one user-started long job shown in Task Manager's "Your jobs" section.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UserJobDescriptor {
+    /// Stable row identifier across ticks.
+    pub id: String,
+    pub job_id: u64,
+    pub owner: u64,
+    pub kind: ProcessKind,
+    /// Plain-word job title without the document name (the report prints this).
+    pub label: String,
+    /// Full document or file display name (wraps up to 2 lines in UI; omitted from reports).
+    pub document_name: Option<String>,
+    /// Whether an open tab owns this job and can be focused on click.
+    pub has_tab: bool,
+    /// Plain-word progress or queue state (e.g. "40 of 500 pages · about 12 min left", "Waiting").
+    pub status: String,
+    /// Progress fraction in `0.0..=1.0`, or `None` when indeterminate.
+    pub fraction: Option<f32>,
+    /// Root OS PID for this job's engine, or `None` while queued.
+    pub root_pid: Option<u32>,
+    pub can_stop: bool,
+}
+
+/// Sampled values for one user job (keeps process accounting honest and included in reports).
+#[derive(Clone, Debug, PartialEq)]
+pub struct UserJobSample {
+    pub descriptor: UserJobDescriptor,
+    pub memory_bytes: Option<u64>,
+    pub cpu_percent: Option<f64>,
+    pub process_count: usize,
+}
+
 /// Sampled values for one row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowSample {
@@ -204,7 +236,8 @@ pub struct CacheSummary {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     pub rows: Vec<RowSample>,
-    /// Honest sum of all numeric rows (distinct process trees, no double-counting).
+    pub jobs: Vec<UserJobSample>,
+    /// Honest sum of all numeric rows and user jobs (distinct process trees, no double-counting).
     pub total_memory_bytes: u64,
     /// Honest sum of CPU% across all sampled processes (`None` on the very first sample).
     pub total_cpu_percent: Option<f64>,
@@ -214,6 +247,26 @@ pub struct Snapshot {
     pub engine_version: Option<String>,
     /// Size on disk of the open documents.
     pub open_document_bytes: u64,
+}
+
+impl Snapshot {
+    /// Sum of memory, CPU% and OS process count for the internal-process table rows alone.
+    pub fn rows_totals(&self) -> (u64, Option<f64>, usize) {
+        let memory = self
+            .rows
+            .iter()
+            .filter_map(|row| row.memory_bytes)
+            .sum::<u64>();
+        let mut cpu = None;
+        for row in &self.rows {
+            if let Some(value) = row.cpu_percent {
+                *cpu.get_or_insert(0.0) += value;
+            }
+        }
+        let job_processes: usize = self.jobs.iter().map(|job| job.process_count).sum();
+        let processes = self.total_process_count.saturating_sub(job_processes);
+        (memory, cpu, processes)
+    }
 }
 
 /// Keeps the last processor times, so the next sample can tell the use in between.
@@ -232,19 +285,37 @@ impl Sampler {
         caches: CacheSummary,
         files: &[PathBuf],
     ) -> Snapshot {
-        let system = SystemSnapshot::capture(descriptors.iter().filter_map(|row| row.root_pid));
+        self.sample_with_jobs(descriptors, Vec::new(), caches, files)
+    }
+
+    /// Reads internal rows and user jobs as distinct process trees (no double-counting under App).
+    pub fn sample_with_jobs(
+        &mut self,
+        descriptors: Vec<RowDescriptor>,
+        jobs: Vec<UserJobDescriptor>,
+        caches: CacheSummary,
+        files: &[PathBuf],
+    ) -> Snapshot {
+        let system = SystemSnapshot::capture(
+            descriptors
+                .iter()
+                .filter_map(|row| row.root_pid)
+                .chain(jobs.iter().filter_map(|job| job.root_pid)),
+        );
         let now = Instant::now();
         let elapsed = self.previous_at.replace(now).map(|at| now - at);
 
-        // Every other row's process belongs to that row. The app's row takes what is left.
+        // Every other row's or job's process belongs to it. The app's row takes what is left.
         let row_roots: HashSet<u32> = descriptors
             .iter()
             .filter(|row| row.kind != ProcessKind::App)
             .filter_map(|row| row.root_pid)
+            .chain(jobs.iter().filter_map(|job| job.root_pid))
             .collect();
         let mut cpu_ns = HashMap::new();
         let mut snapshot = Snapshot {
             rows: Vec::with_capacity(descriptors.len()),
+            jobs: Vec::with_capacity(jobs.len()),
             total_memory_bytes: 0,
             total_cpu_percent: None,
             total_process_count: 0,
@@ -258,11 +329,11 @@ impl Sampler {
                 .map(|file| file.len())
                 .sum(),
         };
-        for descriptor in descriptors {
+        let mut measure = |root_pid: Option<u32>| -> (Option<u64>, Option<f64>, usize) {
             let mut memory_bytes = None;
             let mut used_ns = None;
-            let pids = descriptor
-                .root_pid
+            let mut count = 0usize;
+            let pids = root_pid
                 .map(|root| system.collect_subtree(root, &row_roots))
                 .unwrap_or_default();
             for pid in pids {
@@ -270,6 +341,7 @@ impl Sampler {
                     continue;
                 };
                 *memory_bytes.get_or_insert(0) += reading.memory_bytes;
+                count += 1;
                 snapshot.total_process_count += 1;
                 cpu_ns.insert(pid, reading.cpu_time_ns);
                 if let Some(before) = self.previous_cpu_ns.get(&pid) {
@@ -283,10 +355,23 @@ impl Sampler {
             if let Some(cpu) = cpu_percent {
                 *snapshot.total_cpu_percent.get_or_insert(0.0) += cpu;
             }
+            (memory_bytes, cpu_percent, count)
+        };
+        for descriptor in descriptors {
+            let (memory_bytes, cpu_percent, _) = measure(descriptor.root_pid);
             snapshot.rows.push(RowSample {
                 descriptor,
                 memory_bytes,
                 cpu_percent,
+            });
+        }
+        for descriptor in jobs {
+            let (memory_bytes, cpu_percent, process_count) = measure(descriptor.root_pid);
+            snapshot.jobs.push(UserJobSample {
+                descriptor,
+                memory_bytes,
+                cpu_percent,
+                process_count,
             });
         }
         self.previous_cpu_ns = cpu_ns;
@@ -480,11 +565,12 @@ pub fn format_report(
         snapshot.total_process_count
     );
 
-    let mut documents: Vec<&str> = Vec::new();
-
-    for row in &snapshot.rows {
-        let label = &row.descriptor.label;
-        let name = match row.descriptor.document_name.as_deref() {
+    fn anonymize<'a>(
+        documents: &mut Vec<&'a str>,
+        label: &str,
+        document_name: Option<&'a str>,
+    ) -> String {
+        match document_name {
             Some(document) => {
                 let known = documents.iter().position(|name| *name == document);
                 let index = known.unwrap_or_else(|| {
@@ -493,8 +579,18 @@ pub fn format_report(
                 });
                 format!("{label} (Document {})", index + 1)
             }
-            None => label.clone(),
-        };
+            None => label.to_owned(),
+        }
+    }
+
+    let mut documents: Vec<&str> = Vec::new();
+
+    for row in &snapshot.rows {
+        let name = anonymize(
+            &mut documents,
+            &row.descriptor.label,
+            row.descriptor.document_name.as_deref(),
+        );
         let mem = if row.descriptor.in_process {
             "in the app".into()
         } else {
@@ -511,6 +607,23 @@ pub fn format_report(
         };
         let activity = &row.descriptor.activity;
         let _ = writeln!(out, "  {name} | Memory: {mem} | CPU: {cpu} | {activity}");
+    }
+    for job in &snapshot.jobs {
+        let name = anonymize(
+            &mut documents,
+            &job.descriptor.label,
+            job.descriptor.document_name.as_deref(),
+        );
+        let mem = job
+            .memory_bytes
+            .map(&format_bytes)
+            .unwrap_or_else(|| "-".into());
+        let cpu = job
+            .cpu_percent
+            .map(|v| format!("{v:.1}%"))
+            .unwrap_or_else(|| "-".into());
+        let status = &job.descriptor.status;
+        let _ = writeln!(out, "  {name} | Memory: {mem} | CPU: {cpu} | {status}");
     }
     let total_cpu = snapshot
         .total_cpu_percent
@@ -753,9 +866,27 @@ mod tests {
                     None,
                 ),
             ],
-            total_memory_bytes: 6 * 1024 * 1024,
-            total_cpu_percent: Some(142.9),
-            total_process_count: 3,
+            jobs: vec![UserJobSample {
+                descriptor: UserJobDescriptor {
+                    id: "job:7".into(),
+                    job_id: 7,
+                    owner: 1,
+                    kind: ProcessKind::OcrJob,
+                    label: "Text recognition".into(),
+                    document_name: Some("SecretTaxReturn.pdf".into()),
+                    has_tab: true,
+                    status: "40 of 500 pages · about 12 min left".into(),
+                    fraction: Some(0.08),
+                    root_pid: None,
+                    can_stop: true,
+                },
+                memory_bytes: Some(4 * 1024 * 1024),
+                cpu_percent: Some(88.5),
+                process_count: 1,
+            }],
+            total_memory_bytes: 10 * 1024 * 1024,
+            total_cpu_percent: Some(231.4),
+            total_process_count: 4,
             caches: CacheSummary {
                 host_total_memory_bytes: Some(16 << 30),
                 host_available_memory_bytes: Some(8 << 30),
@@ -790,6 +921,15 @@ mod tests {
         assert!(report.contains("Open documents: 1 (42 pages, 987654 B total)"));
         assert!(report.contains("Page reader (Document 1)"));
         assert!(report.contains("OCR (Document 1)"));
+        assert!(report.contains("Text recognition (Document 1)"));
+        assert!(report.contains("40 of 500 pages · about 12 min left"));
         assert!(report.contains("Memory: in the app | CPU: in the app"));
+
+        // `rows_totals` sums only the internal table rows, keeping the table footer honest
+        // while `total_memory_bytes` / `total_process_count` retain the grand total for reports.
+        let (rows_mem, rows_cpu, rows_procs) = snap.rows_totals();
+        assert_eq!(rows_mem, 6 * 1024 * 1024);
+        assert!((rows_cpu.unwrap() - 142.9).abs() < 0.001);
+        assert_eq!(rows_procs, 3);
     }
 }
