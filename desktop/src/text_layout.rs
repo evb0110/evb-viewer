@@ -31,7 +31,7 @@ impl BaseDirection {
 
 /// Which side of an offset the caret belongs to where one offset has two
 /// positions: a soft line wrap or a change of direction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Affinity {
     /// With the character that follows the offset.
     Downstream,

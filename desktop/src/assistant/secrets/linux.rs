@@ -4,10 +4,11 @@
 //! collection the `default` alias names, which is created when a fresh
 //! service has none. A locked collection, or a creation that needs a prompt,
 //! is reported as unavailable instead of raising one.
-use super::{Credentials, Failure};
-use std::collections::HashMap;
+use super::{Credentials, Failure, limited::LIMIT};
+use std::{collections::HashMap, time::Duration};
 use zbus::{
     Connection,
+    connection::Builder,
     zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value},
 };
 
@@ -41,14 +42,26 @@ fn failed(error: zbus::Error) -> Failure {
     }
 }
 
+/// The answer to a whole call. A service that hangs would hold the thread of all calls for good.
+fn within<T>(
+    limit: Duration,
+    call: impl Future<Output = Result<T, Failure>>,
+) -> Result<T, Failure> {
+    futures_lite::future::block_on(futures_lite::future::or(call, async {
+        async_io::Timer::after(limit).await;
+        Err(super::limited::unanswered())
+    }))
+}
+
+/// The service closes it when the connection ends, so no call waits for a close.
 struct Session {
     connection: Connection,
     path: OwnedObjectPath,
 }
 
 impl Session {
-    async fn open() -> Result<Self, Failure> {
-        let connection = Connection::session().await.map_err(failed)?;
+    async fn open(address: Builder<'_>) -> Result<Self, Failure> {
+        let connection = address.build().await.map_err(failed)?;
         let reply = connection
             .call_method(
                 Some(NAME),
@@ -87,19 +100,6 @@ impl Session {
             return Err(Failure::Unavailable("the keyring is locked".into()));
         }
         Ok(unlocked.into_iter().next())
-    }
-
-    async fn close(self) {
-        let _ = self
-            .connection
-            .call_method(
-                Some(NAME),
-                &self.path,
-                Some("org.freedesktop.Secret.Session"),
-                "Close",
-                &(),
-            )
-            .await;
     }
 }
 
@@ -153,106 +153,110 @@ fn prompted(prompt: &OwnedObjectPath) -> Result<(), Failure> {
 
 impl Credentials for SecretService {
     fn get(&self, service: &str, account: &str) -> Result<Option<String>, Failure> {
-        futures_lite::future::block_on(async {
-            let session = Session::open().await?;
-            let result = async {
-                let Some(item) = session.find(service, account).await? else {
-                    return Ok(None);
-                };
-                let reply = session
-                    .connection
-                    .call_method(
-                        Some(NAME),
-                        "/org/freedesktop/secrets",
-                        Some(SERVICE),
-                        "GetSecrets",
-                        &(vec![item.clone()], &session.path),
-                    )
-                    .await
-                    .map_err(failed)?;
-                let secrets: HashMap<OwnedObjectPath, Secret> =
-                    reply.body().deserialize().map_err(failed)?;
-                match secrets.get(&item) {
-                    Some((_, _, value, _)) => String::from_utf8(value.clone())
-                        .map(Some)
-                        .map_err(|_| Failure::Failed("secret is not text".into())),
-                    None => Ok(None),
-                }
+        within(LIMIT, async {
+            let session = Session::open(Builder::session().map_err(failed)?).await?;
+            let Some(item) = session.find(service, account).await? else {
+                return Ok(None);
+            };
+            let reply = session
+                .connection
+                .call_method(
+                    Some(NAME),
+                    "/org/freedesktop/secrets",
+                    Some(SERVICE),
+                    "GetSecrets",
+                    &(vec![item.clone()], &session.path),
+                )
+                .await
+                .map_err(failed)?;
+            let secrets: HashMap<OwnedObjectPath, Secret> =
+                reply.body().deserialize().map_err(failed)?;
+            match secrets.get(&item) {
+                Some((_, _, value, _)) => String::from_utf8(value.clone())
+                    .map(Some)
+                    .map_err(|_| Failure::Failed("secret is not text".into())),
+                None => Ok(None),
             }
-            .await;
-            session.close().await;
-            result
         })
     }
 
     fn set(&self, service: &str, account: &str, label: &str, secret: &str) -> Result<(), Failure> {
-        futures_lite::future::block_on(async {
-            let session = Session::open().await?;
-            let result = async {
-                let attributes = HashMap::from([
-                    ("service", service),
-                    ("account", account),
-                    ("application", "evb-viewer"),
-                ]);
-                let properties = HashMap::from([
-                    ("org.freedesktop.Secret.Item.Label", Value::from(label)),
-                    (
-                        "org.freedesktop.Secret.Item.Attributes",
-                        Value::from(attributes),
-                    ),
-                ]);
-                let value = (
-                    ObjectPath::from(&session.path),
-                    Vec::<u8>::new(),
-                    secret.as_bytes().to_vec(),
-                    "text/plain; charset=utf8",
-                );
-                let collection = session.collection().await?;
-                let reply = session
-                    .connection
-                    .call_method(
-                        Some(NAME),
-                        &collection,
-                        Some("org.freedesktop.Secret.Collection"),
-                        "CreateItem",
-                        &(properties, value, true),
-                    )
-                    .await
-                    .map_err(failed)?;
-                let (_, prompt): (OwnedObjectPath, OwnedObjectPath) =
-                    reply.body().deserialize().map_err(failed)?;
-                prompted(&prompt)
-            }
-            .await;
-            session.close().await;
-            result
+        within(LIMIT, async {
+            let session = Session::open(Builder::session().map_err(failed)?).await?;
+            let attributes = HashMap::from([
+                ("service", service),
+                ("account", account),
+                ("application", "evb-viewer"),
+            ]);
+            let properties = HashMap::from([
+                ("org.freedesktop.Secret.Item.Label", Value::from(label)),
+                (
+                    "org.freedesktop.Secret.Item.Attributes",
+                    Value::from(attributes),
+                ),
+            ]);
+            let value = (
+                ObjectPath::from(&session.path),
+                Vec::<u8>::new(),
+                secret.as_bytes().to_vec(),
+                "text/plain; charset=utf8",
+            );
+            let collection = session.collection().await?;
+            let reply = session
+                .connection
+                .call_method(
+                    Some(NAME),
+                    &collection,
+                    Some("org.freedesktop.Secret.Collection"),
+                    "CreateItem",
+                    &(properties, value, true),
+                )
+                .await
+                .map_err(failed)?;
+            let (_, prompt): (OwnedObjectPath, OwnedObjectPath) =
+                reply.body().deserialize().map_err(failed)?;
+            prompted(&prompt)
         })
     }
 
     fn delete(&self, service: &str, account: &str) -> Result<(), Failure> {
-        futures_lite::future::block_on(async {
-            let session = Session::open().await?;
-            let result = async {
-                let Some(item) = session.find(service, account).await? else {
-                    return Ok(());
-                };
-                let reply = session
-                    .connection
-                    .call_method(
-                        Some(NAME),
-                        &item,
-                        Some("org.freedesktop.Secret.Item"),
-                        "Delete",
-                        &(),
-                    )
-                    .await
-                    .map_err(failed)?;
-                let prompt: OwnedObjectPath = reply.body().deserialize().map_err(failed)?;
-                prompted(&prompt)
-            }
-            .await;
-            session.close().await;
-            result
+        within(LIMIT, async {
+            let session = Session::open(Builder::session().map_err(failed)?).await?;
+            let Some(item) = session.find(service, account).await? else {
+                return Ok(());
+            };
+            let reply = session
+                .connection
+                .call_method(
+                    Some(NAME),
+                    &item,
+                    Some("org.freedesktop.Secret.Item"),
+                    "Delete",
+                    &(),
+                )
+                .await
+                .map_err(failed)?;
+            let prompt: OwnedObjectPath = reply.body().deserialize().map_err(failed)?;
+            prompted(&prompt)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_service_that_never_answers_ends_the_call() {
+        // A socket path has room for some 100 bytes, which a long TMPDIR can use up.
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = dir.path().join("bus");
+        // Takes the connection and says nothing.
+        let _bus = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let address = format!("unix:path={}", socket.display());
+        let opened = within(Duration::from_millis(50), async {
+            Session::open(Builder::address(address.as_str()).map_err(failed)?).await
+        });
+        assert_eq!(opened.err(), Some(super::super::limited::unanswered()));
     }
 }

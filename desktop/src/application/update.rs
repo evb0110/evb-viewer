@@ -10,7 +10,8 @@ use crate::shell::{
 };
 use crate::workspace::session;
 use evb_desktop::updates::{
-    self, Disabled, Event, InstallStep, Job, Launch, PreviousHandoff, State, Updates,
+    self, Administrator, Disabled, Event, InstallStep, Job, Launch, PreviousHandoff, State,
+    Updates, Way,
 };
 use evb_updater::linux::Reply;
 use evb_updater::{
@@ -37,10 +38,22 @@ pub(crate) enum StateSummary {
     Downloading { version: String, percent: u8 },
     Ready { version: String },
     Preserving { version: String },
-    Held { version: String },
+    Held { version: String, refusal: bool },
     Rechecking { version: String },
     Exiting { version: String },
     Suppressed,
+}
+
+/// The reason of a `State::Held` that waits for `Settings::refusal_unsaved`.
+const REFUSAL_UNSAVED: &str = "a refusal in the settings is not saved";
+
+/// Tells why a restart is held.
+pub(crate) fn held_description(refusal: bool) -> &'static str {
+    if refusal {
+        "errors.settings.refusalNotKept"
+    } else {
+        "updates.restartHeldDescription"
+    }
 }
 
 impl From<&State> for StateSummary {
@@ -62,8 +75,9 @@ impl From<&State> for StateSummary {
             State::Preserving(tag) => Self::Preserving {
                 version: tag.version().to_owned(),
             },
-            State::Held { tag, .. } => Self::Held {
+            State::Held { tag, reason } => Self::Held {
                 version: tag.version().to_owned(),
+                refusal: reason == REFUSAL_UNSAVED,
             },
             State::Rechecking(tag) => Self::Rechecking {
                 version: tag.version().to_owned(),
@@ -277,7 +291,7 @@ pub(crate) enum UpdateToastKind {
     /// Previous update successfully applied after relaunch; no action button.
     Applied { version: String },
     /// Restart postponed due to unsaved/busy work; dismissing cancels `State::Held`.
-    RestartHeld { version: String },
+    RestartHeld { version: String, refusal: bool },
     /// Failure with details and copy. `retry` is what its button does: try
     /// again, or open the download page.
     Error {
@@ -303,6 +317,7 @@ impl UpdateToastKind {
 struct MockUpdates {
     state: StateSummary,
     obstacle: Option<Blocked>,
+    way: Way,
     performed: Vec<Command>,
 }
 
@@ -353,6 +368,9 @@ struct Owner {
     engine_failed: bool,
     /// A window has painted, whatever it showed.
     painted: bool,
+    /// That the user's own copy did not start is told once per start, and then
+    /// only to a user who asks.
+    copy_told: bool,
 }
 
 impl Owner {
@@ -381,6 +399,14 @@ impl Owner {
             Source::Live(updates) => updates.obstacle(),
             #[cfg(test)]
             Source::Mock(mock) => mock.obstacle.as_ref(),
+        }
+    }
+
+    fn way(&self) -> &Way {
+        match &self.source {
+            Source::Live(updates) => updates.way(),
+            #[cfg(test)]
+            Source::Mock(mock) => &mock.way,
         }
     }
 
@@ -435,10 +461,15 @@ pub(super) fn start(profile: Option<PathBuf>, preferences: &Settings) -> Option<
     {
         return None;
     }
+    let text = |key| preferences.active.strings.text(key).to_owned();
     Some(Updates::start(updates::Settings {
         profile_dir,
         channel,
         cohort: preferences.cohort().map(str::to_owned),
+        notices: updates::Notices {
+            still_installing: text("updates.stillInstalling"),
+            incomplete: text("updates.installIncomplete"),
+        },
     }))
 }
 
@@ -470,7 +501,7 @@ fn startup_toast(updates: &Updates) -> Option<UpdateToastKind> {
         }
         _ => {}
     }
-    let report = updates.startup_report()?;
+    let report = updates.told_report()?;
     if let Some(note) = &report.outdated_marker {
         crate::app_log::info(note);
     }
@@ -494,8 +525,10 @@ fn blocked_install(problem: Problem) -> (&'static str, Command) {
         Problem::DidNotStart => ("updates.installDidNotStart", Command::Check),
         Problem::Interrupted => ("updates.installInterrupted", Command::Check),
         Problem::RestartComputer => ("updates.installRestartComputer", Command::Check),
+        Problem::Incomplete => ("updates.installIncomplete", Command::Check),
         Problem::NotAuthorized => ("updates.installNotAuthorized", Command::Install),
         Problem::NoPasswordDialog => ("updates.noPasswordDialog", Command::DownloadPage),
+        Problem::NotOpened => ("updates.imageNotOpened", Command::Install),
         Problem::Busy => ("updates.packagesBusy", Command::Install),
         Problem::Dependencies => ("updates.dependenciesMissing", Command::DownloadPage),
         Problem::NoSpace => ("updates.downloadStorageFailed", Command::Install),
@@ -518,9 +551,17 @@ fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKi
             retry: Some(Command::Check),
         });
     }
+    // The version that was asked for runs. An answer that got lost on the way,
+    // as at a logout during the installation, says nothing against that.
+    let applied = report
+        .legacy
+        .as_ref()
+        .is_some_and(|legacy| legacy.installation_applied)
+        && !(report.previous_handoff.as_ref()).is_some_and(PreviousHandoff::unfinished);
     // A release that was replaced meanwhile is no failure: the check that
     // follows offers the current one.
-    let handoff_failure = report.previous_handoff.as_ref().and_then(|previous| {
+    let previous = report.previous_handoff.as_ref().filter(|_| !applied);
+    let handoff_failure = previous.and_then(|previous| {
         let problem = previous.problem().filter(|p| *p != Problem::Changed)?;
         Some((problem, handoff_detail(previous)?))
     });
@@ -563,15 +604,23 @@ fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKi
             "update startup install failed (running {APP_VERSION}): {problem:?}: {reason}"
         ));
         return Some(UpdateToastKind::Error {
-            key: blocked_install(problem.unwrap_or(Problem::Other)).0,
+            key: match (problem, previous) {
+                // Only the package manager of Linux can go on where it stopped.
+                (Some(Problem::Incomplete), Some(PreviousHandoff::Windows { .. })) => {
+                    "updates.setupIncomplete"
+                }
+                _ => blocked_install(problem.unwrap_or(Problem::Other)).0,
+            },
             version,
             reason,
             step: UpdateStep::Install,
             occurred_at: local_time_now(),
             // The offer is gone with the last session, so look for it first.
-            retry: problem
-                .filter(|problem| *problem != Problem::RestartComputer)
-                .map(|_| Command::Check),
+            retry: (!matches!(
+                problem,
+                Some(Problem::RestartComputer | Problem::Incomplete)
+            ))
+            .then_some(Command::Check),
         });
     }
     match report.candidate {
@@ -615,6 +664,7 @@ fn handoff_detail(previous: &PreviousHandoff) -> Option<String> {
         PreviousHandoff::Mac(outcome) => Some(format!("{outcome:?}")),
         PreviousHandoff::Linux(Reply::Refused { detail, .. }) => Some(detail.clone()),
         PreviousHandoff::Linux(reply) => Some(format!("{reply:?}")),
+        PreviousHandoff::NotOpened(_, detail) => Some(detail.clone()),
     }
 }
 
@@ -633,15 +683,8 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         }
     }
     let initial = startup_toast(&updates);
-    let check_now = updates.startup_report().is_some_and(|report| {
-        matches!(
-            report.candidate,
-            CandidateStatus::Tracked(CandidateHealth::Failing { .. })
-        ) || report
-            .previous_handoff
-            .as_ref()
-            .is_some_and(|previous| previous.problem() == Some(Problem::Changed))
-    });
+    let look = updates.look_again();
+    let check_now = updates.startup_report().is_some_and(wants_check) || updates.has_own_copy();
     let mut owner = Owner {
         source: Source::Live(updates),
         check_origin: Origin::Auto,
@@ -658,11 +701,15 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         card: false,
         engine_failed: false,
         painted: false,
+        copy_told: false,
     };
     if let Some(kind) = initial {
         owner.set_toast(kind);
     }
     cx.set_global(owner);
+    if let Some(look) = look {
+        look_again(look, cx);
+    }
     // GPUI has committed to exiting. A dismissed prompt or a cancelled
     // restart never reaches this observer.
     cx.on_app_quit(|cx| {
@@ -677,8 +724,6 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         return;
     }
     // Match the two-minute startup delay and six-hour poll with ±12% jitter.
-    // Failed candidates need a forward repair immediately, and a restart that
-    // found its release replaced owes the user the current one.
     cx.spawn(async move |cx| {
         let mut delay = if check_now {
             Duration::ZERO
@@ -809,7 +854,14 @@ pub(super) fn confirm_by_quit(cx: &mut App) {
         return;
     }
     let owner = cx.global_mut::<Owner>();
-    if owner.launched || !owner.painted || !crate::engine::answered() {
+    if owner.launched {
+        // What the first page had to say may not have got through yet.
+        if let Some(Err(error)) = owner.source.live().map(Updates::report_start) {
+            stderr_line!("Cannot confirm the update: {error}");
+        }
+        return;
+    }
+    if !owner.painted || !crate::engine::answered() {
         return;
     }
     owner.launched = true;
@@ -849,7 +901,11 @@ pub(crate) fn page_ready(cx: &mut App) {
                     retry: None,
                 });
             }
-            Some(Ok(report)) if report.legacy_cleared && owner.toast.is_none() => {
+            Some(Ok(report))
+                if report.legacy_cleared
+                    && owner.toast.is_none()
+                    && (owner.source.live()).is_some_and(|it| it.told_report().is_some()) =>
+            {
                 owner.set_toast(UpdateToastKind::Applied {
                     version: APP_VERSION.to_owned(),
                 });
@@ -886,6 +942,61 @@ fn confirm_start(cx: &mut App) {
             }
         })
         .detach();
+}
+
+/// A setup was perhaps still at work when the app started. Once it has ended the
+/// app says and does what it would have at the start.
+fn look_again(look: updates::Look, cx: &mut App) {
+    let executor = cx.background_executor().clone();
+    let timer = executor.clone();
+    let settled = executor.spawn(async move {
+        let mut pause = Duration::from_secs(60);
+        loop {
+            match look() {
+                Ok(Some(settled)) => return settled,
+                Ok(None) => crate::app_log::info("a setup may still be at work on this app"),
+                Err(error) => {
+                    crate::app_log::error(&format!("cannot read the last update: {error}"));
+                }
+            }
+            timer.timer(pause).await;
+            pause = (pause * 2).min(Duration::from_secs(60 * 60));
+        }
+    });
+    cx.spawn(async move |cx| {
+        let settled = settled.await;
+        cx.update(|cx| {
+            let owner = cx.global_mut::<Owner>();
+            let updates = owner.source.live_mut();
+            let Some(report) = updates.and_then(|updates| updates.settle_handoff(settled)) else {
+                return;
+            };
+            if let Some(detail) = report.previous_handoff.as_ref().and_then(handoff_detail) {
+                crate::app_log::record_update_handoff(&detail);
+            }
+            let (kind, check_now) = (startup_report_toast(report), wants_check(report));
+            if let Some(kind) = kind {
+                owner.set_toast(kind);
+                cx.refresh_windows();
+            }
+            if check_now && supported(cx) {
+                check(Origin::Auto, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Failed candidates need a forward repair immediately, and a restart that found
+/// its release replaced owes the user the current one.
+fn wants_check(report: &updates::StartupReport) -> bool {
+    matches!(
+        report.candidate,
+        CandidateStatus::Tracked(CandidateHealth::Failing { .. })
+    ) || report
+        .previous_handoff
+        .as_ref()
+        .is_some_and(|previous| previous.problem() == Some(Problem::Changed))
 }
 
 pub(crate) fn supported(cx: &App) -> bool {
@@ -931,7 +1042,80 @@ pub(crate) fn status_presentation(cx: &App) -> Option<StatusPresentation> {
         status.tooltip.clone_from(&text);
         status.announcement = Some(text);
     }
+    if let Some((ready, _)) = other_ready(owner, &summary) {
+        let title = strings.text(ready.title);
+        status.label = strings.text(ready.action).to_owned();
+        status.tooltip = title.to_owned();
+        status.announcement = Some(title.to_owned());
+    }
     Some(status)
+}
+
+/// The text keys of a version that is ready.
+struct Ready {
+    title: &'static str,
+    description: &'static str,
+    action: &'static str,
+}
+
+fn ready_texts(way: &Way) -> Ready {
+    match way {
+        Way::NewerCopy => Ready {
+            title: "updates.newerCopyTitle",
+            description: "updates.newerCopyDescription",
+            action: "updates.openNewerCopyAction",
+        },
+        Way::CopyDidNotStart { .. } => Ready {
+            title: "updates.copyNotStartedTitle",
+            description: "updates.copyNotStartedDescription",
+            action: "updates.openAgainAction",
+        },
+        Way::Administrator => Ready {
+            title: "updates.readyTitle",
+            description: "updates.administratorReadyDescription",
+            action: "updates.quitAndOpenAction",
+        },
+        Way::Itself | Way::Offered { .. } | Way::ForMe => Ready {
+            title: "updates.readyTitle",
+            description: "updates.readyDescription",
+            action: "updates.installAction",
+        },
+    }
+}
+
+/// The texts and the version, where the app does not simply replace itself.
+fn other_ready<'a>(owner: &Owner, state: &'a StateSummary) -> Option<(Ready, &'a str)> {
+    let StateSummary::Ready { version } = state else {
+        return None;
+    };
+    let way = owner.way();
+    matches!(
+        way,
+        Way::NewerCopy | Way::CopyDidNotStart { .. } | Way::Administrator
+    )
+    .then(|| (ready_texts(way), &**version))
+}
+
+/// What [`Ready::description`] says about `version`.
+fn ready_text(way: &Way, version: &str, strings: &Strings) -> String {
+    let text = offer_text(ready_texts(way).description, version, strings);
+    match way {
+        Way::CopyDidNotStart { folder } => text.replace("{folder}", &folder.to_string_lossy()),
+        _ => text,
+    }
+}
+
+fn way(cx: &App) -> &Way {
+    cx.try_global::<Owner>().map_or(&Way::Itself, Owner::way)
+}
+
+pub(crate) fn ready_title(cx: &App) -> &'static str {
+    ready_texts(way(cx)).title
+}
+
+pub(crate) fn ready_description(version: &str, cx: &App) -> String {
+    let strings = &cx.global::<Settings>().active.strings;
+    ready_text(way(cx), version, strings)
 }
 
 /// What an offer says that this installation cannot take by itself.
@@ -940,9 +1124,24 @@ fn blocked_offer(owner: &Owner, state: &StateSummary, strings: &Strings) -> Opti
         return None;
     };
     let problem = owner.obstacle()?.problem;
-    let text = strings
-        .text(blocked_install(problem).0)
-        .replace("{version}", version);
+    let text = if let Way::Offered { administrator } = owner.way() {
+        let everyone = match administrator {
+            Administrator::Guided { .. } => strings
+                .text("updates.installForEveryoneDescription")
+                .to_owned(),
+            Administrator::InFolder(folder) => strings
+                .text("updates.installInFolderDescription")
+                .replace("{folder}", &folder.to_string_lossy()),
+        };
+        format!(
+            "{} {everyone}",
+            strings.text("updates.installForMeDescription")
+        )
+    } else {
+        strings
+            .text(blocked_install(problem).0)
+            .replace("{version}", version)
+    };
     if problem == Problem::ByHand {
         return Some(text);
     }
@@ -954,9 +1153,39 @@ fn blocked_offer(owner: &Owner, state: &StateSummary, strings: &Strings) -> Opti
 
 /// What accepting an offer does.
 pub(crate) fn offer(cx: &App) -> Command {
-    match cx.try_global::<Owner>().and_then(Owner::obstacle) {
-        Some(_) => Command::DownloadPage,
-        None => Command::Download,
+    cx.try_global::<Owner>().map_or(Command::Download, taking)
+}
+
+fn taking(owner: &Owner) -> Command {
+    match (owner.obstacle(), owner.way()) {
+        (
+            Some(_),
+            Way::Offered {
+                administrator: Administrator::Guided { first: true },
+            },
+        ) => Command::DownloadForAdministrator,
+        (Some(_), Way::Offered { .. }) => Command::DownloadForMe,
+        (Some(_), _) => Command::DownloadPage,
+        (None, _) => Command::Download,
+    }
+}
+
+/// The other way, where there are two.
+pub(crate) fn second_offer(cx: &App) -> Option<Command> {
+    second_way(cx.try_global::<Owner>()?)
+}
+
+fn second_way(owner: &Owner) -> Option<Command> {
+    match owner.way() {
+        Way::Offered {
+            administrator: Administrator::Guided { first },
+        } => Some(if *first {
+            Command::DownloadForMe
+        } else {
+            Command::DownloadForAdministrator
+        }),
+        Way::CopyDidNotStart { .. } => Some(Command::DownloadPage),
+        _ => None,
     }
 }
 
@@ -986,7 +1215,19 @@ pub(crate) fn panel_status(cx: &App) -> Option<PanelStatus> {
     if let Some(text) = blocked_offer(owner, &summary, strings) {
         status.text = text;
     }
+    if let Some((_, version)) = other_ready(owner, &summary) {
+        status.text = ready_text(owner.way(), version, strings);
+    }
     Some(status)
+}
+
+fn second_item(other: Command, owner: &Owner, strings: &Strings) -> DialogActionItem {
+    DialogActionItem {
+        action: DialogAction::Command(other),
+        role: DialogButtonRole::Secondary,
+        label: strings.text(other.default_label()).to_owned(),
+        disabled: owner.changing,
+    }
 }
 
 pub(crate) fn dialog_presentation(cx: &App) -> DialogPresentation {
@@ -1016,17 +1257,37 @@ pub(crate) fn dialog_presentation(cx: &App) -> DialogPresentation {
     );
     if let Some(text) = blocked_offer(owner, &summary, strings) {
         dialog.description = text;
+        let command = taking(owner);
         for item in &mut dialog.actions {
             if item.action == DialogAction::Command(Command::Download) {
-                item.action = DialogAction::Command(Command::DownloadPage);
-                item.label = strings
-                    .text(Command::DownloadPage.default_label())
-                    .to_owned();
+                item.action = DialogAction::Command(command);
+                item.label = strings.text(command.default_label()).to_owned();
             }
+        }
+        if let Some(other) = second_way(owner) {
+            let last = dialog.actions.len().saturating_sub(1);
+            dialog
+                .actions
+                .insert(last, second_item(other, owner, strings));
         }
         if let Some(blocked) = owner.obstacle() {
             dialog.detail = Some(crate::app_log::redact(blocked.detail.trim()));
             dialog.actions.push(details_item(strings));
+        }
+    }
+    if let Some((ready, version)) = other_ready(owner, &summary) {
+        dialog.title = strings.text(ready.title).to_owned();
+        dialog.description = ready_text(owner.way(), version, strings);
+        for item in &mut dialog.actions {
+            if item.action == DialogAction::Command(Command::Install) {
+                item.label = strings.text(ready.action).to_owned();
+            }
+        }
+        if let Some(other) = second_way(owner) {
+            let last = dialog.actions.len().saturating_sub(1);
+            dialog
+                .actions
+                .insert(last, second_item(other, owner, strings));
         }
     }
     dialog
@@ -1231,7 +1492,7 @@ fn project_status(
                 })
             }
         }
-        StateSummary::Ready { version } | StateSummary::Held { version } => {
+        StateSummary::Ready { version } | StateSummary::Held { version, .. } => {
             let tooltip = strings
                 .text("updates.toolbarReadyTooltip")
                 .replace("{version}", version);
@@ -1330,8 +1591,8 @@ fn project_panel_status(
             error: false,
             percent: None,
         }),
-        StateSummary::Held { .. } => Some(PanelStatus {
-            text: strings.text("updates.restartHeldDescription").to_owned(),
+        StateSummary::Held { refusal, .. } => Some(PanelStatus {
+            text: strings.text(held_description(*refusal)).to_owned(),
             detail: None,
             error: true,
             percent: None,
@@ -1553,9 +1814,9 @@ fn project_dialog(
                 close_item(),
             ],
         },
-        StateSummary::Held { .. } => DialogPresentation {
+        StateSummary::Held { refusal, .. } => DialogPresentation {
             title: strings.text("updates.restartHeldTitle").to_owned(),
-            description: strings.text("updates.restartHeldDescription").to_owned(),
+            description: strings.text(held_description(*refusal)).to_owned(),
             detail: None,
             error: true,
             progress: None,
@@ -1685,7 +1946,7 @@ fn event_failure_info(
             | StateSummary::Downloading { version, .. }
             | StateSummary::Ready { version }
             | StateSummary::Preserving { version }
-            | StateSummary::Held { version }
+            | StateSummary::Held { version, .. }
             | StateSummary::Rechecking { version }
             | StateSummary::Exiting { version } => Some(version.clone()),
             _ => None,
@@ -1770,6 +2031,10 @@ fn resolve_event(
             let StateSummary::Ready { version } = state else {
                 return EventResolution::Ignore;
             };
+            // Only a newer copy of this user is ready without a download.
+            if origin == Origin::Auto && skipped {
+                return EventResolution::DismissSkippedOffer;
+            }
             let toast = UpdateToastKind::ReadyToInstall {
                 version: version.clone(),
             };
@@ -1868,7 +2133,7 @@ fn resolve_event(
                 reason: reason.clone(),
                 step: UpdateStep::Install,
                 occurred_at,
-                retry: None,
+                retry: Some(Command::Check),
             },
             close_modal: true,
             mark_download_failed: false,
@@ -1991,6 +2256,10 @@ pub(crate) fn held(cx: &App) -> bool {
 pub(crate) enum Command {
     Check,
     Download,
+    /// The same into the copy that this user has alone.
+    DownloadForMe,
+    /// The disk image instead, which an administrator installs by hand.
+    DownloadForAdministrator,
     /// Opens the release in the browser, for an install by hand.
     DownloadPage,
     Defer,
@@ -2003,9 +2272,11 @@ impl Command {
     // Stable positions prevent a delayed click or Enter from consenting to
     // installation just as a download completes.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Check,
         Self::Download,
+        Self::DownloadForMe,
+        Self::DownloadForAdministrator,
         Self::DownloadPage,
         Self::Defer,
         Self::Skip,
@@ -2021,6 +2292,9 @@ impl Command {
         {
             return "updates.retryStatus";
         }
+        if self == Self::Install {
+            return ready_texts(owner.way()).action;
+        }
         self.default_label()
     }
 
@@ -2028,6 +2302,8 @@ impl Command {
         match self {
             Self::Check => "settings.checkForUpdates",
             Self::Download => "updates.downloadAction",
+            Self::DownloadForMe => "updates.installForMeAction",
+            Self::DownloadForAdministrator => "updates.installWithAdministratorAction",
             Self::DownloadPage => "updates.downloadPageAction",
             Self::Defer => "updates.deferAction",
             Self::Skip => "updates.skipAction",
@@ -2036,10 +2312,22 @@ impl Command {
         }
     }
 
+    /// The way around missing rights that this command takes.
+    fn way(self) -> Option<Way> {
+        match self {
+            Self::DownloadForMe => Some(Way::ForMe),
+            Self::DownloadForAdministrator => Some(Way::Administrator),
+            _ => None,
+        }
+    }
+
     pub(crate) fn enabled(self, cx: &App) -> bool {
         cx.try_global::<Owner>().is_some_and(|owner| {
             !owner.changing
                 && !(self == Self::Download && owner.obstacle().is_some())
+                && (self.way().is_none()
+                    || taking(owner) == self
+                    || second_way(owner) == Some(self))
                 && (self.admitted_summary(&owner.summary())
                     || self == Self::Check && owner.checking_quietly())
         })
@@ -2054,7 +2342,9 @@ impl Command {
         use StateSummary::*;
         match self {
             Self::Check => matches!(state, Idle | Available { .. } | Suppressed),
-            Self::Download => matches!(state, Available { .. }),
+            Self::Download | Self::DownloadForMe | Self::DownloadForAdministrator => {
+                matches!(state, Available { .. })
+            }
             // C9 (§7 Second review): Defer and Skip work both before and after Download.
             Self::DownloadPage | Self::Defer | Self::Skip => {
                 matches!(state, Available { .. } | Ready { .. })
@@ -2087,7 +2377,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                     mock.state = StateSummary::Checking;
                 }
             }
-            Command::Download => {
+            Command::Download | Command::DownloadForMe | Command::DownloadForAdministrator => {
                 owner.download_failed = false;
                 owner.download_progress_seen = false;
                 owner.last_up_to_date = None;
@@ -2134,11 +2424,10 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 owner.clear_toast();
                 if let Source::Mock(mock) = &mut owner.source {
                     mock.state = match &mock.state {
-                        StateSummary::Preserving { version } | StateSummary::Held { version } => {
-                            StateSummary::Ready {
-                                version: version.clone(),
-                            }
-                        }
+                        StateSummary::Preserving { version }
+                        | StateSummary::Held { version, .. } => StateSummary::Ready {
+                            version: version.clone(),
+                        },
                         _ => StateSummary::Idle,
                     };
                 }
@@ -2183,7 +2472,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
             };
             skip(tag, cx);
         }
-        Command::Download => {
+        Command::Download | Command::DownloadForMe | Command::DownloadForAdministrator => {
             // At most one message per whole percentage. The owner rejects
             // late reports from a cancelled download, including same-tag retries.
             let (tx, mut rx) = mpsc::unbounded();
@@ -2192,9 +2481,13 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 let Some(updates) = owner.source.live_mut() else {
                     return;
                 };
-                updates.download(move |progress| {
+                let report = move |progress| {
                     let _ = tx.unbounded_send(progress);
-                })
+                };
+                match command.way() {
+                    Some(way) => updates.download_by(way, report),
+                    None => updates.download(report),
+                }
             };
             if let Some(job) = job {
                 let owner = cx.global_mut::<Owner>();
@@ -2372,9 +2665,15 @@ fn begin_install(cx: &mut App) {
 
 fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &mut App) {
     let settled = written && workspace_settled(cx);
-    let result = settled
-        .then_some(())
-        .ok_or_else(|| "workspace is still in use".to_owned());
+    let refusal = cx.global::<Settings>().refusal_unsaved();
+    let result = settled.then_some(()).ok_or_else(|| {
+        let reason = if refusal {
+            REFUSAL_UNSAVED
+        } else {
+            "workspace is still in use"
+        };
+        reason.to_owned()
+    });
     let (step, held_version) = {
         let owner = cx.global_mut::<Owner>();
         let Some(updates) = owner.source.live_mut() else {
@@ -2396,6 +2695,7 @@ fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &
             cx.global_mut::<Owner>()
                 .set_toast(UpdateToastKind::RestartHeld {
                     version: held_version.unwrap_or_else(|| APP_VERSION.to_owned()),
+                    refusal,
                 });
         }
         InstallStep::Recheck(job) => {
@@ -2482,11 +2782,13 @@ fn run(job: Job, cx: &mut App) {
                 let summary = StateSummary::from(updates.state());
                 let offer_tag = match updates.state() {
                     State::Available(offer, _) => Some(offer.tag.clone()),
+                    State::Ready(tag) => Some(tag.clone()),
                     _ => None,
                 };
                 let offered_version = match updates.state() {
                     State::Available(offer, _) => Some(offer.tag.version().to_owned()),
                     State::Suppressed(version) => Some(version.clone()),
+                    State::Ready(tag) => Some(tag.version().to_owned()),
                     _ => prior_version,
                 };
                 (
@@ -2502,6 +2804,9 @@ fn run(job: Job, cx: &mut App) {
             let skipped = offer_tag
                 .as_ref()
                 .is_some_and(|tag| cx.global::<Settings>().skipped(tag));
+            let told = event == Event::Ready
+                && matches!(way(cx), Way::CopyDidNotStart { .. })
+                && std::mem::replace(&mut cx.global_mut::<Owner>().copy_told, true);
             if event == Event::Stale {
                 // A cancelled download's worker may have just released the
                 // staging lock; refresh the waiting status without applying
@@ -2512,6 +2817,11 @@ fn run(job: Job, cx: &mut App) {
             if let Some(version) = offered_version.as_deref() {
                 let step = match &event {
                     Event::Available if !(origin == Origin::Auto && skipped) => "offered",
+                    Event::Ready
+                        if matches!(way(cx), Way::NewerCopy | Way::CopyDidNotStart { .. }) =>
+                    {
+                        "found in the user's own copy"
+                    }
                     Event::Ready => "download finished",
                     Event::Exit => "installer handoff started",
                     _ => "",
@@ -2562,7 +2872,7 @@ fn run(job: Job, cx: &mut App) {
                 origin,
                 download,
                 installing,
-                skipped,
+                skipped || told,
                 offered_version.as_deref(),
                 local_time_now(),
             );
@@ -2581,6 +2891,7 @@ pub(crate) mod test_support {
             source: Source::Mock(MockUpdates {
                 state,
                 obstacle: None,
+                way: Way::Itself,
                 performed: Vec::new(),
             }),
             check_origin: Origin::Auto,
@@ -2597,7 +2908,12 @@ pub(crate) mod test_support {
             card: false,
             engine_failed: false,
             painted: false,
+            copy_told: false,
         });
+    }
+
+    pub(crate) fn confirm_by_quit(cx: &mut App) {
+        super::confirm_by_quit(cx);
     }
 
     pub(crate) fn launched(cx: &App) -> bool {
@@ -2615,6 +2931,13 @@ pub(crate) mod test_support {
     pub(crate) fn set_obstacle(blocked: Blocked, cx: &mut App) {
         if let Source::Mock(mock) = &mut cx.global_mut::<Owner>().source {
             mock.obstacle = Some(blocked);
+        }
+        cx.refresh_windows();
+    }
+
+    pub(crate) fn set_way(way: Way, cx: &mut App) {
+        if let Source::Mock(mock) = &mut cx.global_mut::<Owner>().source {
+            mock.way = way;
         }
         cx.refresh_windows();
     }
@@ -2724,6 +3047,25 @@ mod tests {
     }
 
     #[test]
+    fn an_update_that_runs_is_no_failure_when_its_answer_got_lost() {
+        let mut report = startup_marker_report("0.1.626", 1.0);
+        report.previous_handoff = Some(PreviousHandoff::Linux(Reply::Refused {
+            problem: Problem::Other,
+            detail: "the installer ended without an answer".into(),
+        }));
+        assert!(matches!(
+            startup_report_toast(&report),
+            Some(UpdateToastKind::Error {
+                key: "updates.installFailed",
+                retry: Some(Command::Check),
+                ..
+            })
+        ));
+        report.legacy.as_mut().unwrap().installation_applied = true;
+        assert!(startup_report_toast(&report).is_none());
+    }
+
+    #[test]
     fn an_unsettled_handoff_is_told_and_can_be_checked_again() {
         let mut report = startup_marker_report("0.1.626", 4.0);
         report.previous_handoff = Some(PreviousHandoff::Unsettled("cannot be read".into()));
@@ -2776,6 +3118,8 @@ mod tests {
             Problem::DidNotStart,
             Problem::Interrupted,
             Problem::RestartComputer,
+            Problem::NotOpened,
+            Problem::Incomplete,
         ] {
             let left = if problem.keeps_download() {
                 StateSummary::Ready {
@@ -2821,7 +3165,7 @@ mod tests {
                     key: after, retry, ..
                 }) => {
                     assert_eq!(after, key);
-                    let check = problem != Problem::RestartComputer;
+                    let check = !matches!(problem, Problem::RestartComputer | Problem::Incomplete);
                     assert_eq!(retry, check.then_some(Command::Check), "{problem:?}");
                 }
                 Some(other) => panic!("{problem:?}: {other:?}"),
@@ -2864,6 +3208,186 @@ mod tests {
             );
             assert_eq!(offer_description("0.1.631", cx), dialog.description);
             assert!(!Command::Download.enabled(cx) && Command::DownloadPage.enabled(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn an_offer_without_the_rights_can_go_to_this_user_alone(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(
+                StateSummary::Available {
+                    version: "0.1.631".into(),
+                },
+                cx,
+            );
+            test_support::set_obstacle(Blocked::new(Problem::NeedsAdministrator, "no"), cx);
+            assert!(!Command::DownloadForMe.enabled(cx));
+            test_support::set_way(
+                Way::Offered {
+                    administrator: Administrator::Guided { first: false },
+                },
+                cx,
+            );
+            assert_eq!(offer(cx), Command::DownloadForMe);
+            let text = |key| {
+                let strings = &cx.global::<Settings>().active.strings;
+                strings.text(key).to_owned()
+            };
+            let dialog = dialog_presentation(cx);
+            assert!(
+                dialog
+                    .description
+                    .contains(&text("updates.installForMeDescription"))
+            );
+            let everyone = text("updates.installForEveryoneDescription");
+            assert!(dialog.description.ends_with(&everyone));
+            assert_eq!(offer_description("0.1.631", cx), dialog.description);
+            let actions = |cx: &App| {
+                let actions = dialog_presentation(cx).actions.into_iter();
+                actions.map(|item| item.action).collect::<Vec<_>>()
+            };
+            let ways = |second, first| {
+                [
+                    DialogAction::Command(Command::Defer),
+                    DialogAction::Command(Command::Skip),
+                    DialogAction::Command(second),
+                    DialogAction::Command(first),
+                    DialogAction::Details,
+                ]
+            };
+            assert_eq!(
+                actions(cx),
+                ways(Command::DownloadForAdministrator, Command::DownloadForMe)
+            );
+            test_support::set_way(
+                Way::Offered {
+                    administrator: Administrator::Guided { first: true },
+                },
+                cx,
+            );
+            assert_eq!(offer(cx), Command::DownloadForAdministrator);
+            assert_eq!(second_offer(cx), Some(Command::DownloadForMe));
+            assert_eq!(
+                actions(cx),
+                ways(Command::DownloadForMe, Command::DownloadForAdministrator)
+            );
+
+            // The image would put the app elsewhere, so only its folder is named.
+            test_support::set_way(
+                Way::Offered {
+                    administrator: Administrator::InFolder("/Applications/Utilities".into()),
+                },
+                cx,
+            );
+            assert_eq!(offer(cx), Command::DownloadForMe);
+            assert_eq!(second_offer(cx), None);
+            assert!(!Command::DownloadForAdministrator.enabled(cx));
+            let description = dialog_presentation(cx).description;
+            assert!(description.contains("/Applications/Utilities"));
+            assert!(!description.contains(&everyone) && !description.contains("{folder}"));
+            perform(Command::DownloadForMe, cx);
+            assert_eq!(test_support::performed(cx), [Command::DownloadForMe]);
+        });
+    }
+
+    /// The app only opens the image, so the texts say what the person has to do.
+    #[gpui::test]
+    fn an_image_for_an_administrator_says_what_comes_after_the_quit(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(
+                StateSummary::Ready {
+                    version: "0.1.631".into(),
+                },
+                cx,
+            );
+            test_support::set_way(Way::Administrator, cx);
+            let (steps, open) = {
+                let strings = &cx.global::<Settings>().active.strings;
+                (
+                    strings
+                        .text("updates.administratorReadyDescription")
+                        .replace("{version}", "0.1.631"),
+                    strings.text("updates.quitAndOpenAction").to_owned(),
+                )
+            };
+            let dialog = dialog_presentation(cx);
+            assert_eq!(dialog.description, steps);
+            assert_eq!(ready_description("0.1.631", cx), steps);
+            assert_eq!(panel_status(cx).unwrap().text, steps);
+            assert_eq!(status_presentation(cx).unwrap().label, open);
+            assert_eq!(Command::Install.label(cx), "updates.quitAndOpenAction");
+            assert!(dialog.actions.iter().any(|item| {
+                item.action == DialogAction::Command(Command::Install) && item.label == open
+            }));
+        });
+    }
+
+    /// Nothing is installed then, so no text may speak of an installation.
+    #[gpui::test]
+    fn a_newer_copy_of_this_user_is_offered_to_be_opened(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(
+                StateSummary::Ready {
+                    version: "0.1.631".into(),
+                },
+                cx,
+            );
+            assert_eq!(ready_title(cx), "updates.readyTitle");
+            test_support::set_way(Way::NewerCopy, cx);
+            let (title, open) = {
+                let strings = &cx.global::<Settings>().active.strings;
+                (
+                    strings.text("updates.newerCopyTitle").to_owned(),
+                    strings.text("updates.openNewerCopyAction").to_owned(),
+                )
+            };
+            assert_eq!(ready_title(cx), "updates.newerCopyTitle");
+            let dialog = dialog_presentation(cx);
+            assert_eq!(dialog.title, title);
+            assert!(dialog.description.contains("0.1.631"));
+            assert_eq!(ready_description("0.1.631", cx), dialog.description);
+            assert_eq!(panel_status(cx).unwrap().text, dialog.description);
+            assert_eq!(status_presentation(cx).unwrap().label, open);
+            assert!(dialog.actions.iter().any(|item| {
+                item.action == DialogAction::Command(Command::Install) && item.label == open
+            }));
+        });
+    }
+
+    #[gpui::test]
+    fn a_copy_that_did_not_start_can_be_opened_again_or_replaced_by_hand(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(
+                StateSummary::Ready {
+                    version: "0.1.631".into(),
+                },
+                cx,
+            );
+            let folder = PathBuf::from("/Users/example/Applications");
+            test_support::set_way(Way::CopyDidNotStart { folder }, cx);
+            assert_eq!(ready_title(cx), "updates.copyNotStartedTitle");
+            let dialog = dialog_presentation(cx);
+            for part in ["0.1.631", "/Users/example/Applications"] {
+                assert!(dialog.description.contains(part), "{}", dialog.description);
+            }
+            assert_eq!(ready_description("0.1.631", cx), dialog.description);
+            assert_eq!(panel_status(cx).unwrap().text, dialog.description);
+            assert_eq!(second_offer(cx), Some(Command::DownloadPage));
+            for command in [Command::Install, Command::DownloadPage] {
+                let action = DialogAction::Command(command);
+                let mut found = dialog.actions.iter().filter(|item| item.action == action);
+                let item = found.next().unwrap();
+                assert!(!item.disabled && command.enabled(cx));
+                assert_eq!(found.next(), None);
+                let strings = &cx.global::<Settings>().active.strings;
+                assert_eq!(item.label, strings.text(command.label(cx)));
+            }
         });
     }
 
@@ -2924,6 +3448,22 @@ mod tests {
         assert_eq!(version, None);
         assert!(reason.contains("installer-failed"));
         assert!(!reason.contains("startup attempt"));
+    }
+
+    #[test]
+    fn an_incomplete_windows_installation_is_repaired_with_setup() {
+        let mut report = startup_marker_report("0.1.631", 1.);
+        report.legacy = None;
+        report.previous_handoff = Some(PreviousHandoff::Windows {
+            outcome: "recovery-required".into(),
+            problem: Some(Problem::Incomplete),
+            relaunched: None,
+            raw: String::new(),
+        });
+        let Some(UpdateToastKind::Error { key, retry, .. }) = startup_report_toast(&report) else {
+            panic!("it says nothing")
+        };
+        assert_eq!((key, retry), ("updates.setupIncomplete", None));
     }
 
     #[test]
@@ -3103,6 +3643,7 @@ mod tests {
                 "errors.settings.save",
                 "updates.preparingStatus",
                 "updates.restartHeldDescription",
+                "errors.settings.refusalNotKept",
                 "updates.offerDescription",
                 "updates.readyDescription",
                 "updates.waitForStable",
@@ -3122,6 +3663,20 @@ mod tests {
                 "updates.dependenciesMissing",
                 "updates.installNeedsAdministrator",
                 "updates.installNeedsAdministratorWindows",
+                "updates.installForMeDescription",
+                "updates.installForEveryoneDescription",
+                "updates.installInFolderDescription",
+                "updates.imageNotOpened",
+                "updates.installForMeAction",
+                "updates.installWithAdministratorAction",
+                "updates.administratorReadyDescription",
+                "updates.quitAndOpenAction",
+                "updates.newerCopyTitle",
+                "updates.newerCopyDescription",
+                "updates.openNewerCopyAction",
+                "updates.copyNotStartedTitle",
+                "updates.copyNotStartedDescription",
+                "updates.openAgainAction",
                 "updates.installMisplaced",
                 "updates.installUpdateFolder",
                 "updates.installStillRunning",
@@ -3130,6 +3685,7 @@ mod tests {
                 "updates.installDidNotStart",
                 "updates.installInterrupted",
                 "updates.installRestartComputer",
+                "updates.setupIncomplete",
                 "updates.installSuppressed",
                 "errors.runtime.details",
                 "updates.networkUnavailable",
@@ -3144,6 +3700,7 @@ mod tests {
                     !text
                         .replace("{version}", APP_VERSION)
                         .replace("{percent}", "50")
+                        .replace("{folder}", "/Applications/Utilities")
                         .contains('{'),
                     "{code} {key}"
                 );
@@ -3521,6 +4078,7 @@ mod tests {
             },
             StateSummary::Held {
                 version: "0.1.638".into(),
+                refusal: false,
             },
         ] {
             let ready = project_status(&state, Origin::Manual, false, false, &strings).unwrap();
@@ -3900,7 +4458,7 @@ mod tests {
                     reason: "helper exited with code 9".into(),
                     step: UpdateStep::Install,
                     occurred_at: ts(),
-                    retry: None,
+                    retry: Some(Command::Check),
                 },
                 close_modal: true,
                 mark_download_failed: false,
@@ -4027,12 +4585,14 @@ mod tests {
             test_support::install_mock(
                 StateSummary::Held {
                     version: "0.1.638".into(),
+                    refusal: false,
                 },
                 cx,
             );
             test_support::emit_toast(
                 UpdateToastKind::RestartHeld {
                     version: "0.1.638".into(),
+                    refusal: false,
                 },
                 cx,
             );
@@ -4255,6 +4815,7 @@ mod tests {
         let held = project_dialog(
             &StateSummary::Held {
                 version: "0.1.638".into(),
+                refusal: false,
             },
             false,
             false,

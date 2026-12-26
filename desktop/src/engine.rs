@@ -40,6 +40,9 @@ pub struct PageSize {
     /// True when the page dictionary carries a non-empty `/VP` measurement viewport.
     #[serde(default)]
     pub has_viewport: bool,
+    /// What tells this page from others of its size, where `read_page_marks` asked for it.
+    #[serde(default)]
+    mark: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -53,6 +56,7 @@ pub struct PageSizes {
 pub enum UserReason {
     AnnotationGone,
     ReadOnlyLabel,
+    LockedNote,
     FreeTextEmpty,
     TextBoxMoved,
     FreeTextDraftKept,
@@ -81,10 +85,17 @@ pub enum UserReason {
     HistoryAfterSave,
     HistoryFileChanged,
     SaveReadingAnnotations,
+    AnnotationsUnreadable,
     SaveApplyingOcr,
     BookmarkDepth(usize),
     RecoveryNoteTooLong,
     PublicationUncertain,
+    /// The disk with the app's own data has no room. Another place for the file does not help.
+    AppDiskFull(PathBuf),
+    /// The disk with the temporary files has no room for a Save. The app may still protect the edits.
+    TemporaryDiskFull(PathBuf),
+    /// Nobody can say whether the working copy took the change.
+    ChangeUncertain,
     CapturePixels(usize),
     CaptureMiB(usize),
 }
@@ -129,6 +140,17 @@ pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
     let job = json!({ "kind": "pdf-operation", "options": { "operation": "readPageSizes" } });
     let report = run_typed::<PageSizesReport>(&[pdf], &scratch, job)?.report;
     validate_page_sizes(report.data)
+}
+
+/// A mark of what each page paints: moving a page takes its mark along. Pages without any are `None`.
+/// Reads every page's content and pictures, so only a worker may ask.
+pub fn read_page_marks(pdf: &Path) -> Result<Vec<Option<String>>, Error> {
+    let scratch = Scratch::create()?;
+    let job = json!({ "kind": "pdf-operation",
+        "options": { "operation": "readPageSizes", "afterPage": 1 } });
+    let report = run_typed::<PageSizesReport>(&[pdf], &scratch, job)?.report;
+    let sizes = validate_page_sizes(report.data)?;
+    Ok(sizes.pages.into_iter().map(|page| page.mark).collect())
 }
 
 /// Reads and validates page sizes while allowing a stopped job to reap its child.
@@ -280,9 +302,11 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
             let _ = sender.send(event);
         },
     )?;
+    // An engine whose exit is not proven may still write to its scratch.
+    let gone = |ended: Result<(), Error>| ended.inspect_err(|_| scratch.keep());
     let result = loop {
         if stopped() {
-            let _ = process.kill();
+            let _ = gone(process.kill());
             return Err(Error::new("cancelled", "Cancelled"));
         }
         match events.recv_timeout(Duration::from_millis(40)) {
@@ -299,11 +323,11 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
     // A `run` engine exits after its result. Letting it, rather than closing
     // the job under it, also lets the Windows launcher exit cleanly.
     match &result {
-        Ok(_) => process.finish(RUN_EXIT_TIMEOUT)?,
+        Ok(_) => gone(process.finish(RUN_EXIT_TIMEOUT))?,
         Err(error) => {
             log_failed_job(&job, error);
             process.report_failure(&job_name(&job), error);
-            process.kill()?;
+            gone(process.kill())?;
         }
     }
     let result = result?;
@@ -508,12 +532,14 @@ impl RunProcess {
         let mut engine = Engine::spawn(engine, "run")?;
         let mut stdin = engine.child.stdin.take().expect("piped stdin");
         let stdout = engine.child.stdout.take().expect("piped stdout");
-        stdin.write_all(&line)?;
-        drop(stdin);
         let catalog = catalog_job(job);
         thread::Builder::new()
             .name("evb-run-events".into())
             .spawn(move || {
+                // Only here, where the caller already holds the engine: one that does not read holds
+                // this write until it is killed. What went wrong is in the reply or its absence.
+                let _ = stdin.write_all(&line);
+                drop(stdin);
                 let reader = BufReader::new(stdout.take(MAX_REPLY_BYTES));
                 let result = parse_job_reply::<R>(
                     reader,
@@ -1245,11 +1271,28 @@ impl ViewProcess {
 pub struct Scratch(
     PathBuf,
     // Held for its lock.
-    #[allow(dead_code)] Option<OwnedScratch>,
+    Option<OwnedScratch>,
+    // Whether dropping it leaves the files.
+    AtomicBool,
 );
 
 impl Scratch {
+    /// A folder the next start's sweep also removes if this process dies first: it can hold pages
+    /// of the document.
     pub fn create() -> io::Result<Self> {
+        match OwnedScratch::create(&crate::jobs::root()) {
+            Ok(owned) => Ok(Self(
+                owned.path().to_owned(),
+                Some(owned),
+                AtomicBool::new(false),
+            )),
+            // Documents still open where the shared root cannot be used or locked.
+            Err(_) => Self::unlocked(),
+        }
+    }
+
+    /// Known by the process id in its name (`jobs::scratch::sweep_unlocked`).
+    fn unlocked() -> io::Result<Self> {
         // The page-size and catalog jobs can start in the same clock tick.
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = env::temp_dir();
@@ -1266,29 +1309,40 @@ impl Scratch {
         }
         loop {
             let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = root.join(format!("evb-viewer-next-{pid}-{nanos}-{sequence}"));
+            let path = root.join(format!(
+                "{}{pid}-{nanos}-{sequence}",
+                crate::jobs::scratch::UNLOCKED_PREFIX
+            ));
             match builder.create(&path) {
-                Ok(()) => return Ok(Self(path, None)),
+                Ok(()) => return Ok(Self(path, None, AtomicBool::new(false))),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
             }
         }
     }
 
-    /// Job scratch, which the next start's sweep also removes if this process dies first.
-    pub fn swept() -> io::Result<Self> {
-        let owned = OwnedScratch::create(&crate::jobs::root())?;
-        Ok(Self(owned.path().to_owned(), Some(owned)))
-    }
-
     pub fn path(&self) -> &Path {
         &self.0
+    }
+
+    /// Dropping it leaves the files, locked while this process runs.
+    fn keep(&self) {
+        self.2.store(true, Ordering::Relaxed);
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        if *self.2.get_mut() {
+            if let Some(owned) = self.1.take() {
+                owned.retain();
+            }
+            return;
+        }
+        // The owner of a locked folder removes it.
+        if self.1.is_none() {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 }
 
@@ -1313,6 +1367,24 @@ mod tests {
         let scratch = Scratch::create().unwrap();
         let mode = fs::metadata(scratch.path()).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn scratch_is_where_the_next_start_sweeps() {
+        let scratch = Scratch::create().unwrap();
+        assert_eq!(scratch.path().parent(), Some(&*crate::jobs::root()));
+        assert!(
+            scratch
+                .path()
+                .join(crate::jobs::scratch::OWNER_FILE)
+                .is_file()
+        );
+        // Locked while this process lives.
+        crate::jobs::scratch::sweep(&crate::jobs::root());
+        assert!(scratch.path().is_dir());
+        let path = scratch.path().to_owned();
+        drop(scratch);
+        assert!(!path.exists());
     }
 
     /// The caller draws the window, so it must not wait for the process.
@@ -1350,6 +1422,16 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(error.code, "request");
+    }
+
+    #[test]
+    fn scratch_of_an_engine_that_may_still_run_stays() {
+        let scratch = Scratch::create().unwrap();
+        let path = scratch.path().to_owned();
+        scratch.keep();
+        drop(scratch);
+        assert!(path.exists());
+        fs::remove_dir_all(&path).unwrap();
     }
 
     #[test]

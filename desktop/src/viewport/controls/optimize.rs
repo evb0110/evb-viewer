@@ -210,6 +210,8 @@ pub(in crate::viewport) struct OptimizeDialog {
     custom_dpi_chosen: bool,
     /// The PDF/A level the copy would lose, and whether the reader accepted it.
     pdfa: Option<(String, bool)>,
+    /// The document was opened with a password. Its working bytes no longer show it.
+    protected: bool,
     /// Background inspection result (`Some(None)` when inspection failed).
     inspection: Kept<PathBuf, Option<Inspection>>,
     state: State,
@@ -340,6 +342,7 @@ impl OptimizeDialog {
             notice_details_open: false,
             custom_dpi_chosen: false,
             pdfa: None,
+            protected: false,
             inspection: Kept::new(),
             state: State::Choosing,
             _run: None,
@@ -411,6 +414,10 @@ impl OptimizeDialog {
     }
 
     fn ineligible(&self) -> Option<&'static str> {
+        // Asked first: a failed inspection says nothing, and the bytes at hand are decrypted.
+        if self.protected {
+            return Some("encrypted");
+        }
         self.inspection.shown()?.as_ref()?.ineligible
     }
 
@@ -701,6 +708,7 @@ impl Viewer {
         let Some((_, dialog)) = self.optimize_dialog() else {
             return;
         };
+        dialog.protected = protected;
         let read_path = path.clone();
         dialog.inspection.load_in(
             path,
@@ -1774,13 +1782,14 @@ impl Viewer {
                 source,
             )
         });
-        if current {
+        // Going on into the copy closes this document here, so it must not end a job or drop a note.
+        if current && !self.unsaved(cx) && self.running_jobs(false, cx).is_empty() {
             self.controls.dialog = None;
             // The tab continues with the smaller file; the source stays as it was.
             self.open(destination, cx);
             return;
         }
-        // Edited meanwhile: the copy is saved, and the tab keeps the edits.
+        // Edited meanwhile, or still at work: the copy is saved, and the tab keeps its document.
         let strings = &cx.global::<Settings>().active.strings;
         let sizes = strings
             .text("optimizePdf.savedSizes")
@@ -4057,6 +4066,60 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(cx.read(path), source);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_copy_saved_while_ocr_reads_leaves_the_run_and_the_tab_alone(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ocr::{run::Phase, session::Status};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("optimize-ocr", cx);
+        let path = |cx: &App| view.read(cx).shared().unwrap().read(cx).destination();
+        let source = cx.read(path);
+        let copy = dir.join("sample-optimized.pdf");
+        std::fs::copy(&source, &copy).unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_open(window, cx);
+                let shared = viewer.shared().unwrap().clone();
+                let generation = shared.update(cx, |shared, _| {
+                    shared.ocr.status = Status::Running(Phase::Processing { done: 3, total: 9 });
+                    shared.generation
+                });
+                viewer.optimize_written((200, 100), generation, &source, copy.clone(), cx);
+                let (_, dialog) = viewer.optimize_dialog().expect("the report");
+                assert!(matches!(
+                    &dialog.state,
+                    State::Notice("optimizePdf.successTitle", _, None)
+                ));
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(path), source);
+        cx.read(|cx| assert!(view.read(cx).shared().unwrap().read(cx).ocr.active()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_protected_pdf_is_refused_when_its_inspection_failed(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("optimize-protected-uninspected", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let shared = viewer.shared().unwrap().clone();
+                for protected in [false, true] {
+                    shared.update(cx, |shared, _| shared.protected = protected);
+                    viewer.optimize_open(window, cx);
+                    let applied = viewer.optimize_apply_inspection(None, protected, window, cx);
+                    let source = shared.read(cx).view_path();
+                    let (_, dialog) = viewer.optimize_dialog().unwrap();
+                    dialog.inspection.set_ready(source, applied);
+                    assert_eq!(dialog.can_optimize(), !protected);
+                    assert_eq!(dialog.ineligible(), protected.then_some("encrypted"));
+                }
+            });
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 

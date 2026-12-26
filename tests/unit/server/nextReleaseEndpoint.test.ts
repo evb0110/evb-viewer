@@ -183,14 +183,16 @@ describe('GET /api/releases/next', () => {
     });
 
     it('answers 503 when the only complete Next prerelease is withdrawn', async () => {
-        const { handler } = await nextHandler([githubRelease(newer)], { releaseWithdrawnTags: `v0.1.1, ${newer}` });
+        const { handler, setHeader } = await nextHandler([githubRelease(newer)], { releaseWithdrawnTags: `v0.1.1, ${newer}` });
         await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 503 });
+        expect(setHeader).toHaveBeenCalledWith(eventStub, 'x-evb-release-catalog', 'none-eligible');
     });
 
     it('answers 502 when GitHub fails without a cached catalog', async () => {
-        const { handler, github } = await nextHandler([]);
+        const { handler, github, setHeader } = await nextHandler([]);
         github.mockRejectedValue(Object.assign(new Error('Not Found'), { statusCode: 404 }));
         await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 502 });
+        expect(setHeader).not.toHaveBeenCalledWith(eventStub, 'x-evb-release-catalog', 'none-eligible');
     });
 
     it('reads a second page when a full first page has no complete Next prerelease', async () => {
@@ -226,11 +228,13 @@ describe('GET /api/releases/next', () => {
     it('answers 502 instead of 503 when falling back to a stale catalog with no eligible Next release', async () => {
         let now = 1_700_000_000_000;
         vi.spyOn(Date, 'now').mockImplementation(() => now);
-        const { handler, github } = await nextHandler([electronNightly]);
+        const { handler, github, setHeader } = await nextHandler([electronNightly]);
         await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 503 });
+        setHeader.mockClear();
 
         now += 6 * 60_000;
         github.mockRejectedValue(Object.assign(new Error('Not Found'), { statusCode: 404 }));
         await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 502 });
+        expect(setHeader).not.toHaveBeenCalledWith(eventStub, 'x-evb-release-catalog', 'none-eligible');
     });
 });

@@ -308,6 +308,22 @@ pub fn pending_file(cx: &App) -> Option<&std::ffi::OsStr> {
     cx.global::<Workspace>().queue.single_file()
 }
 
+/// The files still being read for their first view, which no tab names yet: each with its target and
+/// whether it takes a tab of its own. An image is left out, since it opens as a new document, and a path
+/// that is not Unicode, since no file opens by one.
+pub(crate) fn unpresented(cx: &App) -> Vec<(PathBuf, Option<OpenTarget>, bool)> {
+    let Some(workspace) = cx.try_global::<Workspace>() else {
+        return Vec::new();
+    };
+    let items = workspace.queue.items.iter();
+    items
+        .filter(|item| {
+            item.path.to_str().is_some() && !crate::pilot_edit::combine::is_image(&item.path)
+        })
+        .map(|item| (item.path.clone(), item.target.clone(), item.new_tab))
+        .collect()
+}
+
 pub fn cancel(cx: &mut App) {
     let workspace = cx.global_mut::<Workspace>();
     workspace.queue.items.clear();
@@ -717,20 +733,22 @@ pub fn run(
     let crash_reports = profile.as_deref().and_then(crate::crash_report::start);
     crate::ledger::resources::set_start_mode(settings.active.performance_mode);
     let failure = |error| startup::Failure(error, settings.active.strings.clone());
-    let recent = crate::workspace::recent::Recent::load(
-        profile.as_deref(),
-        owner
-            .as_ref()
-            .is_some_and(|owner| owner.installed_profile().is_some()),
-    )
-    .map_err(failure)?;
+    let is_installed = installed_profile.is_some();
+    // Before anything else that can end the start: it keeps unsaved work from an older version.
     let chosen = chosen.transpose().map_err(failure)?;
     let store = crate::store::Store::for_session(owner, chosen).map_err(failure)?;
+    let recent = crate::workspace::recent::Recent::load(profile.as_deref(), is_installed)
+        .map_err(failure)?;
     let store_root = store.as_ref().map(|store| store.root().to_owned());
     let updates = match update::start(profile.clone(), &settings) {
         Some(evb_desktop::updates::Launch::YieldToInstaller) => {
             #[cfg(windows)]
             startup::installing_notice(store, &settings.active.strings);
+            return Ok(());
+        }
+        Some(evb_desktop::updates::Launch::StillInstalling) => {
+            #[cfg(target_os = "linux")]
+            startup::still_installing(&settings.active.strings);
             return Ok(());
         }
         Some(evb_desktop::updates::Launch::Run(updates)) => Some(updates),
@@ -783,6 +801,7 @@ pub fn run(
         crate::default_app::install(!diagnostic, cx);
         if takes_over_next && let Some((profile, root)) = session::profile(cx).zip(store_root) {
             let retired = cx.background_executor().spawn(async move {
+                crate::store::installed::next::remove_previews(&profile);
                 crate::store::installed::next::take_models(&profile);
                 crate::store::installed::next::retire_app(&profile, &root)
             });
@@ -794,10 +813,23 @@ pub fn run(
             .detach();
         }
         stay_awake_for_jobs(crate::jobs::when_started(), cx);
-        // The first use sweeps what a session that crashed left in job scratch.
+        // The first use sweeps what a session that crashed left in job scratch. The previews of
+        // protected PDFs that older versions stored go too.
         if !diagnostic {
+            let profile = session::profile(cx);
             cx.background_executor()
-                .spawn(async { drop(crate::jobs::app()) })
+                .spawn({
+                    let executor = cx.background_executor().clone();
+                    async move {
+                        let jobs = crate::jobs::app();
+                        if let Ok(root) = crate::preview_cache::cache_root(profile.as_deref()) {
+                            crate::preview_cache::remove_other_versions(&root);
+                        }
+                        if let Ok(jobs) = jobs {
+                            crate::jobs::keep_swept(jobs, executor).await;
+                        }
+                    }
+                })
                 .detach();
         }
         update::observe_session(cx);

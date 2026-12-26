@@ -114,14 +114,13 @@ pub fn available_id(driver: Driver, name: &str, used: &[String]) -> String {
 
 /// The file as it is, or an empty one when there is none.
 pub(super) fn read(profile: &Path) -> Result<Value, String> {
-    let bytes = match std::fs::read(store_path(profile)) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(json!({"version": 1, "instances": []}));
-        }
-        Err(error) => return Err(error.to_string()),
+    let path = store_path(profile);
+    let Some(bytes) = crate::store::replace::read_recovered(&path, || std::fs::read(&path))
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(json!({"version": 1, "instances": []}));
     };
-    let file: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let file: Value = crate::bounded_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     if file["version"].as_f64() != Some(1.0) {
         return Err(format!("providers.json version {}", file["version"]));
     }
@@ -384,7 +383,7 @@ fn open(profile: &Path) -> Result<Value, Refused> {
     read(profile).map_err(|_| Refused::notice("dialogs.agentAssistant.storeUnsupported", &[]))
 }
 
-fn unknown(id: &str) -> Refused {
+pub fn unknown(id: &str) -> Refused {
     Refused::notice(
         "dialogs.agentAssistant.instanceNotConfigured",
         &[("id", id)],
@@ -413,7 +412,7 @@ impl UnreadSecrets {
             return None;
         };
         // Only the references are read, never the credential service.
-        let store = Store::open(profile, Box::new(secrets::Absent));
+        let store = references(profile);
         let (mut ids, mut names) = (Vec::new(), Vec::new());
         for instance in instances.iter().filter(|i| i.enabled) {
             let variables = instance.environment.iter().filter(|e| e.legacy_blob);
@@ -454,20 +453,41 @@ impl UnreadSecrets {
 /// New values of secret fields, by credential field.
 pub type Values = Vec<(String, String)>;
 
-/// The values are stored first: if the credential service refuses one, the
-/// file does not change. Fields that are secret no more lose their value.
-fn save(
+/// The credential fields of `before` that are secret no more in `after`: they lose their value.
+pub fn dropped_fields(before: &Instance, after: &Instance) -> Vec<String> {
+    let kept = secret_fields(after);
+    let mut fields = secret_fields(before);
+    fields.retain(|field| !kept.contains(field));
+    fields
+}
+
+/// Stores new values. This goes before the change of the file: if the credential service refuses one,
+/// the file does not change. Like every function here that takes the `Store`, it can wait for the
+/// credential service, so it is not for the UI thread.
+pub fn set_values(secrets: &Store, id: &str, values: &Values) -> Result<(), Refused> {
+    for (field, value) in values {
+        secrets.set(id, field, value)?;
+    }
+    Ok(())
+}
+
+/// Removes the values of `fields`, after the change of the file that dropped them.
+pub fn revoke_fields(secrets: &Store, id: &str, fields: &[String]) -> Result<(), Refused> {
+    let mut result = Ok(());
+    for field in fields {
+        if secrets.revoke(id, field).is_err() {
+            result = Err(Refused::SecretNotRemoved);
+        }
+    }
+    result
+}
+
+fn write_instance(
     profile: &Path,
-    secrets: &Store,
     mut file: Value,
     index: Option<usize>,
-    before: Option<&Instance>,
     instance: &Instance,
-    values: &Values,
 ) -> Result<(), Refused> {
-    for (field, value) in values {
-        secrets.set(&instance.id, field, value)?;
-    }
     let list = file["instances"].as_array_mut().expect("read checks it");
     let index = index.unwrap_or_else(|| {
         list.push(json!({}));
@@ -477,26 +497,12 @@ fn save(
         instance,
         list[index].as_object_mut().expect("a derived record"),
     );
-    write(profile, &file)?;
-    let kept = secret_fields(instance);
-    let mut result = Ok(());
-    for field in before.map(secret_fields).unwrap_or_default() {
-        if !kept.contains(&field) && secrets.revoke(&instance.id, &field).is_err() {
-            result = Err(Refused::SecretNotRemoved);
-        }
-    }
-    result
+    write(profile, &file)
 }
 
-/// Adds an instance (`createInstance`).
-pub fn add(
-    profile: &Path,
-    secrets: &Store,
-    mut instance: Instance,
-    values: &Values,
-) -> Result<(), Refused> {
+fn added(profile: &Path, instance: &mut Instance) -> Result<Value, Refused> {
     let file = open(profile)?;
-    normalize(&mut instance)?;
+    normalize(instance)?;
     let taken = records(&file)
         .iter()
         .any(|record| record["id"] == instance.id.as_str());
@@ -507,19 +513,28 @@ pub fn add(
     {
         return Err(Refused::notice("assistant.invalidInstanceId", &[]));
     }
-    // An id used before starts without the values of its last owner.
-    secrets.forget(&instance.id)?;
-    save(profile, secrets, file, None, None, &instance, values)
+    Ok(file)
 }
 
-/// Changes one instance as the file has it now. Returns it before and after.
-pub fn edit(
-    profile: &Path,
-    secrets: &Store,
-    id: &str,
-    values: &Values,
-    change: impl FnOnce(&mut Instance),
-) -> Result<(Instance, Instance), Refused> {
+/// Why `put_add` would refuse the instance now.
+pub fn check_add(profile: &Path, mut instance: Instance) -> Result<(), Refused> {
+    added(profile, &mut instance).map(|_| ())
+}
+
+/// Adds an instance to the file (`createInstance`). Its values are stored by then.
+pub fn put_add(profile: &Path, mut instance: Instance) -> Result<(), Refused> {
+    let file = added(profile, &mut instance)?;
+    write_instance(profile, file, None, &instance)
+}
+
+struct Edited {
+    file: Value,
+    index: Option<usize>,
+    before: Instance,
+    after: Instance,
+}
+
+fn edited(profile: &Path, id: &str, change: impl FnOnce(&mut Instance)) -> Result<Edited, Refused> {
     let file = open(profile)?;
     let (index, before) = derive(records(&file))
         .into_iter()
@@ -538,23 +553,94 @@ pub fn edit(
     after.driver = before.driver;
     after.customized = true;
     normalize(&mut after)?;
-    save(profile, secrets, file, index, Some(&before), &after, values)?;
-    Ok((before, after))
+    Ok(Edited {
+        file,
+        index,
+        before,
+        after,
+    })
 }
 
-/// Deletes an instance's record and its secrets. A default slot is then what
-/// it was before any change: that is Reset.
-pub fn remove(profile: &Path, secrets: &Store, id: &str) -> Result<(), Refused> {
+/// Why `put_edit` would refuse the change now.
+pub fn check_edit(
+    profile: &Path,
+    id: &str,
+    change: impl FnOnce(&mut Instance),
+) -> Result<(), Refused> {
+    edited(profile, id, change).map(|_| ())
+}
+
+/// Changes one instance as the file has it now. Returns it before and after. The references of fields
+/// that are secret no more are retired first, so no later start can use their values.
+pub fn put_edit(
+    profile: &Path,
+    id: &str,
+    change: impl FnOnce(&mut Instance),
+) -> Result<(Instance, Instance), Refused> {
+    let edited = edited(profile, id, change)?;
+    let dropped = dropped_fields(&edited.before, &edited.after);
+    if !dropped.is_empty() {
+        references(profile).retire_fields(id, &dropped)?;
+    }
+    write_instance(profile, edited.file, edited.index, &edited.after)?;
+    Ok((edited.before, edited.after))
+}
+
+/// The references of secrets alone: whatever needs the credential service fails.
+pub fn references(profile: &Path) -> Store {
+    Store::open(profile, Box::new(secrets::Absent))
+}
+
+/// Deletes an instance's record and retires its secrets, which `Store::forget` then deletes. A
+/// default slot is then what it was before any change: that is Reset.
+pub fn put_remove(profile: &Path, id: &str) -> Result<(), Refused> {
     let mut file = open(profile)?;
     let index = derive(records(&file))
         .into_iter()
         .find(|(_, i)| i.id == id)
         .and_then(|(index, _)| index)
         .ok_or_else(|| unknown(id))?;
+    references(profile).retire(id)?;
     file["instances"]
         .as_array_mut()
         .expect("read checks it")
         .remove(index);
-    write(profile, &file)?;
-    secrets.forget(id).map_err(|_| Refused::SecretNotRemoved)
+    write(profile, &file)
+}
+
+/// The steps of `assistant::runtime` for one change, all on one thread.
+#[cfg(test)]
+pub mod whole {
+    use super::*;
+
+    pub fn add(
+        profile: &Path,
+        secrets: &Store,
+        instance: Instance,
+        values: &Values,
+    ) -> Result<(), Refused> {
+        check_add(profile, instance.clone())?;
+        secrets.forget(&instance.id)?;
+        set_values(secrets, &instance.id, values)?;
+        put_add(profile, instance)
+    }
+
+    pub fn edit(
+        profile: &Path,
+        secrets: &Store,
+        id: &str,
+        values: &Values,
+        change: impl Fn(&mut Instance),
+    ) -> Result<(Instance, Instance), Refused> {
+        check_edit(profile, id, &change)?;
+        set_values(secrets, id, values)?;
+        let (before, after) = put_edit(profile, id, change)?;
+        revoke_fields(secrets, id, &dropped_fields(&before, &after))?;
+        Ok((before, after))
+    }
+
+    pub fn remove(profile: &Path, secrets: &Store, id: &str) -> Result<(), Refused> {
+        put_remove(profile, id)?;
+        secrets.forget(id).map_err(|_| Refused::SecretNotRemoved)
+    }
 }

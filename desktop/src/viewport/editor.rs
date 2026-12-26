@@ -225,7 +225,7 @@ impl SaveAsReceipt {
         Self(Some(answer))
     }
 
-    fn finish(mut self, result: Result<serde_json::Value, String>) {
+    pub(super) fn finish(mut self, result: Result<serde_json::Value, String>) {
         if let Some(answer) = self.0.take() {
             answer.send(result);
         }
@@ -378,7 +378,14 @@ impl Editor {
     pub(super) fn feedback_key_with_detail(&mut self, key: &'static str, detail: String) {
         self.feedback_notice(NoticeText::Key(key), Some(detail), false);
     }
+    /// A page operation that failed: the document is as it was before it.
+    pub(super) fn feedback_unchanged(&mut self, key: &'static str, detail: Option<String>) {
+        self.feedback_notice(NoticeText::Unchanged(key), detail, false);
+    }
     pub(super) fn feedback_error(&mut self, fallback: &'static str, error: &Error) {
+        self.feedback_refused(NoticeText::from_error(error, fallback), error);
+    }
+    fn feedback_refused(&mut self, notice: NoticeText, error: &Error) {
         let detail = format!("[{}] {}", error.code, error.message);
         crate::app_log::error(&detail);
         let persistent_warning = matches!(
@@ -389,13 +396,10 @@ impl Editor {
                     | crate::engine::UserReason::TextBoxMoved
                     | crate::engine::UserReason::FreeTextDraftKept
                     | crate::engine::UserReason::PictureLost(_)
+                    | crate::engine::UserReason::ChangeUncertain
             )
         );
-        self.feedback_notice(
-            NoticeText::from_error(error, fallback),
-            Some(detail),
-            persistent_warning,
-        );
+        self.feedback_notice(notice, Some(detail), persistent_warning);
     }
     fn feedback_notice(
         &mut self,
@@ -675,17 +679,19 @@ impl Viewer {
         let (doc, mut edits) = self.edit_snapshot()?;
         edits.set_author(Settings::author_name(cx));
         let selection = doc.text.selected();
-        let result = match selection.as_slice() {
-            [(number, selected)] => edits.markup(
-                subtype,
-                *number as u32 - 1,
-                doc.pages[*number - 1],
-                &selected.quads,
-                color,
-                opacity,
-            ),
-            [] => Err(Error::new("selection-empty", "")),
-            _ => Err(Error::new("selection-spans-pages", "")),
+        let pages: Vec<_> = selection
+            .iter()
+            .map(|(number, selected)| {
+                let page = doc.pages[*number - 1];
+                (*number as u32 - 1, page, selected.quads.as_slice())
+            })
+            .collect();
+        // The places of the letters are known only for the pages near the view.
+        let too_long = pages.is_empty() && doc.text.copied_pages().is_some_and(|(a, b)| a < b);
+        let result = if too_long {
+            Err(Error::new("selection-spans-pages", ""))
+        } else {
+            edits.markup_pages(subtype, &pages, color, opacity)
         };
         cx.notify();
         match result {
@@ -904,11 +910,13 @@ impl Viewer {
 
     /// A press with the draw tool starts a stroke on the page under it.
     pub(super) fn stroke_from(&mut self, position: Point<Pixels>) -> bool {
-        if self.editor.tool != Some(Tool::Draw) || self.editor.busy() {
+        // A stroke made while a Save runs joins the edits that Save does not hold.
+        if self.editor.tool != Some(Tool::Draw) || self.editor.busy_non_save() {
             return false;
         }
-        let Some(doc) = &self.document else {
-            return false;
+        // Nothing could keep a stroke while a page is added or moved, so none is drawn.
+        let Some(doc) = self.document.as_ref().filter(|_| self.can_annotate()) else {
+            return true;
         };
         if let Some((number, pdf)) = doc.text.pdf_point(position) {
             let page = doc.pages[number - 1];
@@ -1036,13 +1044,13 @@ impl Viewer {
             Some(tool @ (Tool::Note | Tool::Text)) if !self.editor.busy() => tool,
             _ => return false,
         };
-        if tool == Tool::Note
-            && self
-                .document
-                .as_ref()
-                .and_then(|doc| doc.note_entity_at(position))
-                .is_some()
-        {
+        // What the tool made before is taken up again, not covered by a new one.
+        if self.document.as_ref().is_some_and(|doc| match tool {
+            Tool::Note => doc.note_entity_at(position).is_some(),
+            _ => doc
+                .entity_at_with_selection(position, &[])
+                .is_some_and(|entity| entity.kind == crate::history::annotations::Kind::TextBox),
+        }) {
             return false;
         }
         let text_size = cx.global::<Settings>().active.annotation_styles.text_size;
@@ -1150,9 +1158,10 @@ impl Viewer {
     pub(super) fn sync_note_lock(&mut self, cx: &mut Context<Self>) {
         let waits = self.note_waits_for_pages(cx);
         if let Some(draft) = &self.editor.draft {
+            let locked = waits || crate::pilot_edit::locked(draft.note.annotation());
             draft
                 .field
-                .update(cx, |field, cx| field.set_read_only(waits, cx));
+                .update(cx, |field, cx| field.set_read_only(locked, cx));
         }
     }
 
@@ -1690,6 +1699,11 @@ impl Viewer {
     }
 
     #[cfg(test)]
+    pub(crate) fn editor_notice_for_test(&self) -> String {
+        self.editor.notice_json().to_string()
+    }
+
+    #[cfg(test)]
     pub(crate) fn has_editor_feedback_for_test(&self) -> bool {
         !self.editor.notice_json().is_null()
     }
@@ -1700,6 +1714,15 @@ impl Viewer {
             .feedback_key_with_detail("errors.annotation.updateNote", message.into());
     }
 
+    /// Whether `save` can open the file picker, as far as that is known before the store is asked.
+    pub(super) fn save_picks_a_file(&self, cx: &gpui::App) -> bool {
+        self.retained_output()
+            || self.shared().is_some_and(|shared| {
+                let shared = shared.read(cx);
+                shared.edits.as_ref().is_some_and(PilotEdit::unplaced)
+            })
+    }
+
     /// The `save` command: the edits into the current destination through the store. A document with no
     /// destination a plain Save may write (a protected signed original) goes to Save As.
     pub(super) fn save(&mut self, cx: &mut Context<Self>) {
@@ -1707,29 +1730,22 @@ impl Viewer {
             self.save_as(cx);
             return;
         }
-        let (failed, unplaced) = self.shared().map_or((None, false), |shared| {
+        let (repair, unplaced) = self.shared().map_or((false, false), |shared| {
             let shared = shared.read(cx);
             let edits = shared.edits.as_ref();
             (
-                shared.failed_save.clone(),
+                shared.failed_save == Some(FailedSave::Repair),
                 edits.is_some_and(PilotEdit::unplaced),
             )
         });
-        match failed {
-            Some(intent @ FailedSave::SaveAs { .. }) => {
-                if let FailedSave::SaveAs { path, fact } = &intent
-                    && is_approved(path, fact.as_deref()).unwrap_or(false)
-                {
-                    self.publish(intent, cx);
-                } else {
-                    self.save_as(cx);
-                }
-            }
-            Some(FailedSave::PickSaveAs) => self.save_as(cx),
+        if unplaced {
             // It has no place of its own that a Save could write to.
-            _ if unplaced => self.save_as(cx),
-            Some(FailedSave::Repair) => self.publish(FailedSave::Repair, cx),
-            Some(FailedSave::Save) | None => self.publish(FailedSave::Save, cx),
+            self.save_as(cx);
+        } else if repair {
+            self.publish(FailedSave::Repair, cx);
+        } else {
+            // Also after a Save As that failed: only one that succeeded gives the document another file.
+            self.publish(FailedSave::Save, cx);
         }
     }
 
@@ -1775,18 +1791,34 @@ impl Viewer {
             }
             "signed-original" => "errors.save.signedOriginal",
             "incomplete-original" => "errors.save.incompleteOriginal",
+            "name-taken" => "errors.save.nameTaken",
             "reserved-target" => "errors.save.reservedTarget",
             "save-as" => "errors.save.chooseName",
             "unchanged" => "errors.save.noPendingEdits",
             "unprotected" => "errors.save.unencryptedDescription",
             "busy" => "errors.save.applyingOperation",
-            _ => "errors.file.save",
+            _ => "errors.save.otherFailure",
         };
-        self.editor.feedback_error(key, &error);
+        let notice = NoticeText::from_error(&error, key).for_save(self.has_open_edits(cx));
+        self.editor.feedback_refused(notice, &error);
     }
 
-    /// The `save-as` command: a destination from the picker, which proposes the current name, or another
-    /// one beside a damaged original that must stay.
+    /// Whether this document has work, in this view or another one, that its file lacks.
+    fn has_open_edits(&self, cx: &gpui::App) -> bool {
+        self.unsaved(cx)
+            || self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).unsaved())
+    }
+
+    /// The bytes a Save wrote could not be read again.
+    pub(super) fn reopen_failed(&mut self, detail: String, cx: &gpui::App) {
+        let notice = NoticeText::Key("errors.save.reopenFailed").for_save(self.has_open_edits(cx));
+        self.editor.feedback_notice(notice, Some(detail), false);
+    }
+
+    /// The `save-as` command: a destination from the picker, which proposes the current name, a copy's
+    /// name for a protected PDF, or another one beside a damaged original that must stay.
     pub(super) fn save_as(&mut self, cx: &mut Context<Self>) {
         self.save_as_with_receipt(None, cx);
     }
@@ -1866,7 +1898,7 @@ impl Viewer {
                             if let Some(receipt) = receipt.take() {
                                 receipt.finish(Err(error.to_string()));
                             }
-                            viewer.save_refused_intent(error.into(), FailedSave::PickSaveAs, cx)
+                            viewer.save_refused_intent(error.into(), FailedSave::Save, cx)
                         }
                     },
                     Ok(None) => {
@@ -1881,7 +1913,7 @@ impl Viewer {
                         if let Some(receipt) = receipt.take() {
                             receipt.finish(Err(error.to_string()));
                         }
-                        viewer.save_refused_intent(error, FailedSave::PickSaveAs, cx);
+                        viewer.save_refused_intent(error, FailedSave::Save, cx);
                     }
                 }
                 cx.notify();
@@ -1915,7 +1947,7 @@ impl Viewer {
         let repair = matches!(intent, FailedSave::Repair);
         let save_as = matches!(intent, FailedSave::SaveAs { .. });
         if !repair && !save_as && !shared.read(cx).dirty() {
-            if matches!(shared.read(cx).failed_save, Some(FailedSave::Save)) {
+            if shared.read(cx).save_failed() {
                 shared.update(cx, |shared, cx| {
                     shared.failed_save = None;
                     cx.notify();
@@ -1955,6 +1987,12 @@ impl Viewer {
                 // Another view's Save runs: this close does not wait on it.
                 self.settle_close(false, cx);
                 self.editor.feedback_key("");
+                cx.notify();
+                return;
+            }
+            // The file picked for a copy is the protected original: the reader answers for that too.
+            Some(Err(error)) if error.code == "unprotected" && save_as => {
+                self.ask_unprotected(intent, receipt.take(), cx);
                 cx.notify();
                 return;
             }
@@ -2052,7 +2090,7 @@ impl Viewer {
                             && is_approved(path, fact.as_deref()).is_ok_and(|same| !same) =>
                     {
                         let changed = path.clone();
-                        viewer.save_refused_intent(error, FailedSave::PickSaveAs, cx);
+                        viewer.save_refused_intent(error, FailedSave::Save, cx);
                         viewer.pick_save_as(Some(changed), receipt.take(), cx);
                     }
                     Err(error) if error.code == "save-as" && !save_as => {

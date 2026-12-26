@@ -1565,6 +1565,104 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    /// The upper one of two panes in a window of normal height.
+    struct ShortPane(gpui::Entity<crate::viewport::Viewer>);
+
+    impl gpui::Render for ShortPane {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            let pane = size(px(455.0), px(150.0));
+            self.0.update(cx, |viewer, _| viewer.set_pane(pane));
+            gpui::div()
+                .flex()
+                .w(pane.width)
+                .h(pane.height)
+                .child(self.0.clone())
+        }
+    }
+
+    /// A 1366x768 screen at 300 %.
+    #[gpui::test]
+    fn a_short_window_scrolls_each_sidebar_panel_to_its_end(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let (dir, view, cx) = editable_tab("sidebar-short-window", cx);
+        cx.simulate_resize(size(px(455.0), px(230.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| viewer.toggle_sidebar(window, cx));
+        });
+        for panel in [
+            Panel::Annotations,
+            Panel::Bookmarks,
+            Panel::Search,
+            Panel::Pages,
+        ] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.show_sidebar_panel(panel, window, cx)
+                });
+            });
+            cx.run_until_parked();
+            let area = cx.debug_bounds("sidebar-scroll").unwrap();
+            let whole = cx.debug_bounds("sidebar-panel").unwrap();
+            assert!(whole.bottom() > area.bottom(), "{panel:?}: {whole:?}");
+            cx.simulate_event(gpui::ScrollEvent {
+                position: area.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-1000.0))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            let whole = cx.debug_bounds("sidebar-panel").unwrap();
+            assert!(
+                whole.bottom() <= area.bottom() + px(1.0),
+                "{panel:?} must scroll to its end: {whole:?} in {area:?}"
+            );
+        }
+        let footer = cx.debug_bounds("sidebar-number-pages").unwrap();
+        let area = cx.debug_bounds("sidebar-scroll").unwrap();
+        assert!(footer.bottom() <= area.bottom() + px(1.0), "{footer:?}");
+
+        // The open Number Pages form is whole, and scrolls with the panel.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let labels = crate::history::metadata::normalize(&[], viewer.pages().len() as u32);
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.import_metadata(crate::history::metadata::Metadata {
+                    labels: Some(labels),
+                    ..Default::default()
+                });
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar_numbering(cx);
+            })
+        });
+        cx.run_until_parked();
+        let fields = cx.debug_bounds("sidebar-number-pages-body").unwrap();
+        let form = cx.debug_bounds("sidebar-number-pages-form").unwrap();
+        assert!(
+            form.size.height > px(200.0) && form.bottom() <= fields.bottom() + px(1.0),
+            "{form:?} in {fields:?}"
+        );
+
+        // A short pane counts, not the height of the window around it.
+        cx.simulate_resize(size(px(455.0), px(480.0)));
+        cx.update(|window, cx| {
+            let viewer = view.clone();
+            window.replace_root(cx, |_, _| ShortPane(viewer));
+        });
+        cx.run_until_parked();
+        let fields = cx.debug_bounds("sidebar-number-pages-body").unwrap();
+        let form = cx.debug_bounds("sidebar-number-pages-form").unwrap();
+        assert!(
+            form.bottom() <= fields.bottom() + px(1.0),
+            "{form:?} in {fields:?}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn tool_defaults_keeps_its_height_and_divider_when_switching_tools(
         cx: &mut gpui::TestAppContext,
@@ -2653,7 +2751,11 @@ mod tests {
         press(gpui::point(px(40.), px(700.)), cx);
         assert_eq!(field("strokeWidth", cx), 6.5);
         type_color("#22c55e", cx);
-        press(gpui::point(px(40.), px(700.)), cx);
+        // Beside the open picker: a press on the picker itself chooses nothing yet.
+        let picker = cx.debug_bounds("style-color-popover-content").unwrap();
+        let beside = gpui::point(px(8.), px(700.));
+        assert!(!picker.contains(&beside));
+        press(beside, cx);
         assert_eq!(field("strokeColor", cx), "#22c55e");
         cx.read(|cx| assert!(view.read(cx).editor.style_entry.is_none()));
 

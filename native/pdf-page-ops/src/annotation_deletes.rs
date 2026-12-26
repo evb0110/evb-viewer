@@ -397,7 +397,14 @@ pub(crate) fn collect_annotation_delete_batch(
         }
         if object_id != logical_root_id {
             if let Ok(dict) = document.dictionary(object_id) {
-                if annotation_subtype(dict) != "popup" {
+                if matches!(
+                    listing.relationships.get(&canonical_id),
+                    Some(crate::annotation_parse::AnnotationRelationship::Reply(_))
+                ) {
+                    // A reply goes with its parent, also one that a reviewer's
+                    // program hid or locked, such as a review status.
+                    listing.ensure_annotation_relationship_editable(document, object_id)?;
+                } else if annotation_subtype(dict) != "popup" {
                     listing.ensure_annotation_editable(document, object_id)?;
                 }
             }

@@ -120,7 +120,7 @@ it('does not reopen a document whose restore ended the renderer, says so, and ke
                         .catch(() => ''),
                 { timeout: 30_000 },
             )
-            .toContain(`Document not reopened\n${SLOW_FILE_NAME} stopped the viewer while it was opening, so it was not reopened.`);
+            .toContain(`Document not reopened\nThe viewer stopped while ${SLOW_FILE_NAME} was opening, so it was not reopened.`);
         const goodTab = await session.page.waitForSelector('::-p-xpath(//*[contains(@class, "tab") and normalize-space(.)="good.pdf"])', {
             visible: true,
         });
