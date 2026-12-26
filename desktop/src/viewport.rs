@@ -3186,7 +3186,7 @@ impl Viewer {
         if !settling && self.engine_asks(cx).pages {
             self.zoom_settles = None;
             self.zoom_timer = None;
-            self.plan(&placed, viewport, scale_factor);
+            self.plan(&placed, viewport, scale_factor, driven);
             self.send_requests(cx);
         }
         let mut frame = self.frame(&placed, bounds, scale_factor);
@@ -3400,7 +3400,7 @@ impl Viewer {
             .find(available)
     }
 
-    fn plan(&mut self, placed: &[Placed], viewport: (f64, f64), scale_factor: f32) {
+    fn plan(&mut self, placed: &[Placed], viewport: (f64, f64), scale_factor: f32, driven: bool) {
         let sf = f64::from(scale_factor);
         let device = (
             (viewport.0 * sf).ceil() as i64,
@@ -3437,9 +3437,10 @@ impl Viewer {
             .chain(&ahead)
             .cloned()
             .collect::<Vec<_>>();
-        // A zoom underlay takes the whole reader until it finishes. During
-        // a scroll a new row can cancel it and ask for it again every frame.
-        let bases = if self.continuous && self.quiet.scrolling() && !ahead.is_empty() {
+        // A zoom underlay occupies the reader even after cancellation. Defer
+        // it for the whole gesture, including a modifier repaint in the pause
+        // between the last wheel step and a zoom shortcut.
+        let bases = if self.continuous && driven {
             Vec::new()
         } else {
             placed
