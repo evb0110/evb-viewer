@@ -276,6 +276,8 @@ pub(super) struct Editor {
     notice_warning: bool,
     /// The failed Save that `notice` tells of.
     failed: Option<SaveFailure>,
+    /// The last choice in this view where a copy goes (`SharedDocument::admit_copy`).
+    copy_choice: Option<u64>,
     /// The last Save from this view left out recovered metadata. Its notice stands beside `notice`,
     /// which tells how that Save went otherwise.
     pub(super) recovered_left: bool,
@@ -1826,9 +1828,13 @@ impl Viewer {
 
     fn save_refused_intent(&mut self, error: Error, intent: SaveKind, cx: &mut Context<Self>) {
         let mut failed = None;
-        if !matches!(error.code.as_str(), "unprotected" | "busy" | "unchanged")
-            && let Some(shared) = self.shared().cloned()
-        {
+        // A copy that was chosen and could not begin still needs a decision, also when the document is busy.
+        let is_kept = match error.code.as_str() {
+            "unprotected" | "unchanged" => false,
+            "busy" => matches!(intent, SaveKind::SaveAs | SaveKind::NewCopy),
+            _ => true,
+        };
+        if is_kept && let Some(shared) = self.shared().cloned() {
             let owner = self.document.as_ref().map(|doc| (cx.entity_id(), doc.id));
             shared.update(cx, |shared, cx| {
                 shared.refuse_save(intent, owner, cx);
@@ -1975,6 +1981,23 @@ impl Viewer {
         }
     }
 
+    /// Whether a view of this document has chosen another place for a copy since this one did.
+    fn is_older_copy(&self, cx: &Context<Self>) -> bool {
+        let chosen = self.editor.copy_choice.zip(self.shared());
+        chosen.is_some_and(|(serial, shared)| !shared.read(cx).is_newest_copy(serial))
+    }
+
+    /// Its drive or a question took so long that a newer choice came first. What that one says stays.
+    fn drop_older_copy(&mut self, receipt: Option<SaveReceipt>, cx: &mut Context<Self>) {
+        if let Some(receipt) = receipt {
+            receipt.finish(Err("Another copy was chosen since.".into()));
+        }
+        self.record(json!({"event":"save-refused","code":"older-copy"}));
+        self.settle_close(false, cx);
+        self.editor.feedback_key("errors.save.documentChanged");
+        cx.notify();
+    }
+
     fn save_as_choice_failed(
         &mut self,
         error: Error,
@@ -2018,6 +2041,9 @@ impl Viewer {
                 .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
             let closed = std::time::SystemTime::now();
             let picked = choice.as_ref().ok().cloned().flatten();
+            let serial = picked
+                .is_some()
+                .then(|| shared.update(cx, |document, _| document.admit_copy()));
             let choice = match choice {
                 Ok(Some(path)) => {
                     files::run(path.clone(), cx.background_executor(), move || {
@@ -2055,7 +2081,13 @@ impl Viewer {
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
                 viewer.sync_loading_delays(cx);
+                if serial.is_some() {
+                    viewer.editor.copy_choice = serial;
+                }
                 match choice {
+                    Err(_) if serial.is_some() && viewer.is_older_copy(cx) => {
+                        viewer.drop_older_copy(receipt.take(), cx)
+                    }
                     Ok(Some(intent)) => viewer.publish_with_receipt(intent, receipt.take(), cx),
                     Err(error) if error.code == "conflict" => {
                         viewer.save_refused_intent(error, SaveKind::SaveAs, cx);
@@ -2143,6 +2175,10 @@ impl Viewer {
     ) {
         match folder {
             Ok(Some(folder)) => {
+                self.editor.copy_choice = self
+                    .shared()
+                    .cloned()
+                    .map(|shared| shared.update(cx, |document, _| document.admit_copy()));
                 self.publish_with_receipt(FailedSave::NewCopy(folder.join(name)), receipt, cx)
             }
             // The refusal stays, with its way out.
@@ -2185,6 +2221,9 @@ impl Viewer {
         };
         let repair = matches!(intent, FailedSave::Repair);
         let save_as = intent.chosen().is_some();
+        if save_as && self.is_older_copy(cx) {
+            return self.drop_older_copy(receipt.take(), cx);
+        }
         if !repair && !save_as && !shared.read(cx).dirty() {
             if shared.read(cx).save_failed() {
                 shared.update(cx, |shared, cx| {
@@ -2223,6 +2262,15 @@ impl Viewer {
             shared.begin_save(intent.clone(), revision, pages, cx)
         });
         let ticket = match ticket {
+            None if save_as => {
+                let error = Error::new("busy", "Another Save of this document runs.");
+                if let Some(receipt) = receipt.take() {
+                    receipt.finish(Err(error.to_string()));
+                }
+                self.save_refused_intent(error, intent.kind(), cx);
+                cx.notify();
+                return;
+            }
             None => {
                 // Another view's Save runs: this close does not wait on it.
                 self.settle_close(false, cx);

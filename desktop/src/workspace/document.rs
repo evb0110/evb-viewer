@@ -140,6 +140,8 @@ pub struct SharedDocument {
     pub failed_save: Option<SaveFailure>,
     /// A failed copy still needs a decision on close, even if an explicit Save also failed.
     pub unresolved_copy: bool,
+    /// How often a reader has chosen where a copy goes, in any view.
+    copy_choices: u64,
     pub requires_save_as: bool,
     /// The document is a repaired copy that may lack pages of its damaged file.
     pub pages_missing: bool,
@@ -318,6 +320,7 @@ impl SharedDocument {
             saved_without_waiting: false,
             failed_save: None,
             unresolved_copy: false,
+            copy_choices: 0,
             views: 0,
             scan_views: Vec::new(),
             notes: NoteDrafts::new(),
@@ -384,6 +387,16 @@ impl SharedDocument {
         {
             cx.notify();
         }
+    }
+
+    /// The serial of a choice where a copy goes, made just now. An older one no longer publishes.
+    pub fn admit_copy(&mut self) -> u64 {
+        self.copy_choices += 1;
+        self.copy_choices
+    }
+
+    pub fn is_newest_copy(&self, serial: u64) -> bool {
+        self.copy_choices == serial
     }
 
     pub fn refuse_save(
@@ -1510,7 +1523,10 @@ impl SharedDocument {
         self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
         let projection = edits.projection();
         if result.is_ok() {
-            self.clear_save_failure(cx);
+            // `begin_save` took what failed before. What is there now was refused while this Save ran.
+            if self.failed_save.is_none() {
+                self.clear_save_failure(cx);
+            }
         } else if let Some(kind) = intent {
             self.refuse_save(kind, None, cx);
         }
