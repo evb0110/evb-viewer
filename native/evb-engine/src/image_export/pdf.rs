@@ -4,8 +4,9 @@ use super::{
 };
 use evb_native_support::{job::Host, NativeError, NativeErrorCode};
 use evb_pdf_page_ops::{
-    job_source, page_export_dpi, page_picture_bytes, page_slice, ClippedPageCoverage,
-    ExportPageCoverage, ExportPageDpi,
+    job_source, page_export_pictures, page_picture_bytes, page_slice, plan_exact_scan,
+    read_exact_scan, stream_exact_scan, ClippedPageCoverage, ExactScanRaster, ExportPageCoverage,
+    ExportPageDpi, ScanExport, ScanGrid,
 };
 use evb_pdf_reader::{
     page_geometry::{resolve_page_rotation, resolve_page_user_unit, resolve_page_view},
@@ -37,6 +38,14 @@ const PRINT_MAX_PIXELS: u64 = 64_000_000;
 
 fn too_large(message: impl Into<String>) -> Box<dyn std::error::Error> {
     Box::new(NativeError::new(NativeErrorCode::TooLarge, message))
+}
+
+fn scan_too_large(page: u32, grid: &ScanGrid, bits: u8) -> String {
+    format!(
+        "Page {page} is one scan of {} x {} pixels with {bits} bits per color. That is too large \
+         to export without losing pixels or colors. Leave this page out to export the others.",
+        grid.width, grid.height
+    )
 }
 
 fn probes(count: usize) -> Vec<usize> {
@@ -177,7 +186,7 @@ impl Page {
         }
     }
 
-    fn size(&self, dpi: u32) -> Result<RasterSize> {
+    fn size(&self, dpi: u32) -> Result<ScanGrid> {
         let (width_pts, height_pts) = self.physical_points();
         let edge = |points: f64| -> Result<u32> {
             let scaled = (points * dpi as f64 / 72.).ceil();
@@ -186,24 +195,19 @@ impl Page {
             }
             Ok((scaled as u32).max(1))
         };
-        Ok(RasterSize {
+        Ok(ScanGrid {
             width: edge(width_pts)?,
             height: edge(height_pts)?,
-            dpi_x: dpi,
-            dpi_y: dpi,
+            dpi_x: dpi.into(),
+            dpi_y: dpi.into(),
         })
     }
 
-    /// About what `encode_page` holds at its peak: the pictures it decodes, one
-    /// RGBA strip, and all of the RGB for JPEG. A scan drawn smaller than it is
-    /// decodes `picture_bytes`, not the pixels of the page.
-    fn working_set(
-        &self,
+    fn working_set_for_size(
         options: &ExportOptions,
-        dpi: u32,
+        size: ScanGrid,
         picture_bytes: Option<u64>,
-    ) -> Result<u64> {
-        let size = self.size(dpi)?;
+    ) -> u64 {
         let pixels = u64::from(size.width).saturating_mul(u64::from(size.height));
         let strip = pixels.min(u64::from(MAX_TILE_PIXELS));
         let rgb = pixels.saturating_mul(3);
@@ -212,23 +216,39 @@ impl Page {
             ExportFormat::Jpeg | ExportFormat::Zip => rgb,
             ExportFormat::Png | ExportFormat::Tiff | ExportFormat::MultipageTiff => 0,
         };
-        Ok(pictures
+        pictures
             .saturating_add(buffered)
-            .saturating_add(strip.saturating_mul(4)))
+            .saturating_add(strip.saturating_mul(4))
+    }
+
+    /// About what `encode_page` holds at its peak: the pictures it decodes, one
+    /// RGBA strip, and all of the RGB for JPEG. A scan drawn smaller than it is
+    /// decodes `picture_bytes`, not the pixels of the page.
+    #[cfg(test)]
+    fn working_set(
+        &self,
+        options: &ExportOptions,
+        dpi: u32,
+        picture_bytes: Option<u64>,
+    ) -> Result<u64> {
+        Ok(Self::working_set_for_size(
+            options,
+            self.size(dpi)?,
+            picture_bytes,
+        ))
     }
 
     /// Renders the page one horizontal strip at a time (at most `MAX_TILE_PIXELS` per tile)
     /// and passes each full-width RGBA8 strip to `on_strip`, keeping peak RAM O(one strip).
     fn render_strips(
         &self,
-        dpi: u32,
+        size: ScanGrid,
         max_edge: u32,
         max_pixels: u64,
         slice: Vec<u8>,
         cancel: Option<&AtomicBool>,
         mut on_strip: impl FnMut(&mut [u8]) -> Result<()>,
-    ) -> Result<RasterSize> {
-        let size = self.size(dpi)?;
+    ) -> Result<()> {
         let pixels = u64::from(size.width).saturating_mul(u64::from(size.height));
         if size.width.max(size.height) > max_edge || pixels == 0 || pixels > max_pixels {
             return Err(too_large("Image exceeds the export raster limit"));
@@ -238,13 +258,13 @@ impl Page {
             return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
         }
         let mut pdf = SinglePageSlice::open_with_image_budget(slice, ImageBudget::for_job())?;
-        let s = self.unit * dpi as f64 / 72.;
+        let [sx, sy] = [size.dpi_x, size.dpi_y].map(|dpi| self.unit * dpi / 72.);
         let PdfRect { x1, x2, y1, y2 } = self.view;
         let transform = match self.rotation {
-            90 => [0., s, s, 0., -y1 * s, -x1 * s],
-            180 => [-s, 0., 0., s, x2 * s, -y1 * s],
-            270 => [0., -s, -s, 0., y2 * s, x2 * s],
-            _ => [s, 0., 0., -s, -x1 * s, y2 * s],
+            90 => [0., sy, sx, 0., -y1 * sx, -x1 * sy],
+            180 => [-sx, 0., 0., sy, x2 * sx, -y1 * sy],
+            270 => [0., -sy, -sx, 0., y2 * sx, x2 * sy],
+            _ => [sx, 0., 0., -sy, -x1 * sx, y2 * sy],
         };
         let tile_width = size.width.min(MAX_TILE_WIDTH);
         let tile_height = (MAX_TILE_PIXELS / tile_width).clamp(1, MAX_TILE_HEIGHT);
@@ -265,7 +285,7 @@ impl Page {
                     .complete()?;
                 on_strip(&mut tile)?;
             }
-            return Ok(size);
+            return Ok(());
         }
         let stride = size.width as usize * 4;
         for y in (0..size.height).step_by(tile_height as usize) {
@@ -295,25 +315,24 @@ impl Page {
             }
             on_strip(&mut strip)?;
         }
-        Ok(size)
+        Ok(())
     }
 
     fn encode_page(
         &self,
         options: &ExportOptions,
-        dpi: u32,
+        size: ScanGrid,
         max_edge: u32,
         max_pixels: u64,
         slice: Vec<u8>,
         cancel: Option<&AtomicBool>,
     ) -> Result<Vec<u8>> {
-        let size = self.size(dpi)?;
         match options.format {
             ExportFormat::Png => {
                 let mut bytes = Vec::new();
                 {
                     let mut encoder = png::Encoder::new(&mut bytes, size.width, size.height);
-                    let ppm = |d: u32| (d as f64 / 0.0254).round() as u32;
+                    let ppm = |dpi: f64| (dpi / 0.0254).round() as u32;
                     encoder.set_pixel_dims(Some(png::PixelDimensions {
                         xppu: ppm(size.dpi_x),
                         yppu: ppm(size.dpi_y),
@@ -323,7 +342,7 @@ impl Page {
                     encoder.set_color(png::ColorType::Rgb);
                     let mut writer = encoder.write_header()?;
                     let mut stream = writer.stream_writer()?;
-                    self.render_strips(dpi, max_edge, max_pixels, slice, cancel, |rgba| {
+                    self.render_strips(size, max_edge, max_pixels, slice, cancel, |rgba| {
                         let pixels = rgba.len() / 4;
                         for i in 0..pixels {
                             rgba.copy_within(4 * i..4 * i + 3, 3 * i);
@@ -337,9 +356,20 @@ impl Page {
                 Ok(bytes)
             }
             ExportFormat::Tiff | ExportFormat::MultipageTiff => {
-                let mut encoder =
-                    tiff::StripEncoder::new(size, options.format == ExportFormat::Tiff);
-                self.render_strips(dpi, max_edge, max_pixels, slice, cancel, |rgba| {
+                let mut encoder = tiff::StripEncoder::new(
+                    RasterSize {
+                        width: size.width,
+                        height: size.height,
+                        dpi_x: size.dpi_x.round() as u32,
+                        dpi_y: size.dpi_y.round() as u32,
+                    },
+                    Some([
+                        tiff::rational_dpi(size.dpi_x)?,
+                        tiff::rational_dpi(size.dpi_y)?,
+                    ]),
+                    options.format == ExportFormat::Tiff,
+                );
+                self.render_strips(size, max_edge, max_pixels, slice, cancel, |rgba| {
                     encoder.push_rgba_rows(rgba)
                 })?;
                 encoder.finish()
@@ -351,7 +381,7 @@ impl Page {
                     .ok_or_else(|| too_large("Image exceeds the export raster limit"))?;
                 let mut rgb = Vec::new();
                 rgb.try_reserve_exact(rgb_bytes)?;
-                self.render_strips(dpi, max_edge, max_pixels, slice, cancel, |rgba| {
+                self.render_strips(size, max_edge, max_pixels, slice, cancel, |rgba| {
                     let pixels = rgba.len() / 4;
                     for i in 0..pixels {
                         rgba.copy_within(4 * i..4 * i + 3, 3 * i);
@@ -369,7 +399,7 @@ impl Page {
                 let mut bytes = Vec::new();
                 let mut encoder = Encoder::new(&mut bytes, quality);
                 encoder.set_density(PixelDensity {
-                    density: (size.dpi_x.try_into()?, size.dpi_y.try_into()?),
+                    density: (size.dpi_x.round() as u16, size.dpi_y.round() as u16),
                     unit: PixelDensityUnit::Inches,
                 });
                 encoder.encode(
@@ -418,6 +448,30 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
             && options.page_numbers.as_ref().is_some_and(|p| p.len() == 1));
     let print_dpi = options.print_dpi.unwrap_or(PRINT_DPI);
     let mut print_clamped: Option<ExportDpiLimit> = None;
+    // Name the source page (not its position in the selection) in plain text so
+    // every caller can read it and the desktop can localize it beside the file name.
+    let page_error = |page: u32, error: Box<dyn std::error::Error>| -> Box<dyn std::error::Error> {
+        if print
+            || !matches!(
+                options.format,
+                ExportFormat::Tiff | ExportFormat::MultipageTiff | ExportFormat::Png
+            )
+            || error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::Interrupted)
+        {
+            return error;
+        }
+        let error = evb_native_support::NativeErrorEnvelope::from_error(error.as_ref());
+        let message = if error.message.starts_with(&format!("Page {page}: "))
+            || error.message.starts_with(&format!("Page {page} "))
+        {
+            error.message
+        } else {
+            format!("Page {page}: {}", error.message)
+        };
+        Box::new(NativeError::new(error.code, message))
+    };
     let mut geometry = std::collections::HashMap::new();
     let mut resolutions = std::collections::HashMap::new();
     let mut total_print_pixels = 0u64;
@@ -485,6 +539,17 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         }
         geometry.insert(page, info);
     }
+    let mut grids = std::collections::HashMap::new();
+    let mut exact_scans = std::collections::HashMap::new();
+    let mut large_scans = std::collections::HashMap::new();
+    let mut deep_pages = Vec::new();
+    let exact_budget = evb_native_support::batch::decoded_batch_budget(host.memory_mb());
+    let check_cancel = || -> Result<()> {
+        if cancel_ref.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+        }
+        Ok(())
+    };
     let (dpi, max_edge, max_pixels, intent, dpi_clamped) = if print {
         (
             print_dpi,
@@ -501,12 +566,11 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
             .into_iter()
             .filter_map(|i| {
                 let page = pages[i];
-                let evidence = page_export_dpi(&mut session, page, geometry[&page].view)
-                    .ok()
-                    .flatten();
+                let pictures = page_export_pictures(&mut session, page, geometry[&page].view)
+                    .unwrap_or_default();
                 session.finish_request();
-                sampled.insert(page, evidence);
-                evidence.and_then(|e| e.source_dpi)
+                sampled.insert(page, pictures);
+                pictures.dpi.and_then(|e| e.source_dpi)
             })
             .max();
         let max_pixels = match options.format {
@@ -519,16 +583,60 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         let clipped = ClippedPageCoverage::new(&source, len);
         let mut clamped: Option<ExportDpiLimit> = None;
         for &page in &pages {
-            if cancel_ref.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
-            }
-            let evidence = sampled.remove(&page).unwrap_or_else(|| {
-                let evidence = page_export_dpi(&mut session, page, geometry[&page].view)
-                    .ok()
-                    .flatten();
+            check_cancel()?;
+            let pictures = sampled.remove(&page).unwrap_or_else(|| {
+                let pictures = page_export_pictures(&mut session, page, geometry[&page].view)
+                    .unwrap_or_default();
                 session.finish_request();
-                evidence
+                pictures
             });
+            let evidence = pictures.dpi;
+            let lossless = matches!(
+                options.format,
+                ExportFormat::Png | ExportFormat::Tiff | ExportFormat::MultipageTiff
+            );
+            if lossless && pictures.deep_color {
+                deep_pages.push(page);
+            }
+            if lossless
+                && !matches!(
+                    evidence.map(|e| e.coverage),
+                    Some(ExportPageCoverage::Mixed)
+                )
+            {
+                check_cancel()?;
+                let plan = plan_exact_scan(&mut session, page, max_pixels)
+                    .map_err(|e| page_error(page, e))?;
+                session.finish_request();
+                let fits = |grid: &ScanGrid| {
+                    grid.width.max(grid.height) <= MAX_EDGE
+                        && u64::from(grid.width) * u64::from(grid.height) <= max_pixels
+                        && [grid.dpi_x, grid.dpi_y].iter().all(|dpi| *dpi >= 1.0)
+                };
+                match plan {
+                    Some(ScanExport::Samples(plan)) => {
+                        exact_scans.insert(page, plan);
+                        continue;
+                    }
+                    Some(ScanExport::Grid(grid)) if fits(&grid) => {
+                        grids.insert(page, grid);
+                        continue;
+                    }
+                    // Drawing keeps every pixel of an 8-bit scan on its own grid.
+                    Some(ScanExport::TooLarge { grid, bits }) if bits <= 8 && fits(&grid) => {
+                        large_scans.insert(page, scan_too_large(page, &grid, bits));
+                        grids.insert(page, grid);
+                        continue;
+                    }
+                    Some(ScanExport::TooLarge { grid, bits }) => {
+                        return Err(page_error(
+                            page,
+                            too_large(scan_too_large(page, &grid, bits)),
+                        ));
+                    }
+                    Some(ScanExport::Grid(_)) | None => {}
+                }
+            }
             let requested = picture_resolution(detected, evidence, || {
                 clipped.is_mixed(page).unwrap_or(false)
             });
@@ -541,7 +649,7 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
                     max_pixels,
                 )?,
             );
-            resolutions.insert(page, dpi);
+            grids.insert(page, geometry[&page].size(dpi)?);
             if let Some(limit) = limit {
                 if let Some(report) = &mut clamped {
                     report.requested_dpi = report.requested_dpi.max(limit.requested_dpi);
@@ -554,34 +662,92 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         }
         (0, MAX_EDGE, max_pixels, Intent::Display, clamped)
     };
+    // Only the exact path writes more than 8 bits; every other page is drawn.
+    deep_pages.retain(|page| {
+        exact_scans
+            .get(page)
+            .is_none_or(|plan| plan.reduced_to_eight_bits())
+    });
+    enum PreparedPage {
+        Encoded(Vec<u8>),
+        ExactScan(ExactScanRaster),
+        Slice { slice: Vec<u8>, size: ScanGrid },
+    }
+    let workers = host.workers();
     let page_dpi = |page: u32| resolutions.get(&page).copied().unwrap_or(dpi);
     let mut report = export_encoded_batched(
         host,
         options,
         &pages,
-        host.workers(),
+        workers,
         |page| {
-            let slice = page_slice(&mut session, page, intent)?;
+            if let Some(&plan) = exact_scans.get(&page) {
+                let lanes = (workers, exact_budget);
+                if plan.by_rows() {
+                    let bytes =
+                        stream_exact_scan(&mut session, page, plan, max_pixels, |scan, rows| {
+                            super::encode_exact_scan(
+                                options,
+                                scan,
+                                Some(rows),
+                                lanes,
+                                &check_cancel,
+                            )
+                        })
+                        .map_err(|e| page_error(page, e))?;
+                    session.finish_request();
+                    return Ok((PreparedPage::Encoded(bytes), 0));
+                }
+                let scan = read_exact_scan(&mut session, page, plan, max_pixels, &check_cancel)
+                    .map_err(|e| page_error(page, e))?;
+                session.finish_request();
+                // TIFF exact encoding parallelizes strips internally across `workers`
+                // up to `exact_budget`; PNG encodes on one worker so independent scans can run concurrently.
+                let weight = match options.format {
+                    ExportFormat::Png => (scan.data.len() as u64).saturating_mul(2),
+                    _ => exact_budget,
+                };
+                return Ok((PreparedPage::ExactScan(scan), weight));
+            }
+            let slice = page_slice(&mut session, page, intent).map_err(|e| page_error(page, e))?;
             let pictures = page_picture_bytes(&mut session, page).ok().flatten();
             session.finish_request();
-            let weight = geometry[&page]
-                .working_set(options, page_dpi(page), pictures)?
+            let size = match grids.get(&page) {
+                Some(&grid) => grid,
+                None => geometry[&page].size(page_dpi(page))?,
+            };
+            let weight = Page::working_set_for_size(options, size, pictures)
                 .saturating_add(slice.len() as u64);
-            Ok((slice, weight))
+            Ok((PreparedPage::Slice { slice, size }, weight))
         },
-        |page, slice| {
-            geometry[&page].encode_page(
-                options,
-                page_dpi(page),
-                max_edge,
-                max_pixels,
-                slice,
-                cancel_ref,
-            )
+        |page, prepared| {
+            let encoded = match prepared {
+                PreparedPage::Encoded(bytes) => Ok(bytes),
+                PreparedPage::ExactScan(scan) => {
+                    let lanes = (workers, exact_budget);
+                    super::encode_exact_scan(options, &scan, None, lanes, &check_cancel)
+                }
+                PreparedPage::Slice { slice, size } => {
+                    let encoded = geometry[&page]
+                        .encode_page(options, size, max_edge, max_pixels, slice, cancel_ref);
+                    match large_scans.get(&page) {
+                        // The renderer has its own limits and names neither the page nor its size.
+                        Some(message)
+                            if encoded.is_err()
+                                && !cancel_ref.is_some_and(|flag| flag.load(Ordering::Relaxed)) =>
+                        {
+                            Err(too_large(message.clone()))
+                        }
+                        _ => encoded,
+                    }
+                }
+            };
+            encoded.map_err(|error| page_error(page, error))
         },
     )?;
     report.page_sizes = page_sizes;
     report.dpi_clamped = dpi_clamped;
+    report.eight_bit_pages = (!deep_pages.is_empty()).then_some(deep_pages);
     Ok(report)
 }
 
@@ -628,7 +794,7 @@ fn recorded_resolution() {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod print_tests {
     use super::{
-        keep_scan_pixels, page_picture_bytes, picture_resolution, resolution_for_pages,
+        keep_scan_pixels, page_picture_bytes, picture_resolution, resolution_for_pages, tiff,
         ExportDpiLimit, ExportPageCoverage, ExportPageDpi, Page, PdfRect, ViewerSourceSession,
         EXPORT_STRIP_MAX_PIXELS, MAX_EDGE, PRINT_MAX_PIXELS,
     };
@@ -793,6 +959,188 @@ mod print_tests {
                 bytes[a..a + n].to_vec()
             })
             .collect()
+    }
+
+    fn exact_png_samples(
+        bytes: &[u8],
+    ) -> (u32, u32, png::BitDepth, png::ColorType, Vec<u8>, (u32, u32)) {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .unwrap();
+        let density = reader.info().pixel_dims.unwrap();
+        assert_eq!(density.unit, png::Unit::Meter);
+        let mut data = vec![0; reader.output_buffer_size().unwrap()];
+        let frame = reader.next_frame(&mut data).unwrap();
+        data.truncate(frame.buffer_size());
+        (
+            frame.width,
+            frame.height,
+            frame.bit_depth,
+            frame.color_type,
+            data,
+            (density.xppu, density.yppu),
+        )
+    }
+
+    #[test]
+    fn five_gray_282_dpi_scans_and_one_1624_dpi_bilevel_scan_keep_their_own_pixels() {
+        let gray = "A".repeat(282 * 282);
+        let binary = "B".repeat((1624 / 8) * 1624);
+        let images = [
+            format!("<< /Type /XObject /Subtype /Image /Width 282 /Height 282 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n{gray}\nendstream", gray.len()),
+            format!("<< /Type /XObject /Subtype /Image /Width 1624 /Height 1624 /ColorSpace /DeviceGray /BitsPerComponent 1 /Length {} >>\nstream\n{binary}\nendstream",binary.len()),
+        ];
+        let g = "/MediaBox [0 0 72 72] /Resources << /XObject << /Scan 15 0 R >> >>";
+        let b = "/MediaBox [0 0 72 72] /Resources << /XObject << /Scan 16 0 R >> >>";
+        let content = "q 72 0 0 72 0 0 cm /Scan Do Q";
+        let pdf = build_raw_pdf_with_extras(
+            "",
+            &[
+                (g, content),
+                (g, content),
+                (g, content),
+                (g, content),
+                (g, content),
+                (b, content),
+            ],
+            &images,
+        );
+        let pages = png_pages(&pdf, &[1, 2, 3, 4, 5, 6], false);
+        assert_eq!(pages.len(), 6);
+        for page in &pages[..5] {
+            let (w, h, depth, color, data, (dx, dy)) = exact_png_samples(page);
+            assert_eq!(
+                (w, h, depth, color),
+                (282, 282, png::BitDepth::Eight, png::ColorType::Grayscale)
+            );
+            assert_eq!(data, gray.as_bytes());
+            assert_eq!(
+                (dx, dy),
+                (
+                    (282.0f64 / 0.0254).round() as u32,
+                    (282.0f64 / 0.0254).round() as u32
+                )
+            );
+        }
+        let (w, h, depth, color, data, (dx, dy)) = exact_png_samples(&pages[5]);
+        assert_eq!(
+            (w, h, depth, color),
+            (1624, 1624, png::BitDepth::One, png::ColorType::Grayscale)
+        );
+        assert_eq!(data, binary.as_bytes());
+        assert_eq!(
+            (dx, dy),
+            (
+                (1624.0f64 / 0.0254).round() as u32,
+                (1624.0f64 / 0.0254).round() as u32
+            )
+        );
+        assert_eq!(png_pages(&pdf, &[6], false)[0], pages[5]);
+        assert_eq!(png_pages(&pdf, &[1], false)[0], pages[0]);
+    }
+
+    #[test]
+    fn exact_rotated_scan_has_its_own_fractional_axes_and_samples() {
+        let pixels: Vec<u8> = (32..97).collect();
+        let source = String::from_utf8(pixels.clone()).unwrap();
+        let image = format!("<< /Type /XObject /Subtype /Image /Width 13 /Height 5 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n{source}\nendstream",pixels.len());
+        let pdf = build_raw_pdf_with_extras("", &[(
+            "/MediaBox [10 20 23 27] /Rotate 90 /UserUnit 2 /Resources << /XObject << /Scan 5 0 R >> >>",
+            "q 13 0 0 7 10 20 cm /Scan Do Q",
+        )], &[image]);
+        let pages = png_pages(&pdf, &[1], false);
+        let (w, h, depth, color, data, (dx, dy)) = exact_png_samples(&pages[0]);
+        assert_eq!(
+            (w, h, depth, color),
+            (5, 13, png::BitDepth::Eight, png::ColorType::Grayscale)
+        );
+        let expected: Vec<u8> = (0..13)
+            .flat_map(|y| {
+                let pixels = &pixels;
+                (0..5).map(move |x| pixels[(4 - x) * 13 + y])
+            })
+            .collect();
+        assert_eq!(data, expected);
+        assert!((dx as f64 * 0.0254 - 5.0 * 72.0 / 14.0).abs() <= 0.0127);
+        assert!((dy as f64 * 0.0254 - 13.0 * 72.0 / 26.0).abs() <= 0.0127);
+    }
+
+    #[test]
+    fn exact_scan_retains_packed_and_sixteen_bit_lossless_samples() {
+        for (w, components, bpc, raw, expected_depth, expected_color) in [
+            (
+                4,
+                1,
+                2,
+                vec![0x1b],
+                png::BitDepth::Two,
+                png::ColorType::Grayscale,
+            ),
+            (
+                2,
+                1,
+                4,
+                vec![0x17],
+                png::BitDepth::Four,
+                png::ColorType::Grayscale,
+            ),
+            (
+                2,
+                1,
+                16,
+                vec![0x12, 0x34, 0x56, 0x78],
+                png::BitDepth::Sixteen,
+                png::ColorType::Grayscale,
+            ),
+            (
+                1,
+                3,
+                16,
+                vec![0x12, 0x34, 0x56, 0x78, 0x21, 0x43],
+                png::BitDepth::Sixteen,
+                png::ColorType::Rgb,
+            ),
+        ] {
+            let source = String::from_utf8(raw.clone()).unwrap();
+            let color = if components == 1 {
+                "DeviceGray"
+            } else {
+                "DeviceRGB"
+            };
+            let image=format!("<< /Type /XObject /Subtype /Image /Width {w} /Height 1 /ColorSpace /{color} /BitsPerComponent {bpc} /Length {} >>\nstream\n{source}\nendstream",raw.len());
+            let pdf = build_raw_pdf_with_extras(
+                "",
+                &[(
+                    "/MediaBox [0 0 72 72] /Resources << /XObject << /Scan 5 0 R >> >>",
+                    "q 72 0 0 72 0 0 cm /Scan Do Q",
+                )],
+                &[image],
+            );
+            let pages = png_pages(&pdf, &[1], false);
+            let (ow, oh, depth, color, data, _) = exact_png_samples(&pages[0]);
+            assert_eq!(
+                (ow, oh, depth, color),
+                (w, 1, expected_depth, expected_color)
+            );
+            assert_eq!(data, raw);
+        }
+    }
+
+    #[test]
+    fn a_full_image_with_visible_vector_paint_stays_on_the_rendered_route() {
+        let image="<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 4 >>\nstream\nABCD\nendstream".to_owned();
+        let pdf = build_raw_pdf_with_extras(
+            "",
+            &[(
+                "/MediaBox [0 0 72 72] /Resources << /XObject << /Scan 5 0 R >> >>",
+                "q 72 0 0 72 0 0 cm /Scan Do Q 1 0 0 rg 0 0 72 72 re f",
+            )],
+            &[image],
+        );
+        let pages = png_pages(&pdf, &[1], false);
+        let (_, _, depth, color, data, _) = exact_png_samples(&pages[0]);
+        assert_eq!((depth, color), (png::BitDepth::Eight, png::ColorType::Rgb));
+        assert!(data.chunks_exact(3).all(|pixel| pixel == [255, 0, 0]));
     }
 
     #[test]
@@ -1026,6 +1374,168 @@ mod print_tests {
                 json!({"requestedDpi":600,"usedDpi":117,"pageCount":2}),
             );
         }
+    }
+
+    #[test]
+    fn separate_tiffs_preserve_every_rendered_sample_and_independent_file_range() {
+        let bitonal = format!(
+            "q 24 0 0 48 0 0 cm BI /W 100 /H 200 /BPC 1 /CS /G ID\n{} EI Q 0 g 0 0 6 6 re f",
+            "A".repeat(13 * 200)
+        );
+        let pdf = build_raw_pdf(
+            "",
+            &[
+                ("/MediaBox [0 0 24 24]", "0.5 g 0 0 24 24 re f"),
+                ("/MediaBox [0 0 36 18]", "1 0 0 rg 0 0 36 18 re f"),
+                ("/MediaBox [0 0 24 48]", &bitonal),
+                (
+                    "/MediaBox [0 0 48 24]",
+                    "0 g 0 0 12 24 re f 0.5 g 12 0 12 24 re f 0 1 0 rg 24 0 12 24 re f",
+                ),
+            ],
+        );
+        let png = png_pages(&pdf, &[1, 2, 3, 4], false);
+        let (event, output) = run_selection("separate-tiff-samples", &pdf, "tiff", None, false);
+        assert_eq!(event["type"], "result", "{event}");
+        let files = event["result"]["report"]["files"].as_array().unwrap();
+        let output = output.unwrap();
+        assert_eq!(files.len(), 4);
+        let mut end = 0usize;
+        for (i, (file, png)) in files.iter().zip(&png).enumerate() {
+            assert_eq!(file["suffix"], json!(format!("-{:03}", i + 1)));
+            assert_eq!(file["offset"], json!(end));
+            let length = file["length"].as_u64().unwrap() as usize;
+            let mut pages = tiff::tests::read_pages(&output[end..end + length]);
+            end += length;
+            assert_eq!(pages.len(), 1);
+            let page = pages.remove(0);
+            for (axis, ppi) in page.dpi.into_iter().enumerate() {
+                // PNG records density in integral pixels per metre. Compare the equivalent
+                // TIFF density with the corresponding independent PNG density.
+                let phys = png.windows(4).position(|w| w == b"pHYs").unwrap();
+                let at = phys + 4 + 4 * axis;
+                let ppm = u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+                assert!((ppi - f64::from(ppm) * 0.0254).abs() < 0.02);
+            }
+            let rgb = decode_png(
+                png.as_slice(),
+                DecodeLimits {
+                    max_pixels: 100_000,
+                    max_dimension: 500,
+                    max_compressed_bytes: 100_000,
+                },
+            )
+            .unwrap()
+            .rgb;
+            assert_eq!(
+                (page.width as usize, page.height as usize),
+                (rgb.width(), rgb.height())
+            );
+            let has = |pixel: [u8; 3]| rgb.data().chunks_exact(3).any(|p| p == pixel);
+            match i {
+                0 => assert!(rgb
+                    .data()
+                    .chunks_exact(3)
+                    .any(|p| p[0] == p[1] && p[1] == p[2] && (1..255).contains(&p[0]))),
+                1 => assert!(has([255, 0, 0])),
+                2 => assert!(has([0, 0, 0]) && has([255, 255, 255])),
+                3 => assert!(has([0, 255, 0]) && has([0, 0, 0]) && has([255, 255, 255])),
+                _ => unreachable!(),
+            }
+            // The smallest layout that holds the page exactly.
+            assert_eq!(
+                (page.channels, page.bits),
+                [(1, 8), (3, 8), (1, 1), (3, 8)][i]
+            );
+            let wanted: Vec<u8> = if page.bits == 1 {
+                rgb.data()
+                    .chunks_exact(3 * rgb.width())
+                    .flat_map(|row| row.chunks(3 * 8))
+                    .map(|group| {
+                        group
+                            .chunks_exact(3)
+                            .enumerate()
+                            .fold(0, |byte, (x, pixel)| byte | ((pixel[0] & 1) << (7 - x)))
+                    })
+                    .collect()
+            } else {
+                rgb.data()
+                    .chunks_exact(3)
+                    .flat_map(|pixel| pixel[..usize::from(page.channels)].to_vec())
+                    .collect()
+            };
+            assert_eq!(page.samples, wanted);
+        }
+        assert_eq!(end, output.len());
+    }
+
+    #[test]
+    fn a_scan_whose_colours_must_be_converted_keeps_its_own_pixel_grid() {
+        let (w, h) = (101usize, 77usize);
+        let index = |x: usize, y: usize| (x / 5 + y / 3) % 4;
+        let hex = |cells: [&str; 4]| {
+            (0..h)
+                .flat_map(|y| (0..w).map(move |x| cells[index(x, y)]))
+                .collect::<String>()
+        };
+        let image = |space: &str, data: String| {
+            format!(
+                "<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace {space} \
+                 /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length {} >>\nstream\n{data}>\nendstream",
+                data.len() + 1
+            )
+        };
+        let palette = image(
+            "[/Indexed /DeviceRGB 3 <102030ff0000008040fafafa>]",
+            hex(["00", "01", "02", "03"]),
+        );
+        let ink = image(
+            "/DeviceCMYK",
+            hex(["00000000", "ff000000", "00ff0000", "000000ff"]),
+        );
+        // 72.5 by 59 points: neither axis is a whole DPI, and they differ.
+        let dict = |object: usize| {
+            format!("/MediaBox [0 0 72.5 59] /Resources << /XObject << /Scan {object} 0 R >> >>")
+        };
+        let content = "q 72.5 0 0 59 0 0 cm /Scan Do Q";
+        let pdf = build_raw_pdf_with_extras(
+            "",
+            &[(dict(7).as_str(), content), (dict(8).as_str(), content)],
+            &[palette, ink],
+        );
+        let (event, output) = run_selection("converted-scan", &pdf, "multipage-tiff", None, false);
+        assert_eq!(event["type"], "result", "{event}");
+        let pages = tiff::tests::read_pages(&output.unwrap());
+        assert_eq!(pages.len(), 2);
+        for page in &pages {
+            assert_eq!((page.width, page.height), (w as u32, h as u32));
+            assert_eq!((page.channels, page.bits), (3, 8));
+            for (dpi, wanted) in page
+                .dpi
+                .into_iter()
+                .zip([w as f64 * 72.0 / 72.5, h as f64 * 72.0 / 59.0])
+            {
+                assert!((dpi - wanted).abs() < 1e-6, "{dpi} {wanted}");
+            }
+        }
+        // Every cell of the scan has one colour, so any resampling would blend
+        // two of them at a border and add colours the scan does not have.
+        for page in &pages {
+            let mut colours = [None; 4];
+            for (i, pixel) in page.samples.chunks_exact(3).enumerate() {
+                let known = colours[index(i % w, i / w)].get_or_insert(pixel);
+                assert_eq!(*known, pixel, "pixel {}, {}", i % w, i / w);
+            }
+        }
+        assert_eq!(
+            [0, 5, 10, 15].map(|x| &pages[0].samples[3 * x..3 * x + 3]),
+            [
+                &[0x10, 0x20, 0x30],
+                &[0xff, 0, 0],
+                &[0, 0x80, 0x40],
+                &[0xfa, 0xfa, 0xfa]
+            ]
+        );
     }
 
     #[test]
@@ -1701,7 +2211,7 @@ mod print_tests {
         let mut strips = 0usize;
         let err = page
             .render_strips(
-                600,
+                page.size(600).unwrap(),
                 super::PRINT_MAX_EDGE,
                 PRINT_MAX_PIXELS,
                 slice,
@@ -1712,8 +2222,7 @@ mod print_tests {
                     Ok(())
                 },
             )
-            .err()
-            .expect("expected interrupted error");
+            .expect_err("expected interrupted error");
         assert_eq!(
             err.downcast_ref::<std::io::Error>()
                 .map(std::io::Error::kind),

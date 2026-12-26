@@ -9,6 +9,7 @@ use evb_native_support::NativeErrorCode;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use serde::{Deserialize, Serialize};
 
+use crate::load_policy::MAX_DECOMPRESSED_PDF_STREAM_BYTES;
 use crate::page_sizes::{object_number, resolved_dictionary};
 #[cfg(test)]
 use crate::pdf_source::ViewerSourceSession;
@@ -1000,6 +1001,7 @@ fn read_indexed_palette<'d>(
                 loaded.content.as_slice(),
                 &filters,
                 &stage_params,
+                MAX_DECOMPRESSED_PDF_STREAM_BYTES,
             )?;
             decoded.into_owned()
         }

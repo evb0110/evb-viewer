@@ -21,14 +21,17 @@ use files::Files;
 #[cfg(target_family = "wasm")]
 use wasm::Files;
 
-use evb_native_support::{job::Host, NativeErrorEnvelope};
+use evb_native_support::{job::Host, NativeErrorCode, NativeErrorEnvelope};
 pub use protocol::Event;
 use protocol::{Job, JobResult, Outcome, Request};
 use sha2::{Digest, Sha256};
 use std::{
     error::Error,
     io::{self, Write},
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    },
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -142,6 +145,27 @@ impl Host for Context<'_> {
         })
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    fn input_stamp(&self, index: usize) -> io::Result<Option<evb_native_support::job::InputStamp>> {
+        self.files.input_stamp(index).map(Some)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn worker_reader(
+        &self,
+        index: usize,
+    ) -> io::Result<Option<Box<dyn evb_native_support::job::ReadSeek + Send>>> {
+        self.files.worker_reader(index).map(Some)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn worker_spool(
+        &self,
+        name: &str,
+    ) -> io::Result<Option<Box<dyn evb_native_support::job::ReadWriteSeek + Send>>> {
+        self.files.worker_spool(name).map(Some)
+    }
+
     fn workers(&self) -> usize {
         match self.control.limit.load(Ordering::Relaxed) {
             0 => self.workers,
@@ -197,12 +221,17 @@ fn hex(hash: Sha256) -> Result<String> {
     Ok(hex)
 }
 
-fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Result<JobResult> {
+fn execute(
+    request: &Request,
+    control: &Control,
+    disk_full: &Arc<AtomicBool>,
+    notify: &dyn Fn(Event),
+) -> Result<JobResult> {
     if control.cancelled.load(Ordering::Relaxed) {
         return Err(io::Error::from(io::ErrorKind::Interrupted).into());
     }
     let mut host = Context {
-        files: Files::new(&request.inputs, &request.scratch),
+        files: Files::with_disk_full(&request.inputs, &request.scratch, Arc::clone(disk_full)),
         control,
         notify,
         workers: worker_count(request),
@@ -345,6 +374,36 @@ pub fn run(json: &[u8], control: &Control, notify: &dyn Fn(u32, u32)) -> Event {
     })
 }
 
+pub(crate) fn is_disk_full_error(error: &(dyn Error + 'static)) -> bool {
+    let mut current = Some(error);
+    while let Some(err) = current {
+        if err.downcast_ref::<io::Error>().is_some_and(|io_err| {
+            matches!(
+                io_err.kind(),
+                io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+            )
+        }) {
+            return true;
+        }
+        current = err.source();
+    }
+    false
+}
+
+fn error_event(error: &(dyn Error + 'static), cancelled: bool, disk_full: bool) -> Event {
+    let envelope = NativeErrorEnvelope::from_error(error);
+    Event::Error {
+        code: if cancelled {
+            "cancelled".into()
+        } else if is_disk_full_error(error) || (envelope.code == NativeErrorCode::Io && disk_full) {
+            "disk-full".into()
+        } else {
+            envelope.code.to_string()
+        },
+        message: envelope.message,
+    }
+}
+
 pub fn run_with_progress(json: &[u8], control: &Control, notify: &dyn Fn(Event)) -> Event {
     let request = match serde_json::from_slice(json) {
         Ok(value) => value,
@@ -355,21 +414,16 @@ pub fn run_with_progress(json: &[u8], control: &Control, notify: &dyn Fn(Event))
             }
         }
     };
-    match execute(&request, control, notify) {
+    let disk_full = Arc::new(AtomicBool::new(false));
+    match execute(&request, control, &disk_full, notify) {
         Ok(result) => Event::Result {
             result: Box::new(result),
         },
-        Err(error) => {
-            let error = NativeErrorEnvelope::from_error(error.as_ref());
-            Event::Error {
-                code: if control.cancelled.load(Ordering::Relaxed) {
-                    "cancelled".into()
-                } else {
-                    error.code.to_string()
-                },
-                message: error.message,
-            }
-        }
+        Err(error) => error_event(
+            error.as_ref(),
+            control.cancelled.load(Ordering::Relaxed),
+            disk_full.load(Ordering::Acquire),
+        ),
     }
 }
 
@@ -426,4 +480,157 @@ fn non_resumable_jobs_skip_input_hash_and_use_result_scratch() {
         Some("result/output"),
         "images-to-pdf must not hash inputs into a content-addressed scratch dir"
     );
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn combine_plan_rejects_replaced_native_tiff_at_same_length() {
+    use std::{
+        fs,
+        time::{Duration, UNIX_EPOCH},
+    };
+    // Two benign 1x1 strips and a complete IFD per frame. The one-frame
+    // version has its first next-IFD link cleared, but identical file length.
+    const IFD: usize = 2 + 9 * 12 + 4;
+    const FRAME: usize = IFD + 2;
+    let mut two = b"II*\0".to_vec();
+    two.extend_from_slice(&8u32.to_le_bytes());
+    for frame in 0..2 {
+        let offset = 8 + FRAME * frame;
+        two.extend_from_slice(&9u16.to_le_bytes());
+        for (tag, kind, value) in [
+            (256u16, 4u16, 1u32),
+            (257, 4, 1),
+            (258, 3, 8),
+            (259, 3, 1),
+            (262, 3, 1),
+            (273, 4, (offset + IFD) as u32),
+            (277, 3, 1),
+            (278, 4, 1),
+            (279, 4, 1),
+        ] {
+            two.extend_from_slice(&tag.to_le_bytes());
+            two.extend_from_slice(&kind.to_le_bytes());
+            two.extend_from_slice(&1u32.to_le_bytes());
+            two.extend_from_slice(&value.to_le_bytes());
+        }
+        two.extend_from_slice(
+            &(if frame == 0 {
+                (offset + FRAME) as u32
+            } else {
+                0
+            })
+            .to_le_bytes(),
+        );
+        two.extend_from_slice(&[77, 0]);
+    }
+    let mut one = two.clone();
+    one[8 + IFD - 4..8 + IFD].fill(0);
+    let root = std::env::temp_dir().join(format!("evb-combine-replaced-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let a = root.join("a.tiff");
+    let b = root.join("b.tiff");
+    fs::write(&a, &one).unwrap();
+    fs::write(&b, &two).unwrap();
+    let old_time = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    let new_time = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&a)
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+    let inputs = [
+        a.to_string_lossy().into_owned(),
+        b.to_string_lossy().into_owned(),
+    ];
+    let control = Control::default();
+    let notify = |_: Event| {};
+    let host = Context {
+        files: Files::new(&inputs, root.to_str().unwrap()),
+        control: &control,
+        notify: &notify,
+        workers: 2,
+        memory_mb: Some(2048),
+    };
+    let names = ["a.tiff".into(), "b.tiff".into()];
+    let plan = evb_pdf_image_combine::job::plan_images(&host, &names, 0, 2).unwrap();
+    // B was the last preflight source, so A's native handle is no longer pinned.
+    fs::rename(&a, root.join("old.tiff")).unwrap();
+    fs::write(&a, &two).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&a)
+        .unwrap()
+        .set_modified(new_time)
+        .unwrap();
+    assert_eq!(one.len(), two.len());
+    let mut output = Vec::new();
+    let error = evb_pdf_image_combine::job::write_images_planned(
+        &host,
+        &mut output,
+        &names,
+        0,
+        &plan,
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    drop(host);
+    fs::remove_dir_all(&root).unwrap();
+    let input: serde_json::Value =
+        serde_json::from_str(error.strip_prefix("EVB_COMBINE_INPUT\n").unwrap()).unwrap();
+    assert_eq!(input["input"], 0);
+    assert_eq!(input["name"], "a.tiff");
+    assert_eq!(input["page"], 1);
+    assert!(input["detail"]
+        .as_str()
+        .unwrap()
+        .contains("changed after metadata preflight"));
+    assert!(output.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn disk_full_io_errors_emit_structured_code_without_misclassifying_filenames() {
+    use evb_native_support::NativeError;
+
+    let storage_full = io::Error::from(io::ErrorKind::StorageFull);
+    assert!(matches!(
+        error_event(&storage_full, false, false),
+        Event::Error { ref code, .. } if code == "disk-full"
+    ));
+
+    let quota = io::Error::from(io::ErrorKind::QuotaExceeded);
+    assert!(matches!(
+        error_event(&quota, false, false),
+        Event::Error { ref code, .. } if code == "disk-full"
+    ));
+
+    // Wrapped NativeErrorCode::Io preserves disk-full when Host observed StorageFull/QuotaExceeded.
+    let wrapped_io = NativeError::new(NativeErrorCode::Io, "write failed");
+    assert!(matches!(
+        error_event(&wrapped_io, false, true),
+        Event::Error { ref code, .. } if code == "disk-full"
+    ));
+
+    // A filename containing "(os error 28)" or "(os error 112)" never becomes disk-full.
+    for os_err in [28, 112] {
+        let too_large = NativeError::new(
+            NativeErrorCode::TooLarge,
+            format!("Image is too large to combine: scan (os error {os_err}).png"),
+        );
+        assert!(matches!(
+            error_event(&too_large, false, true),
+            Event::Error { ref code, .. } if code == "too-large"
+        ));
+        let plain_io = NativeError::new(
+            NativeErrorCode::Io,
+            format!("cannot read scan (os error {os_err}).png"),
+        );
+        assert!(matches!(
+            error_event(&plain_io, false, false),
+            Event::Error { ref code, .. } if code == "io"
+        ));
+    }
 }

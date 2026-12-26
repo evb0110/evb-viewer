@@ -1,11 +1,31 @@
 //! I/O available to a document job. Inputs are immutable snapshots. All names
 //! passed to the scratch methods are relative to this job's private directory.
-use std::{
-    io::{self, Write},
-    sync::{atomic::AtomicBool, Arc},
-};
+use std::io::{self, Read, Seek, Write};
+use std::sync::{atomic::AtomicBool, Arc};
+
+/// An independently positioned immutable job input, owned by one worker.
+pub trait ReadSeek: Read + Seek {}
+impl<T: Read + Seek> ReadSeek for T {}
+
+/// One private, seekable encoded-page spill. Dropping it releases its storage.
+pub trait ReadWriteSeek: Read + Write + Seek {}
+impl<T: Read + Write + Seek> ReadWriteSeek for T {}
+
+/// Native source metadata recorded while the immutable job input is open.
+/// Hosts whose inputs are intrinsically immutable (e.g. browser Blobs) may omit it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InputStamp {
+    pub len: u64,
+    pub modified: Option<std::time::SystemTime>,
+    pub created: Option<std::time::SystemTime>,
+    pub identity: Option<(u64, u64)>,
+}
 
 pub trait Host {
+    fn input_stamp(&self, _index: usize) -> io::Result<Option<InputStamp>> {
+        Ok(None)
+    }
+
     fn input_len(&self, index: usize) -> io::Result<u64>;
     fn read_at(&self, index: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
     fn create(&self, name: &str) -> io::Result<Box<dyn Write + '_>>;
@@ -48,6 +68,16 @@ pub trait Host {
         self.progress_detail(completed, total, Some(phase), at.page)
     }
     fn workers(&self) -> usize;
+
+    /// Optional worker-owned reader. Hosts without this capability stay serial.
+    fn worker_reader(&self, _index: usize) -> io::Result<Option<Box<dyn ReadSeek + Send>>> {
+        Ok(None)
+    }
+
+    /// Optional private disk-backed page spill. No host object moves to a worker.
+    fn worker_spool(&self, _name: &str) -> io::Result<Option<Box<dyn ReadWriteSeek + Send>>> {
+        Ok(None)
+    }
 
     /// The flag that is set when the job is cancelled, for work that runs away
     /// from the thread of the host.

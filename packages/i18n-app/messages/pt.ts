@@ -1480,6 +1480,14 @@ export default {
         copyLogs: 'Copiar registos',
         logsCopied: 'Registos copiados',
         logsCopyFailed: 'Falha ao copiar os registos',
+        keptTitle: 'O resultado de OCR está pronto',
+        keptUncertain:
+            'Não é possível saber se o resultado foi aplicado. Continua disponível. O EVB Viewer verifica a cópia guardada antes de tentar novamente ou descartar o resultado.',
+        keptClosingTitle: 'Descartar o resultado de OCR para {name}?',
+        unresolvedClosingDescription:
+            'O EVB Viewer não conseguiu verificar se o OCR foi aplicado. Ao fechar, perde o resultado temporário do OCR. Os dados de recuperação não verificados ficam no disco.',
+        keptClosingDescription: 'Ao fechar, o resultado de OCR concluído é descartado.',
+        discardPending: 'Descartar o resultado',
     },
     djvu: {
         sourceTextOmitted: 'Não foi possível manter parte do texto de origem. Execute OCR para adicionar texto para pesquisa e cópia.',
@@ -2045,10 +2053,18 @@ export default {
             other: 'Não foi possível adicionar {count} ficheiros. Abra a aplicação e tente novamente.',
         }),
         discardPending: 'Descartar o resultado',
+        keptTitle: 'O PDF combinado está pronto',
+        keptClosingTitle: 'Descartar o PDF combinado?',
+        recoveredCopy: 'Ficou um PDF combinado na aplicação. Verifique se já guardou uma cópia.',
+        unverifiedCopy: 'O EVB Viewer não conseguiu remover a cópia de trabalho anterior. Esta poderá reaparecer ao reabrir a aplicação.',
+        keptClosingDescription: 'Ao fechar, o PDF combinado concluído é descartado.',
         leaveWhileRunning: 'Cancele a combinação ou aguarde que termine.',
         matchImagePageWidths: 'Igualar a largura das páginas de imagem',
         matchImagePageWidthsHint:
             'Cada imagem torna-se uma página com 210 mm de largura (largura A4). Nenhum píxel é alterado. As páginas PDF e DjVu mantêm o tamanho.',
+        remove: 'Remover',
+        passwordProtected: 'Este PDF está protegido com palavra-passe e não pode ser combinado.',
+        tryAgain: 'Tentar novamente',
     },
     viewerInvariants: {
         bugReportSaved: 'Relatório de erro guardado',
@@ -2761,6 +2777,12 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdfLifetime:
+                'O EVB Viewer só mantém este resultado enquanto a aplicação estiver aberta. Guarde-o ou tente novamente antes de fechar.',
+            finishedPdf:
+                'O PDF concluído ocupa {size}. Liberte espaço no disco onde o EVB Viewer guarda os dados ({path}) e tente novamente.',
+            finishedPdfWrite:
+                'O EVB Viewer não conseguiu guardar o PDF concluído. Verifique o espaço livre e as permissões de escrita em {path} e tente novamente.',
             appFull: 'O disco onde o EVB Viewer guarda os seus dados está cheio. Liberte espaço e tente novamente.',
             full: 'Não há espaço livre em disco nem quota suficiente para concluir esta operação. Liberte espaço e tente novamente.',
             temporaryFull: 'O disco para ficheiros temporários está cheio. Liberte espaço e tente novamente.',
@@ -3061,7 +3083,7 @@ export default {
             noteDraftRetained: 'O rascunho da nota é mantido. {reason}',
         },
         djvu: {
-            open: 'Falha na conversão de DjVu',
+            open: 'Não foi possível abrir este documento DjVu',
             convert: 'Falha na conversão',
         },
         workspace: {
@@ -3201,6 +3223,10 @@ export default {
         renderingTiff: 'A renderizar páginas TIFF…',
         combiningTiff: 'A combinar páginas TIFF…',
         loweredDpi: 'Páginas com resolução reduzida: {count} (a mais alta pedida: {requested} DPI, a mais baixa usada: {used} DPI)',
+        eightBitPages: plural({
+            one: '{count} página foi guardada com apenas 8 bits por cor: {pages}.',
+            other: '{count} páginas foram guardadas com apenas 8 bits por cor: {pages}.',
+        }),
         tiffSplit: 'Dividido em {count} ficheiros porque um ficheiro TIFF clássico não pode exceder 4 GiB',
         statusDocx: 'A exportar DOCX...',
         savingBeforeExport: 'A guardar antes de exportar…',
@@ -3314,6 +3340,9 @@ export default {
             one: '{count} processo',
             other: '{count} processos',
         }),
+        sectionYourJobs: 'As suas tarefas',
+        sectionMemoryAndProcessor: 'Memória e processador',
+        noJobsRunning: 'Não há tarefas em execução.',
         sectionTasks: 'Tarefas ativas',
         sectionCaches: 'Memória de páginas e gráficos',
         sectionComputer: 'Computador e modo',
@@ -3346,8 +3375,20 @@ export default {
         jobCombine: 'Combinar ficheiros',
         jobReading: 'A ler documento',
         jobSubtitle: 'Tarefa em segundo plano',
+        jobStop: 'Parar',
+        jobWaiting: 'A aguardar',
         jobQueued: 'Na fila',
         jobStopping: 'A parar…',
+        jobAlreadyFinished: 'Esta tarefa já terminou.',
+        jobPagesProgress: plural({
+            one: '{completed} de {count} página',
+            other: '{completed} de {count} páginas',
+        }),
+        jobFilesProgress: plural({
+            one: '{completed} de {count} ficheiro',
+            other: '{completed} de {count} ficheiros',
+        }),
+        jobOpenTab: 'Ir para o separador: {name}',
         jobProgress: 'Passo {completed} de {total} ({percent}%)',
         jobRunning: 'Em execução',
         assistantProgram: 'Assistente ({provider})',

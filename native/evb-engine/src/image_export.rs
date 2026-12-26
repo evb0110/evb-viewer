@@ -11,7 +11,7 @@ use evb_native_support::{
 };
 use jpeg_encoder::{ColorType, Encoder, PixelDensity, PixelDensityUnit};
 use serde::{Deserialize, Serialize};
-use std::io::Write;
+use std::{borrow::Cow, io::Write};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
 #[derive(Deserialize, Serialize)]
@@ -106,6 +106,10 @@ pub struct ExportReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     dpi_clamped: Option<ExportDpiLimit>,
+    // Pages saved with 8 bits per color although a picture on them has more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    eight_bit_pages: Option<Vec<u32>>,
 }
 
 impl ExportReport {
@@ -280,100 +284,268 @@ pub(super) fn export_encoded_batched<T: Send>(
             1
         };
     host.progress(0, total)?;
-    let mut output = std::io::BufWriter::new(host.create("output")?);
-    let mut report = ExportReport::default();
-    let persist_checkpoints = !options.is_print();
-    let budget_bytes = decoded_batch_budget(host.memory_mb());
-    let cancel = host.cancel_flag();
-    let cancelled = || {
-        cancel
-            .as_deref()
-            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
-    };
-    type WritePage<'a> = dyn FnMut(String, String, &[u8]) -> Result<()> + 'a;
-    let mut visit = |write: &mut WritePage<'_>| -> Result<()> {
-        run_ordered_batch(
-            pages.iter().copied().enumerate(),
-            max_workers,
-            budget_bytes,
-            |(index, page)| {
-                if cancelled() {
-                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
-                }
-                let name = format!("image-{page}");
-                let suffix = options.suffix(index, page, pages.len());
-                if let Some(bytes) = host.scratch(&name)? {
-                    return Ok(BatchStep::Ready((index, name, suffix, bytes)));
-                }
-                let (prepared, weight) = prepare_page(page)?;
-                Ok(BatchStep::Work {
-                    input: (index, page, name, suffix, prepared),
-                    weight,
-                })
-            },
-            |(index, page, name, suffix, prepared), _| {
-                if cancelled() {
-                    return Err(sendable(
-                        std::io::Error::from(std::io::ErrorKind::Interrupted).into(),
-                    ));
-                }
-                let bytes = encode_page(page, prepared).map_err(sendable)?;
-                Ok::<_, NativeError>((index, name, suffix, bytes))
-            },
-            |out| {
-                let (index, name, suffix, bytes, fresh) = match out {
-                    BatchOutput::Ready((index, name, suffix, bytes)) => {
-                        (index, name, suffix, bytes, false)
+    let result = (|| -> Result<ExportReport> {
+        let mut output = std::io::BufWriter::new(host.create("output")?);
+        let mut report = ExportReport::default();
+        let persist_checkpoints = !options.is_print();
+        let budget_bytes = decoded_batch_budget(host.memory_mb());
+        let cancel = host.cancel_flag();
+        let cancelled = || {
+            cancel
+                .as_deref()
+                .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        };
+        type WritePage<'a> = dyn FnMut(String, String, &[u8]) -> Result<()> + 'a;
+        let mut visit = |write: &mut WritePage<'_>| -> Result<()> {
+            run_ordered_batch(
+                pages.iter().copied().enumerate(),
+                max_workers,
+                budget_bytes,
+                |(index, page)| {
+                    if cancelled() {
+                        return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
                     }
-                    BatchOutput::Worked((index, name, suffix, bytes)) => {
-                        (index, name, suffix, bytes, true)
+                    let name = if !options.is_print()
+                        && matches!(
+                            options.format,
+                            ExportFormat::Png | ExportFormat::Tiff | ExportFormat::MultipageTiff
+                        ) {
+                        format!("image-exact-v1-{page}")
+                    } else {
+                        format!("image-{page}")
+                    };
+                    let suffix = options.suffix(index, page, pages.len());
+                    if let Some(bytes) = host.scratch(&name)? {
+                        return Ok(BatchStep::Ready((index, name, suffix, bytes)));
                     }
-                };
-                if fresh && persist_checkpoints {
-                    host.checkpoint(&name, &bytes)?;
+                    let (prepared, weight) = prepare_page(page)?;
+                    Ok(BatchStep::Work {
+                        input: (index, page, name, suffix, prepared),
+                        weight,
+                    })
+                },
+                |(index, page, name, suffix, prepared), _| {
+                    if cancelled() {
+                        return Err(sendable(
+                            std::io::Error::from(std::io::ErrorKind::Interrupted).into(),
+                        ));
+                    }
+                    let bytes = encode_page(page, prepared).map_err(sendable)?;
+                    Ok::<_, NativeError>((index, name, suffix, bytes))
+                },
+                |out| {
+                    let (index, name, suffix, bytes, fresh) = match out {
+                        BatchOutput::Ready((index, name, suffix, bytes)) => {
+                            (index, name, suffix, bytes, false)
+                        }
+                        BatchOutput::Worked((index, name, suffix, bytes)) => {
+                            (index, name, suffix, bytes, true)
+                        }
+                    };
+                    if fresh && persist_checkpoints {
+                        host.checkpoint(&name, &bytes)?;
+                    }
+                    write(name, suffix, &bytes)?;
+                    host.progress(index as u32 + 1, total)?;
+                    Ok(())
+                },
+            )
+            .map_err(|error| {
+                if cancelled() {
+                    std::io::Error::from(std::io::ErrorKind::Interrupted).into()
+                } else {
+                    error
                 }
-                write(name, suffix, &bytes)?;
-                host.progress(index as u32 + 1, total)?;
-                Ok(())
-            },
-        )
-        .map_err(|error| {
-            if cancelled() {
-                std::io::Error::from(std::io::ErrorKind::Interrupted).into()
-            } else {
-                error
+            })
+        };
+        match options.format {
+            ExportFormat::Zip => {
+                let mut zip = ZipWriter::new_stream(&mut output);
+                visit(&mut |_, suffix, bytes| {
+                    zip.start_file(
+                        format!("document-pages{suffix}.jpg"),
+                        SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+                    )?;
+                    zip.write_all(bytes)?;
+                    Ok(())
+                })?;
+                zip.finish()?;
             }
-        })
-    };
-    match options.format {
-        ExportFormat::Zip => {
-            let mut zip = ZipWriter::new_stream(&mut output);
-            visit(&mut |_, suffix, bytes| {
-                zip.start_file(
-                    format!("document-pages{suffix}.jpg"),
-                    SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
-                )?;
-                zip.write_all(bytes)?;
+            ExportFormat::MultipageTiff => {
+                let mut frames = Vec::with_capacity(pages.len());
+                visit(&mut |name, _, bytes| {
+                    frames.push(tiff::Frame::from_checkpoint(name, bytes)?);
+                    Ok(())
+                })?;
+                tiff::combine(host, options, &frames, &mut output, &mut report)?;
+            }
+            _ => visit(&mut |_, suffix, bytes| {
+                report.add(suffix, bytes.len() as u64);
+                output.write_all(bytes)?;
                 Ok(())
-            })?;
-            zip.finish()?;
+            })?,
         }
-        ExportFormat::MultipageTiff => {
-            let mut frames = Vec::with_capacity(pages.len());
-            visit(&mut |name, _, bytes| {
-                frames.push(tiff::Frame::from_checkpoint(name, bytes)?);
-                Ok(())
-            })?;
-            tiff::combine(host, options, &frames, &mut output, &mut report)?;
-        }
-        _ => visit(&mut |_, suffix, bytes| {
-            report.add(suffix, bytes.len() as u64);
-            output.write_all(bytes)?;
-            Ok(())
-        })?,
+        output.flush()?;
+        Ok(report)
+    })();
+    if result.is_err() {
+        // Drop the writer before removing so Windows can unlink the partial file too.
+        let _ = host.remove("output");
     }
-    output.flush()?;
-    Ok(report)
+    result
+}
+
+fn exact_png_output_bound(row_bytes: u64, height: u32) -> Option<u64> {
+    if row_bytes == 0 || row_bytes > 1024 * 1024 || height == 0 {
+        return None;
+    }
+    // One filter byte per row, zlib framing, default 4 KiB IDAT chunks.
+    let filtered = row_bytes.checked_add(1)?.checked_mul(u64::from(height))?;
+    let payload = filtered
+        .checked_add(filtered.div_ceil(16384).checked_mul(5)?)?
+        .checked_add(128)?;
+    payload
+        .checked_add(payload.div_ceil(4096).checked_mul(12)?)?
+        .checked_add(1024)
+}
+
+fn exact_png_ppm(dpi: f64) -> Option<u32> {
+    let value = (dpi / 0.0254).round();
+    (20.0..=f64::from(u32::MAX))
+        .contains(&value)
+        .then_some(value as u32)
+}
+
+struct ExactPngOutput<'a> {
+    bytes: &'a mut Vec<u8>,
+    limit: usize,
+}
+impl Write for ExactPngOutput<'_> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if data.len() > self.limit - self.bytes.len() {
+            return Err(std::io::Error::other(
+                "Exact PNG exceeds admitted output bound",
+            ));
+        }
+        self.bytes.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The samples of a scan from the top, `rows` rows at a time.
+fn exact_scan_chunks<'a, 'b>(
+    scan: &'a evb_pdf_page_ops::ExactScanRaster,
+    mut source: Option<&'a mut evb_pdf_page_ops::ExactScanRows<'b>>,
+    row_bytes: usize,
+    rows: usize,
+) -> impl Iterator<Item = Result<Cow<'a, [u8]>>> + use<'a, 'b> {
+    let height = scan.height as usize;
+    (0..height).step_by(rows).map(move |first| {
+        let end = (first + rows).min(height);
+        match &mut source {
+            Some(source) => {
+                let mut bytes = vec![0; (end - first) * row_bytes];
+                source.read_rows(&mut bytes)?;
+                Ok(Cow::Owned(bytes))
+            }
+            None => Ok(Cow::Borrowed(
+                &scan.data[first * row_bytes..end * row_bytes],
+            )),
+        }
+    })
+}
+
+/// Exact image export is a private path for a validated, physically upright
+/// opaque scan from the source paint owner. No render DPI or RGBA conversion.
+/// `rows` gives the samples of a scan too large to hold; `scan` then has no data.
+/// `lanes` is how many TIFF strips may be packed at once, and in how much memory.
+pub(super) fn encode_exact_scan(
+    options: &ExportOptions,
+    scan: &evb_pdf_page_ops::ExactScanRaster,
+    rows: Option<&mut evb_pdf_page_ops::ExactScanRows<'_>>,
+    lanes: (usize, u64),
+    mut cancel: impl FnMut() -> Result<()>,
+) -> Result<Vec<u8>> {
+    if options.is_print() || !matches!(options.source, ExportSource::Pdf) {
+        return Err("Exact scan encoding requires PDF picture export".into());
+    }
+    let (depth, color) = match (scan.bits_per_component, scan.components) {
+        (1, 1) => (png::BitDepth::One, png::ColorType::Grayscale),
+        (2, 1) => (png::BitDepth::Two, png::ColorType::Grayscale),
+        (4, 1) => (png::BitDepth::Four, png::ColorType::Grayscale),
+        (8, 1) => (png::BitDepth::Eight, png::ColorType::Grayscale),
+        (16, 1) => (png::BitDepth::Sixteen, png::ColorType::Grayscale),
+        (8, 3) => (png::BitDepth::Eight, png::ColorType::Rgb),
+        (16, 3) => (png::BitDepth::Sixteen, png::ColorType::Rgb),
+        _ => return Err("Unsupported exact scan sample layout".into()),
+    };
+    let row_bytes = usize::try_from(
+        (u64::from(scan.width) * u64::from(scan.bits_per_component) * u64::from(scan.components))
+            .div_ceil(8),
+    )?;
+    let pixels = u64::from(scan.width) * u64::from(scan.height);
+    if row_bytes == 0
+        || scan.height == 0
+        || (rows.is_none() && row_bytes.checked_mul(scan.height as usize) != Some(scan.data.len()))
+        || (scan.bits_per_component == 1
+            && (pixels > 512_000_000 || scan.data.len() > 64 * 1024 * 1024))
+    {
+        return Err("Invalid exact scan dimensions or data".into());
+    }
+    cancel()?;
+    match options.format {
+        ExportFormat::Png => {
+            let limit = usize::try_from(
+                exact_png_output_bound(u64::try_from(row_bytes)?, scan.height)
+                    .ok_or("Exact PNG output limits exceeded")?,
+            )?;
+            let mut output = Vec::new();
+            output.try_reserve_exact(limit)?;
+            let sink = ExactPngOutput {
+                bytes: &mut output,
+                limit,
+            };
+            let mut encoder = png::Encoder::new(sink, scan.width, scan.height);
+            // A density PNG cannot hold is left out; the samples stay exact.
+            encoder.set_pixel_dims(
+                exact_png_ppm(scan.dpi_x)
+                    .zip(exact_png_ppm(scan.dpi_y))
+                    .map(|(xppu, yppu)| png::PixelDimensions {
+                        xppu,
+                        yppu,
+                        unit: png::Unit::Meter,
+                    }),
+            );
+            encoder.set_color(color);
+            encoder.set_depth(depth);
+            encoder.set_filter(png::Filter::Up);
+            let mut writer = encoder.write_header()?;
+            let mut stream = writer.stream_writer()?;
+            // A row is the indivisible packed image unit; otherwise bound
+            // cancellation work to chunks of at most 1 MiB.
+            let chunk = (1024 * 1024 / row_bytes).max(1);
+            for bytes in exact_scan_chunks(scan, rows, row_bytes, chunk) {
+                cancel()?;
+                stream.write_all(&bytes?)?;
+            }
+            stream.finish()?;
+            writer.finish()?;
+            cancel()?;
+            Ok(output)
+        }
+        ExportFormat::Tiff | ExportFormat::MultipageTiff => tiff::encode_exact(
+            scan,
+            rows,
+            row_bytes,
+            options.format == ExportFormat::Tiff,
+            lanes,
+            cancel,
+        ),
+        _ => Err("Exact scan encoding requires PNG or TIFF".into()),
+    }
 }
 
 fn encode(options: &ExportOptions, size: RasterSize, mut rgba: Vec<u8>) -> Result<Vec<u8>> {

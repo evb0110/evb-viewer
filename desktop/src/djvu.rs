@@ -306,13 +306,11 @@ pub(crate) fn reopen(
     Ok((session, document))
 }
 
-/// The siblings `path`'s index names, none for a document of one file. A large index takes the
-/// engine as long as it takes: only `stopped` ends the wait, with `None`.
-pub fn components(
+fn inspect(
     path: &Path,
     revision: String,
     stopped: &dyn Fn() -> bool,
-) -> Result<Vec<ComponentGrant>, Option<Error>> {
+) -> Result<(u32, Vec<ComponentGrant>), Option<Error>> {
     let mut session = Session::open(path.to_owned(), revision)?;
     let wait = |session: &mut Session| loop {
         if stopped() {
@@ -331,7 +329,7 @@ pub fn components(
         )));
     };
     if document.doc_type != "indirect" {
-        return Ok(Vec::new());
+        return Ok((document.page_count, Vec::new()));
     }
     session.read_djvu(0, json!({"op": "doc-info"}))?;
     let Reply::Data {
@@ -340,7 +338,30 @@ pub fn components(
     else {
         return Err(Some(Error::new("protocol", "expected DjVu doc-info")));
     };
-    Ok(grants(path, component_names(&data)?)?)
+    Ok((document.page_count, grants(path, component_names(&data)?)?))
+}
+
+/// The siblings `path`'s index names, none for a document of one file. A large index takes the
+/// engine as long as it takes: only `stopped` ends the wait, with `None`.
+pub fn components(
+    path: &Path,
+    revision: String,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Vec<ComponentGrant>, Option<Error>> {
+    inspect(path, revision, stopped).map(|(_, grants)| grants)
+}
+
+/// Validates a DjVu file through the engine and returns its page count. `None` once `stopped`.
+pub fn probe(
+    path: &Path,
+    revision: String,
+    stopped: &dyn Fn() -> bool,
+) -> Result<u32, Option<Error>> {
+    let (pages, _) = inspect(path, revision, stopped)?;
+    if pages == 0 {
+        return Err(Some(Error::new("no-pages", "This DjVu has no pages")));
+    }
+    Ok(pages)
 }
 
 #[cfg(test)]

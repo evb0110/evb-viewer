@@ -103,6 +103,10 @@ impl Confirmations {
             && changes.jobs.iter().all(|job| self.jobs.contains(job))
     }
 
+    pub fn covers_job(&self, job: &Job) -> bool {
+        self.jobs.contains(job)
+    }
+
     pub fn covers_document(&self, key: u64, generation: u64) -> bool {
         self.documents.get(&key) == Some(&generation)
     }

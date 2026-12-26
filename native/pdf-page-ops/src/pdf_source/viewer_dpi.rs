@@ -10,7 +10,8 @@ use super::{PageRead, ViewerSourceSession};
 use crate::page_sizes::FULL_PAGE_EDGE_FRACTION;
 use crate::pdf_source::{open_append_base_index, ByteSource, Reader, XrefIndex};
 use crate::scan_cleanup_pdf::{
-    inspect_page_for_source_dpi, placement_bounds, SourceDpiPageInspection, SourceDpiRasterUse,
+    inspect_page_for_source_dpi, jpx_is_deep, placement_bounds, SourceDpiPageInspection,
+    SourceDpiRasterUse,
 };
 use crate::types::Result;
 use crate::PdfRect;
@@ -192,9 +193,11 @@ fn inspect_dpi<S: ByteSource>(
     page_number: u32,
 ) -> Result<Option<Option<u64>>> {
     Ok(inspect_rasters(session, page_number)?
+        .filter(|inspected| inspected.raster_inventory_complete)
         .map(|inspected| resolve_page_source_dpi(&inspected.raster_uses, inspected.user_unit)))
 }
 
+/// The pictures the page paints; the inventory may be incomplete.
 fn inspect_rasters<S: ByteSource>(
     session: &mut ViewerSourceSession<S>,
     page_number: u32,
@@ -202,21 +205,17 @@ fn inspect_rasters<S: ByteSource>(
     let inspected = session
         .page(page_number, PageRead::SourceDpi)
         .and_then(|(pdf, page_id)| inspect_page_for_source_dpi(&pdf, page_id));
-    let inspected = match inspected {
-        Ok(inspected) => inspected,
+    match inspected {
+        Ok(inspected) => Ok(Some(inspected)),
         Err(error)
             if error
                 .downcast_ref::<NativeError>()
                 .is_some_and(|native| native.code == NativeErrorCode::TooLarge) =>
         {
-            return Ok(None);
+            Ok(None)
         }
-        Err(error) => return Err(error),
-    };
-    if !inspected.raster_inventory_complete {
-        return Ok(None);
+        Err(error) => Err(error),
     }
-    Ok(Some(inspected))
 }
 
 /// Page coverage facts for picture export. Only definite mixed evidence may
@@ -306,13 +305,53 @@ fn export_dpi_evidence(inspected: &SourceDpiPageInspection, view: PdfRect) -> Ex
     }
 }
 
-pub fn page_export_dpi<S: ByteSource>(
+/// What picture export must know about the pictures of one page.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExportPagePictures {
+    /// `None` when not every picture of the page could be measured.
+    pub dpi: Option<ExportPageDpi>,
+    /// A visible picture holds more than 8 bits per color, so drawing the page loses some.
+    pub deep_color: bool,
+}
+
+pub fn page_export_pictures<S: ByteSource>(
     session: &mut ViewerSourceSession<S>,
     page_number: u32,
     view: PdfRect,
-) -> Result<Option<ExportPageDpi>> {
-    Ok(inspect_rasters(session, page_number)?
-        .map(|inspected| export_dpi_evidence(&inspected, view)))
+) -> Result<ExportPagePictures> {
+    let Some(inspected) = inspect_rasters(session, page_number)? else {
+        return Ok(ExportPagePictures::default());
+    };
+    let visible = |image: &&SourceDpiRasterUse| {
+        image.kind == "image"
+            && !image.in_soft_mask_group
+            && placement_bounds(image.placement).is_none_or(|bounds| {
+                bounds.x1 < view.x2
+                    && bounds.x2 > view.x1
+                    && bounds.y1 < view.y2
+                    && bounds.y2 > view.y1
+            })
+    };
+    let mut deep_color = false;
+    let mut streams = Vec::new();
+    for image in inspected.raster_uses.iter().filter(visible) {
+        match image.jpx {
+            Some(id) => streams.push(id),
+            None => deep_color |= image.bits_per_component > 8,
+        }
+    }
+    if !deep_color && !streams.is_empty() {
+        streams.sort_unstable();
+        streams.dedup();
+        let (pdf, _) = session.page(page_number, PageRead::SourceDpi)?;
+        deep_color = streams.into_iter().any(|id| jpx_is_deep(&pdf, id));
+    }
+    Ok(ExportPagePictures {
+        dpi: inspected
+            .raster_inventory_complete
+            .then(|| export_dpi_evidence(&inspected, view)),
+        deep_color,
+    })
 }
 
 /// At most what the pictures of a page take decoded, whatever size they are drawn
@@ -1194,6 +1233,8 @@ mod tests {
                 height_px: row["heightPx"].as_i64().expect("height"),
                 bits_per_component: row["bitsPerComponent"].as_i64().expect("bpc"),
                 placement: serde_json::from_value(row["placement"].clone()).expect("placement"),
+                in_soft_mask_group: false,
+                jpx: None,
             })
             .collect::<Vec<_>>();
         let user_unit = page["userUnit"].as_f64().expect("user unit");

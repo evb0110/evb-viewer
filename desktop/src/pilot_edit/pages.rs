@@ -217,9 +217,6 @@ fn preserve_page_error(op: &PageOp, error: Error) -> Error {
     {
         return error;
     }
-    if super::is_full_disk(&error.message) {
-        return Error::new("disk-full", error.message);
-    }
     failed(op, error)
 }
 
@@ -733,6 +730,8 @@ impl PageTicket {
                         }
                     })
                     .map_err(|error| match error {
+                        // Conversion has already classified the failing source and frame.
+                        Some(error) if super::combine::input_failure(&error).is_some() => error,
                         Some(error) => preserve_page_error(&op, error),
                         None => Error::new("cancelled", "Cancelled"),
                     })?;
@@ -1109,9 +1108,21 @@ mod tests {
         let enospc = std::io::Error::from_raw_os_error(28);
         #[cfg(windows)]
         let enospc = std::io::Error::from_raw_os_error(112);
+        let enospc_text = enospc.to_string();
         assert_eq!(
-            preserve_page_error(&op, Error::new("io", format!("write failed: {enospc}"))).code,
+            preserve_page_error(&op, Error::from(enospc)).code,
             "disk-full"
+        );
+        assert_eq!(
+            preserve_page_error(
+                &op,
+                Error::new(
+                    "too-large",
+                    format!("Image is too large to combine: Scan ({enospc_text}).png")
+                )
+            )
+            .code,
+            "insert"
         );
         assert_eq!(
             preserve_page_error(&op, Error::new("corrupt-xref", "bad pdf")).code,

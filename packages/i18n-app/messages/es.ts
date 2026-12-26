@@ -1474,6 +1474,14 @@ export default {
         copyLogs: 'Copiar registros',
         logsCopied: 'Registros copiados',
         logsCopyFailed: 'No se pudieron copiar los registros',
+        keptTitle: 'El resultado del OCR está listo',
+        keptUncertain:
+            'No se sabe si se aplicó el resultado. Sigue disponible. Antes de reintentar o descartar, EVB Viewer comprueba la copia guardada.',
+        keptClosingTitle: '¿Descartar el resultado del OCR para {name}?',
+        unresolvedClosingDescription:
+            'EVB Viewer no pudo comprobar si se aplicó el OCR. Al cerrar se pierde el resultado temporal del OCR. Los datos de recuperación sin verificar se conservan en el disco.',
+        keptClosingDescription: 'Al cerrar se descartará el resultado del OCR terminado.',
+        discardPending: 'Descartar el resultado',
     },
     djvu: {
         sourceTextOmitted:
@@ -2039,10 +2047,18 @@ export default {
             other: 'No se pudieron añadir {count} archivos. Abre la aplicación e inténtalo de nuevo.',
         }),
         discardPending: 'Descartar el resultado',
+        keptTitle: 'El PDF combinado está listo',
+        keptClosingTitle: '¿Descartar el PDF combinado?',
+        recoveredCopy: 'Quedó un PDF combinado en la aplicación. Comprueba si ya guardaste una copia.',
+        unverifiedCopy: 'EVB Viewer no pudo eliminar la copia de trabajo anterior. Puede aparecer al volver a abrir la aplicación.',
+        keptClosingDescription: 'Al cerrar se descartará el PDF combinado terminado.',
         leaveWhileRunning: 'Cancela la combinación o espera a que termine.',
         matchImagePageWidths: 'Igualar el ancho de las páginas de imagen',
         matchImagePageWidthsHint:
             'Cada imagen se convierte en una página de 210 mm de ancho (ancho A4). No se modifica ningún píxel. Las páginas PDF y DjVu conservan su tamaño.',
+        remove: 'Quitar',
+        passwordProtected: 'Este PDF está protegido con contraseña y no se puede combinar.',
+        tryAgain: 'Intentar de nuevo',
     },
     viewerInvariants: {
         bugReportSaved: 'Informe de error guardado',
@@ -2755,6 +2771,12 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdfLifetime:
+                'EVB Viewer conserva este resultado solo mientras la aplicación está abierta. Guárdalo o vuelve a intentarlo antes de cerrar.',
+            finishedPdf:
+                'El PDF terminado ocupa {size}. Libere espacio en el disco donde EVB Viewer guarda sus datos ({path}) y vuelva a intentarlo.',
+            finishedPdfWrite:
+                'EVB Viewer no pudo guardar el PDF terminado. Compruebe el espacio libre y los permisos de escritura en {path} y vuelva a intentarlo.',
             appFull: 'El disco donde EVB Viewer guarda sus datos está lleno. Libera espacio e inténtalo de nuevo.',
             full: 'No hay suficiente espacio libre en el disco ni cuota para completar esta operación. Libera espacio e inténtalo de nuevo.',
             temporaryFull: 'El disco para archivos temporales está lleno. Libera espacio e inténtalo de nuevo.',
@@ -3054,7 +3076,7 @@ export default {
             noteDraftRetained: 'Se conserva el borrador de la nota. {reason}',
         },
         djvu: {
-            open: 'La conversión de DjVu falló',
+            open: 'El documento DjVu no se pudo abrir',
             convert: 'La conversión falló',
         },
         workspace: {
@@ -3195,6 +3217,10 @@ export default {
         renderingTiff: 'Renderizando páginas TIFF…',
         combiningTiff: 'Combinando páginas TIFF…',
         loweredDpi: 'Páginas con resolución reducida: {count} (la más alta solicitada: {requested} DPI, la más baja usada: {used} DPI)',
+        eightBitPages: plural({
+            one: '{count} página se ha guardado con solo 8 bits por color: {pages}.',
+            other: '{count} páginas se han guardado con solo 8 bits por color: {pages}.',
+        }),
         tiffSplit: 'Dividido en {count} archivos porque un archivo TIFF clásico no puede superar 4 GiB',
         statusDocx: 'Exportando DOCX...',
         savingBeforeExport: 'Guardando antes de exportar…',
@@ -3308,6 +3334,9 @@ export default {
             one: '{count} proceso',
             other: '{count} procesos',
         }),
+        sectionYourJobs: 'Tus tareas',
+        sectionMemoryAndProcessor: 'Memoria y procesador',
+        noJobsRunning: 'No hay tareas en curso.',
         sectionTasks: 'Tareas activas',
         sectionCaches: 'Memoria de páginas y gráficos',
         sectionComputer: 'Equipo y modo',
@@ -3340,8 +3369,20 @@ export default {
         jobCombine: 'Combinar archivos',
         jobReading: 'Leyendo documento',
         jobSubtitle: 'Tarea en segundo plano',
+        jobStop: 'Detener',
+        jobWaiting: 'En espera',
         jobQueued: 'En cola',
         jobStopping: 'Deteniendo…',
+        jobAlreadyFinished: 'Esta tarea ya terminó.',
+        jobPagesProgress: plural({
+            one: '{completed} de {count} página',
+            other: '{completed} de {count} páginas',
+        }),
+        jobFilesProgress: plural({
+            one: '{completed} de {count} archivo',
+            other: '{completed} de {count} archivos',
+        }),
+        jobOpenTab: 'Ir a la pestaña: {name}',
         jobProgress: 'Paso {completed} de {total} ({percent} %)',
         jobRunning: 'En curso',
         assistantProgram: 'Asistente ({provider})',

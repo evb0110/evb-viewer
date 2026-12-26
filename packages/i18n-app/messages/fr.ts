@@ -1483,6 +1483,14 @@ export default {
         copyLogs: 'Copier les journaux',
         logsCopied: 'Journaux copiés',
         logsCopyFailed: 'Échec de la copie des journaux',
+        keptTitle: 'Le résultat OCR est prêt',
+        keptUncertain:
+            'Impossible de savoir si le résultat a été appliqué. Il reste disponible. EVB Viewer vérifie la copie enregistrée avant de réessayer ou d’abandonner.',
+        keptClosingTitle: 'Abandonner le résultat OCR pour {name} ?',
+        unresolvedClosingDescription:
+            'EVB Viewer n’a pas pu vérifier si l’OCR a été appliquée. Fermer supprime le résultat temporaire de l’OCR. Les données de récupération non vérifiées restent sur le disque.',
+        keptClosingDescription: 'La fermeture abandonne le résultat OCR terminé.',
+        discardPending: 'Abandonner le résultat',
     },
     djvu: {
         sourceTextOmitted:
@@ -2054,10 +2062,19 @@ export default {
             other: '{count} fichiers n’ont pas pu être ajoutés. Ouvrez l’application et réessayez.',
         }),
         discardPending: 'Abandonner le résultat',
+        keptTitle: 'Le PDF fusionné est prêt',
+        keptClosingTitle: 'Abandonner le PDF fusionné ?',
+        recoveredCopy: 'Un PDF fusionné est resté dans l’application. Vérifiez si vous en avez déjà enregistré une copie.',
+        unverifiedCopy:
+            'EVB Viewer n’a pas pu supprimer la copie de travail précédente. Elle peut réapparaître à la prochaine ouverture de l’application.',
+        keptClosingDescription: 'La fermeture abandonne le PDF fusionné terminé.',
         leaveWhileRunning: 'Annulez la combinaison ou attendez qu’elle se termine.',
         matchImagePageWidths: 'Donner la même largeur aux pages d’images',
         matchImagePageWidthsHint:
             'Chaque image devient une page de 210 mm de large (largeur A4). Aucun pixel n’est modifié. Les pages PDF et DjVu conservent leur taille.',
+        remove: 'Retirer',
+        passwordProtected: 'Ce PDF est protégé par un mot de passe et ne peut pas être combiné.',
+        tryAgain: 'Réessayer',
     },
     viewerInvariants: {
         bugReportSaved: 'Rapport de bogue enregistré',
@@ -2777,6 +2794,12 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdfLifetime:
+                'EVB Viewer ne conserve ce résultat que tant que l’application est ouverte. Enregistrez-le ou réessayez avant de fermer.',
+            finishedPdf:
+                'Le PDF terminé fait {size}. Libérez de l’espace sur le disque où EVB Viewer stocke ses données ({path}), puis réessayez.',
+            finishedPdfWrite:
+                'EVB Viewer n’a pas pu enregistrer le PDF terminé. Vérifiez l’espace libre et les droits d’écriture dans {path}, puis réessayez.',
             appFull: 'Le disque où EVB Viewer stocke ses données est plein. Libérez de l’espace et réessayez.',
             full: 'Espace disque ou quota insuffisant pour terminer cette opération. Libérez de l’espace et réessayez.',
             temporaryFull: 'Le disque des fichiers temporaires est plein. Libérez de l’espace et réessayez.',
@@ -3082,7 +3105,7 @@ export default {
             noteDraftRetained: 'Votre brouillon de note est conservé. {reason}',
         },
         djvu: {
-            open: 'Échec de la conversion DjVu',
+            open: 'Le document DjVu n’a pas pu être ouvert',
             convert: 'Échec de la conversion',
         },
         workspace: {
@@ -3228,6 +3251,10 @@ export default {
         renderingTiff: 'Rendu des pages TIFF…',
         combiningTiff: 'Assemblage des pages TIFF…',
         loweredDpi: 'Pages à résolution réduite : {count} (la plus haute demandée : {requested} DPI, la plus basse utilisée : {used} DPI)',
+        eightBitPages: plural({
+            one: '{count} page a été enregistrée avec seulement 8 bits par couleur : {pages}.',
+            other: '{count} pages ont été enregistrées avec seulement 8 bits par couleur : {pages}.',
+        }),
         tiffSplit: 'Réparti en {count} fichiers, car un fichier TIFF classique est limité à 4 Gio',
         statusDocx: 'Export du DOCX...',
         savingBeforeExport: 'Enregistrement avant l’export…',
@@ -3341,6 +3368,9 @@ export default {
             one: '{count} processus',
             other: '{count} processus',
         }),
+        sectionYourJobs: 'Vos tâches',
+        sectionMemoryAndProcessor: 'Mémoire et processeur',
+        noJobsRunning: 'Aucune tâche n’est en cours.',
         sectionTasks: 'Tâches actives',
         sectionCaches: 'Mémoire des pages et graphique',
         sectionComputer: 'Ordinateur et mode',
@@ -3373,8 +3403,20 @@ export default {
         jobCombine: 'Combinaison de fichiers',
         jobReading: 'Lecture du document',
         jobSubtitle: 'Tâche en arrière-plan',
+        jobStop: 'Arrêter',
+        jobWaiting: 'En attente',
         jobQueued: 'En attente',
         jobStopping: 'Arrêt…',
+        jobAlreadyFinished: 'Cette tâche est déjà terminée.',
+        jobPagesProgress: plural({
+            one: '{completed} page sur {count}',
+            other: '{completed} pages sur {count}',
+        }),
+        jobFilesProgress: plural({
+            one: '{completed} fichier sur {count}',
+            other: '{completed} fichiers sur {count}',
+        }),
+        jobOpenTab: 'Aller à l’onglet : {name}',
         jobProgress: 'Étape {completed} sur {total} ({percent} %)',
         jobRunning: 'En cours',
         assistantProgram: 'Assistant ({provider})',

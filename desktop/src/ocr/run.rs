@@ -168,7 +168,7 @@ pub struct Request {
 #[derive(Clone, Default)]
 pub struct Handle {
     cancel: Cancel,
-    job: jobs::Stop,
+    pub(super) job: jobs::Stop,
 }
 
 impl Handle {
@@ -305,9 +305,13 @@ fn engine_run(
     supervisor: &Supervisor,
     handle: &Handle,
     spec: Spec,
+    user_job: Option<jobs::UserJobKind>,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<(Option<jobs::Output>, Value), Option<engine::Error>> {
-    supervisor.run(spec, &handle.job, progress)
+    match user_job {
+        Some(kind) => supervisor.run_user(spec, kind, &handle.job, progress),
+        None => supervisor.run(spec, &handle.job, progress),
+    }
 }
 
 fn recognize(
@@ -333,13 +337,15 @@ fn recognize(
             inputs: vec![input.clone()],
             resumable: false,
         },
+        None,
         &mut |_, _| {},
     );
     let report = match preflight {
         Ok((_, report)) => report,
         Err(_) if handle.cancelled() => return Finish::Cancelled,
-        Err(Some(error)) if crate::pilot_edit::is_full_disk(&error.message) => {
-            return failed("disk-full", engine_outline(Some(error)));
+        Err(Some(error)) if matches!(error.code.as_str(), "disk-full" | "temporary-disk-full") => {
+            let code = error.code.clone();
+            return failed(&code, engine_outline(Some(error)));
         }
         Err(error) => return failed("start", engine_outline(error)),
     };
@@ -425,6 +431,7 @@ fn recognize(
             inputs,
             resumable: true,
         },
+        Some(jobs::UserJobKind::Ocr),
         &mut |completed, total| {
             let total = if total > 0 { total } else { requested };
             events(Event::Phase(Phase::Processing {
@@ -436,8 +443,9 @@ fn recognize(
     let (output, report) = match run {
         Ok(result) => result,
         Err(_) if handle.cancelled() => return Finish::Cancelled,
-        Err(Some(error)) if crate::pilot_edit::is_full_disk(&error.message) => {
-            return failed("disk-full", engine_outline(Some(error)));
+        Err(Some(error)) if matches!(error.code.as_str(), "disk-full" | "temporary-disk-full") => {
+            let code = error.code.clone();
+            return failed(&code, engine_outline(Some(error)));
         }
         Err(error) => return failed("engine", engine_outline(error)),
     };

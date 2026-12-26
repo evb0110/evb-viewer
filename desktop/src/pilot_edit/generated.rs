@@ -14,6 +14,6 @@ impl PilotEdit {
             .store
             .clone()
             .ok_or_else(|| Error::new("store", "There is no document store"))?;
-        Self::generated_in(&store, name, bytes)
+        Self::generated_in(&store, name, bytes, None)
     }
 }

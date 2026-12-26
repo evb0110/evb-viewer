@@ -1436,6 +1436,14 @@ impl PilotEdit {
         Self::with_opened(source, store, opened)
     }
 
+    /// Root folder of the session store backing this document, when present.
+    pub fn store_root(&self) -> Option<PathBuf> {
+        self.document
+            .store
+            .as_ref()
+            .map(|store| store.root().to_path_buf())
+    }
+
     fn with_opened(source: PathBuf, store: Option<Store>, opened: Option<File>) -> Self {
         Self {
             source,
@@ -4052,9 +4060,9 @@ fn write(
 /// Only the system's own refusal proves a full disk. Less room than the `needed` bytes is a hint beside
 /// the real error.
 fn name_full_disk(mut error: Error, folder: &Path, needed: u64) -> Error {
-    if is_full_disk(&error.message) {
+    if crate::shell::catalog::disk_full_key(&error).is_some() {
         // The child process did not say which file failed.
-        return Error::new("disk-full", error.message);
+        return error;
     }
     if store::installed::available_space(folder).is_ok_and(|free| free < needed) {
         error.message = format!(
@@ -4079,21 +4087,6 @@ pub(crate) fn scratch_error(error: std::io::Error) -> Error {
     } else {
         error.into()
     }
-}
-
-/// The engine is another process: of its I/O error only the text comes back, which ends with the number
-/// the system gave.
-pub(crate) fn is_full_disk(message: &str) -> bool {
-    use std::io::{Error, ErrorKind::*};
-    message
-        .rsplit_once("(os error ")
-        .and_then(|(_, number)| number.split_once(')')?.0.parse().ok())
-        .is_some_and(|number| {
-            matches!(
-                Error::from_raw_os_error(number).kind(),
-                StorageFull | QuotaExceeded
-            )
-        })
 }
 
 /// Whether Undo brought this picture back after a Save had deleted it.
@@ -4459,8 +4452,24 @@ pub(crate) fn store_error(error: StoreError) -> Error {
         StoreError::Uncertain(reason) => {
             Error::new("store", reason).with_reason(crate::engine::UserReason::ChangeUncertain)
         }
+        StoreError::Io(error) => Error::new("store-io", error),
         other => Error::new("store", other),
     }
+}
+
+/// Whether `error` is an app-store storage refusal (full disk, I/O error at revision copy,
+/// file sync or manifest write, or uncertain manifest) where a finished validated PDF should
+/// stay with its feature owner for retry instead of being dropped.
+pub(crate) fn is_storage_refusal(error: &Error) -> bool {
+    error.code == "app-disk-full"
+        || error.code == "store-io"
+        || matches!(
+            error.user_reason,
+            Some(
+                crate::engine::UserReason::AppDiskFull(_)
+                    | crate::engine::UserReason::ChangeUncertain
+            )
+        )
 }
 
 // Find each deletion by durable /NM on the actual latest copy; an annotation without a usable /NM by the

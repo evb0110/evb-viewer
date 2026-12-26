@@ -1478,6 +1478,14 @@ export default {
         copyLogs: 'Logboeken kopiëren',
         logsCopied: 'Logboeken gekopieerd',
         logsCopyFailed: 'Logboeken kopiëren mislukt',
+        keptTitle: 'Het OCR-resultaat is klaar',
+        keptUncertain:
+            'Het is onduidelijk of het resultaat is toegepast. Het blijft beschikbaar. EVB Viewer controleert eerst de opgeslagen kopie als u het opnieuw probeert of het resultaat verwerpt.',
+        keptClosingTitle: 'OCR-resultaat voor {name} verwijderen?',
+        unresolvedClosingDescription:
+            'EVB Viewer kon niet controleren of OCR is toegepast. Bij het sluiten gaat het tijdelijke OCR-resultaat verloren. Niet-geverifieerde herstelgegevens blijven op de schijf staan.',
+        keptClosingDescription: 'Door te sluiten wordt het voltooide OCR-resultaat verwijderd.',
+        discardPending: 'Resultaat verwijderen',
     },
     djvu: {
         sourceTextOmitted:
@@ -2048,10 +2056,18 @@ export default {
             other: '{count} bestanden konden niet worden toegevoegd. Open de app en probeer het opnieuw.',
         }),
         discardPending: 'Resultaat verwijderen',
+        keptTitle: 'De samengevoegde PDF is klaar',
+        keptClosingTitle: 'Samengevoegde PDF verwijderen?',
+        recoveredCopy: 'Er is een samengevoegde pdf in de app achtergebleven. Controleer of u al een kopie hebt opgeslagen.',
+        unverifiedCopy: 'EVB Viewer kon de eerdere werkkopie niet verwijderen. Deze kan weer verschijnen wanneer u de app opnieuw opent.',
+        keptClosingDescription: 'Door te sluiten wordt de voltooide samengevoegde PDF verwijderd.',
         leaveWhileRunning: 'Annuleer het samenvoegen of wacht tot het klaar is.',
         matchImagePageWidths: 'Afbeeldingspagina’s even breed maken',
         matchImagePageWidthsHint:
             'Elke afbeelding wordt een pagina van 210 mm breed (A4-breedte). Er worden geen pixels gewijzigd. PDF- en DjVu-pagina’s behouden hun formaat.',
+        remove: 'Verwijderen',
+        passwordProtected: 'Deze pdf is beveiligd met een wachtwoord en kan niet worden samengevoegd.',
+        tryAgain: 'Opnieuw proberen',
     },
     viewerInvariants: {
         bugReportSaved: 'Foutrapport opgeslagen',
@@ -2764,6 +2780,12 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdfLifetime:
+                'EVB Viewer bewaart dit resultaat alleen zolang de app open is. Sla het op of probeer het opnieuw voordat u de app sluit.',
+            finishedPdf:
+                'De voltooide pdf is {size} groot. Maak ruimte vrij op de schijf waar EVB Viewer gegevens opslaat ({path}) en probeer het opnieuw.',
+            finishedPdfWrite:
+                'EVB Viewer kon de voltooide pdf niet opslaan. Controleer de vrije ruimte en de schrijfrechten voor {path} en probeer het opnieuw.',
             appFull: 'De schijf waarop EVB Viewer zijn gegevens opslaat is vol. Maak ruimte vrij en probeer het opnieuw.',
             full: 'Onvoldoende vrije schijfruimte of quotum om deze bewerking te voltooien. Maak ruimte vrij en probeer het opnieuw.',
             temporaryFull: 'De schijf voor tijdelijke bestanden is vol. Maak ruimte vrij en probeer het opnieuw.',
@@ -3069,7 +3091,7 @@ export default {
             noteDraftRetained: 'Uw notitieconcept blijft bewaard. {reason}',
         },
         djvu: {
-            open: 'DjVu-conversie mislukt',
+            open: 'Het DjVu-document kan niet worden geopend',
             convert: 'Conversie mislukt',
         },
         workspace: {
@@ -3211,6 +3233,10 @@ export default {
         renderingTiff: 'TIFF-pagina’s renderen…',
         combiningTiff: 'TIFF-pagina’s samenvoegen…',
         loweredDpi: 'Pagina’s met lagere resolutie: {count} (hoogste gevraagde: {requested} DPI, laagste gebruikte: {used} DPI)',
+        eightBitPages: plural({
+            one: '{count} pagina is opgeslagen met slechts 8 bits per kleur: {pages}.',
+            other: '{count} pagina’s zijn opgeslagen met slechts 8 bits per kleur: {pages}.',
+        }),
         tiffSplit: 'Gesplitst in {count} bestanden, omdat een klassiek TIFF-bestand maximaal 4 GiB groot kan zijn',
         statusDocx: 'DOCX exporteren...',
         savingBeforeExport: 'Opslaan vóór export…',
@@ -3323,6 +3349,9 @@ export default {
             one: '{count} proces',
             other: '{count} processen',
         }),
+        sectionYourJobs: 'Uw taken',
+        sectionMemoryAndProcessor: 'Geheugen en processor',
+        noJobsRunning: 'Er worden geen taken uitgevoerd.',
         sectionTasks: 'Actieve taken',
         sectionCaches: 'Paginageheugen en grafisch geheugen',
         sectionComputer: 'Computer en modus',
@@ -3354,9 +3383,21 @@ export default {
         jobExport: 'Exporteren',
         jobCombine: 'Bestanden samenvoegen',
         jobReading: 'Document lezen',
+        jobStop: 'Stoppen',
+        jobWaiting: 'Wachten',
+        jobPagesProgress: plural({
+            one: '{completed} van {count} pagina',
+            other: '{completed} van {count} pagina’s',
+        }),
+        jobFilesProgress: plural({
+            one: '{completed} van {count} bestand',
+            other: '{completed} van {count} bestanden',
+        }),
+        jobOpenTab: 'Ga naar tabblad: {name}',
         jobSubtitle: 'Achtergrondtaak',
         jobQueued: 'In wachtrij',
         jobStopping: 'Stoppen…',
+        jobAlreadyFinished: 'Deze taak is al voltooid.',
         jobProgress: 'Stap {completed} van {total} ({percent}%)',
         jobRunning: 'Actief',
         assistantProgram: 'Assistent ({provider})',

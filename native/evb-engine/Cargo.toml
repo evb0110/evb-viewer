@@ -43,6 +43,7 @@ rayon.workspace = true
 jni = { version = "0.21.1", default-features = false }
 
 [dev-dependencies]
+tiff = "0.11.3"
 evb-pdf-page-ops = { version = "0.1.0", path = "../pdf-page-ops", features = ["bindings"] }
 evb-scan-job = { version = "0.1.0", path = "../scan-job", features = ["bindings"] }
 ts-rs = { version = "12.0.1", features = ["no-serde-warnings"] }

@@ -558,3 +558,190 @@ fn a_djvu_conversion_nobody_resumes_writes_the_same_pdf_and_no_checkpoints() {
         assert!(once == kept, "{strategy}");
     }
 }
+
+/// Two small uncompressed classic TIFF frames, each with its own IFD and strip.
+fn combine_two_frame_tiff(break_second_strip: bool) -> Vec<u8> {
+    const ENTRIES: usize = 9;
+    const IFD_SIZE: usize = 2 + ENTRIES * 12 + 4;
+    const FRAME_SIZE: usize = IFD_SIZE + 2;
+    let mut bytes = b"II*\0".to_vec();
+    bytes.extend_from_slice(&8u32.to_le_bytes());
+    for frame in 0..2usize {
+        let ifd = 8 + FRAME_SIZE * frame;
+        assert_eq!(bytes.len(), ifd);
+        let strip = if break_second_strip && frame == 1 {
+            u32::MAX - 1
+        } else {
+            (ifd + IFD_SIZE) as u32
+        };
+        bytes.extend_from_slice(&(ENTRIES as u16).to_le_bytes());
+        for (tag, kind, value) in [
+            (256u16, 4u16, 1u32), // ImageWidth
+            (257, 4, 1),          // ImageLength
+            (258, 3, 8),          // BitsPerSample
+            (259, 3, 1),          // Compression: none
+            (262, 3, 1),          // BlackIsZero
+            (273, 4, strip),      // StripOffsets
+            (277, 3, 1),          // SamplesPerPixel
+            (278, 4, 1),          // RowsPerStrip
+            (279, 4, 1),          // StripByteCounts
+        ] {
+            bytes.extend_from_slice(&tag.to_le_bytes());
+            bytes.extend_from_slice(&kind.to_le_bytes());
+            bytes.extend_from_slice(&1u32.to_le_bytes());
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        let next = if frame == 0 {
+            (ifd + FRAME_SIZE) as u32
+        } else {
+            0
+        };
+        bytes.extend_from_slice(&next.to_le_bytes());
+        bytes.extend_from_slice(&[if frame == 0 { 49 } else { 145 }, 0]);
+    }
+    bytes
+}
+
+fn combine_progress_test_root(name: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("evb-tiff-combine-{name}-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    path
+}
+
+fn combine_tiff_request(source: &Path, scratch: &Path) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "inputs": [source],
+        "scratch": scratch,
+        "cores": 4,
+        "memoryMb": 2048,
+        "job": { "kind": "images-to-pdf", "options": { "names": ["book.tiff"] } }
+    }))
+    .unwrap()
+}
+
+#[test]
+fn combine_tiff_cancel_between_frames_does_not_publish_output() {
+    let root = combine_progress_test_root("cancel");
+    let source = root.join("book.tiff");
+    let scratch = root.join("scratch");
+    fs::write(&source, combine_two_frame_tiff(false)).unwrap();
+    let token = Control::default();
+    let progress = RefCell::new(Vec::new());
+    let event = serde_json::to_value(run_with_progress(
+        &combine_tiff_request(&source, &scratch),
+        &token,
+        &|event| {
+            let page = serde_json::to_value(event).unwrap()["page"].as_u64();
+            progress.borrow_mut().push(page);
+            if page == Some(1) {
+                token.cancel();
+            }
+        },
+    ))
+    .unwrap();
+    let published = fs::read_dir(&scratch)
+        .unwrap()
+        .any(|entry| entry.unwrap().path().join("output").exists());
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(event["type"], "error", "{event}");
+    assert_eq!(event["code"], "cancelled", "{event}");
+    assert_eq!(progress.into_inner(), [None, None, Some(1)]);
+    assert!(!published);
+}
+
+#[test]
+fn combine_tiff_broken_second_frame_is_explicit_and_unpublished() {
+    let root = combine_progress_test_root("broken");
+    let source = root.join("book.tiff");
+    let scratch = root.join("scratch");
+    fs::write(&source, combine_two_frame_tiff(true)).unwrap();
+    let event = serde_json::to_value(run(
+        &combine_tiff_request(&source, &scratch),
+        &Control::default(),
+        &|_, _| {},
+    ))
+    .unwrap();
+    let published = fs::read_dir(&scratch)
+        .unwrap()
+        .any(|entry| entry.unwrap().path().join("output").exists());
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(event["type"], "error", "{event}");
+    let message = event["message"].as_str().unwrap();
+    let input: Value = serde_json::from_str(
+        message
+            .strip_prefix("EVB_COMBINE_INPUT\n")
+            .expect("typed source attribution"),
+    )
+    .unwrap();
+    assert_eq!(input["input"], 0);
+    assert_eq!(input["name"], "book.tiff");
+    assert_eq!(input["page"], 2);
+    assert!(!published);
+}
+
+#[test]
+fn combine_tiff_mixed_progress_is_stable_and_output_is_complete() {
+    let root = combine_progress_test_root("mixed");
+    let source = root.join("book.tiff");
+    let scratch = root.join("scratch");
+    fs::write(&source, combine_two_frame_tiff(false)).unwrap();
+    let progress = RefCell::new(Vec::new());
+    let event = serde_json::to_value(run(
+        &combine_tiff_request(&source, &scratch),
+        &Control::default(),
+        &|d, t| progress.borrow_mut().push((d, t)),
+    ))
+    .unwrap();
+    assert_eq!(event["type"], "result", "{event}");
+    let original = scratch.join(event["result"]["output"].as_str().unwrap());
+    let pdf = root.join("part.pdf");
+    fs::copy(original, &pdf).unwrap();
+    let image = root.join("other.pgm");
+    fs::write(&image, b"P5\n1 1\n255\nZ").unwrap();
+    let request = json!({
+        "inputs": [&pdf, &source, &image],
+        "scratch": &scratch,
+        "cores": 4,
+        "memoryMb": 2048,
+        "job": {"kind":"images-to-pdf","options":{"names":["part.pdf","book.tiff","other.pgm"]}}
+    });
+    let mixed_progress = RefCell::new(Vec::new());
+    let mixed = serde_json::to_value(run(
+        &serde_json::to_vec(&request).unwrap(),
+        &Control::default(),
+        &|d, t| mixed_progress.borrow_mut().push((d, t)),
+    ))
+    .unwrap();
+    let spills = fs::read_dir(&scratch)
+        .unwrap()
+        .flat_map(|entry| fs::read_dir(entry.unwrap().path()).unwrap())
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .is_ok_and(|entry| entry.file_name().to_string_lossy().starts_with("tiff-"))
+        })
+        .count();
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(event["result"]["report"]["pageCount"], 2);
+    assert_eq!(
+        progress.into_inner(),
+        [(0, 1), (0, 1), (0, 1), (0, 1), (1, 1)]
+    );
+    assert_eq!(mixed["type"], "result", "{mixed}");
+    assert_eq!(mixed["result"]["report"]["pageCount"], 5);
+    assert_eq!(
+        mixed_progress.into_inner(),
+        // The page counts, the PDF, the TIFF's two pages and its end, the picture, writing.
+        [
+            (0, 3),
+            (0, 3),
+            (1, 3),
+            (1, 3),
+            (1, 3),
+            (2, 3),
+            (3, 3),
+            (3, 3)
+        ]
+    );
+    assert_eq!(spills, 0);
+}

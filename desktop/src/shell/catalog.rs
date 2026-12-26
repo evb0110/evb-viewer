@@ -43,7 +43,6 @@ pub(crate) fn disk_full_key(error: &crate::engine::Error) -> Option<&'static str
             Some("errors.disk.temporaryFull")
         }
         (_, "disk-full") => Some("errors.disk.full"),
-        _ if crate::pilot_edit::is_full_disk(&error.message) => Some("errors.disk.full"),
         _ => None,
     }
 }
@@ -58,6 +57,7 @@ pub(crate) enum NoticeText {
     FileName(&'static str, String),
     /// A page operation that failed, with the word that the document is as it was.
     Unchanged(&'static str),
+    UnchangedInput(&'static str, String, Option<u32>),
     /// A Save that failed, with the word that the reader's edits are still open.
     EditsOpen(&'static str),
     Picture {
@@ -80,6 +80,7 @@ impl NoticeText {
             | Self::Path(key, _)
             | Self::FileName(key, _)
             | Self::Unchanged(key)
+            | Self::UnchangedInput(key, ..)
             | Self::EditsOpen(key)
             | Self::Picture { key, .. } => key,
         }
@@ -107,6 +108,11 @@ impl NoticeText {
                 "{}. {}",
                 strings.text(key).trim_end_matches('.'),
                 strings.text("errors.pageOps.unchanged")
+            ),
+            Self::UnchangedInput(key, name, page) => format!(
+                "{} {}",
+                strings.file_page(name, *page),
+                Self::Unchanged(key).render(strings)
             ),
             Self::EditsOpen(key) => {
                 format!(
@@ -300,9 +306,33 @@ impl Strings {
             })
     }
 
+    /// A file name stays separate from the page number even in right-to-left text.
+    pub(crate) fn file_page(&self, file: &str, page: Option<u32>) -> String {
+        let mut label = format!("\u{2068}{}\u{2069}", crate::bounded_json::shown(file));
+        if let Some(page) = page {
+            let number = self
+                .text("searchResults.page")
+                .replace("{page}", &self.format_uint(u64::from(page)));
+            label.push_str(&format!(" ({number})"));
+        }
+        label
+    }
+
     /// The locale's decimal separator (`.` in English, `,` in German/Russian/etc.).
     pub fn decimal_separator(&self) -> &'static str {
         self.number_format().decimal
+    }
+
+    /// Report the size of the finished PDF, not a guarantee of the space needed for adoption.
+    pub(crate) fn finished_pdf(&self, folder: &std::path::Path, bytes: Option<u64>) -> String {
+        let message = match bytes.filter(|&len| len > 0) {
+            Some(len) => self
+                .text("errors.disk.finishedPdf")
+                .replace("{size}", &self.format_bytes(len)),
+            None => self.text("errors.disk.finishedPdfWrite").to_owned(),
+        };
+        let hint = message.replace("{path}", &folder.display().to_string());
+        format!("{hint} {}", self.text("errors.disk.finishedPdfLifetime"))
     }
 
     /// What to do when the latest edits of `file` have no recovery copy.
@@ -645,6 +675,22 @@ mod tests {
                 for (key, entry) in strings.entries.iter() {
                     assert!(!entry.to_string().contains("{app}"), "{code} {key}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn finished_pdf_notice_explains_its_lifetime_in_every_language() {
+        for (index, (code, _)) in LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            let limit = strings.text("errors.disk.finishedPdfLifetime");
+            assert!(
+                !limit.is_empty() && limit != "errors.disk.finishedPdfLifetime",
+                "{code}"
+            );
+            for bytes in [None, Some(8192)] {
+                let notice = strings.finished_pdf(std::path::Path::new("store"), bytes);
+                assert!(notice.contains(limit), "{code}: {notice}");
             }
         }
     }

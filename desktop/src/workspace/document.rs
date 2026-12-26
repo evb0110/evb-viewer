@@ -445,6 +445,7 @@ impl SharedDocument {
             || self.paging
             || self.correcting
             || self.ocr.active()
+            || self.ocr.has_kept()
             || self.scan.detecting.is_some()
             || self.scan.run.is_some()
     }
@@ -458,13 +459,17 @@ impl SharedDocument {
             kind,
             run,
         };
-        let ocr = (self.ocr.active() && !self.ocr.stopping).then(|| {
+        let ocr = if self.ocr.active() && !self.ocr.stopping && !self.ocr.checking_discard() {
             let pages = match self.ocr.status {
                 Status::Running(Phase::Processing { done, total }) => Some((done, total)),
                 _ => None,
             };
-            (job(JobKind::Ocr, self.ocr.generation), pages)
-        });
+            Some((job(JobKind::Ocr, self.ocr.generation), pages))
+        } else {
+            self.ocr
+                .pending_job()
+                .map(|id| (job(JobKind::Ocr, id), None))
+        };
         let cleanup = match self.scan.run.as_ref().filter(|run| !run.stop.stopped()) {
             Some(run) => Some((
                 job(JobKind::Cleanup, run.serial),
@@ -773,6 +778,11 @@ impl SharedDocument {
             self.scan.stop_all();
             self.search.clear();
             self.flush_scan_preferences_sync(cx);
+            if self.ocr.checking_discard() {
+                self.ocr.abandon_check();
+                session::forget(cx.entity_id(), cx);
+                return;
+            }
         }
         // An OCR result being committed settles like a Save: its directory stays for the next start.
         if self.views > 0 || self.saving || self.paging || self.ocr.applying() || self.correcting {
@@ -815,7 +825,7 @@ impl SharedDocument {
     /// Retires explicitly discarded unsaved edits right before an irrevocable
     /// update restart so the reopened tab comes back clean from disk.
     pub fn discard_for_restart(&mut self, cx: &mut Context<Self>) {
-        if self.leaves_waiting() {
+        if self.ocr.checking_discard() || self.leaves_waiting() {
             return;
         }
         self.cancel_import(cx);

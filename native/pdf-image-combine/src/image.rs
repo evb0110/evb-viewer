@@ -18,9 +18,10 @@ use evb_native_support::bounded_io::read_open_file_bounded;
 #[cfg(test)]
 use evb_native_support::{NativeError, NativeErrorCode};
 use evb_raster_io::{
-    decode_png, decode_png_composited_rgb, decode_png_gray, read_png_metadata,
-    read_png_passthrough_or_metadata, CompressedPng, DecodeLimits, PassthroughLimits, PngColorType,
-    PngDensity, PngMetadata, PngPassthroughOrMetadata, RasterError,
+    decode_png, decode_png_composited_rgb, decode_png_gray,
+    read_png_combine_passthrough_or_metadata, read_png_metadata, read_png_passthrough_or_metadata,
+    CompressedPng, DecodeLimits, PassthroughLimits, PngColorType, PngDensity, PngMetadata,
+    PngPassthroughOrMetadata, RasterError,
 };
 
 use crate::{
@@ -47,6 +48,25 @@ const JPEG_GUARDRAIL_PPI_CAP: f64 = 300.0;
 const JPEG_GUARDRAIL_GRAYSCALE_BPP: f64 = 1.5;
 const JPEG_GUARDRAIL_COLOR_BPP: f64 = 2.25;
 const MAX_PNG_ICC_PROFILE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Peak source bytes + old/new IDAT capacity during growth, with bounded ICC
+/// and decoder buffers. The streaming validator does not allocate a raster.
+pub(crate) fn large_packed_png_reservation(len: u64) -> u64 {
+    len.saturating_mul(4)
+        .saturating_add((MAX_PNG_ICC_PROFILE_BYTES as u64) * 2 + 2 * 1024 * 1024)
+}
+
+pub(crate) fn preflight_large_packed_png<R: Read>(reader: R, max_pixels: u64) -> Result<bool> {
+    evb_raster_io::preflight_combine_bilevel_png(
+        reader,
+        PassthroughLimits {
+            max_pixels,
+            max_dimension: u32::MAX,
+            max_icc_profile_bytes: MAX_PNG_ICC_PROFILE_BYTES,
+        },
+    )
+    .map_err(png_error)
+}
 #[cfg(not(target_family = "wasm"))]
 const MAX_WEBP_ICC_PROFILE_BYTES: usize = 16 * 1024 * 1024;
 /// Fixed heap scratch for `gif::Decoder` (`weezl` LZW tables + `BufReader`).
@@ -1004,7 +1024,24 @@ pub(crate) fn read_oriented_png_page(
     max_pixels: u64,
     default_dpi: Option<u32>,
 ) -> Result<(ImagePage, u16)> {
-    match read_png_passthrough_or_metadata(
+    read_oriented_png_page_impl(bytes, max_pixels, default_dpi, false)
+}
+
+pub(crate) fn read_combine_png_page(
+    bytes: &[u8],
+    max_pixels: u64,
+    default_dpi: Option<u32>,
+) -> Result<(ImagePage, u16)> {
+    read_oriented_png_page_impl(bytes, max_pixels, default_dpi, true)
+}
+
+// The serialized reservation covers compressed source and direct IDAT only.
+// Refuse if a changed input would require decoded pixel normalization.
+pub(crate) fn read_large_packed_png_page(
+    bytes: &[u8],
+    max_pixels: u64,
+) -> Result<(ImagePage, u16)> {
+    let parsed = read_png_combine_passthrough_or_metadata(
         bytes,
         PassthroughLimits {
             max_pixels,
@@ -1012,11 +1049,40 @@ pub(crate) fn read_oriented_png_page(
             max_icc_profile_bytes: MAX_PNG_ICC_PROFILE_BYTES,
         },
     )
-    .map_err(png_error)?
-    {
+    .map_err(png_error)?;
+    let PngPassthroughOrMetadata::Passthrough(png) = parsed else {
+        return Err(too_large_error(
+            "Packed PNG requires pixel normalization".to_owned(),
+        ));
+    };
+    if png.bit_depth != 1 || png.color_type != PngColorType::Gray8 {
+        return Err("Packed PNG input changed after metadata preflight".into());
+    }
+    let rotation = png_exif_rotation(png.exif_metadata.as_deref());
+    Ok((png_flate_page(png, None, true), rotation))
+}
+
+fn read_oriented_png_page_impl(
+    bytes: &[u8],
+    max_pixels: u64,
+    default_dpi: Option<u32>,
+    preserve_native: bool,
+) -> Result<(ImagePage, u16)> {
+    let limits = PassthroughLimits {
+        max_pixels,
+        max_dimension: u32::MAX,
+        max_icc_profile_bytes: MAX_PNG_ICC_PROFILE_BYTES,
+    };
+    let parsed = if preserve_native {
+        read_png_combine_passthrough_or_metadata(bytes, limits)
+    } else {
+        read_png_passthrough_or_metadata(bytes, limits)
+    }
+    .map_err(png_error)?;
+    match parsed {
         PngPassthroughOrMetadata::Passthrough(png) => {
             let rotation = png_exif_rotation(png.exif_metadata.as_deref());
-            Ok((png_flate_page(png, default_dpi), rotation))
+            Ok((png_flate_page(png, default_dpi, preserve_native), rotation))
         }
         PngPassthroughOrMetadata::Metadata(metadata) => {
             let rotation = png_exif_rotation(metadata.exif_metadata.as_deref());
@@ -1025,9 +1091,9 @@ pub(crate) fn read_oriented_png_page(
                     metadata.color_type,
                     PngColorType::Indexed | PngColorType::GrayAlpha8 | PngColorType::Rgba8
                 ) {
-                png_composited_flate_page(bytes, metadata, max_pixels, default_dpi)
+                png_composited_flate_page(bytes, metadata, max_pixels, default_dpi, preserve_native)
             } else {
-                png_normalized_flate_page(bytes, metadata, max_pixels, default_dpi)
+                png_normalized_flate_page(bytes, metadata, max_pixels, default_dpi, preserve_native)
             }?;
             Ok((page, rotation))
         }
@@ -1051,7 +1117,41 @@ fn png_dpi(density: Option<PngDensity>, default_dpi: Option<u32>) -> (u32, u32) 
         .unwrap_or((DEFAULT_DPI, DEFAULT_DPI))
 }
 
-fn png_flate_page(png: CompressedPng, default_dpi: Option<u32>) -> ImagePage {
+fn png_payload(
+    data: Vec<u8>,
+    decode_params: String,
+    bits_per_component: u8,
+    density_ppm: Option<(u32, u32)>,
+    dpi_x: u32,
+    dpi_y: u32,
+    preserve_native: bool,
+) -> ImagePayload {
+    if preserve_native
+        && (bits_per_component != 8
+            || density_ppm.is_some_and(|(x, y)| {
+                !crate::pdf::png_axis_is_integer_dpi(dpi_x, x)
+                    || !crate::pdf::png_axis_is_integer_dpi(dpi_y, y)
+            }))
+    {
+        ImagePayload::PngFlate {
+            data,
+            decode_params,
+            bits_per_component,
+            density_ppm,
+        }
+    } else {
+        ImagePayload::RawFlate {
+            data,
+            decode_params,
+        }
+    }
+}
+
+fn png_flate_page(
+    png: CompressedPng,
+    default_dpi: Option<u32>,
+    preserve_native: bool,
+) -> ImagePage {
     let (colors, color_space) = match png.color_type {
         PngColorType::Gray8 => (1, "DeviceGray"),
         PngColorType::Rgb8 => (3, "DeviceRGB"),
@@ -1062,8 +1162,8 @@ fn png_flate_page(png: CompressedPng, default_dpi: Option<u32>) -> ImagePage {
     };
 
     let decode_params = format!(
-        "<< /Predictor 15 /Colors {colors} /BitsPerComponent 8 /Columns {} >>",
-        png.width
+        "<< /Predictor 15 /Colors {colors} /BitsPerComponent {} /Columns {} >>",
+        png.bit_depth, png.width
     );
 
     let (dpi_x, dpi_y) = png_dpi(png.density, default_dpi);
@@ -1074,10 +1174,15 @@ fn png_flate_page(png: CompressedPng, default_dpi: Option<u32>) -> ImagePage {
         dpi_y,
         color_space,
         icc_profile: png.icc_profile,
-        payload: ImagePayload::RawFlate {
-            data: png.idat,
+        payload: png_payload(
+            png.idat,
             decode_params,
-        },
+            png.bit_depth,
+            png.density_ppm,
+            dpi_x,
+            dpi_y,
+            preserve_native,
+        ),
     }
 }
 
@@ -1086,6 +1191,7 @@ fn png_composited_flate_page(
     png: PngMetadata,
     max_pixels: u64,
     default_dpi: Option<u32>,
+    preserve_native: bool,
 ) -> Result<ImagePage> {
     let decoded = decode_png_composited_rgb(
         bytes,
@@ -1114,13 +1220,18 @@ fn png_composited_flate_page(
         dpi_y,
         color_space: if gray { "DeviceGray" } else { "DeviceRGB" },
         icc_profile: png.icc_profile,
-        payload: ImagePayload::RawFlate {
-            data: compressed,
-            decode_params: format!(
+        payload: png_payload(
+            compressed,
+            format!(
                 "<< /Predictor 12 /Colors {colors} /BitsPerComponent 8 /Columns {} >>",
                 png.width
             ),
-        },
+            8,
+            png.density_ppm,
+            dpi_x,
+            dpi_y,
+            preserve_native,
+        ),
     })
 }
 
@@ -1129,6 +1240,7 @@ fn png_normalized_flate_page(
     png: PngMetadata,
     max_pixels: u64,
     default_dpi: Option<u32>,
+    preserve_native: bool,
 ) -> Result<ImagePage> {
     let limits = DecodeLimits {
         max_pixels,
@@ -1152,13 +1264,18 @@ fn png_normalized_flate_page(
         dpi_y,
         color_space,
         icc_profile: png.icc_profile,
-        payload: ImagePayload::RawFlate {
-            data: compressed,
-            decode_params: format!(
+        payload: png_payload(
+            compressed,
+            format!(
                 "<< /Predictor 12 /Colors {colors} /BitsPerComponent 8 /Columns {} >>",
                 png.width
             ),
-        },
+            8,
+            png.density_ppm,
+            dpi_x,
+            dpi_y,
+            preserve_native,
+        ),
     })
 }
 
@@ -1272,6 +1389,7 @@ pub(crate) fn icc_profile_matches_channels(profile: &[u8], channels: usize) -> b
     match profile.get(16..20) {
         Some(b"GRAY") => channels == 1,
         Some(b"RGB ") => channels == 3,
+        Some(b"CMYK") => channels == 4,
         _ => false,
     }
 }
@@ -2228,7 +2346,10 @@ mod tests {
                 assert!(decode_params.contains("/Colors 1"));
                 assert!(decode_params.contains("/Columns 2"));
             }
-            ImagePayload::Jpeg { .. } | ImagePayload::Jpx { .. } | ImagePayload::Bilevel { .. } => {
+            ImagePayload::Jpeg { .. }
+            | ImagePayload::Jpx { .. }
+            | ImagePayload::Bilevel { .. }
+            | ImagePayload::PngFlate { .. } => {
                 panic!("expected flate payload")
             }
         }
@@ -2421,7 +2542,10 @@ mod tests {
             ImagePayload::RawFlate { decode_params, .. } => {
                 assert!(decode_params.contains("/Colors 3"));
             }
-            ImagePayload::Jpeg { .. } | ImagePayload::Jpx { .. } | ImagePayload::Bilevel { .. } => {
+            ImagePayload::Jpeg { .. }
+            | ImagePayload::Jpx { .. }
+            | ImagePayload::Bilevel { .. }
+            | ImagePayload::PngFlate { .. } => {
                 panic!("expected flate payload")
             }
         }
@@ -2451,7 +2575,8 @@ mod tests {
             }
             ImagePayload::RawFlate { .. }
             | ImagePayload::Jpx { .. }
-            | ImagePayload::Bilevel { .. } => {
+            | ImagePayload::Bilevel { .. }
+            | ImagePayload::PngFlate { .. } => {
                 panic!("expected jpeg payload")
             }
         }
@@ -2487,7 +2612,8 @@ mod tests {
             }
             ImagePayload::RawFlate { .. }
             | ImagePayload::Jpx { .. }
-            | ImagePayload::Bilevel { .. } => {
+            | ImagePayload::Bilevel { .. }
+            | ImagePayload::PngFlate { .. } => {
                 panic!("expected jpeg payload")
             }
         }

@@ -68,7 +68,7 @@ printDpi?: number, maxPartBytes?: number, components?: Array<string>, };
 
 export type ExportPageSize = { widthPts: number, heightPts: number, };
 
-export type ExportReport = { files: Array<ExportFile>, pageSizes?: Array<ExportPageSize>, dpiClamped?: ExportDpiLimit, };
+export type ExportReport = { files: Array<ExportFile>, pageSizes?: Array<ExportPageSize>, dpiClamped?: ExportDpiLimit, eightBitPages?: Array<number>, };
 
 export type ExportSource = "pdf" | "djvu" | { "rgba": Array<RasterSize> };
 

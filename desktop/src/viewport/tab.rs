@@ -361,6 +361,8 @@ pub enum TabEvent {
         document: Entity<SharedDocument>,
         losses: Vec<FileLoss>,
     },
+    /// A kept Combine result saved directly via Save As lost content from its inputs.
+    CombineLost(Vec<FileLoss>),
     /// A committed Insert converted a DjVu whose text was not kept in full.
     InsertLost(Vec<FileLoss>),
     /// Another view of this tab's document opens beside it, at `view`'s place.
@@ -767,6 +769,7 @@ impl Viewer {
                     || doc.paging
                     || doc.correcting
                     || doc.ocr.active()
+                    || doc.ocr.has_kept()
                     || doc.scan.detecting.is_some()
                     || doc.scan.run.is_some()
             })
@@ -1852,6 +1855,7 @@ impl Viewer {
     /// Release after confirming every discard in the close request. A
     /// transfer uses release() instead and retains this tab's draft.
     pub fn close_confirmed(&mut self, cx: &mut Context<Self>) {
+        self.retire_kept_combine(cx);
         self.remember(cx);
         // The last view also confirmed discarding the current review draft. PDF Save cannot write it.
         let discard = self.unsaved(cx)
@@ -3514,7 +3518,7 @@ pub(super) mod tests {
         let name = dir.join("Combined.pdf");
         let revision = crate::engine::file_revision(&input).unwrap();
         let store = Store::open(&dir.join("store")).unwrap();
-        let mut edits = PilotEdit::generated_in(&store, name.clone(), &input).unwrap();
+        let mut edits = PilotEdit::generated_in(&store, name.clone(), &input, None).unwrap();
         edits.import(vec![], &revision).unwrap();
         let id = edits.directory_id().unwrap();
         let r1 = edits.working().unwrap().path.clone();

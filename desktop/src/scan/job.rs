@@ -615,13 +615,14 @@ pub fn detect(
         };
     }
     let settings = options.engine_settings();
-    let (output, report) = supervisor.run(
+    let (output, report) = supervisor.run_user(
         Spec {
             owner,
             job: json!({"kind": "scan-detect", "options": {"settings": settings}}),
             inputs: vec![basis.input.clone()],
             resumable: true,
         },
+        crate::jobs::UserJobKind::ScanCleanup,
         stop,
         progress,
     )?;
@@ -1163,13 +1164,14 @@ pub fn convert(
         Some(edits) => edits.apply(&input, stop).map_err(unless_stopped)?,
         None => (None, input),
     };
-    let (output, report) = supervisor.run_with_progress(
+    let (output, report) = supervisor.run_user_with_progress(
         Spec {
             owner,
             job: convert_job(options, records, pages),
             inputs: vec![input, records.path().to_path_buf()],
             resumable: true,
         },
+        crate::jobs::UserJobKind::ScanCleanup,
         stop,
         progress,
     )?;

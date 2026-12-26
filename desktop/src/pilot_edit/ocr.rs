@@ -11,7 +11,9 @@ use super::{Error, NoteDrafts, PilotEdit, ensure_directory, recovery, store_erro
 use crate::{
     engine,
     store::{
-        directory::{Change, DraftsAfter, Mutation, MutationResult, Source},
+        directory::{
+            Change, CheckedRewrite, DraftsAfter, Mutation, MutationResult, Reconciled, Source,
+        },
         lease::ReadLease,
     },
 };
@@ -31,6 +33,10 @@ pub struct OcrBasis {
     pub input: PathBuf,
     /// The working revision read, or none when the run read the file as opened.
     pub expected: Option<u64>,
+    /// A new store directory starts at zero, before any change of the bytes.
+    pub byte_revision: u64,
+    /// Whether the store directory had a protected original when the run started.
+    pub protected_original: bool,
     /// The file's revision when the run read it as opened.
     pub file_revision: Option<String>,
     /// Keeps the working revision's file while the run reads it.
@@ -50,24 +56,39 @@ impl PilotEdit {
     pub fn ocr_basis(&self) -> Result<OcrBasis, Error> {
         let slot = self.document.directory.lock().unwrap();
         let document = slot.as_ref();
-        if let Some(document) = document
-            && let Some(current) = document.state().current
-            && let Some(lease) = document.lease_current()
-        {
+        if let Some(document) = document {
+            let state = document.state();
+            if let Some(current) = state.current
+                && let Some(lease) = document.lease_current()
+            {
+                return Ok(OcrBasis {
+                    input: lease.path.clone(),
+                    expected: Some(current.id),
+                    byte_revision: state.byte_revision,
+                    protected_original: state.protected_original.is_some(),
+                    file_revision: None,
+                    lease: Some(lease),
+                });
+            }
+            let input = state
+                .destination
+                .map_or_else(|| self.source.clone(), PathBuf::from);
             return Ok(OcrBasis {
-                input: lease.path.clone(),
-                expected: Some(current.id),
-                file_revision: None,
-                lease: Some(lease),
+                file_revision: Some(engine::file_revision(&input)?),
+                input,
+                expected: None,
+                byte_revision: state.byte_revision,
+                protected_original: state.protected_original.is_some(),
+                lease: None,
             });
         }
-        let input = document
-            .and_then(|document| document.state().destination)
-            .map_or_else(|| self.source.clone(), PathBuf::from);
+        let input = self.source.clone();
         Ok(OcrBasis {
             file_revision: Some(engine::file_revision(&input)?),
             input,
             expected: None,
+            byte_revision: 0,
+            protected_original: false,
             lease: None,
         })
     }
@@ -76,6 +97,14 @@ impl PilotEdit {
     /// `adopt_ocr` asks the same of a copy, under the directory lock. Call it on a worker.
     pub fn ocr_holds(&self, basis: &OcrBasis) -> bool {
         let slot = self.document.directory.lock().unwrap();
+        if let Some(document) = slot.as_ref() {
+            let state = document.state();
+            if state.byte_revision != basis.byte_revision
+                || state.protected_original.is_some() != basis.protected_original
+            {
+                return false;
+            }
+        }
         let current = slot
             .as_ref()
             .and_then(|document| document.state().current)
@@ -84,6 +113,49 @@ impl PilotEdit {
             && basis.file_revision.as_ref().is_none_or(|read| {
                 engine::file_revision(&basis.input).is_ok_and(|now| now == *read)
             })
+    }
+
+    /// Comparing a lost rewrite is read-only. A closing window can abandon
+    /// this worker without waiting for it or letting it start a later change.
+    pub(crate) async fn check_ocr(&self, candidate: &Path) -> Result<CheckedRewrite, Error> {
+        let check = {
+            let slot = self.document.directory.lock().unwrap();
+            slot.as_ref()
+                .ok_or_else(super::changed)?
+                .check_rewrite(candidate)
+                .map_err(store_error)?
+        };
+        #[cfg(test)]
+        crate::store::drill::testing::wait_for_comparison().await;
+        check.read().map_err(store_error)
+    }
+
+    pub(crate) fn settle_ocr(
+        &self,
+        basis: &OcrBasis,
+        checked: CheckedRewrite,
+    ) -> Result<Option<Adopted>, Error> {
+        let mut slot = self.document.directory.lock().unwrap();
+        let directory = slot.as_mut().ok_or_else(super::changed)?;
+        let outcome = checked.settle(directory).map_err(store_error)?;
+        Ok(self.reconciled_ocr(directory, basis, outcome))
+    }
+
+    fn reconciled_ocr(
+        &self,
+        directory: &mut super::DocumentDirectory,
+        basis: &OcrBasis,
+        outcome: Reconciled,
+    ) -> Option<Adopted> {
+        match outcome {
+            Reconciled::NotApplied => None,
+            Reconciled::Applied(after) => {
+                let mut kept = self.history.file_revisions();
+                kept.extend([basis.revision(), after]);
+                self.document.keep_revisions(directory, kept);
+                Some(Adopted { after })
+            }
+        }
     }
 
     /// Commits `candidate` as the working revision. `revision` is the file revision the document's
@@ -111,6 +183,17 @@ impl PilotEdit {
                 _ => error,
             })?;
         let state = document.state();
+        if state.byte_revision != basis.byte_revision
+            || state.protected_original.is_some() != basis.protected_original
+        {
+            return Err(changed());
+        }
+        let outcome = document
+            .reconcile_uncertain(candidate)
+            .map_err(|error| store_error(error).with_reason(engine::UserReason::ChangeUncertain))?;
+        if let Some(adopted) = self.reconciled_ocr(document, basis, outcome) {
+            return Ok(adopted);
+        }
         // The run can have read the destination before its private copy became revision 1.
         let expected = state.current.as_ref().map(|current| current.id);
         if expected.unwrap_or(1) != basis.revision() {

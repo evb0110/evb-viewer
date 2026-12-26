@@ -733,10 +733,6 @@ fn classify_open_error(path: &Path, mut error: Error) -> Error {
     ) {
         return error;
     }
-    if crate::pilot_edit::is_full_disk(&error.message) {
-        error.code = "disk-full".into();
-        return error;
-    }
     if online::is_online_only_engine_error(path, &error.code, &error.message) {
         error.code = "online-only".into();
     }
@@ -897,7 +893,7 @@ fn pump(cx: &mut App) {
                     session::show_error_with_reason(
                         open_error_key(&error.code, Some(&path)),
                         Some(path),
-                        Some(format!("[{}] {}", error.code, error.message)),
+                        Some(error),
                         target,
                         external,
                         cx,
@@ -1873,9 +1869,16 @@ mod tests {
         let enospc = std::io::Error::from_raw_os_error(112);
         let full = classify_open_error(
             &path,
-            Error::new("io", format!("hydration failed: {enospc}")),
+            Error::new("disk-full", format!("hydration failed: {enospc}")),
         );
         assert_eq!(full.code, "disk-full");
+
+        // A filename containing "(os error 28)" / "(os error 112)" never triggers disk-full.
+        let named_io = classify_open_error(
+            &path,
+            Error::new("io", format!("could not open scan ({enospc}).pdf")),
+        );
+        assert_eq!(named_io.code, "io");
 
         let scratch_err = classify_open_error(
             &path,

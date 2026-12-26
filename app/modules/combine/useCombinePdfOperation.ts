@@ -11,6 +11,7 @@ import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { TTranslateFn } from '@i18n-app';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
+import { parseCombineInputFailure } from '@contracts/pdfCombineErrors';
 import { DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA } from '@contracts/documentOpenErrors';
 import { findSerializableErrorEnvelope } from '@contracts/serializableError';
 import { hasElectronAPI } from '@app/utils/platform';
@@ -102,13 +103,20 @@ export const useCombinePdfOperation = <
                     });
             }
             const envelope = expected && findSerializableErrorEnvelope(error.cause, DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA);
-            combineError.value = expected
+            const native =
+                error instanceof CombinePdfError ? findSerializableErrorEnvelope(error.cause, NATIVE_ERROR_ENVELOPE_SCHEMA) : null;
+            const input = native ? parseCombineInputFailure(native.message) : null;
+            const original = input ? snapshot[input.input]?.name : undefined;
+            const message = expected
                 ? envelope && envelope.code === 'browser-byte-limit' && envelope.maxBytes !== undefined
                     ? translate('errors.browser.documentTooLarge', { limitMiB: Math.round(envelope.maxBytes / (1024 * 1024)) })
                     : !hasElectronAPI() && findSerializableErrorEnvelope(error.cause, NATIVE_ERROR_ENVELOPE_SCHEMA)?.code === 'too-large'
                       ? translate('errors.browser.notEnoughMemory')
                       : translate('errors.file.invalid')
                 : translate(phase.value === 'opening' ? 'errors.file.open' : 'combinePdf.combineFailed');
+            combineError.value = original
+                ? `${message} ${original}${input?.page ? ` (${translate('searchResults.page', { page: input.page })})` : ''}`
+                : message;
         } finally {
             progress.value = null;
             abortController = null;

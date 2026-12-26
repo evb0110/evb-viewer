@@ -635,6 +635,49 @@ fn a_failed_image_conversion_at_launch_shows_one_window_with_no_document_to_rest
 }
 
 #[gpui::test]
+fn a_failed_image_open_names_the_file_and_page_without_showing_the_protocol(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (reporter, events) = combine_progress::reports(cx.executor());
+    cx.update(|cx| {
+        test_session(cx);
+        follow_image(
+            PathBuf::from("scan.tif"),
+            None,
+            false,
+            Stop::default(),
+            events,
+            cx,
+        );
+    });
+    let message = format!(
+        "EVB_COMBINE_INPUT\n{}",
+        json!({"input":0,"name":"scan.tif","page":12,"detail":"bad strip"})
+    );
+    reporter.done(Err(Some(Error::new("native-failure", message))));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let toasts = toasts_of(workspaces(cx)[0], cx).unwrap();
+        let host = toasts.read(cx);
+        let id = host
+            .ids()
+            .into_iter()
+            .find(|id| id.starts_with("open-failure-"))
+            .unwrap();
+        let toast = host.item_for_test(&id).unwrap();
+        let description = toast.description.as_deref().unwrap();
+        assert!(
+            description.contains("scan.tif\u{2069} (Page 12)"),
+            "{description}"
+        );
+        let details = toast.details.as_deref().unwrap();
+        assert!(details.contains("bad strip"));
+        assert!(!details.contains("EVB_COMBINE_INPUT"));
+        assert!(recent_files(cx).is_empty());
+    });
+}
+
+#[gpui::test]
 fn a_long_image_opened_at_launch_shows_its_pages_and_cancels(cx: &mut gpui::TestAppContext) {
     let (reporter, events) = combine_progress::reports(cx.executor());
     let stop = Stop::default();
@@ -776,7 +819,7 @@ fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppCo
     std::fs::write(&made, crate::whiteboard::build_blank_pdf(1)).unwrap();
     let store = Store::open(&root).unwrap();
     let name = PathBuf::from("scan.pdf");
-    let edits = PilotEdit::generated_in(&store, name.clone(), &made).unwrap();
+    let edits = PilotEdit::generated_in(&store, name.clone(), &made, None).unwrap();
     // A live reader answers from its own thread, which the test scheduler refuses.
     let _reader = cx.read(|cx| {
         let page = crate::layout::PageBox {
@@ -1368,7 +1411,8 @@ fn held_combined_pdf_keeps_its_name_save_as_and_close_prompt(cx: &mut gpui::Test
         let options = test_session(cx);
         let name = root.join("Combined.pdf");
         let edits =
-            PilotEdit::generated_in(&Store::open(&root).unwrap(), name.clone(), &output).unwrap();
+            PilotEdit::generated_in(&Store::open(&root).unwrap(), name.clone(), &output, None)
+                .unwrap();
         let shared = document::recovered(name, edits, Default::default(), cx);
         let working = shared.read(cx).view_path();
         std::fs::rename(&working, &held).unwrap();
@@ -3253,7 +3297,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     std::fs::write(&gen_source, b"%PDF-1.4\n").unwrap();
     let generated = cx.update(|cx| {
         let name = root.join("Combined.pdf");
-        let edits = PilotEdit::generated_in(&store, name.clone(), &gen_source).unwrap();
+        let edits = PilotEdit::generated_in(&store, name.clone(), &gen_source, None).unwrap();
         let doc = document::recovered(name, edits, Default::default(), cx);
         let working = doc.read(cx).view_path();
         let opened = cx.global::<Session>().readers.inert_pdf(working, page);
@@ -8449,6 +8493,27 @@ fn extracts_from_closed(cx: &mut App) -> (close::Job, crate::jobs::Stop) {
     };
     extraction_started(job, "closed.pdf".into(), stop.clone(), cx);
     (job, stop)
+}
+
+#[gpui::test]
+fn task_manager_stops_only_the_sampled_extraction_after_its_tab_closes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (root, _handle, mut view) = window_of("task-manager-extraction", &["other.pdf"], cx);
+    view.update(|_, cx| {
+        let (first, first_stop) = extracts_from_closed(cx);
+        let (second, second_stop) = extracts_from_closed(cx);
+        assert_eq!(first.document, second.document);
+        assert!(stop_extraction(first.run, cx));
+        assert!(first_stop.stopped());
+        assert!(!second_stop.stopped());
+        extraction_ended(first, cx);
+        assert!(!stop_extraction(first.run, cx));
+        assert!(!second_stop.stopped());
+        extraction_ended(second, cx);
+    });
+    view.run_until_parked();
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// The tab the pages came from is closed: any other view asks, once, and names their document.
@@ -14274,7 +14339,7 @@ fn crash_after_combine_before_first_checkpoint_restores_the_pdf_for_save_as() {
     let name = root.path().join("Combined.pdf");
     let bytes = crate::whiteboard::build_blank_pdf(3);
     std::fs::write(&output, &bytes).unwrap();
-    let directory = PilotEdit::generated_in(&store, name.clone(), &output)
+    let directory = PilotEdit::generated_in(&store, name.clone(), &output, None)
         .unwrap()
         .directory_id()
         .unwrap();
@@ -14579,7 +14644,7 @@ fn combined_suggestion_never_matches_a_disk_grant_and_save_as_establishes_the_de
     let outside_grant = Grant::acquire(outside.clone()).unwrap();
     let shared = cx.update(|cx| {
         test_session(cx);
-        let edits = PilotEdit::generated_in(&store, outside.clone(), &output).unwrap();
+        let edits = PilotEdit::generated_in(&store, outside.clone(), &output, None).unwrap();
         let shared = document::recovered(outside.clone(), edits, Default::default(), cx);
         // Opening the unrelated file through the same pathname must not join the generated document.
         assert!(!shared.read(cx).shows(&outside_grant));
@@ -14863,7 +14928,7 @@ fn suggested_combine_path_is_not_a_prepared_open_destination(cx: &mut gpui::Test
     std::fs::write(&generated, crate::whiteboard::build_blank_pdf(3)).unwrap();
     cx.update(|cx| {
         test_session(cx);
-        let edits = PilotEdit::generated_in(&store, outside.clone(), &generated).unwrap();
+        let edits = PilotEdit::generated_in(&store, outside.clone(), &generated, None).unwrap();
         let shared = document::recovered(outside.clone(), edits, Default::default(), cx);
         // This is the exact lookup called by Viewer::unlock before opening the PDF.
         assert!(document::find_prepared(&outside, cx).is_none());
@@ -14895,7 +14960,7 @@ fn two_same_name_generated_orphans_are_claimed_once_per_directory() {
         let output = root.path().join(format!("generated-{count}.pdf"));
         let bytes = crate::whiteboard::build_blank_pdf(count);
         std::fs::write(&output, &bytes).unwrap();
-        let id = PilotEdit::generated_in(&store, proposed.clone(), &output)
+        let id = PilotEdit::generated_in(&store, proposed.clone(), &output, None)
             .unwrap()
             .directory_id()
             .unwrap();

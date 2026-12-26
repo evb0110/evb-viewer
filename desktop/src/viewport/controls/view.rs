@@ -4145,14 +4145,18 @@ impl Viewer {
                             (title, description, rows)
                         } else if !changes.jobs.is_empty() {
                             let (title, description) = self.confirm_stop_copy(changes, cx);
-                            (
-                                title,
-                                description,
-                                vec![
-                                    text(cx, "tabs.keepJobRunning"),
-                                    text(cx, "tabs.closeAndStopJob"),
-                                ],
-                            )
+                            let labels = match changes.jobs.as_slice() {
+                                [job]
+                                    if job.kind == JobKind::Combine && self.combine_has_kept() =>
+                                {
+                                    ["common.cancel", "combinePdf.discardPending"]
+                                }
+                                [job] if job.kind == JobKind::Ocr && self.ocr_has_kept(cx) => {
+                                    ["common.cancel", "ocr.discardPending"]
+                                }
+                                _ => ["tabs.keepJobRunning", "tabs.closeAndStopJob"],
+                            };
+                            (title, description, labels.map(|key| text(cx, key)).to_vec())
                         } else if changes.review.is_some() {
                             (
                                 text(cx, "textReview.title"),
@@ -4259,11 +4263,30 @@ impl Viewer {
         cx: &App,
     ) -> (String, String) {
         let words = |kind| match kind {
+            JobKind::Ocr
+                if self.shared().is_some_and(|shared| {
+                    shared
+                        .read(cx)
+                        .ocr
+                        .pending
+                        .as_ref()
+                        .is_some_and(|p| p.discard != crate::ocr::session::Discard::NotAsked)
+                }) =>
+            {
+                ("ocr.keptClosingTitle", "ocr.unresolvedClosingDescription")
+            }
+            JobKind::Ocr if self.ocr_has_kept(cx) => {
+                ("ocr.keptClosingTitle", "ocr.keptClosingDescription")
+            }
             JobKind::Ocr => ("tabs.stopOcrTitle", "tabs.closeStopsOcr"),
             JobKind::Cleanup => ("tabs.stopCleanupTitle", "tabs.closeStopsCleanup"),
             JobKind::Export => ("tabs.stopExportTitle", "tabs.closeStopsExport"),
             JobKind::Print => ("tabs.stopPrintTitle", "tabs.closeStopsPrint"),
             JobKind::Optimize => ("tabs.stopOptimizeTitle", "tabs.closeStopsOptimize"),
+            JobKind::Combine if self.combine_has_kept() => (
+                "combinePdf.keptClosingTitle",
+                "combinePdf.keptClosingDescription",
+            ),
             JobKind::Combine => ("tabs.stopCombineTitle", "tabs.closeStopsCombine"),
         };
         let title = changes.jobs.first().map_or_else(String::new, |job| {

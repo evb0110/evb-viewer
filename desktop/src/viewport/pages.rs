@@ -527,62 +527,80 @@ impl Viewer {
         if !matches!(error.code.as_str(), "busy" | "stale") {
             crate::app_log::error(&format!("page operation '{name}' refused: {detail}"));
         }
-        match error.code.as_str() {
-            // A refusal names its catalog key.
-            "busy" if error.message == "errors.pageOps.prepare" => {
-                self.editor.feedback_key("errors.pageOps.prepare")
+        if name == "insert"
+            && let Some(input) = crate::pilot_edit::combine::input_failure(error)
+        {
+            let key = if error.code == "online-only" {
+                "errors.file.onlineOnly"
+            } else {
+                "errors.pageOps.insertFile"
+            };
+            self.editor.feedback_notice(
+                crate::shell::catalog::NoticeText::UnchangedInput(key, input.name, input.page),
+                Some(input.detail),
+                false,
+            );
+        } else {
+            match error.code.as_str() {
+                // A refusal names its catalog key.
+                "busy" if error.message == "errors.pageOps.prepare" => {
+                    self.editor.feedback_key("errors.pageOps.prepare")
+                }
+                "busy"
+                    if error.message == "annotations.inventoryIncompleteDocumentParseFailure" =>
+                {
+                    self.editor
+                        .feedback_key("annotations.inventoryIncompleteDocumentParseFailure")
+                }
+                "busy" => self.editor.feedback_key("pageOps.operationInProgress"),
+                "stale" => self.editor.feedback_key("errors.pageOps.changed"),
+                "note" => self
+                    .editor
+                    .feedback_error("errors.annotation.finishNote", error),
+                "picture" => self
+                    .editor
+                    .feedback_error("errors.annotation.finishPicture", error),
+                "revision" => self.editor.feedback_error("errors.pageOps.changed", error),
+                _ if error.message.contains("Cannot omit shared PDF data") => {
+                    self.editor.feedback_key("pageOps.extractShared")
+                }
+                _ if error.message.contains("Cannot delete all pages") => self
+                    .editor
+                    .feedback_key_with_detail("errors.pageOps.deleteAll", detail),
+                _ if error.user_reason == Some(crate::engine::UserReason::OutputNameTaken) => {
+                    self.editor.feedback_key("errors.export.nameTaken")
+                }
+                _ if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) => self
+                    .editor
+                    .feedback_error("errors.pageOps.uncertain", error),
+                _ if error.user_reason == Some(crate::engine::UserReason::PublicationUncertain) => {
+                    self.editor
+                        .feedback_error("errors.save.publicationUncertain", error)
+                }
+                "online-only-part" => self
+                    .editor
+                    .feedback_unchanged("errors.file.partDownloadFailed", Some(detail)),
+                _ if error.code == "online-only"
+                    || crate::application::online::is_cloud_error_message(&error.message) =>
+                {
+                    self.editor
+                        .feedback_unchanged("errors.file.onlineOnly", Some(detail))
+                }
+                // Every other refusal comes before the store took the new pages.
+                _ => self.editor.feedback_unchanged(
+                    crate::shell::catalog::disk_full_key(error).unwrap_or(match name {
+                        "rotate" => "errors.pageOps.rotate",
+                        "delete" => "errors.pageOps.delete",
+                        "reorder" => "errors.pageOps.reorder",
+                        "insert" => "errors.pageOps.insertFile",
+                        "crop" => "errors.pageOps.crop",
+                        "removeCrop" => "errors.pageOps.removeCrop",
+                        "equalizeSizes" => "errors.pageOps.equalizeSizes",
+                        _ => "errors.pageOps.extract",
+                    }),
+                    Some(detail),
+                ),
             }
-            "busy" if error.message == "annotations.inventoryIncompleteDocumentParseFailure" => {
-                self.editor
-                    .feedback_key("annotations.inventoryIncompleteDocumentParseFailure")
-            }
-            "busy" => self.editor.feedback_key("pageOps.operationInProgress"),
-            "stale" => self.editor.feedback_key("errors.pageOps.changed"),
-            "note" => self
-                .editor
-                .feedback_error("errors.annotation.finishNote", error),
-            "picture" => self
-                .editor
-                .feedback_error("errors.annotation.finishPicture", error),
-            "revision" => self.editor.feedback_error("errors.pageOps.changed", error),
-            _ if error.message.contains("Cannot omit shared PDF data") => {
-                self.editor.feedback_key("pageOps.extractShared")
-            }
-            _ if error.message.contains("Cannot delete all pages") => self
-                .editor
-                .feedback_key_with_detail("errors.pageOps.deleteAll", detail),
-            _ if error.user_reason == Some(crate::engine::UserReason::OutputNameTaken) => {
-                self.editor.feedback_key("errors.export.nameTaken")
-            }
-            _ if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) => self
-                .editor
-                .feedback_error("errors.pageOps.uncertain", error),
-            _ if error.user_reason == Some(crate::engine::UserReason::PublicationUncertain) => self
-                .editor
-                .feedback_error("errors.save.publicationUncertain", error),
-            "online-only-part" => self
-                .editor
-                .feedback_unchanged("errors.file.partDownloadFailed", Some(detail)),
-            _ if error.code == "online-only"
-                || crate::application::online::is_cloud_error_message(&error.message) =>
-            {
-                self.editor
-                    .feedback_unchanged("errors.file.onlineOnly", Some(detail))
-            }
-            // Every other refusal comes before the store took the new pages.
-            _ => self.editor.feedback_unchanged(
-                crate::shell::catalog::disk_full_key(error).unwrap_or(match name {
-                    "rotate" => "errors.pageOps.rotate",
-                    "delete" => "errors.pageOps.delete",
-                    "reorder" => "errors.pageOps.reorder",
-                    "insert" => "errors.pageOps.insertFile",
-                    "crop" => "errors.pageOps.crop",
-                    "removeCrop" => "errors.pageOps.removeCrop",
-                    "equalizeSizes" => "errors.pageOps.equalizeSizes",
-                    _ => "errors.pageOps.extract",
-                }),
-                Some(detail),
-            ),
         }
         self.record(json!({"event": "page-operation-refused", "operation": name,
             "code": error.code}));
@@ -1416,6 +1434,26 @@ mod tests {
             assert!(detail.contains(refused), "{detail}");
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn insert_names_the_bad_source_and_page_and_keeps_the_document(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let message = format!(
+                "EVB_COMBINE_INPUT\n{}",
+                json!({"input":1,"name":"كتاب.tif","page":7,"detail":"bad strip"})
+            );
+            viewer.page_op_failed("insert", &Error::new("native-failure", message), cx);
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|toast| toast.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            assert!(toast.title.contains("\u{2068}كتاب.tif\u{2069} (Page 7)"));
+            assert!(toast.title.contains("The document is unchanged."));
+            assert!(!toast.title.contains("bad strip"));
+            assert!(!toast.details.unwrap().contains("EVB_COMBINE_INPUT"));
+        });
     }
 
     #[gpui::test]

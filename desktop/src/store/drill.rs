@@ -94,6 +94,24 @@ pub mod testing {
         static CLOCK_IS_SLOW: Cell<bool> = const { Cell::new(false) };
     }
 
+    thread_local! {
+        static COMPARISON: Cell<Option<futures::channel::oneshot::Receiver<()>>> = const { Cell::new(None) };
+    }
+
+    /// GPUI tests run both executors on this thread. Park just the worker so
+    /// the test can still drive the window while a disk read is outstanding.
+    pub fn hold_comparison() -> futures::channel::oneshot::Sender<()> {
+        let (send, wait) = futures::channel::oneshot::channel();
+        COMPARISON.set(Some(wait));
+        send
+    }
+
+    pub async fn wait_for_comparison() {
+        if let Some(wait) = COMPARISON.take() {
+            let _ = wait.await;
+        }
+    }
+
     /// A volume that answers a swap with success, but renames the staged file over `target`.
     #[cfg(unix)]
     pub fn swap_renames_over(target: &std::path::Path) {

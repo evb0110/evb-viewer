@@ -2699,7 +2699,7 @@ impl WorkspaceWindow {
         &mut self,
         key: &'static str,
         path: Option<PathBuf>,
-        reason: Option<String>,
+        reason: Option<Error>,
         pane: Option<&str>,
         wait_for_active_window: bool,
         cx: &mut Context<Self>,
@@ -2711,7 +2711,9 @@ impl WorkspaceWindow {
             path => {
                 if let Some((_, viewer)) = self.pane_viewer(pane) {
                     viewer.update(cx, |viewer, cx| {
-                        viewer.open_error_with_reason(key, path, reason, cx)
+                        let detail =
+                            reason.map(|error| format!("[{}] {}", error.code, error.message));
+                        viewer.open_error_with_reason(key, path, detail, cx)
                     });
                 }
             }
@@ -2722,10 +2724,18 @@ impl WorkspaceWindow {
         &self,
         key: &'static str,
         path: PathBuf,
-        technical: Option<String>,
+        error: Option<Error>,
         wait_for_active_window: bool,
         cx: &mut Context<Self>,
     ) {
+        let input = error
+            .as_ref()
+            .and_then(crate::pilot_edit::combine::input_failure);
+        let page = input.as_ref().and_then(|failure| failure.page);
+        let technical = error.map(|error| {
+            let detail = input.map_or(error.message, |failure| failure.detail);
+            format!("[{}] {detail}", error.code)
+        });
         crate::application::update::file_card_shown(key, cx);
         let strings = &cx.global::<Settings>().active.strings;
         let title = strings.text("errors.file.open");
@@ -2742,14 +2752,12 @@ impl WorkspaceWindow {
                 })
                 .to_owned()
         };
-        let name = format!(
-            "\u{2068}{}\u{2069}",
-            shown(
-                &path
-                    .file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy()
-            )
+        let name = strings.file_page(
+            &path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy(),
+            page,
         );
         let description = if reason.contains("{name}") {
             reason.replace("{name}", &name)
@@ -3098,6 +3106,9 @@ impl WorkspaceWindow {
             TabEvent::OpenDocument { document, losses } => {
                 self.open_shared(document.clone(), None, window, cx);
                 self.push_losses("combine-losses", losses, cx);
+            }
+            TabEvent::CombineLost(lost) => {
+                self.push_losses("combine-losses", lost, cx);
             }
             TabEvent::InsertLost(lost) => {
                 self.push_losses("insert-losses", lost, cx);
@@ -4110,6 +4121,13 @@ impl WorkspaceWindow {
             let Some(viewer) = self.tabs.get(&tab) else {
                 continue;
             };
+            if viewer
+                .read(cx)
+                .combine_job()
+                .is_some_and(|job| answers.covers_job(&job))
+            {
+                viewer.update(cx, |viewer, cx| viewer.retire_kept_combine(cx));
+            }
             let Some(shared) = viewer.read(cx).shared().cloned() else {
                 continue;
             };
@@ -4143,6 +4161,13 @@ impl WorkspaceWindow {
             let Some(viewer) = self.tabs.get(&tab).cloned() else {
                 continue;
             };
+            if viewer
+                .read(cx)
+                .combine_job()
+                .is_some_and(|job| answers.covers_job(&job))
+            {
+                viewer.update(cx, |viewer, cx| viewer.retire_kept_combine(cx));
+            }
             let note = viewer.read(cx).unsaved_note_draft(cx);
             let note_confirmed = note
                 .as_ref()
@@ -6605,5 +6630,81 @@ mod tests {
     fn minimum_window_width_accommodates_collapsed_toolbar() {
         assert!(MIN_WINDOW_SIZE.0 >= 480.);
         assert!(MIN_WINDOW_SIZE.1 >= 280.);
+    }
+
+    #[gpui::test]
+    fn combine_lost_tab_event_shows_combine_losses_warning_toast(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let saved = dir.path().join("Saved.pdf");
+        let options = crate::viewport::Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: Vec::new(),
+            pause: Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::field::install(cx);
+            crate::application::install_test_workspace(cx);
+            crate::assistant::runtime::install_with(None, true, vec![], cx);
+            session::install(
+                Some(dir.path().to_owned()),
+                Some(crate::store::Store::open(dir.path()).unwrap()),
+                super::super::recent::Recent::load(None, false).unwrap(),
+                options.clone(),
+                (900., 672.),
+                cx,
+            );
+        });
+        cx.add_window_view(|window, cx| {
+            let mut model = Model::new();
+            model.insert("tab-1".into(), None, true);
+            let seed = Seed::of(TabSeed {
+                tab_id: Some("tab-1".into()),
+                ..TabSeed::default()
+            });
+            let mut workspace = WorkspaceWindow::new(
+                options,
+                model,
+                vec![seed],
+                Placement::initial(window.window_bounds(), None, cx),
+                Some(new_id("window")),
+                window,
+                cx,
+            );
+            let losses = vec![
+                crate::pilot_edit::combine::FileLoss {
+                    file: "scan.djvu".into(),
+                    lost: crate::pilot_edit::combine::Lost::Text(vec![2]),
+                },
+                crate::pilot_edit::combine::FileLoss {
+                    file: "form.pdf".into(),
+                    lost: crate::pilot_edit::combine::Lost::Submit,
+                },
+                crate::pilot_edit::combine::FileLoss {
+                    file: "bundle.pdf".into(),
+                    lost: crate::pilot_edit::combine::Lost::Attachments,
+                },
+            ];
+            let expected = losses_in_files(&losses, &cx.global::<Settings>().active.strings);
+            workspace.on_tab_event("tab-1", &TabEvent::CombineLost(losses), window, cx);
+            workspace.on_tab_event("tab-1", &TabEvent::FileOpened(saved.clone()), window, cx);
+            workspace.on_tab_event("tab-1", &TabEvent::Ready { ok: true }, window, cx);
+            let toast = workspace
+                .toasts
+                .read(cx)
+                .item_for_test("combine-losses")
+                .expect("CombineLost must push combine-losses warning toast");
+            assert_eq!(toast.tone, ui::ToastTone::Warning);
+            assert_eq!(toast.title.as_ref(), expected);
+            workspace
+        });
     }
 }

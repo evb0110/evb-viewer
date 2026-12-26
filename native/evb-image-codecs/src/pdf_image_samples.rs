@@ -6,7 +6,7 @@
 //! caller then draws the page with its general renderer) and an error for
 //! data that is not decodable.
 
-use std::io::Cursor;
+use std::{borrow::Cow, io::Cursor};
 
 use hayro_jpeg2000::{DecodeError, DecodeSettings, Image, ValidationError};
 use zune_jpeg::{
@@ -86,7 +86,9 @@ pub fn jpeg_adobe_app14_color_transform(bytes: &[u8]) -> Option<u8> {
 
 const JPEG_END: [u8; 2] = [0xFF, 0xD9];
 
-fn open_jpeg(bytes: &[u8], options: DecoderOptions) -> Result<JpegDecoder<Cursor<&[u8]>>> {
+type DctDecoder<'a> = JpegDecoder<Cursor<Cow<'a, [u8]>>>;
+
+fn open_jpeg(bytes: Cow<'_, [u8]>, options: DecoderOptions) -> Result<DctDecoder<'_>> {
     let mut decoder = JpegDecoder::new_with_options(Cursor::new(bytes), options);
     decoder
         .decode_headers()
@@ -133,14 +135,14 @@ pub fn decode_dct(
 
 /// [`decode_dct`] through zune-jpeg, honoring an optional PDF `/ColorTransform`
 /// parameter per ISO 32000-1 Table 13 when no Adobe APP14 marker overrides it.
-pub fn decode_dct_rust_with_color_transform(
+fn prepare_dct(
     bytes: &[u8],
     width: u32,
     height: u32,
     components: u8,
     color_transform: Option<i64>,
     max_pixels: u64,
-) -> Result<Option<DecodedSamples>> {
+) -> Result<Option<DctDecoder<'_>>> {
     let default_out = match components {
         1 => ColorSpace::Luma,
         3 => ColorSpace::RGB,
@@ -152,8 +154,7 @@ pub fn decode_dct_rust_with_color_transform(
         .set_max_width(width as usize)
         .set_max_height(height as usize);
     let options = base_options.jpeg_set_out_colorspace(default_out);
-    let closed;
-    let mut decoder = open_jpeg(bytes, options)?;
+    let mut decoder = open_jpeg(Cow::Borrowed(bytes), options)?;
     if !bytes.ends_with(&JPEG_END)
         && decoder
             .info()
@@ -161,8 +162,7 @@ pub fn decode_dct_rust_with_color_transform(
     {
         // Some scanners leave the end marker out. Closing the data keeps the
         // decoder strict: it still refuses data that stops inside the picture.
-        closed = [bytes, &JPEG_END].concat();
-        decoder = open_jpeg(&closed, options)?;
+        decoder = open_jpeg(Cow::Owned([bytes, &JPEG_END].concat()), options)?;
     }
     let Some(info) = decoder.info() else {
         return Ok(None);
@@ -186,6 +186,52 @@ pub fn decode_dct_rust_with_color_transform(
             _ => return Ok(None),
         }
     }
+    if decoder.dimensions() != Some((width as usize, height as usize)) {
+        return Err("JPEG image does not match its image dictionary".into());
+    }
+    Ok(Some(decoder))
+}
+
+/// The existing JPEG decoder's supported header and ColorTransform semantics,
+/// without decoding the full raster.
+pub fn dct_source_admitted(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    components: u8,
+    color_transform: Option<i64>,
+    max_pixels: u64,
+) -> Result<bool> {
+    Ok(prepare_dct(
+        bytes,
+        width,
+        height,
+        components,
+        color_transform,
+        max_pixels,
+    )?
+    .is_some())
+}
+
+pub fn decode_dct_rust_with_color_transform(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    components: u8,
+    color_transform: Option<i64>,
+    max_pixels: u64,
+) -> Result<Option<DecodedSamples>> {
+    let Some(mut decoder) = prepare_dct(
+        bytes,
+        width,
+        height,
+        components,
+        color_transform,
+        max_pixels,
+    )?
+    else {
+        return Ok(None);
+    };
     let data = decoder
         .decode()
         .map_err(|error| format!("JPEG image is not decodable: {error}"))?;
@@ -268,6 +314,23 @@ pub fn decode_ccitt_g4(
         data,
         matches_poppler: true,
     })
+}
+
+/// The same generic decoder's envelope admission, without a bitmap allocation.
+/// Unknown non-generic segment layouts are not an exact-export claim.
+pub fn jbig2_generic_source_admitted(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    max_pixels: u64,
+) -> Result<bool> {
+    admit(width, height, 1, max_pixels)?;
+    // The generic-only inspection is an optimization admission, not a
+    // replacement for the renderer's broader JBIG2 validation.
+    Ok(
+        jbig2_codec::inspect_pdf_generic_source(bytes, jbig2_codec::DecodeLimits::new(max_pixels))
+            .is_ok_and(|dimensions| dimensions == (width, height)),
+    )
 }
 
 /// A JBIG2 generic-region stream without globals. Its bitmap marks black

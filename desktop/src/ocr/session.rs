@@ -27,10 +27,50 @@ pub enum Outcome {
     Changed,
     /// The file on disk could not be confirmed as the one we opened and read.
     FileChanged,
+    /// The validated searchable PDF is kept in job scratch because the app store refused it for a
+    /// storage reason.
+    Kept {
+        folder: PathBuf,
+        size_bytes: Option<u64>,
+        uncertain: bool,
+        outline: Outline,
+    },
     Failed {
         code: String,
         outline: Outline,
     },
+}
+
+/// A finished, validated OCR PDF kept in its existing `Candidate` scratch holder after an
+/// app-store storage refusal.
+pub struct KeptOcr {
+    pub candidate: super::run::Candidate,
+    pub basis: Arc<crate::pilot_edit::OcrBasis>,
+    pub outline: Outline,
+    pub revision: String,
+    pub generation: u64,
+    pub bytes_version: u64,
+    pub protected: bool,
+}
+
+/// One unresolved result per run. A stopped reader can have finished pages in
+/// its workspace before the writer produces a checked PDF. Once available, the
+/// PDF takes precedence for retry, including an uncertain manifest replacement.
+pub struct Pending {
+    pub run: Arc<Run>,
+    pub checked: Option<Arc<KeptOcr>>,
+    /// A changed view must not turn an unknown commit into an ordinary discard.
+    pub uncertain: bool,
+    pub discard: Discard,
+}
+
+/// Only a read can be abandoned. Once accepted, settlement has the same
+/// close barrier as any other commit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Discard {
+    NotAsked,
+    Checking,
+    Unresolved,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -94,11 +134,39 @@ pub struct Session {
     /// Last known model states kept across dialog reopens so installed languages
     /// never flash as needing download while the background refresh runs.
     pub cached_states: Option<HashMap<&'static str, State>>,
+    pub pending: Option<Pending>,
 }
 
 impl Session {
     pub fn active(&self) -> bool {
         matches!(self.status, Status::Running(_) | Status::Applying)
+    }
+
+    pub fn has_kept(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn checking_discard(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.discard == Discard::Checking)
+    }
+
+    /// Called only after the last close, Quit or restart is irrevocable.
+    pub fn abandon_check(&mut self) {
+        if self.checking_discard() {
+            self.pending = None;
+            self.run = None;
+            self.status = Status::Idle;
+        }
+    }
+
+    /// Consent to stop the reader cannot also discard its finished pages.
+    /// Retry and the transition to a checked PDF keep the same decision.
+    pub fn pending_job(&self) -> Option<u64> {
+        self.pending
+            .as_ref()
+            .map(|pending| (1_u64 << 63) | pending.run.handle.job.run())
     }
 
     /// Languages for a file that has none of its own yet: those of the last OCR in any file, else
@@ -124,6 +192,7 @@ impl Session {
     /// Stops a run before its result is committed; a committed result stays and says so.
     pub fn cancel(&mut self) {
         if self.active()
+            && !self.has_kept()
             && let Some(run) = &self.run
         {
             run.handle.cancel();
@@ -135,7 +204,7 @@ impl Session {
     /// for, or else whichever goes on.
     pub fn assistant_may_cancel(&self) -> bool {
         let ended = |run: Arc<Arc<Run>>| run.outcome().is_some();
-        self.active() && !self.awaited.upgrade().is_some_and(ended)
+        self.active() && !self.has_kept() && !self.awaited.upgrade().is_some_and(ended)
     }
 
     /// Admits a run and shows it from its first phase.
@@ -145,6 +214,35 @@ impl Session {
         self.unseen = false;
         self.status = Status::Running(Phase::Preparing);
         self.estimate = Estimate::default();
+    }
+
+    /// Keep the result until adoption or explicit discard. A late completion
+    /// cannot replace a newer run or downgrade an already checked result.
+    pub fn hold_kept(&mut self, run: &Arc<Run>, checked: Option<Arc<KeptOcr>>, outcome: Outcome) {
+        if !self
+            .run
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, run))
+        {
+            return;
+        }
+        let pending = self.pending.get_or_insert_with(|| Pending {
+            run: run.clone(),
+            checked: None,
+            uncertain: false,
+            discard: Discard::NotAsked,
+        });
+        if let Outcome::Kept { uncertain, .. } = &outcome {
+            pending.uncertain = *uncertain;
+            pending.discard = Discard::NotAsked;
+        }
+        if checked.is_some() {
+            pending.checked = checked;
+        }
+        self.unseen = true;
+        self.status = Status::Finished(outcome);
+        self.stopping = false;
+        self.generation += 1;
     }
 
     /// Ends `run` on its receipt, and in the document's status unless a newer run has it.
@@ -344,6 +442,18 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
             true,
             Vec::new(),
         ),
+        Outcome::Kept {
+            folder,
+            size_bytes,
+            uncertain,
+            ..
+        } => {
+            let mut lines = vec![strings.finished_pdf(folder, *size_bytes)];
+            if *uncertain {
+                lines.push(strings.text("ocr.keptUncertain").to_owned());
+            }
+            (strings.text("ocr.keptTitle").to_owned(), true, lines)
+        }
         Outcome::Failed { code, outline } => {
             let mut lines: Vec<String> = outline.errors.clone();
             lines.extend(outline.warnings(false).filter_map(diagnostic));

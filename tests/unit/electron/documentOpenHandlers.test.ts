@@ -124,6 +124,25 @@ describe('direct batch open cancellation', () => {
         }
     });
 
+    it('preserves attributed combine input failure through IPC message-only transport', async () => {
+        const handlers = await import('@electron/features/documents/main/documentOpenHandlers');
+        const message = 'EVB_COMBINE_INPUT\n' + JSON.stringify({ input: 1, name: 'broken.tif', page: 7, detail: 'bad strip' });
+        mocks.openInputPaths.mockRejectedValueOnce(Object.assign(new Error(message), { code: 'native-failure' }));
+        const error = await handlers
+            .handleOpenPdfDirectBatch(handlerContext(senderContext(7)), ['/tmp/first.pdf', '/tmp/broken.tif'], undefined, {
+                forceCombine: true,
+            })
+            .then(
+                () => null,
+                (caught: unknown) => caught,
+            );
+        expect(error).toBeInstanceOf(Error);
+        expect(findSerializableErrorEnvelope(new Error((error as Error).message), NATIVE_ERROR_ENVELOPE_SCHEMA)).toEqual({
+            code: 'native-failure',
+            message,
+        });
+    });
+
     it('sends a picked file the main process refused as its code and name, without tool output', async () => {
         const { DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA, DocumentOpenRefusalError } = await import('@contracts/documentOpenErrors');
         const handlers = await import('@electron/features/documents/main/documentOpenHandlers');

@@ -63,6 +63,8 @@ enum Act {
     Stop,
     Hide,
     Acknowledge,
+    RetryKept,
+    DiscardKept,
     ExportDocx,
     CopyLogs,
 }
@@ -201,6 +203,13 @@ fn inset_focus_ring(color: gpui::Hsla, width: f32) -> Vec<BoxShadow> {
 impl Viewer {
     fn ocr_document(&self) -> Option<Entity<SharedDocument>> {
         self.shared().cloned()
+    }
+
+    pub(super) fn ocr_has_kept(&self, cx: &App) -> bool {
+        self.shared().is_some_and(|shared| {
+            let ocr = &shared.read(cx).ocr;
+            !ocr.active() && ocr.has_kept()
+        })
     }
 
     /// A12: opens the dialog on the document's settings and run.
@@ -504,6 +513,15 @@ impl Viewer {
             (Status::Applying, _) => {
                 targets.push(Act::Hide);
             }
+            (Status::Finished(outcome), _) if session.has_kept() => {
+                targets.push(Act::Hide);
+                if !document.saving && !document.paging && !document.correcting {
+                    targets.push(Act::DiscardKept);
+                    if !matches!(outcome, Outcome::Changed | Outcome::FileChanged) {
+                        targets.push(Act::RetryKept);
+                    }
+                }
+            }
             (
                 Status::Finished(outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. })),
                 _,
@@ -776,6 +794,16 @@ impl Viewer {
             Act::Stop => {
                 if let Some(document) = self.ocr_document() {
                     document.update(cx, |document, cx| document.cancel_ocr(cx));
+                }
+            }
+            Act::RetryKept => {
+                if let Some(document) = self.ocr_document() {
+                    document.update(cx, |document, cx| document.retry_kept_ocr(cx));
+                }
+            }
+            Act::DiscardKept => {
+                if let Some(document) = self.ocr_document() {
+                    document.update(cx, |document, cx| document.discard_kept_ocr(cx));
                 }
             }
             Act::ExportDocx => {
@@ -1206,7 +1234,12 @@ impl Viewer {
 
         let title = match (&session.status, ocr.page) {
             (Status::Running(_) | Status::Applying, _)
-            | (Status::Finished(Outcome::Applied { .. } | Outcome::NothingToDo { .. }), _)
+            | (
+                Status::Finished(
+                    Outcome::Applied { .. } | Outcome::NothingToDo { .. } | Outcome::Kept { .. },
+                ),
+                _,
+            )
             | (_, Page::Main) => t("ocr.runTitle"),
             (_, Page::Languages) => t("ocr.recognitionLanguages"),
             (_, Page::Options) => t("ocr.recognitionOptions"),
@@ -1334,10 +1367,13 @@ impl Viewer {
                     );
                 }
             }
-            (
-                Status::Finished(outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. })),
-                _,
-            ) => {
+            (Status::Finished(outcome), _)
+                if session.has_kept()
+                    || matches!(
+                        outcome,
+                        Outcome::Applied { .. } | Outcome::NothingToDo { .. }
+                    ) =>
+            {
                 show_document_subtitle = true;
                 let (headline, warn, lines) = session::outcome(outcome, &strings);
                 let voice = match (ocr.announce_result, warn) {
@@ -1404,15 +1440,17 @@ impl Viewer {
                                     .whitespace_normal()
                                     .child(details),
                             )
-                            .child(self.copy_logs_button(
-                                ocr.logs_copied,
-                                active_target == Some(Act::CopyLogs),
-                                theme,
-                                scale,
-                                cx,
-                            )),
+                            .when(!session.has_kept(), |row| {
+                                row.child(self.copy_logs_button(
+                                    ocr.logs_copied,
+                                    active_target == Some(Act::CopyLogs),
+                                    theme,
+                                    scale,
+                                    cx,
+                                ))
+                            }),
                     );
-                } else if warn {
+                } else if warn && !session.has_kept() {
                     panel = panel.child(self.copy_logs_button(
                         ocr.logs_copied,
                         active_target == Some(Act::CopyLogs),
@@ -1431,16 +1469,48 @@ impl Viewer {
                     );
                 }
                 body = body.child(panel);
-                footer_buttons.push(FooterAction::new(
-                    Act::Acknowledge,
-                    ButtonKind::Ghost,
-                    t("common.close"),
-                ));
-                footer_buttons.push(
-                    FooterAction::new(Act::ExportDocx, ButtonKind::Primary, t("ocr.exportDocx"))
+                if session.has_kept() {
+                    let busy = document.saving || document.paging || document.correcting;
+                    footer_buttons.push(
+                        FooterAction::new(
+                            Act::DiscardKept,
+                            ButtonKind::DangerGhost,
+                            t("ocr.discardPending"),
+                        )
+                        .leading()
+                        .enabled(!busy),
+                    );
+                    footer_buttons.push(FooterAction::new(
+                        Act::Hide,
+                        ButtonKind::Ghost,
+                        t("common.close"),
+                    ));
+                    if !matches!(outcome, Outcome::Changed | Outcome::FileChanged) {
+                        footer_buttons.push(
+                            FooterAction::new(
+                                Act::RetryKept,
+                                ButtonKind::Primary,
+                                t("common.retry"),
+                            )
+                            .enabled(!busy),
+                        );
+                    }
+                } else {
+                    footer_buttons.push(FooterAction::new(
+                        Act::Acknowledge,
+                        ButtonKind::Ghost,
+                        t("common.close"),
+                    ));
+                    footer_buttons.push(
+                        FooterAction::new(
+                            Act::ExportDocx,
+                            ButtonKind::Primary,
+                            t("ocr.exportDocx"),
+                        )
                         .icon("ph:file-text")
                         .enabled(!self.exporting()),
-                );
+                    );
+                }
             }
             (_, Page::Main) => {
                 show_document_subtitle = true;
@@ -2081,9 +2151,12 @@ impl Viewer {
         let on_dismiss = entity.clone();
         let editor_open = ocr.page != Page::Main
             && !session.active()
+            && !session.has_kept()
             && !matches!(
                 session.status,
-                Status::Finished(Outcome::Applied { .. } | Outcome::NothingToDo { .. })
+                Status::Finished(
+                    Outcome::Applied { .. } | Outcome::NothingToDo { .. } | Outcome::Kept { .. }
+                )
             );
         let mut modal = ui::Dialog::new(&dialog.focus, title)
             .width(tokens::OCR_DIALOG_MAX_WIDTH)
@@ -2209,6 +2282,9 @@ impl Viewer {
                 };
                 if warn {
                     toast = toast.action(details);
+                }
+                if session.has_kept() {
+                    toast = toast.lifetime(ToastLifetime::Persistent);
                 }
                 let generation = session.generation;
                 let dismiss_doc = document.downgrade();
@@ -3142,6 +3218,447 @@ mod tests {
             });
         });
         cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn every_kept_ocr_key_exists_in_all_nine_locales() {
+        for (index, (code, _)) in crate::shell::catalog::LANGUAGES.iter().enumerate() {
+            let strings = crate::shell::catalog::Strings::new(index);
+            for key in [
+                "ocr.keptTitle",
+                "errors.disk.finishedPdf",
+                "errors.disk.finishedPdfWrite",
+                "ocr.keptUncertain",
+                "ocr.keptClosingTitle",
+                "ocr.keptClosingDescription",
+                "ocr.unresolvedClosingDescription",
+                "combinePdf.unverifiedCopy",
+                "ocr.discardPending",
+                "common.retry",
+            ] {
+                let value = strings.text(key);
+                assert!(value != key && !value.trim().is_empty(), "{code} {key}");
+            }
+            let formatted = session::outcome(
+                &Outcome::Kept {
+                    folder: std::path::PathBuf::from("/store"),
+                    size_bytes: Some(2 * 1024 * 1024),
+                    uncertain: true,
+                    outline: Default::default(),
+                },
+                &strings,
+            );
+            assert!(formatted.1);
+            assert_eq!(formatted.2.len(), 2);
+            assert!(
+                !formatted.2[0].contains('{'),
+                "{code} leftover placeholder: {}",
+                formatted.2[0]
+            );
+            assert!(formatted.2[0].contains("/store"));
+        }
+    }
+
+    #[gpui::test]
+    fn stale_stop_question_cannot_discard_an_uncertain_result(cx: &mut gpui::TestAppContext) {
+        uncertain_close(true, false, cx);
+    }
+
+    #[gpui::test]
+    fn unresolved_ocr_can_close_without_erasing_the_directory(cx: &mut gpui::TestAppContext) {
+        uncertain_close(false, false, cx);
+    }
+
+    #[gpui::test]
+    fn close_abandons_a_held_ocr_comparison_without_applying_it(cx: &mut gpui::TestAppContext) {
+        uncertain_close(false, true, cx);
+    }
+
+    fn uncertain_close(stale: bool, held: bool, cx: &mut gpui::TestAppContext) {
+        use crate::{
+            ocr::{chooser::Pages, run, session::KeptOcr},
+            pilot_edit::PilotEdit,
+            store::{Store, drill::testing as hooks},
+            workspace::close::{Confirmations, Decision, Scope},
+        };
+        use std::{fs, sync::Arc};
+        let (pair, cx) = linked(cx, "ocr-close-unknown");
+        let (doc, view, dir) = cx.read(|cx| {
+            let p = pair.read(cx);
+            (p.shared.clone(), p.a.clone(), p.dir.clone())
+        });
+        let folder = dir.join("store");
+        let source = dir.join("pages.pdf");
+        let edits = PilotEdit::new(source.clone(), Some(Store::open(&folder).unwrap()));
+        let basis = Arc::new(edits.ocr_basis().unwrap());
+        let revision = basis.file_revision.clone().unwrap();
+        let _ = edits.adopt_ocr(&basis, &revision, &source, &Default::default(), &|| true);
+        let directory = folder.join("documents").join(edits.directory_id().unwrap());
+        let output = crate::jobs::Output::for_test(&dir.join("scratch"));
+        let path = output.path.clone();
+        fs::write(&path, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let run = doc.update(cx, |d, _| {
+            d.edits = Some(edits.clone());
+            d.admit_ocr_for_test(Pages::All { count: 1 })
+        });
+        let answers = std::rc::Rc::new(std::cell::RefCell::new(Confirmations::default()));
+        let _watch = cx.update(|_, cx| {
+            let answers = answers.clone();
+            cx.subscribe(&view, move |_, event, _| {
+                if let crate::viewport::TabEvent::Discarded { changes, .. } = event {
+                    answers.borrow_mut().record(changes);
+                }
+            })
+        });
+        let ask = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |v, w, cx| {
+                v.may_close(Scope::Quit, false, &answers.borrow(), w, cx)
+            })
+        };
+        let answer = |row, cx: &mut VisualTestContext| {
+            view.update_in(cx, |v, w, cx| v.activate_row(row, 1, w, cx));
+            cx.run_until_parked();
+        };
+        if stale {
+            assert_eq!(ask(cx), Decision::Prompted);
+        }
+        let restore = hooks::lose_change(directory.join("manifest.json"), held);
+        assert!(
+            edits
+                .adopt_ocr(&basis, &revision, &path, &Default::default(), &|| false)
+                .is_err()
+        );
+        hooks::clear();
+        assert!(edits.uncertain());
+        doc.update(cx, |d, cx| {
+            let kept = KeptOcr {
+                candidate: run::Candidate { output },
+                revision,
+                basis,
+                outline: Default::default(),
+                generation: d.generation,
+                bytes_version: edits.bytes(),
+                protected: d.protected,
+            };
+            d.ocr.hold_kept(
+                &run,
+                Some(Arc::new(kept)),
+                Outcome::Kept {
+                    folder,
+                    size_bytes: None,
+                    uncertain: true,
+                    outline: Default::default(),
+                },
+            );
+            cx.notify();
+        });
+        if stale {
+            restore();
+            answer(1, cx);
+            assert!(path.exists() && run.outcome().is_none());
+            assert_eq!(ask(cx), Decision::Prompted);
+            answer(0, cx);
+        } else {
+            let release = held.then(hooks::hold_comparison);
+            let restore = if held {
+                restore();
+                None
+            } else {
+                Some(restore)
+            };
+            assert_eq!(ask(cx), Decision::Prompted);
+            answer(1, cx);
+            assert!(path.exists() && answers.borrow().is_empty());
+            view.update_in(cx, |v, w, cx| v.dismiss(w, cx));
+            assert_eq!(ask(cx), Decision::Prompted);
+            view.update(cx, |v, cx| {
+                let Some(Dialog {
+                    panel: Panel::ConfirmClose { changes, .. },
+                    ..
+                }) = &v.controls.dialog
+                else {
+                    panic!("missing close decision")
+                };
+                assert_eq!(
+                    v.confirm_stop_copy(changes, cx).1,
+                    text(cx, "ocr.unresolvedClosingDescription")
+                );
+            });
+            answer(0, cx);
+            assert!(path.exists());
+            assert_eq!(ask(cx), Decision::Prompted);
+            answer(1, cx);
+            assert_eq!(ask(cx), Decision::Ready);
+            if let Some(release) = release {
+                let manifest = directory.join("manifest.json");
+                let bytes = fs::read(&manifest).unwrap();
+                let other = cx.read(|cx| pair.read(cx).b.clone());
+                other.update(cx, |v, cx| v.close_confirmed(cx));
+                assert!(cx.read(|cx| doc.read(cx).ocr.has_kept()));
+                view.update(cx, |v, cx| v.close_confirmed(cx));
+                assert!(path.exists(), "the reader still owns the scratch");
+                release.send(()).unwrap();
+                cx.run_until_parked();
+                assert!(edits.uncertain() && !edits.can_undo());
+                assert!(run.outcome().is_none() && !path.exists());
+                assert_eq!(fs::read(manifest).unwrap(), bytes);
+                assert!(directory.join("r2.pdf").exists());
+            } else {
+                edits.retire(true).unwrap();
+                assert!(directory.join("manifest.away").exists());
+                restore.unwrap()();
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A refused writer can leave pages on the run before a PDF exists. The
+    /// user's answer follows that run across views, never a later attempt.
+    #[gpui::test]
+    fn failed_keep_before_pdf_asks_once_per_run_on_all_close_routes(cx: &mut gpui::TestAppContext) {
+        use crate::ocr::chooser::Pages;
+        use crate::viewport::controls::RestartState;
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+
+        let (pair, cx) = linked(cx, "ocr-before-pdf");
+        let (shared, a, b, dir) = cx.read(|cx| {
+            let pair = pair.read(cx);
+            (
+                pair.shared.clone(),
+                pair.a.clone(),
+                pair.b.clone(),
+                pair.dir.clone(),
+            )
+        });
+        cx.update(|window, cx| {
+            let mut answers = Confirmations::default();
+            for attempt in 0..2 {
+                let run = shared.update(cx, |doc, cx| {
+                    let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
+                    let reading = doc.ocr_job().unwrap();
+                    doc.ocr.hold_kept(
+                        &run,
+                        None,
+                        Outcome::Failed {
+                            code: "app-disk-full".into(),
+                            outline: Default::default(),
+                        },
+                    );
+                    assert_ne!(doc.ocr_job(), Some(reading));
+                    assert!(doc.runs_a_job());
+                    cx.notify();
+                    run
+                });
+                a.update(cx, |viewer, cx| {
+                    assert!(viewer.is_eviction_protected(cx));
+                    assert_eq!(viewer.restart_state(cx), RestartState::Ready);
+                    assert_eq!(
+                        viewer.may_close(Scope::Tab, true, &answers, window, cx),
+                        Decision::Ready
+                    );
+                    for scope in [Scope::Tab, Scope::Window, Scope::Quit, Scope::UpdateRestart] {
+                        assert_eq!(
+                            viewer.may_close(scope, false, &answers, window, cx),
+                            Decision::Prompted
+                        );
+                        let Some(Dialog {
+                            panel: Panel::ConfirmClose { changes, .. },
+                            ..
+                        }) = viewer.controls.dialog.as_ref()
+                        else {
+                            panic!("expected a discard decision")
+                        };
+                        assert_eq!(changes.jobs.len(), 1);
+                        assert_eq!(
+                            viewer.confirm_stop_copy(changes, cx).1,
+                            text(cx, "ocr.keptClosingDescription")
+                        );
+                        if scope == Scope::UpdateRestart {
+                            answers.record(changes);
+                        }
+                        viewer.activate_row(0, 1, window, cx);
+                        assert!(viewer.ocr_has_kept(cx));
+                        assert!(run.outcome().is_none());
+                    }
+                    viewer.open_ocr(window, cx);
+                    assert!(viewer.ocr_targets(cx).contains(&Act::RetryKept));
+                    viewer.dismiss(window, cx);
+                });
+                b.update(cx, |viewer, cx| {
+                    assert_eq!(
+                        viewer.may_close(Scope::UpdateRestart, false, &answers, window, cx),
+                        Decision::Ready,
+                        "the second view must share the answer for attempt {attempt}"
+                    );
+                    viewer.open_ocr(window, cx);
+                    viewer.ocr_activate(Act::DiscardKept, window, cx);
+                    assert!(matches!(run.outcome(), Some(Outcome::Cancelled)));
+                    viewer.dismiss(window, cx);
+                    assert!(!viewer.is_eviction_protected(cx));
+                    assert_eq!(
+                        viewer.may_close(Scope::Quit, false, &Confirmations::default(), window, cx),
+                        Decision::Ready
+                    );
+                });
+            }
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Proves a kept OCR result renders its Retry/Discard UI, protects inactive tabs from cold
+    /// eviction, lets a non-last view close without dropping the result, and asks once on Close of
+    /// the last view, Quit, and planned UpdateRestart with Cancel leaving the result whole.
+    #[gpui::test]
+    fn kept_ocr_dialog_and_close_quit_update_restart_prompt_once_with_cancel(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ocr::{chooser::Pages, run, session::KeptOcr};
+        use crate::viewport::controls::RestartState;
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+
+        let (pair, cx) = linked(cx, "ocr-kept-close");
+        let (shared, a, b, dir) = cx.update(|_, cx| {
+            let pair = pair.read(cx);
+            (
+                pair.shared.clone(),
+                pair.a.clone(),
+                pair.b.clone(),
+                pair.dir.clone(),
+            )
+        });
+        let scratch_root = dir.join("job-scratch");
+        let output = crate::jobs::Output::for_test(&scratch_root);
+        let pdf_bytes = crate::whiteboard::build_blank_pdf(1);
+        std::fs::write(&output.path, &pdf_bytes).unwrap();
+        let candidate_path = output.path.clone();
+
+        cx.update(|window, cx| {
+            shared.update(cx, |doc, cx| {
+                let edits = doc.edits.as_ref().unwrap();
+                let basis = std::sync::Arc::new(edits.ocr_basis().unwrap());
+                let bytes_version = edits.bytes();
+                let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
+                let kept = KeptOcr {
+                    candidate: run::Candidate { output },
+                    revision: basis
+                        .file_revision
+                        .clone()
+                        .expect("linked fixture reads the original file"),
+                    basis,
+                    outline: Default::default(),
+                    generation: doc.generation,
+                    bytes_version,
+                    protected: doc.protected,
+                };
+                doc.ocr.hold_kept(
+                    &run,
+                    Some(std::sync::Arc::new(kept)),
+                    Outcome::Kept {
+                        size_bytes: Some(pdf_bytes.len() as u64),
+                        folder: dir.join("store"),
+                        uncertain: false,
+                        outline: Default::default(),
+                    },
+                );
+                cx.notify();
+            });
+
+            // Dialog renders Retry & Discard actions and eviction protection holds.
+            a.update(cx, |viewer, cx| {
+                assert!(viewer.is_eviction_protected(cx));
+                assert!(viewer.ocr_has_kept(cx));
+                viewer.open_ocr(window, cx);
+                let targets = viewer.ocr_targets(cx);
+                assert!(targets.contains(&Act::RetryKept));
+                assert!(targets.contains(&Act::DiscardKept));
+                assert!(viewer.overlay(window, cx).is_some());
+                viewer.dismiss(window, cx);
+                // Dismissing the dialog leaves the kept OCR result intact.
+                assert!(viewer.ocr_has_kept(cx));
+
+                // Closing a non-last view (`survives = true`) does not prompt or drop the result.
+                assert_eq!(
+                    viewer.may_close(Scope::Tab, true, &Confirmations::default(), window, cx),
+                    Decision::Ready
+                );
+                assert!(viewer.ocr_has_kept(cx));
+
+                // While retry is actively applying, planned update restart and close wait.
+                shared.update(cx, |doc, _| {
+                    doc.ocr.status = Status::Applying;
+                });
+                assert_eq!(viewer.restart_state(cx), RestartState::Busy);
+                assert_eq!(
+                    viewer.may_close(Scope::Tab, false, &Confirmations::default(), window, cx),
+                    Decision::Blocked
+                );
+                shared.update(cx, |doc, _| {
+                    doc.ocr.status = Status::Finished(Outcome::Kept {
+                        folder: dir.join("store"),
+                        size_bytes: Some(pdf_bytes.len() as u64),
+                        uncertain: false,
+                        outline: Default::default(),
+                    });
+                });
+
+                // Planned update restart asks once (RestartState::Ready) and Cancel leaves it whole.
+                assert_eq!(viewer.restart_state(cx), RestartState::Ready);
+                assert_eq!(
+                    viewer.may_close(
+                        Scope::UpdateRestart,
+                        false,
+                        &Confirmations::default(),
+                        window,
+                        cx
+                    ),
+                    Decision::Prompted
+                );
+                viewer.activate_row(0, 1, window, cx);
+                assert!(viewer.ocr_has_kept(cx));
+                assert!(candidate_path.exists());
+
+                // Close of the last view prompts once with kept-OCR copy; Cancel leaves it whole.
+                assert_eq!(
+                    viewer.may_close(Scope::Tab, false, &Confirmations::default(), window, cx),
+                    Decision::Prompted
+                );
+                let Some(Dialog {
+                    panel: Panel::ConfirmClose { changes, .. },
+                    ..
+                }) = viewer.controls.dialog.as_ref()
+                else {
+                    panic!("expected ConfirmClose dialog");
+                };
+                let (title, body) = viewer.confirm_stop_copy(changes, cx);
+                assert!(title.contains(&viewer.title(cx)));
+                assert_eq!(body, text(cx, "ocr.keptClosingDescription"));
+                viewer.activate_row(0, 1, window, cx);
+                assert!(viewer.ocr_has_kept(cx));
+                assert!(candidate_path.exists());
+
+                // Quit also prompts once; Cancel leaves it whole.
+                assert_eq!(
+                    viewer.may_close(Scope::Quit, false, &Confirmations::default(), window, cx),
+                    Decision::Prompted
+                );
+                viewer.activate_row(0, 1, window, cx);
+                assert!(viewer.ocr_has_kept(cx));
+                assert!(candidate_path.exists());
+            });
+
+            // Explicit discard from the second view releases scratch cleanly.
+            b.update(cx, |viewer, cx| {
+                viewer.open_ocr(window, cx);
+                viewer.ocr_activate(Act::DiscardKept, window, cx);
+                assert!(!viewer.ocr_has_kept(cx));
+            });
+        });
+
+        assert!(
+            !candidate_path.exists(),
+            "discarding kept OCR must release its scratch holder"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

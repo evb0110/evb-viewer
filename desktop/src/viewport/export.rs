@@ -168,6 +168,11 @@ impl Viewer {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_engine_export_for_test(&mut self, stop: Stop) {
+        self.export.running = Some((Running::Engine(stop, output::Format::Png), 1, 1));
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_exporting_for_test(&mut self, running: bool) {
         self.export.running = running.then_some((Running::SystemPrint(None), 0, 1));
     }
@@ -683,8 +688,13 @@ impl Viewer {
     }
 }
 
-/// Names the pages of a converted DjVu that lost their text. A long list ends in a number.
+/// Names the pages of a converted DjVu that lost their text.
 fn text_lost_message(pages: &[u32], strings: &Strings) -> String {
+    pages_message("djvu.textLostPages", pages, strings)
+}
+
+/// Fills a counted message with its page numbers. A long list ends in a number.
+fn pages_message(key: &'static str, pages: &[u32], strings: &Strings) -> String {
     const NAMED: usize = 20;
     let mut listed = pages
         .iter()
@@ -701,10 +711,7 @@ fn text_lost_message(pages: &[u32], strings: &Strings) -> String {
             ],
         );
     }
-    fill(
-        &strings.count("djvu.textLostPages", pages.len()),
-        &[("pages", listed)],
-    )
+    fill(&strings.count(key, pages.len()), &[("pages", listed)])
 }
 
 /// The same for documents made of several files: one line for each file that lost something.
@@ -1264,6 +1271,7 @@ impl Viewer {
                         paths,
                         text_lost,
                         dpi_clamped,
+                        eight_bit_pages,
                     } => {
                         let first = paths.first().cloned();
                         let title = strings.text(match format {
@@ -1293,6 +1301,14 @@ impl Viewer {
                                 ],
                             ));
                         }
+                        if !eight_bit_pages.is_empty() {
+                            summary.push_str(" · ");
+                            summary.push_str(&pages_message(
+                                "export.eightBitPages",
+                                &eight_bit_pages,
+                                strings,
+                            ));
+                        }
                         let split = format == output::Format::MultipageTiff && paths.len() > 1;
                         if split {
                             summary.push_str(" · ");
@@ -1301,7 +1317,10 @@ impl Viewer {
                                 &[("count", paths.len().to_string())],
                             ));
                         }
-                        let warn = !text_lost.is_empty() || dpi_clamped.is_some() || split;
+                        let warn = !text_lost.is_empty()
+                            || dpi_clamped.is_some()
+                            || !eight_bit_pages.is_empty()
+                            || split;
                         if warn {
                             crate::app_log::warn(&format!("export finished: {summary}"));
                         }
@@ -2831,6 +2850,32 @@ fn print_failure_uses_localized_title_and_keeps_technical_reason(cx: &mut gpui::
         let s = &cx.global::<Settings>().active.strings;
         assert_eq!(toast.title.as_ref(), s.text("print.noService"));
     });
+}
+
+#[test]
+fn pages_saved_with_8_bits_are_named_in_every_language() {
+    use crate::shell::catalog::language;
+    let message = |locale: &str, pages: &[u32]| {
+        pages_message(
+            "export.eightBitPages",
+            pages,
+            &Strings::new(language(locale)),
+        )
+    };
+    assert_eq!(
+        message("en", &[2, 5]),
+        "2 pages were saved with only 8 bits per color: 2, 5."
+    );
+    assert_eq!(
+        message("en", &[7]),
+        "1 page was saved with only 8 bits per color: 7."
+    );
+    for locale in ["de", "es", "fr", "it", "nl", "pt", "pt-BR", "ru"] {
+        let message = message(locale, &[12, 40, 41]);
+        assert!(message.contains("12, 40, 41"), "{locale}: {message}");
+        assert!(!message.contains(['{', '}']), "{locale}: {message}");
+        assert!(!message.contains("were saved"), "{locale}: {message}");
+    }
 }
 
 #[test]

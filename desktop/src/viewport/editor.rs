@@ -454,7 +454,7 @@ impl Editor {
         );
         self.feedback_notice(notice, Some(detail), persistent_warning);
     }
-    fn feedback_notice(
+    pub(super) fn feedback_notice(
         &mut self,
         notice: NoticeText,
         detail: Option<String>,

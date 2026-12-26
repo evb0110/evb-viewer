@@ -8,7 +8,7 @@ use crate::{
     ocr::{
         chooser::Pages,
         run::{self, Event, Finish, Request},
-        session::{self as ocr_session, Outcome, Run, Status},
+        session::{self as ocr_session, Discard, KeptOcr, Outcome, Run, Status},
     },
     pilot_edit::{Committed, PilotEdit},
 };
@@ -25,7 +25,7 @@ impl SharedDocument {
         pages: Pages,
         cx: &mut Context<Self>,
     ) -> Result<Arc<Run>, &'static str> {
-        if self.ocr.active() {
+        if self.ocr.active() || self.ocr.has_kept() {
             return Err("errors.ocr.alreadyRunning");
         }
         if self.saving || self.paging || self.correcting {
@@ -36,6 +36,9 @@ impl SharedDocument {
             crate::app_log::error(&format!("cannot start OCR (document basis): {error}"));
             "errors.ocr.noDocument"
         })?;
+        let start_generation = self.generation;
+        let start_bytes_version = edits.bytes();
+        let start_protected = self.protected;
         let supervisor = jobs::app().map_err(|error| {
             crate::app_log::error(&format!("cannot start OCR (job supervisor): {error}"));
             "errors.ocr.start"
@@ -129,49 +132,23 @@ impl SharedDocument {
                     }
                 };
                 // Adoption: the store commits the copy if the bytes it read are still current.
-                let Ok(Some((edits, revision, notes))) = this.update(cx, |document, cx| {
-                    let mut edits = document.edits.clone()?;
-                    edits.review = document.review.snapshot();
-                    document.ocr.status = Status::Applying;
-                    session::log(json!({"event": "ocr-applying"}), cx);
-                    cx.notify();
-                    Some((edits, document.revision.clone(), document.notes.clone()))
-                }) else {
-                    return;
-                };
                 let (candidate, outline) = candidate;
-                let stopped = handle.clone();
-                let basis = basis.clone();
-                let committed = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let result =
-                            edits.adopt_ocr(&basis, &revision, candidate.path(), &notes, &|| {
-                                stopped.cancelled()
-                            });
-                        drop(candidate);
-                        result
-                    })
-                    .await;
-                let _ = this.update(cx, |document, cx| match committed {
-                    Ok(adopted) => document.ocr_committed(&run, adopted, outline, cx),
-                    Err(error) if error.code == "cancelled" => {
-                        document.finish_ocr(&run, Outcome::Cancelled, cx)
-                    }
-                    Err(error) if error.code == "revision" => {
-                        document.finish_ocr(&run, Outcome::Changed, cx)
-                    }
-                    Err(error) if error.code == "file-changed" => {
-                        document.finish_ocr(&run, Outcome::FileChanged, cx)
-                    }
-                    Err(error) => document.finish_ocr(
-                        &run,
-                        Outcome::Failed {
-                            code: format!("adopt:{}", error.code),
-                            outline: Default::default(),
-                        },
+                let _ = this.update(cx, |document, cx| {
+                    let result = KeptOcr {
+                        basis: basis.clone(),
+                        candidate,
+                        outline,
+                        revision: document.revision.clone(),
+                        generation: start_generation,
+                        bytes_version: start_bytes_version,
+                        protected: start_protected,
+                    };
+                    document.adopt_ocr_written(
+                        run.clone(),
+                        Arc::new(result),
+                        Some(handle.clone()),
                         cx,
-                    ),
+                    );
                 });
                 return;
             }
@@ -179,6 +156,194 @@ impl SharedDocument {
         .detach();
         cx.notify();
         Ok(admitted)
+    }
+
+    /// First adoption and Retry use the same live document checks. Only the original
+    /// attempt listens to the engine stop handle. A retry owns its output until it settles.
+    fn adopt_ocr_written(
+        &mut self,
+        run: Arc<Run>,
+        result: Arc<KeptOcr>,
+        stopped: Option<run::Handle>,
+        cx: &mut Context<Self>,
+    ) {
+        let retry = self.ocr.has_kept();
+        let Some(mut edits) = self
+            .edits
+            .as_ref()
+            .filter(|edits| {
+                self.revision == result.revision
+                    && self.generation == result.generation
+                    && self.protected == result.protected
+                    && edits.bytes() == result.bytes_version
+                    && edits.file_revision() == result.basis.revision()
+            })
+            .cloned()
+        else {
+            if retry {
+                self.ocr.hold_kept(&run, Some(result), Outcome::Changed);
+                cx.notify();
+            } else {
+                self.finish_ocr(&run, Outcome::Changed, cx);
+            }
+            return;
+        };
+        edits.review = self.review.snapshot();
+        self.ocr.status = Status::Applying;
+        session::log(json!({"event": "ocr-applying", "retry": retry}), cx);
+        cx.notify();
+        let notes = self.notes.clone();
+        let task = cx.background_executor().spawn(async move {
+            let committed = edits.adopt_ocr(
+                &result.basis,
+                &result.revision,
+                result.candidate.path(),
+                &notes,
+                &|| stopped.as_ref().is_some_and(run::Handle::cancelled),
+            );
+            let size = if committed.is_err() {
+                std::fs::metadata(result.candidate.path())
+                    .ok()
+                    .map(|m| m.len())
+            } else {
+                None
+            };
+            (result, committed, size, edits.store_root())
+        });
+        cx.spawn(async move |this, cx| {
+            let (result, committed, size_bytes, store_root) = task.await;
+            let _ = this.update(cx, |document, cx| {
+                let outcome = match committed {
+                    Ok(adopted) => {
+                        document.ocr.pending = None;
+                        document.ocr_committed(&run, adopted, result.outline.clone(), cx);
+                        return;
+                    }
+                    Err(error) if error.code == "cancelled" => Outcome::Cancelled,
+                    Err(error) if error.code == "revision" => Outcome::Changed,
+                    Err(error) if error.code == "file-changed" => Outcome::FileChanged,
+                    Err(error) if crate::pilot_edit::is_storage_refusal(&error) => Outcome::Kept {
+                        folder: ocr_storage_folder(&error, store_root.as_deref(), cx),
+                        size_bytes,
+                        uncertain: matches!(
+                            error.user_reason,
+                            Some(crate::engine::UserReason::ChangeUncertain)
+                        ),
+                        outline: result.outline.clone(),
+                    },
+                    Err(error) => Outcome::Failed {
+                        code: format!("adopt:{}", error.code),
+                        outline: result.outline.clone(),
+                    },
+                };
+                if retry || matches!(outcome, Outcome::Kept { .. }) {
+                    document.ocr.hold_kept(&run, Some(result), outcome);
+                    ocr_session::models_changed(cx);
+                    cx.notify();
+                } else {
+                    document.finish_ocr(&run, outcome, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn retry_kept_ocr(&mut self, cx: &mut Context<Self>) {
+        if crate::application::update::accepting(cx)
+            && !self.ocr.active()
+            && !self.saving
+            && !self.paging
+            && !self.correcting
+            && let Some(pending) = &self.ocr.pending
+            && let Some(result) = &pending.checked
+        {
+            self.adopt_ocr_written(pending.run.clone(), result.clone(), None, cx);
+        }
+    }
+
+    /// A discard cannot undo a replacement that already landed. Resolve that
+    /// case exactly as Retry does so that the reader gets the normal Undo.
+    pub fn discard_kept_ocr(&mut self, cx: &mut Context<Self>) {
+        if self.ocr.active() || self.saving || self.paging || self.correcting {
+            return;
+        }
+        let Some(pending) = &mut self.ocr.pending else {
+            return;
+        };
+        if !pending.uncertain {
+            self.release_ocr(cx);
+            return;
+        }
+        let Some(result) = pending.checked.clone() else {
+            return;
+        };
+        let Some(edits) = self.edits.clone() else {
+            return;
+        };
+        let run = pending.run.clone();
+        pending.discard = Discard::Checking;
+        self.ocr.status = Status::Applying;
+        cx.notify();
+        let folder = edits.store_root();
+        let task = cx.background_executor().spawn(async move {
+            let checked = edits.check_ocr(result.candidate.path()).await;
+            (checked, result, edits)
+        });
+        cx.spawn(async move |this, cx| {
+            let (checked, result, edits) = task.await;
+            // Claim this exact read on the application thread before allowing
+            // any mutation. A confirmed close revokes it, Cancel does not.
+            let accepted = this.update(cx, |doc, _| {
+                let Some(pending) = &mut doc.ocr.pending else {
+                    return false;
+                };
+                if pending.discard != Discard::Checking || !Arc::ptr_eq(&pending.run, &run) {
+                    return false;
+                }
+                pending.discard = Discard::NotAsked;
+                true
+            });
+            if !matches!(accepted, Ok(true)) {
+                return;
+            }
+            let settled = match checked {
+                Ok(checked) => {
+                    let basis = result.basis.clone();
+                    cx.background_executor()
+                        .spawn(async move { edits.settle_ocr(&basis, checked) })
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            let _ = this.update(cx, |doc, cx| match settled {
+                Ok(Some(adopted)) => {
+                    doc.ocr.pending = None;
+                    doc.ocr_committed(&run, adopted, result.outline.clone(), cx);
+                }
+                Ok(None) => doc.release_ocr(cx),
+                Err(error) => {
+                    let outcome = Outcome::Kept {
+                        folder: ocr_storage_folder(&error, folder.as_deref(), cx),
+                        size_bytes: None,
+                        uncertain: true,
+                        outline: result.outline.clone(),
+                    };
+                    doc.ocr.hold_kept(&run, Some(result), outcome);
+                    if let Some(pending) = &mut doc.ocr.pending {
+                        pending.discard = Discard::Unresolved;
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn release_ocr(&mut self, cx: &mut Context<Self>) {
+        if let Some(kept) = self.ocr.pending.take() {
+            session::log(json!({"event": "ocr-kept-discarded"}), cx);
+            self.finish_ocr(&kept.run, Outcome::Cancelled, cx);
+        }
     }
 
     /// A25 Apply: the review's word corrections become one undoable working revision. The task
@@ -321,6 +486,7 @@ impl SharedDocument {
             Outcome::NothingToDo { .. } => "nothing-to-do".to_owned(),
             Outcome::Changed => "changed".to_owned(),
             Outcome::FileChanged => "file-changed".to_owned(),
+            Outcome::Kept { .. } => "kept".to_owned(),
             Outcome::Failed { code, outline } => {
                 let detail = if outline.errors.is_empty() {
                     code.clone()
@@ -336,6 +502,25 @@ impl SharedDocument {
         ocr_session::models_changed(cx);
         cx.notify();
     }
+}
+
+fn ocr_storage_folder(
+    error: &crate::engine::Error,
+    store_root: Option<&std::path::Path>,
+    cx: &gpui::App,
+) -> std::path::PathBuf {
+    if let Some(crate::engine::UserReason::AppDiskFull(folder)) = &error.user_reason {
+        return folder.clone();
+    }
+    store_root
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| {
+            cx.global::<session::Session>()
+                .store
+                .as_ref()
+                .map(|store| store.root().to_path_buf())
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -779,6 +964,599 @@ mod tests {
             "the run read other bytes than the document has now"
         );
         assert!(!nothing_to_do(Pages::All { count: 2 }, 1));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn kept_ocr_fixture(
+        name: &str,
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        std::path::PathBuf,
+        std::path::PathBuf,
+        Vec<u8>,
+        gpui::Entity<SharedDocument>,
+    ) {
+        let root = crate::store::testing::scratch(name);
+        let pdf = root.join("scan.pdf");
+        let original_bytes = crate::whiteboard::build_blank_pdf(1);
+        std::fs::write(&pdf, &original_bytes).unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let store = crate::store::Store::open(&root.join("store")).unwrap();
+        let mut edits = PilotEdit::new(pdf.clone(), Some(store.clone()));
+        edits.import(vec![], &revision).unwrap();
+        let document = cx.update(|cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            let options = crate::viewport::Options {
+                pilot: false,
+                file: None,
+                tile: 512,
+                log: None,
+                cycles: None,
+                script: Vec::new(),
+                pause: std::time::Duration::ZERO,
+                edits: None,
+                memory: None,
+            };
+            session::install(
+                None,
+                Some(store),
+                Recent::load(None, false).unwrap(),
+                options,
+                (800., 600.),
+                cx,
+            );
+            cx.new(|cx| SharedDocument::new(pdf.clone(), revision, Some(edits), cx))
+        });
+        (root, pdf, original_bytes, document)
+    }
+
+    fn prepare_ocr(
+        cx: &mut gpui::TestAppContext,
+        document: &gpui::Entity<SharedDocument>,
+        candidate: run::Candidate,
+    ) -> (Arc<Run>, Arc<KeptOcr>) {
+        cx.update(|cx| {
+            document.update(cx, |doc, _| {
+                let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
+                let edits = doc.edits.as_ref().unwrap();
+                let result = KeptOcr {
+                    basis: Arc::new(edits.ocr_basis().unwrap()),
+                    candidate,
+                    outline: Default::default(),
+                    revision: doc.revision.clone(),
+                    generation: doc.generation,
+                    bytes_version: edits.bytes(),
+                    protected: doc.protected,
+                };
+                (run, Arc::new(result))
+            })
+        })
+    }
+
+    #[gpui::test]
+    fn ocr_refusal_at_first_store_manifest(cx: &mut gpui::TestAppContext) {
+        check_ocr_retry(
+            cx,
+            "manifest-temp-written",
+            std::io::ErrorKind::StorageFull,
+            true,
+        );
+    }
+
+    #[gpui::test]
+    fn ocr_refusal_at_revision_copy(cx: &mut gpui::TestAppContext) {
+        check_ocr_retry(cx, "revision-copy", std::io::ErrorKind::StorageFull, false);
+    }
+
+    #[gpui::test]
+    fn ocr_refusal_at_file_sync(cx: &mut gpui::TestAppContext) {
+        check_ocr_retry(
+            cx,
+            "revision-file-sync",
+            std::io::ErrorKind::StorageFull,
+            false,
+        );
+    }
+
+    #[gpui::test]
+    fn ocr_refusal_at_manifest_write(cx: &mut gpui::TestAppContext) {
+        check_ocr_retry(
+            cx,
+            "manifest-temp-written",
+            std::io::ErrorKind::StorageFull,
+            false,
+        );
+    }
+
+    #[gpui::test]
+    fn ocr_refusal_at_directory_sync(cx: &mut gpui::TestAppContext) {
+        check_ocr_retry(
+            cx,
+            "revision-directory-sync",
+            std::io::ErrorKind::StorageFull,
+            false,
+        );
+    }
+
+    #[gpui::test]
+    fn ocr_refusal_at_generic_io_error(cx: &mut gpui::TestAppContext) {
+        check_ocr_retry(cx, "revision-file-sync", std::io::ErrorKind::Other, false);
+    }
+
+    fn check_ocr_retry(
+        cx: &mut gpui::TestAppContext,
+        point: &'static str,
+        kind: std::io::ErrorKind,
+        first_manifest: bool,
+    ) {
+        use crate::history::ledger::Direction;
+        use crate::store::drill::testing as hooks;
+        let (root, pdf, original_bytes, document) =
+            kept_ocr_fixture(&format!("ocr-kept-point-{point}"), cx);
+        let scratch_root = root.join("job-scratch");
+        let mut ocr_bytes = crate::whiteboard::build_blank_pdf(1);
+        ocr_bytes.extend_from_slice(format!("\n%ocr-result-{point}\n").as_bytes());
+        let output = jobs::Output::for_test(&scratch_root);
+        std::fs::write(&output.path, &ocr_bytes).unwrap();
+        let candidate_path = output.path.clone();
+        let candidate_dir = candidate_path.parent().unwrap().to_path_buf();
+        let candidate = run::Candidate { output };
+
+        // Fail either the very first store write or the subsequent rewrite of an existing document.
+        if !first_manifest {
+            cx.read(|cx| {
+                let doc = document.read(cx);
+                let edits = doc.edits.as_ref().unwrap();
+                let basis = edits.ocr_basis().unwrap();
+                assert_eq!(
+                    edits
+                        .adopt_ocr(&basis, &doc.revision, &pdf, &Default::default(), &|| true)
+                        .unwrap_err()
+                        .code,
+                    "cancelled"
+                );
+            });
+        }
+        let (run, result) = prepare_ocr(cx, &document, candidate);
+
+        hooks::on(point, move || Err(std::io::Error::from(kind)));
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.adopt_ocr_written(run.clone(), result, Some(Default::default()), cx);
+            });
+        });
+        cx.run_until_parked();
+        hooks::clear();
+
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                assert!(
+                    doc.ocr.has_kept(),
+                    "OCR result must stay kept after refusal at {point} ({kind:?})"
+                );
+                assert!(
+                    matches!(doc.ocr.status, Status::Finished(Outcome::Kept { .. })),
+                    "OCR status must reflect Kept at {point}"
+                );
+                if first_manifest {
+                    assert!(doc.edits.as_ref().unwrap().projection().directory.is_none());
+                }
+                assert!(
+                    run.outcome().is_none(),
+                    "kept result must not prematurely finalize run.outcome"
+                );
+                assert_eq!(std::fs::read(&candidate_path).unwrap(), ocr_bytes);
+                assert_eq!(std::fs::read(&pdf).unwrap(), original_bytes);
+                assert_eq!(
+                    doc.start_ocr(Pages::All { count: 1 }, cx).err(),
+                    Some("errors.ocr.alreadyRunning"),
+                    "a second OCR run must not overwrite a kept result"
+                );
+                assert!(doc.runs_a_job());
+                assert_eq!(doc.running_jobs().len(), 1);
+            });
+        });
+
+        // Retry after freeing space: commits without running the engine again, adds exactly
+        // one undoable history entry, and releases candidate scratch only after acceptance.
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.retry_kept_ocr(cx);
+                doc.retry_kept_ocr(cx);
+                doc.discard_kept_ocr(cx);
+                assert!(doc.ocr.applying());
+            });
+        });
+        cx.run_until_parked();
+
+        cx.update(|cx| {
+            document.update(cx, |doc, _| {
+                assert!(!doc.ocr.has_kept());
+                assert!(matches!(run.outcome(), Some(Outcome::Applied { .. })));
+                let working = doc.working.as_ref().expect("working revision");
+                assert_eq!(std::fs::read(&working.path).unwrap(), ocr_bytes);
+                let mut edits = doc.edits.clone().unwrap();
+                assert!(edits.can_undo(), "applied OCR must create a history entry");
+                assert!(edits.step(Direction::Undo, false).unwrap());
+                assert!(
+                    !edits.can_undo(),
+                    "retry must create exactly one history entry, not two"
+                );
+            });
+        });
+        assert!(
+            !candidate_dir.exists(),
+            "candidate scratch must be cleaned once adopted"
+        );
+        assert_eq!(std::fs::read(&pdf).unwrap(), original_bytes);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn discard_uncertain_ocr_settles_before_releasing_the_checked_pdf(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{history::ledger::Direction, store::drill::testing as hooks};
+        for landed in [false, true] {
+            let (root, pdf, original, doc) = kept_ocr_fixture("discard-uncertain", cx);
+            let manifest = cx.read(|cx| {
+                let d = doc.read(cx);
+                let edits = d.edits.as_ref().unwrap();
+                let basis = edits.ocr_basis().unwrap();
+                assert_eq!(
+                    edits
+                        .adopt_ocr(&basis, &d.revision, &pdf, &Default::default(), &|| true)
+                        .unwrap_err()
+                        .code,
+                    "cancelled"
+                );
+                root.join("store/documents")
+                    .join(edits.directory_id().unwrap())
+                    .join("manifest.json")
+            });
+            let output = jobs::Output::for_test(&root.join("scratch"));
+            let path = output.path.clone();
+            let mut bytes = original.clone();
+            bytes.extend_from_slice(b"\n%recognized\n");
+            std::fs::write(&path, &bytes).unwrap();
+            let (run, result) = prepare_ocr(cx, &doc, run::Candidate { output });
+            let restore = hooks::lose_change(manifest, landed);
+            cx.update(|cx| {
+                doc.update(cx, |d, cx| {
+                    d.adopt_ocr_written(run.clone(), result, Some(Default::default()), cx)
+                })
+            });
+            cx.run_until_parked();
+            hooks::clear();
+            let job = cx.read(|cx| doc.read(cx).ocr_job().unwrap());
+            cx.update(|cx| doc.update(cx, |d, cx| d.discard_kept_ocr(cx)));
+            cx.run_until_parked();
+            assert!(path.exists() && run.outcome().is_none());
+            cx.read(|cx| {
+                let d = doc.read(cx);
+                assert_eq!(d.ocr_job(), Some(job));
+                assert!(matches!(
+                    d.ocr.status,
+                    Status::Finished(Outcome::Kept {
+                        uncertain: true,
+                        ..
+                    })
+                ));
+            });
+            restore();
+            cx.update(|cx| {
+                doc.update(cx, |d, cx| {
+                    d.discard_kept_ocr(cx);
+                    d.retry_kept_ocr(cx);
+                    assert!(d.ocr.applying());
+                })
+            });
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let d = doc.read(cx);
+                assert!(!d.ocr.has_kept());
+                let mut edits = d.edits.clone().unwrap();
+                assert!(!edits.uncertain());
+                if landed {
+                    assert!(matches!(run.outcome(), Some(Outcome::Applied { .. })));
+                    assert_eq!(
+                        std::fs::read(&d.working.as_ref().unwrap().path).unwrap(),
+                        bytes
+                    );
+                    assert!(edits.step(Direction::Undo, false).unwrap());
+                } else {
+                    assert_eq!(run.outcome(), Some(&Outcome::Cancelled));
+                }
+                assert!(!edits.can_undo());
+            });
+            assert!(!path.exists());
+            assert_eq!(std::fs::read(pdf).unwrap(), original);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// Proves an uncertain manifest during OCR adoption is reconciled before Retry: when the old
+    /// manifest returns, Retry commits once; when the new manifest already landed, Retry adopts it
+    /// without mutating a second time (still one history entry).
+    #[gpui::test]
+    fn ocr_uncertain_manifest_reconciles_before_retry_with_single_history_entry(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::history::ledger::Direction;
+        use crate::store::drill::testing as hooks;
+
+        for (stopped, landed) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (root, pdf, original_bytes, document) =
+                kept_ocr_fixture(&format!("ocr-uncertain-{stopped}-{landed}"), cx);
+            // Materialize the store directory first so the OCR commit is a `mutate` (not `create`).
+            let manifest_path = cx.update(|cx| {
+                document.update(cx, |doc, _| {
+                    let edits = doc.edits.as_ref().unwrap();
+                    let basis = edits.ocr_basis().unwrap();
+                    assert_eq!(
+                        edits
+                            .adopt_ocr(&basis, &doc.revision, &pdf, &Default::default(), &|| true)
+                            .unwrap_err()
+                            .code,
+                        "cancelled"
+                    );
+                    let id = edits.projection().directory.expect("store dir id");
+                    root.join("store")
+                        .join("documents")
+                        .join(id)
+                        .join("manifest.json")
+                })
+            });
+            assert!(manifest_path.exists());
+
+            let scratch_root = root.join("job-scratch");
+            let mut ocr_bytes = crate::whiteboard::build_blank_pdf(1);
+            ocr_bytes.extend_from_slice(format!("\n%ocr-uncertain-{landed}\n").as_bytes());
+            let output = jobs::Output::for_test(&scratch_root);
+            std::fs::write(&output.path, &ocr_bytes).unwrap();
+            let candidate_path = output.path.clone();
+            let candidate = run::Candidate { output };
+
+            let (run, result) = prepare_ocr(cx, &document, candidate);
+
+            // A stopped reader may already have pending pages when the writer
+            // returns this PDF. Keep one decision and prefer the checked bytes.
+            let pending_job = stopped.then(|| {
+                cx.update(|cx| {
+                    document.update(cx, |doc, _| {
+                        doc.ocr.hold_kept(
+                            &run,
+                            None,
+                            Outcome::Failed {
+                                code: "app-disk-full".into(),
+                                outline: Default::default(),
+                            },
+                        );
+                        doc.ocr_job().unwrap()
+                    })
+                })
+            });
+            let restore_manifest = hooks::lose_change(manifest_path.clone(), landed);
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    doc.adopt_ocr_written(run.clone(), result, Some(Default::default()), cx);
+                });
+            });
+            cx.run_until_parked();
+            hooks::clear();
+
+            let pending_job = cx.read(|cx| {
+                let doc = document.read(cx);
+                let job = doc.ocr_job().unwrap();
+                if let Some(before) = pending_job {
+                    assert_eq!(job, before);
+                }
+                assert!(doc.ocr.has_kept(), "uncertain commit must keep OCR result");
+                assert!(
+                    matches!(
+                        doc.ocr.status,
+                        Status::Finished(Outcome::Kept {
+                            uncertain: true,
+                            ..
+                        })
+                    ),
+                    "kept status must note uncertain manifest"
+                );
+                assert!(candidate_path.exists());
+                job
+            });
+
+            // While manifest is still unreadable, Retry stays uncertain and keeps the result.
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| doc.retry_kept_ocr(cx));
+            });
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let doc = document.read(cx);
+                assert_eq!(doc.ocr_job(), Some(pending_job));
+                assert!(doc.ocr.has_kept(), "unreadable manifest must keep result");
+            });
+
+            // Restore the disk manifest (either prior or landed) and retry.
+            restore_manifest();
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    doc.retry_kept_ocr(cx);
+                    doc.retry_kept_ocr(cx);
+                    doc.discard_kept_ocr(cx);
+                    assert!(doc.ocr.applying());
+                });
+            });
+            cx.run_until_parked();
+
+            cx.update(|cx| {
+                document.update(cx, |doc, _| {
+                    assert!(!doc.ocr.has_kept());
+                    assert!(matches!(run.outcome(), Some(Outcome::Applied { .. })));
+                    let working = doc.working.as_ref().expect("working revision");
+                    assert_eq!(std::fs::read(&working.path).unwrap(), ocr_bytes);
+                    let mut edits = doc.edits.clone().unwrap();
+                    assert!(edits.can_undo());
+                    assert!(edits.step(Direction::Undo, false).unwrap());
+                    assert!(
+                        !edits.can_undo(),
+                        "reconciled retry (landed={landed}) must leave exactly one history entry"
+                    );
+                });
+            });
+            assert!(!candidate_path.exists());
+            assert_eq!(std::fs::read(&pdf).unwrap(), original_bytes);
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    /// Proves Retry checks the live document again (generation, protection, file revision) and
+    /// refuses to apply a stale OCR result when the document changed meanwhile.
+    #[gpui::test]
+    fn ocr_kept_retry_refuses_when_document_changed_meanwhile(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::testing as hooks;
+
+        for reason in ["generation", "protection", "file-replaced"] {
+            let (root, pdf, _, document) =
+                kept_ocr_fixture(&format!("ocr-kept-changed-{reason}"), cx);
+            let scratch_root = root.join("job-scratch");
+            let mut ocr_bytes = crate::whiteboard::build_blank_pdf(1);
+            ocr_bytes.extend_from_slice(b"\n%stale-ocr\n");
+            let output = jobs::Output::for_test(&scratch_root);
+            std::fs::write(&output.path, &ocr_bytes).unwrap();
+            let candidate_path = output.path.clone();
+            let candidate = run::Candidate { output };
+
+            let (run, result) = prepare_ocr(cx, &document, candidate);
+
+            hooks::on("revision-copy", || {
+                Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+            });
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    doc.adopt_ocr_written(run.clone(), result, Some(Default::default()), cx);
+                });
+            });
+            cx.run_until_parked();
+            hooks::clear();
+            assert!(cx.read(|cx| document.read(cx).ocr.has_kept()));
+
+            match reason {
+                "generation" => cx.update(|cx| {
+                    document.update(cx, |doc, _| doc.advance_generation(None));
+                }),
+                "protection" => cx.update(|cx| {
+                    document.update(cx, |doc, _| doc.protected = !doc.protected);
+                }),
+                "file-replaced" => {
+                    std::fs::write(&pdf, b"%PDF-1.7 replaced-while-waiting\n%%EOF\n").unwrap();
+                }
+                _ => unreachable!(),
+            }
+
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| doc.retry_kept_ocr(cx));
+            });
+            cx.run_until_parked();
+
+            cx.read(|cx| {
+                let doc = document.read(cx);
+                let expected = if reason == "file-replaced" {
+                    Outcome::FileChanged
+                } else {
+                    Outcome::Changed
+                };
+                assert!(doc.ocr.has_kept());
+                assert_eq!(doc.ocr.status, Status::Finished(expected));
+                assert_eq!(std::fs::read(&candidate_path).unwrap(), ocr_bytes);
+                assert!(
+                    !doc.edits.as_ref().unwrap().can_undo(),
+                    "stale OCR result must not be applied after {reason}"
+                );
+            });
+            cx.update(|cx| document.update(cx, |doc, cx| doc.discard_kept_ocr(cx)));
+            assert!(!candidate_path.exists());
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    /// Proves live annotation drafts added while a kept OCR result waits are preserved and rebound
+    /// onto the new OCR revision on Retry, with OCR adding a single undoable file entry.
+    #[gpui::test]
+    fn ocr_kept_retry_preserves_live_annotation_drafts(cx: &mut gpui::TestAppContext) {
+        use crate::history::annotations::Kind;
+        use crate::history::ledger::Direction;
+        use crate::store::drill::testing as hooks;
+
+        let (root, _pdf, _, document) = kept_ocr_fixture("ocr-kept-live-drafts", cx);
+        let scratch_root = root.join("job-scratch");
+        let mut ocr_bytes = crate::whiteboard::build_blank_pdf(1);
+        ocr_bytes.extend_from_slice(b"\n%ocr-with-drafts\n");
+        let output = jobs::Output::for_test(&scratch_root);
+        std::fs::write(&output.path, &ocr_bytes).unwrap();
+        let candidate = run::Candidate { output };
+
+        let (run, result) = prepare_ocr(cx, &document, candidate);
+
+        hooks::on("revision-copy", || {
+            Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+        });
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.adopt_ocr_written(run.clone(), result, Some(Default::default()), cx);
+            });
+        });
+        cx.run_until_parked();
+        hooks::clear();
+        assert!(cx.read(|cx| document.read(cx).ocr.has_kept()));
+
+        // User adds an annotation draft while the kept OCR result waits for free disk space.
+        let added_id = cx.update(|cx| {
+            document.update(cx, |doc, _| {
+                let edits = doc.edits.as_mut().unwrap();
+                edits
+                    .create(
+                        Kind::Shape,
+                        0,
+                        json!({
+                            "tool": "rectangle",
+                            "rect": {"left": 0.1, "top": 0.1, "width": 0.3, "height": 0.2},
+                            "points": [{"x": 0.1, "y": 0.1}, {"x": 0.4, "y": 0.3}],
+                            "strokeColor": "#2563eb",
+                            "strokeWidth": 2,
+                            "fill": null,
+                            "opacity": 1
+                        }),
+                    )
+                    .unwrap()
+            })
+        });
+
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| doc.retry_kept_ocr(cx));
+        });
+        cx.run_until_parked();
+
+        cx.update(|cx| {
+            document.update(cx, |doc, _| {
+                assert!(!doc.ocr.has_kept());
+                assert!(matches!(run.outcome(), Some(Outcome::Applied { .. })));
+                let working = doc.working.as_ref().expect("working revision");
+                assert_eq!(std::fs::read(&working.path).unwrap(), ocr_bytes);
+                let mut edits = doc.edits.clone().unwrap();
+                assert!(
+                    edits.get(&added_id).is_some(),
+                    "live annotation draft must survive OCR retry"
+                );
+                // First undo reverts only the single OCR entry, keeping the earlier annotation.
+                assert!(edits.step(Direction::Undo, false).unwrap());
+                assert!(edits.get(&added_id).is_some());
+                // Second undo reverts the annotation itself, leaving history clean.
+                assert!(edits.step(Direction::Undo, false).unwrap());
+                assert!(!edits.can_undo());
+            });
+        });
+
         let _ = std::fs::remove_dir_all(root);
     }
 }

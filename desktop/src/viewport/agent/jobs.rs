@@ -254,6 +254,9 @@ fn ocr_snapshot(
             Value::from("document-changed"),
             ocr_session::outcome(changed, strings).0.into(),
         ),
+        Status::Finished(Outcome::Kept { .. }) => {
+            (Value::from("kept"), strings.text("ocr.keptTitle").into())
+        }
         Status::Finished(Outcome::Failed { code, .. }) => {
             (Value::from("failed"), code.clone().into())
         }
@@ -440,7 +443,7 @@ impl Viewer {
                 json!({"ok": false, "error": error, "ocr": viewer.agent_ocr_snapshot(cx)}),
             ))
         };
-        if shared.read(cx).ocr.active() {
+        if shared.read(cx).ocr.active() || shared.read(cx).ocr.has_kept() {
             return refuse(
                 self,
                 strings(cx).text("errors.ocr.alreadyRunning").to_owned(),
@@ -507,8 +510,16 @@ impl Viewer {
         let wait = Wait {
             poll: Box::new(move |cx| {
                 // Holds the document until its run ends, even after its last view closed.
-                let _ = &shared;
-                let outcome = run.outcome()?;
+                let outcome = run.outcome().or_else(|| {
+                    let session = &shared.read(cx).ocr;
+                    let pending = session.pending.as_ref()?;
+                    if Arc::ptr_eq(&pending.run, &run)
+                        && let Status::Finished(outcome) = &session.status
+                    {
+                        return Some(outcome);
+                    }
+                    None
+                })?;
                 // Only what this run says: another one may go on by now, or the view may be gone.
                 let status = Status::Finished(outcome.clone());
                 let ocr = ocr_snapshot(&status, &run.settings, Some(&**run), place, cx);

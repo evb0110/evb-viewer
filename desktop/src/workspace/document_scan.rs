@@ -4972,7 +4972,7 @@ mod tests {
         let options = Options::default();
         assert_eq!(
             failure(
-                &crate::engine::Error::new("io", format!("write failed: {enospc}")),
+                &crate::engine::Error::new("disk-full", format!("write failed: {enospc}")),
                 &options
             ),
             "errors.disk.full"

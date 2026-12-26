@@ -8,7 +8,7 @@ use scan_primitives::source_raster::PageGrid;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
+use std::io::{Read, Write};
 
 #[cfg(test)]
 use crate::page_sizes::dominant_full_page_image;
@@ -1784,6 +1784,9 @@ pub(crate) struct SourceDpiRasterUse {
     pub(crate) height_px: i64,
     pub(crate) bits_per_component: i64,
     pub(crate) placement: [f64; 6],
+    pub(crate) in_soft_mask_group: bool,
+    /// The JPEG 2000 stream that carries the real bit depth of this image.
+    pub(crate) jpx: Option<ObjectId>,
 }
 
 /// A page's raster inventory for the source-DPI query.
@@ -1836,6 +1839,16 @@ pub(crate) fn inspect_page_for_source_dpi<S: ByteSource>(
                 height_px: use_row.height_px,
                 bits_per_component: use_row.bits_per_component,
                 placement: use_row.placement,
+                in_soft_mask_group: use_row.in_soft_mask_group,
+                jpx: (use_row.actual_object_number != 0
+                    && use_row
+                        .filters
+                        .last()
+                        .is_some_and(|f| f.as_str() == "JPXDecode"))
+                .then_some((
+                    use_row.actual_object_number,
+                    use_row.actual_generation_number,
+                )),
             })
             .collect(),
         raster_inventory_complete: inventory.complete,
@@ -2958,6 +2971,16 @@ pub(crate) fn canonical_transport_filter(name: &[u8]) -> Option<&'static [u8]> {
     }
 }
 
+/// Every lossless byte filter the stage decoder reads. The viewer and scan
+/// cleanup admit only the narrower [`canonical_transport_filter`] set.
+fn lossless_byte_filter(name: &[u8]) -> Option<&'static [u8]> {
+    match name {
+        b"LZWDecode" | b"LZW" => Some(b"LZWDecode"),
+        b"RunLengthDecode" | b"RL" => Some(b"RunLengthDecode"),
+        _ => canonical_transport_filter(name),
+    }
+}
+
 pub(crate) fn image_dimensions(document: &Document, dictionary: &Dictionary) -> Option<(u32, u32)> {
     let dimension = |keys: &[&[u8]]| {
         dictionary_value(document, dictionary, keys)
@@ -2991,6 +3014,35 @@ pub(crate) fn image_filters<'a>(
     }
 }
 
+/// The parameters of each filter stage, or `None` when they do not line up with
+/// the filters.
+fn image_stage_params<'d>(
+    document: &'d Document,
+    dictionary: &'d Dictionary,
+    stages: usize,
+) -> Option<Vec<Option<&'d Dictionary>>> {
+    let Some(raw) = dictionary
+        .get(b"DecodeParms")
+        .ok()
+        .or_else(|| dictionary.get(b"DP").ok())
+    else {
+        return Some(vec![None; stages]);
+    };
+    match document.resolved(raw).ok()? {
+        Object::Null => Some(vec![None; stages]),
+        Object::Dictionary(params) if stages == 1 => Some(vec![Some(params)]),
+        Object::Array(values) if values.len() == stages => values
+            .iter()
+            .map(|value| match document.resolved(value).ok()? {
+                Object::Dictionary(params) => Some(Some(params)),
+                Object::Null => Some(None),
+                _ => None,
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
 fn resolve_decode_parms(document: &Document, params: &Dictionary) -> Option<Dictionary> {
     let mut resolved = Dictionary::new();
     for (key, value) in params {
@@ -3005,9 +3057,10 @@ pub(crate) fn decode_transport_stages<'a>(
     stream_bytes: &'a [u8],
     filters: &[&[u8]],
     params: &[Option<&Dictionary>],
+    max_bytes: usize,
 ) -> Result<std::borrow::Cow<'a, [u8]>> {
     if filters.is_empty() {
-        if stream_bytes.len() > MAX_DECOMPRESSED_PDF_STREAM_BYTES {
+        if stream_bytes.len() > max_bytes {
             return Err(domain_error(
                 NativeErrorCode::TooLarge,
                 "image stream exceeds the decode budget",
@@ -3017,7 +3070,7 @@ pub(crate) fn decode_transport_stages<'a>(
     }
     let mut current: std::borrow::Cow<'a, [u8]> = std::borrow::Cow::Borrowed(stream_bytes);
     for (&filter, &stage_parms) in filters.iter().zip(params.iter()) {
-        let Some(canonical) = canonical_transport_filter(filter) else {
+        let Some(canonical) = lossless_byte_filter(filter) else {
             return Err("unexpected non-transport filter stage".into());
         };
         let mut dict = Dictionary::new();
@@ -3029,19 +3082,16 @@ pub(crate) fn decode_transport_stages<'a>(
             dict.set("DecodeParms", Object::Dictionary(resolved_parms));
         }
         let stage = lopdf::Stream::new(dict, current.into_owned());
-        let decoded = crate::load_policy::decompressed_stream_with_limit(
-            &stage,
-            MAX_DECOMPRESSED_PDF_STREAM_BYTES,
-        )
-        .map_err(|error| match error {
-            lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded { .. }) => {
-                domain_error(
+        let decoded = crate::load_policy::decompressed_stream_with_limit(&stage, max_bytes)
+            .map_err(|error| match error {
+                lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded {
+                    ..
+                }) => domain_error(
                     NativeErrorCode::TooLarge,
                     "image stream exceeds the decode budget",
-                )
-            }
-            other => format!("image stream is not decodable: {other}").into(),
-        })?;
+                ),
+                other => format!("image stream is not decodable: {other}").into(),
+            })?;
         current = std::borrow::Cow::Owned(decoded);
     }
     Ok(current)
@@ -3299,29 +3349,8 @@ pub(crate) fn image_samples_read<'d>(
     let Some(filters) = image_filters(document, dictionary) else {
         return Ok(None);
     };
-    let raw_decode_parms = dictionary
-        .get(b"DecodeParms")
-        .ok()
-        .or_else(|| dictionary.get(b"DP").ok());
-    let stage_params: Vec<Option<&Dictionary>> = match raw_decode_parms {
-        None => vec![None; filters.len()],
-        Some(raw) => match document.resolved(raw) {
-            Err(_) => return Ok(None),
-            Ok(Object::Null) => vec![None; filters.len()],
-            Ok(Object::Dictionary(dict)) if filters.len() == 1 => vec![Some(dict)],
-            Ok(Object::Array(values)) if values.len() == filters.len() => {
-                let mut parsed = Vec::with_capacity(values.len());
-                for value in values {
-                    match document.resolved(value) {
-                        Ok(Object::Dictionary(dict)) => parsed.push(Some(dict)),
-                        Ok(Object::Null) => parsed.push(None),
-                        Ok(_) | Err(_) => return Ok(None),
-                    }
-                }
-                parsed
-            }
-            Ok(_) => return Ok(None),
-        },
+    let Some(stage_params) = image_stage_params(document, dictionary, filters.len()) else {
+        return Ok(None);
     };
     let transport_count = filters
         .iter()
@@ -3373,6 +3402,7 @@ pub(crate) fn image_samples_read<'d>(
                 loaded.content.as_slice(),
                 transport_filters,
                 transport_params,
+                MAX_DECOMPRESSED_PDF_STREAM_BYTES,
             )?;
             let stride = (width as usize)
                 .checked_mul(components)
@@ -3458,6 +3488,7 @@ pub(crate) fn image_samples_read<'d>(
                 loaded.content.as_slice(),
                 transport_filters,
                 transport_params,
+                MAX_DECOMPRESSED_PDF_STREAM_BYTES,
             )?;
             refuse_cut(evb_pdf_tile::CodecData::Group4 {
                 data: &payload,
@@ -3481,6 +3512,7 @@ pub(crate) fn image_samples_read<'d>(
                 loaded.content.as_slice(),
                 transport_filters,
                 transport_params,
+                MAX_DECOMPRESSED_PDF_STREAM_BYTES,
             )?;
             // The decoder covers the generic-region streams scans carry; a
             // valid stream outside that subset is drawn by the general renderer.
@@ -3501,6 +3533,7 @@ pub(crate) fn image_samples_read<'d>(
                 loaded.content.as_slice(),
                 transport_filters,
                 transport_params,
+                MAX_DECOMPRESSED_PDF_STREAM_BYTES,
             )?;
             refuse_cut(evb_pdf_tile::CodecData::Jpeg {
                 data: &payload,
@@ -3532,6 +3565,7 @@ pub(crate) fn image_samples_read<'d>(
                 loaded.content.as_slice(),
                 transport_filters,
                 transport_params,
+                MAX_DECOMPRESSED_PDF_STREAM_BYTES,
             )?;
             if strict_jpx_header
                 && validate_jpx_header(&payload, width, height, components as u8).is_err()
@@ -3713,6 +3747,62 @@ pub(crate) enum ExtractMrcDecodedOutcome {
     Unsupported { reason: &'static str },
     #[serde(rename = "failed")]
     Failed { code: &'static str, message: String },
+}
+
+/// The highest bit depth among the channels of a JP2 file or a raw codestream.
+fn jpx_depth(bytes: &[u8]) -> Option<u8> {
+    const SOC_SIZ: [u8; 4] = [0xFF, 0x4F, 0xFF, 0x51];
+    let word = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    let mut start = 0usize;
+    while bytes.get(start..start + 4)? != SOC_SIZ {
+        let (length, header) = match word(start)? {
+            // The last box runs to the end of the data.
+            0 => (bytes.len() - start, 8),
+            1 => (
+                usize::try_from((u64::from(word(start + 8)?) << 32) | u64::from(word(start + 12)?))
+                    .ok()?,
+                16,
+            ),
+            length => (length as usize, 8),
+        };
+        if bytes.get(start + 4..start + 8)? == b"jp2c" {
+            start += header;
+            if bytes.get(start..start + 4)? != SOC_SIZ {
+                return None;
+            }
+            break;
+        }
+        if length < header {
+            return None;
+        }
+        start = start.checked_add(length)?;
+    }
+    let siz = &bytes[start..];
+    let channels = usize::from(u16::from_be_bytes(siz.get(40..42)?.try_into().ok()?));
+    siz.get(42..42 + channels * 3)?
+        .chunks_exact(3)
+        .map(|channel| (channel[0] & 0x7F) + 1)
+        .max()
+}
+
+/// Whether the JPEG 2000 image `id` holds more than 8 bits per color.
+pub(crate) fn jpx_is_deep<S: ByteSource>(source: &crate::SourcePdf<S>, id: ObjectId) -> bool {
+    let depth = || -> Option<u8> {
+        let stream = source.document.get_object(id).ok()?.as_stream().ok()?;
+        let loaded = source
+            .with_bytes(id, stream, MAX_DECOMPRESSED_PDF_STREAM_BYTES)
+            .ok()?;
+        jpx_depth(
+            &exact_scan_payload(
+                &source.document,
+                &stream.dict,
+                &loaded.content,
+                MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+            )
+            .ok()?,
+        )
+    };
+    depth().is_some_and(|bits| bits > 8)
 }
 
 /// Validates a JP2 box container or raw J2K codestream header against expected
@@ -5118,6 +5208,1088 @@ pub(crate) fn extract_mrc_decoded_source<S: ByteSource>(
 ) -> Result<ExtractMrcDecodedOutcome> {
     let mut session = ScanCleanupSourceSession::open(source, len)?;
     extract_mrc_decoded_session(&mut session, request_json, output)
+}
+
+// Exact scan export.
+const EXACT_SCAN_MAX_PACKED_PIXELS: u64 = 512_000_000;
+const EXACT_SCAN_MAX_PACKED_BYTES: u64 = 64 * 1024 * 1024;
+/// Samples of one page behind lossless byte filters: colour at 16 bits on A4 at 600 dpi fits.
+const EXACT_SCAN_MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// Samples of one page that is written row by row. Only its output is held, so this
+/// takes no more memory than a held page of `EXACT_SCAN_MAX_BYTES` and its output.
+const EXACT_SCAN_MAX_ROW_BYTES: u64 = 2 * EXACT_SCAN_MAX_BYTES;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExactScanCodec {
+    Transport,
+    G4,
+    Jbig2,
+    Dct { color_transform: Option<i64> },
+}
+
+/// How the samples of an admitted scan reach the writer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExactScanRead {
+    /// Decoded as one page.
+    Page,
+    /// Decoded and written row by row: the page is too large to hold.
+    Rows,
+    /// Too large to hold, and it has to be turned: held with 8 bits per color.
+    EightBits,
+}
+
+/// Metadata-only proof of one opaque image covering the exact visible page.
+/// Its private fields are revalidated against the same immutable source before decode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExactScanPlan {
+    id: ObjectId,
+    source_width: u32,
+    source_height: u32,
+    width: u32,
+    height: u32,
+    pub dpi_x: f64,
+    pub dpi_y: f64,
+    components: u8,
+    bits: u8,
+    orientation: u8,
+    inverted: bool,
+    codec: ExactScanCodec,
+    encoded_len: u64,
+    read: ExactScanRead,
+}
+
+impl ExactScanPlan {
+    /// The scan is written row by row, by `stream_exact_scan`.
+    pub fn by_rows(&self) -> bool {
+        self.read == ExactScanRead::Rows
+    }
+
+    /// The output has 8 bits per color where the scan has more.
+    pub fn reduced_to_eight_bits(&self) -> bool {
+        self.read == ExactScanRead::EightBits
+    }
+
+    fn raster(&self, bits_per_component: u8, data: Vec<u8>) -> ExactScanRaster {
+        ExactScanRaster {
+            width: self.width,
+            height: self.height,
+            dpi_x: self.dpi_x,
+            dpi_y: self.dpi_y,
+            bits_per_component,
+            components: self.components,
+            data,
+        }
+    }
+}
+
+/// The upright pixel grid of the one picture that fills the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScanGrid {
+    pub width: u32,
+    pub height: u32,
+    pub dpi_x: f64,
+    pub dpi_y: f64,
+}
+
+/// How a page that is one opaque picture keeps its pixels on export.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScanExport {
+    /// The stored samples are the output samples.
+    Samples(ExactScanPlan),
+    /// Colour management, a palette, ink or a codec this path cannot copy:
+    /// render the page on the picture's own grid instead.
+    Grid(ScanGrid),
+    /// The stored samples could be the output samples, but the picture is above
+    /// a fixed limit of this path. Drawing it gives at most 8 bits.
+    TooLarge { grid: ScanGrid, bits: u8 },
+}
+
+/// Physically oriented top-down source samples, one-is-white for packed gray.
+/// Packed rows have zero padding bits; sixteen-bit samples remain PDF big-endian.
+pub struct ExactScanRaster {
+    pub width: u32,
+    pub height: u32,
+    pub dpi_x: f64,
+    pub dpi_y: f64,
+    pub bits_per_component: u8,
+    pub components: u8,
+    pub data: Vec<u8>,
+}
+
+/// The image stream after its lossless byte filters: plain samples, or the data
+/// of the picture codec that comes last.
+fn exact_scan_payload<'a>(
+    document: &Document,
+    dictionary: &Dictionary,
+    bytes: &'a [u8],
+    max_bytes: usize,
+) -> Result<Cow<'a, [u8]>> {
+    let filters = image_filters(document, dictionary).ok_or("Image filters are not readable")?;
+    let params = image_stage_params(document, dictionary, filters.len())
+        .ok_or("Image filter parameters are not readable")?;
+    let stages = filters
+        .iter()
+        .take_while(|name| lossless_byte_filter(name).is_some())
+        .count();
+    decode_transport_stages(
+        document,
+        bytes,
+        &filters[..stages],
+        &params[..stages],
+        max_bytes,
+    )
+}
+
+fn exact_scan_codec(
+    document: &Document,
+    dictionary: &Dictionary,
+    width: u32,
+    height: u32,
+    components: u8,
+    bits: u8,
+) -> Option<ExactScanCodec> {
+    for key in [b"Filter".as_slice(), b"F", b"DecodeParms", b"DP"] {
+        if let Ok(raw) = dictionary.get(key) {
+            document.resolved(raw).ok()?;
+        }
+    }
+    let filters = image_filters(document, dictionary)?;
+    let stage_params = image_stage_params(document, dictionary, filters.len())?;
+    let stages = filters
+        .iter()
+        .take_while(|name| lossless_byte_filter(name).is_some())
+        .count();
+    if stages > MAX_TRANSPORT_FILTER_STAGES {
+        return None;
+    }
+    let number = |params: Option<&Dictionary>, key: &[u8], default: i64| -> Option<i64> {
+        match params.and_then(|p| p.get(key).ok()) {
+            None => Some(default),
+            Some(raw) => document.resolved(raw).ok()?.as_i64().ok(),
+        }
+    };
+    for (index, (filter, &params)) in filters[..stages].iter().zip(&stage_params).enumerate() {
+        if params.is_some_and(|p| resolve_decode_parms(document, p).is_none()) {
+            return None;
+        }
+        if !matches!(
+            lossless_byte_filter(filter),
+            Some(b"FlateDecode" | b"LZWDecode")
+        ) {
+            continue;
+        }
+        let predictor = number(params, b"Predictor", 1)?;
+        // Only the stage that yields the samples may predict them, row by row.
+        let samples = index + 1 == filters.len();
+        if !(matches!(number(params, b"EarlyChange", 1)?, 0 | 1)
+            && (predictor == 1
+                || samples
+                    && matches!(predictor, 2 | 10..=15)
+                    && number(params, b"Columns", 1)? == i64::from(width)
+                    && number(params, b"Colors", 1)? == i64::from(components)
+                    && number(params, b"BitsPerComponent", 8)? == i64::from(bits)))
+        {
+            return None;
+        }
+    }
+    if stages == filters.len() {
+        return Some(ExactScanCodec::Transport);
+    }
+    // The picture codecs are read by the shared decoder, which knows fewer filters.
+    if filters[..stages]
+        .iter()
+        .any(|name| canonical_transport_filter(name).is_none())
+    {
+        return None;
+    }
+    let params = stage_params[stages];
+    let integer = |key: &[u8], default: i64| number(params, key, default);
+    match &filters[stages..] {
+        [b"CCITTFaxDecode" | b"CCF"] if bits == 1 && components == 1 => {
+            let rows = integer(b"Rows", 0)?;
+            let aligned = match params.and_then(|p| p.get(b"EncodedByteAlign").ok()) {
+                None => false,
+                Some(raw) => document.resolved(raw).ok()?.as_bool().ok()?,
+            };
+            if let Some(raw) = params.and_then(|p| p.get(b"BlackIs1").ok()) {
+                document.resolved(raw).ok()?.as_bool().ok()?;
+            }
+            (integer(b"K", 0)? < 0
+                && integer(b"Columns", 1728)? == i64::from(width)
+                && (rows == 0 || rows == i64::from(height))
+                && !aligned)
+                .then_some(ExactScanCodec::G4)
+        }
+        [b"JBIG2Decode"] if bits == 1 && components == 1 => (!params
+            .is_some_and(|params| dict_has_or_unresolved_jbig2_globals(document, params)))
+        .then_some(ExactScanCodec::Jbig2),
+        [b"DCTDecode" | b"DCT"] if bits == 8 => {
+            let color_transform = match params.and_then(|p| p.get(b"ColorTransform").ok()) {
+                None => None,
+                Some(raw) => match document.resolved(raw).ok()? {
+                    Object::Null => None,
+                    obj => Some(obj.as_i64().ok()?),
+                },
+            };
+            Some(ExactScanCodec::Dct { color_transform })
+        }
+        _ => None,
+    }
+}
+
+/// Classify the exact signed right-angle mapping of source corner coordinates
+/// onto the displayed page. Every corner must reach a distinct page corner.
+/// Producers round coordinates to a few decimals, so a quarter of a source
+/// pixel is allowed: no pixel is hidden and no paper shows.
+fn exact_scan_orientation(
+    matrix: Matrix,
+    rect: [f64; 4],
+    rotation: i64,
+    width: u32,
+    height: u32,
+) -> Option<u8> {
+    let [left, bottom, right, top] = rect;
+    let (w, h) = (right - left, top - bottom);
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let tolerance = 0.25 / f64::from(width.max(height));
+    let bit = |value: f64| -> Option<u8> {
+        if value.abs() <= tolerance {
+            Some(0)
+        } else if (value - 1.0).abs() <= tolerance {
+            Some(1)
+        } else {
+            None
+        }
+    };
+    let mut corners = [(0, 0); 4];
+    for (index, (x, y)) in [(0., 1.), (1., 1.), (0., 0.), (1., 0.)]
+        .into_iter()
+        .enumerate()
+    {
+        let (x, y) = matrix.transform(x, y);
+        let (u, v) = match rotation {
+            0 => ((x - left) / w, (top - y) / h),
+            90 => ((y - bottom) / h, (x - left) / w),
+            180 => ((right - x) / w, (y - bottom) / h),
+            270 => ((top - y) / h, (right - x) / w),
+            _ => return None,
+        };
+        corners[index] = (bit(u)?, bit(v)?);
+    }
+    Some(match corners {
+        [(0, 0), (1, 0), (0, 1), (1, 1)] => 1,
+        [(1, 0), (0, 0), (1, 1), (0, 1)] => 2,
+        [(1, 1), (0, 1), (1, 0), (0, 0)] => 3,
+        [(0, 1), (1, 1), (0, 0), (1, 0)] => 4,
+        [(0, 0), (0, 1), (1, 0), (1, 1)] => 5,
+        [(1, 0), (1, 1), (0, 0), (0, 1)] => 6,
+        [(1, 1), (1, 0), (0, 1), (0, 0)] => 7,
+        [(0, 1), (0, 0), (1, 1), (1, 0)] => 8,
+        _ => return None,
+    })
+}
+
+fn exact_scan_stride(width: u32, components: u8, bits: u8) -> Option<usize> {
+    usize::try_from(
+        u64::from(width)
+            .checked_mul(u64::from(components))?
+            .checked_mul(u64::from(bits))?
+            .div_ceil(8),
+    )
+    .ok()
+}
+
+fn exact_scan_size(width: u32, height: u32, components: u8, bits: u8) -> Option<u64> {
+    (exact_scan_stride(width, components, bits)? as u64).checked_mul(u64::from(height))
+}
+
+fn exact_scan_plan_from_page<S: ByteSource>(
+    source: &crate::SourcePdf<S>,
+    page_id: ObjectId,
+    max_pixels: u64,
+    inspect_codec: bool,
+) -> Result<Option<ScanExport>> {
+    let document = &source.document;
+    let Ok(page) = document.get_dictionary(page_id) else {
+        return Ok(None);
+    };
+    // Unknown annotation/group state is not proof that no extra visible paint exists.
+    if let Ok(raw) = page.get(b"Annots") {
+        if !matches!(document.resolved(raw), Ok(Object::Null))
+            && !matches!(document.resolved(raw),Ok(Object::Array(items)) if items.is_empty())
+        {
+            return Ok(None);
+        }
+    }
+    // Both may change colours, neither moves a pixel.
+    let managed = page
+        .get(b"Group")
+        .is_ok_and(|raw| !matches!(document.resolved(raw), Ok(Object::Null)))
+        || catalog_has_non_device_output_intent(document);
+    let view = resolve_page_view(source, page_id)?;
+    let rect = [view.x1, view.y1, view.x2, view.y2].map(written_real);
+    let unit = written_real(crate::resolve_page_user_unit(source, page_id)?);
+    let rotation = resolve_page_rotation_with_ancestors(source, page_id, None)?.rem_euclid(360);
+    if !unit.is_finite() || unit <= 0.0 {
+        return Ok(None);
+    }
+    let Ok((direct_resources, resource_ids)) = document.get_page_resources(page_id) else {
+        return Ok(None);
+    };
+    let Some(resources) = direct_resources.or_else(|| {
+        resource_ids
+            .first()
+            .and_then(|id| document.get_dictionary(*id).ok())
+    }) else {
+        return Ok(None);
+    };
+    let scope = resource_scope(document, std::iter::once(resources));
+    if scope.color_spaces_unestablished {
+        return Ok(None);
+    }
+    let states = ext_g_states(document, &[resources]);
+    let content_bytes = match crate::page_content_read_with_limit(
+        document,
+        page_id,
+        MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+        |id, stream, max_bytes| source.with_bytes(id, stream, max_bytes),
+    ) {
+        Ok(bytes) => bytes,
+        Err(_) => return Ok(None),
+    };
+    let (content, inline_images) =
+        match crate::content_parse::parse_complete_content_with_inline_images(&content_bytes) {
+            Ok((Ok(content), inline_images)) => (content, inline_images),
+            _ => return Ok(None),
+        };
+    if !inline_images.is_empty() {
+        return Ok(None);
+    }
+    // Same paint-state, CTM and clipping helpers used by scan_paint_program.
+    // The exact-export subset accepts no painted text/vector/stencil/second image.
+    let mut state = PaintState::default();
+    let mut stack: Vec<(PaintState, bool)> = Vec::new();
+    let mut font_known = false;
+    let mut text = false;
+    let mut marked = 0usize;
+    let mut path_empty = true;
+    let mut image = None;
+    let mut ops = content.operations.iter();
+    while let Some(operation) = ops.next() {
+        let operands = &operation.operands;
+        match operation.operator.as_str() {
+            "q" if stack.len() < MAX_GRAPHICS_STATE_DEPTH => {
+                stack.push((PaintState { ..state }, font_known))
+            }
+            "Q" => match stack.pop() {
+                Some((saved, font)) => {
+                    state = saved;
+                    font_known = font;
+                }
+                None => return Ok(None),
+            },
+            "cm" => {
+                let Some(matrix) = read_matrix_values(operands, None) else {
+                    return Ok(None);
+                };
+                state.ctm = matrix.concat_onto(state.ctm);
+            }
+            "gs" => {
+                let Some(name) = operands.first().and_then(|value| value.as_name().ok()) else {
+                    return Ok(None);
+                };
+                if !states.get(name).is_some_and(|dictionary| {
+                    dictionary
+                        .iter()
+                        .all(|(_, value)| document.resolved(value).is_ok())
+                        && !dictionary.has(b"Font")
+                        && normal_opaque_state(document, dictionary)
+                }) {
+                    return Ok(None);
+                }
+            }
+            "re" if path_empty
+                && matches!(ops.as_slice(),[clip,end,..] if matches!(clip.operator.as_str(),"W"|"W*")&&end.operator=="n")
+                && rect_covers_page(operands, state.ctm, rect) =>
+            {
+                let _ = ops.nth(1);
+            }
+            "m" | "l" | "c" | "v" | "y" | "h" | "re" => path_empty = false,
+            "n" => path_empty = true,
+            "BT" if !text => text = true,
+            "ET" if text => text = false,
+            "Tr" if text => {
+                let Some(mode) = operands.first().and_then(|v| v.as_i64().ok()) else {
+                    return Ok(None);
+                };
+                if !(0..=3).contains(&mode) {
+                    return Ok(None);
+                }
+                state.text_render_mode = mode;
+            }
+            "Tf" if text => {
+                let Some(name) = operands.first().and_then(|value| value.as_name().ok()) else {
+                    return Ok(None);
+                };
+                let Some(fonts) = resources
+                    .get(b"Font")
+                    .ok()
+                    .and_then(|v| resolved_dictionary(document, v))
+                else {
+                    return Ok(None);
+                };
+                let Some(font) = fonts
+                    .get(name)
+                    .ok()
+                    .and_then(|v| resolved_dictionary(document, v))
+                else {
+                    return Ok(None);
+                };
+                font_known = matches!(
+                    dictionary_value(document, font, &[b"Subtype"]).and_then(|v| v.as_name().ok()),
+                    Some(b"Type0" | b"Type1" | b"MMType1" | b"TrueType")
+                );
+            }
+            "Tc" | "Tw" | "Tz" | "TL" | "Ts" | "Td" | "TD" | "Tm" | "T*" if text => {}
+            "Tj" | "TJ" | "'" | "\"" if text && font_known && state.text_render_mode == 3 => {}
+            "BMC" | "BDC" if marked < MAX_MARKED_CONTENT_DEPTH => {
+                let Some(tag) = operands.first().and_then(|v| v.as_name().ok()) else {
+                    return Ok(None);
+                };
+                if tag == b"OC" {
+                    return Ok(None);
+                }
+                marked += 1;
+            }
+            "EMC" if marked > 0 => marked -= 1,
+            "w" | "J" | "j" | "M" | "d" | "ri" | "i" | "G" | "g" | "RG" | "rg" | "K" | "k"
+            | "CS" | "cs" | "SC" | "SCN" | "sc" | "scn" => {}
+            "Do" if !text && image.is_none() => {
+                let Some(name) = operands.first().and_then(|v| v.as_name().ok()) else {
+                    return Ok(None);
+                };
+                let Some(&object) = scope.xobjects.get(name) else {
+                    return Ok(None);
+                };
+                let Some((Some(id), stream)) = resolve_stream_with_id(document, object) else {
+                    return Ok(None);
+                };
+                if dictionary_value(document, &stream.dict, &[b"Subtype"])
+                    .and_then(|v| v.as_name().ok())
+                    != Some(b"Image".as_slice())
+                {
+                    return Ok(None);
+                }
+                image = Some((id, stream, state.ctm));
+            }
+            _ => return Ok(None),
+        }
+    }
+    if text || marked != 0 || !stack.is_empty() {
+        return Ok(None);
+    }
+    let Some((id, stream, matrix)) = image else {
+        return Ok(None);
+    };
+    let dict = &stream.dict;
+    if dict.has(b"OC")
+        || dict.has(b"Mask")
+        || dict.has(b"SMask")
+        || dict.has(b"Alternates")
+        || has_embedded_opacity(document, dict)
+    {
+        return Ok(None);
+    }
+    if dict.has(b"SMaskInData")
+        && dictionary_value(document, dict, &[b"SMaskInData"]).and_then(|v| v.as_i64().ok())
+            != Some(0)
+    {
+        return Ok(None);
+    }
+    let Some((source_width, source_height)) = image_dimensions(document, dict) else {
+        return Ok(None);
+    };
+    let pixels = u64::from(source_width) * u64::from(source_height);
+    let Some(orientation) =
+        exact_scan_orientation(matrix, rect, rotation, source_width, source_height)
+    else {
+        return Ok(None);
+    };
+    let (width, height) = if orientation >= 5 {
+        (source_height, source_width)
+    } else {
+        (source_width, source_height)
+    };
+    let (width_pts, height_pts) = if matches!(rotation, 90 | 270) {
+        ((rect[3] - rect[1]) * unit, (rect[2] - rect[0]) * unit)
+    } else {
+        ((rect[2] - rect[0]) * unit, (rect[3] - rect[1]) * unit)
+    };
+    let (dpi_x, dpi_y) = (
+        f64::from(width) * 72.0 / width_pts,
+        f64::from(height) * 72.0 / height_pts,
+    );
+    if !dpi_x.is_finite() || !dpi_y.is_finite() || dpi_x <= 0.0 || dpi_y <= 0.0 {
+        return Ok(None);
+    }
+    let size = ScanGrid {
+        width,
+        height,
+        dpi_x,
+        dpi_y,
+    };
+    let grid = Some(ScanExport::Grid(size));
+    if managed {
+        return Ok(grid);
+    }
+    for key in [
+        b"ImageMask".as_slice(),
+        b"IM",
+        b"BitsPerComponent",
+        b"BPC",
+        b"Decode",
+        b"D",
+    ] {
+        if let Ok(raw) = dict.get(key) {
+            if document.resolved(raw).is_err() {
+                return Ok(grid);
+            }
+        }
+    }
+    if (dict.has(b"ImageMask") || dict.has(b"IM"))
+        && dictionary_value(document, dict, &[b"ImageMask", b"IM"]).and_then(|v| v.as_bool().ok())
+            != Some(false)
+    {
+        return Ok(grid);
+    }
+    let Some(bits) = dictionary_value(document, dict, &[b"BitsPerComponent", b"BPC"])
+        .and_then(|v| v.as_i64().ok())
+    else {
+        return Ok(grid);
+    };
+    let components = match dictionary_value(document, dict, &[b"ColorSpace", b"CS"])
+        .and_then(|v| v.as_name().ok())
+    {
+        Some(b"DeviceGray" | b"G")
+            if !has_default_color_space(document, &scope, b"DefaultGray", b"DeviceGray") =>
+        {
+            1
+        }
+        Some(b"DeviceRGB" | b"RGB")
+            if !has_default_color_space(document, &scope, b"DefaultRGB", b"DeviceRGB") =>
+        {
+            3
+        }
+        _ => return Ok(grid),
+    };
+    if !(components == 1 && matches!(bits, 1 | 2 | 4 | 8 | 16)
+        || components == 3 && matches!(bits, 8 | 16))
+    {
+        return Ok(grid);
+    }
+    let bits = bits as u8;
+    let Some(inverted) = decode_polarity(document, dict, components as usize) else {
+        return Ok(grid);
+    };
+    if inverted && components != 1 {
+        return Ok(grid);
+    }
+    let Some(encoded_len) = source
+        .stream_range(id)
+        .map(|(_, _, len)| len)
+        .or_else(|| in_memory_stream_length(Some(id), stream))
+    else {
+        return Ok(grid);
+    };
+    let Some(codec) = exact_scan_codec(
+        document,
+        dict,
+        source_width,
+        source_height,
+        components,
+        bits,
+    ) else {
+        return Ok(grid);
+    };
+    // Fixed limits only. The memory a job may use decides what runs side by
+    // side, never whether a page keeps its samples: pages are read one by one.
+    let (max_pixels_here, max_bytes) = match (bits, codec) {
+        (1, _) => (EXACT_SCAN_MAX_PACKED_PIXELS, EXACT_SCAN_MAX_PACKED_BYTES),
+        (_, ExactScanCodec::Transport) => (max_pixels, EXACT_SCAN_MAX_BYTES),
+        _ => (max_pixels, MAX_DECOMPRESSED_PDF_STREAM_BYTES as u64),
+    };
+    // A PNG predictor stores one more byte in front of each row.
+    let fits = |max_bytes: u64| {
+        [(source_width, source_height), (width, height)]
+            .into_iter()
+            .all(|(width, height)| {
+                exact_scan_stride(width, components, bits).is_some_and(|row| row <= 1024 * 1024)
+                    && exact_scan_size(width, height, components, bits)
+                        .is_some_and(|size| size + u64::from(height) <= max_bytes)
+            })
+    };
+    let rows = || {
+        bits >= 8
+            && codec == ExactScanCodec::Transport
+            && fits(EXACT_SCAN_MAX_ROW_BYTES)
+            && image_filters(document, dict)
+                .is_some_and(|filters| matches!(filters[..], [] | [b"FlateDecode" | b"Fl"]))
+    };
+    let read = if pixels > max_pixels_here {
+        None
+    } else if encoded_len <= max_bytes && fits(max_bytes) {
+        Some(ExactScanRead::Page)
+    } else if !rows() {
+        None
+    } else if orientation == 1 {
+        Some(ExactScanRead::Rows)
+    } else {
+        (bits == 16).then_some(ExactScanRead::EightBits)
+    };
+    let Some(read) = read else {
+        return Ok(Some(ScanExport::TooLarge { grid: size, bits }));
+    };
+    if inspect_codec && matches!(codec, ExactScanCodec::Jbig2 | ExactScanCodec::Dct { .. }) {
+        let loaded = source
+            .with_bytes(id, stream, MAX_DECOMPRESSED_PDF_STREAM_BYTES)
+            .map_err(|error| format!("Exact scan image could not be read: {error}"))?;
+        let Ok(payload) = exact_scan_payload(
+            document,
+            dict,
+            &loaded.content,
+            MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+        ) else {
+            return Ok(grid);
+        };
+        let bytes = payload.as_ref();
+        use evb_image_codecs::pdf_image_samples::{
+            dct_source_admitted, jbig2_generic_source_admitted, jpeg_adobe_app14_color_transform,
+        };
+        let admitted = match codec {
+            ExactScanCodec::Jbig2 => jbig2_generic_source_admitted(
+                bytes,
+                source_width,
+                source_height,
+                EXACT_SCAN_MAX_PACKED_PIXELS,
+            )?,
+            ExactScanCodec::Dct { color_transform } => {
+                let transform =
+                    if components == 3 && jpeg_adobe_app14_color_transform(bytes).is_none() {
+                        color_transform
+                    } else {
+                        None
+                    };
+                dct_source_admitted(
+                    bytes,
+                    source_width,
+                    source_height,
+                    components,
+                    transform,
+                    max_pixels,
+                )?
+            }
+            _ => unreachable!(),
+        };
+        if !admitted {
+            return Ok(grid);
+        }
+    }
+    Ok(Some(ScanExport::Samples(ExactScanPlan {
+        id,
+        source_width,
+        source_height,
+        width,
+        height,
+        dpi_x,
+        dpi_y,
+        components,
+        bits,
+        orientation,
+        inverted,
+        codec,
+        encoded_len,
+        read,
+    })))
+}
+
+/// Proves only pages that are one picture; every other geometry/paint program
+/// remains on the page renderer. No image samples are decoded here.
+pub fn plan_exact_scan<S: ByteSource>(
+    session: &mut evb_pdf_reader::pdf_source::viewer::ViewerSourceSession<S>,
+    page: u32,
+    max_pixels: u64,
+) -> Result<Option<ScanExport>> {
+    use evb_pdf_reader::pdf_source::viewer::PageRead;
+    let Ok((source, id)) = session.page(page, PageRead::Paint) else {
+        return Ok(None);
+    };
+    exact_scan_plan_from_page(&source, id, max_pixels, true)
+}
+
+fn orient_exact_samples(
+    mut samples: evb_image_codecs::pdf_image_samples::DecodedSamples,
+    plan: ExactScanPlan,
+    mut cancel: impl FnMut() -> Result<()>,
+) -> Result<Vec<u8>> {
+    let source_stride = exact_scan_stride(plan.source_width, plan.components, plan.bits)
+        .ok_or("Exact scan row overflow")?;
+    let target_stride = exact_scan_stride(plan.width, plan.components, plan.bits)
+        .ok_or("Exact scan row overflow")?;
+    if (
+        samples.width,
+        samples.height,
+        samples.components,
+        samples.bits_per_component,
+    ) != (
+        plan.source_width,
+        plan.source_height,
+        plan.components,
+        plan.bits,
+    ) || samples.data.len()
+        != source_stride
+            .checked_mul(plan.source_height as usize)
+            .ok_or("Exact scan byte overflow")?
+    {
+        return Err("Decoded scan samples do not match their source geometry".into());
+    }
+    let used =
+        (u64::from(plan.source_width) * u64::from(plan.bits) * u64::from(plan.components)) % 8;
+    for row in samples.data.chunks_exact_mut(source_stride) {
+        cancel()?;
+        if plan.inverted {
+            row.iter_mut().for_each(|byte| *byte = !*byte);
+        }
+        if used != 0 {
+            row[source_stride - 1] &= 0xffu8 << (8 - used);
+        }
+    }
+    if plan.orientation == 1 {
+        return Ok(samples.data);
+    }
+    let len = target_stride
+        .checked_mul(plan.height as usize)
+        .ok_or("Oriented scan byte overflow")?;
+    let mut output = Vec::new();
+    output.try_reserve_exact(len)?;
+    output.resize(len, 0);
+    let (sw, sh) = (plan.source_width as usize, plan.source_height as usize);
+    let bits = plan.bits as usize;
+    let pixel_bytes = bits * plan.components as usize / 8;
+    for y in 0..plan.height as usize {
+        cancel()?;
+        for x in 0..plan.width as usize {
+            let (sx, sy) = match plan.orientation {
+                2 => (sw - 1 - x, y),
+                3 => (sw - 1 - x, sh - 1 - y),
+                4 => (x, sh - 1 - y),
+                5 => (y, x),
+                6 => (y, sh - 1 - x),
+                7 => (sw - 1 - y, sh - 1 - x),
+                8 => (sw - 1 - y, x),
+                _ => unreachable!("admitted orientation"),
+            };
+            if bits < 8 {
+                let src_bit = sx * bits;
+                let src_shift = 8 - bits - src_bit % 8;
+                let value = (samples.data[sy * source_stride + src_bit / 8] >> src_shift)
+                    & ((1u8 << bits) - 1);
+                let dst_bit = x * bits;
+                output[y * target_stride + dst_bit / 8] |= value << (8 - bits - dst_bit % 8);
+            } else {
+                let from = sy * source_stride + sx * pixel_bytes;
+                let to = y * target_stride + x * pixel_bytes;
+                output[to..to + pixel_bytes]
+                    .copy_from_slice(&samples.data[from..from + pixel_bytes]);
+            }
+        }
+    }
+    Ok(output)
+}
+
+/// Reads a byte range of the source without holding it.
+struct SourceRange<'a, S> {
+    bytes: &'a S,
+    offset: u64,
+    left: u64,
+}
+
+impl<S: ByteSource> Read for SourceRange<'_, S> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let take = self.left.min(buffer.len() as u64) as usize;
+        self.bytes.read_at(self.offset, &mut buffer[..take])?;
+        self.offset += take as u64;
+        self.left -= take as u64;
+        Ok(take)
+    }
+}
+
+/// The upright, one-is-white samples of a scan, decoded one row at a time.
+pub struct ExactScanRows<'a> {
+    input: Box<dyn Read + 'a>,
+    /// 1 for plain samples, 2 for TIFF differences, 10 to 15 for PNG rows.
+    predictor: i64,
+    components: usize,
+    bits: u8,
+    inverted: bool,
+    row: Vec<u8>,
+    previous: Vec<u8>,
+}
+
+impl<'a> ExactScanRows<'a> {
+    fn open<S: ByteSource>(
+        source: &'a crate::SourcePdf<S>,
+        stream: &'a Stream,
+        plan: ExactScanPlan,
+    ) -> Result<Self> {
+        let document = &source.document;
+        let encoded: Box<dyn Read + 'a> = match source.stream_range(plan.id) {
+            Some((bytes, offset, left)) if stream.content.is_empty() => {
+                let range = SourceRange {
+                    bytes,
+                    offset,
+                    left,
+                };
+                Box::new(std::io::BufReader::with_capacity(256 * 1024, range))
+            }
+            _ => Box::new(stream.content.as_slice()),
+        };
+        let filters =
+            image_filters(document, &stream.dict).ok_or("Image filters are not readable")?;
+        let params = image_stage_params(document, &stream.dict, filters.len())
+            .ok_or("Image filter parameters are not readable")?;
+        let predictor = match params.first().copied().flatten() {
+            Some(params) => resolve_decode_parms(document, params)
+                .ok_or("Image filter parameters are not readable")?
+                .get(b"Predictor")
+                .and_then(Object::as_i64)
+                .unwrap_or(1),
+            None => 1,
+        };
+        let stride = exact_scan_stride(plan.source_width, plan.components, plan.bits)
+            .ok_or("Exact scan row overflow")?;
+        Ok(Self {
+            input: if filters.is_empty() {
+                encoded
+            } else {
+                Box::new(flate2::read::ZlibDecoder::new(encoded))
+            },
+            predictor,
+            components: plan.components.into(),
+            bits: plan.bits,
+            inverted: plan.inverted,
+            row: vec![0; stride],
+            previous: vec![0; stride],
+        })
+    }
+
+    fn next_row(&mut self) -> std::io::Result<()> {
+        use lopdf::filters::png::{decode_row, FilterType};
+        std::mem::swap(&mut self.row, &mut self.previous);
+        let sample = usize::from(self.bits / 8);
+        let pixel = self.components * sample;
+        match self.predictor {
+            10..=15 => {
+                let mut tag = [0];
+                self.input.read_exact(&mut tag)?;
+                self.input.read_exact(&mut self.row)?;
+                let filter = FilterType::try_from(tag[0]).map_err(|()| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid PNG row filter")
+                })?;
+                decode_row(filter, pixel, &self.previous, &mut self.row);
+            }
+            2 => {
+                self.input.read_exact(&mut self.row)?;
+                for at in (pixel..self.row.len()).step_by(sample) {
+                    if sample == 1 {
+                        self.row[at] = self.row[at].wrapping_add(self.row[at - pixel]);
+                    } else {
+                        let value =
+                            |at: usize| u16::from_be_bytes([self.row[at], self.row[at + 1]]);
+                        let sum = value(at).wrapping_add(value(at - pixel));
+                        self.row[at..at + 2].copy_from_slice(&sum.to_be_bytes());
+                    }
+                }
+            }
+            _ => self.input.read_exact(&mut self.row)?,
+        }
+        Ok(())
+    }
+
+    /// Fills `output`, whole rows, with the rows that follow.
+    pub fn read_rows(&mut self, output: &mut [u8]) -> Result<()> {
+        for target in output.chunks_exact_mut(self.row.len()) {
+            self.next_row().map_err(|error| match error.kind() {
+                std::io::ErrorKind::UnexpectedEof => domain_error(
+                    NativeErrorCode::DamagedImage,
+                    "image stream is shorter than its size",
+                ),
+                _ => domain_error(
+                    NativeErrorCode::DamagedImage,
+                    format!("image stream is not decodable: {error}"),
+                ),
+            })?;
+            target.copy_from_slice(&self.row);
+            if self.inverted {
+                target.iter_mut().for_each(|byte| *byte = !*byte);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Hands the rows of a scan that is too large to hold to `write`. The raster it
+/// gets has the geometry of the page and no data.
+pub fn stream_exact_scan<S: ByteSource, T>(
+    session: &mut evb_pdf_reader::pdf_source::viewer::ViewerSourceSession<S>,
+    page: u32,
+    plan: ExactScanPlan,
+    max_pixels: u64,
+    write: impl FnOnce(&ExactScanRaster, &mut ExactScanRows<'_>) -> Result<T>,
+) -> Result<T> {
+    use evb_pdf_reader::pdf_source::viewer::PageRead;
+    let (source, id) = session.page(page, PageRead::Paint)?;
+    if exact_scan_plan_from_page(&source, id, max_pixels, false)? != Some(ScanExport::Samples(plan))
+    {
+        return Err("Exact scan changed after source admission".into());
+    }
+    let stream = source.document.get_object(plan.id)?.as_stream()?;
+    let mut rows = ExactScanRows::open(&source, stream, plan)?;
+    write(&plan.raster(plan.bits, Vec::new()), &mut rows)
+}
+
+/// The samples of a sixteen-bit scan, rounded to 8 bits, in source order.
+fn eight_bit_samples(
+    mut rows: ExactScanRows<'_>,
+    height: u32,
+    mut cancel: impl FnMut() -> Result<()>,
+) -> Result<Vec<u8>> {
+    let mut data = Vec::new();
+    data.try_reserve_exact(rows.row.len() / 2 * height as usize)?;
+    let mut row = vec![0; rows.row.len()];
+    for _ in 0..height {
+        cancel()?;
+        rows.read_rows(&mut row)?;
+        data.extend(row.chunks_exact(2).map(|sample| {
+            let value = u32::from(u16::from_be_bytes([sample[0], sample[1]]));
+            ((value * 255 + 32_767) / 65_535) as u8
+        }));
+    }
+    Ok(data)
+}
+
+/// Read only the proved XObject, preserve the existing source decoder's
+/// samples, and rotate/reflect them physically without scaling.
+pub fn read_exact_scan<S: ByteSource>(
+    session: &mut evb_pdf_reader::pdf_source::viewer::ViewerSourceSession<S>,
+    page: u32,
+    plan: ExactScanPlan,
+    max_pixels: u64,
+    mut cancel: impl FnMut() -> Result<()>,
+) -> Result<ExactScanRaster> {
+    use evb_pdf_reader::pdf_source::viewer::PageRead;
+    cancel()?;
+    let (source, id) = session.page(page, PageRead::Paint)?;
+    if exact_scan_plan_from_page(&source, id, max_pixels, false)? != Some(ScanExport::Samples(plan))
+    {
+        return Err("Exact scan changed after source admission".into());
+    }
+    let doc = &source.document;
+    let stream = doc.get_object(plan.id)?.as_stream()?;
+    let pixels = if plan.bits == 1 {
+        EXACT_SCAN_MAX_PACKED_PIXELS
+    } else {
+        max_pixels
+    };
+    if plan.reduced_to_eight_bits() {
+        let rows = ExactScanRows::open(&source, stream, plan)?;
+        // The rows are one-is-white already.
+        let plan = ExactScanPlan {
+            bits: 8,
+            inverted: false,
+            ..plan
+        };
+        let samples = evb_image_codecs::pdf_image_samples::DecodedSamples {
+            width: plan.source_width,
+            height: plan.source_height,
+            components: plan.components,
+            bits_per_component: 8,
+            data: eight_bit_samples(rows, plan.source_height, &mut cancel)?,
+            matches_poppler: true,
+        };
+        let data = orient_exact_samples(samples, plan, &mut cancel)?;
+        return Ok(plan.raster(8, data));
+    }
+    let mut compatibility = SampleCompatibility::Exact;
+    let samples = if plan.codec == ExactScanCodec::Jbig2 {
+        let loaded = source
+            .with_bytes(plan.id, stream, MAX_DECOMPRESSED_PDF_STREAM_BYTES)
+            .map_err(|error| format!("Exact scan image could not be read: {error}"))?;
+        let payload = exact_scan_payload(
+            doc,
+            &stream.dict,
+            &loaded.content,
+            MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+        )?;
+        evb_image_codecs::pdf_image_samples::decode_jbig2_generic(
+            &payload,
+            plan.source_width,
+            plan.source_height,
+            pixels,
+        )?
+    } else if plan.codec == ExactScanCodec::Transport {
+        let max_bytes = usize::try_from(EXACT_SCAN_MAX_BYTES)?;
+        let loaded = source
+            .with_bytes(plan.id, stream, max_bytes)
+            .map_err(|error| format!("Exact scan image could not be read: {error}"))?;
+        let mut data =
+            exact_scan_payload(doc, &stream.dict, &loaded.content, max_bytes)?.into_owned();
+        let size = exact_scan_size(
+            plan.source_width,
+            plan.source_height,
+            plan.components,
+            plan.bits,
+        )
+        .ok_or("Exact scan byte overflow")?;
+        let size = usize::try_from(size)?;
+        if data.len() < size {
+            return Err(domain_error(
+                NativeErrorCode::DamagedImage,
+                "image stream is shorter than its size",
+            ));
+        }
+        data.truncate(size);
+        evb_image_codecs::pdf_image_samples::DecodedSamples {
+            width: plan.source_width,
+            height: plan.source_height,
+            components: plan.components,
+            bits_per_component: plan.bits,
+            data,
+            matches_poppler: true,
+        }
+    } else {
+        image_samples_read(
+            doc,
+            stream,
+            Some(plan.id),
+            plan.components as usize,
+            plan.bits,
+            pixels,
+            &mut compatibility,
+            false,
+            &|id, stream, max_bytes| source.with_bytes(id, stream, max_bytes),
+        )?
+        .ok_or("Admitted exact scan codec could not decode its source samples")?
+    };
+    // DCT is the existing validated source decoder, not a Poppler parity claim.
+    // Lossless formats must remain exact according to their shared codec.
+    if !matches!(plan.codec, ExactScanCodec::Dct { .. }) && !samples.matches_poppler {
+        return Err("Lossless scan codec did not provide exact samples".into());
+    }
+    let data = orient_exact_samples(samples, plan, &mut cancel)?;
+    cancel()?;
+    Ok(plan.raster(plan.bits, data))
 }
 
 #[cfg(test)]

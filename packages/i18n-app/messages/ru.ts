@@ -882,6 +882,14 @@ export default {
         copyLogs: 'Копировать журнал',
         logsCopied: 'Журнал скопирован',
         logsCopyFailed: 'Не удалось скопировать логи',
+        keptTitle: 'Результат OCR готов',
+        keptUncertain:
+            'Не удалось выяснить, применён ли результат. Он остаётся доступен. Перед повторной попыткой или удалением EVB Viewer проверит сохранённую копию.',
+        keptClosingTitle: 'Удалить результат OCR для {name}?',
+        unresolvedClosingDescription:
+            'EVB Viewer не удалось проверить, применилось ли распознавание. При закрытии временный результат распознавания будет потерян. Непроверенные данные для восстановления останутся на диске.',
+        keptClosingDescription: 'При закрытии готовый результат OCR будет удалён.',
+        discardPending: 'Удалить результат',
     },
     scanCleanup: {
         button: 'Очистка скана',
@@ -2096,10 +2104,18 @@ export default {
             other: 'Не удалось добавить {count} файлов. Откройте приложение и попробуйте ещё раз.',
         }),
         discardPending: 'Удалить результат',
+        keptTitle: 'Объединённый PDF готов',
+        keptClosingTitle: 'Удалить объединённый PDF?',
+        recoveredCopy: 'В приложении остался объединённый PDF. Проверьте, не сохранили ли вы уже его копию.',
+        unverifiedCopy: 'EVB Viewer не удалось удалить прежнюю рабочую копию. Она может появиться при следующем запуске приложения.',
+        keptClosingDescription: 'При закрытии готовый объединённый PDF будет удалён.',
         leaveWhileRunning: 'Отмените объединение или дождитесь его завершения.',
         matchImagePageWidths: 'Сделать страницы-изображения одной ширины',
         matchImagePageWidthsHint:
             'Каждое изображение становится страницей шириной 210 мм (ширина A4). Пиксели не изменяются. Страницы PDF и DjVu сохраняют размер.',
+        remove: 'Удалить',
+        passwordProtected: 'Этот PDF защищён паролем и не может быть объединён.',
+        tryAgain: 'Попробовать снова',
     },
     viewerInvariants: {
         bugReportSaved: 'Отчёт об ошибке сохранён',
@@ -2838,6 +2854,12 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdfLifetime:
+                'EVB Viewer хранит результат, только пока приложение открыто. Сохраните его или повторите попытку до закрытия.',
+            finishedPdf:
+                'Готовый PDF занимает {size}. Освободите место на диске, где EVB Viewer хранит данные ({path}), и повторите попытку.',
+            finishedPdfWrite:
+                'EVB Viewer не удалось сохранить готовый PDF. Проверьте свободное место и права на запись в папку {path}, затем повторите попытку.',
             appFull: 'Диск, на котором EVB Viewer хранит свои данные, заполнен. Освободите место и попробуйте ещё раз.',
             full: 'Недостаточно свободного места на диске или квоты для завершения операции. Освободите место и попробуйте ещё раз.',
             temporaryFull: 'Диск для временных файлов заполнен. Освободите место и попробуйте ещё раз.',
@@ -3139,7 +3161,7 @@ export default {
             noteDraftRetained: 'Черновик заметки сохранён. {reason}',
         },
         djvu: {
-            open: 'Не удалось выполнить конвертацию DjVu',
+            open: 'Документ DjVu не удалось открыть',
             convert: 'Не удалось выполнить конвертацию',
         },
         workspace: {
@@ -3281,6 +3303,12 @@ export default {
         combiningTiff: 'Объединение страниц TIFF…',
         loweredDpi:
             'Страниц с уменьшенным разрешением: {count} (наибольшее запрошенное: {requested} DPI, наименьшее использованное: {used} DPI)',
+        eightBitPages: plural({
+            one: '{count} страница сохранена только с 8 битами на цвет: {pages}.',
+            few: '{count} страницы сохранены только с 8 битами на цвет: {pages}.',
+            many: '{count} страниц сохранено только с 8 битами на цвет: {pages}.',
+            other: '{count} страницы сохранено только с 8 битами на цвет: {pages}.',
+        }),
         tiffSplit: 'Разделено на файлы ({count}), потому что классический файл TIFF не может быть больше 4 ГиБ',
         statusDocx: 'Идет экспорт DOCX...',
         savingBeforeExport: 'Сохранение перед экспортом…',
@@ -3397,6 +3425,9 @@ export default {
             many: '{count} процессов',
             other: '{count} процесса',
         }),
+        sectionYourJobs: 'Ваши задачи',
+        sectionMemoryAndProcessor: 'Память и процессор',
+        noJobsRunning: 'Сейчас нет запущенных задач.',
         sectionTasks: 'Активные задачи',
         sectionCaches: 'Память страниц и графика',
         sectionComputer: 'Компьютер и режим',
@@ -3429,8 +3460,24 @@ export default {
         jobCombine: 'Объединение файлов',
         jobReading: 'Чтение документа',
         jobSubtitle: 'Фоновая задача',
+        jobStop: 'Остановить',
+        jobWaiting: 'Ожидание',
         jobQueued: 'В очереди',
         jobStopping: 'Остановка…',
+        jobAlreadyFinished: 'Эта задача уже завершилась.',
+        jobPagesProgress: plural({
+            one: '{completed} из {count} страницы',
+            few: '{completed} из {count} страниц',
+            many: '{completed} из {count} страниц',
+            other: '{completed} из {count} страниц',
+        }),
+        jobFilesProgress: plural({
+            one: '{completed} из {count} файла',
+            few: '{completed} из {count} файлов',
+            many: '{completed} из {count} файлов',
+            other: '{completed} из {count} файлов',
+        }),
+        jobOpenTab: 'Перейти на вкладку: {name}',
         jobProgress: 'Шаг {completed} из {total} ({percent} %)',
         jobRunning: 'Выполняется',
         assistantProgram: 'Ассистент ({provider})',

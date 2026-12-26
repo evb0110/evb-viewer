@@ -1337,6 +1337,7 @@ fn ignores_short_unitless_and_sub_one_dpi_phys_chunks() {
         );
         let passthrough = read_png_passthrough(&png[..], PASSTHROUGH).unwrap();
         assert_eq!(passthrough.density, None);
+        assert_eq!(passthrough.density_ppm, None);
         assert_eq!(passthrough.idat, idat_bytes);
     }
 
@@ -1533,5 +1534,92 @@ impl TestColorType for PngColorType {
             PngColorType::GrayAlpha8 => 2,
             PngColorType::Rgba8 => 4,
         }
+    }
+}
+
+#[test]
+fn combine_packed_admission_preserves_ordinary_limits_and_rejects_keyed_large() {
+    use evb_raster_io::{
+        read_png_combine_passthrough_or_metadata as read, PngPassthroughOrMetadata,
+    };
+    let tiny = PassthroughLimits {
+        max_pixels: 1,
+        max_dimension: u32::MAX,
+        ..PASSTHROUGH
+    };
+    let opaque = encode_variant(
+        2,
+        1,
+        png::ColorType::Grayscale,
+        png::BitDepth::One,
+        None,
+        None,
+        &[0x80],
+    );
+    let PngPassthroughOrMetadata::Passthrough(got) = read(&opaque[..], tiny).unwrap() else {
+        panic!("opaque packed bilevel must remain packed");
+    };
+    assert_eq!((got.width, got.height, got.bit_depth), (2, 1, 1));
+    assert_eq!(got.idat, source_idat(&opaque));
+    let rgb16 = encode_variant(
+        1,
+        1,
+        png::ColorType::Rgb,
+        png::BitDepth::Sixteen,
+        None,
+        None,
+        &[0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc],
+    );
+    let PngPassthroughOrMetadata::Passthrough(rgb) = read(&rgb16[..], tiny).unwrap() else {
+        panic!("RGB16 must remain native");
+    };
+    assert_eq!((rgb.bit_depth, rgb.color_type), (16, PngColorType::Rgb8));
+    assert_eq!(rgb.idat, source_idat(&rgb16));
+    let keyed = encode_variant(
+        2,
+        1,
+        png::ColorType::Grayscale,
+        png::BitDepth::One,
+        None,
+        Some(&[0, 0]),
+        &[0x80],
+    );
+    assert!(matches!(
+        read(&keyed[..], tiny),
+        Err(RasterError::TooLarge(_))
+    ));
+    for (depth, bytes) in [
+        (png::BitDepth::Two, vec![0x60]),
+        (png::BitDepth::Four, vec![0x69]),
+        (png::BitDepth::Eight, vec![0x61, 0x9e]),
+        (png::BitDepth::Sixteen, vec![0x12, 0x34, 0x56, 0x78]),
+    ] {
+        let input = encode_variant(2, 1, png::ColorType::Grayscale, depth, None, None, &bytes);
+        assert!(matches!(
+            read(&input[..], tiny),
+            Err(RasterError::TooLarge(_))
+        ));
+    }
+    assert!(matches!(
+        read_png_passthrough(&opaque[..], tiny),
+        Err(RasterError::TooLarge(_))
+    ));
+    // The source cap is independent of ordinary host density admission.
+    for (w, h) in [(12801u32, 40000u32), (1u32, 64 * 1024 * 1024 + 1)] {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut hdr = w.to_be_bytes().to_vec();
+        hdr.extend_from_slice(&h.to_be_bytes());
+        hdr.extend_from_slice(&[1, 0, 0, 0, 0]);
+        append_chunk(&mut png, b"IHDR", &hdr);
+        let error = read(
+            &png[..],
+            PassthroughLimits {
+                max_pixels: u64::MAX,
+                max_dimension: u32::MAX,
+                ..PASSTHROUGH
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(error,RasterError::TooLarge(message) if message.contains("512MP/64MiB")));
     }
 }

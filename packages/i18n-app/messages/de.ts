@@ -1485,6 +1485,14 @@ export default {
         copyLogs: 'Protokolle kopieren',
         logsCopied: 'Protokolle kopiert',
         logsCopyFailed: 'Protokolle konnten nicht kopiert werden',
+        keptTitle: 'Das OCR-Ergebnis ist fertig',
+        keptUncertain:
+            'Ob das Ergebnis übernommen wurde, ist unklar. Es bleibt verfügbar. Vor dem erneuten Versuch oder Verwerfen prüft EVB Viewer die gespeicherte Kopie.',
+        keptClosingTitle: 'OCR-Ergebnis für {name} verwerfen?',
+        unresolvedClosingDescription:
+            'EVB Viewer konnte nicht prüfen, ob die Texterkennung übernommen wurde. Beim Schließen geht das vorläufige OCR-Ergebnis verloren. Ungeprüfte Wiederherstellungsdaten bleiben auf dem Datenträger.',
+        keptClosingDescription: 'Beim Schließen wird das fertige OCR-Ergebnis verworfen.',
+        discardPending: 'Ergebnis verwerfen',
     },
     djvu: {
         sourceTextOmitted:
@@ -2061,10 +2069,18 @@ export default {
             other: '{count} Dateien konnten nicht hinzugefügt werden. Öffnen Sie die App und versuchen Sie es erneut.',
         }),
         discardPending: 'Ergebnis verwerfen',
+        keptTitle: 'Das zusammengeführte PDF ist fertig',
+        keptClosingTitle: 'Zusammengeführtes PDF verwerfen?',
+        recoveredCopy: 'Eine zusammengefügte PDF ist in der App geblieben. Prüfen Sie, ob Sie bereits eine Kopie gespeichert haben.',
+        unverifiedCopy: 'EVB Viewer konnte die frühere Arbeitskopie nicht entfernen. Sie erscheint möglicherweise beim nächsten Start.',
+        keptClosingDescription: 'Beim Schließen wird das fertige zusammengeführte PDF verworfen.',
         leaveWhileRunning: 'Brechen Sie das Zusammenführen ab oder warten Sie, bis es abgeschlossen ist.',
         matchImagePageWidths: 'Bildseiten auf gleiche Breite bringen',
         matchImagePageWidthsHint:
             'Jedes Bild wird zu einer 210 mm breiten Seite (A4-Breite). Es werden keine Pixel verändert. PDF- und DjVu-Seiten behalten ihre Größe.',
+        remove: 'Entfernen',
+        passwordProtected: 'Diese PDF-Datei ist mit einem Passwort geschützt und kann nicht zusammengeführt werden.',
+        tryAgain: 'Erneut versuchen',
     },
     viewerInvariants: {
         bugReportSaved: 'Fehlerbericht gespeichert',
@@ -2782,6 +2798,12 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdfLifetime:
+                'EVB Viewer behält dieses Ergebnis nur, solange die App geöffnet ist. Speichern Sie es oder versuchen Sie es vor dem Schließen erneut.',
+            finishedPdf:
+                'Die fertige PDF ist {size} groß. Geben Sie auf dem Laufwerk mit den Daten von EVB Viewer ({path}) Speicherplatz frei und versuchen Sie es erneut.',
+            finishedPdfWrite:
+                'EVB Viewer konnte die fertige PDF nicht speichern. Prüfen Sie den freien Speicherplatz und die Schreibrechte für {path} und versuchen Sie es erneut.',
             appFull:
                 'Der Datenträger, auf dem EVB Viewer seine Daten speichert, ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
             full: 'Nicht genügend freier Speicherplatz oder Kontingent, um diesen Vorgang abzuschließen. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
@@ -3108,7 +3130,7 @@ export default {
             noteDraftRetained: 'Ihr Notizentwurf bleibt erhalten. {reason}',
         },
         djvu: {
-            open: 'DjVu-Konvertierung fehlgeschlagen',
+            open: 'Das DjVu-Dokument konnte nicht geöffnet werden',
             convert: 'Konvertierung fehlgeschlagen',
         },
         workspace: {
@@ -3254,6 +3276,10 @@ export default {
         renderingTiff: 'TIFF-Seiten werden gerendert…',
         combiningTiff: 'TIFF-Seiten werden zusammengeführt…',
         loweredDpi: 'Seiten mit reduzierter Auflösung: {count} (höchste angeforderte: {requested} DPI, niedrigste verwendete: {used} DPI)',
+        eightBitPages: plural({
+            one: '{count} Seite wurde mit nur 8 Bit pro Farbe gespeichert: {pages}.',
+            other: '{count} Seiten wurden mit nur 8 Bit pro Farbe gespeichert: {pages}.',
+        }),
         tiffSplit: 'In {count} Dateien aufgeteilt, da eine klassische TIFF-Datei höchstens 4 GiB groß sein kann',
         statusDocx: 'DOCX wird exportiert...',
         savingBeforeExport: 'Vor dem Export wird gespeichert…',
@@ -3366,6 +3392,9 @@ export default {
             one: '{count} Prozess',
             other: '{count} Prozesse',
         }),
+        sectionYourJobs: 'Ihre Aufgaben',
+        sectionMemoryAndProcessor: 'Arbeitsspeicher und Prozessor',
+        noJobsRunning: 'Es laufen keine Aufgaben.',
         sectionTasks: 'Aktive Aufgaben',
         sectionCaches: 'Seitenspeicher und Grafik',
         sectionComputer: 'Computer und Modus',
@@ -3398,8 +3427,20 @@ export default {
         jobCombine: 'Dateien zusammenführen',
         jobReading: 'Dokument wird gelesen',
         jobSubtitle: 'Hintergrundaufgabe',
+        jobStop: 'Stoppen',
+        jobWaiting: 'Wartet',
         jobQueued: 'In Warteschlange',
         jobStopping: 'Wird beendet…',
+        jobAlreadyFinished: 'Diese Aufgabe ist bereits abgeschlossen.',
+        jobPagesProgress: plural({
+            one: '{completed} von {count} Seite',
+            other: '{completed} von {count} Seiten',
+        }),
+        jobFilesProgress: plural({
+            one: '{completed} von {count} Datei',
+            other: '{completed} von {count} Dateien',
+        }),
+        jobOpenTab: 'Zum Tab wechseln: {name}',
         jobProgress: 'Schritt {completed} von {total} ({percent} %)',
         jobRunning: 'Wird ausgeführt',
         assistantProgram: 'Assistent ({provider})',

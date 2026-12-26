@@ -238,6 +238,14 @@ fn refuses_a_partial_scan(name: &str, kinds: &[(Kind, &str)], job: &Value) {
         if event["type"] != "error" || event["code"] != "damaged-image" {
             wrong.push(format!("{label}: {event}"));
         }
+        if let Ok(entries) = fs::read_dir(cut.dir.join("scratch")) {
+            if entries
+                .filter_map(Result::ok)
+                .any(|entry| entry.path().join("output").exists())
+            {
+                wrong.push(format!("{label}: partial output file left behind"));
+            }
+        }
         event
     };
     for &(kind, label) in kinds {

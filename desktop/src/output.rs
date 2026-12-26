@@ -228,6 +228,8 @@ pub enum Outcome {
         /// The pages of a converted DjVu whose text the PDF does not hold in full.
         text_lost: Vec<u32>,
         dpi_clamped: Option<(u32, u32, u32)>,
+        /// Pages whose pictures hold more than the 8 bits per color they were saved with.
+        eight_bit_pages: Vec<u32>,
     },
     Cancelled,
     Warning(OutputNotice),
@@ -304,10 +306,12 @@ fn run_job(
     stop: &Stop,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<(Output, Value), Error> {
-    run_job_named(owner, inputs, job, None, stop, progress)
+    let (output, report) = process(owner, inputs, job, stop, progress)?;
+    let output = output.ok_or_else(|| Error::new("output", "Missing engine output"))?;
+    Ok((output, report))
 }
 
-fn run_job_named(
+fn run_user_export_job(
     owner: u64,
     inputs: Vec<PathBuf>,
     job: Value,
@@ -315,7 +319,21 @@ fn run_job_named(
     stop: &Stop,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<(Output, Value), Error> {
-    let (output, report) = process_named(owner, inputs, job, display_name, stop, progress)?;
+    snapshot::check(stop)?;
+    let (output, report) = jobs::app()?
+        .run_user_named(
+            Spec {
+                owner,
+                inputs,
+                job,
+                resumable: false,
+            },
+            jobs::UserJobKind::Export(stop.run()),
+            display_name,
+            stop,
+            progress,
+        )
+        .map_err(|error| error.unwrap_or_else(|| Error::new("cancelled", "Job stopped")))?;
     let output = output.ok_or_else(|| Error::new("output", "Missing engine output"))?;
     Ok((output, report))
 }
@@ -327,27 +345,15 @@ fn process(
     stop: &Stop,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<(Option<Output>, Value), Error> {
-    process_named(owner, inputs, job, None, stop, progress)
-}
-
-fn process_named(
-    owner: u64,
-    inputs: Vec<PathBuf>,
-    job: Value,
-    display_name: Option<String>,
-    stop: &Stop,
-    progress: &mut dyn FnMut(u32, u32),
-) -> Result<(Option<Output>, Value), Error> {
     snapshot::check(stop)?;
     jobs::app()?
-        .run_named(
+        .run(
             Spec {
                 owner,
                 inputs,
                 job,
                 resumable: false,
             },
-            display_name,
             stop,
             progress,
         )
@@ -360,6 +366,19 @@ fn valid_pages(pages: &[u32], total: u32) -> bool {
         && pages[0] > 0
         && pages.last() <= Some(&total)
         && pages.windows(2).all(|pair| pair[0] < pair[1])
+}
+
+/// Reads the engine's plain-text `Page N: detail` or `Page N ...` prefix so the
+/// desktop can localize the page beside the original file name.
+fn parse_page_prefix(message: &str) -> Option<(u32, Option<&str>)> {
+    let rest = message.strip_prefix("Page ")?;
+    if let Some((page, detail)) = rest.split_once(": ")
+        && let Ok(page) = page.parse::<u32>()
+    {
+        return Some((page, Some(detail)));
+    }
+    let (page, _) = rest.split_once(' ')?;
+    Some((page.parse::<u32>().ok()?, None))
 }
 
 impl Export {
@@ -412,7 +431,7 @@ impl Export {
             .map_err(|error| OutputNotice::selection_failure(path, error, strings))
     }
 
-    fn failed(&self, error: Error, strings: &Strings) -> OutputNotice {
+    fn failed(&self, mut error: Error, strings: &Strings, source: &Path) -> OutputNotice {
         let title = strings.text(match self.format {
             Format::Pdf => "errors.djvu.convert",
             Format::MultipageTiff => "errors.export.multiPageTiff",
@@ -430,7 +449,20 @@ impl Export {
             }
         };
         let receipt = format!("{title} · {}", error.message);
-        OutputNotice::diagnostic(line.to_owned(), error).with_receipt(receipt)
+        let mut line = line.to_owned();
+        if let Some((page, detail)) = parse_page_prefix(&error.message)
+            && self.pages.contains(&page)
+            && let Some(name) = source.file_name()
+        {
+            line = format!(
+                "{line} · {}",
+                strings.file_page(&name.to_string_lossy(), Some(page))
+            );
+            if let Some(detail) = detail {
+                error.message = detail.to_owned();
+            }
+        }
+        OutputNotice::diagnostic(line, error).with_receipt(receipt)
     }
 
     pub fn run(
@@ -452,15 +484,11 @@ impl Export {
             }
             let snapshot = source.snapshot(stop)?;
             let job = self.job(format, djvu, &snapshot.components);
-            let display_name = if format == Format::Pdf {
-                None
-            } else {
-                source
-                    .destination
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-            };
-            let (mut output, report) = run_job_named(
+            let display_name = source
+                .destination
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+            let (mut output, report) = run_user_export_job(
                 source.owner,
                 snapshot.inputs,
                 job,
@@ -488,14 +516,21 @@ impl Export {
                     u32::try_from(limit["pageCount"].as_u64()?).ok()?,
                 ))
             });
+            let eight_bit_pages = match report.get("eightBitPages") {
+                None => Vec::new(),
+                Some(pages) => serde_json::from_value(pages.clone())
+                    .map_err(|_| Error::new("output", "Invalid list of 8-bit pages"))?,
+            };
             let parts =
                 format.parts(report, fs::metadata(&output.path)?.len(), &self.pages, djvu)?;
-            Ok((output, parts, text_lost, dpi_clamped))
+            Ok((output, parts, text_lost, dpi_clamped, eight_bit_pages))
         })();
-        let (output, parts, text_lost, dpi_clamped) = match prepared {
+        let (output, parts, text_lost, dpi_clamped, eight_bit_pages) = match prepared {
             Ok(result) => result,
             Err(error) if stop.stopped() || error.code == "cancelled" => return Outcome::Cancelled,
-            Err(error) => return Outcome::Warning(self.failed(error, strings)),
+            Err(error) => {
+                return Outcome::Warning(self.failed(error, strings, &source.destination));
+            }
         };
         match destination.publish(source.store.root(), &output.path, &parts, &|| {
             snapshot::check(stop)
@@ -504,6 +539,7 @@ impl Export {
                 paths,
                 text_lost,
                 dpi_clamped,
+                eight_bit_pages,
             },
             Err(publication::Failure::Failed(_)) if stop.stopped() => Outcome::Cancelled,
             Err(failure) => Outcome::Warning(failure.report(strings)),
@@ -653,15 +689,20 @@ mod failure_tests {
         let enospc = io::Error::from_raw_os_error(28);
         #[cfg(windows)]
         let enospc = io::Error::from_raw_os_error(112);
+        let source = Path::new("scan.pdf");
         let notice = export.failed(
-            Error::new("io", format!("write failed: {enospc}")),
+            Error::new("disk-full", format!("write failed: {enospc}")),
             &strings,
+            source,
         );
         assert_eq!(notice.line, strings.text("errors.disk.full"));
-        let temp_notice =
-            export.failed(Error::new("temporary-disk-full", "scratch full"), &strings);
+        let temp_notice = export.failed(
+            Error::new("temporary-disk-full", "scratch full"),
+            &strings,
+            source,
+        );
         assert_eq!(temp_notice.line, strings.text("errors.disk.temporaryFull"));
-        let app_notice = export.failed(Error::new("app-disk-full", "store full"), &strings);
+        let app_notice = export.failed(Error::new("app-disk-full", "store full"), &strings, source);
         assert_eq!(app_notice.line, strings.text("errors.disk.appFull"));
     }
 

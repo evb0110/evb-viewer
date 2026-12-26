@@ -54,6 +54,14 @@ pub(super) struct Files<'a> {
 }
 
 impl<'a> Files<'a> {
+    pub fn with_disk_full(
+        inputs: &'a [String],
+        scratch: &str,
+        _disk_full: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self::new(inputs, scratch)
+    }
+
     pub fn new(inputs: &'a [String], _scratch: &str) -> Self {
         Self {
             inputs,

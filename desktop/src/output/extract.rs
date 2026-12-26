@@ -102,8 +102,18 @@ impl Source {
             });
         }
         let job = json!({"kind": "pdf-operation", "options": job_options});
-        let (output, _) =
-            super::run_job(self.owner, vec![input.clone()], job, stop, &mut |_, _| {})?;
+        let display_name = self
+            .destination
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        let (output, _) = super::run_user_export_job(
+            self.owner,
+            vec![input.clone()],
+            job,
+            display_name,
+            stop,
+            &mut |_, _| {},
+        )?;
         if engine::read_page_sizes_cancellable(&output.path, &stopped)?.page_count != count {
             return Err(Error::new(
                 "extract",

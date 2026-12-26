@@ -691,11 +691,12 @@ fn optimize_file(
         inputs: vec![input.to_owned()],
         resumable: false,
     };
-    let (output, report) = match supervisor.run(spec, stop, progress) {
-        Ok(ran) => ran,
-        Err(Some(error)) => return refusal(&error.message).ok_or(Some(error)),
-        Err(None) => return Err(None),
-    };
+    let (output, report) =
+        match supervisor.run_user(spec, crate::jobs::UserJobKind::Optimize, stop, progress) {
+            Ok(ran) => ran,
+            Err(Some(error)) => return refusal(&error.message).ok_or(Some(error)),
+            Err(None) => return Err(None),
+        };
     let number = |key: &str| report[key].as_u64();
     let optimized = number("optimizedBytes").unwrap_or_default();
     match (report["outcome"].as_str(), output) {

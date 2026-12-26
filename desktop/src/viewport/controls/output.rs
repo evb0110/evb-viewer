@@ -2503,12 +2503,14 @@ mod tests {
             };
             assert_eq!(
                 out.djvu_info_error(),
-                Some(
-                    cx.global::<Settings>()
-                        .active
-                        .strings
-                        .text("errors.djvu.open")
-                )
+                Some("The DjVu document could not be opened")
+            );
+            assert_eq!(
+                cx.global::<Settings>()
+                    .active
+                    .strings
+                    .text("errors.djvu.convert"),
+                "Conversion failed",
             );
         });
         let body_open = cx.debug_bounds("dialog-body").expect("dialog body");

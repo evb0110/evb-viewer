@@ -62,6 +62,8 @@ pub struct CompressedPng {
     pub height: u32,
     pub color_type: PngColorType,
     pub density: Option<PngDensity>,
+    pub density_ppm: Option<(u32, u32)>,
+    pub bit_depth: u8,
     /// Concatenated original IDAT bytes; never decoded or re-encoded.
     pub idat: Vec<u8>,
     pub icc_profile: Option<Vec<u8>>,
@@ -81,6 +83,7 @@ pub struct PngMetadata {
     pub height: u32,
     pub color_type: PngColorType,
     pub density: Option<PngDensity>,
+    pub density_ppm: Option<(u32, u32)>,
     pub icc_profile: Option<Vec<u8>>,
     pub exif_metadata: Option<Vec<u8>>,
     pub transparency: Option<PngTransparencyKey>,
@@ -169,6 +172,8 @@ pub fn read_png_passthrough<R: Read>(
         height: parsed.header.height,
         color_type: parsed.header.color_type,
         density: parsed.density,
+        density_ppm: parsed.density_ppm,
+        bit_depth: parsed.header.bit_depth,
         idat: parsed.idat,
         icc_profile: parsed.icc_profile,
         exif_metadata: parsed.exif_metadata,
@@ -185,10 +190,28 @@ pub fn read_png_passthrough_or_metadata<R: Read>(
     reader: R,
     limits: PassthroughLimits,
 ) -> Result<PngPassthroughOrMetadata, RasterError> {
-    let parsed = walk_chunks(reader, WalkMode::PassthroughOrMetadata(limits))?;
-    if parsed.header.can_embed_idat(parsed.transparency) {
+    read_png_passthrough_or_metadata_impl(reader, limits, false)
+}
+
+/// Combine may directly embed validated noninterlaced opaque packed grayscale IDAT.
+pub fn read_png_combine_passthrough_or_metadata<R: Read>(
+    reader: R,
+    limits: PassthroughLimits,
+) -> Result<PngPassthroughOrMetadata, RasterError> {
+    read_png_passthrough_or_metadata_impl(reader, limits, true)
+}
+
+fn read_png_passthrough_or_metadata_impl<R: Read>(
+    reader: R,
+    limits: PassthroughLimits,
+    packed: bool,
+) -> Result<PngPassthroughOrMetadata, RasterError> {
+    let parsed = walk_chunks(reader, WalkMode::PassthroughOrMetadata(limits, packed))?;
+    if parsed.header.can_embed_idat(parsed.transparency, packed) {
         let row_bytes = (parsed.header.width as usize)
             .checked_mul(parsed.header.color_type.channels())
+            .and_then(|n| n.checked_mul(usize::from(parsed.header.bit_depth)))
+            .map(|n| n.div_ceil(8))
             .ok_or_else(|| RasterError::invalid("PNG row overflow"))?;
         // Data that cannot be embedded as it is still goes to the decoder, which reads more.
         if validate_inflated_rows(
@@ -204,12 +227,19 @@ pub fn read_png_passthrough_or_metadata<R: Read>(
                 height: parsed.header.height,
                 color_type: parsed.header.color_type,
                 density: parsed.density,
+                density_ppm: parsed.density_ppm,
+                bit_depth: parsed.header.bit_depth,
                 idat: parsed.idat,
                 icc_profile: parsed.icc_profile,
                 exif_metadata: parsed.exif_metadata,
                 transparency: parsed.transparency,
             }));
         }
+    }
+    if u64::from(parsed.header.width) * u64::from(parsed.header.height) > limits.max_pixels {
+        return Err(RasterError::too_large(
+            "PNG requiring pixel normalization exceeds the ordinary pixel limit",
+        ));
     }
     Ok(PngPassthroughOrMetadata::Metadata(parsed.into_metadata()))
 }
@@ -218,8 +248,17 @@ pub fn read_png_metadata<R: Read>(
     reader: R,
     limits: PassthroughLimits,
 ) -> Result<PngMetadata, RasterError> {
-    Ok(walk_chunks(reader, WalkMode::Metadata(limits))?.into_metadata())
+    Ok(walk_chunks(reader, WalkMode::Metadata(limits, false))?.into_metadata())
 }
+/// Metadata-only CRC-checked admission for a large packed opaque Gray1 Combine input.
+pub fn preflight_combine_bilevel_png<R: Read>(
+    reader: R,
+    limits: PassthroughLimits,
+) -> Result<bool, RasterError> {
+    let parsed = walk_chunks(reader, WalkMode::Metadata(limits, true))?;
+    Ok(parsed.header.bit_depth == 1 && parsed.header.can_embed_idat(parsed.transparency, true))
+}
+
 pub fn read_png_dimensions<R: Read>(
     reader: R,
     limits: DecodeLimits,
@@ -1227,25 +1266,61 @@ pub fn encode_tiff_strip_deflate(
         .map_err(|_| RasterError::too_large("Unable to allocate TIFF strip row buffer"))?;
     predicted_row.resize(row_bytes, 0);
 
-    let initial_compressed_cap = (expected_len / 4).clamp(256, 4 * 1024 * 1024);
-    let mut encoder = ZlibEncoder::new(
-        Vec::with_capacity(initial_compressed_cap),
-        Compression::fast(),
-    );
-    for row in data.chunks_exact(row_bytes) {
-        if bitonal {
-            encoder.write_all(row)?;
-        } else {
-            predicted_row[..samples].copy_from_slice(&row[..samples]);
-            filter_up_row(
-                &mut predicted_row[samples..],
-                &row[samples..],
-                &row[..row_bytes - samples],
-            );
-            encoder.write_all(&predicted_row)?;
+    deflate_strip(expected_len, |encoder| {
+        for row in data.chunks_exact(row_bytes) {
+            if bitonal {
+                encoder.write_all(row)?;
+            } else {
+                predicted_row[..samples].copy_from_slice(&row[..samples]);
+                filter_up_row(
+                    &mut predicted_row[samples..],
+                    &row[samples..],
+                    &row[..row_bytes - samples],
+                );
+                encoder.write_all(&predicted_row)?;
+            }
         }
+        Ok(())
+    })
+}
+
+/// The fastest level writes fixed codes, which make noise about 5% larger. Such a strip is written
+/// again with codes of its own, which grow by no more than the frames of stored blocks.
+fn deflate_strip(
+    raw: usize,
+    mut write: impl FnMut(&mut ZlibEncoder<Vec<u8>>) -> Result<(), RasterError>,
+) -> Result<Vec<u8>, RasterError> {
+    let mut encode = |level| {
+        let capacity = (raw / 4).clamp(256, 4 * 1024 * 1024);
+        let mut encoder = ZlibEncoder::new(Vec::with_capacity(capacity), level);
+        write(&mut encoder)?;
+        Ok::<_, RasterError>(encoder.finish()?)
+    };
+    let fast = encode(Compression::fast())?;
+    if fast.len() <= raw {
+        return Ok(fast);
     }
-    Ok(encoder.finish()?)
+    let own_codes = encode(Compression::new(2))?;
+    Ok(if own_codes.len() < fast.len() {
+        own_codes
+    } else {
+        fast
+    })
+}
+
+/// Lossless packed rows without horizontal prediction. In particular PDF
+/// grayscale 2/4-bit and big-endian 16-bit gray/RGB remain at source depth.
+pub fn encode_tiff_raw_strip_deflate(
+    row_bytes: usize,
+    rows: usize,
+    data: &[u8],
+) -> Result<Vec<u8>, RasterError> {
+    if row_bytes == 0 || rows == 0 || row_bytes.checked_mul(rows) != Some(data.len()) {
+        return Err(RasterError::invalid(
+            "Invalid raw TIFF strip dimensions or data",
+        ));
+    }
+    deflate_strip(data.len(), |encoder| Ok(encoder.write_all(data)?))
 }
 
 /// Expands one previously encoded strip for widening a page's sample layout.
@@ -1677,9 +1752,9 @@ fn read_ppm_byte<R: Read>(reader: &mut R) -> Result<Option<u8>, RasterError> {
 #[derive(Clone, Copy)]
 enum WalkMode {
     Dimensions(DecodeLimits),
-    Metadata(PassthroughLimits),
+    Metadata(PassthroughLimits, bool),
     Passthrough(PassthroughLimits),
-    PassthroughOrMetadata(PassthroughLimits),
+    PassthroughOrMetadata(PassthroughLimits, bool),
     Decode(DecodeLimits),
 }
 #[derive(Clone, Copy)]
@@ -1703,11 +1778,16 @@ const ADAM7_PASSES: [(u32, u32, u32, u32); 7] = [
 ];
 
 impl PngHeader {
-    fn can_embed_idat(self, transparency: Option<PngTransparencyKey>) -> bool {
-        self.bit_depth == 8
-            && self.interlace_method == 0
-            && matches!(self.color_type, PngColorType::Gray8 | PngColorType::Rgb8)
+    fn can_embed_idat(self, transparency: Option<PngTransparencyKey>, packed: bool) -> bool {
+        self.interlace_method == 0
             && transparency.is_none()
+            && ((self.bit_depth == 8
+                && matches!(self.color_type, PngColorType::Gray8 | PngColorType::Rgb8))
+                || (packed
+                    && ((matches!(self.color_type, PngColorType::Gray8)
+                        && matches!(self.bit_depth, 1 | 2 | 4 | 16))
+                        || (matches!(self.color_type, PngColorType::Rgb8)
+                            && self.bit_depth == 16))))
     }
 
     /// Filtered image data length: one filter byte and the packed samples of
@@ -1771,6 +1851,7 @@ impl PngHeader {
 struct WalkedPng {
     header: PngHeader,
     density: Option<PngDensity>,
+    density_ppm: Option<(u32, u32)>,
     idat: Vec<u8>,
     icc_profile: Option<Vec<u8>>,
     exif_metadata: Option<Vec<u8>>,
@@ -1782,11 +1863,12 @@ struct WalkedPng {
 impl WalkedPng {
     fn into_metadata(self) -> PngMetadata {
         PngMetadata {
-            idat_passthrough: self.header.can_embed_idat(self.transparency),
+            idat_passthrough: self.header.can_embed_idat(self.transparency, false),
             width: self.header.width,
             height: self.header.height,
             color_type: self.header.color_type,
             density: self.density,
+            density_ppm: self.density_ppm,
             icc_profile: self.icc_profile,
             exif_metadata: self.exif_metadata,
             transparency: self.transparency,
@@ -1815,6 +1897,7 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
     }
     let mut header = None;
     let mut density = None;
+    let mut density_ppm = None;
     let mut idat = Vec::new();
     let mut idat_len = 0usize;
     let mut icc_profile = None;
@@ -1856,10 +1939,13 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                 if matches!(
                     mode,
                     WalkMode::Passthrough(_)
-                        | WalkMode::Metadata(_)
-                        | WalkMode::PassthroughOrMetadata(_)
+                        | WalkMode::Metadata(_, _)
+                        | WalkMode::PassthroughOrMetadata(_, _)
                 ) {
                     density = read_phys_density(&data);
+                    let x = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+                    let y = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
+                    density_ppm = density.map(|_| (x, y));
                 }
             }
             b"PLTE" if matches!(mode, WalkMode::Decode(_)) => {
@@ -1887,8 +1973,8 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                     && matches!(
                         mode,
                         WalkMode::Passthrough(_)
-                            | WalkMode::Metadata(_)
-                            | WalkMode::PassthroughOrMetadata(_)
+                            | WalkMode::Metadata(_, _)
+                            | WalkMode::PassthroughOrMetadata(_, _)
                     ) =>
             {
                 let mut data = vec![0; length];
@@ -1899,8 +1985,8 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                 if matches!(
                     mode,
                     WalkMode::Passthrough(_)
-                        | WalkMode::Metadata(_)
-                        | WalkMode::PassthroughOrMetadata(_)
+                        | WalkMode::Metadata(_, _)
+                        | WalkMode::PassthroughOrMetadata(_, _)
                 ) =>
             {
                 if icc_profile.is_some() {
@@ -1908,8 +1994,8 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                 }
                 let max_icc_profile_bytes = match mode {
                     WalkMode::Passthrough(limits)
-                    | WalkMode::Metadata(limits)
-                    | WalkMode::PassthroughOrMetadata(limits) => limits.max_icc_profile_bytes,
+                    | WalkMode::Metadata(limits, _)
+                    | WalkMode::PassthroughOrMetadata(limits, _) => limits.max_icc_profile_bytes,
                     _ => unreachable!(),
                 };
                 if length > max_icc_profile_bytes {
@@ -1960,9 +2046,11 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                 let parsed_header =
                     header.ok_or_else(|| RasterError::invalid("PNG IDAT appeared before IHDR"))?;
                 let compressed_limit = match mode {
-                    WalkMode::Metadata(_)
+                    WalkMode::Metadata(_, _)
                     | WalkMode::Passthrough(_)
-                    | WalkMode::PassthroughOrMetadata(_) => parsed_header.max_compressed_len()?,
+                    | WalkMode::PassthroughOrMetadata(_, _) => {
+                        parsed_header.max_compressed_len()?
+                    }
                     WalkMode::Decode(limits) => limits.max_compressed_bytes,
                     WalkMode::Dimensions(_) => {
                         return Err(RasterError::invalid(
@@ -1979,9 +2067,9 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                     )));
                 }
                 let skip_idat = match mode {
-                    WalkMode::Metadata(_) => true,
-                    WalkMode::PassthroughOrMetadata(_) => {
-                        !parsed_header.can_embed_idat(transparency)
+                    WalkMode::Metadata(_, _) => true,
+                    WalkMode::PassthroughOrMetadata(_, packed) => {
+                        !parsed_header.can_embed_idat(transparency, packed)
                     }
                     WalkMode::Passthrough(_) | WalkMode::Decode(_) => false,
                     WalkMode::Dimensions(_) => unreachable!(),
@@ -2023,6 +2111,7 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                 return Ok(WalkedPng {
                     header,
                     density: None,
+                    density_ppm: None,
                     idat,
                     icc_profile: None,
                     exif_metadata: None,
@@ -2040,6 +2129,7 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
             return Ok(WalkedPng {
                 header,
                 density,
+                density_ppm,
                 idat,
                 icc_profile,
                 exif_metadata,
@@ -2102,9 +2192,9 @@ fn parse_header(data: &[u8; 13], mode: WalkMode) -> Result<PngHeader, RasterErro
         }
     };
     let (max_pixels, max_dimension) = match mode {
-        WalkMode::Metadata(limits)
+        WalkMode::Metadata(limits, _)
         | WalkMode::Passthrough(limits)
-        | WalkMode::PassthroughOrMetadata(limits) => (limits.max_pixels, limits.max_dimension),
+        | WalkMode::PassthroughOrMetadata(limits, _) => (limits.max_pixels, limits.max_dimension),
         WalkMode::Dimensions(limits) | WalkMode::Decode(limits) => {
             (limits.max_pixels, limits.max_dimension)
         }
@@ -2112,7 +2202,23 @@ fn parse_header(data: &[u8; 13], mode: WalkMode) -> Result<PngHeader, RasterErro
     if width == 0 || height == 0 {
         return Err(RasterError::invalid("PNG dimensions must be non-zero"));
     }
-    if u64::from(width) * u64::from(height) > max_pixels {
+    let pixels = u64::from(width) * u64::from(height);
+    let packed_combine = matches!(
+        mode,
+        WalkMode::Metadata(_, true) | WalkMode::PassthroughOrMetadata(_, true)
+    ) && data[8] == 1
+        && data[9] == 0
+        && data[10] == 0
+        && data[11] == 0
+        && data[12] == 0;
+    if packed_combine {
+        let packed = u64::from(width).div_ceil(8) * u64::from(height);
+        if pixels > 512_000_000 || packed > 64 * 1024 * 1024 {
+            return Err(RasterError::too_large(
+                "Packed bilevel PNG exceeds the 512MP/64MiB row limit",
+            ));
+        }
+    } else if pixels > max_pixels {
         return Err(RasterError::too_large(format!(
             "PNG dimensions are too large: {width}x{height} exceeds the {max_pixels} px limit"
         )));

@@ -343,18 +343,22 @@ pub fn size_and_mtime(witness: &str) -> Option<(u64, i128)> {
 }
 
 #[cfg(unix)]
-pub fn stat(file: &File) -> io::Result<Stat> {
+fn stat_from_metadata(meta: &std::fs::Metadata) -> Stat {
     use std::os::unix::fs::MetadataExt;
-    let meta = file.metadata()?;
     let ns = |sec: i64, nsec: i64| i128::from(sec) * 1_000_000_000 + i128::from(nsec);
-    Ok(Stat {
+    Stat {
         size: meta.size(),
         mtime_ns: ns(meta.mtime(), meta.mtime_nsec()),
         dev: meta.dev(),
         ino: meta.ino(),
         nlink: meta.nlink(),
         ctime_ns: ns(meta.ctime(), meta.ctime_nsec()),
-    })
+    }
+}
+
+#[cfg(unix)]
+pub fn stat(file: &File) -> io::Result<Stat> {
+    Ok(stat_from_metadata(&file.metadata()?))
 }
 
 /// On Windows Node reports the volume serial number as the device and the file index as the id.
@@ -398,22 +402,124 @@ pub fn metadata_fact(file: &File) -> io::Result<String> {
     stat(file).map(|stat| stat.fact())
 }
 
-/// Opens `path` for reading metadata only, so a reader that denies writers on Windows still answers.
+#[cfg(windows)]
+const METADATA_OPEN_FLAGS: u32 = windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS
+    | windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_NO_RECALL;
+
+/// Thread-scoped macOS guard that forbids VFS from materializing APFS/FileProvider dataless files
+/// while looking up metadata, restoring the thread's prior policy on drop.
+#[cfg(target_os = "macos")]
+mod macos_no_materialize {
+    use super::{Stat, stat_from_metadata};
+    use std::io;
+    use std::path::Path;
+
+    unsafe extern "C" {
+        fn getiopolicy_np(iotype: libc::c_int, scope: libc::c_int) -> libc::c_int;
+        fn setiopolicy_np(
+            iotype: libc::c_int,
+            scope: libc::c_int,
+            policy: libc::c_int,
+        ) -> libc::c_int;
+    }
+
+    // <sys/resource.h>
+    pub(super) const IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES: libc::c_int = 3;
+    pub(super) const IOPOL_SCOPE_THREAD: libc::c_int = 1;
+    pub(super) const IOPOL_MATERIALIZE_DATALESS_FILES_OFF: libc::c_int = 1;
+
+    pub(super) fn current_policy() -> io::Result<libc::c_int> {
+        // SAFETY: reads the calling thread's dataless-materialization policy.
+        let policy = unsafe {
+            getiopolicy_np(
+                IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES,
+                IOPOL_SCOPE_THREAD,
+            )
+        };
+        if policy < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(policy)
+        }
+    }
+
+    pub(super) fn set_policy(policy: libc::c_int) -> io::Result<()> {
+        // SAFETY: updates only the calling thread's dataless-materialization policy.
+        let rc = unsafe {
+            setiopolicy_np(
+                IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES,
+                IOPOL_SCOPE_THREAD,
+                policy,
+            )
+        };
+        if rc != 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) struct Guard {
+        previous: Option<libc::c_int>,
+    }
+
+    impl Guard {
+        pub(super) fn enter() -> io::Result<Self> {
+            let previous = current_policy()?;
+            if previous == IOPOL_MATERIALIZE_DATALESS_FILES_OFF {
+                return Ok(Self { previous: None });
+            }
+            set_policy(IOPOL_MATERIALIZE_DATALESS_FILES_OFF)?;
+            Ok(Self {
+                previous: Some(previous),
+            })
+        }
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            if let Some(previous) = self.previous {
+                let _ = set_policy(previous);
+            }
+        }
+    }
+
+    /// Reads `stat(2)` without materializing dataless files or intermediate dataless folders.
+    pub(super) fn stat_without_materializing(path: &Path) -> io::Result<Option<Stat>> {
+        let _guard = Guard::enter()?;
+        match std::fs::metadata(path) {
+            Ok(meta) => Ok(Some(stat_from_metadata(&meta))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// Opens `path` for reading metadata only, without triggering cloud hydration on macOS or Windows
+/// and without denying writers on Windows.
 pub fn open_for_metadata(path: &Path) -> io::Result<File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-            FILE_SHARE_WRITE,
+            FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
         };
         std::fs::OpenOptions::new()
             .access_mode(FILE_READ_ATTRIBUTES)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .custom_flags(METADATA_OPEN_FLAGS)
             .open(path)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let _guard = macos_no_materialize::Guard::enter()?;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_EVTONLY)
+            .open(path)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         File::open(path)
     }
@@ -424,6 +530,10 @@ pub fn path_stat(path: &Path) -> io::Result<Option<Stat>> {
     match open_for_metadata(path) {
         Ok(file) => stat(&file).map(Some),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        #[cfg(target_os = "macos")]
+        Err(error) if error.raw_os_error() == Some(libc::EDEADLK) => {
+            macos_no_materialize::stat_without_materializing(path)
+        }
         Err(error) => Err(error),
     }
 }
@@ -927,6 +1037,127 @@ mod tests {
             path_fact(&path).unwrap().unwrap(),
             String::from_utf8(output.stdout).unwrap()
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn open_for_metadata_uses_o_evtonly_and_restores_thread_policy() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::store::testing::scratch("macos-meta");
+        let path = dir.join("doc.pdf");
+        let link = dir.join("link.pdf");
+        let unreadable = dir.join("unreadable.pdf");
+        std::fs::write(&path, b"%PDF-1.7\n").unwrap();
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        std::fs::write(&unreadable, b"%PDF-1.7\n").unwrap();
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let original_policy = macos_no_materialize::current_policy().unwrap();
+        // Even if a caller thread explicitly enables materialization, open_for_metadata must
+        // suppress materialization for the open and restore the thread's policy afterward.
+        const IOPOL_MATERIALIZE_DATALESS_FILES_ON: libc::c_int = 2;
+        macos_no_materialize::set_policy(IOPOL_MATERIALIZE_DATALESS_FILES_ON).unwrap();
+
+        for target in [&path, &link, &dir] {
+            let file = open_for_metadata(target).unwrap();
+            assert_eq!(
+                macos_no_materialize::current_policy().unwrap(),
+                IOPOL_MATERIALIZE_DATALESS_FILES_ON,
+                "thread materialization policy must be restored after open_for_metadata"
+            );
+            // SAFETY: `file` owns a live descriptor.
+            let status_flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+            assert!(status_flags >= 0, "F_GETFL failed");
+            assert_ne!(
+                status_flags & libc::O_EVTONLY,
+                0,
+                "open_for_metadata must set O_EVTONLY on macOS for {}",
+                target.display()
+            );
+            // SAFETY: `file` owns a live descriptor.
+            let fd_flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+            assert_ne!(
+                fd_flags & libc::FD_CLOEXEC,
+                0,
+                "open_for_metadata must preserve FD_CLOEXEC"
+            );
+        }
+
+        // Identity rules stay strictly unchanged: stat, approval, Seen, and chmod 000 refusal.
+        let plain = File::open(&path).unwrap();
+        let meta_fd = open_for_metadata(&path).unwrap();
+        assert_eq!(stat(&meta_fd).unwrap(), stat(&plain).unwrap());
+        assert_eq!(
+            approval(&path).unwrap(),
+            Some(approval_of_file(&plain).unwrap())
+        );
+        assert_eq!(
+            Seen::at_path(&path).unwrap().unwrap().fact(),
+            stat(&plain).unwrap().fact()
+        );
+        assert_eq!(
+            path_stat(&link).unwrap().unwrap(),
+            stat(&plain).unwrap(),
+            "symlinks must resolve to the target file stat"
+        );
+        if File::open(&unreadable).is_err() {
+            let err = open_for_metadata(&unreadable).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+            let stat_err = path_stat(&unreadable).unwrap_err();
+            assert_eq!(stat_err.kind(), io::ErrorKind::PermissionDenied);
+        }
+
+        macos_no_materialize::set_policy(original_policy).unwrap();
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn stat_without_materializing_matches_open_stat_and_missing_paths() {
+        let dir = crate::store::testing::scratch("macos-stat-nomat");
+        let path = dir.join("doc.pdf");
+        let link = dir.join("link.pdf");
+        std::fs::write(&path, b"%PDF-1.7\n").unwrap();
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+
+        let before = macos_no_materialize::current_policy().unwrap();
+        assert_eq!(
+            macos_no_materialize::stat_without_materializing(&path).unwrap(),
+            path_stat(&path).unwrap()
+        );
+        assert_eq!(
+            macos_no_materialize::stat_without_materializing(&link).unwrap(),
+            path_stat(&link).unwrap()
+        );
+        assert_eq!(
+            macos_no_materialize::stat_without_materializing(&dir.join("missing.pdf")).unwrap(),
+            None
+        );
+        assert_eq!(macos_no_materialize::current_policy().unwrap(), before);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn metadata_open_flags_forbid_remote_recall() {
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL,
+        };
+        assert_ne!(METADATA_OPEN_FLAGS & FILE_FLAG_BACKUP_SEMANTICS, 0);
+        assert_ne!(METADATA_OPEN_FLAGS & FILE_FLAG_OPEN_NO_RECALL, 0);
+        let dir = crate::store::testing::scratch("win-meta");
+        let path = dir.join("doc.pdf");
+        std::fs::write(&path, b"%PDF-1.7\n").unwrap();
+        let file = open_for_metadata(&path).unwrap();
+        assert_eq!(
+            stat(&file).unwrap(),
+            stat(&File::open(&path).unwrap()).unwrap()
+        );
+        assert!(open_for_metadata(&dir).is_ok());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

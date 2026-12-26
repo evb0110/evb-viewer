@@ -589,7 +589,7 @@ mod draft_receipts {
         let name = root.join("Combined.pdf");
         let revision = crate::engine::file_revision(&input).unwrap();
         let store = Store::open(&root.join("store")).unwrap();
-        let mut edits = PilotEdit::generated_in(&store, name.clone(), &input).unwrap();
+        let mut edits = PilotEdit::generated_in(&store, name.clone(), &input, None).unwrap();
         edits.import(vec![], &revision).unwrap();
         cx.update(|cx| {
             session::tests::test_session(cx);

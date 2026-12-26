@@ -5158,9 +5158,13 @@ mod tests {
                     });
                     let shared = view.read(cx).shared().cloned().unwrap();
                     let name = dir.join("cleaned-output.pdf");
-                    let made =
-                        crate::pilot_edit::PilotEdit::generated_in(&store, name.clone(), &cleaned)
-                            .unwrap();
+                    let made = crate::pilot_edit::PilotEdit::generated_in(
+                        &store,
+                        name.clone(),
+                        &cleaned,
+                        None,
+                    )
+                    .unwrap();
                     shared.update(cx, |document, cx| {
                         let mut options = document.scan.options.clone();
                         options.edit_page(1, |page| page.layout_override = layout);

@@ -387,6 +387,44 @@ fn a_document_without_a_folder_is_proposed_the_readers_documents() {
 }
 
 #[test]
+fn export_names_the_document_and_selected_source_page_without_the_snapshot_path() {
+    let root = Path::new("private-folder");
+    let path = root.join("chapter.pdf");
+    let strings = Strings::new(crate::shell::catalog::language("en"));
+    let warning = request(Format::MultipageTiff, &[2]).failed(
+        Error::new("damaged-image", "Page 2: short image stream"),
+        &strings,
+        &path,
+    );
+    assert!(warning.line.contains("chapter.pdf\u{2069} (Page 2)"));
+    assert!(!warning.line.contains("short image stream"));
+    assert!(!warning.line.contains(root.to_str().unwrap()));
+    assert!(!warning.receipt_text().contains("chapter.pdf"));
+    assert!(
+        warning
+            .receipt_text()
+            .contains("Page 2: short image stream")
+    );
+    assert!(warning.detail.unwrap().ends_with("short image stream"));
+
+    let oversized = request(Format::Tiff, &[2]).failed(
+        Error::new(
+            "too-large",
+            "Page 2 is one scan of 9500 x 9500 pixels with 16 bits per color.",
+        ),
+        &strings,
+        &path,
+    );
+    assert!(oversized.line.contains("chapter.pdf\u{2069} (Page 2)"));
+    assert!(
+        oversized
+            .detail
+            .unwrap()
+            .contains("Page 2 is one scan of 9500 x 9500 pixels")
+    );
+}
+
+#[test]
 fn snapshot_requires_grant_and_lease_of_the_same_working_revision() {
     use crate::store::directory::{DocumentDirectory, Init, Name, Source as DirSource};
     use crate::viewport::{Opened, Readers};
