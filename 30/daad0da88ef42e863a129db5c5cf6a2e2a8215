@@ -1,0 +1,25 @@
+desktop/src/viewport/editor.rs
+  s_90bbe477b3f723::t_c9ae1385f52ee0 2008-2009,2017-2029
+desktop/src/viewport/controls/view.rs
+  s_90bbe477b3f723::t_c9ae1385f52ee0 2611-2613,2623-2629,2651
+  ai_agent 16
+desktop/src/viewport/editor/save_tests.rs
+  ai_agent 3149,3152
+  s_90bbe477b3f723::t_c9ae1385f52ee0 3140-3141,3148,3150-3151,3153-3157
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "30daad0da88ef42e863a129db5c5cf6a2e2a8215",
+  "prompts": {},
+  "sessions": {
+    "s_90bbe477b3f723": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bc573630-bd02-4374-ab23-f2c1275d5af4",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
