@@ -3205,6 +3205,12 @@ export default {
             'La cartella dei dati di EVB Viewer Next, {path}, è un collegamento. Nulla è stato trasferito. Metti la cartella vera al posto del collegamento, poi riavvia EVB Viewer.',
         completeTitle: 'Il tuo lavoro in EVB Viewer Next è ora in EVB Viewer.',
         completeDescription: 'Puoi eliminare EVB Viewer Next.',
+        checkFolder:
+            'La cartella {path} contiene elementi estranei all’app. Sposta i tuoi file altrove prima di disinstallare EVB Viewer Next.',
+        unreadable:
+            'Non è stato possibile controllare tutto il contenuto della cartella {path}. Sposta i tuoi file altrove prima di disinstallare EVB Viewer Next.',
+        hiddenCopy: 'Un aggiornamento precedente ha lasciato una copia nascosta di EVB Viewer Next in {path}.',
+        openFolder: 'Apri cartella',
         showOldFolder: 'Mostra la vecchia cartella',
         showInFinder: 'Mostra nel Finder',
         installedApps: 'App installate',

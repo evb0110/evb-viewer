@@ -21,6 +21,7 @@ use crate::{
     workspace::{checkpoint::WORKSPACES_DIR, recent},
 };
 use evb_desktop::updates::HANDOVER_FILE;
+use evb_updater::successor::NextApp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -88,8 +89,12 @@ pub(crate) enum Notice {
     Shared(PathBuf),
     /// Next's profile is this link, which cannot be set aside. The user has to replace it.
     Linked(PathBuf),
-    /// The work is here. A detected installation enables a manual action.
-    Complete(Option<PathBuf>),
+    /// A successful move and the stronger check for removal advice are independent.
+    Complete {
+        moved: bool,
+        advice: Option<NextApp>,
+        marks: Vec<PathBuf>,
+    },
     /// Not all of the work arrived, and only this folder can hold the rest.
     Unfinished(PathBuf),
 }
@@ -501,7 +506,6 @@ fn untold(next: &Path, profile: &Path, fallback: Option<Notice>) -> io::Result<O
         if receipt.placed
             && (receipt.has_work() || !receipt.left.is_empty())
             && !receipt.told(profile).try_exists()?
-            && (!receipt.left.is_empty() || is_missing(&profile.join(COMPLETE))?)
         {
             let folders = kept.get_or_insert_default();
             if !receipt.left.is_empty() {
@@ -522,9 +526,7 @@ pub(crate) fn acknowledge(profile: &Path, folders: &[PathBuf]) {
         receipts
             .iter()
             .filter(|receipt| {
-                receipt.placed
-                    && (receipt.left.is_empty()
-                        || folders.iter().any(|path| aside(path, &receipt.id) == *path))
+                receipt.placed && folders.iter().any(|path| aside(path, &receipt.id) == *path)
             })
             .try_for_each(|receipt| fsio::write_atomic(&receipt.told(profile), b""))
     });
@@ -589,6 +591,7 @@ pub(super) fn run_in(
     free: fn(&Path) -> io::Result<u64>,
     exports: &mut Recovered,
 ) -> io::Result<Option<Notice>> {
+    #[cfg(target_os = "macos")]
     if let Some(aside) = previous_removal(profile) {
         log::warn!(
             "An earlier EVB Viewer left a copy of Next at {}",
@@ -1232,29 +1235,28 @@ pub(super) fn take_models_from(next: &Path, profile: &Path) -> io::Result<()> {
 }
 
 /// 0.2.0 could stop after hiding a bundle. Do not replay its removal.
+#[cfg(target_os = "macos")]
 pub(super) fn previous_removal(profile: &Path) -> Option<PathBuf> {
-    #[derive(Deserialize)]
-    struct Previous {
-        aside: PathBuf,
-    }
-    let record = profile.join("native-migration/next-app-removed");
-    let Previous { aside } = serde_json::from_slice(&fs::read(record).ok()?).ok()?;
-    (aside.is_absolute() && aside.is_dir()).then_some(aside)
+    evb_updater::successor::hidden_next(&profile.join("native-migration/next-app-removed"))
 }
 
-fn installed_next() -> Option<PathBuf> {
+fn installed_next(_profile: &Path) -> Option<NextApp> {
     #[cfg(target_os = "macos")]
     {
+        if let Some(hidden) = previous_removal(_profile) {
+            return Some(NextApp::Hidden(hidden));
+        }
         let private = std::env::home_dir().map(|home| home.join("Applications"));
         let sibling = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.ancestors().nth(4).map(Path::to_owned));
-        evb_updater::successor::next_bundle_in(
+        let app = evb_updater::successor::next_bundle_in(
             private
                 .into_iter()
                 .chain(sibling)
                 .chain([PathBuf::from("/Applications")]),
-        )
+        );
+        Some(app.map_or(NextApp::Missing, NextApp::Installed))
     }
     #[cfg(windows)]
     {
@@ -1262,31 +1264,76 @@ fn installed_next() -> Option<PathBuf> {
     }
     #[cfg(target_os = "linux")]
     {
-        evb_updater::successor::next_package(Path::new("/"))
+        Some(
+            evb_updater::successor::next_package(Path::new("/"))
+                .map_or(NextApp::Missing, NextApp::Installed),
+        )
     }
     #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     None
 }
 
-const COMPLETE: &str = "native-migration/next-complete";
-
-/// Run after a usable start. Finding an app changes only the button.
+/// After a usable start. A pending import or missing older work can veto
+/// advice about Next without silencing a newer successful move.
 pub(crate) fn completion(profile: &Path, root: &Path) -> Option<Notice> {
     next_profile()
-        .and_then(|next| complete_at(&next, profile, root))
-        .is_ok_and(|complete| complete)
-        .then(|| Notice::Complete(installed_next()))
+        .and_then(|next| completion_at(&next, profile, root, || installed_next(profile)))
+        .unwrap_or_else(|error| {
+            log::warn!("cannot check what moved from EVB Viewer Next: {error}");
+            None
+        })
 }
 
-pub(super) fn complete_at(next: &Path, profile: &Path, root: &Path) -> io::Result<bool> {
-    if !is_missing(&profile.join(COMPLETE))? || !is_missing(next)? {
-        return Ok(false);
-    }
+pub(super) fn completion_at(
+    next: &Path,
+    profile: &Path,
+    root: &Path,
+    discover: impl FnOnce() -> Option<NextApp>,
+) -> io::Result<Option<Notice>> {
     let records = receipts(profile)?;
-    if !records.iter().any(Receipt::has_work) {
+    let mut marks = Vec::new();
+    let mut pending = Vec::new();
+    for receipt in records
+        .iter()
+        .filter(|record| record.placed && record.has_work())
+    {
+        if receipt.left.is_empty() && is_missing(&receipt.told(profile))? {
+            marks.push(receipt.told(profile));
+        }
+        let advised = receipt.path(profile).with_extension("advised");
+        if is_missing(&advised)? {
+            pending.push(advised);
+        }
+    }
+    let moved = !marks.is_empty();
+    let advice = if pending.is_empty() {
+        None
+    } else {
+        match complete_at(next, profile, root, &records) {
+            Ok(true) => discover(),
+            Ok(false) => None,
+            Err(error) if moved => {
+                log::warn!("cannot confirm all previous imports: {error}");
+                None
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    if advice.is_some() {
+        marks.extend(pending);
+    }
+    Ok((!marks.is_empty()).then_some(Notice::Complete {
+        moved,
+        advice,
+        marks,
+    }))
+}
+
+fn complete_at(next: &Path, profile: &Path, root: &Path, records: &[Receipt]) -> io::Result<bool> {
+    if !is_missing(next)? {
         return Ok(false);
     }
-    for receipt in &records {
+    for receipt in records {
         if !receipt.placed
             || !holds_all(root, profile, &receipt.work)?
             || (!receipt.left.is_empty()
@@ -1307,9 +1354,11 @@ pub(super) fn complete_at(next: &Path, profile: &Path, root: &Path) -> io::Resul
     Ok(true)
 }
 
-pub(crate) fn completion_shown(profile: &Path) {
-    if let Err(error) = fsio::write_atomic(&profile.join(COMPLETE), b"") {
-        log::warn!("the next start will repeat the migration note: {error}");
+pub(crate) fn completion_shown(marks: &[PathBuf]) {
+    for mark in marks {
+        if let Err(error) = fsio::write_atomic(mark, b"") {
+            log::warn!("the next start will repeat the migration note: {error}");
+        }
     }
 }
 

@@ -8992,12 +8992,64 @@ fn next_folder_notice_requires_dismissal(cx: &mut gpui::TestAppContext) {
 fn next_folder_notice_survives_window_close(cx: &mut gpui::TestAppContext) {
     let mut read = start_with_old_folder(cx, PathBuf::from("/kept/EVB Viewer Next moved 1"));
     let handle = cx.read(|cx| workspaces(cx)[0]);
+    let open = |cx: &mut App| {
+        window::open(
+            cx.global::<Session>().options.clone(),
+            vec![Seed::blank()],
+            None,
+            cx,
+        )
+    };
+    cx.update(open);
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| workspaces(cx).len()), 2);
     handle
         .window()
         .update(cx, |_, window, _| window.remove_window())
         .unwrap();
     cx.run_until_parked();
-    assert!(!matches!(read.try_recv(), Ok(Some(()))));
+    let other = cx.read(|cx| workspaces(cx)[0]);
+    assert!(cx.read(|cx| {
+        other
+            .read(cx)
+            .unwrap()
+            .toasts()
+            .read(cx)
+            .contains("next-import-notice")
+    }));
+    other
+        .window()
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(read.try_recv().unwrap(), None);
+    cx.update(open);
+    cx.run_until_parked();
+    let reopened = cx.read(|cx| workspaces(cx)[0]);
+    let toasts = cx.read(|cx| reopened.read(cx).unwrap().toasts());
+    assert!(cx.read(|cx| toasts.read(cx).contains("next-import-notice")));
+    reopened
+        .window()
+        .update(cx, |_, window, cx| {
+            toasts.update(cx, |host, cx| host.dismiss_all(window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(read.try_recv().unwrap(), Some(()));
+    reopened
+        .window()
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.update(open);
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| {
+        workspaces(cx)[0]
+            .read(cx)
+            .unwrap()
+            .toasts()
+            .read(cx)
+            .contains("next-import-notice")
+    }));
 }
 
 #[gpui::test]
@@ -9030,7 +9082,8 @@ fn next_completion_is_recorded_at_paint_and_only_offers_an_installed_app(
 ) {
     use crate::store::installed::next::Notice;
     let dir = tempfile::tempdir().unwrap();
-    let record = dir.path().join("native-migration/next-complete");
+    use evb_updater::successor::NextApp;
+    let record = dir.path().join("native-migration/next-1.told");
     std::fs::create_dir(record.parent().unwrap()).unwrap();
     let options = cx.update(test_session);
     cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
@@ -9039,8 +9092,14 @@ fn next_completion_is_recorded_at_paint_and_only_offers_an_installed_app(
     let handle = cx.read(|cx| workspaces(cx)[0]);
     let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
     cx.update(|cx| {
-        use_profile(Some(dir.path().to_owned()), cx);
-        tell_about_next_app(Notice::Complete(None), cx);
+        tell_about_next_app(
+            Notice::Complete {
+                moved: true,
+                advice: Some(NextApp::Missing),
+                marks: vec![record.clone()],
+            },
+            cx,
+        );
         assert!(!record.exists());
     });
     cx.run_until_parked();
@@ -9061,8 +9120,14 @@ fn next_completion_is_recorded_at_paint_and_only_offers_an_installed_app(
         assert!(item.actions.is_empty() && item.copy_text.is_none());
     });
     cx.update(|cx| {
-        use_profile(None, cx);
-        tell_about_next_app(Notice::Complete(Some(dir.path().to_owned())), cx);
+        tell_about_next_app(
+            Notice::Complete {
+                moved: true,
+                advice: Some(NextApp::Installed(dir.path().to_owned())),
+                marks: vec![],
+            },
+            cx,
+        );
     });
     cx.run_until_parked();
     cx.read(|cx| {
@@ -9080,6 +9145,64 @@ fn next_completion_is_recorded_at_paint_and_only_offers_an_installed_app(
             item.copy_text.as_deref(),
             Some("sudo apt remove evb-viewer-next")
         );
+    });
+    for (advice, action, reason) in [
+        (
+            NextApp::CheckFolder(dir.path().to_owned()),
+            "Open folder",
+            "items the app didn’t install",
+        ),
+        (
+            NextApp::Unreadable(dir.path().to_owned()),
+            "Open folder",
+            "could not check",
+        ),
+        (
+            NextApp::Hidden(dir.path().to_owned()),
+            "Show in Finder",
+            "hidden copy",
+        ),
+    ] {
+        cx.update(|cx| {
+            tell_about_next_app(
+                Notice::Complete {
+                    moved: false,
+                    advice: Some(advice),
+                    marks: vec![],
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let item = toasts.read(cx).item_for_test("next-app-notice").unwrap();
+            assert_eq!(item.actions.len(), 1);
+            assert_eq!(item.actions[0].label.as_ref(), action);
+            let message = item.description.as_deref().unwrap();
+            assert!(message.contains(dir.path().to_str().unwrap()));
+            assert!(message.contains(reason));
+            assert!(!message.contains("You can delete"));
+            assert!(item.copy_text.is_none());
+        });
+    }
+    cx.update(|cx| {
+        tell_about_next_app(
+            Notice::Complete {
+                moved: true,
+                advice: None,
+                marks: vec![],
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let item = toasts.read(cx).item_for_test("next-app-notice").unwrap();
+        assert_eq!(
+            item.title.as_ref(),
+            "Your work from EVB Viewer Next is now in EVB Viewer."
+        );
+        assert!(item.description.is_none() && item.actions.is_empty() && item.copy_text.is_none());
     });
 }
 

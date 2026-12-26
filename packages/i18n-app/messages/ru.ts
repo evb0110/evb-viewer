@@ -3277,6 +3277,12 @@ export default {
             'Папка данных EVB Viewer Next, {path}, является ссылкой. Ничего не перенесено. Поместите на место ссылки саму папку и снова запустите EVB Viewer.',
         completeTitle: 'Ваша работа из EVB Viewer Next теперь в EVB Viewer.',
         completeDescription: 'Можно удалить EVB Viewer Next.',
+        checkFolder:
+            'В папке {path} есть файлы или папки, которые не входят в состав приложения. Перед удалением EVB Viewer Next перенесите свои файлы в другую папку.',
+        unreadable:
+            'Не удалось проверить всё содержимое папки {path}. Перед удалением EVB Viewer Next перенесите свои файлы в другую папку.',
+        hiddenCopy: 'После предыдущего обновления осталась скрытая копия EVB Viewer Next по адресу {path}.',
+        openFolder: 'Открыть папку',
         showOldFolder: 'Показать прежнюю папку',
         showInFinder: 'Показать в Finder',
         installedApps: 'Установленные приложения',

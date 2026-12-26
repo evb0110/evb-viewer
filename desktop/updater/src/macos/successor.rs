@@ -515,6 +515,28 @@ pub fn next_bundle_in(folders: impl IntoIterator<Item = PathBuf>) -> Option<Path
         })
 }
 
+/// The 0.2.0 record predates the rename. Only reveal the same directory at
+/// its recorded hidden name, never a link or a replacement at that path.
+pub fn hidden_next(record: &Path) -> Option<PathBuf> {
+    #[derive(Deserialize)]
+    struct Removal {
+        aside: PathBuf,
+        folder: Folder,
+    }
+    let Removal { aside, folder } = serde_json::from_slice(&fs::read(record).ok()?).ok()?;
+    let prefix = format!(".{}.removed-", Identity::Next.bundle_id());
+    aside
+        .file_name()?
+        .to_str()?
+        .strip_prefix(&prefix)?
+        .parse::<u32>()
+        .ok()?;
+    (aside.is_absolute()
+        && aside.symlink_metadata().ok()?.is_dir()
+        && Folder::at(&aside).ok()?? == folder)
+        .then_some(aside)
+}
+
 /// Which folder it is, under any name. The device is left out because its
 /// number can change when the computer restarts.
 #[derive(PartialEq, Serialize, Deserialize)]

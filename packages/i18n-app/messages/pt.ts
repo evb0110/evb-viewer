@@ -3200,6 +3200,12 @@ export default {
             'A pasta de dados do EVB Viewer Next, {path}, é uma ligação. Nada foi transferido. Coloque a pasta real no lugar da ligação e inicie novamente o EVB Viewer.',
         completeTitle: 'O seu trabalho do EVB Viewer Next está agora no EVB Viewer.',
         completeDescription: 'Pode eliminar o EVB Viewer Next.',
+        checkFolder:
+            'A pasta {path} contém itens que não fazem parte da aplicação. Mova os seus ficheiros para outra pasta antes de desinstalar o EVB Viewer Next.',
+        unreadable:
+            'Não foi possível verificar todo o conteúdo da pasta {path}. Mova os seus ficheiros para outra pasta antes de desinstalar o EVB Viewer Next.',
+        hiddenCopy: 'Uma atualização anterior deixou uma cópia oculta do EVB Viewer Next em {path}.',
+        openFolder: 'Abrir pasta',
         showOldFolder: 'Mostrar pasta anterior',
         showInFinder: 'Mostrar no Finder',
         installedApps: 'Aplicações instaladas',

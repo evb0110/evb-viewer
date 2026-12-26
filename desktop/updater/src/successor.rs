@@ -90,12 +90,23 @@ pub fn beside_next() -> Result<Arc<dyn Place>, String> {
     Ok(Arc::new(place))
 }
 
-/// Read-only discovery for the reader's optional shortcut to system settings.
+/// Read-only discovery for the action offered after the work has moved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NextApp {
+    Missing,
+    Installed(PathBuf),
+    /// A Windows uninstaller might delete files that belong to the reader.
+    CheckFolder(PathBuf),
+    Unreadable(PathBuf),
+    /// The exact bundle that version 0.2.0 moved aside.
+    Hidden(PathBuf),
+}
+
 #[cfg(windows)]
 pub use crate::windows::successor::installed_next;
 
 #[cfg(target_os = "macos")]
-pub use crate::macos::successor::next_bundle_in;
+pub use crate::macos::successor::{hidden_next, next_bundle_in};
 
 /// Only suggest the package manager for a Next executable it owns.
 #[cfg(target_os = "linux")]

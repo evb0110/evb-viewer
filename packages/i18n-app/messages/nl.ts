@@ -3210,6 +3210,12 @@ export default {
             'De gegevensmap van EVB Viewer Next, {path}, is een koppeling. Er is niets overgezet. Zet de echte map op de plaats van de koppeling en start EVB Viewer opnieuw.',
         completeTitle: 'Uw werk uit EVB Viewer Next staat nu in EVB Viewer.',
         completeDescription: 'U kunt EVB Viewer Next verwijderen.',
+        checkFolder:
+            'De map {path} bevat onderdelen die niet bij de app horen. Verplaats uw bestanden naar een andere map voordat u EVB Viewer Next verwijdert.',
+        unreadable:
+            'De map {path} kon niet volledig worden gecontroleerd. Verplaats uw bestanden naar een andere map voordat u EVB Viewer Next verwijdert.',
+        hiddenCopy: 'Een eerdere update heeft een verborgen kopie van EVB Viewer Next achtergelaten op {path}.',
+        openFolder: 'Map openen',
         showOldFolder: 'Oude map tonen',
         showInFinder: 'Toon in Finder',
         installedApps: 'Geïnstalleerde apps',

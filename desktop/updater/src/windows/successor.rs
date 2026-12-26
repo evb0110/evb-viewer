@@ -17,7 +17,7 @@ use super::{
     AuthenticodeVerifier, InstallerExit, LAUNCHER_EXECUTABLE, Platform, Scope, Timeouts, rights,
     setup_problem,
 };
-use crate::successor::{Native, Open, Place};
+use crate::successor::{Native, NextApp, Open, Place};
 use crate::{
     Blocked, Identity, Problem, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage,
 };
@@ -405,16 +405,35 @@ fn start(app: &Path) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// Only presence matters. Windows owns every choice in Installed apps.
-pub fn installed_next() -> Option<PathBuf> {
+/// Some older uninstallers delete the entire folder. Check both registrations
+/// before suggesting Installed apps, even when a private copy comes first.
+pub fn installed_next() -> Option<NextApp> {
     let key = format!(r"Software\{NEXT_KEY}");
-    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
-        .into_iter()
-        .find_map(|root| {
-            let dir = registry_value(root, &key, "InstallLocation").ok()??;
-            let exe = Path::new(&dir).join(Identity::Next.windows_executable());
-            (exe.is_absolute() && exe.is_file()).then_some(exe)
-        })
+    let mut found = NextApp::Missing;
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let Some(dir) = registry_value(root, &key, "InstallLocation").ok()? else {
+            continue;
+        };
+        let dir = PathBuf::from(dir);
+        if !dir.is_absolute() {
+            return None;
+        }
+        let exe = dir.join(Identity::Next.windows_executable());
+        match dir.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Ok(meta) if meta.is_dir() => {}
+            _ => return Some(NextApp::Unreadable(dir)),
+        }
+        match super::shipped::foreign(&dir, Identity::Next) {
+            Ok(Some(_)) => return Some(NextApp::CheckFolder(dir)),
+            Err(_) => return Some(NextApp::Unreadable(dir)),
+            Ok(None) => {}
+        }
+        if exe.is_file() {
+            found = NextApp::Installed(exe);
+        }
+    }
+    Some(found)
 }
 
 #[cfg(test)]
@@ -547,9 +566,16 @@ mod tests {
         fs::write(&exe, "Next").unwrap();
         let key = format!(r"Software\{NEXT_KEY}");
         for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-            assert_eq!(installed_next(), None);
+            assert_eq!(installed_next(), Some(NextApp::Missing));
             set(root, &key, "InstallLocation", next.to_str().unwrap());
-            assert_eq!(installed_next().as_ref(), Some(&exe));
+            assert_eq!(installed_next(), Some(NextApp::Installed(exe.clone())));
+            let pdf = next.join("notes.pdf");
+            fs::write(&pdf, b"mine").unwrap();
+            assert_eq!(installed_next(), Some(NextApp::CheckFolder(next.clone())));
+            assert_eq!(fs::read(&pdf).unwrap(), b"mine");
+            fs::remove_file(pdf).unwrap();
+            set(root, &key, "InstallLocation", exe.to_str().unwrap());
+            assert_eq!(installed_next(), Some(NextApp::Unreadable(exe.clone())));
             assert_eq!(fs::read(&exe).unwrap(), b"Next");
             delete(root, &key);
         }

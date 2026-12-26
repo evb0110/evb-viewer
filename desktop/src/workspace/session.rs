@@ -23,6 +23,7 @@ use super::{
     recent::{ReadingView, Recent},
     window::{self, Seed, WorkspaceHandle},
 };
+use crate::store::installed::next::Notice as NextNotice;
 use crate::{
     assistant::providers::store::UnreadSecrets,
     engine::Error,
@@ -368,7 +369,9 @@ pub struct Session {
     /// Documents whose own Scan Cleanup choices are being stored, by the write's serial. A closed
     /// document's write outlives it.
     scan_writes: Vec<(u64, PathBuf, ScanWrite)>,
-    next_import: Option<crate::store::installed::next::Notice>,
+    next_import: Option<NextNotice>,
+    /// A window can go away without the reader dismissing its notices.
+    next_notices: HashMap<&'static str, (NextNotice, Option<WindowId>)>,
     next_folders_read: Option<oneshot::Sender<()>>,
     /// What the start did with the exports that Next did not finish.
     next_exports: crate::output::Recovered,
@@ -441,11 +444,25 @@ pub fn install(
         stable_import: None,
         scan_writes: Vec::new(),
         next_import: None,
+        next_notices: HashMap::new(),
         next_folders_read: None,
         next_exports: Default::default(),
         options,
         size,
     });
+    cx.on_window_closed(|cx, closed| {
+        let mut retry = false;
+        for (_, owner) in cx.global_mut::<Session>().next_notices.values_mut() {
+            if *owner == Some(closed) {
+                *owner = None;
+                retry = true;
+            }
+        }
+        if retry {
+            cx.defer(show_pending_next);
+        }
+    })
+    .detach();
     super::actions::install(cx);
 }
 
@@ -502,7 +519,11 @@ pub fn set_next_import(
 }
 
 /// Only an explicit dismissal or a successful reveal counts. Closing the window does neither.
-pub(super) fn acknowledge_next_folders(folders: Vec<PathBuf>, cx: &mut App) {
+pub(super) fn dismiss_next(id: &str, cx: &mut App) {
+    let Some((NextNotice::Moved(folders), _)) = cx.global_mut::<Session>().next_notices.remove(id)
+    else {
+        return;
+    };
     let Some(read) = cx.global_mut::<Session>().next_folders_read.take() else {
         return;
     };
@@ -927,7 +948,15 @@ pub fn quit_ended(cx: &App) -> bool {
 }
 
 pub fn set_front(window: AnyWindowHandle, cx: &mut App) {
-    cx.global_mut::<Session>().front = Some(window);
+    let session = cx.global_mut::<Session>();
+    session.front = Some(window);
+    if session
+        .next_notices
+        .values()
+        .any(|(_, owner)| owner.is_none())
+    {
+        cx.defer(show_pending_next);
+    }
 }
 
 pub fn workspaces(cx: &App) -> Vec<WorkspaceHandle> {
@@ -2945,12 +2974,35 @@ pub fn tell_about_next_app(notice: crate::store::installed::next::Notice, cx: &m
     on_session_inspected(move |_, cx| tell_about_next(notice, cx), cx);
 }
 
-fn tell_about_next(notice: crate::store::installed::next::Notice, cx: &mut App) {
-    if let Some(handle) = front(cx).or_else(|| workspaces(cx).into_iter().next()) {
-        let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.show_next_import_notice(notice, cx);
-        });
-    }
+fn tell_about_next(notice: NextNotice, cx: &mut App) {
+    let id = match notice {
+        NextNotice::Complete { .. } => "next-app-notice",
+        NextNotice::Moved(_) => "next-import-notice",
+        _ => "next-postponed-notice",
+    };
+    cx.global_mut::<Session>()
+        .next_notices
+        .insert(id, (notice, None));
+    show_pending_next(cx);
+}
+
+fn show_pending_next(cx: &mut App) {
+    let Some(handle) = front(cx) else { return };
+    let _ = handle.update(cx, |workspace, _, cx| {
+        let pending = cx
+            .global_mut::<Session>()
+            .next_notices
+            .iter_mut()
+            .filter(|(_, (_, owner))| owner.is_none())
+            .map(|(&id, (notice, owner))| {
+                *owner = Some(handle.window_id());
+                (id, notice.clone())
+            })
+            .collect::<Vec<_>>();
+        for (id, notice) in pending {
+            workspace.show_next_import_notice(id, notice, cx);
+        }
+    });
 }
 
 /// A working copy the predecessor decrypted says so in its tab only, not in its manifest.

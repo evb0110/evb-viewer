@@ -38,6 +38,8 @@ use crate::{
 
 #[cfg(windows)]
 mod rights;
+#[cfg(any(windows, test))]
+mod shipped;
 #[cfg(windows)]
 pub(crate) mod successor;
 #[cfg(windows)]

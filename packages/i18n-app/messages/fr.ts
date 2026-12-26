@@ -3225,6 +3225,12 @@ export default {
             'Le dossier de données d’EVB Viewer Next, {path}, est un lien. Rien n’a été transféré. Mettez le vrai dossier à la place du lien, puis redémarrez EVB Viewer.',
         completeTitle: 'Votre travail dans EVB Viewer Next se trouve maintenant dans EVB Viewer.',
         completeDescription: 'Vous pouvez supprimer EVB Viewer Next.',
+        checkFolder:
+            'Le dossier {path} contient des éléments étrangers à l’application. Déplacez vos fichiers ailleurs avant de désinstaller EVB Viewer Next.',
+        unreadable:
+            'Impossible de vérifier tout le contenu du dossier {path}. Déplacez vos fichiers ailleurs avant de désinstaller EVB Viewer Next.',
+        hiddenCopy: 'Une mise à jour précédente a laissé une copie masquée d’EVB Viewer Next à cet emplacement : {path}.',
+        openFolder: 'Ouvrir le dossier',
         showOldFolder: 'Afficher l’ancien dossier',
         showInFinder: 'Afficher dans le Finder',
         installedApps: 'Applications installées',

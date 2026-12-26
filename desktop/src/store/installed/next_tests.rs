@@ -19,7 +19,7 @@ use crate::{
         recent::{self, ReadingView, Recent},
     },
 };
-use evb_updater::ReleaseTag;
+use evb_updater::{ReleaseTag, successor::NextApp};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1945,8 +1945,81 @@ fn a_large_whiteboard_recovers_from_its_interrupted_save_after_the_move() {
     assert_eq!(fs::read(pair.board()).unwrap(), vec![b'n'; 300 * 1024]);
 }
 
+fn next_note(pair: &Pair) -> io::Result<Option<Notice>> {
+    completion_at(&pair.next, &pair.profile, &pair.root, || {
+        Some(NextApp::Missing)
+    })
+}
+
 fn complete(pair: &Pair) -> io::Result<bool> {
-    complete_at(&pair.next, &pair.profile, &pair.root)
+    Ok(matches!(
+        next_note(pair)?,
+        Some(Notice::Complete {
+            advice: Some(_),
+            ..
+        })
+    ))
+}
+
+fn show_completion(pair: &Pair) {
+    let Some(Notice::Complete { marks, .. }) = next_note(pair).unwrap() else {
+        panic!("no notice to show")
+    };
+    completion_shown(&marks);
+}
+
+#[test]
+fn each_clean_import_is_reported_even_when_older_work_blocks_advice() {
+    let pair = Pair::filled();
+    assert_eq!(pair.run_with(plenty).unwrap(), Some(Notice::Moved(vec![])));
+    assert!(matches!(
+        next_note(&pair).unwrap(),
+        Some(Notice::Complete {
+            moved: true,
+            advice: Some(_),
+            ..
+        })
+    ));
+    show_completion(&pair);
+    assert_eq!(next_note(&pair).unwrap(), None);
+    let saved = pair.base.join("saved.pdf");
+    for blocked in [false, true] {
+        let board = if blocked { "third.pdf" } else { "second.pdf" };
+        write(
+            &pair.next.join("Whiteboards").join(board),
+            b"%PDF-1.7 a new drawing",
+        );
+        if blocked {
+            fs::rename(pair.board(), &saved).unwrap();
+        }
+        assert_eq!(pair.run_with(plenty).unwrap(), Some(Notice::Moved(vec![])));
+        let Some(Notice::Complete {
+            moved,
+            advice,
+            marks,
+        }) = next_note(&pair).unwrap()
+        else {
+            panic!("new work moved without a notice")
+        };
+        assert!(moved);
+        assert_eq!(advice.is_none(), blocked);
+        completion_shown(&marks);
+        assert_eq!(next_note(&pair).unwrap(), None);
+    }
+    // Repairing the earlier loss enables the advice without repeating the factual message.
+    // The draft also needs the original board's modification time.
+    fs::rename(saved, pair.board()).unwrap();
+    assert!(pair.refused().is_empty());
+    assert!(matches!(
+        next_note(&pair).unwrap(),
+        Some(Notice::Complete {
+            moved: false,
+            advice: Some(_),
+            ..
+        })
+    ));
+    show_completion(&pair);
+    assert_eq!(next_note(&pair).unwrap(), None);
 }
 
 #[gpui::test]
@@ -1958,7 +2031,7 @@ fn a_settled_import_waits_for_a_usable_start(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             test_support::install_mock(StateSummary::Idle, cx);
             let work = pair.clone();
-            update::after_next_import(cx, move |_| completion_shown(&work.profile));
+            update::after_next_import(cx, move |_| show_completion(&work));
             update::card_shown(cx);
         });
         assert!(complete(&pair).unwrap());
@@ -1985,7 +2058,7 @@ fn completion_requires_a_move_and_is_remembered_only_after_paint() {
     fs::create_dir(&pair.next).unwrap();
     assert!(!complete(&pair).unwrap());
     fs::remove_dir(&pair.next).unwrap();
-    completion_shown(&pair.profile);
+    show_completion(&pair);
     assert!(!complete(&pair).unwrap());
 }
 
@@ -2020,20 +2093,32 @@ fn finding_next_never_moves_a_shared_or_private_app() {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_copy_hidden_by_the_old_release_is_only_reported() {
+    use std::os::unix::fs::MetadataExt as _;
     let pair = Pair::filled();
     pair.run().unwrap();
     let hidden = pair.base.join(".com.evb.viewer.next.removed-0");
     let record = pair.profile.join("native-migration/next-app-removed");
     write(&hidden.join("notes"), b"mine");
-    write(&record, json!({"aside":hidden}).to_string().as_bytes());
+    let metadata = hidden.metadata().unwrap();
+    let folder = json!({"inode":metadata.ino(), "created":metadata.created().unwrap()});
+    write(
+        &record,
+        json!({"aside":hidden,"folder":folder})
+            .to_string()
+            .as_bytes(),
+    );
     for _ in 0..2 {
         assert_eq!(pair.run_with(plenty).unwrap(), None);
         assert_eq!(previous_removal(&pair.profile).as_ref(), Some(&hidden));
         assert_eq!(fs::read(hidden.join("notes")).unwrap(), b"mine");
         assert!(record.exists());
     }
+    fs::rename(&hidden, pair.base.join("original")).unwrap();
+    fs::create_dir(&hidden).unwrap();
+    assert_eq!(previous_removal(&pair.profile), None);
 }
 
 type Damage = fn(&Pair);
