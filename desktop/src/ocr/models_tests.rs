@@ -899,7 +899,7 @@ fn startup_sweep_removes_leftover_partial_downloads_without_touching_valid_or_un
     let installed = tessdata.join("eng.traineddata");
     let unknown_code = tessdata.join("custom.traineddata.download-0123456789abcdef");
     let short_hex = tessdata.join("eng.traineddata.download-01234567");
-    let uppercase_hex = tessdata.join("eng.traineddata.download-0123456789ABCDEF");
+    let uppercase_hex = tessdata.join("eng.traineddata.download-FEDCBA9876543210");
     let non_hex = tessdata.join("eng.traineddata.download-0123456789abcdeg");
     let import_tmp = tessdata.join("eng.traineddata.import.tmp");
     let dir_entry = tessdata.join("fra.traineddata.download-0123456789abcdef");
