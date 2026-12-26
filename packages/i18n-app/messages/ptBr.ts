@@ -117,7 +117,8 @@ export default {
             toggle: 'Editar zonas de imagem e preenchimento',
             toggleHint: 'Desenhe e edite zonas de imagem ou de preenchimento do fundo para cada página.',
             controlsLabel: 'Ferramentas de zonas manuais',
-            editorLabel: 'Editor de zonas manuais. Arraste sobre a página para desenhar uma zona.',
+            editorLabel:
+                'Editor de zonas manuais. Arraste sobre a página para desenhar uma zona ou pressione Enter para adicionar uma no centro.',
             kindLabel: 'Tipo da nova zona',
             picture: 'Imagem',
             fill: 'Preenchimento',
@@ -627,6 +628,10 @@ export default {
         saveInterruptedDescription:
             'O Android fechou o EVB Viewer antes de “{name}” ser gravado, então esse arquivo pode estar vazio. Seu documento não foi alterado.',
         retryFailed: 'Não foi possível reabrir o documento. Abra-o em Arquivos recentes e escolha Salvar como novamente.',
+        resultUnsavedTitle: 'Não foi possível salvar o resultado concluído',
+        resultUnsavedDescription:
+            'Libere espaço neste dispositivo e tente novamente. O EVB mantém o resultado até você salvá-lo ou descartá-lo.',
+        discardResult: 'Descartar resultado',
     },
     localPdf: {
         saveCopy: 'Salvar uma cópia',
@@ -678,6 +683,11 @@ export default {
         engineVisibility: 'Processamento pausado. Mantenha o EVB Viewer visível ou ative as notificações de processamento.',
         engineTimeout: 'O Android pausou o processamento ao atingir o limite de tempo em segundo plano.',
         engineResume: 'Retomar',
+        savedPhotos: 'Fotos salvas',
+        choosePhoto: 'Tirar ou escolher uma foto',
+        keepPhoto: 'Esta foto fica no EVB Viewer até você excluí-la.',
+        usePhoto: 'Usar foto',
+        deletePhoto: 'Excluir foto',
         engineDiscard: 'Descartar',
         updateReady: 'Atualização pronta. Toque para instalar.',
         updateFailed: 'Falha ao baixar a atualização',
@@ -2032,7 +2042,11 @@ export default {
             other: '{count} resultados',
         }),
         forQuery: 'para “{query}”',
-        showingRange: 'Correspondências {start}–{end}. Continue com Próximo ou Anterior.',
+        showingRange: 'Correspondências {start}–{end}. Continue com “Próxima correspondência” ou “Correspondência anterior”.',
+        position: '{current} de {total}',
+        positionPartial: '{current} de {total}+',
+        wrappedToFirst: 'Continuando do primeiro resultado',
+        wrappedToLast: 'Continuando do último resultado',
         page: 'Página {page}',
         pageWithCount: plural({
             one: 'Página {page} ({count} correspondência)',
@@ -2090,6 +2104,7 @@ export default {
         citedPage: '(p. {page})',
         citedPages: '(p. {first}–{last})',
         copySelectionToClipboard: 'Copiar Seleção para a Área de Transferência',
+        searchInDocument: 'Localizar no Documento',
         markupSelection: 'Anotar Seleção',
         highlight: 'Destaque',
         underline: 'Sublinhado',

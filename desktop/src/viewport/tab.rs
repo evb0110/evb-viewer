@@ -7,6 +7,7 @@
 //! the selected page and the reading position; only the page area's width changes, and the layout
 //! holds its anchor through that as through any resize.
 use super::{Document, Error, Opened, PilotEdit, Status, Viewer, Zoom};
+use crate::ui::ControlStates as _;
 use crate::{
     bounded_json::shown,
     field::{self, Field},
@@ -200,6 +201,8 @@ pub struct ViewState {
     anchor: Option<Anchor>,
     history: History,
     sidebar: Option<(bool, String, usize, Panel)>,
+    /// A split or transfer keeps the submitted search separate from unsubmitted field edits.
+    search: Option<super::find::Repeat>,
     /// The scan cleanup workspace stands in for the pages (`surfaceMode: 'scan-cleanup'`).
     scan: bool,
 }
@@ -264,6 +267,7 @@ impl ViewState {
             anchor: tab.anchor,
             history: History::default(),
             sidebar: None,
+            search: None,
             scan: tab.surface_mode.as_deref() == Some("scan-cleanup"),
         }
     }
@@ -278,6 +282,7 @@ impl ViewState {
             anchor: view.anchor,
             history: History::default(),
             sidebar: None,
+            search: None,
             scan: false,
         }
     }
@@ -478,6 +483,7 @@ pub(super) struct Tab {
     from_disk: bool,
     attached: bool,
     _observe: Option<Subscription>,
+    _scan_progress: Option<Subscription>,
     generation: u64,
     reopening: bool,
     /// An explicit open that Recent Files has not recorded yet: `commit_open` does.
@@ -736,6 +742,7 @@ impl Viewer {
             || self.shared().is_some_and(|shared| {
                 let doc = shared.read(cx);
                 doc.saving
+                    || doc.review.pending().is_some()
                     || doc.paging
                     || doc.correcting
                     || doc.ocr.active()
@@ -915,8 +922,12 @@ impl Viewer {
     pub fn shows_unsaved(&self, cx: &gpui::App) -> bool {
         self.unsaved(cx)
             || self.shared().is_some_and(|shared| {
-                let edits = shared.read(cx).edits.as_ref();
-                edits.is_some_and(crate::pilot_edit::PilotEdit::uncertain)
+                let doc = shared.read(cx);
+                doc.review.pending().is_some()
+                    || doc
+                        .edits
+                        .as_ref()
+                        .is_some_and(crate::pilot_edit::PilotEdit::uncertain)
             })
     }
 
@@ -994,6 +1005,7 @@ impl Viewer {
                 .sidebar
                 .as_ref()
                 .map(|s| (s.open, s.text.clone(), s.selected, s.panel)),
+            search: None,
             scan: self.scan_open(),
         }
     }
@@ -1118,7 +1130,10 @@ impl Viewer {
             initial: self.opened_clone().map(Ok),
             shared: Some(self.shared()?.clone()),
             generation: Some(self.tab.generation),
-            view: Some(self.capture_view(history)),
+            view: Some(ViewState {
+                search: self.search_to_repeat(),
+                ..self.capture_view(history)
+            }),
             note: self.editor.note_draft(cx),
             stand_ins: self.clone_visible_stand_ins(),
             preview_seed: self.clone_preview_seed(),
@@ -1238,6 +1253,10 @@ impl Viewer {
             });
         }
         self.tab._observe = Some(cx.observe(&shared, |viewer, _, cx| viewer.shared_changed(cx)));
+        self.tab._scan_progress = Some(cx.subscribe(
+            &shared,
+            |viewer, _, _: &document::ScanProgressChanged, cx| viewer.scan_progress_changed(cx),
+        ));
         self.tab.shared = Some(shared);
         self.tab.attached = true;
     }
@@ -1360,6 +1379,9 @@ impl Viewer {
                         let mut sidebar = Sidebar::new(open, text, selected, cx);
                         sidebar.panel = panel;
                         self.tab.sidebar = Some(sidebar);
+                        if let Some(search) = view.search {
+                            self.repeat_search(search, cx);
+                        }
                     }
                 }
             }
@@ -1415,6 +1437,9 @@ impl Viewer {
     }
 
     fn shared_changed(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        self.shared_changed_count
+            .set(self.shared_changed_count.get() + 1);
         self.sync_whiteboard_flow(cx);
         let Some(shared) = self.shared().cloned() else {
             return;
@@ -1515,6 +1540,21 @@ impl Viewer {
         self.sync_loading_delays(cx);
         self.scan_take_output(cx);
         cx.notify();
+    }
+
+    /// Repaints only when this view is visible and actually displaying scan progress (either in
+    /// the Scan Cleanup workspace or in a close-confirmation prompt naming the running job).
+    fn scan_progress_changed(&mut self, cx: &mut Context<Self>) {
+        if self.pane_visible
+            && (self.scan_open()
+                || self.controls.closing.is_some()
+                || self.controls.confirming_close())
+        {
+            #[cfg(test)]
+            self.scan_progress_notify_count
+                .set(self.scan_progress_notify_count.get() + 1);
+            cx.notify();
+        }
     }
 
     /// The generation of the document's bytes this view shows. It moves when the view has read new bytes,
@@ -1717,7 +1757,11 @@ impl Viewer {
     pub fn close_confirmed(&mut self, cx: &mut Context<Self>) {
         self.tab.cold = None;
         self.remember(cx);
-        let discard = self.unsaved(cx);
+        // The last view also confirmed discarding the current review draft. PDF Save cannot write it.
+        let discard = self.unsaved(cx)
+            || self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).review.pending().is_some());
         self.discard_open_note(cx);
         self.close_document(discard, cx);
     }
@@ -1739,6 +1783,7 @@ impl Viewer {
             return;
         }
         self.tab._observe = None;
+        self.tab._scan_progress = None;
         if let Some(shared) = self.tab.shared.take() {
             let view = cx.weak_entity();
             shared.update(cx, |shared, cx| {
@@ -1969,6 +2014,47 @@ impl Viewer {
         self.jump(page);
     }
 
+    /// Number of pages in the open document, or 0 when none is loaded.
+    pub fn page_count(&self) -> usize {
+        self.pages().len()
+    }
+
+    /// Printed page labels of the open document, or empty default when none are defined.
+    pub fn page_labels(&self) -> crate::page_labels::PageLabels {
+        self.document
+            .as_ref()
+            .map(|doc| doc.labels.clone())
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_page_labels_for_test(&mut self, labels: crate::page_labels::PageLabels) {
+        if let Some(doc) = self.document.as_mut() {
+            doc.labels = labels;
+        }
+    }
+
+    /// Follows a one-based page reference (such as a clickable reference in an
+    /// assistant answer) when this tab still shows `expected_document` and
+    /// `page` exists, recording the jump so Back returns to the prior spot.
+    pub fn follow_page_reference(
+        &mut self,
+        expected_document: u64,
+        page: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let current_document = self.owner().map(|shared| shared.read(cx).key);
+        if current_document != Some(expected_document) {
+            return false;
+        }
+        let count = self.pages().len();
+        if self.document.is_none() || page == 0 || page > count {
+            return false;
+        }
+        self.follow_link(page, cx);
+        true
+    }
+
     /// Opens the sidebar on the Search tab with its query focused and selected (Ctrl+F).
     pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tab.sidebar.as_ref().is_some_and(|s| s.open) {
@@ -2151,7 +2237,7 @@ impl Viewer {
                         .px_1p5()
                         .py_1()
                         .rounded_md()
-                        .hover(move |s| s.bg(theme.hover))
+                        .control_states(theme.bar, false)
                         .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                             viewer.toggle_sidebar_numbering(cx);
                         }))
@@ -2704,6 +2790,10 @@ pub(super) mod tests {
         let (client, _rx) = reader.subscribe();
         let mut viewer = Viewer::new(test_options(), id.into(), window, cx);
         viewer.tab._observe = Some(cx.observe(&shared, |viewer, _, cx| viewer.shared_changed(cx)));
+        viewer.tab._scan_progress = Some(cx.subscribe(
+            &shared,
+            |viewer, _, _: &document::ScanProgressChanged, cx| viewer.scan_progress_changed(cx),
+        ));
         let edits = shared.read(cx).edits.clone();
         shared.update(cx, |shared, _| {
             shared.attach();

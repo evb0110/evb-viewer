@@ -25,6 +25,10 @@ export default {
         saveInterruptedDescription:
             'Android закрыл EVB Viewer до записи файла «{name}», поэтому он может быть пустым. Ваш документ не изменён.',
         retryFailed: 'Не удалось снова открыть документ. Откройте его из списка недавних файлов и снова выберите «Сохранить как».',
+        resultUnsavedTitle: 'Не удалось сохранить готовый результат',
+        resultUnsavedDescription:
+            'Освободите место на устройстве и повторите попытку. EVB хранит результат, пока вы не сохраните его или не удалите.',
+        discardResult: 'Удалить результат',
     },
     localPdf: {
         saveCopy: 'Сохранить копию',
@@ -74,6 +78,11 @@ export default {
         engineVisibility: 'Обработка приостановлена. Оставьте EVB Viewer на экране или включите уведомления об обработке.',
         engineTimeout: 'Android приостановил обработку из-за ограничения времени работы в фоне.',
         engineResume: 'Продолжить',
+        savedPhotos: 'Сохранённые фото',
+        choosePhoto: 'Сделать или выбрать фото',
+        keepPhoto: 'Фото останется в EVB Viewer, пока вы его не удалите.',
+        usePhoto: 'Использовать фото',
+        deletePhoto: 'Удалить фото',
         engineDiscard: 'Отменить задачу',
         updateReady: 'Обновление готово. Нажмите для установки.',
         updateFailed: 'Не удалось загрузить обновление',
@@ -909,7 +918,8 @@ export default {
             toggle: 'Редактировать зоны изображений и заливки',
             toggleHint: 'Рисуйте и редактируйте зоны изображений или фоновой заливки для отдельных страниц.',
             controlsLabel: 'Инструменты ручных зон',
-            editorLabel: 'Редактор ручных зон. Протяните рамку по странице, чтобы создать зону.',
+            editorLabel:
+                'Редактор ручных зон. Протяните рамку по странице, чтобы создать зону, или нажмите Enter, чтобы добавить её в середине.',
             kindLabel: 'Тип новой зоны',
             picture: 'Изображение',
             fill: 'Заливка',
@@ -2091,7 +2101,11 @@ export default {
             other: '{count} результата',
         }),
         forQuery: 'по запросу «{query}»',
-        showingRange: 'Показаны совпадения {start}–{end}. Продолжайте кнопками «Следующее» и «Предыдущее».',
+        showingRange: 'Показаны совпадения {start}–{end}. Продолжайте кнопками «Следующее совпадение» и «Предыдущее совпадение».',
+        position: '{current} из {total}',
+        positionPartial: '{current} из {total}+',
+        wrappedToFirst: 'Продолжено с первого результата',
+        wrappedToLast: 'Продолжено с последнего результата',
         page: 'Страница {page}',
         pageWithCount: plural({
             one: 'Страница {page} ({count} совпадение)',
@@ -2153,6 +2167,7 @@ export default {
         citedPage: '(с. {page})',
         citedPages: '(с. {first}–{last})',
         copySelectionToClipboard: 'Копировать выделение в буфер',
+        searchInDocument: 'Найти в документе',
         markupSelection: 'Разметить выделение',
         highlight: 'Выделить',
         underline: 'Подчеркнуть',

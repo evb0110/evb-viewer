@@ -208,9 +208,8 @@ impl Viewer {
             }
         }
         let count = eraser.ids.len();
-        for entity in edits.live() {
-            if entity.page_index == eraser.page_index
-                && entity.kind == Kind::Shape
+        for entity in edits.on_page(eraser.page_index) {
+            if entity.kind == Kind::Shape
                 && !eraser.ids.contains(&entity.identity.id)
                 && placed.swept(entity, &sweep)
             {

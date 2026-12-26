@@ -18,6 +18,7 @@
 //! trigger shown on hover, on the selected/current row, and with keyboard focus.
 use super::{Source, Viewer};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     field::{self, Field},
     shell::{settings::Settings, theme::Theme},
@@ -157,23 +158,6 @@ struct RemovalToast {
     /// `(document_id, edits_generation)` produced by the removal; any later edit or Undo clears
     /// the offer automatically so clicking Undo never undoes an unrelated change.
     source_key: (u64, u64),
-}
-
-/// Soft blue fill (at rest and hovered) for the current bookmark row.
-/// In a system contrast theme, falls back to the system palette's active fill.
-fn current_bookmark_fills(dark: bool) -> (u32, u32) {
-    if crate::ui::contrast::active() {
-        let tokens = crate::ui::contrast::palette(dark);
-        return (
-            tokens.toolbar_control_active_bg,
-            tokens.toolbar_control_active_bg,
-        );
-    }
-    if dark {
-        (0x3a43_47ff, 0x414b_52ff)
-    } else {
-        (0xdde2_e5ff, 0xd1d8_deff)
-    }
 }
 
 /// Drag handle icon colour: full-opacity muted ink so contrast stays >= 3:1 across light, dark,
@@ -3509,7 +3493,7 @@ impl Viewer {
                 .border_1()
                 .border_color(theme.border)
                 .when(!enabled, |b| b.opacity(0.45))
-                .when(enabled, |b| b.hover(move |s| s.bg(theme.selected)))
+                .when(enabled, |b| b.control_states(theme.bar, false))
                 .child(strings.text(key).to_owned())
         };
         let removed = roots(&chosen).len();
@@ -3731,14 +3715,8 @@ impl Viewer {
             let entity = cx.entity();
             let row_height = px(row_height);
             let color = |value: u32| -> gpui::Hsla { gpui::rgba(value).into() };
-            let chosen_bg = color(tokens.choice_selected_bg);
-            let chosen_border = color(tokens.choice_selected_border);
             let input_bg = color(tokens.bg);
-            let (current_bg_hex, current_hover_hex) = current_bookmark_fills(active.dark);
-            let current_bg = color(current_bg_hex);
-            let current_hover_bg = color(current_hover_hex);
             let grip_color = color(drag_grip_color(active.dark));
-            let contrast_on = crate::ui::contrast::active();
             let can_edit = editable;
             let root_end_active = matches!(drop_target, Some(DropDestination::RootEnd));
             // Only the current entry is marked, not the chain above it.
@@ -3846,8 +3824,8 @@ impl Viewer {
                                 return Some(
                                     button
                                         .tab_index(0)
-                                        .hover(move |style| style.bg(theme.hover))
-                                        .focus_visible(move |style| style.bg(theme.selected))
+                                        .control_states(theme.bar, false)
+                                        .focus_visible(move |style| style.bg(theme.bar.on))
                                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                             window.prevent_default();
                                             down.update(cx, |viewer, cx| {
@@ -3915,7 +3893,7 @@ impl Viewer {
                                     .items_center()
                                     .justify_center()
                                     .cursor_default()
-                                    .hover(move |s| s.bg(theme.row_action_hover))
+                                    .control_states(theme.row, false)
                                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                         cx.stop_propagation();
                                         let target = toggle_down_target.clone();
@@ -3975,30 +3953,12 @@ impl Viewer {
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .when(drag_source.is_some(), |d| d.cursor_grabbing())
                                 .when(drag_source.is_none(), crate::ui::navigation_cursor)
-                                // Plain rows highlight gently on hover; current row uses one soft
-                                // blue shape without a stripe; multi-selection keeps its group fill.
-                                .when(!multi_selected && !is_current, |d| {
-                                    d.hover(move |s| s.bg(theme.hover))
-                                })
+                                .control_states(theme.bar, is_current || multi_selected)
+                                .when(multi_selected, |d| d.border_color(theme.strong_border))
                                 .when(is_dragging, |d| d.opacity(0.55))
-                                .when(is_current && !multi_selected, |d| {
-                                    d.bg(current_bg)
-                                        .text_color(theme.primary)
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .when(contrast_on, |d| d.border_color(theme.primary))
-                                        .hover(move |s| s.bg(current_hover_bg))
-                                })
-                                .when(multi_selected, |d| {
-                                    d.bg(chosen_bg).border_color(chosen_border).when(
-                                        is_current,
-                                        |d| {
-                                            d.text_color(theme.primary)
-                                                .font_weight(gpui::FontWeight::BOLD)
-                                        },
-                                    )
-                                })
+                                .when(is_current, |d| d.font_weight(gpui::FontWeight::BOLD))
                                 .when(row_drop == Some(DropPosition::Child), |d| {
-                                    d.bg(current_bg).border_color(theme.primary)
+                                    d.bg(theme.bar.on).border_color(theme.primary)
                                 })
                                 // Shows the row the arrow keys are on, unless multi-selection does.
                                 .when(
@@ -4187,13 +4147,11 @@ impl Viewer {
                                             .group_hover(row_group.clone(), |s| s.opacity(1.0))
                                     })
                                     .focus_visible(move |s| {
-                                        s.opacity(1.0)
-                                            .bg(theme.selected)
-                                            .border_color(theme.primary)
+                                        s.opacity(1.0).bg(theme.row.on).border_color(theme.primary)
                                     })
                                     .hover(move |s| {
                                         s.opacity(1.0)
-                                            .bg(theme.row_action_hover)
+                                            .bg(theme.row.hover)
                                             .border_color(theme.border)
                                     })
                                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -6844,7 +6802,7 @@ mod tests {
         for dark in [false, true] {
             let tokens = crate::ui::contrast::palette(dark);
             let grip = drag_grip_color(dark);
-            let (current_bg, current_hover) = current_bookmark_fills(dark);
+            let (current_bg, current_hover) = (tokens.state_bar_on, tokens.state_bar_on_hover);
             // Current bookmark fill is soft blue (blue channel > red channel).
             let [r, _, b, _] = current_bg.to_be_bytes();
             assert!(
@@ -6863,10 +6821,10 @@ mod tests {
             // Drag handle reaches >= 3.0 on every bookmark row surface.
             for (name, bg) in [
                 ("toolbar_bg", tokens.toolbar_bg),
-                ("chrome_hover", tokens.chrome_hover),
+                ("hover", tokens.state_bar_hover),
                 ("current_bg", current_bg),
                 ("current_hover", current_hover),
-                ("choice_selected_bg", tokens.choice_selected_bg),
+                ("pressed", tokens.state_bar_pressed),
             ] {
                 let ratio = contrast_ratio(grip, bg);
                 assert!(

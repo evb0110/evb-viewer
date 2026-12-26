@@ -301,6 +301,8 @@ const MAX_PAINTED_PIXELS: f64 = 128_000_000.;
 const MAX_READ_EDGE: f64 = 8192.;
 /// Each read runs an engine process of its own.
 const MAX_READS: usize = 3;
+/// Pictures on pages out of sight are read only while no other read runs.
+const MAX_READS_AHEAD: usize = 1;
 
 /// The size at which a picture is read, within `pixels`.
 fn read_size(width: f64, height: f64, pixels: f64) -> (f64, f64) {
@@ -395,7 +397,7 @@ impl Viewer {
             .selected
             .iter()
             .filter_map(|id| doc.edits.as_ref()?.get(id));
-        doc.painted_annotations()
+        doc.painted_pictures()
             .chain(selected)
             .filter(|entity| {
                 entity.kind == Kind::PlacedImage
@@ -416,7 +418,7 @@ impl Viewer {
             return;
         };
         let painted = || {
-            doc.painted_annotations()
+            doc.painted_pictures()
                 .chain(
                     self.editor
                         .selected
@@ -424,20 +426,30 @@ impl Viewer {
                         .filter_map(|id| edits.get(id))
                         .filter(|entity| {
                             let page = entity.page_index as usize + 1;
-                            doc.text.placement(page).is_some()
+                            entity.kind == Kind::PlacedImage && doc.text.placement(page).is_some()
                         }),
                 )
                 .chain(&self.editor.image)
-                .filter(|entity| entity.kind == Kind::PlacedImage)
         };
         let mut pictures = doc.pictures.borrow_mut();
         self.retired_stand_ins.extend(pictures.retain(painted()));
         if doc.stale() {
             return;
         }
-        let pixels = (MAX_PAINTED_PIXELS / painted().count().max(1) as f64).min(MAX_READ_PIXELS);
-        for picture in painted() {
-            if pictures.pending.len() >= MAX_READS {
+        let shown = |picture: &Entity| {
+            let page = picture.page_index as usize + 1;
+            doc.text.placement(page).is_some()
+        };
+        let mut waiting: Vec<&Entity> = painted().collect();
+        waiting.sort_by_key(|picture| !shown(picture));
+        let pixels = (MAX_PAINTED_PIXELS / waiting.len().max(1) as f64).min(MAX_READ_PIXELS);
+        for picture in waiting {
+            let reads = if shown(picture) {
+                MAX_READS
+            } else {
+                MAX_READS_AHEAD
+            };
+            if pictures.pending.len() >= reads {
                 break;
             }
             let image = &picture.fields["image"];
@@ -1284,6 +1296,59 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("page-notice").is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_picture_in_sight_is_read_before_those_out_of_sight(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("pictures-in-sight", cx);
+        // The one in sight comes last in the history.
+        let picture = |n: u32| -> Entity {
+            serde_json::from_value(json!({
+                "kind": "placed-image",
+                "identity": {"id": format!("p{n}"), "pdfRef": format!("{} 0 R", 100 + n)},
+                "pageIndex": if n == 4 { 0 } else { 3 },
+                "revision": 1, "persistedRevision": 1, "deleted": false, "rotation": 0,
+                "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2},
+                "image": {"objectNumber": 200 + n, "generationNumber": 0, "byteLength": 8,
+                    "sha256": "ab"}
+            }))
+            .unwrap()
+        };
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits
+                .import((0..5).map(picture).collect(), "rev-1")
+                .unwrap();
+            for n in 0..5 {
+                assert!(edits.move_by(&format!("p{n}"), 0.3, 0.).unwrap());
+            }
+            viewer.commit_edits(edits, cx);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(doc.text.placement(1).is_some() && doc.text.placement(4).is_none());
+            let id = doc.id;
+            let pending = |viewer: &Viewer| {
+                let pictures = viewer.document.as_ref().unwrap().pictures.borrow();
+                let mut keys: Vec<_> = pictures
+                    .pending
+                    .iter()
+                    .map(|(_, key)| key.clone())
+                    .collect();
+                keys.sort();
+                keys
+            };
+            viewer.load_pictures(cx);
+            assert_eq!(pending(viewer), ["204 0 ab"]);
+            for next in ["200 0 ab", "201 0 ab"] {
+                let read = pending(viewer).remove(0);
+                let pixels = image::Frame::new(image::RgbaImage::new(4, 2));
+                viewer.picture_read(id, read, Ok((RenderImage::new([pixels]), false)), cx);
+                viewer.load_pictures(cx);
+                viewer.load_pictures(cx);
+                assert_eq!(pending(viewer), [next], "one at a time");
+            }
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 

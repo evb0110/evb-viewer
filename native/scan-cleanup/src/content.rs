@@ -728,15 +728,16 @@ fn detect_content_at_analysis_scale(
         working.width(),
         working.height(),
     );
-    let sparse_text_evidence = sparse_text_evidence_supports_bounds(
-        text.summary.ink_pixels,
-        &map,
-        &blocks,
-        working.width(),
-        working.height(),
-        calibration,
-    );
-    if !ordinary_evidence && !sparse_text_evidence {
+    if !ordinary_evidence
+        && !sparse_text_evidence_supports_bounds(
+            text.summary.ink_pixels,
+            &map,
+            &blocks,
+            working.width(),
+            working.height(),
+            calibration,
+        )
+    {
         bounds = None;
     }
     if let Some(picture_bounds) = effective_picture_mask.and_then(|mask| {
@@ -964,21 +965,30 @@ fn sparse_text_evidence_supports_bounds(
     let Some(block) = retained.next() else {
         return false;
     };
+    if retained.next().is_some()
+        || !(block.text_evidence || block.heading_evidence)
+        || !(2..=16).contains(&block.component_count)
+        || block.ink_area <= block.component_count.saturating_mul(16)
+        || text_ink_pixels.saturating_mul(2) < block.ink_area
+        || block.width().saturating_mul(3) > width
+        || block.height().saturating_mul(3) > height
+    {
+        return false;
+    }
     let nominal_height = heading_nominal_glyph_height(calibration);
-    let glyph_like_components = map
-        .components()
+    let components = map.components();
+    let glyph_like_components = block
+        .labels
         .iter()
-        .filter(|component| block.labels.contains(&component.label))
+        .filter_map(|&label| {
+            label
+                .checked_sub(1)
+                .and_then(|index| components.get(index as usize))
+                .filter(|component| component.label == label)
+        })
         .filter(|component| heading_glyph_like(component, nominal_height))
         .count();
-    retained.next().is_none()
-        && (block.text_evidence || block.heading_evidence)
-        && (2..=16).contains(&block.component_count)
-        && glyph_like_components == block.component_count
-        && block.ink_area > block.component_count.saturating_mul(16)
-        && text_ink_pixels.saturating_mul(2) >= block.ink_area
-        && block.width().saturating_mul(3) <= width
-        && block.height().saturating_mul(3) <= height
+    glyph_like_components == block.component_count
 }
 
 /// A page never prints a column narrower than a margin, so a box that thin
@@ -1809,13 +1819,15 @@ fn annotate_heading_evidence(
             {
                 return false;
             }
-            let mut component_heights = Vec::new();
+            let components = map.components();
+            let mut component_heights = Vec::with_capacity(candidate.labels.len());
             let mut glyph_like = 0usize;
-            for component in map
-                .components()
-                .iter()
-                .filter(|component| candidate.labels.contains(&component.label))
-            {
+            for component in candidate.labels.iter().filter_map(|&label| {
+                label
+                    .checked_sub(1)
+                    .and_then(|index| components.get(index as usize))
+                    .filter(|component| component.label == label)
+            }) {
                 let height = component.bottom - component.top + 1;
                 component_heights.push(height);
                 if heading_glyph_like(component, nominal_height) {
@@ -4745,5 +4757,83 @@ mod tests {
             bounds.x <= 30.0 && bounds.bottom() >= 1175.0,
             "glyph-sized corner folio was clipped: {bounds:?}"
         );
+    }
+
+    #[test]
+    fn sparse_and_heading_direct_label_lookup_matches_linear_scan() {
+        let mut ink = BinaryImage::new(600, 800);
+        // Short heading block (4 glyphs) above body block (24 glyphs).
+        for glyph in 0..4 {
+            let x0 = 240 + glyph * 18;
+            for y in 60..74 {
+                for x in x0..x0 + 8 {
+                    ink.set(x, y, true);
+                }
+            }
+        }
+        for row in 0..2 {
+            for glyph in 0..12 {
+                let x0 = 120 + glyph * 24;
+                let y0 = 120 + row * 28;
+                for y in y0..y0 + 12 {
+                    for x in x0..x0 + 8 {
+                        ink.set(x, y, true);
+                    }
+                }
+            }
+        }
+        let map = ComponentMap::from_binary(&ink);
+        let calibration = PageCalibration {
+            effective_dpi: 150.0,
+            stroke_width_px: 2.0,
+            x_height_px: 12.0,
+            valid: true,
+            config: CalibrationConfig::default(),
+        };
+        let mut heading = BlockStats::default();
+        let mut body = BlockStats::default();
+        for c in map.components() {
+            let block = if c.top < 100 { &mut heading } else { &mut body };
+            if !block.initialized {
+                block.left = c.left;
+                block.top = c.top;
+                block.right = c.right;
+                block.bottom = c.bottom;
+                block.initialized = true;
+            } else {
+                block.left = block.left.min(c.left);
+                block.top = block.top.min(c.top);
+                block.right = block.right.max(c.right);
+                block.bottom = block.bottom.max(c.bottom);
+            }
+            block.component_count += 1;
+            block.ink_area += c.area;
+            block.labels.push(c.label);
+        }
+        let mut blocks = vec![heading.clone(), body];
+        annotate_heading_evidence(&map, &mut blocks, calibration);
+        assert!(blocks[0].heading_evidence);
+        assert!(!blocks[1].heading_evidence);
+
+        // Single sparse heading block passes sparse_text_evidence_supports_bounds.
+        let mut solo = heading;
+        solo.heading_evidence = true;
+        assert!(sparse_text_evidence_supports_bounds(
+            solo.ink_area,
+            &map,
+            &[solo.clone()],
+            600,
+            800,
+            calibration
+        ));
+        // Two retained blocks short-circuit to false.
+        assert!(!sparse_text_evidence_supports_bounds(
+            solo.ink_area,
+            &map,
+            &blocks,
+            600,
+            800,
+            calibration
+        ));
     }
 }

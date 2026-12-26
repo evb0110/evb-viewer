@@ -254,12 +254,12 @@ type RestartReady = Box<dyn FnOnce(bool, &mut App)>;
 pub(crate) const UPDATE_RESTART_REOPEN_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(10);
 
-/// Snapshot of every open document's edit state and every tab's note draft taken
+/// Snapshot of each document's edits and review drafts and each tab's note draft taken
 /// when update-restart starts waiting for a post-save reopen. Any difference when
 /// reopen finishes means new work appeared during the wait, so the app stays open.
 #[derive(Clone, Debug, PartialEq)]
 struct WorkSnapshot {
-    documents: BTreeMap<u64, (bool, u64, u64)>,
+    documents: BTreeMap<u64, (bool, u64, u64, Option<u64>)>,
     tabs: BTreeMap<String, Option<crate::pilot_edit::NoteDraft>>,
 }
 
@@ -269,7 +269,10 @@ impl WorkSnapshot {
         for doc in documents(cx) {
             let doc = doc.read(cx);
             let edit_gen = doc.edits.as_ref().map_or(0, PilotEdit::generation);
-            documents_map.insert(doc.key, (doc.dirty(), edit_gen, doc.generation));
+            documents_map.insert(
+                doc.key,
+                (doc.dirty(), edit_gen, doc.generation, doc.review.pending()),
+            );
         }
         let mut tabs = BTreeMap::new();
         for handle in workspaces(cx) {
@@ -1127,6 +1130,25 @@ pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
         }
         add_to_combine(tab, paths, cx);
     });
+}
+
+/// Unlike an ordinary activation, the final Next needs a decision now.
+/// A tab in transit has no single list that can accept this batch yet.
+pub(crate) fn admit_combine(files: Vec<(PathBuf, u64)>, cx: &mut App) -> bool {
+    front(cx).is_some_and(|handle| {
+        handle
+            .update(cx, |workspace, window, cx| {
+                activate_if_inactive(window);
+                let tab = workspace.show_combine_page(true, window, cx)?;
+                if workspace.moving(&tab) {
+                    return None;
+                }
+                let list = workspace.combine_list(&tab, cx)?;
+                list.update(cx, |viewer, cx| viewer.combine_admit(files, cx));
+                Some(())
+            })
+            .is_ok_and(|added| added.is_some())
+    })
 }
 
 /// The window that has `tab` now, and its view. A window that is being drawn or changed is left out.
@@ -2329,11 +2351,7 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
     // Drafts that were not written may be missing only where the reader chose Don't Save.
     let settled = preserved.unwritten.iter().all(|document| {
         let document = document.read(cx);
-        document.edits.as_ref().is_some_and(|edits| {
-            restarting
-                .answers
-                .covers_document(document.key, edits.generation())
-        })
+        document.discard_confirmed(&restarting.answers)
     });
     if !settled {
         fail_restarting(restarting, cx);
