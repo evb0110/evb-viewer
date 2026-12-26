@@ -10,6 +10,11 @@ use crate::reader::BitReader;
 const MAX_LAYER_COUNT: u8 = 32;
 const MAX_RESOLUTION_COUNT: u8 = 32;
 const MAX_PRECINCT_EXPONENT: u8 = 31;
+// ISO/IEC 15444-1 SOT `Isot` is a 16-bit tile index (at most 65,535 tiles).
+const MAX_TILES: u32 = 65_535;
+const MAX_TILE_COMPONENTS: usize = 262_144;
+pub(crate) const MAX_DECODED_PIXELS: usize = 80_000_000;
+const MAX_DECODED_SAMPLES: usize = 160_000_000;
 
 #[derive(Debug)]
 pub(crate) struct Header {
@@ -184,6 +189,26 @@ pub(crate) fn read_header<'a>(
 }
 
 fn validate(header: &Header) -> Result<()> {
+    let tile_count = header.size_data.num_tiles()? as usize;
+    let num_components = header.component_infos.len();
+    if tile_count
+        .checked_mul(num_components)
+        .is_none_or(|n| n > MAX_TILE_COMPONENTS)
+    {
+        bail!(ValidationError::ImageTooLarge);
+    }
+
+    let pixels = (header.size_data.image_width() as usize)
+        .checked_mul(header.size_data.image_height() as usize)
+        .filter(|&p| p <= MAX_DECODED_PIXELS)
+        .ok_or(ValidationError::ImageTooLarge)?;
+    if pixels
+        .checked_mul(num_components)
+        .is_none_or(|s| s > MAX_DECODED_SAMPLES)
+    {
+        bail!(ValidationError::ImageTooLarge);
+    }
+
     for info in &header.component_infos {
         let max_resolution_idx = info.coding_style.parameters.num_resolution_levels - 1;
         let quantization_style = info.quantization_info.quantization_style;
@@ -480,6 +505,7 @@ impl SizeData {
         let tile_count = self
             .num_x_tiles()
             .checked_mul(self.num_y_tiles())
+            .filter(|&count| count <= MAX_TILES)
             .ok_or(ValidationError::ImageTooLarge)?;
 
         Ok(tile_count)

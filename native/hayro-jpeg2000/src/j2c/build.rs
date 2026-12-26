@@ -1,12 +1,15 @@
+use super::codestream::MAX_DECODED_PIXELS;
 use super::decode::{DecompositionStorage, TileDecompositions};
 use super::rect::IntRect;
 use super::tag_tree::TagTree;
 use super::tile::{ResolutionTile, Tile};
 use crate::cancel::Cancel;
-use crate::error::{DecodingError, Result, ValidationError};
+use crate::error::{DecodingError, Result, ValidationError, bail};
 use alloc::vec;
 use core::iter;
 use core::ops::Range;
+
+const MAX_PRECINCTS_PER_SUBBAND: u64 = 1_000_000;
 
 pub(crate) fn build(
     tile: &Tile<'_>,
@@ -40,6 +43,9 @@ fn build_decompositions(
         );
     }
     let max_coefficients = component_samples.iter().copied().max().unwrap_or(0);
+    if max_coefficients > MAX_DECODED_PIXELS {
+        bail!(ValidationError::ImageTooLarge);
+    }
 
     if storage.coefficients.is_empty() {
         // Fast path that requests pre-zeroed memory from the OS where available.
@@ -122,6 +128,10 @@ fn build_precincts(
     storage: &mut DecompositionStorage<'_>,
     cancel: Cancel<'_>,
 ) -> Result<Range<usize>> {
+    if resolution_tile.num_precincts() > MAX_PRECINCTS_PER_SUBBAND {
+        bail!(ValidationError::ImageTooLarge);
+    }
+
     let start = storage.precincts.len();
 
     for precinct_data in resolution_tile

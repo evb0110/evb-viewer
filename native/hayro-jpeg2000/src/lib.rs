@@ -1204,4 +1204,63 @@ mod tests {
             );
         }
     }
+
+    fn minimal_j2c(width: u32, height: u32, tile_w: u32, tile_h: u32, components: u16) -> Vec<u8> {
+        let mut out = Vec::new();
+        // SOC
+        out.extend_from_slice(&[0xFF, 0x4F]);
+        // SIZ
+        let lsiz = 38_u16 + components * 3;
+        out.extend_from_slice(&[0xFF, 0x51]);
+        out.extend_from_slice(&lsiz.to_be_bytes());
+        out.extend_from_slice(&0_u16.to_be_bytes()); // Rsiz
+        out.extend_from_slice(&width.to_be_bytes()); // Xsiz
+        out.extend_from_slice(&height.to_be_bytes()); // Ysiz
+        out.extend_from_slice(&0_u32.to_be_bytes()); // XOsiz
+        out.extend_from_slice(&0_u32.to_be_bytes()); // YOsiz
+        out.extend_from_slice(&tile_w.to_be_bytes()); // XTsiz
+        out.extend_from_slice(&tile_h.to_be_bytes()); // YTsiz
+        out.extend_from_slice(&0_u32.to_be_bytes()); // XTOsiz
+        out.extend_from_slice(&0_u32.to_be_bytes()); // YTOsiz
+        out.extend_from_slice(&components.to_be_bytes()); // Csiz
+        for _ in 0..components {
+            out.extend_from_slice(&[7, 1, 1]); // 8-bit unsigned, 1x1 subsampling
+        }
+        // COD (0 decomposition levels, 1 layer, 5-3 reversible)
+        out.extend_from_slice(&[
+            0xFF, 0x52, 0x00, 0x0C, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x04, 0x04, 0x00, 0x01,
+        ]);
+        // QCD (no quantization, 1 LL subband)
+        out.extend_from_slice(&[0xFF, 0x5C, 0x00, 0x04, 0x40, 0x40]);
+        // SOT + SOD + EOC
+        out.extend_from_slice(&[
+            0xFF, 0x90, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0E, 0x00, 0x01, 0xFF, 0x93,
+            0xFF, 0xD9,
+        ]);
+        out
+    }
+
+    #[test]
+    fn rejects_oversized_dimensions_samples_and_tile_counts_at_header_parse() {
+        let cases = [
+            // Oversized height and > 65535 tiles (128 x 8_388_736, tile 128 x 128)
+            minimal_j2c(128, 8_388_736, 128, 128, 1),
+            // Single tile exceeding pixel ceiling (10_000 x 10_000 = 100 MP)
+            minimal_j2c(10_000, 10_000, 10_000, 10_000, 1),
+            // Within pixel ceiling (64 MP) but 3 components exceed decoded sample ceiling (192M)
+            minimal_j2c(8_000, 8_000, 8_000, 8_000, 3),
+            // Small image with > 65535 tiles (exceeds ISO 15444-1 16-bit Isot tile index)
+            minimal_j2c(1, 65_536, 1, 1, 1),
+        ];
+        for (idx, codestream) in cases.iter().enumerate() {
+            let err = Image::new(codestream, &DecodeSettings::default())
+                .err()
+                .unwrap_or_else(|| panic!("case {idx} should fail header validation"));
+            assert_eq!(
+                err,
+                DecodeError::Validation(ValidationError::ImageTooLarge),
+                "case {idx} returned unexpected error"
+            );
+        }
+    }
 }
