@@ -3623,13 +3623,15 @@ mod tests {
             window.draw(cx).clear(cx);
             let painted = view.read(cx).ocr_targets(cx).into_iter()
                 .find(|act| act.id().as_ref() == "ocr-low-confidence-page-2").unwrap();
+            let delete = crate::history::pages::PageMap::delete(4, &[0]).unwrap();
             doc.update(cx, |doc, cx| {
                 doc.paging = false;
-                doc.commit_moved(crate::history::pages::PageMap::delete(4, &[0]).unwrap(), cx);
+                doc.commit_step(delete.clone(), Some(7), cx);
             });
             view.update(cx, |viewer, cx| viewer.ocr_activate(painted, window, cx));
             assert_eq!(view.read(cx).page, 3, "a stale row must not navigate");
             assert!(view.read(cx).ocr_dialog_open());
+            doc.update(cx, |doc, cx| doc.commit_step(delete.invert(), Some(7), cx));
         });
         press("enter", cx);
         cx.read(|cx| {
