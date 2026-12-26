@@ -85,6 +85,7 @@ export const SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA = v.pipe(
         referenceHeightPoints: v.optional(positivePoints),
         widthDriver: v.optional(SCAN_CLEANUP_MATCHED_SIZE_DRIVER_SCHEMA),
         heightDriver: v.optional(SCAN_CLEANUP_MATCHED_SIZE_DRIVER_SCHEMA),
+        croppedMarginScale: v.optional(positivePoints),
         entries: v.pipe(v.array(SCAN_CLEANUP_MATCHED_SIZE_REVIEW_ENTRY_SCHEMA), v.maxLength(SCAN_CLEANUP_MATCHED_SIZE_REVIEW_MAX_ENTRIES)),
         totalCount: count,
     }),
