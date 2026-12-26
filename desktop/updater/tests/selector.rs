@@ -1623,7 +1623,7 @@ fn a_successor_is_offered_only_from_a_release_marked_as_native() {
 }
 
 /// The way back. Electron's own feed lists its DMG and block map sizes, and
-/// names the oldest Windows it supports.
+/// names the oldest system it supports. Compare versions only within one OS.
 #[test]
 fn a_higher_electron_release_on_the_same_feed_is_accepted() {
     for (target, policy, signer) in [
@@ -1645,12 +1645,11 @@ fn a_higher_electron_release_on_the_same_feed_is_accepted() {
                 &format!("  - url: {dmg}\n    sha512: {digest}\n    size: 7\npath: "),
             );
         }
-        let oldest = if target == MAC {
-            "23.0.0"
-        } else {
-            "10.0.17134"
-        };
-        feed.push_str(&format!("minimumSystemVersion: {oldest}\n"));
+        if target == MAC && cfg!(target_os = "macos") {
+            feed.push_str("minimumSystemVersion: 23.0.0\n");
+        } else if target.os == Os::Windows && cfg!(windows) {
+            feed.push_str("minimumSystemVersion: 10.0.17134\n");
+        }
         release.replace_feed(feed);
         let updater = release.updater(target, policy);
         let root = tempfile::tempdir().unwrap();
