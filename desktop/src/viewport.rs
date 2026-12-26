@@ -2647,7 +2647,7 @@ impl Viewer {
         if let Some(pilot) = &mut self.pilot {
             pilot.observe_wheel(event, self.origin, self.viewport);
         }
-        let now = Instant::now();
+        let now = self.wheel.now();
         if self.geometry.is_none() || !self.wheel.accept(event, (dx, dy), intent.zooms(), now) {
             return;
         }
