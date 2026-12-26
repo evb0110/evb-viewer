@@ -942,21 +942,22 @@ pub struct SaveDone {
     /// What this save, or settling a prior interrupted publish, kept beside a destination, so the UI
     /// can persist and display kept-original notices (ED-24).
     pub kept_originals: Vec<KeptOriginal>,
-    /// The copy of changes that never came back, on the first Save since.
-    pub left_out: Option<PathBuf>,
+    /// The copies of changes that never came back, on the first Save since.
+    pub left_out: Vec<PathBuf>,
 }
 
-/// Keep every source of unread changes. The next Save names the last copy, which can
-/// hold the only intact text of a note that could not be read from the newer draft.
+/// Keep the draft being read before considering an earlier source that may no longer exist.
 fn keep_draft_copies(store: &Store, directory: &DocumentDirectory) -> Result<(), String> {
-    for name in directory.draft_files() {
-        store::installed::left_out::keep_changes(
-            store.root(),
-            directory.id(),
-            name,
-            &directory.path(name),
-        )
-        .map_err(|error| format!("the unsaved changes cannot be kept: {error}"))?;
+    use store::installed::left_out;
+    let mut files = directory.draft_files();
+    let Some(name) = files.next() else {
+        return Ok(());
+    };
+    let failed = |error| format!("the unsaved changes cannot be kept: {error}");
+    left_out::keep_changes(store.root(), directory.id(), name, &directory.path(name))
+        .map_err(failed)?;
+    if let Some(earlier) = files.next() {
+        left_out::keep_earlier(store.root(), directory.id(), earlier).map_err(failed)?;
     }
     Ok(())
 }
@@ -3329,7 +3330,7 @@ impl SaveTicket {
                 result: Ok(saved()),
                 kept_pictures: Vec::new(),
                 kept_originals: Vec::new(),
-                left_out: None,
+                left_out: Vec::new(),
             };
         }
         if let Some(path) = &save_as
@@ -3342,7 +3343,7 @@ impl SaveTicket {
                 result: Err(store_error(error)),
                 kept_pictures: Vec::new(),
                 kept_originals: Vec::new(),
-                left_out: None,
+                left_out: Vec::new(),
             };
         }
         let mut slot = document.directory.lock().unwrap();
@@ -3406,12 +3407,12 @@ impl SaveTicket {
             (Some(store), Some(directory)) if result.is_ok() => {
                 store::installed::left_out::name_again(store.root(), directory.id()).unwrap_or_else(
                     |error| {
-                        log::warn!("Cannot name the copy of unsaved changes: {error}");
-                        None
+                        log::warn!("Cannot name the copies of unsaved changes: {error}");
+                        Vec::new()
                     },
                 )
             }
-            _ => None,
+            _ => Vec::new(),
         };
         SaveDone {
             pending,

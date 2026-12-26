@@ -2932,6 +2932,7 @@ export default {
             documentLeftOut: 'Eén document uit een eerdere sessie kon niet worden overgenomen. De bestanden staan nog in {path}.',
             documentExposed:
                 'Eén document uit een eerdere sessie kon niet worden overgenomen. De bestanden staan in {path}. Start geen oudere versie van EVB Viewer totdat deze bestanden naar een andere map zijn verplaatst, want die zou ze verwijderen.',
+            earlierDraftMissing: 'Het eerdere concept ontbreekt op {path}. Alleen de leesbare wijzigingen konden worden hersteld.',
             changesLeftOut:
                 'Sommige niet-opgeslagen wijzigingen konden niet worden gelezen. De andere zijn geopend en een volledige kopie is bewaard in {path}.',
             windowLeftOut: 'De tabbladen van een eerder venster konden niet opnieuw worden geopend. De gegevens zijn bewaard in {path}.',
