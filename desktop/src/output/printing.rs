@@ -251,7 +251,7 @@ impl Print {
         Ok(())
     }
 
-    #[cfg(any(not(windows), test))]
+    #[cfg(not(windows))]
     pub fn default_target(self) -> PrintTarget {
         #[cfg(target_os = "macos")]
         {
@@ -305,7 +305,7 @@ impl Print {
         }
     }
 
-    #[cfg(any(not(windows), test))]
+    #[cfg(not(windows))]
     pub fn prepare(
         self,
         source: &Source,
@@ -479,6 +479,42 @@ mod tests {
             .allows_unchanged_source(PrintTarget::Natural)
         );
         assert!(!default.allows_unchanged_source(PrintTarget::FixedFeed(PrintPaper::a4())));
+
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(default.default_target(), PrintTarget::Natural);
+            assert_eq!(
+                Print {
+                    layout: ViewMode::Facing,
+                    orientation: Orientation::Landscape,
+                    scaling: Scaling::ActualSize,
+                }
+                .default_target(),
+                PrintTarget::Natural
+            );
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            assert_eq!(default.default_target(), PrintTarget::Natural);
+            assert_eq!(
+                Print {
+                    layout: ViewMode::Facing,
+                    orientation: Orientation::Auto,
+                    scaling: Scaling::ShrinkToFit,
+                }
+                .default_target(),
+                PrintTarget::FixedSheet(PrintPaper::a4())
+            );
+            assert_eq!(
+                Print {
+                    layout: ViewMode::Single,
+                    orientation: Orientation::Auto,
+                    scaling: Scaling::ActualSize,
+                }
+                .default_target(),
+                PrintTarget::FixedSheet(PrintPaper::a4())
+            );
+        }
 
         let paper = PrintPaper {
             width: 612.0,

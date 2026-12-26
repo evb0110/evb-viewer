@@ -27,9 +27,9 @@ struct Request {
     file: PathBuf,
     printer: Option<String>,
     save_to: Option<PathBuf>,
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(target_os = "macos")]
     orientation: crate::output::Orientation,
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(target_os = "macos")]
     scaling: crate::output::Scaling,
     #[cfg(any(target_os = "linux", windows))]
     // None only for --print, which has no window. Its documented fallback on
@@ -92,9 +92,9 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Request> {
         file: args.next()?.into(),
         printer: None,
         save_to: None,
-        #[cfg(any(target_os = "macos", test))]
+        #[cfg(target_os = "macos")]
         orientation: crate::output::Orientation::Auto,
-        #[cfg(any(target_os = "macos", test))]
+        #[cfg(target_os = "macos")]
         scaling: crate::output::Scaling::ShrinkToFit,
         #[cfg(any(target_os = "linux", windows))]
         dialog_parent: None,
@@ -224,28 +224,10 @@ pub(crate) fn deliver_prepared(
         file: title,
         printer,
         save_to: None,
-        #[cfg(any(target_os = "macos", test))]
-        orientation: {
-            #[cfg(target_os = "macos")]
-            {
-                orientation
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                crate::output::Orientation::Auto
-            }
-        },
-        #[cfg(any(target_os = "macos", test))]
-        scaling: {
-            #[cfg(target_os = "macos")]
-            {
-                scaling
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                crate::output::Scaling::ShrinkToFit
-            }
-        },
+        #[cfg(target_os = "macos")]
+        orientation,
+        #[cfg(target_os = "macos")]
+        scaling,
         #[cfg(any(target_os = "linux", windows))]
         dialog_parent: Some(parent),
         #[cfg(windows)]
