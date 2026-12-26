@@ -1,0 +1,80 @@
+desktop/src/viewport/controls/view.rs
+  s_b23b612bb230f1::t_95355740e75e05 2250,2672-2675
+desktop/src/engine.rs
+  s_b23b612bb230f1::t_95355740e75e05 97
+packages/i18n-app/messages/de.ts
+  s_b23b612bb230f1::t_95355740e75e05 2707
+packages/i18n-app/messages/es.ts
+  s_b23b612bb230f1::t_95355740e75e05 2668
+desktop/src/viewport/controls/protected.rs
+  s_b23b612bb230f1::t_95355740e75e05 664
+packages/i18n-app/messages/en.ts
+  s_b23b612bb230f1::t_95355740e75e05 2635
+desktop/src/workspace/document.rs
+  s_b23b612bb230f1::t_95355740e75e05 57-58,62-71,1278,1325,1376
+desktop/src/viewport/editor/save_tests.rs
+  s_b23b612bb230f1::t_830388cd37b091 3057-3059,3061-3082,3084-3085,3088-3112,3114-3135,3137-3184,3186-3187
+  s_b23b612bb230f1::t_c9fa06bd53b17e 3086-3087
+desktop/src/profile_inspect.rs
+  s_b23b612bb230f1::t_95355740e75e05 391-395
+desktop/src/pilot_edit.rs
+  s_b23b612bb230f1::t_95355740e75e05 3867-3869,4480
+desktop/src/store/place.rs
+  s_b23b612bb230f1::t_b632800ed9e756 1,3-6,8,11,15-29,32-36,38-45,47-48,50-54,56,59,61,66,72,82-85,88-90,92-116,119-123,130-142,147-151,154,157-158,160-174
+  s_b23b612bb230f1::t_830388cd37b091 73-77
+packages/i18n-app/messages/it.ts
+  s_b23b612bb230f1::t_95355740e75e05 2675
+desktop/src/store/installed/next_tests.rs
+  s_b23b612bb230f1::t_830388cd37b091 1209-1210,1213,1216
+desktop/src/store/mod.rs
+  s_b23b612bb230f1::t_b632800ed9e756 33,166-167,224-230,232-233,283
+  s_b23b612bb230f1::t_a7f24525c94923 10
+desktop/src/viewport/editor.rs
+  s_b23b612bb230f1::t_a7f24525c94923 15
+  s_b23b612bb230f1::t_95355740e75e05 1840-1851,1957,1994-1995,2028,2057
+desktop/src/store/directory.rs
+  s_b23b612bb230f1::t_b632800ed9e756 1574,1578-1585,1694,1697-1701,1714,1730-1731
+desktop/ARCHITECTURE.md
+  s_b23b612bb230f1::t_95355740e75e05 66
+desktop/src/output/publication/tests.rs
+  s_b23b612bb230f1::t_830388cd37b091 1995,1997-1998,2000-2011,2015
+desktop/src/store/tests.rs
+  s_b23b612bb230f1::t_830388cd37b091 3431,3451,3454,3456,3464-3467,3477,3488,3552-3559,3562-3572,3575-3577,3579-3581,3583-3669,3673,3676-3691,3695-3696,3698-3712,3714-3719,3723,3725-3727,3729-3731,3733-3735,3738,3752,3759-3760,3776,3779,3788-3814
+packages/i18n-app/messages/ru.ts
+  s_b23b612bb230f1::t_95355740e75e05 2734
+desktop/src/application.rs
+  s_b23b612bb230f1::t_95355740e75e05 768
+packages/i18n-app/messages/nl.ts
+  s_b23b612bb230f1::t_95355740e75e05 2681
+desktop/src/store/lease.rs
+  s_b23b612bb230f1::t_b632800ed9e756 3,6,10-14,22-23,25-39,56,80,85,95-96,101,106,109-124,127-138,140,143-147,150-174,177-178,180,189-193,196-197,199-206,208,213
+desktop/src/store/name_locks.rs
+  s_b23b612bb230f1::t_b632800ed9e756 1,3-5,7-11,13-14,16-18,24,27,29-30,32,37,40,42,51,55-56,59-60,62,65-66,69-78,82-86,89-94,96-117,122-141,144-145,147-162,165-169,179,187,195,216,219-226,231-250,255-258
+  s_b23b612bb230f1::t_830388cd37b091 31,33-34,201-203,205-210,227-230,251-254
+desktop/src/store/fsio.rs
+  s_b23b612bb230f1::t_b632800ed9e756 650-651,657-663
+packages/i18n-app/messages/fr.ts
+  s_b23b612bb230f1::t_95355740e75e05 2693
+packages/i18n-app/messages/pt.ts
+  s_b23b612bb230f1::t_95355740e75e05 2686
+packages/i18n-app/messages/ptBr.ts
+  s_b23b612bb230f1::t_95355740e75e05 2682
+desktop/src/store/publication.rs
+  s_b23b612bb230f1::t_b632800ed9e756 93-95,102,110,662-665,677-679,708,767
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "c492a17246c1528e0e237aef404483d94973dc1e",
+  "prompts": {},
+  "sessions": {
+    "s_b23b612bb230f1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "91608946-1568-48ca-9b1a-fcd50d53900e",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
