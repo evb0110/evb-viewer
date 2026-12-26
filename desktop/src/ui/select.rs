@@ -18,7 +18,7 @@ use gpui::{
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, PathBuilder, Pixels, Point, RenderOnce,
     Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas, deferred,
-    div, point, prelude::FluentBuilder, px, rgb, rgba, size, svg,
+    div, point, prelude::FluentBuilder, px, rgb, size, svg,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -320,8 +320,8 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 (settings.active.dark, settings.active.scale())
             });
         let theme = Theme::new(dark);
-        let palette = crate::ui::contrast::palette(dark);
-        let elevated: gpui::Hsla = rgba(palette.bg_elevated).into();
+        let _palette = crate::ui::contrast::palette(dark);
+        let elevated: gpui::Hsla = theme.elevated;
 
         let read = self.entity.read(cx);
         let is_open = read.open && !self.disabled;

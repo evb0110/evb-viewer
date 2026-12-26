@@ -537,6 +537,7 @@ impl Viewer {
             );
         });
         let field_focus = draft.field.focus_handle(cx);
+        let theme = crate::shell::theme::Theme::new(cx.global::<Settings>().active.dark);
 
         let view = cx.entity();
         let delete_view = view.clone();

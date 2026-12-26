@@ -336,7 +336,6 @@ mod tests {
     /// The states a person can bring a real button into, and the fill each one draws.
     #[gpui::test]
     fn a_button_draws_each_state_and_its_ring_over_all(cx: &mut TestAppContext) {
-        use gpui::AppContext as _;
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
             crate::ui::install(cx);
@@ -399,7 +398,10 @@ mod tests {
                     "{state} of {on} {open} with the ring"
                 );
             }
-            cx.update(|window, _| window.blur());
+            cx.update(|window, cx| {
+                let other = cx.focus_handle();
+                window.focus(&other, cx);
+            });
         }
         host.update(cx, |host, cx| {
             (host.on, host.open, host.disabled) = (false, false, true);

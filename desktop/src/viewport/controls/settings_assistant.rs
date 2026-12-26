@@ -2596,7 +2596,7 @@ fn render_add_form(
     let scale = layout.scale;
     let active = &cx.global::<Settings>().active;
     let strings = &active.strings;
-    let palette = crate::ui::contrast::palette(active.dark);
+    let _palette = crate::ui::contrast::palette(active.dark);
     let label = |text: &str| {
         row_title(text.to_owned(), layout).text_size(px(tokens::TEXT_SIZE_BODY * scale))
     };

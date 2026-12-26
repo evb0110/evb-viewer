@@ -28,7 +28,7 @@ use crate::{
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight,
     KeyDownEvent, MouseButton, MouseDownEvent, Role, SharedString, Subscription, Window, div,
-    point, prelude::*, px, relative, rgba, svg,
+    point, prelude::*, px, relative, svg,
 };
 use std::collections::HashMap;
 
@@ -970,7 +970,7 @@ impl Viewer {
         cx: &Context<Self>,
     ) -> AnyElement {
         let pad = |v: f32| px(v * scale);
-        let palette = crate::ui::contrast::palette(cx.global::<Settings>().active.dark);
+        let _palette = crate::ui::contrast::palette(cx.global::<Settings>().active.dark);
         let name = SharedString::from(format!("{label} {value}"));
         let Some((_, select)) = ocr.choices.iter().find(|(choice, _)| *choice == act) else {
             return div().into_any_element();
@@ -1176,7 +1176,7 @@ impl Viewer {
         let scale = active.scale();
         let pad = |v: f32| px(v * scale);
         let theme = Theme::new(active.dark);
-        let palette = crate::ui::contrast::palette(active.dark);
+        let _palette = crate::ui::contrast::palette(active.dark);
         let session = &document.ocr;
         let form = ocr.draft.as_ref().unwrap_or(&session.settings);
         let failed = session.failed_models();
