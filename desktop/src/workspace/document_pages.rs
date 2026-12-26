@@ -460,6 +460,7 @@ mod draft_receipts {
     }
 
     struct QueuedDraft {
+        order: u64,
         edits: PilotEdit,
         revision: String,
         wanted: super::super::Drafting,
@@ -473,6 +474,7 @@ mod draft_receipts {
                 assert!(!doc.drafts.writing);
                 doc.drafts.writing = true;
                 QueuedDraft {
+                    order: edits.queue_draft(),
                     wanted: doc.drafting(&edits),
                     edits,
                     revision: doc.revision.clone(),
@@ -491,6 +493,7 @@ mod draft_receipts {
 
         fn run_attempt(self) -> Receipt {
             let Self {
+                order,
                 edits,
                 revision,
                 wanted,
@@ -498,7 +501,7 @@ mod draft_receipts {
             } = self;
             // The actual draft writer runs to completion; only its app-thread reply is held.
             let (result, projection) =
-                edits.store_drafts_with_projection(&revision, &wanted.notes, &permit);
+                edits.store_drafts_with_projection(order, &revision, &wanted.notes, &permit);
             Receipt {
                 permit,
                 wanted,
@@ -1358,6 +1361,21 @@ mod draft_receipts {
             let mut bytes = crate::whiteboard::build_blank_pdf(2);
             bytes.extend_from_slice(b"\n% replacement revision\n");
             std::fs::write(&candidate, bytes).unwrap();
+            let stopped = edits.adopt_ocr(&basis, &revision, &candidate, &notes, &|| true);
+            assert_eq!(stopped.unwrap_err().code, "cancelled");
+            assert_eq!(read_back().as_deref(), expected);
+            if !remove {
+                let directory = DocumentDirectory::open(&store, &id).unwrap();
+                let path = directory.path(directory.snapshot().drafts.as_ref().unwrap());
+                let original = std::fs::read(&path).unwrap();
+                let mut wrong: serde_json::Value = serde_json::from_slice(&original).unwrap();
+                wrong["annotationRecovery"]["documentInstanceId"] = "different".into();
+                std::fs::write(&path, serde_json::to_vec(&wrong).unwrap()).unwrap();
+                let refused = edits.adopt_ocr(&basis, &revision, &candidate, &notes, &|| false);
+                assert_eq!(refused.unwrap_err().code, "drafts");
+                assert!(edits.ocr_holds(&basis));
+                std::fs::write(&path, original).unwrap();
+            }
             // A failed commit must still leave the same proven draft available.
             crate::store::drill::testing::on("s2-drafts-written", || {
                 Err(std::io::ErrorKind::StorageFull.into())

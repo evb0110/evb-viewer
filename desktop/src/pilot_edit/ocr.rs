@@ -7,9 +7,7 @@
 //! writes them onto the searchable copy. Saved ones are in those bytes, which the engine carries over,
 //! and a Save finds them again by their `/NM` name. The drafts a crash keeps are rebound to the new
 //! revision in the same commit.
-use super::{
-    DocumentDirectory, Error, NoteDrafts, PilotEdit, ensure_directory, recovery, store_error,
-};
+use super::{Error, NoteDrafts, Ordering, PilotEdit, ensure_directory, recovery, store_error};
 use crate::{
     engine,
     store::{
@@ -31,8 +29,8 @@ pub struct Adopted {
 /// What an OCR run reads, and what must still hold when its result is adopted.
 pub struct OcrBasis {
     pub input: PathBuf,
-    /// Typing in an open editor can change this without changing the PDF or history.
-    draft_revision: u64,
+    /// Last ordinary draft queued when these edits and notes were captured.
+    queued_draft: u64,
     /// The working revision read, or none when the run read the file as opened.
     pub expected: Option<u64>,
     /// The file's revision when the run read it as opened.
@@ -54,13 +52,14 @@ impl PilotEdit {
     pub fn ocr_basis(&self) -> Result<OcrBasis, Error> {
         let slot = self.document.directory.lock().unwrap();
         let document = slot.as_ref();
+        let queued_draft = self.document.queued_draft.load(Ordering::Relaxed);
         if let Some(document) = document
             && let Some(current) = document.state().current
             && let Some(lease) = document.lease_current()
         {
             return Ok(OcrBasis {
                 input: lease.path.clone(),
-                draft_revision: document.draft_revision(),
+                queued_draft,
                 expected: Some(current.id),
                 file_revision: None,
                 lease: Some(lease),
@@ -71,7 +70,7 @@ impl PilotEdit {
             .map_or_else(|| self.source.clone(), PathBuf::from);
         Ok(OcrBasis {
             file_revision: Some(engine::file_revision(&input)?),
-            draft_revision: document.map_or(0, DocumentDirectory::draft_revision),
+            queued_draft,
             input,
             expected: None,
             lease: None,
@@ -79,12 +78,9 @@ impl PilotEdit {
     }
 
     /// Recognition takes its edits and open notes at the end of the run. A
-    /// correction already took them with the basis. Never wait on a writer on
-    /// the UI thread: if one is busy, keep the earlier revision.
+    /// correction already took them with the basis.
     pub fn refresh_ocr_drafts(&self, basis: &mut OcrBasis) {
-        if let Ok(slot) = self.document.directory.try_lock() {
-            basis.draft_revision = slot.as_ref().map_or(0, DocumentDirectory::draft_revision);
-        }
+        basis.queued_draft = self.document.queued_draft.load(Ordering::Relaxed);
     }
 
     /// Whether the document is still the one the run read, for a result that commits nothing.
@@ -141,9 +137,9 @@ impl PilotEdit {
             ));
         }
         let next = document.snapshot().next;
-        // A draft writer can win the directory lock without moving the byte
-        // revision. Carry its entire record (or its deletion) into the commit.
-        let drafts = if document.draft_revision() == basis.draft_revision {
+        // A writer for older text can land between capture and adoption.
+        // Only a snapshot queued later can supersede the OCR input.
+        let drafts = if self.document.stored_draft.load(Ordering::Relaxed) <= basis.queued_draft {
             recovery::encode(self, notes, document.id(), next)?
         } else {
             document

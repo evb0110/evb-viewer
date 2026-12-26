@@ -1118,11 +1118,12 @@ impl SharedDocument {
         let notes = wanted.notes.clone();
         let permit = std::sync::Arc::downgrade(&self.drafts.permit);
         let writer = permit.clone();
+        let order = edits.queue_draft();
         let task = cx.background_executor().spawn(async move {
             if prove {
-                edits.prove_drafts_with_projection(stored, &revision, &notes, &writer)
+                edits.prove_drafts_with_projection(order, stored, &revision, &notes, &writer)
             } else {
-                edits.store_drafts_with_projection(&revision, &notes, &writer)
+                edits.store_drafts_with_projection(order, &revision, &notes, &writer)
             }
         });
         cx.spawn(async move |this, cx| {
