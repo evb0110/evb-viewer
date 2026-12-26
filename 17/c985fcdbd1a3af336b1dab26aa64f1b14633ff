@@ -1,0 +1,31 @@
+desktop/updater/src/windows.rs
+  s_fb7e263c258a8e::t_df4b3a1c029463 49
+desktop/src/updates/tests.rs
+  ai_agent 912,981,2292,2420-2421,2424,2427,2434-2446,2474,2478,2481-2537,2540-2640,2665
+desktop/src/updates.rs
+  s_fb7e263c258a8e::t_df4b3a1c029463 117-137,215-225,321-328,331-337,688,728,884-887,990-992,1310-1312,1388-1390,1393-1395,1397,1400-1422
+desktop/updater/src/windows/rights.rs
+  s_fb7e263c258a8e::t_df4b3a1c029463 65-66,125
+desktop/src/updates/windows.rs
+  s_fb7e263c258a8e::t_df4b3a1c029463 20-21,47-142,177,221,228-232,236-243,247-249,251,264
+desktop/updater/src/windows/successor.rs
+  s_fb7e263c258a8e::t_df4b3a1c029463 647-649
+desktop/src/application/update.rs
+  s_fb7e263c258a8e::t_df4b3a1c029463 492-495,549-550,675-676,698-699,885-889,902-925,928-930,936-940,948-966,971-980
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "17c985fcdbd1a3af336b1dab26aa64f1b14633ff",
+  "prompts": {},
+  "sessions": {
+    "s_fb7e263c258a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1ec2fa15-42b3-4a2e-8d9a-bbcdfd3e2c5d",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
