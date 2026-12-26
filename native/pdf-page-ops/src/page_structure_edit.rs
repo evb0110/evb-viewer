@@ -6,6 +6,7 @@ use crate::internal_destinations::{
 
 mod attachments;
 mod calculation;
+mod form_actions;
 
 /// The largest calculation script that is read to follow renamed fields.
 const MAX_CALCULATION_SCRIPT_BYTES: usize = 1 << 20;
@@ -505,6 +506,9 @@ pub enum FormAction {
     Calculation,
     Formatting,
     Validation,
+    Submit,
+    Reset,
+    Button,
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
@@ -799,13 +803,9 @@ fn page_subset<S: ByteSource>(
                     }
                 }
             }
-            outline_trees.push(tree);
+            outline_trees.push((source_index, tree));
         }
     }
-    if let Some(root_id) = emit_remapped_outlines(&mut clone_context.target, outline_trees, false) {
-        catalog.set("Outlines", Object::Reference(root_id));
-    }
-
     if sources.len() == 1 {
         let source = sources[0];
         let mut annotations = crate::split_output::SplitAnnotationMap::new();
@@ -861,6 +861,7 @@ fn page_subset<S: ByteSource>(
             &mut clone_context,
             &mut catalog,
             page_sequence,
+            &mut outline_trees,
             &mut decode_stream,
         )?;
         damaged_attachments = attachments::merge_attachments(
@@ -868,6 +869,11 @@ fn page_subset<S: ByteSource>(
             &contributing_indices,
             &mut catalog,
         )?;
+    }
+
+    let trees = outline_trees.into_iter().map(|(_, tree)| tree).collect();
+    if let Some(root_id) = emit_remapped_outlines(&mut clone_context.target, trees, false) {
+        catalog.set("Outlines", Object::Reference(root_id));
     }
 
     // Merge optional-content properties across contributing sources before final prune.
@@ -1113,6 +1119,7 @@ fn add_imported_fields(
     clone_context: &mut PageCloneContext,
     catalog: &mut Dictionary,
     page_sequence: &[PageCloneSource],
+    outlines: &mut [(usize, crate::internal_destinations::RemappedOutlineTree)],
     decode_stream: &mut impl FnMut(usize, ObjectId, usize) -> Result<Vec<u8>>,
 ) -> Result<Vec<DisabledAction>> {
     let mut roots: Vec<(usize, ObjectId)> = Vec::new();
@@ -1178,8 +1185,30 @@ fn add_imported_fields(
     fields.retain(|field| {
         crate::split_catalog::split_forms::is_form_field(&clone_context.target, field)
     });
+    let field_name = |document: &Document, id: ObjectId| {
+        let name = document.get_dictionary(id).ok()?.get(b"T").ok()?;
+        lopdf::decode_text_string(deref_local(document, name)?).ok()
+    };
+    let mut names = fields
+        .iter()
+        .filter_map(|field| field_name(&clone_context.target, field.as_reference().ok()?))
+        .collect::<HashSet<_>>();
+    let mut renames_by_source: HashMap<usize, HashMap<String, String>> = HashMap::new();
+    renames_by_source.insert(
+        0,
+        names
+            .iter()
+            .map(|name| (name.clone(), name.clone()))
+            .collect(),
+    );
     if roots.is_empty() && fields.len() == carried {
-        return Ok(Vec::new());
+        return form_actions::scope_actions(
+            clone_context,
+            catalog,
+            outlines,
+            &renames_by_source,
+            Vec::new(),
+        );
     }
 
     // Merge imported AcroForm/DR once per contributing source, preserving primary
@@ -1311,18 +1340,9 @@ fn add_imported_fields(
         }
     }
 
-    let field_name = |document: &Document, id: ObjectId| {
-        let name = document.get_dictionary(id).ok()?.get(b"T").ok()?;
-        lopdf::decode_text_string(deref_local(document, name)?).ok()
-    };
-    let mut names = fields
-        .iter()
-        .filter_map(|field| field_name(&clone_context.target, field.as_reference().ok()?))
-        .collect::<HashSet<_>>();
     // Names are only added, so every suffix below this one stays taken.
     let mut next_suffix: HashMap<String, u64> = HashMap::new();
 
-    let mut renames_by_source: HashMap<usize, HashMap<String, String>> = HashMap::new();
     for (source_index, copy) in roots {
         let font_renames = font_renames_by_source.get(&source_index);
         if let Some(renames) = font_renames.filter(|map| !map.is_empty()) {
@@ -1392,13 +1412,13 @@ fn add_imported_fields(
     for (source_index, fields) in imported_fields {
         let source = clone_context.sources[source_index];
         let catalog = source.catalog()?;
-        let renames = renames_by_source.remove(&source_index).unwrap_or_default();
+        let renames = renames_by_source.entry(source_index).or_default();
         let renamed = renames.iter().any(|(old, new)| old != new);
         let check = renamed || has_document_scripts(source, catalog);
         let mut imported = ImportedForm {
             source,
             input: source_index,
-            renames: &renames,
+            renames,
             renamed,
             disabled: &mut disabled,
         };
@@ -1435,9 +1455,13 @@ fn add_imported_fields(
 
     form.set("Fields", fields);
     catalog.set("AcroForm", form);
-    disabled.sort_unstable();
-    disabled.dedup();
-    Ok(disabled)
+    form_actions::scope_actions(
+        clone_context,
+        catalog,
+        outlines,
+        &renames_by_source,
+        disabled,
+    )
 }
 
 /// Only the primary catalog supplies the combined document's script environment.

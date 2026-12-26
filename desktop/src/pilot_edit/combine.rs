@@ -175,6 +175,9 @@ pub enum Lost {
     Calculation,
     Formatting,
     Validation,
+    Submit,
+    Reset,
+    Button,
 }
 
 /// Shared by Combine and the final Insert step, whose input numbers refer
@@ -190,6 +193,9 @@ pub(super) fn pdf_losses(report: &serde_json::Value) -> impl Iterator<Item = (us
                 "calculation" => Lost::Calculation,
                 "formatting" => Lost::Formatting,
                 "validation" => Lost::Validation,
+                "submit" => Lost::Submit,
+                "reset" => Lost::Reset,
+                "button" => Lost::Button,
                 _ => return None,
             };
             Some((index(&entry["input"])?, lost))

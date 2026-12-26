@@ -706,26 +706,31 @@ fn text_lost_message(pages: &[u32], strings: &Strings) -> String {
 /// The same for documents made of several files: one line for each file that lost something.
 pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String {
     const NAMED: usize = 5;
-    let mut lines: Vec<String> = losses
-        .iter()
-        .take(NAMED)
-        .map(|loss| {
-            let message = match &loss.lost {
-                Lost::Text(pages) => text_lost_message(pages, strings),
-                Lost::Attachments => strings.text("pageOps.attachmentsDamaged").to_owned(),
-                Lost::Calculation => strings.text("pageOps.calculationDisabled").to_owned(),
-                Lost::Formatting => strings.text("pageOps.formattingDisabled").to_owned(),
-                Lost::Validation => strings.text("pageOps.validationDisabled").to_owned(),
-            };
-            if loss.file.is_empty() {
-                message
-            } else {
-                format!("{}: {message}", loss.file)
-            }
-        })
-        .collect();
-    if losses.len() > NAMED {
-        lines.push("…".into());
+    let message = |loss: &FileLoss| match &loss.lost {
+        Lost::Text(pages) => text_lost_message(pages, strings),
+        Lost::Attachments => strings.text("pageOps.attachmentsDamaged").to_owned(),
+        Lost::Calculation => strings.text("pageOps.calculationDisabled").to_owned(),
+        Lost::Formatting => strings.text("pageOps.formattingDisabled").to_owned(),
+        Lost::Validation => strings.text("pageOps.validationDisabled").to_owned(),
+        Lost::Submit => strings.text("pageOps.submitDisabled").to_owned(),
+        Lost::Reset => strings.text("pageOps.resetDisabled").to_owned(),
+        Lost::Button => strings.text("pageOps.buttonDisabled").to_owned(),
+    };
+    // One file can lose several actions. Keep the limit on named files so
+    // a separate reset or submission warning doesn't disappear at line five.
+    let mut lines = Vec::new();
+    for group in losses.chunk_by(|a, b| a.file == b.file && a.lost != b.lost) {
+        if lines.len() == NAMED {
+            lines.push("…".into());
+            break;
+        }
+        let file = &group[0].file;
+        let text = group.iter().map(message).collect::<Vec<_>>().join(" ");
+        lines.push(if file.is_empty() {
+            text
+        } else {
+            format!("{file}: {text}")
+        });
     }
     lines.join("\n")
 }

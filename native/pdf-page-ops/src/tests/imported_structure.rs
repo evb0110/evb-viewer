@@ -480,3 +480,126 @@ fn a_combined_invoice_keeps_its_associated_file_and_its_attachment_as_one_file()
         ("invoice.xml", "invoice.xml", "one"),
     ]));
 }
+
+/// Two fields and a pushbutton. The button can also run an action after its first one.
+fn form_with_button(suffix: &str, action: Dictionary) -> Vec<u8> {
+    let mut pdf = plain_invoice(suffix, SUM);
+    let page = pdf.get_pages()[&1];
+    let fields = pdf.get_dictionary(page).unwrap().get(b"Annots").unwrap().as_array().unwrap();
+    let id = fields[2].as_reference().unwrap();
+    let button = pdf.get_dictionary_mut(id).unwrap();
+    button.set("FT", "Btn");
+    button.set("Ff", 65536);
+    button.set("T", Object::string_literal(format!("Button{suffix}")));
+    button.remove(b"AA");
+    button.remove(b"V");
+    button.set("A", action);
+    let form = pdf.catalog_mut().unwrap().get_mut(b"AcroForm").unwrap().as_dict_mut().unwrap();
+    form.remove(b"CO");
+    saved(pdf)
+}
+
+fn button_actions(first: &[u8], second: &[u8], mut check: impl FnMut(&Document, &[Object], &[Object])) -> Vec<DisabledAction> {
+    let mut out = Vec::new();
+    let report = merge_sources(&[(first, first.len() as u64), (second, second.len() as u64)], &mut out).unwrap();
+    let inserted = insert_browser_pdf_pages(first, second, 0).unwrap().data;
+    for (bytes, primary, other) in [(&out, 1, 2), (&inserted, 2, 1)] {
+        let pdf = Document::load_mem(bytes).unwrap();
+        let widgets = |page| pdf.get_dictionary(pdf.get_pages()[&page]).unwrap().get(b"Annots").unwrap().as_array().unwrap();
+        check(&pdf, widgets(primary), widgets(other));
+    }
+    report.disabled_actions
+}
+
+fn form_button<'a>(pdf: &'a Document, widgets: &[Object]) -> &'a Dictionary {
+    pdf.get_dictionary(widgets[2].as_reference().unwrap()).unwrap()
+}
+
+#[test]
+fn reset_and_submit_are_scoped_even_without_a_name_clash() {
+    let send = dictionary! {"S" => "SubmitForm", "F" => Object::string_literal("https://example.invalid/"), "Flags" => 4};
+    let first = form_with_button("", send.clone());
+    let second = form_with_button("X", dictionary! {
+        "S" => "ResetForm", "Flags" => 1, "Fields" => vec![Object::string_literal("AX")], "Next" => send,
+    });
+    let lost = button_actions(&first, &second, |pdf, host, other| {
+        let a = form_button(pdf, host).get(b"A").unwrap().as_dict().unwrap();
+        let b = form_button(pdf, other).get(b"A").unwrap().as_dict().unwrap();
+        let next = b.get(b"Next").unwrap().as_dict().unwrap();
+        assert_eq!(a.get(b"Fields").unwrap().as_array().unwrap(), host);
+        assert_eq!(b.get(b"Fields").unwrap().as_array().unwrap(), &other[1..]);
+        assert_eq!(b.get(b"Flags").unwrap().as_i64().unwrap(), 0);
+        assert_eq!(next.get(b"Fields").unwrap().as_array().unwrap(), other);
+        assert_eq!(next.get(b"Flags").unwrap().as_i64().unwrap(), 4);
+    });
+    assert!(lost.is_empty());
+}
+
+#[test]
+fn a_second_button_reads_and_resets_its_own_field() {
+    let set = r#"this.getField("A").value=77;"#;
+    let action = dictionary! {"S"=>"JavaScript", "JS"=>Object::string_literal(set),
+        "Next"=>dictionary! {"S"=>"ResetForm", "Fields"=>vec![Object::string_literal("A")]}};
+    let input = form_with_button("", action);
+    let lost = button_actions(&input, &input, |pdf, host, other| {
+        for (fields, expected) in [(host, set), (other, r#"this.getField("A+1").value=77;"#)] {
+            let button = form_button(pdf, fields).get(b"A").unwrap().as_dict().unwrap();
+            assert_eq!(button.get(b"JS").unwrap().as_str().unwrap(), expected.as_bytes());
+            let reset = button.get(b"Next").unwrap().as_dict().unwrap();
+            assert_eq!(reset.get(b"Fields").unwrap().as_array().unwrap(), &fields[..1]);
+        }
+    });
+    assert!(lost.is_empty());
+}
+
+#[test]
+fn an_unsafe_button_is_disabled_without_promoting_its_successor() {
+    let primary = form_with_button("", dictionary! {"S"=>"SubmitForm", "Flags"=>256, "F"=>Object::string_literal("https://example.invalid/")});
+    for (action, kind) in [
+        (dictionary! {"S"=>"SubmitForm", "Fields"=>vec![Object::string_literal("A")], "F"=>Object::string_literal("https://example.invalid/")}, FormAction::Submit),
+        (dictionary! {"S"=>"ResetForm", "Fields"=>vec![Object::string_literal("Missing")]}, FormAction::Reset),
+        (dictionary! {"S"=>"ResetForm", "Fields"=>Vec::<Object>::new()}, FormAction::Reset),
+        (dictionary! {"S"=>"JavaScript", "JS"=>Object::string_literal("this.getField(name).value=0;")}, FormAction::Button),
+    ] {
+        let mut action = action;
+        action.set("Next", dictionary! {"S"=>"ResetForm"});
+        let second = form_with_button("", action);
+        let lost = button_actions(&primary, &second, |pdf, host, other| {
+            assert!(!form_button(pdf, host).has(b"A"));
+            assert!(!form_button(pdf, other).has(b"A"));
+        });
+        assert_eq!(lost, [DisabledAction {input:0, action:FormAction::Submit}, DisabledAction {input:1, action:kind}]);
+    }
+}
+
+#[test]
+fn a_named_group_and_a_direct_reference_select_only_their_own_children() {
+    let bytes = form_with_button("", dictionary! {"S"=>"ResetForm"});
+    let mut pdf = Document::load_mem(&bytes).unwrap();
+    let page = pdf.get_pages()[&1];
+    let fields = pdf.get_dictionary(page).unwrap().get(b"Annots").unwrap().as_array().unwrap().clone();
+    let group = pdf.add_object(dictionary! {"T"=>Object::string_literal("Pair"), "Kids"=>fields[..2].to_vec()});
+    for field in &fields[..2] {
+        pdf.get_dictionary_mut(field.as_reference().unwrap()).unwrap().set("Parent", group);
+    }
+    let first = pdf.add_object(dictionary! {"S"=>"ResetForm", "Fields"=>vec![fields[0].clone()]});
+    let second = dictionary! {"S"=>"ResetForm", "Flags"=>1, "Fields"=>vec![Object::string_literal("Pair.A"),fields[2].clone()]};
+    let next = pdf.add_object(Object::Array(vec![first.into(), second.into()]));
+    let reset = dictionary! {"S"=>"ResetForm", "Fields"=>vec![Object::string_literal("Pair")], "Next"=>next};
+    let action = pdf.add_object(reset);
+    pdf.get_dictionary_mut(fields[2].as_reference().unwrap()).unwrap().set("A",action);
+    pdf.catalog_mut().unwrap().get_mut(b"AcroForm").unwrap().as_dict_mut().unwrap().set("Fields",vec![group.into(),fields[2].clone()]);
+    let bytes = saved(pdf);
+    let lost = button_actions(&bytes,&bytes, |pdf, host, other| {
+        for fields in [host,other] {
+            let a = form_button(pdf,fields).get(b"A").unwrap().as_dict().unwrap();
+            assert_eq!(a.get(b"Fields").unwrap().as_array().unwrap(), &fields[..2]);
+            let next = a.get(b"Next").unwrap().as_array().unwrap();
+            for (i,action) in next.iter().enumerate() {
+                assert_eq!(action.as_dict().unwrap().get(b"Fields").unwrap().as_array().unwrap(), &fields[i..=i]);
+            }
+            assert_eq!(next.len(),2);
+        }
+    });
+    assert!(lost.is_empty());
+}

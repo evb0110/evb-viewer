@@ -76,7 +76,7 @@ export type FileOperation = "textBoxAppearance" | "saveMutations" | "saveMutatio
 
 export type Fingerprint = { bytes: number, sha256: string, };
 
-export type FormAction = "calculation" | "formatting" | "validation";
+export type FormAction = "calculation" | "formatting" | "validation" | "submit" | "reset" | "button";
 
 export type ImageOptions = { names: Array<string>, imagePageWidthPoints?: number, reportSourceText?: boolean, };
 

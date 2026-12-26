@@ -183,6 +183,57 @@ fn disabled_form_actions_name_the_input_in_combine_and_insert() {
     doc.edits.retire(true).unwrap();
 }
 
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn unsafe_form_buttons_are_named_even_on_the_original_document() {
+    use super::combine::{FileLoss, Lost, one_pdf};
+    let mut doc = check_pdf("buttons", |path| {
+        write_pdf(path, vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /P 3 0 R /Rect [20 20 80 40] /T (Button) /A << /S /SubmitForm /F (https://example.invalid/) /Flags 256 >> /AA << /D << /S /ResetForm /Fields [(Missing)] >> /U << /S /JavaScript /JS (this.resetForm();) >> >> >>".into(),
+        ]);
+    });
+    let copy = doc.source.with_file_name("second.pdf");
+    fs::copy(&doc.source, &copy).unwrap();
+    let expected = ["buttons.pdf", "second.pdf"]
+        .into_iter()
+        .flat_map(|file| {
+            [Lost::Submit, Lost::Reset, Lost::Button].map(|lost| FileLoss {
+                file: file.into(),
+                lost,
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        one_pdf(&[doc.source.clone(), copy.clone()]).unwrap().2,
+        expected
+    );
+    let english = crate::shell::catalog::Strings::new(crate::shell::catalog::language("en"));
+    let notice = crate::viewport::losses_in_files(&expected, &english);
+    for file in ["buttons.pdf", "second.pdf"] {
+        let line = notice.lines().find(|line| line.starts_with(file)).unwrap();
+        assert!(
+            line.contains("submission")
+                && line.contains("reset")
+                && line.contains("button actions"),
+            "{line}"
+        );
+    }
+    let op = PageOp::Insert {
+        after: 0,
+        sources: vec![copy],
+    };
+    let ticket = doc
+        .edits
+        .begin_pages(op, &doc.revision, boxes(&doc))
+        .unwrap();
+    let done = doc.edits.finish_pages(ticket.run()).unwrap();
+    assert!(matches!(done, Paged::Done {losses, ..} if losses == expected));
+    doc.edits.retire(true).unwrap();
+}
+
 /// A date that crosses midnight in UTC+4 must round trip as the same instant.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
