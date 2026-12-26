@@ -112,12 +112,13 @@ impl D3D11Session {
             let device_lost = unsafe { graphics.devices.device.GetDeviceRemovedReason() }
                 .map_err(anyhow::Error::from)
                 .and_then(|()| software::check_loss_drill());
+            let asked = graphics.invalidate_devices.swap(false, Ordering::AcqRel);
             if let Err(error) = device_lost {
                 log::error!("DirectX device lost detected: {error:?}");
                 if losses.repeated(std::time::Instant::now()) {
                     driver_failed(&error);
                 }
-            } else if !graphics.invalidate_devices.swap(false, Ordering::Acquire) {
+            } else if !asked {
                 return Ok(());
             }
 
@@ -126,7 +127,15 @@ impl D3D11Session {
             graphics.devices = try_to_recover_from_device_lost(|| {
                 DirectXDevices::new()
                     .context("Failed to recreate new DirectX devices after device lost")
+            })
+            .inspect_err(|_| {
+                // The old device can be healthy, so only the request tells the
+                // next pass to try again.
+                if asked {
+                    graphics.invalidate_devices.store(true, Ordering::Release);
+                }
             })?;
+            losses.replaced();
             log::info!("DirectX devices successfully recreated.");
 
             on_recovered(&graphics);

@@ -156,7 +156,7 @@ impl RenderOnce for TextButton {
         let active = &cx.global::<Settings>().active;
         let (dark, scale) = (active.dark, active.scale());
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = super::contrast::palette(dark);
         let color = |value: u32| -> Hsla { rgba(value).into() };
         let pad = |s: f32| px(s * scale);
         let (bg, fg, border, hover) = match self.kind {
@@ -168,7 +168,7 @@ impl RenderOnce for TextButton {
             ),
             ButtonKind::Danger => (
                 theme.error,
-                color(palette.primary_fg),
+                color(palette.text_inverted),
                 theme.error,
                 theme.error.opacity(0.9),
             ),

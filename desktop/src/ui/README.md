@@ -14,9 +14,10 @@
 - **Interface size:** every text size follows the setting. `ui/mod.rs::sync()` sets the rem to 16 px times the interface scale, so use `ui::scaled(size)` or `text_sm()`; code that already holds the scale multiplies by it. Never write `.text_size(px(tokens::…))` without the scale, and never multiply a rem length by it.
 - **Text buttons:** use `ui::TextButton::new(id, ButtonKind::.., label, on_click)` for a button with visible text; it brings the hover, pressed, focus and disabled looks. A button that still draws itself takes its pressed fill from `ui::pressed(hover, theme)` in `.active(..)` (`desktop/src/ui/button.rs`).
 - **Icon-only controls & tooltips:** every icon-only clickable outside `ui/` must use `ui::IconButton::new(id, icon, label)` (or `IconButton::custom(id, label, content)`), whose required localized `label` provides both its accessible name and tooltip (400 ms delay, hover + keyboard focus + disabled with optional `.disabled_reason(..)`, platform-formatted shortcut via `Action::hint()`). Controls with visible text omit redundant tooltips unless text truncates or adds context (`desktop/src/ui/icon_button.rs`, `desktop/src/ui/tooltip.rs`).
-- **Menus & checked icons:** in-app `ui::Menu` sections must never mix rows with and without icons (`ui::menu::validate_section_icons`). Checked rows keep their leading icon and display `ph:check` on the trailing side (`PopupMenu::check_side(Side::Right)`) while exposing `checked` to accessibility (`desktop/src/ui/menu.rs`).
+- **Menus & checked icons:** in-app `ui::Menu` sections must never mix rows with and without icons (`ui::menu::validate_section_icons`). Checked rows keep their leading icon and display `ph:check` on the trailing side while exposing `checked` to accessibility (`desktop/src/ui/menu.rs`).
 - Use `ui::navigation_cursor` for navigation destinations. Controls and menu rows use the arrow, including over a surface with its own cursor.
 - **Accessibility activation:** every interactive control with `Role::Button`, `Role::ComboBox`, `Role::ListBoxOption`, `Role::RadioButton`, or `Role::Switch` must wire `.on_click(...)` (not `on_mouse_down` alone) so GPUI registers the press/invoke action for AT-SPI, UIA, and macOS AX without double-firing on pointer clicks.
+- **Accessible names:** every control, heading, list and menu has an `aria_label`. `viewport/controls/a11y_tests.rs` opens every screen, menu and dialog and lists what has none; add a new screen there.
 - **Anchored overlays** expose `Entity<W>`, `W::new(cx)`, imperative `open(...)` / `close(...)`, `EventEmitter` events (`MenuChosen`, `MenuClosed`), and a single `*_layer` render function (`desktop/src/ui/menu.rs`).
 - **Resizable edges** between panels use `ui::Sash` (`desktop/src/ui/sash.rs`) for look, catching area, cursor, drag state, Escape restore, double-click reset, and keyboard steps, leaving `ui::Sash::placeholder(axis)` (`Sash::GAP = 1 px`) between panels and removing any duplicate panel border on that seam. Draggable handles on pages and floating frames use `ui::handle` (`desktop/src/ui/handle.rs`) for look, catching size, and resize cursors.
 - **Stateless modal frames** implement `RenderOnce` and are built from caller-owned state each frame (`desktop/src/ui/dialog.rs`).
@@ -31,6 +32,7 @@
 
 ## 4. Theme
 - Feature code reads semantic colours from `crate::shell::theme::Theme::new(dark)` (`desktop/src/shell/theme.rs`).
+- `ui::contrast::palette(dark)` is the only place that picks a palette. A Windows contrast theme replaces light and dark there, so never name `tokens::DARK` or `tokens::LIGHT` in other code.
 - Code inside `ui/` reads `cx.theme()` (`gpui_component::ActiveTheme`), which `ui/mod.rs::sync()` keeps synchronized with `Settings` (light/dark mode, locale, palette, font family, and radii) via `cx.observe_global::<Settings>(sync)`.
 
 ## 5. Strings
@@ -50,6 +52,7 @@
 - Overlays (`ui::Menu`, `ui::Dialog`) save the previously focused `FocusHandle` on open and restore it on dismiss.
 - `ui::Dialog` tracks the caller's focus handle on its surface so focus stays trapped; pass `.keyboard(false)` and `.selected(..)` when the caller routes arrow/Tab/Enter itself (`desktop/src/ui/dialog.rs`).
 - Tooltips suppress themselves while any menu is open (`ui::menu::any_open(cx)` in `desktop/src/ui/tooltip.rs`).
+- **Spoken messages** use `.message(Voice::Status, text)` or `Voice::Alert` (`desktop/src/shell/status.rs`) on the element that only draws the text, never on a box with buttons in it: children inherit the live setting. Counters and progress are `Voice::Quiet`. F8 moves the focus to the toasts, and their countdown waits while it is there.
 
 ## 9. Tests
 - Install `Settings::load(None)` **before** calling `crate::ui::install(cx)` in every `#[gpui::test]` (`desktop/src/ui/menu.rs::tests::setup`).

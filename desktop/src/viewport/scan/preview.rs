@@ -1,17 +1,18 @@
 //! Scan cleanup preview stage: header bar, zone editor controls, matched-size banner,
 //! single-stage Cleaned/Original canvas, zoom/pan, detail tiles, and loading/error states.
 
-use super::super::Viewer;
+use super::super::{Viewer, paint_paper};
 use super::{
     Area, DetailKey, DetailTile, Key, PreviewViewMode, RawKey, Rendered, ScanPreview, Shown,
     ZoneDragMode, ZoneKind, ZoneToolMode,
     controls::{half_key, short_mode_key},
     overlays::{
-        BoxOverlay, CutterLine, OverlayColors, ZoneOverlay, paint_cleaned_overlays,
-        paint_content_box, paint_original_overlays, paint_paper_backdrop, paint_paper_border,
-        paint_spread_cutter, projected_cleaned_content, zone_drag_area, zone_layer_key,
+        BoxOverlay, CutterLine, CutterState, OverlayColors, Stage, ZoneOverlay,
+        paint_cleaned_overlays, paint_original_overlays, paint_spread_cutter, zone_drag_area,
+        zone_layer_key,
     },
 };
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     jobs::{self, Stop},
     layout::{self, AxisRange, Slack},
@@ -20,7 +21,10 @@ use crate::{
         findings, job,
         settings::{Half, Options, OutputMode, PageOverride, PictureZoneLayer, ReadingOrder},
     },
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        theme::{KeyboardControl as _, Theme},
+    },
     ui::{
         Badge, BadgeSize, BadgeTone, BadgeVariant, IconButton, ProgressBar, ProgressBarVariant,
         SegmentOption, SegmentedControl, TooltipExt as _, tokens,
@@ -39,9 +43,6 @@ pub(super) const NARROW_PREVIEW_HEIGHT: f32 = 256.;
 pub(super) const SETTLE: Duration = Duration::from_millis(200);
 /// Zoomed high-DPI detail tile debounce over the retained base preview (PR-S12).
 pub(super) const DETAIL_SETTLE: Duration = Duration::from_millis(250);
-/// Bounded preview cache capacities (PR-S13).
-pub(super) const RAW_CACHE_LIMIT: usize = 32;
-pub(super) const PREVIEW_CACHE_LIMIT: usize = 24;
 /// Preview zoom bounds shared with the main reader (`layout::ZOOM_MIN`..=`layout::ZOOM_MAX`).
 pub(super) const PREVIEW_ZOOM_MIN: f32 = crate::layout::ZOOM_MIN as f32;
 pub(super) const PREVIEW_ZOOM_FIT: f32 = 1.0;
@@ -380,26 +381,56 @@ pub(super) fn image_of(mut rgba: image::RgbaImage, rotation: u16) -> Arc<RenderI
     Arc::new(RenderImage::new([image::Frame::new(rgba)]))
 }
 
+/// `image` turned clockwise; an unturned page is the same picture, not a copy.
+fn turned_image(image: &Arc<RenderImage>, rotation: u16) -> Arc<RenderImage> {
+    let size = image.size(0);
+    let Some(pixels) = image.as_bytes(0).and_then(|bytes| {
+        image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(
+            size.width.0 as u32,
+            size.height.0 as u32,
+            bytes,
+        )
+    }) else {
+        return image.clone();
+    };
+    let turned = match rotation {
+        90 => image::imageops::rotate90(&pixels),
+        180 => image::imageops::rotate180(&pixels),
+        270 => image::imageops::rotate270(&pixels),
+        _ => return image.clone(),
+    };
+    Arc::new(RenderImage::new([image::Frame::new(turned)]))
+}
+
+pub(super) fn image_bytes(image: &RenderImage) -> u64 {
+    image.as_bytes(0).map_or(0, |bytes| bytes.len() as u64)
+}
+
 impl Rendered {
     pub(super) fn from_parts(
         key: Key,
-        original: &image::RgbaImage,
+        original: &Arc<RenderImage>,
         page_metadata: &Value,
         outputs: Vec<job::PreviewOutput>,
         detected: bool,
     ) -> Self {
         let rotation = page_metadata["rotationDegrees"].as_u64().unwrap_or(0) as u16 % 360;
-        let turned = if rotation % 180 == 90 {
-            (original.height(), original.width())
-        } else {
-            (original.width(), original.height())
-        };
+        let original = turned_image(original, rotation);
+        let size = original.size(0);
+        let turned = (size.width.0 as u32, size.height.0 as u32);
         let old_options =
             serde_json::from_str::<crate::scan::settings::Options>(&key.settings).ok();
         let old_margins = old_options
             .as_ref()
             .map(|o| o.page(key.page).margins_mm.unwrap_or(o.margins_mm));
         let old_matched = old_options.as_ref().is_some_and(|o| o.match_page_size);
+        let layout = old_options
+            .as_ref()
+            .map(|o| {
+                let page = o.page(key.page);
+                (o.layout_mode, page.layout_override, page.manual_split)
+            })
+            .unwrap_or_default();
         let outputs = outputs
             .into_iter()
             .filter_map(|output| {
@@ -438,11 +469,15 @@ impl Rendered {
             .collect();
         Self {
             key,
-            original: image_of(original.clone(), rotation),
+            original,
             turned,
             rotation,
             outputs,
             detected,
+            layout_known: detected
+                || layout != Default::default()
+                || job::layout_proven(page_metadata),
+            layout,
         }
     }
 }
@@ -625,11 +660,48 @@ pub(super) fn detail_tile_geometry(
 }
 
 impl Viewer {
+    /// Whether the stage shows the source page: chosen, held for comparison, or all there is.
+    pub(super) fn scan_showing_original(&self, options: &Options) -> bool {
+        if let Some(drag) = &self.scan.cutter_drag {
+            return drag.original;
+        }
+        self.scan.drag.is_some()
+            || self.scan.zone_drag.is_some()
+            || options.preserve_original_quality
+            || self.scan.compare_original_held
+            || self.scan.preview_view_mode == PreviewViewMode::Original
+    }
+
     /// The shown preview when it is of the page and document generation the workspace shows.
     pub(super) fn scan_current_preview(&self, cx: &gpui::App) -> Option<&Rendered> {
         let generation = self.shared().map(|shared| shared.read(cx).generation);
         self.scan.shown_rendered().map(Arc::as_ref).filter(|shown| {
             shown.key.page == self.scan.page && Some(shown.key.generation) == generation
+        })
+    }
+
+    /// Whether only the rest of the document can tell how the shown page is cut, and that is still
+    /// being found out. Its preview is then no result, and nothing on it can be edited yet.
+    pub(super) fn scan_awaits_detection(&self, cx: &gpui::App) -> bool {
+        let Some(shown) = self
+            .scan_current_preview(cx)
+            .filter(|shown| !shown.layout_known)
+        else {
+            return false;
+        };
+        self.shared().is_some_and(|shared| {
+            let document = shared.read(cx);
+            let (scan, generation) = (&document.scan, document.generation);
+            if scan.options.page(shown.key.page).excluded {
+                false
+            } else if scan.current(generation).is_some() {
+                // The records are here and the preview made from them is on its way.
+                self.scan
+                    .shown_error(shown.key.page, Some(generation))
+                    .is_none()
+            } else {
+                scan.ended(generation).is_none()
+            }
         })
     }
 
@@ -713,6 +785,8 @@ impl Viewer {
     pub(super) fn scan_review_size_page(&mut self, page: u32, cx: &mut Context<Self>) {
         self.scan_select_page(page, gpui::Modifiers::default(), cx);
         self.scan.settings_tab = super::SettingsTab::Page;
+        // The size it is about comes from a setting in there.
+        self.scan.advanced_open = true;
         if !self.scan_rail_displayed(cx).1.is_empty() {
             self.scan.rail.needs_review_only = true;
             self.scan.rail.followed_page = 0;
@@ -805,6 +879,26 @@ impl Viewer {
             self.scan.pan = next;
             cx.notify();
         }
+    }
+
+    /// Pans the least that shows all of `area`, or fills the stage with it when it is larger.
+    pub(super) fn scan_pan_into_view(&mut self, area: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let (fitted, stage) = self.scan_fitted();
+        let shift = |start: Pixels, end: Pixels, length: Pixels| {
+            let (start, end) = (f32::from(start), f32::from(end));
+            0f32.clamp(start.min(end), start.max(end)) / f32::from(length).max(1.0)
+        };
+        let dx = shift(
+            stage.left() - area.left(),
+            stage.right() - area.right(),
+            fitted.size.width,
+        );
+        let dy = shift(
+            stage.top() - area.top(),
+            stage.bottom() - area.bottom(),
+            fitted.size.height,
+        );
+        self.scan_pan_to((self.scan.pan.0 + dx, self.scan.pan.1 + dy), cx);
     }
 
     fn scan_toggle_zoom(&mut self, cx: &mut Context<Self>) {
@@ -950,7 +1044,7 @@ impl Viewer {
                     };
                     let raw = match cached_raw {
                         Some(raw) => raw,
-                        None => Arc::new(job::preview_raw(&supervisor, owner, &request, &run)?),
+                        None => image_of(job::preview_raw(&supervisor, owner, &request, &run)?, 0),
                     };
                     let cleaned = job::preview_cleaned(&supervisor, owner, &request, &run)?;
                     drop(lease);
@@ -962,11 +1056,12 @@ impl Viewer {
                 let page = key.page;
                 match rendered {
                     Ok((raw, cleaned)) => {
-                        let edition_changed = viewer.scan.raw_cache.entries.iter().any(|(k, _)| {
-                            k.generation == generation
-                                && (k.input != raw_key.input
-                                    || k.file_revision != raw_key.file_revision)
-                        });
+                        let edition_changed =
+                            viewer.scan.raw_cache.entries.iter().any(|(k, ..)| {
+                                k.generation == generation
+                                    && (k.input != raw_key.input
+                                        || k.file_revision != raw_key.file_revision)
+                            });
                         if edition_changed {
                             viewer.scan.raw_cache.retain(|k| {
                                 k.generation == generation
@@ -978,7 +1073,14 @@ impl Viewer {
                                 .preview_cache
                                 .retain(|k| k.generation != generation);
                         }
-                        viewer.scan.raw_cache.insert(raw_key, raw.clone());
+                        // Originals and finished previews each get half of what
+                        // this host may spend on page tiles in main memory.
+                        let limit = viewer.ledger.policy().cpu_bytes / 2;
+                        let raw_bytes = image_bytes(&raw);
+                        viewer
+                            .scan
+                            .raw_cache
+                            .insert(raw_key, raw.clone(), raw_bytes, limit);
                         if let Some(size_review) = cleaned.matched_size_review {
                             shared_map.update(cx, |document, cx| {
                                 if document.scan.record_matched_size_review(
@@ -1004,12 +1106,17 @@ impl Viewer {
                             "reusedRaw": reused_raw}));
                         let built = Arc::new(Rendered::from_parts(
                             key.clone(),
-                            raw.as_ref(),
+                            &raw,
                             &cleaned.page_metadata,
                             cleaned.outputs,
                             cleaned.detected,
                         ));
-                        viewer.scan.preview_cache.insert(key.clone(), built.clone());
+                        viewer.scan.preview_cache.insert(
+                            key.clone(),
+                            built.clone(),
+                            built.bytes(),
+                            limit,
+                        );
                         viewer.scan.clear_detail();
                         Some(ScanPreview {
                             rendered: Some(built),
@@ -1169,7 +1276,7 @@ impl Viewer {
         let dark = active.dark;
         let scale = active.scale();
         let strings = active.strings.clone();
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let field_border: Hsla = rgba(palette.field_border).into();
         let entity = cx.entity();
         let page = self.scan.page;
@@ -1196,7 +1303,7 @@ impl Viewer {
             strings.text("scanCleanup.preview.page"),
             &[("page", page.to_string()), ("total", total.to_string())],
         );
-        let effective_view_mode = if self.scan.compare_original_held {
+        let effective_view_mode = if self.scan_showing_original(options) {
             PreviewViewMode::Original
         } else {
             self.scan.preview_view_mode
@@ -1212,6 +1319,7 @@ impl Viewer {
             .child(page_readout);
 
         let zone_entity = entity.clone();
+        let wait = self.scan_geometry_wait(cx);
         let zone_toggle = IconButton::new(
             "scan-preview-zone-toggle",
             "ph:bounding-box",
@@ -1221,7 +1329,8 @@ impl Viewer {
         .pressed(self.scan.zone_editing)
         .size(px(control_h))
         .icon_size(px(icon_sm))
-        .disabled(options.preserve_original_quality || running)
+        .disabled(options.preserve_original_quality || running || wait.is_some())
+        .disabled_reason(wait.unwrap_or_default())
         .on_click(move |_, _, cx| {
             zone_entity.update(cx, |viewer, cx| {
                 viewer.scan.zone_editing = !viewer.scan.zone_editing;
@@ -1270,7 +1379,7 @@ impl Viewer {
                         .size(px(inner_h))
                         .icon_size(px(icon_sm))
                         .round_sides(true, false)
-                        .disabled(!can_zoom_out || running)
+                        .disabled(!can_zoom_out)
                         .on_click(move |_, _, cx| {
                             zoom_out_entity.update(cx, |viewer, cx| {
                                 viewer.scan_set_zoom(step_preview_zoom(viewer.scan.zoom, -1), cx);
@@ -1295,19 +1404,17 @@ impl Viewer {
                     .border_r_1()
                     .border_color(theme.border)
                     .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                    .text_color(if running { theme.muted } else { theme.text })
+                    .text_color(theme.text)
                     .whitespace_nowrap()
                     .app_tooltip(toggle_zoom_label, "")
-                    .when(!running, |el| {
-                        el.hover(move |s| s.bg(theme_copy.hover))
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.prevent_default();
-                            })
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                viewer.scan_toggle_zoom(cx);
-                            }))
+                    .keyboard_control(theme_copy)
+                    .hover(move |s| s.bg(theme_copy.hover))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.prevent_default();
                     })
-                    .when(running, |el| el.opacity(tokens::OPACITY_DISABLED))
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        viewer.scan_toggle_zoom(cx);
+                    }))
                     .child(zoom_label),
             )
             .child(
@@ -1323,7 +1430,7 @@ impl Viewer {
                         .size(px(inner_h))
                         .icon_size(px(icon_sm))
                         .round_sides(false, true)
-                        .disabled(!can_zoom_in || running)
+                        .disabled(!can_zoom_in)
                         .on_click(move |_, _, cx| {
                             zoom_in_entity.update(cx, |viewer, cx| {
                                 viewer.scan_set_zoom(step_preview_zoom(viewer.scan.zoom, 1), cx);
@@ -1376,9 +1483,9 @@ impl Viewer {
                             ],
                             effective_view_mode,
                         )
-                        .disabled(running)
                         .on_change(move |mode, _, cx| {
                             mode_entity.update(cx, |viewer, cx| {
+                                viewer.scan_cancel_drag();
                                 viewer.scan.preview_view_mode = mode;
                                 viewer.scan.crop_focus = None;
                                 if mode == PreviewViewMode::Original {
@@ -1431,7 +1538,7 @@ impl Viewer {
         let dark = active.dark;
         let scale = active.scale();
         let strings = active.strings.clone();
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let field_border: Hsla = rgba(palette.field_border).into();
         let entity = cx.entity();
         let theme_copy = *theme;
@@ -1442,7 +1549,8 @@ impl Viewer {
             ZoneToolMode::Fill => ZoneToolMode::Fill,
             ZoneToolMode::Picture | ZoneToolMode::Off => ZoneToolMode::Picture,
         };
-        let selected_picture_layer = match self.scan.selected_zone {
+        let selected = self.scan_selected_zone(cx);
+        let selected_picture_layer = match selected {
             Some((ZoneKind::Picture, idx)) => own.manual_zones.picture.get(idx).map(|z| z.layer),
             _ => None,
         };
@@ -1510,14 +1618,17 @@ impl Viewer {
                     .cursor_default()
                     .app_tooltip(layer_label, "")
                     .when(!running, |el| {
-                        el.hover(move |s| s.bg(theme_copy.hover))
+                        el.keyboard_control(theme_copy)
+                            .hover(move |s| s.bg(theme_copy.hover))
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
                             .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                                 let next = next_picture_layer(active_layer);
                                 viewer.scan.zone_layer = next;
-                                if let Some((ZoneKind::Picture, idx)) = viewer.scan.selected_zone {
+                                if let Some((ZoneKind::Picture, idx)) =
+                                    viewer.scan_selected_zone(cx)
+                                {
                                     let current_page = viewer.scan.page;
                                     viewer.scan_edit(
                                         |o| {
@@ -1531,6 +1642,7 @@ impl Viewer {
                                         },
                                         cx,
                                     );
+                                    viewer.scan_select_zone(ZoneKind::Picture, idx, cx);
                                 }
                                 cx.notify();
                             }))
@@ -1552,7 +1664,7 @@ impl Viewer {
             .flex_none()
             .items_center()
             .gap(px(tokens::SPACE_SM * scale));
-        if self.scan.selected_zone.is_some() {
+        if selected.is_some() {
             let del_entity = entity.clone();
             right_controls = right_controls.child(
                 IconButton::new(
@@ -1565,29 +1677,7 @@ impl Viewer {
                 .icon_color(theme.error)
                 .disabled(running)
                 .on_click(move |_, _, cx| {
-                    del_entity.update(cx, |viewer, cx| {
-                        if let Some(sel) = viewer.scan.selected_zone.take() {
-                            let current_page = viewer.scan.page;
-                            viewer.scan_edit(
-                                |o| {
-                                    o.edit_page(current_page, |p| match sel {
-                                        (ZoneKind::Picture, idx)
-                                            if idx < p.manual_zones.picture.len() =>
-                                        {
-                                            p.manual_zones.picture.remove(idx);
-                                        }
-                                        (ZoneKind::Fill, idx)
-                                            if idx < p.manual_zones.fill.len() =>
-                                        {
-                                            p.manual_zones.fill.remove(idx);
-                                        }
-                                        _ => {}
-                                    })
-                                },
-                                cx,
-                            );
-                        }
-                    });
+                    del_entity.update(cx, |viewer, cx| viewer.scan_delete_zone(cx));
                 }),
             );
         }
@@ -1658,7 +1748,8 @@ impl Viewer {
                             .whitespace_nowrap()
                             .cursor_default()
                             .when(!running, |el| {
-                                el.hover(move |s| s.bg(theme_copy.hover))
+                                el.keyboard_control(theme_copy)
+                                    .hover(move |s| s.bg(theme_copy.hover))
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
                                     })
@@ -1724,7 +1815,7 @@ impl Viewer {
         let dark = active.dark;
         let scale = active.scale();
         let strings = &active.strings;
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let amber: Hsla = rgba(palette.warning).into();
         let field_border: Hsla = rgba(palette.field_border).into();
         let (message, action_label) = findings::size_review_jump_text(&jump, strings);
@@ -1733,7 +1824,6 @@ impl Viewer {
 
         div()
             .id("scan-size-review-banner")
-            .role(Role::Status)
             .absolute()
             .top_0()
             .left_0()
@@ -1764,7 +1854,15 @@ impl Viewer {
                     .flex_none()
                     .text_color(amber),
             )
-            .child(div().flex_1().min_w_0().whitespace_normal().child(message))
+            .child(
+                div()
+                    .id("scan-size-review-message")
+                    .message(Voice::Status, message.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .child(message),
+            )
             .child(
                 div()
                     .id("scan-size-review-action")
@@ -1783,7 +1881,8 @@ impl Viewer {
                     .whitespace_nowrap()
                     .cursor_default()
                     .when(!running, |el| {
-                        el.hover(move |s| s.bg(theme_copy.hover))
+                        el.keyboard_control(theme_copy)
+                            .hover(move |s| s.bg(theme_copy.hover))
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
@@ -1797,6 +1896,85 @@ impl Viewer {
             .into_any_element()
     }
 
+    /// The source page while detection still has to find out how it is cut: faded, with a word
+    /// about it, so it does not pass for a cleaned page.
+    fn scan_detecting_stage(
+        &self,
+        theme: &Theme,
+        shown: &Rendered,
+        text: String,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let entity = cx.entity();
+        let image = shown.original.clone();
+        let (width, height) = (shown.turned.0 as f32, shown.turned.1 as f32);
+        let (zoom, pan, veil) = (self.scan.zoom, self.scan.pan, theme.page.opacity(0.6));
+        div()
+            .id("scan-detecting")
+            .debug_selector(|| "scan-detecting".into())
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .size_full()
+            .overflow_hidden()
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        let unzoomed = fit(bounds, width, height);
+                        let scale_factor = window.scale_factor();
+                        entity.update(cx, |viewer, _| {
+                            let ui = &mut viewer.scan.preview_ui;
+                            ui.stage_bounds = Some(bounds);
+                            ui.fitted = Some(unzoomed);
+                            ui.stage_scale_factor = scale_factor;
+                            ui.cleaned_cutter = None;
+                            viewer.scan.output_bounds.clear();
+                        });
+                        zoomed_bounds(unzoomed, zoom, pan)
+                    },
+                    move |_, fitted, window, _| {
+                        paint_paper(window, fitted, zoom);
+                        let _ =
+                            window.paint_image(fitted, fitted, Default::default(), image, 0, false);
+                        window.paint_quad(gpui::fill(fitted, veil));
+                    },
+                )
+                .size_full(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("scan-detecting-message")
+                            .message(Voice::Status, text.clone())
+                            .flex()
+                            .items_center()
+                            .gap(px(tokens::SPACE_5XL * scale))
+                            .px(px(tokens::SPACE_9XL * scale))
+                            .py(px(tokens::SPACE_5XL * scale))
+                            .rounded(px(tokens::RADIUS_MD))
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.chrome)
+                            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                            .text_color(theme.text)
+                            .child(crate::ui::motion::icon(
+                                "ph:circle-notch",
+                                px(tokens::ICON_SIZE_XS * scale),
+                                theme.primary,
+                            ))
+                            .child(text),
+                    ),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn scan_preview(
         &self,
         theme: &Theme,
@@ -1806,10 +1984,9 @@ impl Viewer {
     ) -> AnyElement {
         let entity = cx.entity();
         let active = &cx.global::<Settings>().active;
-        let dark = active.dark;
         let scale = active.scale();
         let strings = active.strings.clone();
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(active.dark);
         let amber: Hsla = rgba(palette.warning).into();
         let field_border: Hsla = rgba(palette.field_border).into();
         let page = self.scan.page;
@@ -1824,15 +2001,13 @@ impl Viewer {
         let shown_matches_page = current.is_some();
         let options = self.scan_options(cx);
         let own = options.page(page);
-        let running = self.shared().is_some_and(|shared| {
-            let doc = shared.read(cx);
-            doc.scan.run.is_some() || doc.scan.has_queued_run()
-        });
+        let running = self.scan_run_in_progress(cx);
+        let wait = self.scan_geometry_wait(cx);
+        // The view stays the reader's while the tools on the picture wait.
+        let held = running || wait.is_some();
         let waiting_shown = self.scan.preview.waiting_shown();
         let current_error = self.scan.shown_error(page, generation);
-        let showing_original = options.preserve_original_quality
-            || self.scan.compare_original_held
-            || self.scan.preview_view_mode == PreviewViewMode::Original;
+        let showing_original = self.scan_showing_original(&options);
         let can_pan = self.scan.zoom > PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON;
         let is_panning = self.scan.preview_ui.pan_drag.is_some();
         let overlay_colors = OverlayColors {
@@ -1842,12 +2017,16 @@ impl Viewer {
             chrome: theme.chrome,
             page: theme.page,
         };
-        let border_color = theme.border;
         let theme_copy = *theme;
+        let awaits_detection = self.scan_awaits_detection(cx);
+        let detecting_text = fill(
+            strings.text("scanCleanup.pages.detectionPending"),
+            &[("page", page.to_string())],
+        );
 
         let header = self.scan_preview_header(theme, &options, running, cx);
         let zone_bar = (self.scan.zone_editing && !options.preserve_original_quality)
-            .then(|| self.scan_zone_editor_bar(theme, &options, &own, running, cx));
+            .then(|| self.scan_zone_editor_bar(theme, &options, &own, held, cx));
         let (reserve_size_banner, size_banner_jump) =
             self.scan_size_review_banner_jump(&options, cx);
         let size_banner =
@@ -1877,7 +2056,7 @@ impl Viewer {
             let main_canvas: AnyElement = if let Some(msg) = empty_message {
                 div()
                     .id("scan-cleaned-empty")
-                    .role(Role::Status)
+                    .message(Voice::Status, msg.clone())
                     .flex()
                     .flex_1()
                     .items_center()
@@ -1887,6 +2066,8 @@ impl Viewer {
                     .text_color(theme.muted)
                     .child(msg)
                     .into_any_element()
+            } else if awaits_detection && !showing_original {
+                self.scan_detecting_stage(theme, shown, detecting_text.clone(), scale, cx)
             } else if showing_original {
                 let original_label = fill(
                     strings.text("scanCleanup.preview.originalAlt"),
@@ -1907,24 +2088,25 @@ impl Viewer {
                             area: self.scan_box(shown, output, &own)?,
                             manual,
                             dragging,
-                            focused: crop_focus == Some(output.half),
+                            focused: crop_focus == Some(output.half)
+                                || self.scan_box_handle_focused(output.half, window),
                         })
                     })
                     .collect();
-                let current_record = self.shared().and_then(|shared| {
-                    let doc = shared.read(cx);
-                    doc.scan
-                        .current(doc.generation)
-                        .and_then(|r| r.page(page))
-                        .cloned()
-                });
-                let rotation_matches = self.scan_rotation_matches(&own, cx);
-                let cutter_paint = rotation_matches
+                let current_record = self.scan_page_record(cx);
+                let rotation_matches = self.scan_geometry_matches(&own, cx);
+                let cutter_paint = (rotation_matches && !awaits_detection)
                     .then(|| {
+                        let state = CutterState {
+                            dragging: self.scan.cutter_drag.as_ref().is_some_and(|d| d.moved),
+                            focused: self.scan_cutter_handle_focused(window),
+                            quiet: false,
+                        };
                         self.scan_cutter_x(Some(shown), &own, current_record.as_ref())
-                            .map(|x| (x, self.scan.cutter_drag.as_ref().is_some_and(|d| d.moved)))
+                            .map(|x| (x, state))
                     })
                     .flatten();
+                let selected = self.scan_selected_zone(cx);
                 let live_zone_area = |kind: ZoneKind, idx: usize, fallback: Area| {
                     self.scan
                         .zone_drag
@@ -1960,7 +2142,7 @@ impl Viewer {
                                 ),
                                 kind: ZoneKind::Picture,
                                 is_eraser: zone.layer != PictureZoneLayer::Painter2,
-                                selected: self.scan.selected_zone == Some((ZoneKind::Picture, idx)),
+                                selected: selected == Some((ZoneKind::Picture, idx)),
                                 draft: false,
                             });
                         }
@@ -1983,7 +2165,7 @@ impl Viewer {
                                 ),
                                 kind: ZoneKind::Fill,
                                 is_eraser: false,
-                                selected: self.scan.selected_zone == Some((ZoneKind::Fill, idx)),
+                                selected: selected == Some((ZoneKind::Fill, idx)),
                                 draft: false,
                             });
                         }
@@ -2006,6 +2188,7 @@ impl Viewer {
                 }
                 let show_original_boxes = shown_matches_page
                     && rotation_matches
+                    && !awaits_detection
                     && self.scan_original_boxes_shown(&options);
                 let (original_image, (orig_w, orig_h)) = (shown.original.clone(), shown.turned);
                 let zoom = self.scan.zoom;
@@ -2015,59 +2198,78 @@ impl Viewer {
                 div()
                     .id("scan-original")
                     .debug_selector(|| "scan-original".into())
-                    .role(Role::Image)
-                    .aria_label(SharedString::from(original_label))
+                    .relative()
+                    .when_some(wait.clone(), |el, wait| el.app_tooltip(wait, ""))
                     .flex_1()
                     .min_w_0()
                     .size_full()
                     .overflow_hidden()
                     .when(is_panning, |el| el.cursor_grabbing())
-                    .when(!is_panning && can_pan && !self.scan.zone_editing, |el| {
-                        el.cursor_grab()
-                    })
-                    .when(self.scan.zone_editing && !is_panning, |el| {
+                    .when(
+                        !is_panning && can_pan && (held || !self.scan.zone_editing),
+                        |el| el.cursor_grab(),
+                    )
+                    .when(self.scan.zone_editing && !held && !is_panning, |el| {
                         el.cursor(gpui::CursorStyle::Crosshair)
                     })
                     .child(
-                        canvas(
-                            move |bounds, window, cx| {
-                                let unzoomed = fit(bounds, orig_w as f32, orig_h as f32);
-                                let fitted = zoomed_bounds(unzoomed, zoom, pan);
-                                let scale_factor = window.scale_factor();
-                                entity_orig.update(cx, |viewer, cx| {
-                                    viewer.scan.preview_ui.stage_bounds = Some(bounds);
-                                    viewer.scan.preview_ui.fitted = Some(unzoomed);
-                                    viewer.scan_painted(Some(fitted), scale_factor, cx);
-                                });
-                                let over =
-                                    window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
-                                (fitted, original_image, over)
-                            },
-                            move |_, (fitted, image, over), window, cx| {
-                                paint_paper_backdrop(window, fitted, dark);
-                                let _ = window.paint_image(
-                                    fitted,
-                                    fitted,
-                                    Default::default(),
-                                    image,
-                                    0,
-                                    false,
-                                );
-                                paint_paper_border(window, fitted, border_color);
-                                paint_original_overlays(
-                                    window,
-                                    cx,
-                                    &over,
-                                    fitted,
-                                    show_original_boxes.then_some(&boxes[..]),
-                                    cutter_paint,
-                                    &zones_paint,
-                                    overlay_colors,
-                                );
-                            },
-                        )
-                        .size_full(),
+                        div()
+                            .id("scan-original-image")
+                            .role(Role::Image)
+                            .aria_label(SharedString::from(original_label))
+                            .size_full()
+                            .child(
+                                canvas(
+                                    move |bounds, window, cx| {
+                                        let unzoomed = fit(bounds, orig_w as f32, orig_h as f32);
+                                        let fitted = zoomed_bounds(unzoomed, zoom, pan);
+                                        let scale_factor = window.scale_factor();
+                                        entity_orig.update(cx, |viewer, cx| {
+                                            viewer.scan.preview_ui.stage_bounds = Some(bounds);
+                                            viewer.scan.preview_ui.fitted = Some(unzoomed);
+                                            viewer.scan_painted(Some(fitted), scale_factor, cx);
+                                        });
+                                        let over = window
+                                            .insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+                                        let over = Stage { hitbox: over, held };
+                                        (fitted, original_image, over)
+                                    },
+                                    move |_, (fitted, image, over), window, cx| {
+                                        paint_paper(window, fitted, zoom);
+                                        let _ = window.paint_image(
+                                            fitted,
+                                            fitted,
+                                            Default::default(),
+                                            image,
+                                            0,
+                                            false,
+                                        );
+                                        paint_original_overlays(
+                                            window,
+                                            cx,
+                                            &over,
+                                            fitted,
+                                            show_original_boxes.then_some(&boxes[..]),
+                                            cutter_paint,
+                                            &zones_paint,
+                                            overlay_colors,
+                                        );
+                                    },
+                                )
+                                .size_full(),
+                            ),
                     )
+                    .child(self.scan_handle_layer(
+                        theme_copy,
+                        move |bounds| {
+                            vec![zoomed_bounds(
+                                fit(bounds, orig_w as f32, orig_h as f32),
+                                zoom,
+                                pan,
+                            )]
+                        },
+                        cx,
+                    ))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
@@ -2109,12 +2311,10 @@ impl Viewer {
                 struct CleanedOutputPaint {
                     image: Arc<RenderImage>,
                     canvas_content: Area,
-                    crop_outline_content: Area,
                     margin_guide: Option<(Area, Area)>,
                     fold_clip: (f64, f64),
                     detail_tile: Option<(Area, Arc<RenderImage>)>,
                     show_placement_anchors: bool,
-                    crop_focused: bool,
                     active_alignment: crate::scan::settings::Alignment,
                 }
 
@@ -2155,16 +2355,12 @@ impl Viewer {
                     output_halves.push(half);
                     let half_label = strings.text(half_key(half)).to_owned();
                     labels.push(format!(
-                        "{} · {} · {}",
+                        "{} · {}",
                         fill(
                             strings.text("scanCleanup.preview.cleanedAlt"),
-                            &[("page", page.to_string()), ("half", half_label.clone())],
+                            &[("page", page.to_string()), ("half", half_label)],
                         ),
                         strings.text(short_mode_key(output.mode)),
-                        fill(
-                            strings.text("scanCleanup.preview.placement"),
-                            &[("half", half_label)],
-                        ),
                     ));
                     let drag_moved_this_half = self
                         .scan
@@ -2172,7 +2368,7 @@ impl Viewer {
                         .as_ref()
                         .is_some_and(|d| d.half == half && d.moved);
                     let show_placement_anchors =
-                        drag_moved_this_half || self.scan.active_placement == Some(half);
+                        drag_moved_this_half || (self.scan.active_placement == Some(half) && !held);
                     let active_alignment = self
                         .scan
                         .placement_drag
@@ -2189,39 +2385,32 @@ impl Viewer {
                         .and_then(|(_, tiles)| tiles.as_ref())
                         .and_then(|tiles| tiles.iter().find(|t| t.half == half))
                         .map(|t| (t.region, t.image.clone()));
-                    let dragging_crop_this_half =
-                        self.scan.drag.as_ref().is_some_and(|d| d.half == half);
                     paint_outputs.push(CleanedOutputPaint {
                         image: output.image.clone(),
                         canvas_content: output.canvas_content,
-                        crop_outline_content: projected_cleaned_content(
-                            output,
-                            self.scan.drag.as_ref(),
-                        ),
                         fold_clip: output.fold_clip,
                         margin_guide: output.margin_geometry.map(|m| {
                             m.guide(output.canvas_content, output.fold_clip, resolved, fresh)
                         }),
                         detail_tile,
-                        show_placement_anchors: show_placement_anchors && !dragging_crop_this_half,
-                        crop_focused: (crop_focus == Some(half) && self.scan_focused(window))
-                            || dragging_crop_this_half,
+                        show_placement_anchors,
                         active_alignment,
                     });
                 }
 
                 let cleaned_label = labels.join(" / ");
-                let show_content_boxes = shown_matches_page
-                    && self.scan_rotation_matches(&own, cx)
+                let margin_guide = shown_matches_page
+                    && self.scan_geometry_matches(&own, cx)
                     && options.crop
                     && !options.preserve_original_quality
-                    && !self.scan.zone_editing;
-                let (show_content_boxes, margin_guide) = super::overlays::cleaned_overlay_flags(
-                    show_content_boxes,
-                    self.scan.drag.is_none()
-                        && (self.scan.margin_boundary_visible || margin_focused),
-                );
+                    && !self.scan.zone_editing
+                    && (self.scan.margin_boundary_visible || margin_focused);
                 let cutter_dragging = self.scan.cutter_drag.as_ref().is_some_and(|d| d.moved);
+                let cutter_state = CutterState {
+                    dragging: cutter_dragging,
+                    focused: self.scan_cutter_handle_focused(window),
+                    quiet: true,
+                };
                 let cutter_sign =
                     if options.reading_order == ReadingOrder::Rtl && shown.outputs.len() > 1 {
                         -1.0_f32
@@ -2237,12 +2426,13 @@ impl Viewer {
                 let zoom = self.scan.zoom;
                 let pan = self.scan.pan;
                 let entity_clean = entity.clone();
+                let handle_sizes = canvas_sizes.clone();
 
                 div()
                     .id("scan-cleaned")
                     .debug_selector(|| "scan-cleaned".into())
-                    .role(Role::Image)
-                    .aria_label(SharedString::from(cleaned_label))
+                    .relative()
+                    .when_some(wait.clone(), |el, wait| el.app_tooltip(wait, ""))
                     .flex_1()
                     .min_w_0()
                     .size_full()
@@ -2252,134 +2442,141 @@ impl Viewer {
                         el.cursor_grab()
                     })
                     .child(
-                        canvas(
-                            move |bounds, window, cx| {
-                                let (fitted_union, _, half_rects) =
-                                    fit_cleaned_spread(bounds, &canvas_sizes, zoom, pan);
-                                let rest_cutter = (half_rects.len() == 2)
-                                    .then(|| {
-                                        CutterLine::for_cleaned_spread(
-                                            half_rects[0],
-                                            half_rects[1],
-                                            None,
-                                        )
-                                    })
-                                    .flatten();
-                                let scale_factor = window.scale_factor();
-                                entity_clean.update(cx, |viewer, cx| {
-                                    viewer.scan.preview_ui.stage_bounds = Some(bounds);
-                                    viewer.scan.preview_ui.fitted = Some(fitted_union);
-                                    viewer.scan.preview_ui.stage_scale_factor = scale_factor;
-                                    viewer.scan.preview_ui.cleaned_cutter = rest_cutter;
-                                    viewer.scan.output_bounds.clear();
-                                    for (&half, &rect) in
-                                        output_halves.iter().zip(half_rects.iter())
-                                    {
-                                        viewer.scan_output_painted(half, rect);
-                                    }
-                                    viewer.scan_refresh_detail(cx);
-                                });
-                                let over =
-                                    window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
-                                (half_rects, over)
-                            },
-                            move |_, (half_rects, over), window, cx| {
-                                if half_rects.is_empty() {
-                                    return;
-                                }
-                                let full = Area {
-                                    x: 0.0,
-                                    y: 0.0,
-                                    w: 1.0,
-                                    h: 1.0,
-                                };
-                                for (item, &fitted_half) in
-                                    paint_outputs.iter().zip(half_rects.iter())
-                                {
-                                    paint_paper_backdrop(window, fitted_half, dark);
-                                    let (image_bounds, clip_bounds) = detail_tile_geometry(
-                                        fitted_half,
-                                        item.canvas_content,
-                                        item.fold_clip,
-                                        full,
-                                    );
-                                    let mask = clip_bounds.intersect(&window.content_mask().bounds);
-                                    if mask.size.width > px(0.0) && mask.size.height > px(0.0) {
-                                        window.with_content_mask(
-                                            Some(gpui::ContentMask { bounds: mask }),
-                                            |window| {
-                                                let _ = window.paint_image(
-                                                    image_bounds,
-                                                    image_bounds,
-                                                    Default::default(),
-                                                    item.image.clone(),
-                                                    0,
-                                                    false,
+                        div()
+                            .id("scan-cleaned-image")
+                            .role(Role::Image)
+                            .aria_label(SharedString::from(cleaned_label))
+                            .size_full()
+                            .child(
+                                canvas(
+                                    move |bounds, window, cx| {
+                                        let (fitted_union, _, half_rects) =
+                                            fit_cleaned_spread(bounds, &canvas_sizes, zoom, pan);
+                                        let rest_cutter = (half_rects.len() == 2)
+                                            .then(|| {
+                                                CutterLine::for_cleaned_spread(
+                                                    half_rects[0],
+                                                    half_rects[1],
+                                                    None,
+                                                )
+                                            })
+                                            .flatten();
+                                        let scale_factor = window.scale_factor();
+                                        entity_clean.update(cx, |viewer, cx| {
+                                            viewer.scan.preview_ui.stage_bounds = Some(bounds);
+                                            viewer.scan.preview_ui.fitted = Some(fitted_union);
+                                            viewer.scan.preview_ui.stage_scale_factor =
+                                                scale_factor;
+                                            viewer.scan.preview_ui.cleaned_cutter = rest_cutter;
+                                            viewer.scan.output_bounds.clear();
+                                            for (&half, &rect) in
+                                                output_halves.iter().zip(half_rects.iter())
+                                            {
+                                                viewer.scan_output_painted(half, rect);
+                                            }
+                                            viewer.scan_refresh_detail(cx);
+                                        });
+                                        let over = window
+                                            .insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+                                        let over = Stage { hitbox: over, held };
+                                        (half_rects, over)
+                                    },
+                                    move |_, (half_rects, over), window, cx| {
+                                        if half_rects.is_empty() {
+                                            return;
+                                        }
+                                        let full = Area {
+                                            x: 0.0,
+                                            y: 0.0,
+                                            w: 1.0,
+                                            h: 1.0,
+                                        };
+                                        for (item, &fitted_half) in
+                                            paint_outputs.iter().zip(half_rects.iter())
+                                        {
+                                            paint_paper(window, fitted_half, zoom);
+                                            let (image_bounds, clip_bounds) = detail_tile_geometry(
+                                                fitted_half,
+                                                item.canvas_content,
+                                                item.fold_clip,
+                                                full,
+                                            );
+                                            let mask = clip_bounds
+                                                .intersect(&window.content_mask().bounds);
+                                            if mask.size.width > px(0.0)
+                                                && mask.size.height > px(0.0)
+                                            {
+                                                window.with_content_mask(
+                                                    Some(gpui::ContentMask { bounds: mask }),
+                                                    |window| {
+                                                        let _ = window.paint_image(
+                                                            image_bounds,
+                                                            image_bounds,
+                                                            Default::default(),
+                                                            item.image.clone(),
+                                                            0,
+                                                            false,
+                                                        );
+                                                        // PR-S12: paint sharper detail tile over the
+                                                        // retained base, aligned to matched-canvas content
+                                                        // bounds and fold-clipped.
+                                                        if let Some((region, tile_image)) =
+                                                            item.detail_tile.clone()
+                                                        {
+                                                            let (tile_bounds, _) =
+                                                                detail_tile_geometry(
+                                                                    fitted_half,
+                                                                    item.canvas_content,
+                                                                    item.fold_clip,
+                                                                    region,
+                                                                );
+                                                            let _ = window.paint_image(
+                                                                tile_bounds,
+                                                                tile_bounds,
+                                                                Default::default(),
+                                                                tile_image,
+                                                                0,
+                                                                false,
+                                                            );
+                                                        }
+                                                    },
                                                 );
-                                                // PR-S12: paint sharper detail tile over the
-                                                // retained base, aligned to matched-canvas content
-                                                // bounds and fold-clipped.
-                                                if let Some((region, tile_image)) =
-                                                    item.detail_tile.clone()
-                                                {
-                                                    let (tile_bounds, _) = detail_tile_geometry(
-                                                        fitted_half,
-                                                        item.canvas_content,
-                                                        item.fold_clip,
-                                                        region,
-                                                    );
-                                                    let _ = window.paint_image(
-                                                        tile_bounds,
-                                                        tile_bounds,
-                                                        Default::default(),
-                                                        tile_image,
-                                                        0,
-                                                        false,
-                                                    );
-                                                }
-                                            },
-                                        );
-                                    }
-                                    paint_paper_border(window, fitted_half, border_color);
-                                    if show_content_boxes {
-                                        paint_content_box(
-                                            window,
-                                            &over,
-                                            fitted_half,
-                                            item.crop_outline_content,
-                                            item.crop_focused,
-                                            overlay_colors,
-                                        );
-                                    }
-                                    paint_cleaned_overlays(
-                                        window,
-                                        fitted_half,
-                                        item.margin_guide.filter(|_| margin_guide),
-                                        item.show_placement_anchors,
-                                        item.active_alignment,
-                                        overlay_colors,
-                                    );
-                                }
-                                if half_rects.len() == 2
-                                    && let Some(line) = CutterLine::for_cleaned_spread(
-                                        half_rects[0],
-                                        half_rects[1],
-                                        cutter_drag_offset,
-                                    )
-                                {
-                                    paint_spread_cutter(
-                                        window,
-                                        cx,
-                                        &over,
-                                        line,
-                                        cutter_dragging,
-                                        overlay_colors,
-                                    );
-                                }
-                            },
-                        )
-                        .size_full(),
+                                            }
+                                            paint_cleaned_overlays(
+                                                window,
+                                                fitted_half,
+                                                item.margin_guide.filter(|_| margin_guide),
+                                                item.show_placement_anchors,
+                                                item.active_alignment,
+                                                overlay_colors,
+                                            );
+                                        }
+                                        if half_rects.len() == 2
+                                            && let Some(line) = CutterLine::for_cleaned_spread(
+                                                half_rects[0],
+                                                half_rects[1],
+                                                cutter_drag_offset,
+                                            )
+                                        {
+                                            paint_spread_cutter(
+                                                window,
+                                                cx,
+                                                &over,
+                                                line,
+                                                cutter_state,
+                                                overlay_colors,
+                                            );
+                                        }
+                                    },
+                                )
+                                .size_full(),
+                            ),
                     )
+                    .child(self.scan_handle_layer(
+                        theme_copy,
+                        move |bounds| fit_cleaned_spread(bounds, &handle_sizes, zoom, pan).2,
+                        cx,
+                    ))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
@@ -2387,16 +2584,15 @@ impl Viewer {
                             if let Some(focus) = viewer.scan.focus.clone() {
                                 window.focus(&focus, cx);
                             }
-                            if viewer.scan_cleaned_cutter_press(event, running, cx) {
-                                return;
-                            }
-                            if viewer.scan_cleaned_crop_press(event, running, cx) {
+                            if viewer.scan_cleaned_cutter_press(event, cx) {
                                 return;
                             }
                             if event.click_count == 2 {
                                 viewer.scan_toggle_zoom(cx);
                             } else if viewer.scan.zoom > PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
                                 viewer.scan_start_pan(event.position, cx);
+                            } else if held {
+                                // A pull at a held cut or box must not move the content instead.
                             } else if let Some(half) = viewer.scan_cleaned_half_at(event.position) {
                                 viewer.scan_placement_press(half, event, cx);
                             } else if viewer.scan.active_placement.take().is_some() {
@@ -2408,7 +2604,6 @@ impl Viewer {
                         if event.dragging()
                             && !viewer.scan_move_pan(event.position, cx)
                             && !viewer.scan_cleaned_cutter_move(event, cx)
-                            && !viewer.scan_cleaned_crop_move(event, cx)
                         {
                             viewer.scan_placement_move(event, cx);
                         }
@@ -2418,7 +2613,6 @@ impl Viewer {
                         cx.listener(|viewer, event: &MouseUpEvent, window, cx| {
                             viewer.scan_finish_pan(cx);
                             viewer.scan_cleaned_cutter_release(cx);
-                            viewer.scan_cleaned_crop_release(cx);
                             viewer.scan_placement_release(event, window, cx);
                         }),
                     )
@@ -2427,37 +2621,46 @@ impl Viewer {
                         cx.listener(|viewer, event: &MouseUpEvent, window, cx| {
                             viewer.scan_finish_pan(cx);
                             viewer.scan_cleaned_cutter_release(cx);
-                            viewer.scan_cleaned_crop_release(cx);
                             viewer.scan_placement_release(event, window, cx);
                         }),
                     )
                     .into_any_element()
             };
 
-            let caption = (!shown.detected).then(|| {
-                div()
-                    .id("scan-preview-caption")
-                    .role(Role::Status)
-                    .flex_none()
-                    .w_full()
-                    .text_center()
-                    .whitespace_normal()
-                    .pt(px(tokens::SPACE_SM * scale))
-                    .px(px(tokens::SPACE_3XL * scale))
-                    .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                    .text_color(theme.muted)
-                    .child(
-                        strings
-                            .text("scanCleanup.preview.matchedCanvasProvisional")
-                            .to_owned(),
-                    )
-            });
+            // Its line is always there, so the pages keep their size when it falls silent.
+            let caption_text = if awaits_detection {
+                showing_original.then_some(detecting_text)
+            } else {
+                (!shown.detected).then(|| {
+                    strings
+                        .text("scanCleanup.preview.matchedCanvasProvisional")
+                        .to_owned()
+                })
+            };
+            let caption = div()
+                .flex_none()
+                .w_full()
+                .min_h(px(tokens::TEXT_SIZE_KICKER
+                    * tokens::LINE_HEIGHT_BODY
+                    * scale))
+                .mt(px(tokens::SPACE_SM * scale))
+                .px(px(tokens::SPACE_3XL * scale))
+                .text_center()
+                .whitespace_normal()
+                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                .text_color(theme.muted)
+                .children(caption_text.map(|text| {
+                    div()
+                        .id("scan-preview-caption")
+                        .message(Voice::Status, text.clone())
+                        .child(text)
+                }));
 
             let refresh_error_bar = current_error.map(|err| {
                 let details_open = self.scan.preview_ui.error_details_open;
                 div()
                     .id("scan-preview-refresh-error")
-                    .role(Role::Alert)
                     .absolute()
                     .left(px(tokens::SPACE_9XL * scale))
                     .right(px(tokens::SPACE_9XL * scale))
@@ -2480,9 +2683,16 @@ impl Viewer {
                             .justify_center()
                             .gap(px(tokens::SPACE_5XL * scale))
                             .child(
-                                div().text_color(theme.error).child(
-                                    strings.text("scanCleanup.preview.unavailable").to_owned(),
-                                ),
+                                div()
+                                    .id("scan-preview-refresh-error-text")
+                                    .message(
+                                        Voice::Alert,
+                                        strings.text("scanCleanup.preview.unavailable").to_owned(),
+                                    )
+                                    .text_color(theme.error)
+                                    .child(
+                                        strings.text("scanCleanup.preview.unavailable").to_owned(),
+                                    ),
                             )
                             .child(
                                 div()
@@ -2499,6 +2709,7 @@ impl Viewer {
                                     .bg(theme.chrome)
                                     .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                                     .text_color(theme.text)
+                                    .keyboard_control(theme_copy)
                                     .hover(move |s| s.bg(theme_copy.hover))
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
@@ -2515,6 +2726,7 @@ impl Viewer {
                                 div()
                                     .id("scan-preview-refresh-details-toggle")
                                     .role(Role::Button)
+                                    .aria_expanded(details_open)
                                     .aria_label(SharedString::from(
                                         strings
                                             .text("scanCleanup.preview.technicalDetails")
@@ -2522,6 +2734,7 @@ impl Viewer {
                                     ))
                                     .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                                     .text_color(theme.muted)
+                                    .keyboard_control(theme_copy)
                                     .hover(move |s| s.text_color(theme_copy.text))
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
@@ -2560,7 +2773,7 @@ impl Viewer {
                 .overflow_hidden()
                 .p(px(tokens::SPACE_9XL * scale))
                 .child(main_canvas)
-                .children(caption)
+                .child(caption)
                 // Top 2px accent progress bar while refreshing over a retained frame (after 300 ms, no layout shift).
                 .when(waiting_shown, |el| {
                     el.child(
@@ -2590,7 +2803,6 @@ impl Viewer {
             };
             div()
                 .id("scan-preview-error")
-                .role(Role::Alert)
                 .flex()
                 .flex_1()
                 .items_center()
@@ -2617,6 +2829,11 @@ impl Viewer {
                         )
                         .child(
                             div()
+                                .id("scan-preview-error-text")
+                                .message(
+                                    Voice::Alert,
+                                    strings.text("scanCleanup.preview.unavailable").to_owned(),
+                                )
                                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                                 .line_height(relative(tokens::LINE_HEIGHT_BODY))
                                 .text_color(theme.error)
@@ -2638,6 +2855,7 @@ impl Viewer {
                                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text)
+                                .keyboard_control(theme_copy)
                                 .hover(move |s| s.bg(theme_copy.hover))
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default();
@@ -2660,6 +2878,7 @@ impl Viewer {
                                     div()
                                         .id("scan-preview-error-details-toggle")
                                         .role(Role::Button)
+                                        .aria_expanded(details_open)
                                         .aria_label(SharedString::from(
                                             strings
                                                 .text("scanCleanup.preview.technicalDetails")
@@ -2670,6 +2889,7 @@ impl Viewer {
                                         .gap(px(tokens::SPACE_SM * scale))
                                         .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                                         .text_color(theme.muted)
+                                        .keyboard_control(theme_copy)
                                         .hover(move |s| s.text_color(theme_copy.text))
                                         .on_mouse_down(MouseButton::Left, |_, window, _| {
                                             window.prevent_default();
@@ -2720,7 +2940,7 @@ impl Viewer {
             div()
                 .id("scan-preview-loading")
                 .debug_selector(|| "scan-preview-loading".into())
-                .role(Role::Status)
+                .message(Voice::Status, loading_text.clone())
                 .flex()
                 .flex_col()
                 .flex_1()

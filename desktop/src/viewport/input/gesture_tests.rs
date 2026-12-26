@@ -1802,6 +1802,53 @@ fn new_ink_inherits_the_default_colour_and_its_own_saved_style(cx: &mut gpui::Te
     let _ = fs::remove_dir_all(dir);
 }
 
+/// Stable gives every tool the new default as the next document opens. Here it counts at once.
+#[gpui::test]
+fn a_new_default_colour_reaches_tools_that_had_their_own(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::{PreferenceEdit, Settings};
+    let (dir, view, cx) = editable_tab("default-colour", cx);
+    let tools = [
+        Tool::Highlight,
+        Tool::Underline,
+        Tool::StrikeOut,
+        Tool::Squiggly,
+        Tool::Draw,
+        Tool::Shape(Figure::Rectangle),
+    ];
+    cx.update(|_, cx| {
+        cx.set_global(Settings::load(Some(&dir)));
+        view.update(cx, |viewer, cx| {
+            for tool in tools.into_iter().chain([Tool::Note, Tool::Text]) {
+                viewer.arm(tool, cx);
+                viewer.pick_color("#ef4444", cx);
+            }
+        });
+        Settings::set_preference(PreferenceEdit::DefaultAnnotationColor("#3b82f6".into()), cx);
+    });
+    cx.run_until_parked();
+    // The choice holds after a restart as well.
+    cx.update(|_, cx| cx.set_global(Settings::load(Some(&dir))));
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        for tool in tools {
+            assert_eq!(
+                viewer.tool_style(tool.action(), cx).0,
+                "#3b82f6",
+                "{tool:?}"
+            );
+        }
+        // Notes and text boxes have colours of their own in Stable too.
+        for tool in [Tool::Note, Tool::Text] {
+            assert_eq!(
+                viewer.tool_style(tool.action(), cx).0,
+                "#ef4444",
+                "{tool:?}"
+            );
+        }
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[gpui::test]
 fn presets_and_figure_styles_survive_a_reload_independently(cx: &mut gpui::TestAppContext) {
     use crate::shell::settings::Settings;

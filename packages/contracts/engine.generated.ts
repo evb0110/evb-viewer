@@ -38,11 +38,19 @@ export type DjvuRenderMode = "color" | "black" | "mask" | "background" | "foregr
 
 export type DjvuRenderPageReport = { width: number, height: number, present: boolean, };
 
-export type DjvuReport = { pageCount: number, strategy: 'direct' | 'compact-djvu-aware', sourceTextNotPreserved: boolean, };
+export type DjvuReport = { pageCount: number, strategy: 'direct' | 'compact-djvu-aware', sourceTextNotPreserved: boolean,
+/**
+ * The DjVu's own page numbers.
+ */
+sourceTextLostPages: Array<number>, };
 
 export type DjvuTextZoneReport = { type: string, lineId: number, xmin: number, ymin: number, xmax: number, ymax: number, text: string, };
 
-export type Event = { "type": "progress", completed: number, total: number, phase?: string, page?: number, } | { "type": "result", result: JobResult, } | { "type": "error", code: string, message: string, };
+export type Event = { "type": "progress", completed: number, total: number, phase?: string, page?: number,
+/**
+ * The input the phase, page and pages belong to, counted from 0.
+ */
+input?: number, pages?: number, } | { "type": "result", result: JobResult, } | { "type": "error", code: string, message: string, };
 
 export type ExportDpiLimit = { requestedDpi: number, usedDpi: number, pageCount: number, };
 
@@ -50,7 +58,11 @@ export type ExportFile = { suffix: string, offset: number, length: number, };
 
 export type ExportFormat = "jpeg" | "png" | "tiff" | "multipage-tiff" | "zip";
 
-export type ExportOptions = { source: ExportSource, format: ExportFormat, pageNumbers?: Array<number>, desktop: boolean, print?: boolean, maxPartBytes?: number, components?: Array<string>, };
+export type ExportOptions = { source: ExportSource, format: ExportFormat, pageNumbers?: Array<number>, desktop: boolean, print?: boolean,
+/**
+ * The resolution wanted for a print job. The pixel limits may lower it.
+ */
+printDpi?: number, maxPartBytes?: number, components?: Array<string>, };
 
 export type ExportPageSize = { widthPts: number, heightPts: number, };
 
@@ -58,19 +70,29 @@ export type ExportReport = { files: Array<ExportFile>, pageSizes?: Array<ExportP
 
 export type ExportSource = "pdf" | "djvu" | { "rgba": Array<RasterSize> };
 
-export type FileOperation = "textBoxAppearance" | "saveMutations" | "saveMutationsReported" | "ocrTextLayer" | "parseAnnotationsToSink" | "annotationNameIndex" | "readPageSizesSidecar" | "decryptFile" | "recompressImagesFile" | "replacePageImagesFile" | "splitPagesFile" | "overlayTextFile" | "printLayoutFile" | "embeddedShapeIndex" | "cropFile" | "removeCropFile" | "equalizePageSizes" | "repairPageTreeFile" | "extractMrcLayerFile" | "renderScanCleanupRasterFile" | "readPageDisplayList" | "decodePageImageFile" | "readViewerData" | "readViewerSlice" | "renderPageTile" | "extractMrcDecodedFile" | "getPageGeometry" | "readCatalog" | "readOpeningCatalog" | "conformance" | "ocrTextVisibility" | "readPageSizes" | "appendAdmission" | "inspectScanCleanupPdfFile" | "classifyPageImages" | "inspectPdfOptimize" | "sha256SourceFile" | "deletePages" | "deletePagesAndPruneBookmarks" | "extractPages" | "reorderPages" | "insertPages" | "mergePages";
+export type FileOperation = "textBoxAppearance" | "saveMutations" | "saveMutationsReported" | "ocrTextLayer" | "parseAnnotationsToSink" | "annotationNameIndex" | "readPageSizesSidecar" | "decryptFile" | "recompressImagesFile" | "replacePageImagesFile" | "splitPagesFile" | "overlayTextFile" | "printLayoutFile" | "embeddedShapeIndex" | "placedImageSource" | "cropFile" | "removeCropFile" | "equalizePageSizes" | "repairPageTreeFile" | "extractMrcLayerFile" | "renderScanCleanupRasterFile" | "readPageDisplayList" | "decodePageImageFile" | "readViewerData" | "readViewerSlice" | "renderPageTile" | "extractMrcDecodedFile" | "getPageGeometry" | "readCatalog" | "readOpeningCatalog" | "conformance" | "ocrTextVisibility" | "readPageSizes" | "appendAdmission" | "inspectScanCleanupPdfFile" | "classifyPageImages" | "inspectPdfOptimize" | "sha256SourceFile" | "deletePages" | "deletePagesAndPruneBookmarks" | "extractPages" | "reorderPages" | "insertPages" | "mergePages";
 
 export type Fingerprint = { bytes: number, sha256: string, };
 
 export type ImageOptions = { names: Array<string>, imagePageWidthPoints?: number, reportSourceText?: boolean, };
 
-export type ImageReport = { pageCount: number, sourceTextNotPreserved?: boolean, };
+export type ImageReport = { pageCount: number, sourceTextLost?: Array<LostText>, };
 
 export type Job = { "kind": "djvu-to-pdf", "options": DjvuOptions } | { "kind": "djvu-read", "options": DjvuReadOptions } | { "kind": "fingerprint" } | { "kind": "ocr", "options": OcrOptions } | { "kind": "optimize", "options": OptimizeOptions } | { "kind": "pdf-operation", "options": PdfOptions } | { "kind": "scan-detect", "options": DetectOptions } | { "kind": "scan-convert", "options": ConvertOptions } | { "kind": "pdf-structure", "options": StructureOperation } | { "kind": "search", "options": SearchTask } | { "kind": "images-to-pdf", "options": ImageOptions } | { "kind": "image-export", "options": ExportOptions };
 
 export type JobResult = { output: string | null, } & ({ "kind": "djvu-to-pdf", "report": DjvuReport } | { "kind": "djvu-read", "report": DjvuReadReport } | { "kind": "fingerprint", "report": Fingerprint } | { "kind": "ocr", "report": OcrReport } | { "kind": "optimize", "report": OptimizeReport } | { "kind": "pdf-operation", "report": PdfReport } | { "kind": "scan-detect", "report": ScanReport } | { "kind": "scan-convert", "report": ScanReport } | { "kind": "pdf-structure", "report": StructureReport } | { "kind": "search", "report": SearchReport } | { "kind": "images-to-pdf", "report": ImageReport } | { "kind": "image-export", "report": ExportReport });
 
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
+
+export type LostText = {
+/**
+ * Its place among the inputs, from zero.
+ */
+input: number,
+/**
+ * Its own page numbers.
+ */
+pages: Array<number>, };
 
 export type OcrDiagnostic = { code: OcrDiagnosticCode, severity: OcrDiagnosticSeverity, message: string, pageNumber?: number, };
 
@@ -160,7 +182,7 @@ export type SearchTask = { "op": "clear" } | { "op": "index", revision: string, 
 
 export type StructureOperation = { "kind": "check" } | { "kind": "page-count" } | { "kind": "rewrite" } | { "kind": "conformance-repair" } | { "kind": "lossless-rewrite" } | { "kind": "optimize-rewrite", recompress: boolean, } | { "kind": "assemble-pages", primary: number | null, selections: Array<StructureSelection>, coalesce: boolean, } | { "kind": "rotate", rotations: Array<StructureRotation>, } | { "kind": "inspect", objects: Array<string>, };
 
-export type StructureReport = { pageCount: number, warnings: Array<string>, };
+export type StructureReport = { pageCount: number, warnings: Array<string>, pagesMissing?: boolean, };
 
 export type StructureRotation = { degrees: number, range: string, };
 

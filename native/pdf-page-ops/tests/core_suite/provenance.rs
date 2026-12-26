@@ -115,6 +115,8 @@ fn write_source_pdf(path: &Path) {
         "Pages" => pages_id,
     });
     document.trailer.set("Root", catalog_id);
+    // Split keeps the source's kind of table, and the pinned bytes have a classic one.
+    document.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
     document.save(path).unwrap();
 }
 

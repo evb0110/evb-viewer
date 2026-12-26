@@ -1,6 +1,7 @@
 #![cfg(target_os = "windows")]
 
 mod clipboard;
+mod clipboard_data;
 mod destination_list;
 mod dialog;
 mod direct_manipulation;
@@ -16,6 +17,8 @@ mod system_settings;
 mod util;
 mod vsync;
 mod window;
+#[cfg(test)]
+mod window_tests;
 mod wrapper;
 
 pub(crate) use clipboard::*;

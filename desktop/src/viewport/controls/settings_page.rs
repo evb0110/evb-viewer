@@ -10,8 +10,10 @@ mod settings_assistant;
 mod settings_providers;
 
 use super::{super::editor::SWATCHES, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     application::update,
+    crash_report::Consent,
     field::{self, Field},
     shell::{
         catalog::LANGUAGES,
@@ -19,7 +21,10 @@ use crate::{
         settings::{PerformanceMode, PreferenceEdit, Settings, TabMemoryPolicy, ViewMode, ZOOMS},
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, SegmentOption, SelectIcon, SelectOption, SwitchSize, TooltipExt as _, tokens},
+    ui::{
+        self, Heading as _, SegmentOption, SelectIcon, SelectOption, SwitchSize, TooltipExt as _,
+        tokens,
+    },
     workspace::session,
 };
 use gpui::{
@@ -67,6 +72,7 @@ const SETTINGS_TWO_COL_MIN_WIDTH: f32 = 544.0;
 // The destinations of Stable's `about.vue`.
 const LICENSE_URL: &str = "https://github.com/evb0110/evb-viewer/blob/main/LICENSE";
 const NOTICES_URL: &str = "https://github.com/evb0110/evb-viewer/blob/main/THIRD_PARTY_NOTICES.md";
+const PRIVACY_URL: &str = "https://evb-viewer.com/privacy";
 
 fn is_nightly_version(version: &str) -> bool {
     evb_updater::ReleaseTag::parse_version(version)
@@ -147,7 +153,7 @@ pub(super) fn start_layout(viewport_width: f32, scale: f32) -> StartLayout {
 
 /// Stable's `--app-start-bg` surface colour in light and dark modes.
 pub(super) fn start_bg(dark: bool) -> Hsla {
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     rgba(palette.start_bg).into()
 }
 
@@ -181,7 +187,11 @@ fn zoom_options(cx: &App) -> Vec<SelectOption<usize>> {
             let label = match *preset {
                 "fit-width" => text(cx, "zoom.fitWidth"),
                 "fit-height" => text(cx, "zoom.fitHeight"),
-                other => format!("{other}%"),
+                other => cx
+                    .global::<Settings>()
+                    .active
+                    .strings
+                    .format_percent(other.parse().unwrap_or_default()),
             };
             SelectOption::new(idx, label)
         })
@@ -251,6 +261,8 @@ pub(super) struct SettingsPage {
     swatches: [FocusHandle; SWATCHES.len()],
     pub scroll: ScrollHandle,
     pub(super) shortcuts_open: bool,
+    /// The next frame scrolls to Keyboard Shortcuts, once its place is known.
+    show_shortcuts: Cell<bool>,
     pub(super) about_open: bool,
     synced_language: usize,
     last_author: String,
@@ -258,6 +270,8 @@ pub(super) struct SettingsPage {
     pub(super) nightly_override: Option<bool>,
     #[cfg(test)]
     pub(super) product_override: Option<&'static str>,
+    #[cfg(test)]
+    pub(super) reports_override: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -373,6 +387,7 @@ impl SettingsPage {
             swatches: std::array::from_fn(|_| cx.focus_handle()),
             scroll,
             shortcuts_open: false,
+            show_shortcuts: Cell::new(false),
             about_open: false,
             synced_language: lang_idx,
             last_author: author_text,
@@ -380,6 +395,8 @@ impl SettingsPage {
             nightly_override: None,
             #[cfg(test)]
             product_override: None,
+            #[cfg(test)]
+            reports_override: false,
             _subscriptions: subscriptions,
         }
     }
@@ -620,6 +637,17 @@ impl Viewer {
         }
     }
 
+    /// Unfolds Keyboard Shortcuts on the open Settings page and brings it to the top.
+    pub(crate) fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &mut self.controls.settings_page {
+            page.about_open = false;
+            page.shortcuts_open = true;
+            page.search.update(cx, |s, cx| s.clear(window, cx));
+            page.show_shortcuts.set(true);
+            cx.notify();
+        }
+    }
+
     pub(super) fn commit_settings_inline_editors(
         &mut self,
         window: &mut Window,
@@ -769,7 +797,7 @@ impl Viewer {
                 .id(id)
                 .role(Role::Button)
                 .aria_label(label.clone())
-                .aria_selected(is_active)
+                .aria_toggled(gpui::Toggled::from(is_active))
                 .keyboard_control(theme)
                 .flex()
                 .items_center()
@@ -1026,11 +1054,7 @@ impl Viewer {
     ) -> AnyElement {
         let settings = cx.global::<Settings>();
         let active = &settings.active;
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let t = |key: &'static str| text(cx, key);
 
         if let Some(error_key) = settings.error {
@@ -1054,8 +1078,6 @@ impl Viewer {
                     div()
                         .id("settings-page-error")
                         .debug_selector(|| "settings-page-error".into())
-                        .role(Role::Alert)
-                        .aria_label(error_message.clone())
                         .flex()
                         .flex_col()
                         .items_center()
@@ -1070,6 +1092,8 @@ impl Viewer {
                         )
                         .child(
                             div()
+                                .id("settings-page-error-text")
+                                .message(Voice::Alert, error_message.clone())
                                 .max_w(px(tokens::CONTENT_WIDTH_SM * scale))
                                 .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                                 .text_color(theme.muted)
@@ -1113,27 +1137,28 @@ impl Viewer {
             }
         };
 
+        let primary_hover: Hsla = rgba(palette.primary_hover).into();
+        let link = |id: &'static str, label: String| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .role(Role::Link)
+                .aria_label(label.clone())
+                .keyboard_control(theme)
+                .rounded(px(tokens::RADIUS_XS))
+                .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                .text_color(theme.primary)
+                .underline()
+                .map(crate::ui::navigation_cursor)
+                .hover(move |s| s.text_color(primary_hover))
+                .child(label)
+        };
+
         // Dedicated About & Acknowledgements view matching Stable's `/about` page
-        // (`app/pages/about.vue`), omitting Sentry, which this app does not use.
+        // (`app/pages/about.vue`).
         if page.about_open {
             let display_font = ui::display_font(cx);
-            let primary_hover: Hsla = rgba(palette.primary_hover).into();
             let nightly_label = t("updates.nightly");
-            let link = |id: &'static str, label: String| {
-                div()
-                    .id(id)
-                    .debug_selector(move || id.to_owned())
-                    .role(Role::Link)
-                    .aria_label(label.clone())
-                    .keyboard_control(theme)
-                    .rounded(px(tokens::RADIUS_XS))
-                    .text_size(px(tokens::TEXT_SIZE_BODY * scale))
-                    .text_color(theme.primary)
-                    .underline()
-                    .map(crate::ui::navigation_cursor)
-                    .hover(move |s| s.text_color(primary_hover))
-                    .child(label)
-            };
             let version_row = div()
                 .id("settings-about-version")
                 .flex()
@@ -1206,7 +1231,8 @@ impl Viewer {
                                 .child(
                                     div()
                                         .id("settings-about-title")
-                                        .role(Role::Heading)
+                                        .heading(2)
+                                        .aria_label(t("about.title"))
                                         .font_family(display_font)
                                         .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
                                         .font_weight(FontWeight::NORMAL)
@@ -1223,7 +1249,8 @@ impl Viewer {
                                 .child(
                                     div()
                                         .id("settings-about-legal-heading")
-                                        .role(Role::Heading)
+                                        .heading(3)
+                                        .aria_label(t("about.legalHeading"))
                                         .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.strong)
@@ -1242,6 +1269,15 @@ impl Viewer {
                                             t("about.thirdPartyNoticesLinkLabel"),
                                         )
                                         .on_click(|_, _, cx| open_third_party_notices(cx)),
+                                    ),
+                                )
+                                .child(
+                                    div().flex().child(
+                                        link(
+                                            "settings-about-privacy",
+                                            t("about.privacyPolicyLinkLabel"),
+                                        )
+                                        .on_click(|_, _, cx| cx.open_url(PRIVACY_URL)),
                                     ),
                                 ),
                         )
@@ -1398,7 +1434,7 @@ impl Viewer {
                 .child(
                     div()
                         .id(SharedString::from(format!("{id}-heading")))
-                        .role(Role::Heading)
+                        .heading(2)
                         .aria_label(title.clone())
                         .font_family(display_font)
                         .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
@@ -1539,8 +1575,7 @@ impl Viewer {
                     let status_control = div()
                         .id("settings-default-app-status")
                         .debug_selector(|| "settings-default-app-status".to_owned())
-                        .role(Role::Status)
-                        .aria_label(default_app_already.clone())
+                        .message(Voice::Status, default_app_already.clone())
                         .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                         .text_color(theme.strong)
                         .whitespace_normal()
@@ -1591,18 +1626,12 @@ impl Viewer {
         let scroll_label = t("settings.defaultScrollMode");
         let remember_label = t("settings.rememberDocumentView");
         let color_label = t("settings.defaultAnnotationColor");
-        let mem_label = t("settings.tabMemoryPolicy");
         let viewer_options = zoom_options(cx)
             .into_iter()
             .map(|option| option.label)
             .chain(view_mode_options(cx).into_iter().map(|option| option.label))
             .chain(
                 scroll_mode_options(cx)
-                    .into_iter()
-                    .map(|option| option.label),
-            )
-            .chain(
-                tab_memory_options(cx)
                     .into_iter()
                     .map(|option| option.label),
             )
@@ -1614,7 +1643,6 @@ impl Viewer {
             &scroll_label,
             &remember_label,
             &color_label,
-            &mem_label,
         ];
         viewer_labels.extend(viewer_options.iter().map(AsRef::as_ref));
         if matches_query(&query, &viewer_labels) {
@@ -1681,7 +1709,7 @@ impl Viewer {
                     .clone()
                     .tab_stop(ix == selected_ix.unwrap_or(0));
                 let handles = page.swatches.clone();
-                let hex_val = u32::from_str_radix(&swatch[1..], 16).unwrap_or(0);
+                let hex_val = crate::shell::settings::parse_hex_rrggbb(swatch).unwrap_or(0);
                 let aria = t("settings.annotationColorLabel").replace("{color}", swatch);
                 let choose = move |ix: usize, cx: &mut App| {
                     if can_edit_settings(cx) {
@@ -1724,16 +1752,6 @@ impl Viewer {
             }
             viewer_rows.push(form_row(color_label, row.into_any_element(), None));
 
-            let control = ui::select(
-                &page.tab_memory,
-                "settings-tab-memory",
-                mem_label.clone(),
-                cx,
-            )
-            .disabled(!editable)
-            .into_any_element();
-            viewer_rows.push(form_row(mem_label, control, None));
-
             sections.push(section_band(
                 "settings-section-viewer",
                 viewer_title,
@@ -1741,12 +1759,12 @@ impl Viewer {
             ));
         }
 
-        // 3. PDF Save As
+        // 3. Saving
         let save_title = t("settings.pdfSaveAs");
         let opt_label = t("settings.optimizePdfOnSaveAs");
         let opt_desc = t("settings.optimizePdfOnSaveAsDescription");
-        let unenc_label = t("settings.suppressUnencryptedSaveNotice");
-        let unenc_desc = t("settings.suppressUnencryptedSaveNoticeDescription");
+        let unenc_label = t("settings.warnBeforeUnprotectedSave");
+        let unenc_desc = t("settings.warnBeforeUnprotectedSaveDescription");
         if matches_query(
             &query,
             &[
@@ -1774,8 +1792,8 @@ impl Viewer {
             );
             let unencrypted = switch_with_help(
                 ui::Switch::new(
-                    "settings-suppress-unencrypted",
-                    active.suppress_unencrypted_save_notice,
+                    "settings-warn-unprotected-save",
+                    !active.unprotected_silenced.original,
                 )
                 .size(SwitchSize::Sm)
                 .label(unenc_label)
@@ -1783,7 +1801,7 @@ impl Viewer {
                 .on_change(move |checked, _, cx| {
                     if can_edit_settings(cx) {
                         Settings::set_preference(
-                            PreferenceEdit::SuppressUnencryptedSaveNotice(checked),
+                            PreferenceEdit::SuppressUnencryptedSaveNotice(!checked),
                             cx,
                         );
                     }
@@ -1826,7 +1844,27 @@ impl Viewer {
         let perf_intro = t("settings.performanceDescription");
         let perf_label = t("settings.performanceMode");
         let perf_desc = t("settings.performanceModeDescription");
-        if matches_query(&query, &[&perf_title, &perf_intro, &perf_label, &perf_desc]) {
+        let mem_label = t("settings.tabMemoryPolicy");
+        let mem_desc = t("settings.tabMemoryPolicyDescription");
+        let mem_options = tab_memory_options(cx);
+        let mut perf_labels = vec![
+            perf_title.as_str(),
+            &perf_intro,
+            &perf_label,
+            &perf_desc,
+            &mem_label,
+            &mem_desc,
+        ];
+        perf_labels.extend(mem_options.iter().map(|option| option.label.as_ref()));
+        if matches_query(&query, &perf_labels) {
+            let memory = ui::select(
+                &page.tab_memory,
+                "settings-tab-memory",
+                mem_label.clone(),
+                cx,
+            )
+            .disabled(!editable)
+            .into_any_element();
             let control = ui::select(
                 &page.performance_mode,
                 "settings-performance-mode",
@@ -1846,40 +1884,85 @@ impl Viewer {
                         .child(perf_intro)
                         .into_any_element(),
                     form_row(perf_label, control, Some(perf_desc)),
+                    form_row(mem_label, memory, Some(mem_desc)),
                 ],
             ));
         }
 
-        // Privacy (Stable's Settings privacy section, without Sentry diagnostics,
-        // which this app does not send).
+        // Privacy (Stable's Settings privacy section). Each switch shows where its data is sent.
         #[cfg(test)]
-        let product = page
-            .product_override
-            .unwrap_or_else(crate::version::product_name);
+        let (product, reports) = (
+            page.product_override
+                .unwrap_or_else(crate::version::product_name),
+            page.reports_override,
+        );
         #[cfg(not(test))]
-        let product = crate::version::product_name();
+        let (product, reports) = (crate::version::product_name(), crate::crash_report::sends());
+        let counts = crate::assistant::usage::counts(product);
         let privacy_title = t("settings.privacy");
+        let reports_label = t("settings.clientDiagnostics");
+        let reports_desc = t("settings.clientDiagnosticsDescription");
         let usage_label = t("settings.usageCount");
         let usage_desc = t("settings.usageCountDescription");
-        if crate::assistant::usage::counts(product)
-            && matches_query(&query, &[&privacy_title, &usage_label, &usage_desc])
-        {
-            let usage = switch_with_help(
-                ui::Switch::new("settings-usage-count", active.usage_count)
+        let policy_label = t("settings.clientDiagnosticsPrivacyNotice");
+        let mut privacy_text = vec![privacy_title.as_str(), policy_label.as_str()];
+        if reports {
+            privacy_text.extend([reports_label.as_str(), reports_desc.as_str()]);
+        }
+        if counts {
+            privacy_text.extend([usage_label.as_str(), usage_desc.as_str()]);
+        }
+        if (reports || counts) && matches_query(&query, &privacy_text) {
+            let mut rows = Vec::new();
+            if reports {
+                rows.push(switch_with_help(
+                    ui::Switch::new(
+                        "settings-error-reports",
+                        active.error_reports == Consent::Granted,
+                    )
                     .size(SwitchSize::Sm)
-                    .label(usage_label)
+                    .label(reports_label)
                     .disabled(!editable)
                     .on_change(move |checked, _, cx| {
                         if can_edit_settings(cx) {
-                            Settings::set_preference(PreferenceEdit::UsageCount(checked), cx);
+                            let consent = if checked {
+                                Consent::Granted
+                            } else {
+                                Consent::Denied
+                            };
+                            Settings::set_preference(PreferenceEdit::ErrorReports(consent), cx);
                         }
                     }),
-                usage_desc,
+                    reports_desc,
+                ));
+            }
+            if counts {
+                rows.push(switch_with_help(
+                    ui::Switch::new("settings-usage-count", active.usage_count)
+                        .size(SwitchSize::Sm)
+                        .label(usage_label)
+                        .disabled(!editable)
+                        .on_change(move |checked, _, cx| {
+                            if can_edit_settings(cx) {
+                                Settings::set_preference(PreferenceEdit::UsageCount(checked), cx);
+                            }
+                        }),
+                    usage_desc,
+                ));
+            }
+            rows.push(
+                div()
+                    .flex()
+                    .child(
+                        link("settings-privacy-policy", policy_label)
+                            .on_click(|_, _, cx| cx.open_url(PRIVACY_URL)),
+                    )
+                    .into_any_element(),
             );
             sections.push(section_band(
                 "settings-section-privacy",
                 privacy_title,
-                vec![usage],
+                rows,
             ));
         }
 
@@ -1923,6 +2006,10 @@ impl Viewer {
                 palette,
                 scale,
             ));
+            // Each section is one child of the scrolled column.
+            if page.show_shortcuts.take() {
+                page.scroll.scroll_to_top_of_item(sections.len());
+            }
             sections.push(
                 div()
                     .id("settings-section-shortcuts")
@@ -1945,6 +2032,7 @@ impl Viewer {
                 &[&updates_title, &check_updates_label, &t("updates.channel")],
             )
         {
+            let offer = update::offer(cx);
             let checking = update::is_checking(cx);
             let downloading = update::is_downloading(cx);
             let panel_status = update::panel_status(cx);
@@ -1964,15 +2052,15 @@ impl Viewer {
             };
             let mut status_row = div()
                 .id("settings-updates-status")
-                .role(Role::Status)
                 .min_h(px(18. * scale))
                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                 .text_color(status_color)
                 .whitespace_normal();
             let mut status_detail = None;
             if let Some(status) = panel_status {
+                // The status bar and the update toast speak this.
                 status_row = status_row
-                    .aria_label(status.text.clone())
+                    .message(Voice::Quiet, status.text.clone())
                     .child(status.text);
                 status_detail = status.detail;
             }
@@ -1984,13 +2072,9 @@ impl Viewer {
                 );
             }
 
-            let palette = if active.dark {
-                tokens::DARK
-            } else {
-                tokens::LIGHT
-            };
-            let primary_fg: gpui::Hsla = gpui::rgb(palette.primary_fg).into();
-            let primary_hover: gpui::Hsla = gpui::rgb(palette.primary_hover).into();
+            let palette = crate::ui::contrast::palette(active.dark);
+            let primary_fg: gpui::Hsla = gpui::rgba(palette.primary_fg).into();
+            let primary_hover: gpui::Hsla = gpui::rgba(palette.primary_hover).into();
             let action_btn = |id: &'static str,
                               label: String,
                               primary: bool,
@@ -2066,11 +2150,20 @@ impl Viewer {
                 actions = actions
                     .child(action_btn(
                         "settings-updates-install",
-                        t("updates.installAction"),
+                        t(update::Command::Install.label(cx)),
                         true,
                         true,
                         update::Command::Install,
                     ))
+                    .children(update::second_offer(cx).map(|other| {
+                        action_btn(
+                            "settings-updates-other-way",
+                            t(other.label(cx)),
+                            false,
+                            other.enabled(cx),
+                            other,
+                        )
+                    }))
                     .child(action_btn(
                         "settings-updates-skip",
                         t("updates.skipAction"),
@@ -2085,15 +2178,24 @@ impl Viewer {
                         update::Command::Defer.enabled(cx),
                         update::Command::Defer,
                     ));
-            } else if update::Command::Download.enabled(cx) {
+            } else if offer.enabled(cx) {
                 actions = actions
                     .child(action_btn(
                         "settings-updates-download",
-                        t(update::Command::Download.label(cx)),
+                        t(offer.label(cx)),
                         true,
                         true,
-                        update::Command::Download,
+                        offer,
                     ))
+                    .children(update::second_offer(cx).map(|other| {
+                        action_btn(
+                            "settings-updates-other-way",
+                            t(other.label(cx)),
+                            false,
+                            other.enabled(cx),
+                            other,
+                        )
+                    }))
                     .child(action_btn(
                         "settings-updates-skip",
                         t("updates.skipAction"),
@@ -2166,6 +2268,7 @@ impl Viewer {
         let legal_title = t("about.legalHeading");
         let license_label = t("about.licenseLinkLabel");
         let notices_label = t("about.thirdPartyNoticesLinkLabel");
+        let policy_label = t("about.privacyPolicyLinkLabel");
         let mut about_haystacks = vec![
             about_title.as_str(),
             &about_desc,
@@ -2174,6 +2277,7 @@ impl Viewer {
             &legal_title,
             &license_label,
             &notices_label,
+            &policy_label,
         ];
         if is_nightly {
             about_haystacks.push(&nightly_label);
@@ -2301,7 +2405,7 @@ impl Viewer {
             bands = bands.child(
                 div()
                     .id("settings-no-results")
-                    .role(Role::Status)
+                    .message(Voice::Status, t("searchResults.noResults"))
                     .pt(px(tokens::SPACE_12XL * scale))
                     .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                     .text_color(theme.muted)
@@ -2374,7 +2478,7 @@ mod tests {
         assert!(matches_query("", &["Theme"]));
         assert!(matches_query("   ", &["Theme"]));
         assert!(matches_query("dark", &["Theme", "Dark", "Light"]));
-        assert!(matches_query("MEMORY", &["Tab Memory Saving"]));
+        assert!(matches_query("TABS", &["Background Tabs"]));
         assert!(!matches_query("whiteboard", &["Theme", "Language"]));
     }
 
@@ -2802,6 +2906,7 @@ mod tests {
             ("zoom", "settings-section-viewer"),
             ("dark", "settings-section-general"),
             ("password", "settings-section-save"),
+            ("background", "settings-section-performance"),
         ] {
             let full_height = cx.debug_bounds(section).unwrap().size.height;
             cx.simulate_input(query);
@@ -2904,6 +3009,52 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_password_warning_is_on_until_it_is_turned_off(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("password-warning", cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(3000.)));
+        open_on_empty_tab(&view, cx);
+        for suppressed in [false, true, false] {
+            assert_eq!(
+                cx.update(|_, cx| cx.global::<Settings>().suppresses_unencrypted_notice(false)),
+                suppressed
+            );
+            let switch = cx.debug_bounds("settings-warn-unprotected-save").unwrap();
+            cx.simulate_click(switch.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn crash_reports_are_chosen_where_they_are_sent(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("report-switch", cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(3000.)));
+        open_on_empty_tab(&view, cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-section-privacy").is_none());
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = viewer.controls.settings_page.as_mut().unwrap();
+                page.reports_override = true;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-privacy-policy").is_some());
+        let consent = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| cx.global::<Settings>().active.error_reports)
+        };
+        assert_eq!(consent(cx), Consent::Unknown);
+        for expected in [Consent::Granted, Consent::Denied] {
+            let switch = cx.debug_bounds("settings-error-reports").unwrap();
+            cx.simulate_click(switch.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(consent(cx), expected);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn about_section_shows_nightly_badge_and_omits_sentry(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("about-nightly", cx);
         cx.simulate_resize(gpui::size(px(1024.), px(900.)));
@@ -2936,6 +3087,7 @@ mod tests {
         assert!(cx.debug_bounds("settings-about-page").is_some());
         assert!(cx.debug_bounds("settings-about-license").is_some());
         assert!(cx.debug_bounds("settings-about-notices").is_some());
+        assert!(cx.debug_bounds("settings-about-privacy").is_some());
         assert!(cx.debug_bounds("settings-about-sentry").is_none());
         let back = cx
             .debug_bounds("settings-about-back")
@@ -3082,6 +3234,7 @@ mod tests {
             "settings.scrollPageByPage",
             "settings.rememberDocumentView",
             "settings.tabMemoryPolicy",
+            "settings.tabMemoryPolicyDescription",
             "settings.tabMemoryConservative",
             "settings.tabMemoryAggressive",
             "settings.defaultAnnotationColor",
@@ -3089,9 +3242,16 @@ mod tests {
             "settings.pdfSaveAs",
             "settings.optimizePdfOnSaveAs",
             "settings.optimizePdfOnSaveAsDescription",
-            "settings.suppressUnencryptedSaveNotice",
-            "settings.suppressUnencryptedSaveNoticeDescription",
+            "settings.warnBeforeUnprotectedSave",
+            "settings.warnBeforeUnprotectedSaveDescription",
             "settings.privacy",
+            "settings.clientDiagnostics",
+            "settings.clientDiagnosticsDescription",
+            "settings.clientDiagnosticsPrivacyNotice",
+            "errors.runtime.diagnosticsConsentTitle",
+            "errors.runtime.diagnosticsConsentDescription",
+            "errors.runtime.diagnosticsConsentGrant",
+            "errors.runtime.diagnosticsConsentDeny",
             "settings.usageCount",
             "settings.usageCountDescription",
             "settings.penTablet",

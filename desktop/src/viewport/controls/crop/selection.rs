@@ -2,6 +2,7 @@
 //! Read the full page geometry (`mediaBox`, `cropBox`, `rotation`, `userUnit`) for the drawn
 //! page, since the placement describes its visible CropBox.
 use super::{CropDialog, Dialog, Panel, Viewer, text};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     engine::{self, Scratch},
     layout::PageBox,
@@ -407,7 +408,9 @@ impl Viewer {
                 }
                 let Ok(geometry) = result else {
                     viewer.dismiss(window, cx);
-                    viewer.editor.feedback_key("errors.pageOps.crop");
+                    viewer
+                        .editor
+                        .feedback_unchanged("errors.pageOps.crop", None);
                     return;
                 };
                 let margins_pt = geometry
@@ -451,11 +454,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let scale = active.scale();
         let pad = |value: f32| px(value * scale);
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         // Stable `PdfCropOverlay.vue`: `--app-crop-cutout-fill` dims outside the cutout.
         let cutout_fill = rgba(palette.bg).opacity(if active.dark { 0.48 } else { 0.55 });
         let hint = text(cx, "toolbar.cropHint");
@@ -554,8 +553,7 @@ impl Viewer {
                     div()
                         .id("crop-live-dimensions")
                         .debug_selector(|| "crop-live-dimensions".into())
-                        .role(Role::Status)
-                        .aria_label(SharedString::from(label.clone()))
+                        .message(Voice::Quiet, label.clone())
                         .absolute()
                         .left(rel_left)
                         .top(rel_top)

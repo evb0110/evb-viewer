@@ -1,5 +1,5 @@
-//! Anchored menus: Stable's `AppDropdownMenu` and its context menus on the
-//! library's popup menu.
+//! Anchored menus: Stable's `AppDropdownMenu` and its context menus. One panel draws every menu
+//! and submenu, so each reports its current row to assistive technology.
 //!
 //! Feature code keeps an `Entity<Menu<T>>`, opens it with localized
 //! [`MenuEntry`] rows at a [`MenuAnchor`], renders its layer with
@@ -7,8 +7,9 @@
 //! for the row chosen and [`MenuClosed`] for every close. A row's value is
 //! whatever it acts on, captured when the menu opened.
 
-use super::swatch;
 use super::tooltip::TooltipExt as _;
+use super::{Heading as _, swatch};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::{CancelSearch, CommitSearch, Down, Up},
     shell::{settings::Settings, theme::Theme as Colors},
@@ -20,22 +21,18 @@ use crate::{
     },
 };
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, DismissEvent, Entity,
-    EventEmitter, FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, Role,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled as _, Subscription, Window,
-    WindowId, anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px, rgba, svg,
-};
-use gpui_component::{
-    ActiveTheme as _, Icon, Side, Sizable as _, Size,
-    menu::{PopupMenu, PopupMenuItem},
+    Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, Entity, EventEmitter,
+    FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled as _, Subscription, Window, WindowId,
+    anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px, rgba, svg,
 };
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
 
-/// Paint order of an open menu, the library's popup layer.
+/// Paint order of an open menu, above the other layers.
 const MENU_PRIORITY: usize = 100;
 
 /// Stable's menu icon (`--app-control-icon-sm`).
@@ -44,8 +41,7 @@ const ICON_SIZE: f32 = crate::ui::tokens::CONTROL_ICON_SM;
 /// Stable's menu row height (`--app-control-height-md` = 36 px).
 pub(crate) const ROW_HEIGHT: f32 = CONTROL_HEIGHT_MD;
 
-/// The workspace colours with the fill that marks a menu's row in place of the
-/// toolbar's hover, which is almost the menu's own surface in dark.
+/// Menus float on a different surface from the toolbar.
 fn menu_colors(dark: bool) -> Colors {
     Colors {
         hover: super::menu_highlight(dark),
@@ -68,6 +64,13 @@ fn menu_icon_color(dark: bool, danger: bool, disabled: bool) -> gpui::Hsla {
 /// `AppDropdownMenuContent.vue`). It clears the toolbar's bottom line.
 const SIDE_OFFSET: f32 = tokens::SPACE_3XL;
 pub(crate) const MENU_MARGIN: f32 = 8.;
+
+/// A command menu's widest: a longer row ends in an ellipsis.
+const MAX_WIDTH: f32 = 500.;
+
+/// Stable's padding beside the rows of a toolbar menu: 4 px each for its panel and group, and the
+/// gutter its scrollbar lies in.
+const GUTTER: f32 = 2. * SPACE_SM + 15.;
 
 /// One icon button inside [`MenuEntry::IconBar`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -291,6 +294,15 @@ pub(crate) enum MenuLayout {
     PdfContext,
 }
 
+impl MenuLayout {
+    fn min_width(&self) -> f32 {
+        match self {
+            Self::Default(width) | Self::Toolbar(width) => *width,
+            Self::PdfContext => tokens::CONTEXT_MENU_PREFERRED_WIDTH,
+        }
+    }
+}
+
 impl From<f32> for MenuLayout {
     fn from(min_width: f32) -> Self {
         Self::Default(min_width)
@@ -439,14 +451,6 @@ pub fn any_open(cx: &App) -> bool {
 }
 
 enum OpenContent<T: 'static> {
-    Popup {
-        popup: Entity<PopupMenu>,
-        focus: FocusHandle,
-        submenus: Vec<FocusHandle>,
-        pending_select_first: std::rc::Rc<std::cell::Cell<bool>>,
-        _dismiss: Subscription,
-        _side_keys: Subscription,
-    },
     Panel {
         panel: Entity<IconBarPanel<T>>,
         focus: FocusHandle,
@@ -576,6 +580,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                     .id(("menu-icon-bar-btn", ix))
                     .role(Role::Button)
                     .aria_label(btn.label.clone())
+                    .when(highlighted, |el| el.aria_active_descendant())
                     .flex_none()
                     .flex()
                     .items_center()
@@ -583,7 +588,10 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                     .size(px(CONTROL_HEIGHT_MD * scale))
                     .rounded(px(CONTROL_RADIUS - 1.))
                     .when(highlighted, |el| el.bg(colors.hover))
-                    .when(disabled, |el| el.opacity(OPACITY_DISABLED))
+                    .when(disabled, |el| {
+                        el.opacity(OPACITY_DISABLED)
+                            .a11y_synthetic_children(|t| t.parent_node().set_disabled())
+                    })
                     .when(!disabled, |el| {
                         let hover_bg = colors.hover;
                         el.hover(move |s| s.bg(hover_bg))
@@ -665,6 +673,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                         .id(("menu-panel-item", ix))
                         .role(Role::MenuItem)
                         .aria_label(item.label.clone())
+                        .when(highlighted && !disabled, |el| el.aria_active_descendant())
                         .flex()
                         .items_center()
                         .gap(px(SPACE_3XL))
@@ -674,7 +683,10 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                         .text_size(px(FONT_SIZE_SM * scale))
                         .text_color(text_color)
                         .when(highlighted && !disabled, |el| el.bg(colors.hover))
-                        .when(disabled, |el| el.opacity(OPACITY_DISABLED))
+                        .when(disabled, |el| {
+                            el.opacity(OPACITY_DISABLED)
+                                .a11y_synthetic_children(|t| t.parent_node().set_disabled())
+                        })
                         .when(!disabled, |el| {
                             let hover_bg = colors.hover;
                             el.hover(move |s| s.bg(hover_bg))
@@ -792,39 +804,14 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
     }
 }
 
-struct OpenSubmenu {
+struct OpenSubmenu<T: 'static> {
     index: usize,
-    popup: Entity<PopupMenu>,
+    panel: Entity<RichMenuPanel<T>>,
+    /// The panel's focus, readable while the panel itself is updating.
+    focus: FocusHandle,
     anchor: Point<Pixels>,
     corner: Anchor,
     bounds: Rc<Cell<Bounds<Pixels>>>,
-    _dismiss: Subscription,
-}
-
-fn parse_hex_rgb(hex: &str) -> Option<u32> {
-    let trimmed = hex.trim().strip_prefix('#')?;
-    match trimmed.len() {
-        3 => {
-            let mut value = 0_u32;
-            for ch in trimmed.chars() {
-                let nibble = ch.to_digit(16)?;
-                value = (value << 8) | (nibble << 4) | nibble;
-            }
-            Some(value)
-        }
-        6 => crate::shell::settings::normalize_hex_color_opt(hex)
-            .and_then(|color| u32::from_str_radix(&color[1..], 16).ok()),
-        _ => None,
-    }
-}
-
-fn is_rich_entry<T>(entry: &MenuEntry<T>) -> bool {
-    matches!(
-        entry,
-        MenuEntry::LabelWithDot { .. }
-            | MenuEntry::ColorSwatches { .. }
-            | MenuEntry::BookmarkStyle { .. }
-    )
 }
 
 fn focus_ring_shadow(primary: gpui::Hsla, scale: f32) -> BoxShadow {
@@ -856,24 +843,48 @@ struct MenuSearchState<T: 'static> {
     filter: MenuSearchFilter<T>,
 }
 
-/// Anchored menu panel for context menus containing rich inline blocks (colour
-/// dots on section headings, inline annotation swatch grids, bookmark style
-/// toggles and circular swatches), toolbar dropdowns, and searchable menus.
+/// The panel of a menu or submenu: rows, section headings, and the inline blocks of context menus
+/// (colour dots, swatch grids, bookmark style toggles), with an optional search box.
 struct RichMenuPanel<T: 'static> {
     label: SharedString,
     entries: Vec<MenuEntry<T>>,
     search: Option<MenuSearchState<T>>,
     min_width: f32,
-    scroll: Option<ScrollHandle>,
+    scroll: ScrollHandle,
     layout: MenuLayout,
     highlighted: Option<RichFocus>,
     focus: FocusHandle,
     owner: gpui::WeakEntity<Menu<T>>,
-    submenu: Option<OpenSubmenu>,
+    /// The panel whose row opened this one.
+    parent: Option<gpui::WeakEntity<Self>>,
+    submenu: Option<OpenSubmenu<T>>,
     submenu_bounds: Rc<std::cell::RefCell<std::collections::HashMap<usize, Bounds<Pixels>>>>,
 }
 
 impl<T: Clone + 'static> RichMenuPanel<T> {
+    fn new(
+        label: SharedString,
+        entries: Vec<MenuEntry<T>>,
+        layout: MenuLayout,
+        focus: FocusHandle,
+        owner: gpui::WeakEntity<Menu<T>>,
+    ) -> Self {
+        Self {
+            label,
+            entries,
+            search: None,
+            min_width: layout.min_width(),
+            scroll: ScrollHandle::new(),
+            layout,
+            highlighted: None,
+            focus,
+            owner,
+            parent: None,
+            submenu: None,
+            submenu_bounds: Rc::default(),
+        }
+    }
+
     fn filtering(&self) -> bool {
         self.search
             .as_ref()
@@ -1009,16 +1020,24 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
             self.submenu = None;
         }
         self.highlighted = Some(next);
-        if let Some(scroll) = &self.scroll {
-            let index = match next {
-                RichFocus::Row(index)
-                | RichFocus::ColorSwatch { entry: index, .. }
-                | RichFocus::BookmarkToggle { entry: index, .. }
-                | RichFocus::BookmarkSwatch { entry: index, .. } => index,
-            };
-            scroll.scroll_to_item(index);
-        }
+        let index = match next {
+            RichFocus::Row(index)
+            | RichFocus::ColorSwatch { entry: index, .. }
+            | RichFocus::BookmarkToggle { entry: index, .. }
+            | RichFocus::BookmarkSwatch { entry: index, .. } => index,
+        };
+        self.scroll.scroll_to_item(index);
         cx.notify();
+    }
+
+    /// The pointer came onto an enabled control: Enter and the arrows go on from there. Unlike a
+    /// step of the keys, this never scrolls.
+    fn point_at(&mut self, next: RichFocus, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_submenu(window, cx);
+        if self.highlighted != Some(next) {
+            self.highlighted = Some(next);
+            cx.notify();
+        }
     }
 
     fn step_row(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -1137,13 +1156,13 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
         });
     }
 
-    /// Closes the open submenu. The focus never stays on a popup that is gone:
+    /// Closes the open submenu. The focus never stays on a panel that is gone:
     /// it returns to the search box or the panel.
     fn close_submenu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sub) = self.submenu.take() else {
             return;
         };
-        if sub.popup.focus_handle(cx).contains_focused(window, cx) {
+        if sub.focus.contains_focused(window, cx) {
             let focus = match &self.search {
                 Some(search) => search.field.read(cx).field().focus_handle(cx),
                 None => self.focus.clone(),
@@ -1162,7 +1181,7 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
     ) {
         if self.submenu.as_ref().is_some_and(|s| s.index == ix) {
             if focus_submenu && let Some(sub) = &self.submenu {
-                sub.popup.focus_handle(cx).focus(window, cx);
+                window.focus(&sub.focus, cx);
             }
             return;
         }
@@ -1178,35 +1197,19 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
         let label = label.clone();
         let entries = entries.clone();
         let owner = self.owner.clone();
-        let max_height = menu_max_height(window);
-        let popup = PopupMenu::build(window, cx, move |sub, window, cx| {
-            let mut submenus = Vec::new();
-            fill(
-                sub.accessibility_label(label)
-                    .min_w(px(tokens::MENU_MIN_WIDTH))
-                    .max_h(max_height)
-                    .check_side(Side::Right),
-                entries,
-                &owner,
-                "rich-sub",
-                max_height,
-                &mut submenus,
-                window,
-                cx,
-            )
+        let parent = cx.entity().downgrade();
+        let focus = cx.focus_handle();
+        let panel_focus = focus.clone();
+        let panel = cx.new(|_| {
+            let layout = MenuLayout::Default(tokens::MENU_MIN_WIDTH);
+            Self {
+                parent: Some(parent),
+                ..Self::new(label, entries, layout, panel_focus, owner)
+            }
         });
-        let dismiss = cx.subscribe_in(
-            &popup,
-            window,
-            |this, popup, _: &DismissEvent, window, cx| {
-                if this.submenu.as_ref().is_some_and(|s| s.popup == *popup) {
-                    this.close_submenu(window, cx);
-                }
-            },
-        );
         self.close_submenu(window, cx);
         if focus_submenu {
-            popup.focus_handle(cx).focus(window, cx);
+            window.focus(&focus, cx);
         }
         let scale = cx
             .try_global::<Settings>()
@@ -1226,13 +1229,31 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
         };
         self.submenu = Some(OpenSubmenu {
             index: ix,
-            popup,
+            panel,
+            focus,
             anchor,
             corner,
             bounds: Rc::new(Cell::new(Bounds::default())),
-            _dismiss: dismiss,
         });
         cx.notify();
+    }
+
+    /// Opens a submenu from the keyboard, on its first row.
+    fn enter_submenu(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_submenu(ix, true, window, cx);
+        if let Some(sub) = &self.submenu {
+            sub.panel.update(cx, |panel, cx| {
+                panel.highlighted = panel.first_focus();
+                cx.notify();
+            });
+        }
+    }
+
+    /// Whether `position` is over a submenu opened from here, at any depth.
+    fn submenu_contains(&self, position: &Point<Pixels>, cx: &App) -> bool {
+        self.submenu.as_ref().is_some_and(|sub| {
+            sub.bounds.get().contains(position) || sub.panel.read(cx).submenu_contains(position, cx)
+        })
     }
 
     fn activate_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1244,7 +1265,7 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
             Some(MenuEntry::Submenu {
                 disabled: false, ..
             }) => {
-                self.open_submenu(ix, true, window, cx);
+                self.enter_submenu(ix, window, cx);
             }
             _ => {}
         }
@@ -1260,7 +1281,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                 (settings.active.dark, settings.active.scale())
             });
         let colors = menu_colors(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
         let owner_dismiss = self.owner.clone();
         let dot_border: gpui::Hsla = rgba(palette.pdf_context_menu_swatch_border).into();
@@ -1270,6 +1291,15 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
 
         let entries = self.active_entries();
         let filtering = self.filtering();
+        // A submenu under the pointer marks a row while its parent has the keys. Only the panel with
+        // the keys names the current row.
+        let has_keys = self.focus.is_focused(window);
+        // Headings and separators are no items, so the count leaves them out.
+        let set_size = entries
+            .iter()
+            .filter(|entry| matches!(entry, MenuEntry::Item(_) | MenuEntry::Submenu { .. }))
+            .count();
+        let mut position = 0;
         // Preserve consistent icon column alignment within each section.
         let iconic = entries.iter().any(|entry| match entry {
             MenuEntry::Item(item) => item.icon.is_some(),
@@ -1279,6 +1309,13 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
 
         let toolbar = matches!(self.layout, MenuLayout::Toolbar(_));
         let pdf_context = matches!(self.layout, MenuLayout::PdfContext);
+        let row_selector = |ix: usize, label: &SharedString| {
+            if toolbar || pdf_context {
+                format!("menu-rich-row-{ix}")
+            } else {
+                format!("menu-row-{label}")
+            }
+        };
         let toolbar_height = if toolbar {
             self.owner.upgrade().and_then(|owner| {
                 let anchor = owner.read(cx).open.as_ref()?.anchor;
@@ -1302,27 +1339,30 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
         } else {
             ICON_SIZE
         };
+        // The panel's top and bottom borders and optional search header sit outside the scrolling body.
+        let max_height =
+            (toolbar_height.unwrap_or_else(|| menu_max_height(window)) - search_header_h - px(2.))
+                .max(px(0.));
+        // The rows of a submenu that scrolls end before its scrollbar.
+        let gutter = self.parent.is_some() && rows_height(entries, scale) > max_height;
         let mut body = div()
             .id("menu-rich-body")
             .debug_selector(|| "menu-rich-body".into())
             .flex()
             .flex_col()
-            .when_some(self.scroll.as_ref(), |body, scroll| {
-                // The panel's top and bottom borders and optional search header sit outside the scrolling body.
-                let limit = toolbar_height.unwrap_or_else(|| menu_max_height(window))
-                    - search_header_h
-                    - px(2.);
-                body.max_h(limit.max(px(0.)))
-                    .overflow_y_scroll()
-                    .track_scroll(scroll)
-            })
-            // Stable pads the toolbar panel and group by 4px each, plus scrollbar gutters.
+            .max_h(max_height)
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .when(toolbar, |body| {
-                body.py(s(2. * SPACE_SM)).px(s(
-                    2. * SPACE_SM + if cfg!(target_os = "macos") { 0. } else { 15. }
-                ))
+                body.py(s(2. * SPACE_SM))
+                    .px(s(if cfg!(target_os = "macos") {
+                        2. * SPACE_SM
+                    } else {
+                        GUTTER
+                    }))
             })
-            .when(!toolbar, |body| body.p(s(SPACE_SM)).gap(px(1.)));
+            .when(!toolbar, |body| body.p(s(SPACE_SM)).gap(px(1.)))
+            .when(gutter, |body| body.pr(s(GUTTER)));
 
         let heading = |index, label: &SharedString| {
             let font_size = if pdf_context { 10.24 } else { FONT_SIZE_XS };
@@ -1340,13 +1380,16 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             // Keep joined and bidirectional scripts in a single shaped run.
             if pdf_context && label.is_ascii() {
                 heading
-                    .role(Role::Heading)
+                    .heading(2)
                     .aria_label(label.clone())
                     .flex()
                     .gap(s(font_size * 0.08))
                     .children(label.chars().map(|ch| div().child(ch.to_string())))
             } else {
-                heading.child(label.clone())
+                heading
+                    .heading(2)
+                    .aria_label(label.clone())
+                    .child(label.clone())
             }
         };
 
@@ -1355,7 +1398,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                 MenuEntry::Separator => {
                     body = body.child(
                         div()
-                            .when(self.scroll.is_some(), |separator| separator.flex_none())
+                            .flex_none()
                             .h(px(1.))
                             .my(s(SPACE_SM))
                             .bg(colors.border),
@@ -1364,23 +1407,26 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                 MenuEntry::Label(text) => {
                     body = body.child(
                         div()
-                            .when(self.scroll.is_some(), |el| el.flex_none())
+                            .flex_none()
                             .px(s(if toolbar { SPACE_9XL + 1. } else { SPACE_3XL }))
                             .py(s(SPACE_SM))
                             .child(heading(ix, text)),
                     );
                 }
                 MenuEntry::LabelWithDot { label, color } => {
-                    let dot = color.as_deref().and_then(parse_hex_rgb).map(|rgb| {
-                        div()
-                            .debug_selector(|| "menu-heading-color-dot".into())
-                            .flex_none()
-                            .size(s(SPACE_4XL))
-                            .rounded(s(SPACE_3XS))
-                            .border_1()
-                            .border_color(dot_border)
-                            .bg(gpui::rgb(rgb))
-                    });
+                    let dot = color
+                        .as_deref()
+                        .and_then(crate::shell::settings::parse_hex_rgb)
+                        .map(|rgb| {
+                            div()
+                                .debug_selector(|| "menu-heading-color-dot".into())
+                                .flex_none()
+                                .size(s(SPACE_4XL))
+                                .rounded(s(SPACE_3XS))
+                                .border_1()
+                                .border_color(dot_border)
+                                .bg(gpui::rgb(rgb))
+                        });
                     body = body.child(
                         div()
                             .id(("menu-heading-dot-row", ix))
@@ -1411,13 +1457,13 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         let sw_label = swatch.label.clone();
                         let selected = swatch.selected;
                         let disabled = swatch.disabled;
-                        let fill = swatch.color.and_then(parse_hex_rgb);
+                        let fill = swatch.color.and_then(crate::shell::settings::parse_hex_rgb);
                         let fill = fill.map(|rgb| gpui::rgb(rgb).into());
-                        let is_focused = self.highlighted
-                            == Some(RichFocus::ColorSwatch {
-                                entry: ix,
-                                swatch: sw_ix,
-                            });
+                        let target = RichFocus::ColorSwatch {
+                            entry: ix,
+                            swatch: sw_ix,
+                        };
+                        let is_focused = self.highlighted == Some(target);
                         let show_ring = is_focused && keyboard_focus && !disabled;
                         let id = ("menu-swatch", ix * 64 + sw_ix);
                         let sw_btn = swatch::swatch(id, fill, selected, swatch_size, colors)
@@ -1429,7 +1475,9 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             } else {
                                 accesskit::Toggled::False
                             })
-                            .when(is_focused && !disabled, |el| el.aria_active_descendant())
+                            .when(has_keys && is_focused && !disabled, |el| {
+                                el.aria_active_descendant()
+                            })
                             .app_tooltip(sw_label, "")
                             .rounded(s(RADIUS_XS))
                             .when(show_ring, |el| el.shadow(swatch::focus_ring(colors)))
@@ -1442,10 +1490,17 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 cx.stop_propagation();
                             })
                             .when(!disabled, |el| {
-                                el.on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.choose_and_keep(value.clone(), cx);
+                                el.on_hover(cx.listener(move |this, entered: &bool, window, cx| {
+                                    if *entered {
+                                        this.point_at(target, window, cx);
+                                    }
                                 }))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.choose_and_keep(value.clone(), cx);
+                                    },
+                                ))
                             });
                         grid = grid.child(sw_btn);
                     }
@@ -1503,11 +1558,11 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             MenuStyleFlagState::Mixed => colors.text,
                             MenuStyleFlagState::Off => colors.muted,
                         };
-                        let is_focused = self.highlighted
-                            == Some(RichFocus::BookmarkToggle {
-                                entry: ix,
-                                toggle: t_ix,
-                            });
+                        let target = RichFocus::BookmarkToggle {
+                            entry: ix,
+                            toggle: t_ix,
+                        };
+                        let is_focused = self.highlighted == Some(target);
                         let show_ring = is_focused && keyboard_focus && !disabled;
                         let btn = div()
                             .id(("menu-bookmark-toggle", ix * 16 + t_ix))
@@ -1515,7 +1570,9 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             .role(Role::Button)
                             .aria_label(t_label.clone())
                             .aria_toggled(toggled)
-                            .when(is_focused && !disabled, |el| el.aria_active_descendant())
+                            .when(has_keys && is_focused && !disabled, |el| {
+                                el.aria_active_descendant()
+                            })
                             .app_tooltip(t_label, "")
                             .flex_none()
                             .flex()
@@ -1550,10 +1607,17 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 cx.stop_propagation();
                             })
                             .when(!disabled, |el| {
-                                el.on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.choose_and_keep(value.clone(), cx);
+                                el.on_hover(cx.listener(move |this, entered: &bool, window, cx| {
+                                    if *entered {
+                                        this.point_at(target, window, cx);
+                                    }
                                 }))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.choose_and_keep(value.clone(), cx);
+                                    },
+                                ))
                             })
                             .child(
                                 svg()
@@ -1577,13 +1641,13 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         let sw_label = swatch.label.clone();
                         let selected = swatch.selected;
                         let disabled = swatch.disabled;
-                        let fill = swatch.color.and_then(parse_hex_rgb);
+                        let fill = swatch.color.and_then(crate::shell::settings::parse_hex_rgb);
                         let fill = fill.map(|rgb| gpui::rgb(rgb).into());
-                        let is_focused = self.highlighted
-                            == Some(RichFocus::BookmarkSwatch {
-                                entry: ix,
-                                swatch: sw_ix,
-                            });
+                        let target = RichFocus::BookmarkSwatch {
+                            entry: ix,
+                            swatch: sw_ix,
+                        };
+                        let is_focused = self.highlighted == Some(target);
                         let show_ring = is_focused && keyboard_focus && !disabled;
                         let id = ("menu-bookmark-swatch", ix * 32 + sw_ix);
                         let sw_btn = swatch::swatch(id, fill, selected, circle_size, colors)
@@ -1595,7 +1659,9 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             } else {
                                 accesskit::Toggled::False
                             })
-                            .when(is_focused && !disabled, |el| el.aria_active_descendant())
+                            .when(has_keys && is_focused && !disabled, |el| {
+                                el.aria_active_descendant()
+                            })
                             .app_tooltip(sw_label, "")
                             .when(show_ring, |el| el.shadow(swatch::focus_ring(colors)))
                             .when(disabled, |el| {
@@ -1607,10 +1673,17 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 cx.stop_propagation();
                             })
                             .when(!disabled, |el| {
-                                el.on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.choose_and_keep(value.clone(), cx);
+                                el.on_hover(cx.listener(move |this, entered: &bool, window, cx| {
+                                    if *entered {
+                                        this.point_at(target, window, cx);
+                                    }
                                 }))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.choose_and_keep(value.clone(), cx);
+                                    },
+                                ))
                             });
                         color_row = color_row.child(sw_btn);
                     }
@@ -1633,6 +1706,8 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     body = body.child(block.child(toggle_row).child(color_row));
                 }
                 MenuEntry::Item(item) => {
+                    position += 1;
+                    let selector = row_selector(ix, &item.label);
                     let highlighted = self.highlighted == Some(RichFocus::Row(ix));
                     let disabled = item.disabled;
                     let text_color = if item.danger && !disabled {
@@ -1643,15 +1718,19 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     let icon_color = menu_icon_color(dark, item.danger, disabled);
                     let mut row = div()
                         .id(("menu-rich-item", ix))
-                        .debug_selector(move || format!("menu-rich-row-{ix}"))
+                        .debug_selector(move || selector)
                         .role(Role::MenuItem)
                         .aria_label(item.label.clone())
-                        .when(highlighted && !disabled, |el| el.aria_active_descendant())
+                        .aria_position_in_set(position)
+                        .aria_size_of_set(set_size)
+                        .when(has_keys && highlighted && !disabled, |el| {
+                            el.aria_active_descendant()
+                        })
                         .flex()
                         .items_center()
                         .gap(s(if toolbar { SPACE_9XL } else { SPACE_3XL }))
-                        .h(s(ROW_HEIGHT))
-                        .when(self.scroll.is_some(), |row| row.flex_none())
+                        .h(px((ROW_HEIGHT * scale).round()))
+                        .flex_none()
                         .px(s(if toolbar { SPACE_9XL + 1. } else { SPACE_3XL }))
                         .rounded(s(CONTROL_RADIUS - 1.))
                         .text_size(s(FONT_SIZE_SM))
@@ -1667,11 +1746,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         })
                         .on_hover(cx.listener(move |this, entered: &bool, window, cx| {
                             if *entered && !disabled {
-                                this.close_submenu(window, cx);
-                                if this.highlighted != Some(RichFocus::Row(ix)) {
-                                    this.highlighted = Some(RichFocus::Row(ix));
-                                    cx.notify();
-                                }
+                                this.point_at(RichFocus::Row(ix), window, cx);
                             }
                         }))
                         .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -1736,6 +1811,8 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     disabled,
                     ..
                 } => {
+                    position += 1;
+                    let selector = row_selector(ix, label);
                     let highlighted = self.highlighted == Some(RichFocus::Row(ix))
                         || self.submenu.as_ref().is_some_and(|s| s.index == ix);
                     let disabled = *disabled;
@@ -1743,16 +1820,20 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     let bounds_map = self.submenu_bounds.clone();
                     let mut row = div()
                         .id(("menu-rich-submenu", ix))
-                        .debug_selector(move || format!("menu-rich-row-{ix}"))
+                        .debug_selector(move || selector)
                         .role(Role::MenuItem)
                         .aria_label(label.clone())
-                        .when(highlighted && !disabled, |el| el.aria_active_descendant())
+                        .aria_position_in_set(position)
+                        .aria_size_of_set(set_size)
+                        .when(has_keys && highlighted && !disabled, |el| {
+                            el.aria_active_descendant()
+                        })
                         .relative()
                         .flex()
                         .items_center()
                         .gap(s(if toolbar { SPACE_9XL } else { SPACE_3XL }))
-                        .h(s(ROW_HEIGHT))
-                        .when(self.scroll.is_some(), |row| row.flex_none())
+                        .h(px((ROW_HEIGHT * scale).round()))
+                        .flex_none()
                         .px(s(if toolbar { SPACE_9XL + 1. } else { SPACE_3XL }))
                         .rounded(s(CONTROL_RADIUS - 1.))
                         .text_size(s(FONT_SIZE_SM))
@@ -1825,8 +1906,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             body = body.child(
                 div()
                     .id("menu-search-empty")
-                    .role(Role::Status)
-                    .aria_label(search.empty_label.clone())
+                    .message(Voice::Status, search.empty_label.clone())
                     .flex_none()
                     .px(s(if toolbar { SPACE_9XL + 1. } else { SPACE_3XL }))
                     .py(s(SPACE_3XL))
@@ -1891,7 +1971,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         )
                     {
                         cx.stop_propagation();
-                        this.open_submenu(ix, true, window, cx);
+                        this.enter_submenu(ix, window, cx);
                     }
                 }))
                 .child(
@@ -1914,12 +1994,12 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     .anchor(sub.corner)
                     .snap_to_window_with_margin(px(8.))
                     .child(super::motion::menu_in(
-                        div().relative().child(sub.popup.clone()).child(
+                        div().relative().child(sub.panel.clone()).child(
                             canvas(move |bounds, _, _| bounds_cell.set(bounds), |_, _, _, _| {})
                                 .absolute()
                                 .inset_0(),
                         ),
-                        ("submenu-in", sub.popup.entity_id()),
+                        ("submenu-in", sub.panel.entity_id()),
                     )),
             )
             .with_priority(MENU_PRIORITY + 1)
@@ -1936,6 +2016,10 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             .flex()
             .flex_col()
             .min_w(px(self.min_width * scale))
+            .when(!toolbar && !pdf_context, |panel| {
+                // The gutter takes no room from the rows.
+                panel.max_w(s(MAX_WIDTH + if gutter { GUTTER - SPACE_SM } else { 0. }))
+            })
             .rounded(s(CONTROL_RADIUS + 2.))
             .bg(colors.overlay)
             .border_1()
@@ -1959,22 +2043,21 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                 },
                 |panel| panel.shadow_md(),
             )
-            .on_mouse_down_out(cx.listener(
-                move |this, event: &gpui::MouseDownEvent, window, cx| {
-                    if this
-                        .submenu
-                        .as_ref()
-                        .is_some_and(|s| s.bounds.get().contains(&event.position))
-                    {
-                        return;
-                    }
-                    let _ = owner_dismiss.update(cx, |menu, cx| menu.close(window, cx));
-                },
-            ))
+            // The outermost panel closes them all.
+            .when(self.parent.is_none(), |panel| {
+                panel.on_mouse_down_out(cx.listener(
+                    move |this, event: &gpui::MouseDownEvent, window, cx| {
+                        if this.submenu_contains(&event.position, cx) {
+                            return;
+                        }
+                        let _ = owner_dismiss.update(cx, |menu, cx| menu.close(window, cx));
+                    },
+                ))
+            })
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                // While the search box has focus, `search_header` and `Field`
-                // own keyboard input (spaces, cursor arrows, text entry, IME).
-                if this.search_focused(window, cx) {
+                // While the search box has focus, `search_header` and `Field` own keyboard input
+                // (spaces, cursor arrows, text entry, IME). A submenu with the focus has the keys.
+                if !this.focus.is_focused(window) {
                     return;
                 }
                 match event.keystroke.key.as_str() {
@@ -2001,6 +2084,10 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     "left" => {
                         if this.step_horizontal(-1, cx) {
                             cx.stop_propagation();
+                        } else if let Some(parent) = &this.parent {
+                            cx.stop_propagation();
+                            let _ =
+                                parent.update(cx, |parent, cx| parent.close_submenu(window, cx));
                         }
                     }
                     "right" => {
@@ -2016,7 +2103,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             )
                         {
                             cx.stop_propagation();
-                            this.open_submenu(ix, true, window, cx);
+                            this.enter_submenu(ix, window, cx);
                         }
                     }
                     "enter" | "space" => {
@@ -2040,7 +2127,11 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                 }
             }))
             .children(search_header)
-            .child(body)
+            // A menu longer than its window shows that more rows follow.
+            .child(super::vertical_scrollbar(
+                div().relative().child(body),
+                &self.scroll,
+            ))
             .children(submenu_layer)
     }
 }
@@ -2141,15 +2232,11 @@ impl<T: Clone + 'static> Menu<T> {
                     } else {
                         None
                     };
-                    if let Some(scroll) = &panel.scroll {
-                        scroll.scroll_to_item(0);
-                    }
+                    panel.scroll.scroll_to_item(0);
                     cx.notify();
                 },
             );
             RichMenuPanel {
-                label,
-                entries,
                 search: Some(MenuSearchState {
                     field: search_field,
                     _sub: sub,
@@ -2160,14 +2247,13 @@ impl<T: Clone + 'static> Menu<T> {
                     empty_label: search.empty_label,
                     filter: search.filter,
                 }),
-                min_width,
-                scroll: Some(ScrollHandle::new()),
-                layout: MenuLayout::Toolbar(min_width),
-                highlighted: None,
-                focus: panel_focus,
-                owner: this,
-                submenu: None,
-                submenu_bounds: Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
+                ..RichMenuPanel::new(
+                    label,
+                    entries,
+                    MenuLayout::Toolbar(min_width),
+                    panel_focus,
+                    this,
+                )
             }
         });
         window.focus(&search_focus, cx);
@@ -2184,9 +2270,7 @@ impl<T: Clone + 'static> Menu<T> {
     pub fn scroll_max_offset(&self, cx: &App) -> Option<Pixels> {
         let open = self.open.as_ref()?;
         match &open.content {
-            OpenContent::Rich { panel, .. } => {
-                panel.read(cx).scroll.as_ref().map(|s| s.max_offset().y)
-            }
+            OpenContent::Rich { panel, .. } => Some(panel.read(cx).scroll.max_offset().y),
             _ => None,
         }
     }
@@ -2248,13 +2332,6 @@ impl<T: Clone + 'static> Menu<T> {
         let this = cx.entity().downgrade();
         let label = label.into();
         let layout = layout.into();
-        let min_width = match layout {
-            MenuLayout::Default(width) | MenuLayout::Toolbar(width) => width,
-            MenuLayout::PdfContext => tokens::CONTEXT_MENU_PREFERRED_WIDTH,
-        };
-        let toolbar = matches!(layout, MenuLayout::Toolbar(_));
-        let pdf_context = matches!(layout, MenuLayout::PdfContext);
-
         if let Some(MenuEntry::IconBar { .. }) = entries.first() {
             let MenuEntry::IconBar {
                 label: header_label,
@@ -2271,7 +2348,7 @@ impl<T: Clone + 'static> Menu<T> {
                 header_label,
                 buttons,
                 entries,
-                min_width: min_width.max(240.),
+                min_width: layout.min_width().max(240.),
                 highlighted: None,
                 focus: panel_focus,
                 owner: this,
@@ -2286,79 +2363,13 @@ impl<T: Clone + 'static> Menu<T> {
             return;
         }
 
-        if toolbar || pdf_context || entries.iter().any(is_rich_entry) {
-            let focus = cx.focus_handle();
-            focus.focus(window, cx);
-            let panel_focus = focus.clone();
-            let panel = cx.new(|_| RichMenuPanel {
-                label,
-                entries,
-                search: None,
-                min_width,
-                scroll: (toolbar || pdf_context).then(ScrollHandle::new),
-                layout,
-                highlighted: None,
-                focus: panel_focus,
-                owner: this,
-                submenu: None,
-                submenu_bounds: Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
-            });
-            self.open = Some(Open {
-                _shown: Shown::menu(window, cx),
-                content: OpenContent::Rich { panel, focus },
-                anchor,
-                previous,
-            });
-            cx.notify();
-            return;
-        }
-
-        let max_height = menu_max_height(window);
-        let mut submenus = Vec::new();
-        let popup = PopupMenu::build(window, cx, |menu, window, cx| {
-            let menu = menu
-                .accessibility_label(label)
-                .min_w(px(min_width))
-                .max_h(max_height)
-                .check_side(Side::Right)
-                .when_some(previous.clone(), |menu, previous| {
-                    menu.action_context(previous)
-                });
-            fill(
-                menu,
-                entries,
-                &this,
-                "root",
-                max_height,
-                &mut submenus,
-                window,
-                cx,
-            )
-        });
-        let dismiss = cx.subscribe_in(
-            &popup,
-            window,
-            |menu, popup, _: &DismissEvent, window, cx| {
-                if menu.open.as_ref().is_some_and(
-                    |open| matches!(&open.content, OpenContent::Popup { popup: p, .. } if p == popup),
-                ) {
-                    menu.close(window, cx);
-                }
-            },
-        );
-        let focus = popup.focus_handle(cx);
+        let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let side_keys = submenu_side_keys(focus.clone(), submenus.clone(), cx);
+        let panel_focus = focus.clone();
+        let panel = cx.new(|_| RichMenuPanel::new(label, entries, layout, panel_focus, this));
         self.open = Some(Open {
             _shown: Shown::menu(window, cx),
-            content: OpenContent::Popup {
-                popup,
-                focus,
-                submenus,
-                pending_select_first: std::rc::Rc::new(std::cell::Cell::new(false)),
-                _dismiss: dismiss,
-                _side_keys: side_keys,
-            },
+            content: OpenContent::Rich { panel, focus },
             anchor,
             previous,
         });
@@ -2368,20 +2379,11 @@ impl<T: Clone + 'static> Menu<T> {
     /// Mark the first enabled row in an open menu (for keyboard opens such as
     /// `F10`, bare `Alt`, or `Alt+<letter>` so `Right` / `Enter` work immediately
     /// without pressing `Down` first).
-    pub fn select_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn select_first(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.open else {
             return;
         };
         match &open.content {
-            OpenContent::Popup {
-                popup,
-                pending_select_first,
-                ..
-            } => {
-                popup.focus_handle(cx).focus(window, cx);
-                pending_select_first.set(true);
-                cx.notify();
-            }
             OpenContent::Panel { panel, .. } => {
                 panel.update(cx, |panel, cx| {
                     panel.highlighted = panel.rows().first().copied();
@@ -2405,14 +2407,6 @@ impl<T: Clone + 'static> Menu<T> {
         };
         self.values.clear();
         let was_focused = match &open.content {
-            OpenContent::Popup {
-                focus, submenus, ..
-            } => {
-                focus.contains_focused(window, cx)
-                    || submenus
-                        .iter()
-                        .any(|focus| focus.contains_focused(window, cx))
-            }
             OpenContent::Panel { focus, .. } => focus.contains_focused(window, cx),
             // The search box and the submenus are inside the panel. Do not read
             // the panel: a press beside it closes the menu from its own update.
@@ -2546,237 +2540,20 @@ pub(crate) fn toolbar_menu_max_height(window: &Window, top: Pixels) -> Option<Pi
     })
 }
 
+/// The height of a submenu's rows and separators with the padding around them, before it is laid out.
+fn rows_height<T>(entries: &[MenuEntry<T>], scale: f32) -> Pixels {
+    let rows = entries.iter().map(|entry| match entry {
+        MenuEntry::Separator => px(1. + 2. * SPACE_SM * scale),
+        _ => px((ROW_HEIGHT * scale).round()),
+    });
+    let gaps = px(entries.len().saturating_sub(1) as f32);
+    rows.fold(px(2. * SPACE_SM * scale) + gaps, |sum, row| sum + row)
+}
+
 fn menu_max_height(window: &Window) -> gpui::Pixels {
     // The viewport includes the window's own shadow, on both sides.
     let edges = px(MENU_MARGIN) + window.client_inset().unwrap_or_default();
     (window.viewport_size().height - edges * 2.).max(px(160.))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn fill<T: Clone + 'static>(
-    mut menu: PopupMenu,
-    entries: Vec<MenuEntry<T>>,
-    owner: &gpui::WeakEntity<Menu<T>>,
-    prefix: &str,
-    max_height: gpui::Pixels,
-    submenus: &mut Vec<FocusHandle>,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
-    // Without this the library lets a menu of up to 20 rows run off a short window.
-    menu = menu.scrollable(true);
-    // Labels line up: when a row has an icon, every row keeps its icon's place.
-    let iconic = entries.iter().any(|entry| match entry {
-        MenuEntry::Item(item) => item.icon.is_some(),
-        MenuEntry::Submenu { icon, .. } => icon.is_some(),
-        MenuEntry::Separator
-        | MenuEntry::Label(_)
-        | MenuEntry::LabelWithDot { .. }
-        | MenuEntry::ColorSwatches { .. }
-        | MenuEntry::BookmarkStyle { .. }
-        | MenuEntry::IconBar { .. } => false,
-    });
-    let (dark, scale) = cx
-        .try_global::<Settings>()
-        .map_or((false, 1.0), |settings| {
-            (settings.active.dark, settings.active.scale())
-        });
-    let icon = move |name: Option<&'static str>, danger: bool, disabled: bool| {
-        let icon = Icon::empty()
-            .with_size(Size::Size(px(ICON_SIZE * scale)))
-            .text_color(menu_icon_color(dark, danger, disabled))
-            .when(disabled, |icon| icon.opacity(OPACITY_DISABLED));
-        match name {
-            Some(name) => Some(icon.path(name)),
-            None => iconic.then_some(icon),
-        }
-    };
-    for (ix, entry) in entries.into_iter().enumerate() {
-        menu = match entry {
-            MenuEntry::Separator => menu.separator(),
-            MenuEntry::Label(label)
-            | MenuEntry::LabelWithDot { label, .. }
-            | MenuEntry::ColorSwatches { label, .. }
-            | MenuEntry::IconBar { label, .. } => menu.label(label),
-            MenuEntry::BookmarkStyle { .. } => menu,
-            MenuEntry::Submenu {
-                label,
-                icon: name,
-                disabled,
-                entries,
-            } => {
-                let owner = owner.clone();
-                let sub_prefix = format!("{prefix}-{ix}");
-                let sub = PopupMenu::build(window, cx, |sub, window, cx| {
-                    fill(
-                        sub.min_w(px(crate::ui::tokens::MENU_MIN_WIDTH))
-                            .max_h(max_height)
-                            .check_side(Side::Right),
-                        entries,
-                        &owner,
-                        &sub_prefix,
-                        max_height,
-                        submenus,
-                        window,
-                        cx,
-                    )
-                });
-                submenus.push(sub.focus_handle(cx));
-                menu.item(
-                    PopupMenuItem::submenu(label, sub)
-                        .disabled(disabled)
-                        .when_some(icon(name, false, disabled), PopupMenuItem::icon),
-                )
-            }
-            MenuEntry::Item(item) => {
-                // Stable (`AppDropdownMenuItemBody.vue`): a checked row keeps its
-                // leading icon and shows the checkmark on the trailing side.
-                // `row()` draws the checkmark and exposes `aria_toggled` directly
-                // instead of calling `PopupMenuItem::checked`, because
-                // `gpui-component`'s `PopupMenu::set_opens_on_checked_item(false)`
-                // is crate-private and leaving `opens_on_checked_item = true`
-                // scrolls long command menus and submenus under the pointer.
-                let leading = icon(item.icon, item.danger, item.disabled);
-                let row_id = SharedString::from(format!("menu-row-{prefix}-{ix}"));
-                menu.item(
-                    row(item, row_id, owner.clone(), scale).when_some(leading, PopupMenuItem::icon),
-                )
-            }
-        };
-    }
-    menu
-}
-
-fn row<T: Clone + 'static>(
-    item: MenuItem<T>,
-    row_id: SharedString,
-    owner: gpui::WeakEntity<Menu<T>>,
-    scale: f32,
-) -> PopupMenuItem {
-    let MenuItem {
-        value,
-        label,
-        shortcut,
-        icon: _,
-        disabled,
-        checked,
-        danger,
-    } = item;
-    let name = label.clone();
-    let selector_label = label.clone();
-    PopupMenuItem::element(move |_, cx| {
-        let theme = cx.theme();
-        let (text, muted, error) = (theme.foreground, theme.muted_foreground, theme.danger);
-        let selector_label = selector_label.clone();
-        // Stable keeps a disabled row's colours and fades it (`--app-opacity-disabled`).
-        div()
-            .id(row_id.clone())
-            .when(cfg!(test), move |row| {
-                row.debug_selector(move || format!("menu-row-{selector_label}"))
-            })
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .h(px((ROW_HEIGHT * scale).round()))
-            .items_center()
-            .gap(px(SPACE_9XL * scale))
-            .text_size(px(FONT_SIZE_SM * scale))
-            .text_color(if danger && !disabled { error } else { text })
-            .when(disabled, |row| row.opacity(OPACITY_DISABLED))
-            .when_some(checked, |row, is_checked| {
-                row.aria_toggled(if is_checked {
-                    accesskit::Toggled::True
-                } else {
-                    accesskit::Toggled::False
-                })
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(label.clone()),
-            )
-            .when(!shortcut.is_empty(), |row| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(FONT_SIZE_XS * scale))
-                        .text_color(muted)
-                        .child(shortcut.clone()),
-                )
-            })
-            .when(checked == Some(true), |row| {
-                row.child(
-                    svg()
-                        .path("ph:check")
-                        .size(px(14.0 * scale))
-                        .flex_none()
-                        .text_color(if danger && !disabled { error } else { text }),
-                )
-            })
-    })
-    .accessibility_label(name)
-    .disabled(disabled)
-    .on_click(move |_, window, cx| {
-        let value = value.clone();
-        let _ = owner.update(cx, |menu, cx| {
-            cx.emit(MenuChosen(value));
-            menu.close(window, cx);
-        });
-    })
-}
-
-/// Right enters a submenu and Left leaves it, on whichever side it was drawn. The library ties
-/// both keys to that side, and a submenu's own submenu that opened to the left took neither.
-fn submenu_side_keys(root: FocusHandle, submenus: Vec<FocusHandle>, cx: &mut App) -> Subscription {
-    cx.intercept_keystrokes(move |event, window, cx| {
-        let key = event.keystroke.key.as_str();
-        if event.keystroke.modifiers.modified() || !matches!(key, "left" | "right") {
-            return;
-        }
-        let menus = || std::iter::once(&root).chain(&submenus);
-        let Some(from) = menus().find(|menu| menu.is_focused(window)).cloned() else {
-            return;
-        };
-        if key == "left" {
-            let nested = from != root;
-            window.defer(cx, move |window, cx| {
-                // The library leaves a submenu on the left with Right, and clears its row.
-                if nested
-                    && from.is_focused(window)
-                    && let Ok(right) = gpui::Keystroke::parse("right")
-                {
-                    window.dispatch_keystroke(right, cx);
-                }
-            });
-            return;
-        }
-        // Only an open submenu is drawn inside its menu; the outermost one is the next level.
-        let inside = |outer: &FocusHandle, inner: &FocusHandle| {
-            outer != inner && outer.contains(inner, window)
-        };
-        let child = submenus
-            .iter()
-            .filter(|menu| inside(&from, menu))
-            .find(|menu| {
-                !submenus
-                    .iter()
-                    .any(|between| inside(&from, between) && inside(between, menu))
-            })
-            .cloned();
-        window.defer(cx, move |window, cx| {
-            if let Some(child) = child
-                && from.is_focused(window)
-                && let Ok(down) = gpui::Keystroke::parse("down")
-            {
-                child.focus(window, cx);
-                window.dispatch_keystroke(down, cx);
-            }
-        });
-    })
 }
 
 /// The open menu's layer, or nothing. Render it in the window whose
@@ -2789,29 +2566,6 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
     let (position, corner) = open.anchor.placement(scale);
     let owner = menu.downgrade();
     let (child, opening) = match &open.content {
-        OpenContent::Popup {
-            popup,
-            pending_select_first,
-            ..
-        } => {
-            let popup_handle = popup.clone();
-            let pending = pending_select_first.clone();
-            let surface = div()
-                .on_children_prepainted(move |_, window, cx| {
-                    if pending.replace(false) {
-                        let popup_handle = popup_handle.clone();
-                        window.defer(cx, move |window, cx| {
-                            if popup_handle.focus_handle(cx).is_focused(window)
-                                && let Ok(down) = gpui::Keystroke::parse("down")
-                            {
-                                window.dispatch_keystroke(down, cx);
-                            }
-                        });
-                    }
-                })
-                .child(popup.clone());
-            (surface, popup.entity_id())
-        }
         OpenContent::Panel { panel, .. } => (div().child(panel.clone()), panel.entity_id()),
         OpenContent::Rich { panel, .. } => (div().child(panel.clone()), panel.entity_id()),
     };
@@ -2846,10 +2600,16 @@ mod tests {
 
     #[test]
     fn menu_rgb_is_strict_with_supported_shorthand() {
-        assert_eq!(parse_hex_rgb("#+12345"), None);
-        assert_eq!(parse_hex_rgb(" #aBc "), Some(0xaabbcc));
-        assert_eq!(parse_hex_rgb("#0123Ab"), Some(0x0123ab));
-        assert_eq!(parse_hex_rgb("#fffffff"), None);
+        assert_eq!(crate::shell::settings::parse_hex_rgb("#+12345"), None);
+        assert_eq!(
+            crate::shell::settings::parse_hex_rgb(" #aBc "),
+            Some(0xaabbcc)
+        );
+        assert_eq!(
+            crate::shell::settings::parse_hex_rgb("#0123Ab"),
+            Some(0x0123ab)
+        );
+        assert_eq!(crate::shell::settings::parse_hex_rgb("#fffffff"), None);
     }
 
     struct Host {
@@ -2858,9 +2618,7 @@ mod tests {
     }
 
     impl Render for Host {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            // As the library root does in a workspace window.
-            window.set_rem_size(cx.theme().font_size);
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
                 .size_full()
                 .track_focus(&self.focus)
@@ -3004,23 +2762,59 @@ mod tests {
         use crate::shell::settings::PreferenceEdit;
 
         let (host, cx, _) = setup(cx);
-        let mut between = Vec::new();
         for (preference, scale) in [(1, 0.9), (2, 1.0), (4, 1.25)] {
             cx.update(|_, cx| Settings::set_preference(PreferenceEdit::UiScale(preference), cx));
             open(&host, cx);
             cx.update(|window, cx| window.draw(cx).clear(cx));
-            let row = cx.debug_bounds("menu-row-Open").expect("Open menu row");
-            assert_eq!(row.size.height, px((ROW_HEIGHT * scale).round()));
-            // The library draws a submenu's row, here between a separator and Close.
-            let save = cx.debug_bounds("menu-row-Save").unwrap();
-            let close = cx.debug_bounds("menu-row-Close").unwrap();
-            between.push(f32::from(close.top() - save.bottom()) / scale);
+            for row in ["menu-row-Open", "menu-row-View"] {
+                let bounds = cx.debug_bounds(row).expect(row);
+                assert_eq!(bounds.size.height, px((ROW_HEIGHT * scale).round()));
+            }
             press(cx, "escape");
         }
-        assert!(
-            between.iter().all(|gap| (gap - between[1]).abs() < 2.),
-            "{between:?}"
-        );
+    }
+
+    /// Right enters a submenu and Left leaves it, also when the submenu opens
+    /// to the left because the window has no room on the right.
+    #[gpui::test]
+    fn the_keys_enter_and_leave_a_submenu_that_opens_to_the_left(cx: &mut TestAppContext) {
+        let (host, cx, seen) = setup(cx);
+        cx.simulate_resize(gpui::size(px(460.), px(500.)));
+        let submenu = |label: &'static str, entries| MenuEntry::Submenu {
+            label: label.into(),
+            icon: None,
+            disabled: false,
+            entries,
+        };
+        cx.update(|window, cx| {
+            let menu = host.read(cx).menu.clone();
+            menu.update(cx, |menu, cx| {
+                let anchor = MenuAnchor::Below(Bounds::new(
+                    point(px(10.), px(10.)),
+                    gpui::size(px(30.), px(30.)),
+                ));
+                let maintenance = vec![
+                    MenuItem::new("repair", "Repair").into(),
+                    MenuItem::new("optimize", "Optimize").into(),
+                ];
+                let file = vec![
+                    MenuItem::new("word", "Export the document to Word").into(),
+                    submenu("Maintenance", maintenance),
+                    MenuItem::new("tab", "New Tab").into(),
+                ];
+                let entries = vec![submenu("File", file)];
+                menu.open("App", entries, anchor, 180., window, cx);
+            });
+        });
+        press(cx, "down right down right");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let parent = cx
+            .debug_bounds("menu-row-Export the document to Word")
+            .unwrap();
+        let child = cx.debug_bounds("menu-row-Repair").unwrap();
+        assert!(child.left() < parent.left(), "{child:?} {parent:?}");
+        press(cx, "left down up right down enter");
+        assert_eq!(*seen.borrow(), ["chosen optimize", "closed"]);
     }
 
     /// The keyboard alone reaches every enabled row, a submenu's included,
@@ -3057,6 +2851,112 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(*seen.borrow(), ["closed"]);
         cx.update(|window, _| assert!(focus.is_focused(window)));
+    }
+
+    /// The row a screen reader speaks: the drawn tree's active descendant.
+    fn spoken(cx: &mut VisualTestContext) -> Option<String> {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let node = &tree["nodes"][tree["active_descendant_focus"].as_str()?];
+            node["aria"]["label"].as_str().map(str::to_owned)
+        })
+    }
+
+    #[gpui::test]
+    fn a_screen_reader_follows_the_keys_through_a_submenu(cx: &mut TestAppContext) {
+        let (host, cx, _) = setup(cx);
+        cx.simulate_accessibility_activation();
+        open(&host, cx);
+        for (key, row) in [
+            ("down", "Open"),
+            ("down", "View"),
+            ("right", "Continuous"),
+            ("down", "Fit Width"),
+            ("left", "View"),
+            ("down", "Close"),
+        ] {
+            press(cx, key);
+            assert_eq!(spoken(cx).as_deref(), Some(row), "after {key}");
+        }
+    }
+
+    /// The pointer marks a submenu row while the parent keeps the keys. Only
+    /// one of the two rows may claim to be current.
+    #[gpui::test]
+    fn hovering_a_submenu_row_leaves_one_current_row(cx: &mut TestAppContext) {
+        let (host, cx, _) = setup(cx);
+        cx.simulate_accessibility_activation();
+        open(&host, cx);
+        for row in ["menu-row-View", "menu-row-Fit Width"] {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let center = cx.debug_bounds(row).expect(row).center();
+            cx.simulate_mouse_move(center, None, gpui::Modifiers::none());
+            assert!(spoken(cx).is_some(), "{row}");
+        }
+    }
+
+    /// The keys mark one control and the pointer moves onto another: Enter chooses the one under
+    /// the pointer, and a disabled one takes the mark from nobody.
+    #[gpui::test]
+    fn enter_chooses_the_inline_control_under_the_pointer(cx: &mut TestAppContext) {
+        let (host, cx, seen) = setup(cx);
+        let toggle =
+            |value, label| MenuStyleToggle::new(value, label, "ph:text-b", MenuStyleFlagState::Off);
+        let entries = vec![
+            MenuEntry::BookmarkStyle {
+                scope: None,
+                toggles: vec![
+                    toggle("bold", "Bold"),
+                    toggle("italic", "Italic"),
+                    toggle("never", "Never").disabled(true),
+                ],
+                swatches: vec![
+                    MenuColorSwatch::new("none", "Default", None),
+                    MenuColorSwatch::new("red", "Red", Some("#b91c1c")),
+                ],
+            },
+            MenuEntry::ColorSwatches {
+                label: "Color".into(),
+                swatches: vec![
+                    MenuColorSwatch::new("yellow", "Yellow", Some("#ffd400")),
+                    MenuColorSwatch::new("green", "Green", Some("#22c55e")),
+                ],
+            },
+        ];
+        cx.update(|window, cx| {
+            let menu = host.read(cx).menu.clone();
+            menu.update(cx, |menu, cx| {
+                let anchor = MenuAnchor::Below(Bounds::new(
+                    point(px(10.), px(10.)),
+                    gpui::size(px(30.), px(30.)),
+                ));
+                menu.open("Style", entries, anchor, 240., window, cx)
+            });
+        });
+        cx.run_until_parked();
+        press(cx, "down enter");
+        assert_eq!(*seen.borrow(), ["chosen bold"]);
+        for (selector, chosen) in [
+            ("menu-bookmark-toggle-1", "chosen italic"),
+            ("menu-bookmark-toggle-2", "chosen italic"),
+            ("menu-bookmark-swatch-1", "chosen red"),
+            ("menu-swatch-1", "chosen green"),
+            ("menu-bookmark-toggle-0", "chosen bold"),
+        ] {
+            seen.borrow_mut().clear();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let center = cx.debug_bounds(selector).expect(selector).center();
+            cx.simulate_mouse_move(center, None, gpui::Modifiers::none());
+            press(cx, "enter");
+            assert_eq!(*seen.borrow(), [chosen], "{selector}");
+        }
+        // The arrows go on from the pointer too.
+        seen.borrow_mut().clear();
+        press(cx, "right enter");
+        assert_eq!(*seen.borrow(), ["chosen italic"]);
     }
 
     /// The owner closes the menu when its target is gone: nothing is chosen.
@@ -3119,7 +3019,7 @@ mod tests {
         assert_eq!(*seen.borrow(), ["chosen zoom", "closed"]);
     }
 
-    /// A submenu too short for the library to scroll it still fits a low window.
+    /// A submenu taller than a low window still fits it.
     #[gpui::test]
     fn a_submenu_taller_than_a_low_window_reaches_its_last_row(cx: &mut TestAppContext) {
         let (host, cx, seen) = setup(cx);
@@ -3166,56 +3066,6 @@ mod tests {
             assert_eq!(menu_icon_color(dark, true, true), colors.dimmed);
             assert_ne!(menu_icon_color(dark, false, false), colors.text);
         }
-    }
-
-    /// In a small window a submenu's own submenu opens over it, to the left. Right still enters it
-    /// and Left still leaves it.
-    #[gpui::test]
-    fn the_keys_enter_and_leave_a_submenu_that_opens_to_the_left(cx: &mut TestAppContext) {
-        let (host, cx, seen) = setup(cx);
-        cx.simulate_resize(gpui::size(px(560.), px(500.)));
-        let submenu = |label: &'static str, entries| MenuEntry::Submenu {
-            label: label.into(),
-            icon: None,
-            disabled: false,
-            entries,
-        };
-        cx.update(|window, cx| {
-            let menu = host.read(cx).menu.clone();
-            menu.update(cx, |menu, cx| {
-                let anchor = MenuAnchor::Below(Bounds::new(
-                    point(px(10.), px(10.)),
-                    gpui::size(px(30.), px(30.)),
-                ));
-                let maintenance = vec![
-                    MenuItem::new("repair", "Repair").into(),
-                    MenuItem::new("optimize", "Optimize").into(),
-                ];
-                let file = vec![
-                    MenuItem::new("word", "Export the document to Word").into(),
-                    submenu("Maintenance", maintenance),
-                    MenuItem::new("tab", "New Tab").into(),
-                ];
-                let entries = vec![submenu("File", file)];
-                menu.open(
-                    "App",
-                    entries,
-                    anchor,
-                    MenuLayout::Default(180.),
-                    window,
-                    cx,
-                );
-            });
-        });
-        press(cx, "down right down");
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let parent = cx
-            .debug_bounds("menu-row-Export the document to Word")
-            .unwrap();
-        let child = cx.debug_bounds("menu-row-Repair").unwrap();
-        assert!(child.left() < parent.left(), "{child:?} {parent:?}");
-        press(cx, "right left down up right down enter");
-        assert_eq!(*seen.borrow(), ["chosen optimize", "closed"]);
     }
 
     /// Hovering from an open submenu to the next one drops the popup that had
@@ -3322,7 +3172,11 @@ mod tests {
 
         // Left and right walk the icons, up and down the rows. Nothing is chosen
         // on the way.
-        press(cx, "right right down down up");
+        cx.simulate_accessibility_activation();
+        press(cx, "right right");
+        assert_eq!(spoken(cx).as_deref(), Some("Split Right"));
+        press(cx, "down down up");
+        assert_eq!(spoken(cx).as_deref(), Some("Another view of this PDF"));
         assert!(seen.borrow().is_empty());
         assert!(cx.read(|cx| host.read(cx).menu.read(cx).is_open()));
 
@@ -4042,6 +3896,77 @@ mod tests {
         );
     }
 
+    /// The rows of a submenu that scrolls end before its scrollbar, and are as wide as they would be
+    /// without it. The rows of one that fits, up to the last pixel, keep the usual padding.
+    #[gpui::test]
+    fn a_submenu_keeps_its_rows_clear_of_its_scrollbar(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (host, cx, _) = setup(cx);
+        let mut widths = Vec::new();
+        // The panel's margins and borders, its padding, 20 rows with the gaps between them, a separator.
+        let fits = 16. + 2. + 8. + 20. * 36. + 20. + 9.;
+        for (height, scrolls) in [
+            (900., false),
+            (fits, false),
+            (fits - 1., true),
+            (400., true),
+        ] {
+            cx.simulate_resize(gpui::size(px(1400.), px(height)));
+            let mut rows: Vec<MenuEntry<&'static str>> = (0..20)
+                .map(|i| {
+                    let label = format!("Row {i} {}", "with a long name ".repeat(8));
+                    MenuItem::new("row", label).shortcut("Ctrl+Shift+V").into()
+                })
+                .collect();
+            rows.insert(1, MenuEntry::Separator);
+            let entries = vec![MenuEntry::Submenu {
+                label: "More".into(),
+                icon: None,
+                disabled: false,
+                entries: rows,
+            }];
+            cx.update(|window, cx| {
+                let menu = host.read(cx).menu.clone();
+                menu.update(cx, |menu, cx| {
+                    let anchor = MenuAnchor::Point(point(px(20.), px(20.)));
+                    menu.open("Menu", entries, anchor, 220., window, cx)
+                });
+            });
+            cx.run_until_parked();
+            press(cx, "down right");
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let (panel, row, scrolled) = cx.update(|_, cx| {
+                let menu = host.read(cx).menu.read(cx);
+                let Some(OpenContent::Rich { panel: root, .. }) =
+                    menu.open.as_ref().map(|open| &open.content)
+                else {
+                    panic!("the menu is open");
+                };
+                let sub = root.read(cx).submenu.as_ref().unwrap();
+                let scroll = &sub.panel.read(cx).scroll;
+                (
+                    sub.bounds.get(),
+                    scroll.bounds_for_item(0).unwrap(),
+                    scroll.max_offset().y > px(0.),
+                )
+            });
+            assert_eq!(scrolled, scrolls, "{height}");
+            let room = f32::from(panel.right() - row.right());
+            assert_eq!(
+                room,
+                1. + if scrolls { GUTTER } else { SPACE_SM },
+                "{height}"
+            );
+            widths.push(row.size.width);
+            cx.update(|window, cx| {
+                let menu = host.read(cx).menu.clone();
+                menu.update(cx, |menu, cx| menu.close(window, cx));
+            });
+            cx.run_until_parked();
+        }
+        assert!(widths.iter().all(|width| *width == widths[0]), "{widths:?}");
+    }
+
     #[gpui::test]
     fn select_first_marks_first_row_so_right_opens_submenu_without_down(cx: &mut TestAppContext) {
         let (host, cx, seen) = setup(cx);
@@ -4070,7 +3995,7 @@ mod tests {
                     window,
                     cx,
                 );
-                menu.select_first(window, cx);
+                menu.select_first(cx);
             });
         });
         cx.run_until_parked();
@@ -4078,6 +4003,76 @@ mod tests {
         // Right immediately opens the File submenu and Enter chooses its first row (no Down needed).
         press(cx, "right enter");
         assert_eq!(seen.borrow().as_slice(), &["chosen open-file", "closed"]);
+    }
+
+    /// A menu that is longer than its window shows a scrollbar, the root list and a submenu alike.
+    #[gpui::test]
+    fn a_menu_shows_a_scrollbar_only_when_rows_are_out_of_sight(cx: &mut TestAppContext) {
+        // Judges the finished panel, not its fade.
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (host, cx, _) = setup(cx);
+        let rows = |count: usize| -> Vec<MenuEntry<&'static str>> {
+            (0..count)
+                .map(|i| MenuItem::new("row", format!("Row {i}")).into())
+                .collect()
+        };
+        let trigger = Bounds::new(point(px(100.), px(60.)), gpui::size(px(30.), px(36.)));
+        for toolbar in [true, false] {
+            for (root, sub, bars) in [(2, 3, 0), (40, 3, 1), (2, 40, 1), (40, 40, 2)] {
+                let (layout, anchor) = if toolbar {
+                    (MenuLayout::Toolbar(240.), MenuAnchor::Below(trigger))
+                } else {
+                    (
+                        MenuLayout::Default(240.),
+                        MenuAnchor::Point(point(px(20.), px(20.))),
+                    )
+                };
+                cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+                let mut entries = vec![MenuEntry::Submenu {
+                    label: "More".into(),
+                    icon: None,
+                    disabled: false,
+                    entries: rows(sub),
+                }];
+                entries.extend(rows(root));
+                cx.update(|window, cx| {
+                    let menu = host.read(cx).menu.clone();
+                    menu.update(cx, |menu, cx| {
+                        menu.open("Menu", entries, anchor, layout, window, cx)
+                    });
+                });
+                cx.run_until_parked();
+                press(cx, "down right");
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let shown = cx.update(|window, cx| {
+                    let palette = if cx.global::<Settings>().active.dark {
+                        tokens::DARK
+                    } else {
+                        tokens::LIGHT
+                    };
+                    let thumb: gpui::Hsla = rgba(palette.scrollbar_thumb).into();
+                    // A rounded quad is painted in pieces, each with the bounds of the whole.
+                    let mut thumbs = Vec::new();
+                    for quad in window.painted_quads() {
+                        if quad.background == gpui::solid_background(thumb)
+                            && !thumbs.contains(&quad.bounds)
+                        {
+                            thumbs.push(quad.bounds);
+                        }
+                    }
+                    thumbs.len()
+                });
+                assert_eq!(
+                    shown, bars,
+                    "toolbar {toolbar}: {root} rows, {sub} in the submenu"
+                );
+                cx.update(|window, cx| {
+                    let menu = host.read(cx).menu.clone();
+                    menu.update(cx, |menu, cx| menu.close(window, cx));
+                });
+                cx.run_until_parked();
+            }
+        }
     }
 
     #[gpui::test]

@@ -1,6 +1,5 @@
 //! Semantic Folio tokens from app/assets/css/main.css. These apply to the
 //! workspace and its controls, never to the document or annotation colors.
-use crate::ui::tokens;
 use gpui::{BoxShadow, Hsla, StatefulInteractiveElement, Styled, px, rgba};
 
 /// A button or tab with GPUI's standard Enter/Space activation. The ring
@@ -82,6 +81,8 @@ pub struct Theme {
     pub scrim: Hsla,
     /// `--app-error`.
     pub error: Hsla,
+    /// The ink on a control filled with `error`.
+    pub on_error: Hsla,
     /// The error ink under its earlier name (`--app-error`). Readers move to
     /// `error`; Stable's amber `--app-warning` is not used yet.
     pub warning: Hsla,
@@ -131,7 +132,7 @@ fn mix(a: u32, b: u32, t: f32) -> Hsla {
 
 impl Theme {
     pub fn new(dark: bool) -> Self {
-        let tokens = if dark { tokens::DARK } else { tokens::LIGHT };
+        let tokens = crate::ui::contrast::palette(dark);
         let color = |value: u32| -> Hsla { rgba(value).into() };
         Self {
             chrome: color(tokens.toolbar_bg),
@@ -166,6 +167,7 @@ impl Theme {
             tab_bar: color(tokens.tabbar_bg),
             scrim: color(tokens.modal_scrim),
             error: color(tokens.error),
+            on_error: color(tokens.text_inverted),
             warning: color(tokens.error),
             info: color(tokens.info),
             success: color(tokens.success),
@@ -174,8 +176,34 @@ impl Theme {
 
     /// Sticky note popup colours from Stable's `PdfAnnotationNoteWindow.vue`.
     pub fn note(dark: bool, accent_rgb: Option<[u8; 3]>) -> NoteTheme {
-        let tokens = if dark { tokens::DARK } else { tokens::LIGHT };
+        let tokens = crate::ui::contrast::palette(dark);
         let color = |value: u32| -> Hsla { rgba(value).into() };
+        if crate::ui::contrast::active() {
+            let (window, text) = (color(tokens.bg), color(tokens.text));
+            return NoteTheme {
+                bg: window,
+                border: text,
+                title_bg: window,
+                title_border: text,
+                text,
+                text_heading: text,
+                text_secondary: text,
+                text_dim: text,
+                text_status: text,
+                button_border: text,
+                button_bg: window,
+                button_fg: text,
+                delete_border: text,
+                delete_bg: window,
+                delete_fg: text,
+                marker: accent_rgb
+                    .map_or(text, |[r, g, b]| color(u32::from_be_bytes([r, g, b, 0xff]))),
+                pin_bg: window,
+                pin_fg: text,
+                pin_selected_bg: color(tokens.toolbar_control_active_bg),
+                pin_selected_border: color(tokens.primary),
+            };
+        }
         let accent = accent_rgb.map_or(tokens.warning, |[r, g, b]| {
             u32::from_be_bytes([r, g, b, 0xff])
         });

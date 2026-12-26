@@ -22,6 +22,8 @@ const COPY_BUTTON_WIDTH: f32 = 116.0;
 pub(crate) struct OpenGuide {
     pub(super) focus: FocusHandle,
     pub(super) opener: Option<FocusHandle>,
+    /// The button of the question that Enter presses. Each question starts at Cancel.
+    pub(crate) choice: usize,
 }
 
 fn fallback_snippets(server: &str, url: &str) -> Vec<(&'static str, String)> {
@@ -51,7 +53,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
     let active = &cx.global::<Settings>().active;
     let dark = active.dark;
     let scale = active.scale();
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let theme = Theme::new(dark);
     let mono = crate::ui::mono_font(cx);
     let warning_color: Hsla = rgba(palette.warning).into();
@@ -141,18 +143,12 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
     let dialog = Dialog::new(&open.focus, t("settings.agentMcpSetupTitle"))
         .on_dismiss(t("common.close"), dismiss);
 
-    if let Some(pending) = assistant.pending {
+    if let Some((_, pending)) = assistant.pending.filter(|(asked, _)| *asked == window_id) {
         let (title, message, allow, cancel) = match pending {
             runtime::Pending::Enable | runtime::Pending::Repair => (
                 "dialogs.agentMcp.enableTitle",
                 "dialogs.agentMcp.enableMessage",
                 "dialogs.agentMcp.enableAllow",
-                "dialogs.agentMcp.cancel",
-            ),
-            runtime::Pending::Disable => (
-                "dialogs.agentMcp.disableTitle",
-                "dialogs.agentMcp.disableMessage",
-                "dialogs.agentMcp.disableAllow",
                 "dialogs.agentMcp.cancel",
             ),
             runtime::Pending::InstallCodex => (
@@ -173,6 +169,13 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
             Dialog::new(&open.focus, t(title))
                 .description(t(message))
                 .on_dismiss(t("common.close"), dismiss)
+                .selected(Some(open.choice))
+                .on_select(move |choice, _, cx| {
+                    if let Some(open) = cx.global_mut::<Assistant>().guides.get_mut(&window_id) {
+                        open.choice = choice;
+                    }
+                    cx.refresh_windows();
+                })
                 .button(DialogButton::ghost(t(cancel), move |window, cx| {
                     runtime::answer(false, cx);
                     close_guide(window_id, window, cx);
@@ -291,7 +294,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
                     "mcp-guide-repair",
                     t("settings.agentMcpRepair"),
                     theme,
-                    |_, cx| runtime::repair(cx),
+                    runtime::repair,
                 )))
             },
         );
@@ -475,15 +478,25 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
 }
 
 fn close_guide(window_id: u64, window: &mut Window, cx: &mut App) {
-    let assistant = cx.global_mut::<Assistant>();
-    let open = assistant.guides.remove(&window_id);
-    if assistant.pending.is_some() && assistant.guides.is_empty() {
-        runtime::answer(false, cx);
-    }
+    let open = retire_guide(window_id, cx);
     if let Some(opener) = open.and_then(|open| open.opener) {
         window.focus(&opener, cx);
     }
     cx.refresh_windows();
+}
+
+/// Ends the guide of a dismissed dialog or a closed window, and with it the
+/// question that this window asked.
+pub(crate) fn retire_guide(window_id: u64, cx: &mut App) -> Option<OpenGuide> {
+    let assistant = cx.global_mut::<Assistant>();
+    let open = assistant.guides.remove(&window_id)?;
+    if assistant
+        .pending
+        .is_some_and(|(asked, _)| asked == window_id)
+    {
+        runtime::answer(false, cx);
+    }
+    Some(open)
 }
 
 #[cfg(test)]
@@ -514,6 +527,8 @@ mod tests {
             "settings.agentMcpStatusServerStopped",
             "settings.agentMcpStatusStarting",
             "settings.agentMcpStatusError",
+            "settings.agentMcpEntryLeft",
+            "settings.agentMcpEntryKept",
             "settings.agentMcpSetupCodexTitle",
             "settings.agentMcpSetupCodexAccess",
             "settings.agentMcpSetupCodexEnable",
@@ -529,11 +544,8 @@ mod tests {
             "assistant.copyMessageCopied",
             "dialogs.agentMcp.enableTitle",
             "dialogs.agentMcp.enableMessage",
-            "dialogs.agentMcp.disableTitle",
-            "dialogs.agentMcp.disableMessage",
             "dialogs.agentMcp.configDetail",
             "dialogs.agentMcp.enableAllow",
-            "dialogs.agentMcp.disableAllow",
             "dialogs.agentMcp.cancel",
             "dialogs.agentMcp.openInstall",
             "dialogs.agentMcp.codexMissingTitle",
@@ -560,6 +572,85 @@ mod tests {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div().size_full().children(guide(self.window_id, cx))
         }
+    }
+
+    /// Closing a window ends its guide, and the question only if it is this window's.
+    #[gpui::test]
+    fn a_closed_window_takes_its_guide_and_its_question(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            runtime::install_with(None, false, Vec::new(), cx);
+        });
+        let [plain, first, second] = [(); 3].map(|()| {
+            cx.open_window(size(px(900.), px(800.)), |window, _| GuideHost {
+                window_id: window.window_handle().window_id().as_u64(),
+            })
+        });
+        for host in [first, second] {
+            host.update(cx, |_, window, cx| super::super::show_guide(window, cx))
+                .unwrap();
+        }
+        let asked = first.window_id().as_u64();
+        cx.update(|cx| {
+            cx.global_mut::<Assistant>()
+                .ask(asked, runtime::Pending::Enable);
+        });
+        for (closed, guides, asks) in [(plain, 2, true), (second, 1, true), (first, 0, false)] {
+            closed
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let assistant = cx.global::<Assistant>();
+                assert_eq!(assistant.guides.len(), guides);
+                assert_eq!(assistant.pending.is_some(), asks);
+                assert!(!cx.global::<Settings>().active.agent_mcp);
+            });
+        }
+    }
+
+    /// The question opens by itself after a search for Codex, so Enter pressed for something else is
+    /// no yes. Allow has to be selected first.
+    #[gpui::test]
+    fn enter_says_no_until_allow_is_selected(cx: &mut TestAppContext) {
+        let profile = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(profile.path())));
+            crate::ui::install(cx);
+            // No CLI is found, and the port is a free one.
+            let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = port.local_addr().unwrap().port().to_string();
+            let env = vec![
+                ("TERM".into(), "xterm".into()),
+                ("PATH".into(), profile.path().into()),
+                ("EVB_MCP_PORT".into(), port.into()),
+            ];
+            runtime::install_with(Some(profile.path().to_owned()), false, env, cx);
+        });
+        let handle = cx.open_window(size(px(900.), px(800.)), |window, _| GuideHost {
+            window_id: window.window_handle().window_id().as_u64(),
+        });
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        let mut answer = |keys: &str| {
+            cx.update(|window, cx| {
+                window.activate_window();
+                super::super::show_guide(window, cx);
+                let id = window.window_handle().window_id().as_u64();
+                cx.global_mut::<Assistant>()
+                    .ask(id, runtime::Pending::Enable);
+                window.draw(cx).clear(cx);
+            });
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            assert!(cx.read(|cx| cx.global::<Assistant>().pending.is_none()));
+            Settings::load(Some(profile.path())).active.agent_mcp
+        };
+        assert!(!answer("enter"));
+        assert!(!answer("tab tab enter"));
+        assert!(!answer("escape"));
+        assert!(answer("tab enter"));
+        cx.update(|_, cx| runtime::shutdown(cx));
     }
 
     #[gpui::test]
