@@ -1969,6 +1969,47 @@ impl Viewer {
         self.jump(page);
     }
 
+    /// Number of pages in the open document, or 0 when none is loaded.
+    pub fn page_count(&self) -> usize {
+        self.pages().len()
+    }
+
+    /// Printed page labels of the open document, or empty default when none are defined.
+    pub fn page_labels(&self) -> crate::page_labels::PageLabels {
+        self.document
+            .as_ref()
+            .map(|doc| doc.labels.clone())
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_page_labels_for_test(&mut self, labels: crate::page_labels::PageLabels) {
+        if let Some(doc) = self.document.as_mut() {
+            doc.labels = labels;
+        }
+    }
+
+    /// Follows a one-based page reference (such as a clickable reference in an
+    /// assistant answer) when this tab still shows `expected_document` and
+    /// `page` exists, recording the jump so Back returns to the prior spot.
+    pub fn follow_page_reference(
+        &mut self,
+        expected_document: u64,
+        page: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let current_document = self.owner().map(|shared| shared.read(cx).key);
+        if current_document != Some(expected_document) {
+            return false;
+        }
+        let count = self.pages().len();
+        if self.document.is_none() || page == 0 || page > count {
+            return false;
+        }
+        self.follow_link(page, cx);
+        true
+    }
+
     /// Opens the sidebar on the Search tab with its query focused and selected (Ctrl+F).
     pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tab.sidebar.as_ref().is_some_and(|s| s.open) {

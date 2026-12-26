@@ -52,7 +52,9 @@ pub use gpui_component::{
 pub use icon_button::IconButton;
 #[allow(unused_imports)]
 pub use kept::Kept;
-pub use markdown::{CodeCopyHandler, MarkdownLabels, markdown};
+pub use markdown::{
+    CodeCopyHandler, MarkdownLabels, PageLinks, PageTarget, linkify_page_references, markdown,
+};
 pub use menu::{
     Menu, MenuAnchor, MenuChosen, MenuColorSwatch, MenuEntry, MenuIconButton, MenuItem, MenuSearch,
     MenuStyleFlagState, MenuStyleToggle, menu_layer,
