@@ -1134,38 +1134,41 @@ impl Worker<'_> {
         let mut total_bytes = 0;
         let mut follow_batch = 0usize;
         let mut next_follow = FIRST_BATCH as u32;
-        let session_cell = std::cell::RefCell::new(&mut session);
-        let (result, has_in_flight) = pipeline_djvu_pages(
-            total,
-            DJVU_PIPELINE,
-            |page| document.pages[page as usize - 1].is_some(),
-            || self.cancelled(),
-            |page| {
-                session_cell.borrow_mut().read_djvu_pipelined(
-                    u64::from(page),
-                    json!({"op": "page-text", "pageNumber": page, "includeZones": true}),
-                )
-            },
-            |page| {
-                let reply = session_cell.borrow_mut().next(DJVU_TIMEOUT);
-                djvu_reply(page, reply, || djvu::recheck(grant, components))
-            },
-            |page, text| {
-                let text = budgeted(text, &mut total_bytes);
-                file.write(page, &text)?;
-                self.progress(page, total);
-                let over = text == PageText::OverBudget;
-                if page >= next_follow || page == total || over {
-                    self.follow(follow, records, file)?;
-                    follow_batch += 1;
-                    let step =
-                        pdf_batch_size(follow_batch, follow.as_ref().is_some_and(|f| !f.finished));
-                    next_follow = page.saturating_add(step);
-                }
-                Ok(!over)
-            },
-        );
-        drop(session_cell);
+        let (result, has_in_flight) = {
+            let session_cell = std::cell::RefCell::new(&mut session);
+            pipeline_djvu_pages(
+                total,
+                DJVU_PIPELINE,
+                |page| document.pages[page as usize - 1].is_some(),
+                || self.cancelled(),
+                |page| {
+                    session_cell.borrow_mut().read_djvu_pipelined(
+                        u64::from(page),
+                        json!({"op": "page-text", "pageNumber": page, "includeZones": true}),
+                    )
+                },
+                |page| {
+                    let reply = session_cell.borrow_mut().next(DJVU_TIMEOUT);
+                    djvu_reply(page, reply, || djvu::recheck(grant, components))
+                },
+                |page, text| {
+                    let text = budgeted(text, &mut total_bytes);
+                    file.write(page, &text)?;
+                    self.progress(page, total);
+                    let over = text == PageText::OverBudget;
+                    if page >= next_follow || page == total || over {
+                        self.follow(follow, records, file)?;
+                        follow_batch += 1;
+                        let step = pdf_batch_size(
+                            follow_batch,
+                            follow.as_ref().is_some_and(|f| !f.finished),
+                        );
+                        next_follow = page.saturating_add(step);
+                    }
+                    Ok(!over)
+                },
+            )
+        };
         if has_in_flight {
             let _ = session.cancel(u64::from(total));
         }

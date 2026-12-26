@@ -2452,6 +2452,32 @@ mod tests {
     }
 
     #[test]
+    fn luma_rgb_slice_matches_scalar_formula_across_simd_and_tail() {
+        let pixels = 71usize;
+        let mut rgb = vec![0u8; pixels * 3];
+        for i in 0..pixels {
+            rgb[i * 3] = ((i * 37 + 13) % 256) as u8;
+            rgb[i * 3 + 1] = ((i * 73 + 191) % 256) as u8;
+            rgb[i * 3 + 2] = ((i * 113 + 7) % 256) as u8;
+        }
+        rgb[0..3].copy_from_slice(&[0, 0, 0]);
+        rgb[3..6].copy_from_slice(&[255, 255, 255]);
+        rgb[6..9].copy_from_slice(&[255, 0, 0]);
+        rgb[9..12].copy_from_slice(&[0, 255, 0]);
+        rgb[12..15].copy_from_slice(&[0, 0, 255]);
+        let mut actual = vec![0u8; pixels];
+        luma_rgb_slice(&mut actual, &rgb);
+        let expected: Vec<u8> = rgb
+            .chunks_exact(3)
+            .map(|p| {
+                ((u32::from(p[0]) * 77 + u32::from(p[1]) * 150 + u32::from(p[2]) * 29 + 128) >> 8)
+                    as u8
+            })
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
     fn decode_ppm_and_decode_ppm_gray_match_across_max_values_and_errors() {
         let limits = DecodeLimits {
             max_pixels: 100_000,

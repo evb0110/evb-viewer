@@ -2085,7 +2085,7 @@ mod tests {
     };
 
     #[cfg(not(target_family = "wasm"))]
-    fn assert_budget_serializes_pair(budget: &crate::PipelineBudget, reservation: usize) {
+    fn assert_budget_serializes_pair(budget: &crate::PipelineBudget, reservation: u64) {
         use std::sync::{atomic::AtomicBool, mpsc};
 
         let active = Arc::new(AtomicUsize::new(0));

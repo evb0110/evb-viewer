@@ -343,7 +343,7 @@ export function findRustSleepAllowlistViolations(
     /** @type {Array<{ file: string, allowed: number, actual: number, findings: IChanceFinding[] }>} */
     const violations = [];
     for (const [file, findings] of collectRustTestSleeps(cwd)) {
-        const allowed = Object.hasOwn(allowlist, file) ? allowlist[file] : 0;
+        const allowed = Object.hasOwn(allowlist, file) ? (allowlist[file] ?? 0) : 0;
         if (findings.length > allowed) {
             violations.push({ file, allowed, actual: findings.length, findings });
         }

@@ -428,7 +428,7 @@ fn plan_pdf_wave_balances_workers_without_straggler_and_covers_all_pages() {
 fn djvu_pipeline_preserves_order_bounds_depth_skips_unavailable_and_cancels() {
     use std::collections::VecDeque;
 
-    let available = |page: u32| page % 5 != 0;
+    let available = |page: u32| !page.is_multiple_of(5);
     let queue = std::cell::RefCell::new(VecDeque::new());
     let max_depth = std::cell::Cell::new(0usize);
     let mut collected = Vec::new();
