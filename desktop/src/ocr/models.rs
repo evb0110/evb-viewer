@@ -607,9 +607,8 @@ impl Shared {
             && free < pin.bytes
         {
             crate::app_log::warn(&format!(
-                "OCR model {code} needs {} bytes; {} reports {free} bytes available",
-                pin.bytes,
-                self.dir.display()
+                "OCR model {code} needs {} bytes, reported available space is {free} bytes",
+                pin.bytes
             ));
         }
         self.precheck(code, pin, abort)?;

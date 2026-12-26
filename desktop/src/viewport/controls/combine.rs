@@ -2795,36 +2795,8 @@ fn combine_failure_notice(
     strings: &crate::shell::catalog::Strings,
 ) -> (String, Option<String>, Option<String>) {
     let detail = format!("[{}] {}", error.code, error.message);
-    if error.code == "app-disk-full"
-        || matches!(
-            error.user_reason,
-            Some(crate::engine::UserReason::AppDiskFull(_))
-        )
-    {
-        return (
-            strings.text("errors.disk.appFull").to_owned(),
-            Some(detail),
-            None,
-        );
-    }
-    if error.code == "temporary-disk-full"
-        || matches!(
-            error.user_reason,
-            Some(crate::engine::UserReason::TemporaryDiskFull(_))
-        )
-    {
-        return (
-            strings.text("errors.disk.temporaryFull").to_owned(),
-            Some(detail),
-            None,
-        );
-    }
-    if error.code == "disk-full" || crate::pilot_edit::is_full_disk(&error.message) {
-        return (
-            strings.text("errors.disk.full").to_owned(),
-            Some(detail),
-            None,
-        );
+    if let Some(key) = crate::shell::catalog::disk_full_key(error) {
+        return (strings.text(key).to_owned(), Some(detail), None);
     }
     if error.code == "online-only" {
         let file = (!error.message.is_empty()).then(|| error.message.clone());

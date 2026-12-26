@@ -224,6 +224,15 @@ pub struct OutputNotice {
     receipt: Option<String>,
 }
 impl OutputNotice {
+    // Only the chooser identifies the path that could not be accessed.
+    // Later stages may instead have failed in the recovery journal.
+    fn selection_failure(path: &Path, error: io::Error, strings: &Strings) -> Self {
+        if crate::application::online::is_online_only_failure(path, &error) {
+            return Self::diagnostic(strings.text("errors.file.onlineOnly").to_owned(), error);
+        }
+        publication::Failure::Failed(error).report(strings)
+    }
+
     fn plain(line: String) -> Self {
         Self {
             line,
@@ -383,12 +392,7 @@ impl Export {
                 destination,
                 format,
             })
-            .map_err(|error| {
-                if crate::store::guard::is_whiteboard_refusal(&error) {
-                    return publication::Failure::Failed(error).report(strings);
-                }
-                self.failed(error.into(), strings)
-            })
+            .map_err(|error| OutputNotice::selection_failure(path, error, strings))
     }
 
     fn failed(&self, error: Error, strings: &Strings) -> OutputNotice {
@@ -400,17 +404,13 @@ impl Export {
         let line = match error.code.as_str() {
             "pages" => strings.text("export.invalidRange"),
             "revision" => strings.text("errors.export.documentChanged"),
-            "app-disk-full" => strings.text("errors.disk.appFull"),
-            "temporary-disk-full" => strings.text("errors.disk.temporaryFull"),
-            "disk-full" => strings.text("errors.disk.full"),
             "online-only" => strings.text("errors.file.onlineOnly"),
-            _ if crate::pilot_edit::is_full_disk(&error.message) => {
-                strings.text("errors.disk.full")
-            }
             _ if crate::application::online::is_cloud_error_message(&error.message) => {
                 strings.text("errors.file.onlineOnly")
             }
-            _ => title,
+            _ => {
+                crate::shell::catalog::disk_full_key(&error).map_or(title, |key| strings.text(key))
+            }
         };
         let receipt = format!("{title} · {}", error.message);
         OutputNotice::diagnostic(line.to_owned(), error).with_receipt(receipt)
@@ -564,40 +564,17 @@ impl publication::Failure {
     }
 }
 
-fn is_busy_error(reason: &io::Error, windows: bool) -> bool {
-    (windows
-        && reason.raw_os_error().is_some_and(|code| {
-            matches!(code, 32 | 33) || crate::application::online::is_windows_cloud_busy_error(code)
-        }))
-        || matches!(
-            reason.kind(),
-            io::ErrorKind::ResourceBusy
-                | io::ErrorKind::ExecutableFileBusy
-                | io::ErrorKind::WouldBlock
-        )
-}
-
 fn failure_key(reason: &io::Error) -> &'static str {
     if crate::store::guard::is_whiteboard_refusal(reason) {
         return "errors.export.whiteboardName";
     }
-    if crate::store::fsio::folder_of(reason).is_some() {
-        return "errors.disk.appFull";
-    }
-    if crate::application::online::is_cloud_io_error(reason) {
-        return "errors.file.onlineOnly";
-    }
-    if is_busy_error(reason, cfg!(windows)) {
-        return "errors.export.fileBusy";
-    }
-    if crate::application::online::is_cloud_permission_io_error(reason) {
-        return "errors.export.permissionDenied";
-    }
-    match reason.kind() {
-        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
-            "errors.export.permissionDenied"
-        }
-        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "errors.export.diskFull",
+    match crate::pilot_edit::write_error_code(reason) {
+        "online-only" => "errors.file.onlineOnly",
+        "file-busy" => "errors.export.fileBusy",
+        "permission-denied" => "errors.export.permissionDenied",
+        "disk-full" if crate::store::fsio::folder_of(reason).is_some() => "errors.disk.appFull",
+        // An untagged refusal can come from either the recovery journal or the destination.
+        "disk-full" => "errors.disk.full",
         _ => "errors.export.writeFailed",
     }
 }
@@ -622,25 +599,27 @@ mod failure_tests {
         );
         assert_eq!(
             failure_key(&io::Error::from(io::ErrorKind::QuotaExceeded)),
-            "errors.export.diskFull"
+            "errors.disk.full"
         );
         assert_eq!(
             failure_key(&io::Error::from(io::ErrorKind::StorageFull)),
-            "errors.export.diskFull"
+            "errors.disk.full"
         );
         assert_eq!(
             failure_key(&io::Error::from(io::ErrorKind::ReadOnlyFilesystem)),
             "errors.export.permissionDenied"
         );
-        // Windows ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33), and cloud lock codes.
-        assert!(is_busy_error(&io::Error::from_raw_os_error(32), true));
-        assert!(is_busy_error(&io::Error::from_raw_os_error(33), true));
-        assert!(is_busy_error(&io::Error::from_raw_os_error(391), true));
-        assert!(is_busy_error(&io::Error::from_raw_os_error(397), true));
+        #[cfg(windows)]
+        for code in [32, 33, 391, 397] {
+            assert_eq!(
+                failure_key(&io::Error::from_raw_os_error(code)),
+                "errors.export.fileBusy"
+            );
+        }
         #[cfg(unix)]
-        assert!(
-            !is_busy_error(&io::Error::from_raw_os_error(32), false),
-            "Unix errno 32 (EPIPE) must not be treated as a Windows sharing lock"
+        assert_ne!(
+            failure_key(&io::Error::from_raw_os_error(32)),
+            "errors.export.fileBusy"
         );
 
         let strings = Strings::default();
@@ -673,5 +652,10 @@ mod failure_tests {
             io::Error::from(io::ErrorKind::StorageFull),
         );
         assert_eq!(failure_key(&app_full), "errors.disk.appFull");
+        let denied = crate::store::fsio::at(
+            std::path::Path::new("/app/store"),
+            io::Error::from(io::ErrorKind::PermissionDenied),
+        );
+        assert_eq!(failure_key(&denied), "errors.export.permissionDenied");
     }
 }

@@ -3900,7 +3900,7 @@ fn write(
 
 /// Only the system's own refusal proves a full disk. Less room than the `needed` bytes is a hint beside
 /// the real error.
-pub(crate) fn name_full_disk(mut error: Error, folder: &Path, needed: u64) -> Error {
+fn name_full_disk(mut error: Error, folder: &Path, needed: u64) -> Error {
     if is_full_disk(&error.message) {
         return Error::new(
             "temporary-disk-full",
@@ -4184,7 +4184,7 @@ fn bindings(report: &Value, written: &[Entity]) -> Result<Vec<Binding>, Error> {
     Ok(bindings)
 }
 
-fn write_error_code(error: &std::io::Error) -> &'static str {
+pub(crate) fn write_error_code(error: &std::io::Error) -> &'static str {
     use crate::application::online;
     use std::io::ErrorKind::*;
     if online::is_cloud_io_error(error) {

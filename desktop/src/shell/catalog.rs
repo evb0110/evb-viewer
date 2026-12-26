@@ -33,6 +33,21 @@ pub struct Strings {
     entries: Arc<HashMap<String, Value>>,
 }
 
+/// Only a known write location identifies the full volume. A child process
+/// can also run out of space while reading an evicted input.
+pub(crate) fn disk_full_key(error: &crate::engine::Error) -> Option<&'static str> {
+    use crate::engine::UserReason;
+    match (&error.user_reason, error.code.as_str()) {
+        (Some(UserReason::AppDiskFull(_)), _) | (_, "app-disk-full") => Some("errors.disk.appFull"),
+        (Some(UserReason::TemporaryDiskFull(_)), _) | (_, "temporary-disk-full") => {
+            Some("errors.disk.temporaryFull")
+        }
+        (_, "disk-full") => Some("errors.disk.full"),
+        _ if crate::pilot_edit::is_full_disk(&error.message) => Some("errors.disk.full"),
+        _ => None,
+    }
+}
+
 /// Only catalogue text with typed values is a user-facing notice. Error details are not one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NoticeText {

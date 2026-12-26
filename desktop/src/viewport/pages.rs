@@ -424,28 +424,6 @@ impl Viewer {
             _ if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) => self
                 .editor
                 .feedback_error("errors.pageOps.uncertain", error),
-            _ if error.code == "app-disk-full"
-                || matches!(
-                    error.user_reason,
-                    Some(crate::engine::UserReason::AppDiskFull(_))
-                ) =>
-            {
-                self.editor
-                    .feedback_unchanged("errors.disk.appFull", Some(detail))
-            }
-            _ if error.code == "temporary-disk-full"
-                || matches!(
-                    error.user_reason,
-                    Some(crate::engine::UserReason::TemporaryDiskFull(_))
-                ) =>
-            {
-                self.editor
-                    .feedback_unchanged("errors.disk.temporaryFull", Some(detail))
-            }
-            _ if error.code == "disk-full" || crate::pilot_edit::is_full_disk(&error.message) => {
-                self.editor
-                    .feedback_unchanged("errors.disk.full", Some(detail))
-            }
             _ if error.code == "online-only"
                 || crate::application::online::is_cloud_error_message(&error.message) =>
             {
@@ -454,7 +432,7 @@ impl Viewer {
             }
             // Every other refusal comes before the store took the new pages.
             _ => self.editor.feedback_unchanged(
-                match name {
+                crate::shell::catalog::disk_full_key(error).unwrap_or(match name {
                     "rotate" => "errors.pageOps.rotate",
                     "delete" => "errors.pageOps.delete",
                     "reorder" => "errors.pageOps.reorder",
@@ -463,7 +441,7 @@ impl Viewer {
                     "removeCrop" => "errors.pageOps.removeCrop",
                     "equalizeSizes" => "errors.pageOps.equalizeSizes",
                     _ => "errors.pageOps.extract",
-                },
+                }),
                 Some(detail),
             ),
         }

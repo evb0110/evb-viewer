@@ -4,6 +4,7 @@ use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, applicatio
 use crate::application::update;
 use crate::bounded_json::shown;
 use crate::engine::XfaForm;
+use crate::shell::catalog::NoticeText;
 use crate::shell::status::{Message as _, Voice};
 use crate::shell::{
     commands::Focus,
@@ -2577,44 +2578,13 @@ impl Viewer {
                 )
             }
         };
-        if let Some(key) = notice_key
-            && key == "errors.file.onlineOnly"
-            && self.editor.save_refusal
-            && !self.editor.busy()
-            && self.shared().is_some()
-        {
-            if let Some(retry) = self.active_retry_save(cx) {
-                let retry_viewer = weak.clone();
-                item = item.action(
-                    ToastAction::new("save-retry", text(cx, "common.retry"), move |window, cx| {
-                        let _ = retry_viewer.update(cx, |viewer, cx| {
-                            viewer.retry_failed_save(retry.clone(), window, cx);
-                        });
-                    })
-                    .primary(),
-                );
-            }
-            let save_viewer = weak.clone();
-            let target = self.document.as_ref().map(|doc| doc.id);
-            item = item.action(ToastAction::new(
-                "save-refusal-as",
-                text(cx, "toolbar.saveAs"),
-                move |window, cx| {
-                    let _ = save_viewer.update(cx, |viewer, cx| {
-                        viewer.dispatch(
-                            Action::Reader(Command::SaveAs),
-                            Origin::Toolbar,
-                            target,
-                            window,
-                            cx,
-                        );
-                    });
-                },
-            ));
-        } else if let Some(key) = notice_key
+        // Page failures use Unchanged and never offer a save action. A failed Save
+        // always asks for a fresh choice, even if a linked view has since saved.
+        if let NoticeText::Key(key) | NoticeText::EditsOpen(key) = notice
             && matches!(
-                key,
-                "errors.save.originalChanged"
+                *key,
+                "errors.file.onlineOnly"
+                    | "errors.save.originalChanged"
                     | "errors.save.fileChanged"
                     | "errors.save.fileReadOnly"
                     | "errors.save.permissionDenied"

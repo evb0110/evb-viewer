@@ -94,27 +94,6 @@ fn checked(
     Ok(read)
 }
 
-fn file_revision_for_combine(input: &Path) -> Result<String, Error> {
-    if let Err(error) = std::fs::metadata(input) {
-        if matches!(
-            error.kind(),
-            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
-        ) {
-            return Err(Error::new("disk-full", error));
-        }
-        if crate::application::online::is_online_only_failure(input, &error) {
-            let name = input
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            return Err(Error::new("online-only", name));
-        }
-        return Err(error.into());
-    }
-    engine::file_revision(input)
-}
-
 /// An indirect DjVu input is a document of several files: the engine converts it with its components
 /// first (`createPdfFileFromInputPaths`), with `convert`. Other inputs stay as they are. Returns the
 /// inputs to combine and what keeps the converted ones; `None` once `stopped`.
@@ -127,7 +106,8 @@ fn expand_indirect<T>(
     let mut kept = Vec::new();
     for input in inputs {
         let grants = if crate::djvu::is_djvu(input) {
-            let revision = file_revision_for_combine(input)?;
+            let revision = engine::file_revision(input)
+                .map_err(|e| classify_input_error(e, std::slice::from_ref(input)))?;
             crate::djvu::components(input, revision, stopped).map_err(|error| {
                 error.map(|e| classify_input_error(e, std::slice::from_ref(input)))
             })?
@@ -173,23 +153,8 @@ fn classify_engine_disk_full(error: Error) -> Error {
     error
 }
 
-fn classify_input_error(error: Error, inputs: &[PathBuf]) -> Error {
+pub(super) fn classify_input_error(error: Error, inputs: &[PathBuf]) -> Error {
     let error = classify_engine_disk_full(error);
-    if matches!(
-        error.code.as_str(),
-        "temporary-disk-full"
-            | "app-disk-full"
-            | "disk-full"
-            | "online-only"
-            | "spawn"
-            | "exited"
-            | "panic"
-            | "protocol"
-            | "timeout"
-            | "cancelled"
-    ) {
-        return error;
-    }
     if let Some(input) = inputs.iter().find(|input| {
         crate::application::online::is_online_only_engine_error(input, &error.code, &error.message)
     }) {
@@ -207,7 +172,10 @@ fn classify_input_error(error: Error, inputs: &[PathBuf]) -> Error {
 /// A size refusal follows the name on a second line, so the reader learns the size and the limit.
 /// System and disk-full failures never blame an innocent input file.
 fn named(error: Error, inputs: &[PathBuf], done: u32) -> Error {
-    let error = classify_engine_disk_full(error);
+    let Some(input) = inputs.get(done as usize) else {
+        return classify_engine_disk_full(error);
+    };
+    let error = classify_input_error(error, std::slice::from_ref(input));
     if matches!(
         error.code.as_str(),
         "temporary-disk-full"
@@ -220,33 +188,20 @@ fn named(error: Error, inputs: &[PathBuf], done: u32) -> Error {
             | "protocol"
             | "timeout"
             | "cancelled"
+            | "native-failure"
     ) {
         return error;
     }
-    if let Some(input) = inputs.get(done as usize) {
-        if crate::application::online::is_online_only_engine_error(
-            input,
-            &error.code,
-            &error.message,
-        ) {
-            let name = input
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            return Error::new("online-only", name);
+    if done > 0 || inputs.len() > 1 {
+        let mut message = input
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if error.code == "too-large" {
+            message = format!("{message}\n{}", error.message);
         }
-        if done > 0 || inputs.len() > 1 {
-            let mut message = input
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            if error.code == "too-large" {
-                message = format!("{message}\n{}", error.message);
-            }
-            return Error::new("input", message);
-        }
+        return Error::new("input", message);
     }
     error
 }
@@ -331,9 +286,7 @@ pub fn combine(
                 inputs: files,
                 resumable: false,
             };
-            let (output, report) = supervisor
-                .run(spec, stop, &mut |_, _| {})
-                .map_err(|error| error.map(classify_engine_disk_full))?;
+            let (output, report) = supervisor.run(spec, stop, &mut |_, _| {})?;
             converted_lost.push((source, lost_pages(&report["sourceTextLostPages"])));
             let output = output.ok_or_else(no_pdf)?;
             Ok((output.path.clone(), output))
@@ -558,7 +511,7 @@ mod tests {
             &cloud_inputs,
             1,
         );
-        assert_eq!(scratch_err.code, "input");
+        assert_eq!(scratch_err.code, "native-failure");
     }
 
     #[test]

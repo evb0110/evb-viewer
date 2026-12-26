@@ -3055,21 +3055,32 @@ fn an_unrecognized_picture_uses_localized_format_help(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
-fn save_refused_for_online_only_file_uses_shared_message_and_offers_retry(
+fn online_only_save_as_always_requires_a_fresh_choice_after_another_pane_fails(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (dir, view, cx) = editable_tab("save-online-only-toast", cx);
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            viewer.save_refused(
-                crate::engine::Error::new("online-only", "cloud file unavailable"),
+    let (views, cx) = linked(cx, "online-save-as");
+    let (a, b, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (views.a.clone(), views.b.clone(), views.dir.clone())
+    });
+    let original = fs::read(dir.join("pages.pdf")).unwrap();
+    let copy = dir.join("copy.pdf");
+    let choose = cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            viewer.edit_draft(sticky("unsaved text"), window, cx);
+            viewer.save_refused_intent(
+                crate::engine::Error::new("online-only", "offline"),
+                FailedSave::SaveAs {
+                    path: copy.clone(),
+                    fact: None,
+                },
                 cx,
             );
             let toast = viewer
-                .collect_toasts("t", &cx.entity(), cx)
+                .collect_toasts("a", &cx.entity(), cx)
                 .into_iter()
-                .find(|t| t.id.as_ref() == "viewer-editor-t")
-                .expect("online-only save refusal must show editor toast");
+                .find(|t| t.id.as_ref() == "viewer-editor-a")
+                .unwrap();
             let strings = &cx
                 .global::<crate::shell::settings::Settings>()
                 .active
@@ -3078,222 +3089,43 @@ fn save_refused_for_online_only_file_uses_shared_message_and_offers_retry(
                 toast
                     .title
                     .as_ref()
-                    .starts_with(strings.text("errors.file.onlineOnly")),
-                "unexpected toast title: {}",
-                toast.title
+                    .starts_with(strings.text("errors.file.onlineOnly"))
             );
-            let action_ids: Vec<&str> = toast.actions.iter().map(|a| a.id.as_ref()).collect();
-            assert_eq!(action_ids, vec!["save-retry", "save-refusal-as"]);
-            assert_eq!(
-                toast.actions[0].label.as_ref(),
-                strings.text("common.retry")
-            );
-            assert_eq!(
-                toast.actions[1].label.as_ref(),
-                strings.text("toolbar.saveAs")
-            );
-        });
-    });
-    fs::remove_dir_all(dir).unwrap();
-}
-
-#[gpui::test]
-fn save_retry_does_not_run_other_panes_intent_or_overwrite_original_when_stale(
-    cx: &mut gpui::TestAppContext,
-) {
-    let (views, cx) = linked(cx, "save-retry-stale");
-    let (a, b, shared, dir) = cx.read(|cx| {
-        let views = views.read(cx);
-        (
-            views.a.clone(),
-            views.b.clone(),
-            views.shared.clone(),
-            views.dir.clone(),
-        )
-    });
-    let copy_a = dir.join("copy-a.pdf");
-    let copy_b = dir.join("copy-b.pdf");
-    let revision = crate::engine::file_revision(&dir.join("pages.pdf")).unwrap();
-
-    // 1. Pane A fails Save As to copy-a.pdf offline and captures its Retry button.
-    //    Then Pane B fails Save As to copy-b.pdf. Clicking Pane A's stale Retry
-    //    must NOT write to copy-b.pdf.
-    let stale_retry_a = cx.update(|_, cx| {
-        a.update(cx, |viewer, cx| {
-            let (_, mut edits) = viewer.edit_snapshot().unwrap();
-            edits.set_fake_publish_for_test();
-            edits
-                .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
-                .unwrap();
-            viewer.commit_edits(edits, cx);
-            viewer.save_refused_intent(
-                crate::engine::Error::new("online-only", "copy-a offline"),
-                FailedSave::SaveAs {
-                    path: copy_a.clone(),
-                    fact: None,
-                },
-                cx,
-            );
-            let toast = viewer
-                .collect_toasts("a", &cx.entity(), cx)
-                .into_iter()
-                .find(|t| t.id.as_ref() == "viewer-editor-a")
-                .expect("Pane A must show online-only toast");
-            toast
-                .actions
-                .into_iter()
-                .find(|a| a.id.as_ref() == "save-retry")
-                .expect("Pane A toast must offer Retry")
-                .on_click
+            assert_eq!(toast.actions.len(), 1);
+            let action = toast.actions.into_iter().next().unwrap();
+            assert_eq!(action.label.as_ref(), strings.text("toolbar.saveAs"));
+            action.on_click
         })
-    });
-    cx.update(|_, cx| {
-        b.update(cx, |viewer, cx| {
-            viewer.save_refused_intent(
-                crate::engine::Error::new("online-only", "copy-b offline"),
-                FailedSave::SaveAs {
-                    path: copy_b.clone(),
-                    fact: None,
-                },
-                cx,
-            );
-        });
-        // On repaint after Pane B's failure, Pane A's toast must no longer render Retry.
-        a.update(cx, |viewer, cx| {
-            let toast = viewer
-                .collect_toasts("a", &cx.entity(), cx)
-                .into_iter()
-                .find(|t| t.id.as_ref() == "viewer-editor-a")
-                .unwrap();
-            assert!(
-                !toast.actions.iter().any(|a| a.id.as_ref() == "save-retry"),
-                "Pane A must drop Retry once Pane B supersedes failed_save"
-            );
-        });
-    });
-    cx.update(|window, cx| stale_retry_a(window, cx));
-    cx.run_until_parked();
-    cx.read(|cx| {
-        assert_eq!(
-            a.read(cx).editor.last_publish_target,
-            None,
-            "Pane A's stale Retry must never publish to Pane B's copy-b.pdf"
-        );
-    });
-
-    // 2. Pane A fails Save As to copy-a.pdf offline, then Pane B completes a Save
-    //    (clearing shared.failed_save). Clicking Pane A's stale Retry must NOT
-    //    fall back to ordinary Save and overwrite the original document.
-    let stale_retry_after_save = cx.update(|_, cx| {
-        a.update(cx, |viewer, cx| {
-            viewer.editor.last_publish_target = None;
-            viewer.save_refused_intent(
-                crate::engine::Error::new("online-only", "copy-a offline"),
-                FailedSave::SaveAs {
-                    path: copy_a.clone(),
-                    fact: None,
-                },
-                cx,
-            );
-            let toast = viewer
-                .collect_toasts("a", &cx.entity(), cx)
-                .into_iter()
-                .find(|t| t.id.as_ref() == "viewer-editor-a")
-                .unwrap();
-            toast
-                .actions
-                .into_iter()
-                .find(|a| a.id.as_ref() == "save-retry")
-                .unwrap()
-                .on_click
-        })
-    });
-    let ticket = cx.update(|_, cx| {
-        shared.update(cx, |doc, cx| {
-            doc.begin_save(FailedSave::Save, &revision, [PAGE; 4].into(), cx)
-                .unwrap()
-                .unwrap()
-        })
-    });
-    cx.update(|_, cx| {
-        shared.update(cx, |doc, cx| {
-            doc.finish_save(ticket.run(), cx).unwrap();
-        });
     });
     cx.update(|window, cx| {
-        a.update(cx, |viewer, cx| {
-            // Make a new edit so an erroneous fallback to self.save(cx) would publish.
-            let (_, mut edits) = viewer.edit_snapshot().unwrap();
-            edits
-                .highlight(0, PAGE, &[[20., 160., 100., 160., 20., 146., 100., 146.]])
-                .unwrap();
-            viewer.commit_edits(edits, cx);
-        });
-        stale_retry_after_save(window, cx);
-    });
-    cx.run_until_parked();
-    cx.read(|cx| {
-        assert_eq!(
-            a.read(cx).editor.last_publish_target,
-            None,
-            "Pane A's stale Retry after another save must never fall back to ordinary Save"
-        );
-    });
-    fs::remove_dir_all(dir).unwrap();
-}
-
-#[gpui::test]
-fn save_retry_commits_open_note_and_retries_exact_save_as_target(cx: &mut gpui::TestAppContext) {
-    let (dir, view, cx) = editable_tab("save-retry-note", cx);
-    let copy_a = dir.join("copy-a.pdf");
-    let retry_click = cx.update(|window, cx| {
-        view.update(cx, |viewer, cx| {
-            let (_, mut edits) = viewer.edit_snapshot().unwrap();
-            edits.set_fake_publish_for_test();
-            viewer.commit_edits(edits, cx);
-            viewer.edit_draft(sticky("Retry note text"), window, cx);
+        b.update(cx, |viewer, cx| {
             viewer.save_refused_intent(
-                crate::engine::Error::new("online-only", "copy-a offline"),
+                crate::engine::Error::new("online-only", "offline"),
                 FailedSave::SaveAs {
-                    path: copy_a.clone(),
+                    path: dir.join("other.pdf"),
                     fact: None,
                 },
                 cx,
             );
-            let toast = viewer
-                .collect_toasts("t", &cx.entity(), cx)
-                .into_iter()
-                .find(|t| t.id.as_ref() == "viewer-editor-t")
-                .unwrap();
-            toast
-                .actions
-                .into_iter()
-                .find(|a| a.id.as_ref() == "save-retry")
-                .unwrap()
-                .on_click
-        })
+        });
+        choose(window, cx);
     });
-    cx.update(|window, cx| retry_click(window, cx));
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
     cx.run_until_parked();
     cx.read(|cx| {
-        let viewer = view.read(cx);
-        assert_eq!(
-            viewer.editor.last_publish_target,
-            Some(Some(copy_a)),
-            "Retry must publish to the exact failed Save As target"
-        );
-        assert!(
-            !viewer.has_unsaved_note(cx),
-            "Retry must commit the open note draft before saving"
-        );
-        assert!(
-            viewer.edit_snapshot().unwrap().1.live().any(|e| e
-                .fields
+        let viewer = a.read(cx);
+        assert!(viewer.edit_snapshot().unwrap().1.live().any(|e| {
+            e.fields
                 .get("contents")
-                .is_some_and(|v| v == "Retry note text")),
-            "committed sticky note must be present in document edits"
-        );
+                .is_some_and(|v| v == "unsaved text")
+        }));
+        assert!(viewer.edit_snapshot().unwrap().1.dirty());
+        assert_eq!(viewer.editor.last_publish_target, None);
     });
+    assert_eq!(fs::read(dir.join("pages.pdf")).unwrap(), original);
+    assert!(!copy.exists() && !dir.join("other.pdf").exists());
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -3326,13 +3158,12 @@ fn save_as_witness_error_classifies_online_only_and_offers_save_as_without_retry
     }
     cx.update(|_, cx| {
         view.update(cx, |viewer, cx| {
-            viewer.record_save_refusal(
+            viewer.save_refused_intent(
                 crate::engine::Error::new("online-only", "remote-copy offline"),
                 FailedSave::SaveAs {
                     path: target.clone(),
                     fact: None,
                 },
-                false,
                 cx,
             );
             let toast = viewer

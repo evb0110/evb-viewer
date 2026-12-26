@@ -336,3 +336,34 @@ fn a_stopped_extraction_writes_nothing() {
     assert_eq!(fs::read(&chosen).unwrap(), b"older copy");
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn chosen_cloud_destination_distinguishes_recall_from_permission_and_space() {
+    use crate::store::drill::testing;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("source.pdf");
+    fs::write(&path, b"%PDF-1.7\n%%EOF\n").unwrap();
+    let source = local_source(&root, path);
+    let destination = root.join("copy.pdf");
+    fs::write(&destination, b"original").unwrap();
+    let _placeholder = crate::application::online::FakeOnline::mark(&destination);
+    let strings = Strings::default();
+    for (kind, key) in [
+        (io::ErrorKind::TimedOut, "errors.file.onlineOnly"),
+        (
+            io::ErrorKind::PermissionDenied,
+            "errors.export.permissionDenied",
+        ),
+        (io::ErrorKind::StorageFull, "errors.disk.full"),
+    ] {
+        testing::on("export-chosen", move || Err(kind.into()));
+        let copy =
+            pdf_copy::PdfCopy::select(destination.clone(), &[], source.store.root(), &strings);
+        let chosen = request(Format::Pdf, &[1]).choose(&source, &destination, &strings);
+        testing::clear();
+        assert_eq!(copy.err().unwrap().message, strings.text(key));
+        assert_eq!(chosen.err().unwrap().line, strings.text(key));
+    }
+    assert_eq!(fs::read(&destination).unwrap(), b"original");
+}

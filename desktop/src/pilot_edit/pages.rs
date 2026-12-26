@@ -196,6 +196,10 @@ fn failed(op: &PageOp, error: impl std::fmt::Display) -> Error {
 }
 
 fn preserve_page_error(op: &PageOp, error: Error) -> Error {
+    let error = match op {
+        PageOp::Insert { sources, .. } => super::combine::classify_input_error(error, sources),
+        _ => error,
+    };
     if matches!(
         error.code.as_str(),
         "cancelled" | "online-only" | "disk-full" | "temporary-disk-full" | "app-disk-full"
@@ -976,6 +980,22 @@ mod tests {
         };
         assert_eq!(
             preserve_page_error(&op, Error::new("online-only", "remote.pdf")).code,
+            "online-only"
+        );
+        // A single PDF passes through one_pdf unchanged. Only the insert job reads it.
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("cold.pdf");
+        let _online = crate::application::online::FakeOnline::mark(&source);
+        let direct = PageOp::Insert {
+            after: 0,
+            sources: vec![source],
+        };
+        #[cfg(unix)]
+        let timeout = std::io::Error::from_raw_os_error(libc::ETIMEDOUT);
+        #[cfg(windows)]
+        let timeout = std::io::Error::from_raw_os_error(363);
+        assert_eq!(
+            preserve_page_error(&direct, timeout.into()).code,
             "online-only"
         );
         let temp_full =

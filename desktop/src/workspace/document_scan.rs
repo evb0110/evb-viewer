@@ -35,24 +35,8 @@ enum Ran {
 
 /// The interface key for why a cleanup failed (`formatScanCleanupErrorByCode`, as far as the engine says).
 fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
-    if error.code == "app-disk-full"
-        || matches!(
-            error.user_reason,
-            Some(crate::engine::UserReason::AppDiskFull(_))
-        )
-    {
-        return "errors.disk.appFull";
-    }
-    if error.code == "temporary-disk-full"
-        || matches!(
-            error.user_reason,
-            Some(crate::engine::UserReason::TemporaryDiskFull(_))
-        )
-    {
-        return "errors.disk.temporaryFull";
-    }
-    if error.code == "disk-full" || crate::pilot_edit::is_full_disk(&error.message) {
-        return "errors.disk.full";
+    if let Some(key) = crate::shell::catalog::disk_full_key(error) {
+        return key;
     }
     match error.code.as_str() {
         "stale" => "scanCleanup.errors.detectionResultsUnavailable",
@@ -78,16 +62,7 @@ fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
 }
 
 fn store_failure_key(error: &crate::engine::Error) -> &'static str {
-    if error.code == "app-disk-full"
-        || matches!(
-            error.user_reason,
-            Some(crate::engine::UserReason::AppDiskFull(_))
-        )
-    {
-        "errors.disk.appFull"
-    } else {
-        "scanCleanup.errors.io"
-    }
+    crate::shell::catalog::disk_full_key(error).unwrap_or("scanCleanup.errors.io")
 }
 
 impl SharedDocument {

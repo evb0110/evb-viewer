@@ -1253,6 +1253,18 @@ impl Viewer {
                             let _ = progress.unbounded_send(Ok((d, t)));
                         },
                     )
+                    .map_err(|error| {
+                        error.map(|mut error| {
+                            if crate::application::online::is_online_only_engine_error(
+                                &input,
+                                &error.code,
+                                &error.message,
+                            ) {
+                                error.code = "online-only".into();
+                            }
+                            error
+                        })
+                    })
                 });
             let _ = tx.unbounded_send(Err(Box::new(result)));
         });
@@ -1432,23 +1444,8 @@ impl Viewer {
             Err(Some(error)) => {
                 dialog.notice_detail = Some(error.to_string());
                 crate::app_log::error(&format!("optimization failed: {error}"));
-                let message_key = if error.code == "app-disk-full"
-                    || matches!(
-                        error.user_reason,
-                        Some(crate::engine::UserReason::AppDiskFull(_))
-                    ) {
-                    "errors.disk.appFull"
-                } else if error.code == "temporary-disk-full"
-                    || matches!(
-                        error.user_reason,
-                        Some(crate::engine::UserReason::TemporaryDiskFull(_))
-                    )
-                {
-                    "errors.disk.temporaryFull"
-                } else if error.code == "disk-full"
-                    || crate::pilot_edit::is_full_disk(&error.message)
-                {
-                    "errors.disk.full"
+                let message_key = if let Some(key) = crate::shell::catalog::disk_full_key(&error) {
+                    key
                 } else if error.code == "online-only"
                     || crate::application::online::is_cloud_error_message(&error.message)
                 {

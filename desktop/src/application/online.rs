@@ -83,44 +83,20 @@ pub(crate) fn is_windows_cloud_error_message(message: &str) -> bool {
     os_error_code(message).is_some_and(is_windows_cloud_error)
 }
 
-/// Whether a Unix `(os error N)` suffix from a child process matches a cloud
-/// recall / network / I/O failure rather than a local permission, read-only,
-/// space, or missing-file error.
-#[cfg_attr(not(unix), allow(dead_code))]
-pub(crate) fn is_unix_recall_error_message(message: &str) -> bool {
-    let Some(code) = os_error_code(message) else {
-        return false;
-    };
-    #[cfg(target_os = "macos")]
-    {
-        matches!(
-            code,
-            5 // EIO
-                | 6 // ENXIO
-                | 50 // ENETDOWN
-                | 51 // ENETUNREACH
-                | 53 // ECONNABORTED
-                | 54 // ECONNRESET
-                | 60 // ETIMEDOUT
-                | 64 // EHOSTDOWN
-                | 65 // EHOSTUNREACH
-        )
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        matches!(
-            code,
-            5 // EIO
-                | 6 // ENXIO
-                | 100 // ENETDOWN
-                | 101 // ENETUNREACH
-                | 103 // ECONNABORTED
-                | 104 // ECONNRESET
-                | 110 // ETIMEDOUT
-                | 112 // EHOSTDOWN
-                | 113 // EHOSTUNREACH
-        )
-    }
+// A placeholder flag describes the file, not why an operation failed.
+// Only use it to disambiguate a transport failure.
+fn transport_failure(kind: io::ErrorKind) -> bool {
+    use io::ErrorKind::*;
+    matches!(
+        kind,
+        TimedOut
+            | NetworkDown
+            | NetworkUnreachable
+            | HostUnreachable
+            | ConnectionAborted
+            | ConnectionReset
+            | NotConnected
+    )
 }
 
 /// Whether `error` carries a platform cloud-provider recall I/O failure code.
@@ -150,47 +126,6 @@ pub(crate) fn is_cloud_error_message(message: &str) -> bool {
     cfg!(windows) && is_windows_cloud_error_message(message)
 }
 
-fn is_definite_local_io_error(error: &io::Error) -> bool {
-    use io::ErrorKind::*;
-    if matches!(
-        error.kind(),
-        StorageFull
-            | QuotaExceeded
-            | ReadOnlyFilesystem
-            | ResourceBusy
-            | ExecutableFileBusy
-            | WouldBlock
-            | Interrupted
-            | AlreadyExists
-    ) {
-        return true;
-    }
-    #[cfg(windows)]
-    if let Some(code) = error.raw_os_error()
-        && matches!(
-            code,
-            32 | 33
-                | 39
-                | 112
-                | 1295
-                | 381
-                | 387
-                | 390
-                | 391
-                | 392
-                | 393
-                | 395
-                | 396
-                | 397
-                | 398
-                | 434
-        )
-    {
-        return true;
-    }
-    false
-}
-
 /// Queries file metadata without opening or downloading `path`, returning `true`
 /// when the filesystem marks the file as online-only.
 pub(crate) fn is_online_only(path: &Path) -> bool {
@@ -205,31 +140,14 @@ pub(crate) fn is_online_only(path: &Path) -> bool {
 /// an online-only cloud file that could not be downloaded. Definite storage,
 /// read-only, permission, busy, and non-recall errors are never rewritten.
 pub(crate) fn is_online_only_failure(path: &Path, error: &io::Error) -> bool {
-    if is_cloud_io_error(error) {
-        return true;
-    }
-    if is_definite_local_io_error(error) || error.kind() == io::ErrorKind::PermissionDenied {
-        return false;
-    }
-    is_online_only(path)
+    is_cloud_io_error(error) || (transport_failure(error.kind()) && is_online_only(path))
 }
 
-/// Whether a child-engine error positively identifies an online-only cloud
-/// recall failure for `path`, without letting placeholder attributes override
-/// unrelated scratch, permission, disk-full, or format failures.
+/// Child processes retain the OS error number in their diagnostic.
 pub(crate) fn is_online_only_engine_error(path: &Path, code: &str, message: &str) -> bool {
-    if is_cloud_error_message(message) {
-        return true;
-    }
-    #[cfg(unix)]
-    if matches!(code, "io" | "open")
-        && is_online_only(path)
-        && is_unix_recall_error_message(message)
-    {
-        return true;
-    }
-    let _ = (path, code);
-    false
+    matches!(code, "io" | "open" | "native-failure")
+        && os_error_code(message)
+            .is_some_and(|n| is_online_only_failure(path, &io::Error::from_raw_os_error(n)))
 }
 
 #[cfg(target_os = "macos")]

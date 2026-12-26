@@ -107,14 +107,8 @@ fn acquire_error(path: &Path, error: io::Error) -> Error {
     ) {
         return Error::new("disk-full", error);
     }
-    if online::is_cloud_io_error(&error) {
-        return Error::new("online-only", error);
-    }
     if online::is_cloud_permission_io_error(&error) {
         return Error::new("permission-denied", error);
-    }
-    if online::is_cloud_busy_io_error(&error) {
-        return error.into();
     }
     if online::is_online_only_failure(path, &error) {
         return Error::new("online-only", error);
@@ -153,13 +147,15 @@ mod tests {
         let path = dir.path().join("placeholder.pdf");
         fs::write(&path, b"%PDF-1.4\n").unwrap();
         let _online = crate::application::online::FakeOnline::mark(&path);
-        for kind in [
-            io::ErrorKind::TimedOut,
-            io::ErrorKind::NotFound,
-            io::ErrorKind::Other,
-        ] {
-            assert_eq!(acquire_error(&path, kind.into()).code, "online-only");
-        }
+        assert_eq!(
+            acquire_error(&path, io::ErrorKind::TimedOut.into()).code,
+            "online-only"
+        );
+        assert_eq!(acquire_error(&path, io::ErrorKind::Other.into()).code, "io");
+        assert_eq!(
+            acquire_error(&path, io::ErrorKind::NotFound.into()).code,
+            "not-found"
+        );
     }
 
     #[test]
