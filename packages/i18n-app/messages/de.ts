@@ -1572,6 +1572,7 @@ export default {
         saveLog: 'Protokoll speichern…',
         logFileName: 'EVB Viewer Next Protokoll',
         guide: 'EVB Viewer-Handbuch',
+        searchCommands: 'Befehle suchen…',
         reportProblem: 'Problem melden…',
         troubleshooting: 'Fehlerbehebung',
         services: 'Dienste',

@@ -5778,6 +5778,7 @@ impl Render for WorkspaceWindow {
             commands::Ocr => Action::Reader(Command::Ocr),
             commands::ToggleTextReview => Action::Reader(Command::ToggleTextReview),
             commands::AppMenu => Action::Menu,
+            commands::SearchCommands => Action::SearchCommands,
             commands::NavigateBack => Action::Reader(Command::NavigateBack),
             commands::NavigateForward => Action::Reader(Command::NavigateForward),
             commands::ToggleSidebar => Action::Reader(Command::ToggleSidebar),

@@ -58,8 +58,10 @@ fn start_shell_padding(viewport_width: f32, scale: f32) -> f32 {
     (viewport_width * 0.02).clamp(tokens::SPACE_9XL * scale, tokens::SPACE_16XL * scale)
 }
 
-/// Stable's `--app-start-shell-rail-width: 15rem` (`PdfEmptyState.vue:484`).
+/// Minimum width of the Start/Settings side rail (`PdfEmptyState.vue:484`: `15rem`).
 const START_RAIL_WIDTH: f32 = 240.0;
+/// Maximum width the side rail may grow to fit long localized labels (e.g. German).
+const START_RAIL_MAX_WIDTH: f32 = 340.0;
 /// Stable's `--app-content-width-2xl: 80rem` (`PdfEmptyState.vue:482`).
 const START_SHELL_MAX_WIDTH: f32 = 1280.0;
 /// Stable's `--app-start-rail-item-height: 2.4rem` (`PdfEmptyState.vue:489`).
@@ -126,6 +128,8 @@ pub(super) struct StartLayout {
     pub two_column_rows: bool,
     /// Available logical width inside `start-main` after shell padding and side rail.
     pub main_width: f32,
+    /// Logical width of the side rail when `side_rail` is true.
+    pub rail_width: f32,
 }
 
 /// The shortest pane, beside the side rail, in which the settings list keeps about three rows
@@ -136,19 +140,41 @@ const SETTINGS_LIST_MIN_PANE_HEIGHT: f32 = 320.0;
 /// (`@container (max-width: 880px)` in CSS px, inclusive and independent of UI scale)
 /// and `settings-panel-shared.css` (`34rem` = `544px`).
 pub(super) fn start_layout(viewport_width: f32, scale: f32) -> StartLayout {
+    start_layout_with_rail(viewport_width, scale, START_RAIL_WIDTH * scale)
+}
+
+pub(super) fn start_layout_with_rail(
+    viewport_width: f32,
+    scale: f32,
+    desired_rail: f32,
+) -> StartLayout {
     let pane_padding = 2.0 * START_PANE_PADDING.1 * scale;
     let side_rail = viewport_width - pane_padding > START_RAIL_COLLAPSE_WIDTH;
     let padding = pane_padding + 2.0 * start_shell_padding(viewport_width, scale);
+    let shell_width = viewport_width.min(START_SHELL_MAX_WIDTH * scale);
+    let min_rail = START_RAIL_WIDTH * scale;
+    let max_rail = START_RAIL_MAX_WIDTH * scale;
+    let rail_width = if side_rail {
+        // Grow for long localized labels while keeping two-column Settings rows whenever
+        // the base rail would fit them.
+        let room_for_two_col =
+            shell_width - padding - (tokens::SPACE_16XL + SETTINGS_TWO_COL_MIN_WIDTH) * scale;
+        let cap = max_rail.min(room_for_two_col.max(min_rail));
+        desired_rail.clamp(min_rail, cap)
+    } else {
+        min_rail
+    };
     let rail_overhead = if side_rail {
-        padding + (START_RAIL_WIDTH + tokens::SPACE_16XL) * scale
+        padding + rail_width + tokens::SPACE_16XL * scale
     } else {
         padding
     };
-    let main_width = (viewport_width.min(START_SHELL_MAX_WIDTH * scale) - rail_overhead).max(0.0);
+    let main_width = (shell_width - rail_overhead).max(0.0);
     StartLayout {
         side_rail,
         two_column_rows: main_width >= SETTINGS_TWO_COL_MIN_WIDTH * scale,
         main_width,
+        rail_width,
     }
 }
 
@@ -711,7 +737,7 @@ impl Viewer {
         let theme = Theme::new(dark);
         let scale = settings.scale();
         let viewport_width = self.effective_pane_width(window);
-        let layout = start_layout(viewport_width, scale);
+        let layout = self.start_layout(scale, window, cx);
         let page_scrolls = !layout.side_rail
             && match active {
                 StartRailSection::Recent => true,
@@ -828,6 +854,7 @@ impl Viewer {
                 )
                 .child(
                     div()
+                        .debug_selector(move || format!("{id}-label"))
                         .relative()
                         .min_w_0()
                         .flex_1()
@@ -910,7 +937,7 @@ impl Viewer {
             .flex_none()
             .when(layout.side_rail, |d| {
                 d.flex_col()
-                    .w(px(START_RAIL_WIDTH * scale))
+                    .w(px(layout.rail_width))
                     .gap(px(tokens::SPACE_SM * scale))
                     .pr(px(tokens::SPACE_12XL * scale))
                     .border_r_1()
@@ -1024,6 +1051,58 @@ impl Viewer {
             .bg(start_bg(dark))
             .child(shell)
             .into_any_element()
+    }
+
+    /// Measures the width the side rail needs so long localized section names
+    /// (such as German) fit without clipping. Uses the active Semibold weight for
+    /// all three entries so switching sections never shifts the rail sideways.
+    fn start_rail_desired_width(&self, scale: f32, window: &Window, cx: &App) -> f32 {
+        let style = gpui::TextStyle {
+            font_family: crate::ui::FONT.into(),
+            font_weight: FontWeight::SEMIBOLD,
+            ..Default::default()
+        };
+        let measure = |label: &str, size: f32| -> f32 {
+            let run = style.to_run(label.len());
+            f32::from(
+                window
+                    .text_system()
+                    .shape_line(SharedString::from(label.to_owned()), px(size), &[run], None)
+                    .width
+                    .ceil(),
+            )
+        };
+        let recent_count = session::recent_entries(cx).len();
+        let badge_w = if recent_count > 0 {
+            let digits = recent_count.to_string();
+            tokens::SPACE_8XL * scale
+                + 2.0 * tokens::SPACE_MD * scale
+                + measure(&digits, tokens::TEXT_SIZE_BADGE * scale)
+        } else {
+            0.0
+        };
+        let item_chrome = tokens::SPACE_12XL * scale
+            + 1.0
+            + 2.0 * tokens::SPACE_5XL * scale
+            + tokens::ICON_SIZE_LG * scale
+            + tokens::SPACE_8XL * scale
+            + 2.0;
+        let recent_w = measure(
+            &text(cx, "emptyState.recentFiles"),
+            tokens::TEXT_SIZE_UI * scale,
+        ) + badge_w;
+        let combine_w = measure(
+            &text(cx, "dialogs.combineFiles"),
+            tokens::TEXT_SIZE_UI * scale,
+        );
+        let settings_w = measure(&text(cx, "toolbar.settings"), tokens::TEXT_SIZE_UI * scale);
+        item_chrome + recent_w.max(combine_w).max(settings_w)
+    }
+
+    pub(super) fn start_layout(&self, scale: f32, window: &Window, cx: &App) -> StartLayout {
+        let viewport_width = self.effective_pane_width(window);
+        let desired = self.start_rail_desired_width(scale, window, cx);
+        start_layout_with_rail(viewport_width, scale, desired)
     }
 
     /// On a short pane the rail and the search box leave the settings list no height, so the page
@@ -1321,7 +1400,7 @@ impl Viewer {
 
         let query = page.search.read(cx).text(cx).trim().to_owned();
         let editable = can_edit_settings(cx);
-        let layout = start_layout(self.effective_pane_width(window), scale);
+        let layout = self.start_layout(scale, window, cx);
         let two_col = layout.two_column_rows;
         let display_font = ui::display_font(cx);
 
@@ -2806,6 +2885,82 @@ mod tests {
             let page = viewer.controls.combine_page.as_ref().unwrap();
             assert_eq!(page.list_overflow(), px(0.));
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn settings_side_rail_grows_for_long_localized_labels(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rail-width", cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+        open_on_empty_tab(&view, cx);
+
+        let de = LANGUAGES
+            .iter()
+            .position(|(code, _)| *code == "de")
+            .expect("German locale");
+        cx.update(|window, cx| {
+            Settings::set_preference(PreferenceEdit::Locale(de), cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        let rail = cx.debug_bounds("start-rail").expect("start-rail");
+        assert!(
+            rail.size.width > px(START_RAIL_WIDTH),
+            "German side rail must grow beyond {START_RAIL_WIDTH} px so long names fit: {rail:?}"
+        );
+        assert!(
+            rail.size.width <= px(START_RAIL_MAX_WIDTH + 1.0),
+            "side rail must stay within its max width: {rail:?}"
+        );
+        for (id, key) in [
+            ("start-rail-recent-label", "emptyState.recentFiles"),
+            ("start-rail-combine-label", "dialogs.combineFiles"),
+            ("start-rail-settings-label", "toolbar.settings"),
+        ] {
+            let box_w = cx
+                .debug_bounds(id)
+                .unwrap_or_else(|| panic!("{id} missing"))
+                .size
+                .width;
+            cx.update(|window, cx| {
+                let scale = cx.global::<Settings>().active.scale();
+                let style = gpui::TextStyle {
+                    font_family: crate::ui::FONT.into(),
+                    font_weight: FontWeight::SEMIBOLD,
+                    ..Default::default()
+                };
+                let label = text(cx, key);
+                let run = style.to_run(label.len());
+                let needed = window
+                    .text_system()
+                    .shape_line(
+                        SharedString::from(label.clone()),
+                        px(tokens::TEXT_SIZE_UI * scale),
+                        &[run],
+                        None,
+                    )
+                    .width;
+                assert!(
+                    box_w + px(0.5) >= needed,
+                    "rail item {id} ({label:?}) clipped: box={box_w:?} < needed={needed:?}"
+                );
+            });
+        }
+
+        // Switching between Settings and Combine keeps the exact same rail width.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.open_combine_page(window, cx));
+        });
+        cx.run_until_parked();
+        let combine_rail = cx.debug_bounds("start-rail").expect("combine start-rail");
+        assert_eq!(combine_rail.size.width, rail.size.width);
+
+        // Two-column Settings layout still holds at 1024 px with a wider rail.
+        let layout_1024 = start_layout_with_rail(1024.0, 1.0, 320.0);
+        assert!(layout_1024.side_rail && layout_1024.two_column_rows);
+        assert_eq!(layout_1024.rail_width, 320.0);
+
         let _ = std::fs::remove_dir_all(dir);
     }
 

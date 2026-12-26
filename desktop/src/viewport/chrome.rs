@@ -121,7 +121,11 @@ impl Render for SharedToolbar {
         #[cfg(test)]
         self.renders.set(self.renders.get() + 1);
         if crate::shell::fullscreen(window) {
-            return gpui::Empty.into_any_element();
+            return self
+                .viewer
+                .as_ref()
+                .and_then(|viewer| viewer.read(cx).controls.menu_layer(cx))
+                .unwrap_or_else(|| gpui::Empty.into_any_element());
         }
         let Some(viewer) = self.viewer.clone() else {
             return empty_toolbar(cx);

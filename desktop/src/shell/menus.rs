@@ -468,9 +468,12 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     }
     menus.push(Menu::new(label("menu.window")).items(window_items));
 
-    // Help menu: help first, diagnostics together. macOS keeps About and
-    // Check for Updates in the application menu only.
+    // Help menu: command search first, then help and diagnostics together.
+    // macOS keeps About and Check for Updates in the application menu only.
     let mut help_items = vec![
+        MenuItem::action(label("menu.searchCommands"), commands::SearchCommands)
+            .disabled(!ctx.has_window || !enabled(Action::SearchCommands)),
+        MenuItem::separator(),
         MenuItem::action(label("menu.guide"), commands::Guide),
         MenuItem::action(label("settings.shortcuts"), commands::KeyboardShortcuts),
         MenuItem::action(label("menu.reportProblem"), commands::ReportProblem),
@@ -1180,6 +1183,8 @@ mod tests {
             rows(&menus.last().expect("Help menu present").items)
         };
         let first = [
+            "Search Commands…",
+            "-",
             "EVB Viewer Guide",
             "Keyboard Shortcuts",
             "Report a Problem…",
@@ -1205,6 +1210,21 @@ mod tests {
         );
         // macOS has About and Check for Updates in the application menu.
         assert_eq!(help(true), [&first[..], &["Acknowledgements"]].concat());
+
+        // Search Commands is enabled whenever a window is open (even on Start) and disabled without one.
+        for (has_window, expected_disabled) in [(true, false), (false, true)] {
+            let mut ctx = pdf_context(false);
+            ctx.has_window = has_window;
+            ctx.focus = Focus::default();
+            let menus = build(ctx, &Strings::default());
+            let mut actions = Vec::new();
+            collect_actions(&menus, &mut actions);
+            let row = actions
+                .iter()
+                .find(|(_, a, _)| Action::from_gpui_action(*a) == Some(Action::SearchCommands))
+                .expect("Search Commands in Help menu");
+            assert_eq!(row.2, expected_disabled, "has_window={has_window}");
+        }
     }
 
     #[test]
@@ -1220,6 +1240,7 @@ mod tests {
             let mut shown = app;
             shown.extend(menus.iter().flat_map(|menu| rows(&menu.items)));
             for key in [
+                "menu.searchCommands",
                 "menu.guide",
                 "menu.reportProblem",
                 "menu.hideApp",

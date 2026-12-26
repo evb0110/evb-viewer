@@ -375,16 +375,24 @@ impl Viewer {
                     MoreToolsDialog::filter_menu_entries(&groups, query)
                 }),
             };
-            let anchor = match self.buttons.iter().find(|(id, _)| *id == "menu") {
-                Some((_, bounds)) => ui::MenuAnchor::BelowEnd(*bounds),
-                None => ui::MenuAnchor::Point(point(window.viewport_size().width, px(0.))),
+            let min_width = tokens::TOOLBAR_APP_MENU_MIN_WIDTH.max(WIDE_MENU_MIN_WIDTH);
+            let anchor = if !crate::shell::fullscreen(window)
+                && let Some((_, bounds)) = self.buttons.iter().find(|(id, _)| *id == "menu")
+                && bounds.size.width > px(0.)
+            {
+                ui::MenuAnchor::BelowEnd(*bounds)
+            } else {
+                let scale = cx.global::<Settings>().active.scale();
+                let viewport_w = f32::from(window.viewport_size().width);
+                let x = ((viewport_w - min_width * scale) / 2.0).max(ui::menu::MENU_MARGIN);
+                ui::MenuAnchor::Point(point(px(x), px(ui::menu::MENU_MARGIN)))
             };
             self.open_searchable_menu(
                 text(cx, "toolbar.moreTools"),
                 entries,
                 search,
                 anchor,
-                tokens::TOOLBAR_APP_MENU_MIN_WIDTH.max(WIDE_MENU_MIN_WIDTH),
+                min_width,
                 "menu",
                 window,
                 cx,
@@ -1929,9 +1937,52 @@ mod tests {
         cx.run_until_parked();
         assert!(!cx.read(|cx| view.read(cx).menu_open(cx)));
 
-        // Narrow the window below the tasks & history breakpoints (e.g. 760 px): collapsed
-        // controls (Annotate, Scan & OCR, Edit, Save/Save As) must appear in the menu.
+        // At 760 px (half-screen @ 1x), Annotate, Scan & OCR and Save stay on the toolbar,
+        // while Print, Undo/Redo, Settings and Fullscreen fold into the `…` menu.
         cx.simulate_resize(gpui::size(px(760.), px(900.)));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::Menu, Origin::Toolbar, target, window, cx);
+            });
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.menu_opened_by("menu", cx));
+            let (menu, _) = viewer.controls.menu.as_ref().unwrap();
+            let labels = menu.read(cx).active_row_labels(cx);
+            assert!(
+                !labels.iter().any(|l| l == "Annotate >"),
+                "Annotate stays on the toolbar at 760 px: {labels:?}"
+            );
+            assert!(
+                !labels.iter().any(|l| l == "Scan & OCR >"),
+                "Scan & OCR stays on the toolbar at 760 px: {labels:?}"
+            );
+            assert!(
+                labels.iter().any(|l| l == "Edit >"),
+                "collapsed Edit must appear in ... menu: {labels:?}"
+            );
+            assert!(
+                labels.iter().any(|l| l == "Settings"),
+                "collapsed Settings must appear in ... menu: {labels:?}"
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Below the tasks icon threshold (650 px @ 1.25x, above the 640 px compact sheet
+        // cutoff), Annotate, Scan & OCR and Save/Save As fold into the wide `…` menu.
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(Some(1.25));
+        });
+        cx.simulate_resize(gpui::size(px(650.), px(900.)));
         cx.refresh().unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -1956,13 +2007,14 @@ mod tests {
                 "collapsed Scan & OCR must appear in ... menu: {labels:?}"
             );
             assert!(
-                labels.iter().any(|l| l == "Edit >"),
-                "collapsed Edit must appear in ... menu: {labels:?}"
-            );
-            assert!(
                 labels.iter().any(|l| l == "Save As..."),
                 "collapsed Save As must appear in ... menu: {labels:?}"
             );
+        });
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(None);
         });
 
         let _ = std::fs::remove_dir_all(dir);

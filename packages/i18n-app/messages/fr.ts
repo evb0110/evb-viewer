@@ -1569,6 +1569,7 @@ export default {
         saveLog: 'Enregistrer le journal…',
         logFileName: 'Journal EVB Viewer Next',
         guide: 'Guide d’EVB Viewer',
+        searchCommands: 'Rechercher des commandes…',
         reportProblem: 'Signaler un problème…',
         troubleshooting: 'Dépannage',
         services: 'Services',

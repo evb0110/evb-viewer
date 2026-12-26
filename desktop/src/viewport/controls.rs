@@ -2827,6 +2827,19 @@ impl Viewer {
                     );
                 }
             }
+            SearchCommands => {
+                // Choosing this item from an open menu runs inside `RichMenuPanel::choose_and_close`,
+                // which borrows `Entity<Menu>` and immediately closes that menu on return. Defer
+                // opening command search until the triggering menu finishes closing.
+                if matches!(source, Origin::Menu) {
+                    let viewer = cx.entity();
+                    window.defer(cx, move |window, cx| {
+                        viewer.update(cx, |viewer, cx| viewer.open_more_tools(window, cx));
+                    });
+                } else {
+                    self.open_more_tools(window, cx);
+                }
+            }
             Close => cx.emit(super::TabEvent::CloseRequested),
         }
         cx.notify();

@@ -1566,6 +1566,7 @@ export default {
         saveLog: 'Guardar registo…',
         logFileName: 'Registo do EVB Viewer Next',
         guide: 'Guia do EVB Viewer',
+        searchCommands: 'Pesquisar comandos…',
         reportProblem: 'Comunicar um problema…',
         troubleshooting: 'Resolução de problemas',
         services: 'Serviços',

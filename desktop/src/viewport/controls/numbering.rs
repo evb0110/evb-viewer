@@ -1311,12 +1311,23 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let style = cx.debug_bounds("sidebar-numbering-style-size").unwrap();
         assert!((px(70.)..px(100.)).contains(&style.size.width), "{style:?}");
-        assert_eq!(
-            cx.debug_bounds("sidebar-numbering-apply")
-                .unwrap()
-                .size
-                .height,
-            px(ui::tokens::CONTROL_HEIGHT_SM)
+        let apply_bounds = cx
+            .debug_bounds("sidebar-numbering-apply")
+            .expect("sidebar-numbering-apply");
+        let form_bounds = cx
+            .debug_bounds("sidebar-number-pages-form")
+            .expect("sidebar-number-pages-form");
+        let opening_bounds = cx
+            .debug_bounds("sidebar-opening-page-row")
+            .expect("sidebar-opening-page-row");
+        assert_eq!(apply_bounds.size.height, px(ui::tokens::CONTROL_HEIGHT_SM));
+        assert!(
+            apply_bounds.top() >= form_bounds.bottom(),
+            "Apply numbering must stand below its fields: apply={apply_bounds:?} form={form_bounds:?}"
+        );
+        assert!(
+            apply_bounds.top() >= opening_bounds.bottom(),
+            "Apply numbering must stand below Opening Page: apply={apply_bounds:?} opening={opening_bounds:?}"
         );
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
