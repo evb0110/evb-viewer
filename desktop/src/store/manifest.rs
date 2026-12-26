@@ -20,6 +20,9 @@ const TAKEN_CONTENT: &str = "evbTakenContent";
 const TAKING: &str = "evbTaking";
 const OPENED_PAGES: &str = "evbOpenedPages";
 const OPENED_MARKS: &str = "evbOpenedMarks";
+/// Edits show on another file only with proof that their pages are in it. Records of versions that did not
+/// describe the opened file lack the key: for them the same size and time are all there is.
+const NEEDS_PROOF: &str = "evbNeedsProof";
 /// The `witness::Seen::lasting` of the destination, from the look that made it the baseline.
 const BASELINE_APPROVAL: &str = "evbBaselineApproval";
 /// The last `meanwhile` number whose files later drafts replaced.
@@ -344,6 +347,16 @@ impl Manifest {
         let approval = self.extra.get(BASELINE_APPROVAL)?.as_str()?;
         witness::same(witness::approved_fact(approval), self.baseline.as_deref())
             .then_some(approval)
+    }
+
+    /// Notes from the first commit on that the size and time of a file do not prove it: a crash can come
+    /// before the opened version is copied or described.
+    pub(super) fn require_proof(&mut self) {
+        self.extra.insert(NEEDS_PROOF.into(), Value::Bool(true));
+    }
+
+    pub fn needs_proof(&self) -> bool {
+        self.extra.get(NEEDS_PROOF) == Some(&Value::Bool(true))
     }
 
     /// Record why the working copy was made before its first revision can be recovered.
