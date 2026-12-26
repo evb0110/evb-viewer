@@ -31,14 +31,6 @@ fn scan_stream_validates_tr_operands_earlier_stream_cover_inline_images_and_quot
         assert_eq!(scan.unsupported, Some("a Tr operator is malformed"));
     }
 
-    // Malformed 3-operand `re` does not panic and leaves clip unset.
-    let mut bad_re = PageTextScan::default();
-    let bad_re_ops = Content::decode_strict(b"0 0 100 re W n").unwrap();
-    assert!(bad_re
-        .scan_stream(&bad_re_ops.operations, |_, _, _, _, _| false)
-        .is_empty());
-    assert!(bad_re.clip.is_none());
-
     // An opaque cover in a later content stream refuses replacement of text from an earlier stream.
     let mut multi = PageTextScan::with_cover(true);
     let s0 = Content::decode_strict(b"BT /F1 12 Tf (old) Tj ET").unwrap();

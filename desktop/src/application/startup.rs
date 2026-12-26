@@ -247,9 +247,7 @@ fn helper(program: impl AsRef<std::ffi::OsStr>, args: &[&str], bus: bool) -> Opt
 
 #[cfg(target_os = "linux")]
 fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
-    let bus = zbus::connection::Builder::session()
-        .and_then(session_bus)
-        .is_ok();
+    let bus = session_bus(zbus::connection::Builder::session()).is_ok();
     // Return presses kdialog's "yes" button, so that one has to be Quit.
     let answer = helper(
         "kdialog",
@@ -327,7 +325,7 @@ fn dialog(title: &str, description: &str) {
         "--text",
         description,
     ];
-    let bus = zbus::connection::Builder::session().and_then(session_bus);
+    let bus = session_bus(zbus::connection::Builder::session());
     let answers = bus.is_ok();
     // All helpers are optional. The first one that the user saw is the last.
     if helper(
@@ -368,12 +366,12 @@ fn session_bus(address: zbus::connection::Builder<'static>) -> zbus::Result<zbus
 #[cfg(target_os = "linux")]
 fn notify(bus: zbus::Connection, title: &str, description: &str) -> zbus::Result<()> {
     use std::collections::HashMap;
-    use zbus::zvariant::Value;
+    use zbus::Variant;
     let title = title.to_owned();
     // The text may hold markup.
     let text = description.replace('&', "&amp;").replace('<', "&lt;");
     answer(async move {
-        let critical = HashMap::from([("urgency", Value::from(2_u8))]);
+        let critical = HashMap::from([("urgency", Variant::from(2_u8))]);
         let name = "org.freedesktop.Notifications";
         bus.call_method(
             Some(name),
@@ -573,7 +571,7 @@ mod tests {
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         thread::spawn(move || listener.incoming().collect::<Vec<_>>());
         let address = format!("unix:path={}", socket.display());
-        let bus = zbus::connection::Builder::address(address.as_str()).unwrap();
+        let bus = zbus::connection::Builder::address(address.as_str());
         let (tx, rx) = std::sync::mpsc::channel();
         thread::spawn(move || tx.send(session_bus(bus).is_err()));
         assert_eq!(rx.recv_timeout(UNSEEN * 3), Ok(true));

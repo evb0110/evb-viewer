@@ -55,6 +55,14 @@ impl Drop for DestinationLock {
     }
 }
 
+/// Whether a publish of this app holds `destination`.
+pub fn is_held(destination: &Path) -> bool {
+    let key = lookup_key(destination);
+    let held = locks().held.lock();
+    held.unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains(&key)
+}
+
 /// Waits until no other publish holds `destination`, then holds it until the guard drops.
 pub fn lock_destination(destination: &Path) -> DestinationLock {
     let key = lookup_key(destination);
