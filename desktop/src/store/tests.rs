@@ -1596,24 +1596,10 @@ fn a_save_whose_swap_lost_the_replaced_file_is_done() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_replacement_on_a_fat_volume_keeps_the_replaced_file() {
-    let run = |arguments: &[&std::ffi::OsStr]| {
-        let done = std::process::Command::new("/usr/bin/hdiutil")
-            .args(arguments)
-            .output()
-            .unwrap();
-        assert!(done.status.success(), "{done:?}");
-    };
     let folder = testing::scratch("fat-volume");
     let (image, volume) = (folder.join("fat.dmg"), folder.join("volume"));
     fs::create_dir(&volume).unwrap();
-    let create = "create -quiet -size 40m -fs FAT32 -volname EVBTEST";
-    let mut create: Vec<_> = create.split(' ').map(std::ffi::OsStr::new).collect();
-    create.push(image.as_os_str());
-    run(&create);
-    let attach = "attach -quiet -nobrowse -mountpoint";
-    let mut attach: Vec<_> = attach.split(' ').map(std::ffi::OsStr::new).collect();
-    attach.extend([volume.as_os_str(), image.as_os_str()]);
-    run(&attach);
+    let mounted = testing::MountedDiskImage::create_and_attach(&image, &volume, "FAT32");
 
     let (temp, book) = (volume.join("staged.tmp"), volume.join("Book.pdf"));
     let backup = volume.join("backup.tmp");
@@ -1623,11 +1609,7 @@ fn a_replacement_on_a_fat_volume_keeps_the_replaced_file() {
     let replaced = replace::atomic_replace(&temp, &book, target, &mut || Ok(()));
     let found = (fs::read(&book), fs::read(&backup), temp.exists());
 
-    run(&["detach", "-quiet", "-force"]
-        .map(std::ffi::OsStr::new)
-        .into_iter()
-        .chain([volume.as_os_str()])
-        .collect::<Vec<_>>());
+    mounted.detach();
     fs::remove_dir_all(&folder).unwrap();
     replaced.unwrap();
     assert_eq!(found.0.unwrap(), b"new");

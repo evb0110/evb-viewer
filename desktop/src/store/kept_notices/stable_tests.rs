@@ -159,45 +159,28 @@ fn in_a_folder_that_minds_case(name: &str, check: impl FnOnce(&Path)) {
 /// Makes `folder`, which tells `A` from `a`, for `check`. `dir` is for what that needs.
 fn minding_case(dir: &Path, folder: &Path, check: impl FnOnce(&Path)) {
     fs::create_dir(folder).unwrap();
-    #[cfg(any(windows, target_os = "macos"))]
-    let run = |program: &str, arguments: &[&std::ffi::OsStr]| {
-        let done = Command::new(program).args(arguments).output().unwrap();
-        assert!(done.status.success(), "{done:?}");
-    };
     #[cfg(target_os = "macos")]
-    {
+    let mounted = {
         let image = dir.join("minds.dmg");
-        let create = ["create", "-quiet", "-size", "40m", "-volname", "EVBTEST"];
-        let format = ["-fs", "Case-sensitive APFS"].map(std::ffi::OsStr::new);
-        let create = create.map(std::ffi::OsStr::new);
-        run(
-            "/usr/bin/hdiutil",
-            &[&create[..], &format, &[image.as_os_str()]].concat(),
-        );
-        let attach = ["attach", "-quiet", "-nobrowse", "-mountpoint"].map(std::ffi::OsStr::new);
-        let places = [folder.as_os_str(), image.as_os_str()];
-        run("/usr/bin/hdiutil", &[&attach[..], &places].concat());
-    }
+        crate::store::testing::MountedDiskImage::create_and_attach(
+            &image,
+            folder,
+            "Case-sensitive APFS",
+        )
+    };
     #[cfg(windows)]
     {
         let arguments = ["file", "setCaseSensitiveInfo"].map(std::ffi::OsStr::new);
         let on = std::ffi::OsStr::new("enable");
-        run(
-            "fsutil.exe",
-            &[&arguments[..], &[folder.as_os_str(), on]].concat(),
-        );
+        let done = Command::new("fsutil.exe")
+            .args([&arguments[..], &[folder.as_os_str(), on]].concat())
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
     }
     let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(folder)));
     #[cfg(target_os = "macos")]
-    run(
-        "/usr/bin/hdiutil",
-        &[
-            "detach".as_ref(),
-            "-quiet".as_ref(),
-            "-force".as_ref(),
-            folder.as_os_str(),
-        ],
-    );
+    mounted.detach();
     if !folder.starts_with(dir) {
         fs::remove_dir_all(folder).unwrap();
     }
