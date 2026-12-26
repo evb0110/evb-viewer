@@ -444,6 +444,7 @@ struct ColdTab {
     revision: Option<std::sync::Arc<str>>,
     view: ViewState,
     selection: super::pages::Selection,
+    note: Option<NoteDraft>,
     title: String,
     is_djvu: bool,
     zoom_scale: f64,
@@ -596,6 +597,7 @@ impl Viewer {
                 revision: None,
                 view: view.clone(),
                 selection: Default::default(),
+                note: None,
                 title: checkpoint.file_name.clone().unwrap_or_else(|| {
                     let name = path.file_name().unwrap_or(path.as_os_str());
                     shown(&name.to_string_lossy()).into_owned()
@@ -714,7 +716,7 @@ impl Viewer {
     /// Whether this tab must stay warm and cannot be released to cold (W22).
     pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
         self.unsaved(cx)
-            || self.editor.composing()
+            || self.editor.editing_label().is_some()
             || matches!(self.status, Status::Opening)
             || self.tab.reopening
             || self.exporting()
@@ -752,12 +754,17 @@ impl Viewer {
         let zoom_scale = self.scale(self.viewport);
         let title = self.title(cx);
         let selection = std::mem::take(&mut self.rail.selection);
+        let note = self.editor.note_draft(cx);
+        if note.is_some() {
+            self.close_draft_silently(cx);
+        }
         self.remember(cx);
         self.tab.cold = Some(ColdTab {
             path,
             revision: self.document.as_ref().map(|doc| doc.revision.clone()),
             view,
             selection,
+            note,
             title,
             is_djvu,
             zoom_scale,
@@ -777,6 +784,7 @@ impl Viewer {
         let zoom = cold.zoom_scale;
         self.tab.history = cold.view.history.clone();
         self.tab.pending_view = Some(cold.view);
+        self.tab.pending_note = cold.note;
         if self.tab.restoring.is_some() {
             self.tab.settled = false;
         }
@@ -907,6 +915,11 @@ impl Viewer {
         self.editor.restore_note(note, cx);
         self.sync_note(cx);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn draft_focus_for_test(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
+        self.editor.draft_focus(cx)
     }
 
     pub fn note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
@@ -1239,6 +1252,7 @@ impl Viewer {
             self.detach(false, cx);
             self.tab.history = history;
             self.reset_editor(cx);
+            self.tab.pending_note = None;
             self.rail.selection = Default::default();
         }
         let Some(document) = &self.document else {
@@ -1347,9 +1361,22 @@ impl Viewer {
             self.zoom = whiteboard_initial_zoom(self.zoom, self.viewport);
         }
         if let Some(note) = self.tab.pending_note.take() {
-            self.editor.restore_note(note, cx);
-            self.follow_note_draft(None, cx);
-            self.hide_edited_label();
+            let taken_elsewhere = self.shared().is_some_and(|shared| {
+                shared
+                    .read(cx)
+                    .note_owner(note.id())
+                    .is_some_and(|owner| owner != self.tab.id)
+            });
+            if !taken_elsewhere {
+                let restore_id = note.id().to_owned();
+                self.editor.restore_note(note, cx);
+                self.follow_note_draft(None, cx);
+                if self.editor.composing() && self.editor.selected.is_empty() {
+                    self.editor.select(Some(restore_id));
+                }
+                self.sync_note(cx);
+                self.hide_edited_label();
+            }
         }
         self.tab.restoring = None;
         let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
@@ -1462,10 +1489,17 @@ impl Viewer {
                     Ok(Some(map)) => {
                         Self::follow(&mut cold.view, map);
                         cold.selection.follow(map);
+                        if let Some(note) = &mut cold.note {
+                            match map.map(note.annotation().page_index) {
+                                Some(new_page) => note.set_page_index(new_page),
+                                None => cold.note = None,
+                            }
+                        }
                     }
                     Ok(None) => {}
                     Err(document::Forgotten) => {
                         cold.selection = Default::default();
+                        cold.note = None;
                     }
                 }
                 if let Some(anchor) = append {
@@ -3504,6 +3538,7 @@ pub(super) mod tests {
         let mut options = test_options();
         options.log = Some(log_path.clone());
         cx.update(|cx| {
+            crate::field::install(cx);
             cx.set_global(Settings::load(None));
             crate::application::install_test_workspace(cx);
             session::install(
@@ -3683,6 +3718,7 @@ pub(super) mod tests {
         let mut options = test_options();
         options.log = Some(log.clone());
         cx.update(|cx| {
+            crate::field::install(cx);
             cx.set_global(Settings::load(None));
             crate::application::install_test_workspace(cx);
             session::install(
@@ -4833,6 +4869,7 @@ pub(super) mod tests {
         fs::write(&file, b"%PDF-1.4\n%%EOF\n").unwrap();
         let options = test_options();
         cx.update(|cx| {
+            crate::field::install(cx);
             cx.set_global(Settings::load(None));
             crate::application::install_test_workspace(cx);
             session::install(
@@ -4947,6 +4984,7 @@ pub(super) mod tests {
 
         let options = test_options();
         cx.update(|cx| {
+            crate::field::install(cx);
             cx.set_global(Settings::load(None));
             crate::application::install_test_workspace(cx);
             session::install(
@@ -5039,6 +5077,143 @@ pub(super) mod tests {
                 assert_eq!(v.zoom, Zoom::Manual(1.75));
                 assert_eq!(v.rotation, 90);
                 assert_eq!(v.view_mode, ViewMode::Facing);
+            });
+        });
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    async fn clean_open_sticky_note_allows_cold_eviction_and_resumes_open_while_dirty_note_stays_protected(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = crate::store::testing::scratch("cold-tab-clean-note");
+        let file = dir.join("cold-note.pdf");
+        fs::write(&file, b"%PDF-1.4\n%%EOF\n").unwrap();
+
+        let options = test_options();
+        cx.update(|cx| {
+            crate::field::install(cx);
+            cx.set_global(Settings::load(None));
+            crate::application::install_test_workspace(cx);
+            session::install(
+                None,
+                None,
+                Recent::load(None, false).unwrap(),
+                options.clone(),
+                (1000.0, 760.0),
+                cx,
+            );
+        });
+
+        let readers = cx.update(|cx| cx.global::<session::Session>().readers.clone());
+        let pages = vec![PAGE; 3];
+        let _keep = readers.inert_pdf_pages(file.clone(), pages);
+        let opened = Opened::open(file.clone(), None, readers.clone(), None).unwrap();
+
+        let (viewer, cx) = cx.add_window_view(|window, cx| {
+            Viewer::tab(
+                options,
+                TabSeed {
+                    tab_id: Some("cold-note-1".into()),
+                    initial: Some(Ok(opened)),
+                    ..TabSeed::default()
+                },
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        // Import a saved sticky note into the baseline so the document is clean.
+        let saved_note = crate::history::annotations::Entity {
+            kind: crate::history::annotations::Kind::Note,
+            identity: crate::history::annotations::Identity {
+                id: "n-cold".into(),
+                pdf_ref: Some("10 0 R".into()),
+            },
+            page_index: 0,
+            revision: 0,
+            persisted_revision: 0,
+            deleted: false,
+            author: None,
+            materialized: false,
+            image_data: None,
+            fields: json!({
+                "contents": "Saved note",
+                "position": {"left": 0.2, "top": 0.2, "width": 0.03, "height": 0.03},
+                "color": "#ffd400",
+                "open": false
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        };
+        let shared = cx.update(|window, cx| {
+            viewer.update(cx, |v, cx| {
+                let shared = v.shared().unwrap().clone();
+                shared.update(cx, |doc, cx| {
+                    doc.cancel_import(cx);
+                    let rev = doc.destination().to_string_lossy().into_owned();
+                    let mut edits = PilotEdit::new(file.clone(), None);
+                    edits.import(vec![saved_note], &rev).unwrap();
+                    doc.edits = Some(edits);
+                    cx.notify();
+                });
+                let entity = v.edit_snapshot().unwrap().1.get("n-cold").unwrap().clone();
+                v.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+                shared
+            })
+        });
+        cx.run_until_parked();
+
+        // A clean open sticky note must NOT block cold eviction and must release ownership while cold.
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                assert!(v.editor.composing());
+                assert!(!v.has_unsaved_note(cx));
+                assert!(
+                    !v.is_eviction_protected(cx),
+                    "a clean open sticky note must not pin its tab in memory"
+                );
+                assert!(v.release_cold(cx));
+                assert!(v.is_cold());
+                assert!(v.document.is_none());
+                assert!(!v.editor.composing());
+                assert_eq!(shared.read(cx).note_owner("n-cold"), None);
+                assert!(v.resume_if_cold(cx));
+            });
+        });
+        cx.run_until_parked();
+
+        // Resuming restores the clean open sticky note and reclaims ownership.
+        cx.update(|window, cx| {
+            viewer.update(cx, |v, cx| {
+                assert!(!v.is_cold());
+                assert!(v.document.is_some());
+                assert!(v.editor.composing());
+                let draft = v.note_draft(cx).expect("resumed note draft");
+                assert_eq!(draft.id(), "n-cold");
+                assert_eq!(draft.text, "Saved note");
+                assert_eq!(shared.read(cx).note_owner("n-cold"), Some("cold-note-1"));
+
+                // Typing into the note marks it unsaved and restores eviction protection.
+                window.activate_window();
+                let focus = v.editor.draft_focus(cx).expect("resumed note focus");
+                window.focus(&focus, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_input(" dirty");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                assert!(v.has_unsaved_note(cx));
+                assert!(
+                    v.is_eviction_protected(cx),
+                    "a dirty open sticky note must remain eviction-protected"
+                );
+                assert!(!v.release_cold(cx));
             });
         });
 

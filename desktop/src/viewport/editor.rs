@@ -316,6 +316,8 @@ impl Editor {
             && owner != tab
         {
             self.draft = None;
+            self.carry = None;
+            self.carry_scroll = None;
             self.feedback_key("");
         }
     }
@@ -469,7 +471,15 @@ impl Editor {
     }
 
     pub(super) fn restore_note(&mut self, note: NoteDraft, cx: &mut Context<Viewer>) {
-        self.draft = Some(Draft::new(note, cx));
+        let mut draft = Draft::new(note, cx);
+        draft.in_history = draft.note.is_existing();
+        if draft.note.sticky_note()
+            && let Some(&(anchor, size)) = self.note_placements.get(draft.note.id())
+        {
+            draft.window.anchor = Some(anchor);
+            draft.window.size = size;
+        }
+        self.draft = Some(draft);
     }
 }
 
@@ -551,11 +561,25 @@ impl Viewer {
         )
     }
 
+    /// Whether style controls and edits target the open sticky note draft
+    /// (`Kind::Note`) rather than a separately selected annotation, armed tool, or placed image.
+    pub(super) fn targets_sticky_draft(&self) -> bool {
+        let Some(note) = self.editor.sticky_draft() else {
+            return false;
+        };
+        self.editor.image.is_none()
+            && self.editor.tool.is_none_or(|tool| tool == Tool::Note)
+            && (self.editor.selected.is_empty()
+                || (self.editor.selected.len() == 1 && self.editor.selected[0] == note.id()))
+    }
+
     pub(super) fn current_color<'a>(&'a self, cx: &'a gpui::App) -> Option<&'a str> {
         if let Some(note) = self.editor.label_draft() {
             return note.label_field("color")?.as_str();
         }
-        if let Some(note) = self.editor.sticky_draft() {
+        if self.targets_sticky_draft()
+            && let Some(note) = self.editor.sticky_draft()
+        {
             return note.annotation().fields.get("color")?.as_str();
         }
         if self.editor.tool.is_some() || self.editor.selected.is_empty() {
@@ -580,12 +604,12 @@ impl Viewer {
 
     /// Recolour this selection, set the armed tool's colour, or set the default for unarmed markup.
     pub(super) fn pick_color(&mut self, color: &str, cx: &mut Context<Self>) {
-        if self.editor.sticky_draft().is_some() {
-            self.recolor_sticky_draft(color, cx);
+        if self.editor.label_draft().is_some() {
+            self.restyle_label("color", json!(color), cx);
             return;
         }
-        if self.editor.composing() {
-            self.restyle_label("color", json!(color), cx);
+        if self.targets_sticky_draft() {
+            self.recolor_sticky_draft(color, cx);
             return;
         }
         if self.editor.busy() {
@@ -602,6 +626,12 @@ impl Viewer {
                     .map(|id| (id.as_str(), AnnotationEdit::Color(color))),
             ) {
                 Ok(true) => {
+                    if let Some(draft) = &mut self.editor.draft
+                        && draft.note.markup_comment()
+                        && self.editor.selected.iter().any(|id| id == draft.note.id())
+                    {
+                        draft.note.set_color(color);
+                    }
                     self.commit_edits(edits, cx);
                     self.record(json!({"event":"annotation-recolored","color":color}));
                 }
@@ -1182,7 +1212,7 @@ impl Viewer {
         self.editor = Editor::default();
     }
 
-    fn close_draft_silently(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_draft_silently(&mut self, cx: &mut Context<Self>) {
         if let Some(draft) = self.editor.draft.take() {
             self.end_dropped_commit(cx);
             let closed_id = draft.note.id().to_owned();
@@ -1591,6 +1621,7 @@ impl Viewer {
                     } else {
                         viewer.commit_edits(edits, cx);
                         viewer.editor.draft = None;
+                        viewer.sync_note(cx);
                         let keep_selected = !sticky_note || markup_comment;
                         if !keep_selected && viewer.editor.selected() == Some(note_id.as_str()) {
                             viewer.editor.select(None);

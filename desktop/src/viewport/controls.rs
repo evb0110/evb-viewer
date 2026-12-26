@@ -2321,11 +2321,17 @@ impl Viewer {
                 return;
             }
             if !redo && self.has_unsaved_note(cx) {
-                self.after_note(window, cx, |viewer, _, cx| {
+                self.keep_note_open_then(window, cx, |viewer, window, cx| {
                     viewer.history(false, cx);
+                    if !viewer.editor.composing() {
+                        window.focus(&viewer.focus, cx);
+                    }
                 });
             } else if (!redo && focus.undo) || (redo && !self.has_unsaved_note(cx) && focus.redo) {
                 self.history(redo, cx);
+                if !self.editor.composing() {
+                    window.focus(&self.focus, cx);
+                }
             }
             return;
         }

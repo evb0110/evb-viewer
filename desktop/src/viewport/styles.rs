@@ -191,7 +191,9 @@ impl Viewer {
                 turn: None,
             });
         }
-        if let Some(note) = self.editor.sticky_draft() {
+        if self.targets_sticky_draft()
+            && let Some(note) = self.editor.sticky_draft()
+        {
             let read_only = note.annotation().fields.get("readOnly") == Some(&Value::Bool(true));
             return Some(Controls {
                 target: Target::Selected,
@@ -477,7 +479,7 @@ impl Viewer {
     }
 
     fn restyle(&mut self, field: &'static str, value: Value, cx: &mut Context<Self>) {
-        if self.editor.composing() {
+        if self.editor.label_draft().is_some() {
             self.restyle_label(field, value, cx);
             return;
         }

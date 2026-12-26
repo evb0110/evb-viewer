@@ -3053,3 +3053,692 @@ fn an_unrecognized_picture_uses_localized_format_help(cx: &mut gpui::TestAppCont
     });
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn opening_same_clean_note_in_second_pane_closes_first_pane_and_prevents_dual_drafts(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (views, cx) = linked(cx, "clean-note-two-panes");
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let v = views.read(cx);
+        (v.a.clone(), v.b.clone(), v.shared.clone(), v.dir.clone())
+    });
+    let note = saved_sticky_entity("n-clean", 0, "Initial");
+    cx.update(|window, cx| {
+        window.activate_window();
+        shared.update(cx, |doc, cx| {
+            let revision = doc.destination().to_string_lossy().into_owned();
+            doc.edits
+                .as_mut()
+                .unwrap()
+                .import(vec![note], &revision)
+                .unwrap();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+
+    // Pane A opens the note cleanly: not marked unsaved, yet owned by Pane A.
+    let (tab_a, tab_b) = cx.update(|window, cx| {
+        let tab_a = a.read(cx).tab.id.clone();
+        let tab_b = b.read(cx).tab.id.clone();
+        a.update(cx, |viewer, cx| {
+            let entity = viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get("n-clean")
+                .unwrap()
+                .clone();
+            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+        });
+        (tab_a, tab_b)
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(a.read(cx).editor.composing());
+        assert!(!a.read(cx).has_unsaved_note(cx));
+        assert!(!shared.read(cx).unsaved());
+        assert_eq!(shared.read(cx).note_owner("n-clean"), Some(tab_a.as_str()));
+    });
+
+    // Pane B opens the same note cleanly -> Pane A must close its copy at once.
+    cx.update(|window, cx| {
+        b.update(cx, |viewer, cx| {
+            let entity = viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get("n-clean")
+                .unwrap()
+                .clone();
+            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(
+            !a.read(cx).editor.composing(),
+            "opening a clean note in Pane B must close Pane A's copy"
+        );
+        assert!(b.read(cx).editor.composing());
+        assert_eq!(b.read(cx).note_draft(cx).unwrap().text, "Initial");
+        assert_eq!(shared.read(cx).note_owner("n-clean"), Some(tab_b.as_str()));
+    });
+
+    // After Save keeps Pane B's note open cleanly, opening it in Pane A closes Pane B too.
+    cx.update(|window, cx| {
+        let field = b.read(cx).editor.draft.as_ref().unwrap().field.clone();
+        field.update(cx, |f, cx| f.set_text("Saved in B", window, cx));
+        b.update(cx, |viewer, cx| {
+            viewer.keep_note_open_then(window, cx, |_, _, _| {});
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(b.read(cx).editor.composing());
+        assert!(!b.read(cx).has_unsaved_note(cx));
+        assert_eq!(shared.read(cx).note_owner("n-clean"), Some(tab_b.as_str()));
+    });
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            let entity = viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get("n-clean")
+                .unwrap()
+                .clone();
+            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(
+            !b.read(cx).editor.composing(),
+            "Pane B's clean post-Save note must close when Pane A opens it"
+        );
+        assert!(a.read(cx).editor.composing());
+        assert_eq!(a.read(cx).note_draft(cx).unwrap().text, "Saved in B");
+        assert_eq!(shared.read(cx).note_owner("n-clean"), Some(tab_a.as_str()));
+    });
+
+    // Closing Pane A releases ownership cleanly.
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| viewer.escape_note(window, cx));
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(!a.read(cx).editor.composing());
+        assert_eq!(shared.read(cx).note_owner("n-clean"), None);
+    });
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn undo_with_empty_field_history_keeps_existing_open_note_open(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("undo-empty-note-stays-open", cx);
+    let note = saved_sticky_entity("n-undo", 0, "Original");
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |viewer, cx| {
+            let shared = viewer.shared().unwrap().clone();
+            shared.update(cx, |doc, cx| {
+                let revision = doc.destination().to_string_lossy().into_owned();
+                doc.edits
+                    .as_mut()
+                    .unwrap()
+                    .import(vec![note], &revision)
+                    .unwrap();
+                cx.notify();
+            });
+        });
+    });
+    cx.run_until_parked();
+
+    // Case 1: Existing note emptied to "" with empty local field undo stack (e.g. after tab move).
+    // Undo must restore "Original" and keep the note open and focused.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let saved = viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get("n-undo")
+                .unwrap()
+                .clone();
+            let mut draft = NoteDraft::editing(&saved).unwrap();
+            draft.text.clear();
+            viewer.restore_note_for_test(draft, cx);
+            let focus = viewer.editor.draft_focus(cx).unwrap();
+            window.focus(&focus, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            assert!(viewer.has_unsaved_note(cx));
+            viewer.handle_undo_redo(false, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let viewer = view.read(cx);
+        assert!(
+            viewer.editor.composing(),
+            "Undo on an emptied existing note must keep it open"
+        );
+        assert!(
+            viewer.editor.draft_focus(cx).unwrap().is_focused(window),
+            "focus must stay inside the open note"
+        );
+        assert_eq!(viewer.note_draft(cx).unwrap().text, "Original");
+        assert!(viewer.edit_snapshot().unwrap().1.can_redo());
+    });
+
+    // Redo restores "" while still keeping the note open.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.handle_undo_redo(true, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert!(viewer.editor.composing());
+        assert_eq!(viewer.note_draft(cx).unwrap().text, "");
+    });
+
+    // Case 2: Existing note with unsaved moved text and empty field undo stack.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.handle_undo_redo(false, window, cx);
+            let saved = viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get("n-undo")
+                .unwrap()
+                .clone();
+            let mut draft = NoteDraft::editing(&saved).unwrap();
+            draft.text = "Moved unsaved text".into();
+            viewer.restore_note_for_test(draft, cx);
+            let focus = viewer.editor.draft_focus(cx).unwrap();
+            window.focus(&focus, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.handle_undo_redo(false, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let viewer = view.read(cx);
+        assert!(
+            viewer.editor.composing(),
+            "Undo on an existing moved note must keep it open"
+        );
+        assert!(viewer.editor.draft_focus(cx).unwrap().is_focused(window));
+        assert_eq!(viewer.note_draft(cx).unwrap().text, "Original");
+    });
+
+    // Case 3: Brand-new empty sticky note with a prior highlight in history stays open on Undo.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.cancel_note(window, cx);
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits
+                .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+            let fresh = NoteDraft::sticky(0, PAGE, [120., 620.], "#ffd400");
+            viewer.open_draft(fresh, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.handle_undo_redo(false, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let viewer = view.read(cx);
+        assert!(
+            viewer.editor.composing(),
+            "Undo in an empty new sticky note must keep it open"
+        );
+        assert!(viewer.editor.draft_focus(cx).unwrap().is_focused(window));
+        let highlights = viewer
+            .edit_snapshot()
+            .unwrap()
+            .1
+            .live()
+            .filter(|e| e.kind == crate::history::annotations::Kind::TextMarkup)
+            .count();
+        assert_eq!(highlights, 0, "prior highlight must be undone");
+    });
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn deleting_open_note_or_markup_comment_flushes_newly_typed_words_so_undo_restores_them(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("delete-note-preserves-typed-for-undo", cx);
+    let sticky = saved_sticky_entity("n-del", 0, "Before");
+    let clean_sticky = saved_sticky_entity("n-clean-del", 0, "Clean");
+    let mut markup = saved_sticky_entity("h-del", 0, "Old comment");
+    markup.kind = crate::history::annotations::Kind::TextMarkup;
+    markup.identity.pdf_ref = Some("14 0 R".into());
+    markup.fields = serde_json::json!({
+        "subtype": "Highlight",
+        "contents": "Old comment",
+        "quadPoints": [{"left": 0.1, "top": 0.1, "width": 0.3, "height": 0.03}],
+        "color": "#ffd400",
+        "opacity": 0.5,
+        "createdAt": 1,
+        "modifiedAt": 1
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |viewer, cx| {
+            let shared = viewer.shared().unwrap().clone();
+            shared.update(cx, |doc, cx| {
+                let revision = doc.destination().to_string_lossy().into_owned();
+                doc.edits
+                    .as_mut()
+                    .unwrap()
+                    .import(vec![sticky, clean_sticky, markup], &revision)
+                    .unwrap();
+                cx.notify();
+            });
+        });
+    });
+    cx.run_until_parked();
+
+    // 1. Existing sticky note with newly typed words -> Delete -> Undo restores newly typed words.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let entity = viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get("n-del")
+                .unwrap()
+                .clone();
+            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+        });
+    });
+    cx.simulate_input(" + newly typed");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| viewer.delete_open_note(window, cx));
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert!(!viewer.editor.composing());
+        assert!(viewer.edit_snapshot().unwrap().1.get("n-del").is_none());
+    });
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.history(false, cx)));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let note = view
+            .read(cx)
+            .edit_snapshot()
+            .unwrap()
+            .1
+            .get("n-del")
+            .expect("Undo must restore deleted sticky note")
+            .clone();
+        assert_eq!(
+            note.fields["contents"], "Before + newly typed",
+            "Undo after deleting an edited sticky note must recover newly typed words"
+        );
+    });
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.history(false, cx)));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            view.read(cx)
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get("n-del")
+                .unwrap()
+                .fields["contents"],
+            "Before"
+        );
+    });
+
+    // 2. Unchanged existing sticky note -> Delete records a single Undo step.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let entity = viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get("n-clean-del")
+                .unwrap()
+                .clone();
+            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+            viewer.delete_open_note(window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            assert!(
+                viewer
+                    .edit_snapshot()
+                    .unwrap()
+                    .1
+                    .get("n-clean-del")
+                    .is_none()
+            );
+            viewer.history(false, cx);
+            assert_eq!(
+                viewer
+                    .edit_snapshot()
+                    .unwrap()
+                    .1
+                    .get("n-clean-del")
+                    .unwrap()
+                    .fields["contents"],
+                "Clean"
+            );
+            assert!(
+                !viewer.edit_snapshot().unwrap().1.can_undo(),
+                "deleting an unchanged note must add only one Undo step"
+            );
+        });
+    });
+
+    // 3. Brand-new uncommitted sticky note with typed words -> Delete -> clean diff + Undo restores it.
+    let new_id = cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let fresh = NoteDraft::sticky(0, PAGE, [120., 620.], "#ffd400");
+            let id = fresh.as_ref().unwrap().id().to_owned();
+            viewer.open_draft(fresh, window, cx);
+            id
+        })
+    });
+    cx.simulate_input("Fresh words");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| viewer.delete_open_note(window, cx));
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let edits = viewer.edit_snapshot().unwrap().1;
+        assert!(edits.get(&new_id).is_none());
+        assert!(
+            !edits.dirty(),
+            "deleting a never-saved sticky note must leave net document diff clean"
+        );
+    });
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.history(false, cx)));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let note = view
+            .read(cx)
+            .edit_snapshot()
+            .unwrap()
+            .1
+            .get(&new_id)
+            .expect("Undo must restore deleted uncommitted sticky note")
+            .clone();
+        assert_eq!(note.fields["contents"], "Fresh words");
+    });
+
+    // 4. Markup comment with newly typed words -> Delete clears comment, Undo restores newly typed words.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let entity = viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get("h-del")
+                .unwrap()
+                .clone();
+            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+        });
+    });
+    cx.simulate_input(" + appended");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| viewer.delete_open_note(window, cx));
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert!(!viewer.editor.composing());
+        assert_eq!(
+            viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get("h-del")
+                .unwrap()
+                .fields["contents"],
+            ""
+        );
+    });
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.history(false, cx)));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            view.read(cx)
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get("h-del")
+                .unwrap()
+                .fields["contents"],
+            "Old comment + appended",
+            "Undo after deleting an edited markup comment must recover newly typed words"
+        );
+    });
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.history(false, cx)));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            view.read(cx)
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get("h-del")
+                .unwrap()
+                .fields["contents"],
+            "Old comment"
+        );
+    });
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn style_edits_target_selected_annotation_or_open_markup_comment_while_note_is_open(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("style-edits-while-note-open", cx);
+    let sticky = saved_sticky_entity("n-style", 0, "Sticky");
+    let mut highlight = saved_sticky_entity("h-style", 0, "Comment");
+    highlight.kind = crate::history::annotations::Kind::TextMarkup;
+    highlight.identity.pdf_ref = Some("14 0 R".into());
+    highlight.fields = serde_json::json!({
+        "subtype": "Highlight",
+        "contents": "Comment",
+        "quadPoints": [{"left": 0.1, "top": 0.1, "width": 0.3, "height": 0.03}],
+        "color": "#ffd400",
+        "opacity": 0.5,
+        "createdAt": 1,
+        "modifiedAt": 1
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    let mut shape = saved_sticky_entity("s-style", 0, "");
+    shape.kind = crate::history::annotations::Kind::Shape;
+    shape.identity.pdf_ref = Some("15 0 R".into());
+    shape.fields = serde_json::json!({
+        "tool": "rectangle",
+        "rect": {"left": 0.2, "top": 0.2, "width": 0.2, "height": 0.15},
+        "strokeColor": "#111111",
+        "strokeWidth": 2.0,
+        "opacity": 1.0,
+        "fill": null,
+        "createdAt": 1,
+        "modifiedAt": 1
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |viewer, cx| {
+            let shared = viewer.shared().unwrap().clone();
+            shared.update(cx, |doc, cx| {
+                let revision = doc.destination().to_string_lossy().into_owned();
+                doc.edits
+                    .as_mut()
+                    .unwrap()
+                    .import(vec![sticky, highlight, shape], &revision)
+                    .unwrap();
+                cx.notify();
+            });
+        });
+    });
+    cx.run_until_parked();
+
+    // 1. Open markup comment: color and opacity edits must apply to the highlight, not be dropped.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let entity = viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get("h-style")
+                .unwrap()
+                .clone();
+            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+        });
+    });
+    cx.simulate_input(" unsaved");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            assert_eq!(viewer.current_color(cx), Some("#ffd400"));
+            viewer.pick_color("#2563eb", cx);
+            viewer.step_style("style-opacity-less", cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        let h = edits.get("h-style").unwrap();
+        assert_eq!(
+            h.fields["color"], "#2563eb",
+            "color change must update the open markup comment's highlight"
+        );
+        assert!(
+            (h.fields["opacity"].as_f64().unwrap() - 0.45).abs() < 0.001,
+            "opacity change must update the open markup comment's highlight from 0.5 to 0.45, got {:?}",
+            h.fields["opacity"]
+        );
+        assert_eq!(viewer.note_draft(cx).unwrap().text, "Comment unsaved");
+        assert_eq!(
+            viewer
+                .editor
+                .draft
+                .as_ref()
+                .unwrap()
+                .note
+                .annotation()
+                .fields["color"],
+            "#2563eb",
+            "open markup comment accent color must update live"
+        );
+    });
+
+    // 2. Sticky note open while a separate rectangle is selected: style edits must target the rectangle.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.cancel_note(window, cx);
+            let entity = viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get("n-style")
+                .unwrap()
+                .clone();
+            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+            viewer.editor.select(Some("s-style".into()));
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            let controls = viewer.style_controls(cx).expect("shape style controls");
+            assert!(
+                controls.fill.is_some(),
+                "inspector must show selected rectangle controls instead of open sticky note"
+            );
+            assert_eq!(viewer.current_color(cx), Some("#111111"));
+            viewer.pick_color("#dc2626", cx);
+            viewer.pick_fill(Some("#fef08a"), cx);
+            viewer.step_style("style-opacity-less", cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let edits = viewer.edit_snapshot().unwrap().1;
+        let rect = edits.get("s-style").unwrap();
+        let note = edits.get("n-style").unwrap();
+        assert_eq!(rect.fields["strokeColor"], "#dc2626");
+        assert_eq!(rect.fields["fill"], "#fef08a");
+        assert!(
+            (rect.fields["opacity"].as_f64().unwrap() - 0.95).abs() < 0.001,
+            "opacity change must update the selected rectangle from 1.0 to 0.95, got {:?}",
+            rect.fields["opacity"]
+        );
+        assert_eq!(
+            note.fields["color"], "#ffd400",
+            "open sticky note must stay untouched when styling a different selected annotation"
+        );
+    });
+
+    // 3. Re-selecting the open sticky note itself still recolors it live.
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.editor.select(Some("n-style".into()));
+            viewer.pick_color("#16a34a", cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(
+            viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get("n-style")
+                .unwrap()
+                .fields["color"],
+            "#16a34a"
+        );
+        assert_eq!(viewer.current_color(cx), Some("#16a34a"));
+    });
+    fs::remove_dir_all(dir).unwrap();
+}

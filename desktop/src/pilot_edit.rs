@@ -1119,6 +1119,10 @@ impl NoteDraft {
         self.recovered
     }
 
+    pub(crate) fn is_existing(&self) -> bool {
+        self.existing
+    }
+
     /// Border 2: reconciles a crash-recovered draft against the file's entity on `page`.
     /// Numeric fields on `base` matching the file within `page`'s rounding adopt the file's
     /// values, and recovered `style` entries matching the file within rounding are dropped.
