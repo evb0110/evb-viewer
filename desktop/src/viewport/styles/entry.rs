@@ -307,7 +307,6 @@ impl Viewer {
 
     /// Focuses and selects the inline numeric input for `stepper` right in its
     /// own inspector row without replacing the rest of the inspector.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::viewport) fn edit_style_number(
         &mut self,
         stepper: Stepper,
