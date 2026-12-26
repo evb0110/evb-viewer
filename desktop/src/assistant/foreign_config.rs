@@ -737,7 +737,8 @@ mod tests {
 
         let ro = dir.path().join("readonly.toml");
         fs::write(&ro, "keep = 1\n").unwrap();
-        let mut perms = fs::metadata(&ro).unwrap().permissions();
+        let original = fs::metadata(&ro).unwrap().permissions();
+        let mut perms = original.clone();
         perms.set_readonly(true);
         fs::set_permissions(&ro, perms).unwrap();
 
@@ -754,17 +755,7 @@ mod tests {
         let kept = update_file(&ro, |_| Ok(Edit::Keep("unchanged"))).unwrap();
         assert_eq!(kept, "unchanged");
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&ro, fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        #[cfg(not(unix))]
-        {
-            let mut perms = fs::metadata(&ro).unwrap().permissions();
-            perms.set_readonly(false);
-            fs::set_permissions(&ro, perms).unwrap();
-        }
+        fs::set_permissions(&ro, original).unwrap();
     }
 
     #[cfg(unix)]
