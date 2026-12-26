@@ -1,0 +1,36 @@
+name: Drill Next to EVB Viewer
+
+# Temporary. Runs only for this branch, publishes nothing and never merges.
+on:
+  push:
+    branches: [drill/last-next]
+    paths: ['drill/**', '.github/workflows/drill-last-next.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: drill-last-next
+  cancel-in-progress: false
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: drill
+      - name: Drill
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUT: ${{ runner.temp }}/out
+        run: bash drill/next-mac.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: drill-next-mac
+          path: ${{ runner.temp }}/out
+          retention-days: 14
