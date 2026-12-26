@@ -657,9 +657,7 @@ pub(crate) fn rebind_output_threads(
     for page in pages {
         let source_page = resolver.page_id(source, page.0 .0)?;
         let entries = source_annotation_entries(source, source_page)?;
-        for entry in
-            page_annotation_array(output, output.get_dictionary(page.1)?)?
-        {
+        for entry in page_annotation_array(output, output.get_dictionary(page.1)?)? {
             let Ok(id) = entry.as_reference() else {
                 continue;
             };

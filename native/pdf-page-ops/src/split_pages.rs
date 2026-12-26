@@ -270,13 +270,50 @@ fn transform_annotation_geometry_inner(
 /// points at one. qpdf writes the indirect form, and reading only the direct
 /// one leaves every coordinate array on such a page unscaled — the annotations
 /// stay where the untransformed content used to be.
-pub(crate) fn page_annotation_array<'a>(document: &'a impl PdfObjectSource, page: &'a Dictionary) -> Result<&'a [Object]> {
-    let Ok(value) = page.get(b"Annots") else { return Ok(&[]); };
-    match document.resolved(value)? {
-        Object::Null => Ok(&[]),
-        Object::Array(entries) => Ok(entries),
-        _ => Err("PDF page /Annots must be an array or null".into()),
+pub(crate) fn page_annotation_array<'a>(
+    document: &'a impl PdfObjectSource,
+    page: &'a Dictionary,
+) -> Result<&'a [Object]> {
+    Ok(read_optional_page_annots(document, page)?.map_or(&[][..], |(_, items)| items))
+}
+
+/// Shared optional `/Annots` reader for print materialization, flattening, and
+/// Auto font discovery. Only missing keys and null are empty. Wrong types, cycles,
+/// depth limits, and real read/I/O errors propagate.
+pub(crate) fn read_optional_page_annots<'a>(
+    document: &'a impl PdfObjectSource,
+    page: &'a Dictionary,
+) -> Result<Option<(Option<ObjectId>, &'a [Object])>> {
+    read_optional_page_annots_with(page, |id| document.object(id))
+}
+
+pub(crate) fn read_optional_page_annots_with<'a, F>(
+    page: &'a Dictionary,
+    mut resolve_object: F,
+) -> Result<Option<(Option<ObjectId>, &'a [Object])>>
+where
+    F: FnMut(ObjectId) -> Result<&'a Object>,
+{
+    let Ok(mut current) = page.get(b"Annots") else {
+        return Ok(None);
+    };
+    let mut array_id = None;
+    let mut seen = HashSet::new();
+    for _ in 0..=PDF_REFERENCE_LIMIT {
+        match current {
+            Object::Null => return Ok(None),
+            Object::Array(items) => return Ok(Some((array_id, items.as_slice()))),
+            Object::Reference(id) => {
+                if !seen.insert(*id) {
+                    return Err("PDF page /Annots reference contains a cycle".into());
+                }
+                array_id = Some(*id);
+                current = resolve_object(*id)?;
+            }
+            _ => return Err("PDF page /Annots must be an array or null".into()),
+        }
     }
+    Err("PDF page /Annots reference chain exceeded the dereference limit".into())
 }
 
 /// The browser's `splitPages`: the rewrite `write_split_pages_path` writes for

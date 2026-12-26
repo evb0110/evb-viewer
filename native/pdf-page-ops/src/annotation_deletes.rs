@@ -95,7 +95,8 @@ impl AnnotationListing {
                 listing.incomplete_threads = true;
                 continue;
             };
-            listing.incomplete_threads |= annots.len() > crate::annotation_parse::MAX_PAGE_ANNOTATIONS;
+            listing.incomplete_threads |=
+                annots.len() > crate::annotation_parse::MAX_PAGE_ANNOTATIONS;
             for (slot_index, item) in annots.iter().enumerate() {
                 match item {
                     Object::Reference(listed_id) if listed_id.0 > 0 => {
@@ -131,6 +132,8 @@ impl AnnotationListing {
                         }
                     }
                     Object::Dictionary(inline_dict) => {
+                        // A direct reply cannot be removed and restored by object number.
+                        listing.incomplete_threads |= inline_dict.has(b"IRT");
                         if let Some(popup_id) = resolve_popup_ref_canonical(document, inline_dict) {
                             let owners = listing.popup_owners.entry(popup_id).or_default();
                             let owner = PopupOwner::Inline {
@@ -161,11 +164,15 @@ impl AnnotationListing {
             if annotation_subtype_name(document, dict).eq_ignore_ascii_case("Popup") {
                 continue;
             }
-            let relationship = match crate::annotation_parse::classify_annotation_relationship(document, dict) {
-                Ok(Some(relationship)) => relationship,
-                Ok(None) => continue,
-                Err(_) => { listing.incomplete_threads = true; continue; }
-            };
+            let relationship =
+                match crate::annotation_parse::classify_annotation_relationship(document, dict) {
+                    Ok(Some(relationship)) => relationship,
+                    Ok(None) => continue,
+                    Err(_) => {
+                        listing.incomplete_threads = true;
+                        continue;
+                    }
+                };
             match &relationship {
                 crate::annotation_parse::AnnotationRelationship::Reply(parent_id) => {
                     let children = listing.replies.entry(*parent_id).or_default();
@@ -388,7 +395,8 @@ pub(crate) fn collect_annotation_delete_batch(
     };
 
     let mut seen_canonical = HashSet::new();
-    if listing.incomplete_threads && matches!(annotation_subtype(document.dictionary(logical_root_id)?).as_str(), "text" | "freetext") {
+    // A reply may target any supported annotation, including a highlight.
+    if listing.incomplete_threads {
         return Err("Cannot delete this comment because some replies could not be read".into());
     }
     let mut pending = vec![logical_root_id];

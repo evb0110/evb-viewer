@@ -525,7 +525,8 @@ fn build_ownership(
                 0,
             );
         }
-        let Ok(entries) = crate::split_navigation::source_annotation_entries(src.document, page_id) else {
+        let Ok(entries) = crate::split_navigation::source_annotation_entries(src.document, page_id)
+        else {
             // No reliable tag ownership can be inferred from this page.
             budget = 0;
             break;

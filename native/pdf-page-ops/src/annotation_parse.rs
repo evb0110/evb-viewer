@@ -344,16 +344,27 @@ pub(crate) fn for_each_tolerant_page(
                     stack.push((child_kids.as_slice(), 0));
                 } else {
                     uncertain = true;
-                    emit_unreadable_span(declared_count.ok_or("Unknown damaged page subtree size")?, &mut page_index, &mut visit)?;
+                    emit_unreadable_span(
+                        declared_count.ok_or("Unknown damaged page subtree size")?,
+                        &mut page_index,
+                        &mut visit,
+                    )?;
                 }
             }
             _ => {
                 uncertain = true;
-            emit_unreadable_span(1, &mut page_index, &mut visit)?;
+                emit_unreadable_span(1, &mut page_index, &mut visit)?;
             }
         }
     }
-    if uncertain && root_pages.get(b"Count").ok().and_then(|count| document.resolved(count).ok()).and_then(|count| count.as_i64().ok()) != Some(page_index as i64) {
+    if uncertain
+        && root_pages
+            .get(b"Count")
+            .ok()
+            .and_then(|count| document.resolved(count).ok())
+            .and_then(|count| count.as_i64().ok())
+            != Some(page_index as i64)
+    {
         return Err("Cannot determine page numbers in a damaged PDF page tree".into());
     }
     Ok(page_index)
@@ -412,7 +423,9 @@ fn prepare_annotation_parse_scan(
         let (Ok(page_view), Ok(page_rotation), Ok(annots)) = (
             resolve_page_view(document, page_id),
             resolve_page_rotation(document, page_id),
-            document.dictionary(page_id).and_then(|page| page_annotation_array(document, page)),
+            document
+                .dictionary(page_id)
+                .and_then(|page| page_annotation_array(document, page)),
         ) else {
             unreadable_pages.insert(page_index);
             return Ok(());
@@ -429,7 +442,9 @@ fn prepare_annotation_parse_scan(
         });
         for object in annots {
             let Ok(listed_id) = object.as_reference() else {
-                if !matches!(object, Object::Dictionary(_) | Object::Null) {
+                if !matches!(object, Object::Dictionary(_) | Object::Null)
+                    || matches!(object, Object::Dictionary(dict) if dict.has(b"IRT"))
+                {
                     unreadable_pages.insert(page_index);
                 }
                 continue;
@@ -872,7 +887,10 @@ where
         page_view,
         page_rotation,
     } = *page;
-    let Ok(annots) = document.dictionary(page_id).and_then(|page| page_annotation_array(document, page)) else {
+    let Ok(annots) = document
+        .dictionary(page_id)
+        .and_then(|page| page_annotation_array(document, page))
+    else {
         unreadable_pages.insert(page_index);
         return Ok(());
     };
@@ -4169,8 +4187,10 @@ mod tests {
         write_annotation_parse_stream(&source, "", None, ANNOTATION_PARSE_CHUNK_BYTES, |chunk| {
             wire.extend_from_slice(chunk);
             Ok(())
-        }).unwrap();
-        let header: serde_json::Value = serde_json::from_slice(wire.split(|b| *b == b'\n').next().unwrap()).unwrap();
+        })
+        .unwrap();
+        let header: serde_json::Value =
+            serde_json::from_slice(wire.split(|b| *b == b'\n').next().unwrap()).unwrap();
         assert_eq!(header["unreadablePages"], serde_json::json!([0]));
         source.reads.set(0);
         let mut entries = Vec::new();
@@ -4233,28 +4253,61 @@ mod tests {
         let (mut doc, page) = single_page_writer_document();
         let note = dictionary! { "Subtype" => "Text", "Contents" => text("sentinel"), "Rect" => rect(10.,10.,30.,30.) };
         let parent = doc.add_object(note.clone());
-        for malformed in [Object::Dictionary(note.clone()), Object::Reference((998,0))] {
-            doc.get_dictionary_mut(page).unwrap().set("Annots", malformed);
+        for malformed in [
+            Object::Dictionary(note.clone()),
+            Object::Reference((998, 0)),
+        ] {
+            doc.get_dictionary_mut(page)
+                .unwrap()
+                .set("Annots", malformed);
             assert!(get_page_annots(&doc, page).is_err());
             assert!(crate::split_navigation::source_annotation_entries(&doc, page).is_err());
         }
         let page_two = doc.add_object(doc.get_dictionary(page).unwrap().clone());
-        let pages = doc.get_dictionary(page).unwrap().get(b"Parent").unwrap().as_reference().unwrap();
+        let pages = doc
+            .get_dictionary(page)
+            .unwrap()
+            .get(b"Parent")
+            .unwrap()
+            .as_reference()
+            .unwrap();
         let root = doc.get_dictionary_mut(pages).unwrap();
-        root.set("Kids", vec![Object::Reference(page), Object::Reference(page_two)]);
+        root.set(
+            "Kids",
+            vec![Object::Reference(page), Object::Reference(page_two)],
+        );
         root.set("Count", 2);
-        doc.get_dictionary_mut(page).unwrap().set("Annots", vec![Object::Reference(parent)]);
-        let reply = doc.add_object(dictionary!{"Subtype" => "Text", "IRT" => parent, "Contents" => text("kept")});
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(parent)]);
+        let reply = doc.add_object(
+            dictionary! {"Subtype" => "Text", "IRT" => parent, "Contents" => text("kept")},
+        );
         let mut list = vec![Object::Reference(reply)];
         list.resize(MAX_PAGE_ANNOTATIONS + 1, Object::Null);
-        doc.get_dictionary_mut(page_two).unwrap().set("Annots", list);
+        doc.get_dictionary_mut(page_two)
+            .unwrap()
+            .set("Annots", list);
         let listing = AnnotationListing::new(&doc);
-        let error = collect_annotation_delete_batch(&doc, &listing, parent, &mut DeleteBatch::default()).unwrap_err();
+        let error =
+            collect_annotation_delete_batch(&doc, &listing, parent, &mut DeleteBatch::default())
+                .unwrap_err();
         assert!(error.to_string().contains("replies"), "{error}");
-        assert_eq!(get_page_annots(&doc, page_two).unwrap()[0], Object::Reference(reply));
-        doc.get_dictionary_mut(page_two).unwrap().set("Annots", Object::Null);
-        assert!(get_page_annots(&doc,page_two).unwrap().is_empty());
-        collect_annotation_delete_batch(&doc, &AnnotationListing::new(&doc), parent, &mut DeleteBatch::default()).unwrap();
+        assert_eq!(
+            get_page_annots(&doc, page_two).unwrap()[0],
+            Object::Reference(reply)
+        );
+        doc.get_dictionary_mut(page_two)
+            .unwrap()
+            .set("Annots", Object::Null);
+        assert!(get_page_annots(&doc, page_two).unwrap().is_empty());
+        collect_annotation_delete_batch(
+            &doc,
+            &AnnotationListing::new(&doc),
+            parent,
+            &mut DeleteBatch::default(),
+        )
+        .unwrap();
     }
 
     fn single_page_writer_document() -> (Document, ObjectId) {

@@ -369,7 +369,10 @@ const unreadablePagesSchema = v.pipe(
         'annotation parse unreadablePages must ascend without repeats',
     ),
 );
-export { unreadablePagesSchema as PDF_ANNOTATION_PARSE_UNREADABLE_PAGES_SCHEMA };
+function validUnreadablePages(result: { pageCount: number; unreadablePages?: number[] | undefined }) {
+    return result.unreadablePages?.every((index) => index < result.pageCount) ?? true;
+}
+
 export const PDF_ANNOTATION_PARSE_OPTIONS_SCHEMA = v.pipe(
     v.unknown(),
     v.check((value) => isRecord(value) && typeof value.expectedDocumentRevisionToken === 'string', 'invalid document revision options'),
@@ -415,6 +418,7 @@ export const PDF_ANNOTATION_PARSE_RESULT_SCHEMA = v.pipe(
         `annotation parse result contains more than ${PDF_ANNOTATION_PARSE_MAX_ENTRIES} entries`,
     ),
     parseResultShapeSchema,
+    v.check((result) => validUnreadablePages(result), 'annotation parse unreadable page outside document'),
 );
 
 export type IPdfAnnotationParseEntry = v.InferOutput<typeof PDF_ANNOTATION_PARSE_ENTRY_SCHEMA>;
@@ -437,7 +441,7 @@ const parsePdfAnnotationsArgs = v.strictTuple([documentRefSchema, PDF_ANNOTATION
 export { pdfAnnotationParseResult, parsePdfAnnotationsArgs };
 
 /** The first line of `evb-pdf-page-ops parse-annotations` JSONL output. */
-export const PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA = v.strictObject({
+const parseHeaderSchema = v.strictObject({
     format: v.literal('evb-pdf-annotation-parse'),
     schemaVersion: v.literal(1),
     pageCount: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
@@ -445,6 +449,11 @@ export const PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA = v.strictObject({
     pageIndices: v.optional(pageIndicesSchema),
     unreadablePages: v.optional(unreadablePagesSchema),
 });
+
+export const PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA = v.pipe(
+    parseHeaderSchema,
+    v.check((result) => validUnreadablePages(result), 'annotation parse unreadable page outside document'),
+);
 
 /** The first line of `evb-pdf-page-ops annotation-index` JSONL output. */
 export const PDF_ANNOTATION_INDEX_SIDECAR_HEADER_SCHEMA = v.strictObject({

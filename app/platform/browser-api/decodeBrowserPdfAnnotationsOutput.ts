@@ -3,17 +3,9 @@ import {
     PDF_ANNOTATION_PARSE_MAX_LINE_BYTES,
     type IPdfAnnotationParseResult,
 } from '@contracts/pdfAnnotationParseTypes';
-import { PDF_ANNOTATION_PARSE_ENTRY_SCHEMA, PDF_ANNOTATION_PARSE_UNREADABLE_PAGES_SCHEMA } from '@contracts/pdfAnnotationParseSchemas';
+import { PDF_ANNOTATION_PARSE_ENTRY_SCHEMA, PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA } from '@contracts/pdfAnnotationParseSchemas';
 import { isRecord } from '@contracts/runtimeGuards';
 import * as v from 'valibot';
-
-const headerSchema = v.strictObject({
-    format: v.literal('evb-pdf-annotation-parse'),
-    schemaVersion: v.literal(1),
-    pageCount: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-    chunkBytes: v.pipe(v.number(), v.safeInteger(), v.minValue(64), v.maxValue(PDF_ANNOTATION_PARSE_MAX_LINE_BYTES)),
-    unreadablePages: v.optional(PDF_ANNOTATION_PARSE_UNREADABLE_PAGES_SCHEMA),
-});
 
 const chunkSchema = v.strictObject({
     chunkIndex: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
@@ -32,8 +24,8 @@ function decodeHeader(value: unknown) {
     if (!isRecord(value)) {
         throw new Error('PDF annotation parse WASM output is missing its header');
     }
-    const result = v.safeParse(headerSchema, value, { abortEarly: true });
-    if (!result.success) {
+    const result = v.safeParse(PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA, value, { abortEarly: true });
+    if (!result.success || result.output.pageIndices !== undefined) {
         throw new Error('PDF annotation parse WASM output has an unsupported header');
     }
     return {

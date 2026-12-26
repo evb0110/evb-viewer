@@ -171,25 +171,23 @@ pub(crate) fn validate_append_tree(document: &Document) -> Result<()> {
     Ok(())
 }
 
-fn load_subgraph_stopping_at_pages_tolerant<S: ByteSource + ?Sized>(
+/// Walk shared objects once. A failed child taints *all* paths to that
+/// child, including cycles and objects reached through the form first.
+fn failed_annotation_objects<S: ByteSource + ?Sized>(
     target: &mut TargetedLoader<'_, '_, S>,
-    seeds: impl IntoIterator<Item = ObjectId>,
-    loaded: &mut HashSet<ObjectId>,
-    corrupt_objects: &mut HashSet<ObjectId>,
-) -> bool {
-    let mut had_error = false;
-    let mut pending: Vec<ObjectId> = seeds.into_iter().collect();
+    mut pending: Vec<ObjectId>,
+) -> HashSet<ObjectId> {
+    let mut parents: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+    let mut loaded = HashSet::new();
+    let mut failures = Vec::new();
     while let Some(id) = pending.pop() {
-        if corrupt_objects.contains(&id) {
-            had_error = true;
-            continue;
-        }
         if !loaded.insert(id) {
             continue;
         }
-        if target.ensure_object(id).is_err() {
-            corrupt_objects.insert(id);
-            had_error = true;
+        // A free xref slot can be materialized as null without an I/O
+        // error. Distinguish it from an actual indirect null object.
+        if !index_has_object(target.index, id) || target.ensure_object(id).is_err() {
+            failures.push(id);
             continue;
         }
         if let Some(object) = target.document.objects.get(&id) {
@@ -201,10 +199,20 @@ fn load_subgraph_stopping_at_pages_tolerant<S: ByteSource + ?Sized>(
                     continue;
                 }
             }
+            let start = pending.len();
             collect_object_references(object, &mut pending);
+            for &child in &pending[start..] {
+                parents.entry(child).or_default().push(id);
+            }
         }
     }
-    had_error
+    let mut failed = HashSet::new();
+    while let Some(id) = failures.pop() {
+        if failed.insert(id) {
+            failures.extend(parents.remove(&id).unwrap_or_default());
+        }
+    }
+    failed
 }
 
 impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
@@ -296,19 +304,11 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
             }
             check_indexed_page_count(&target.document)?;
 
-            let mut loaded = HashSet::new();
-            let mut corrupt_objects = HashSet::new();
-            let mut form_seeds = Vec::new();
+            let mut seeds = Vec::new();
             if let Ok(form) = target.document.catalog().and_then(|c| c.get(b"AcroForm")) {
-                collect_object_references(form, &mut form_seeds);
+                collect_object_references(form, &mut seeds);
             }
-            let _ = load_subgraph_stopping_at_pages_tolerant(
-                &mut target,
-                form_seeds,
-                &mut loaded,
-                &mut corrupt_objects,
-            );
-
+            let mut owners = Vec::new();
             let mut readable_pages = Vec::new();
             let mut unreadable_pages = BTreeSet::new();
             crate::annotation_parse::for_each_tolerant_page(
@@ -334,20 +334,19 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
                 },
             )?;
             for (page_index, page_id) in readable_pages {
-                let mut page_seeds = Vec::new();
                 if let Ok(annots) = target
                     .document
                     .get_dictionary(page_id)
                     .and_then(|p| p.get(b"Annots"))
                 {
-                    collect_object_references(annots, &mut page_seeds);
+                    let start = seeds.len();
+                    collect_object_references(annots, &mut seeds);
+                    owners.extend(seeds[start..].iter().map(|&id| (page_index, id)));
                 }
-                if load_subgraph_stopping_at_pages_tolerant(
-                    &mut target,
-                    page_seeds,
-                    &mut loaded,
-                    &mut corrupt_objects,
-                ) {
+            }
+            let failed = failed_annotation_objects(&mut target, seeds);
+            for (page_index, id) in owners {
+                if failed.contains(&id) {
                     unreadable_pages.insert(page_index);
                 }
             }

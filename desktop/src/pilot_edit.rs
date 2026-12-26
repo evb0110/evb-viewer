@@ -2205,7 +2205,7 @@ impl PilotEdit {
                 Delete => {
                     self.check_thread_delete(entity)?;
                     Some(serde_json::Map::new())
-                },
+                }
             };
             if let Some(patch) = patch {
                 batch.push((id.to_owned(), patch, matches!(edit, Delete)));
@@ -2222,10 +2222,13 @@ impl PilotEdit {
     }
 
     fn check_thread_delete(&self, entity: &Entity) -> Result<(), Error> {
-        if entity.kind == Kind::Note && entity.identity.pdf_ref.is_some()
-            && self.inventory().is_some_and(|read| !read.complete) {
-            return Err(Error::new("incomplete-thread", "Cannot delete this comment because some replies may be missing.")
-                .with_reason(crate::engine::UserReason::IncompleteThread));
+        if entity.identity.pdf_ref.is_some() && self.inventory().is_some_and(|read| !read.complete)
+        {
+            return Err(Error::new(
+                "incomplete-thread",
+                "Cannot delete this comment because some replies may be missing.",
+            )
+            .with_reason(crate::engine::UserReason::IncompleteThread));
         }
         Ok(())
     }
