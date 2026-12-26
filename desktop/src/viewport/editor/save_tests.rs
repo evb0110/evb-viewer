@@ -368,7 +368,7 @@ fn save_and_non_annotation_feedback_do_not_open_edit_strip_or_stick_saved_notice
     cx.update(|_, cx| {
         view.update(cx, |viewer, cx| {
             // 1. Clean save (no-op) must not leave a stuck notice.
-            viewer.publish(FailedSave::Save, cx);
+            viewer.publish_with_receipt(FailedSave::Save, None, cx);
             assert_eq!(
                 viewer.editor.notice, None,
                 "clean save must not leave status.allSaved stuck in editor.notice"
@@ -841,7 +841,11 @@ fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::Tes
                         shared.failed_save.map(|failure| failure.kind),
                         Some(SaveKind::SaveAs)
                     );
-                    assert_eq!(shared.destination(), source);
+                    // Windows may name the same temporary folder by its short name.
+                    assert_eq!(
+                        fs::canonicalize(shared.destination()).unwrap(),
+                        fs::canonicalize(&source).unwrap()
+                    );
                     assert!(viewer.editor.notice.is_none());
                 });
                 assert_eq!(fs::read(&source).unwrap(), original);

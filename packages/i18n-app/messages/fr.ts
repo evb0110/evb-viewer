@@ -1162,6 +1162,9 @@ export default {
         inventoryIncompleteTitle: 'Liste d’annotations incomplète',
         inventoryIncompleteDocumentParseFailure: 'Les annotations existantes n’ont pas pu être lues dans ce PDF.',
         inventoryIncompleteUnreadablePages: 'Certaines pages n’ont pas pu être lues, leurs annotations sont donc absentes de cette liste.',
+        incompleteThread: 'Impossible de supprimer ce commentaire car des réponses pourraient manquer.',
+        inventoryIncompleteUnreadablePageAt: 'Certaines annotations de la page {pages} n’ont pas pu être lues.',
+        inventoryIncompleteUnreadablePagesAt: 'Certaines annotations des pages {pages} n’ont pas pu être lues.',
         inventoryIncompleteScanLimit:
             'Ce document est trop volumineux pour être analysé entièrement, certaines annotations sont donc absentes de cette liste.',
         noAnnotationsFound: 'Aucune annotation trouvée.',
@@ -2286,6 +2289,17 @@ export default {
         canceled: 'Opération sur les pages annulée. Le document n’a pas été modifié.',
         elapsed: 'Temps écoulé : {time}',
         exportPages: 'Exporter les pages',
+        extractUnknown: 'Impossible de vérifier les pièces jointes et les métadonnées. Choisissez les éléments à exclure.',
+        extractPageItems: 'Les éléments propres à chaque page sont conservés.',
+        extractShared: 'Une page ou un autre élément utilise les données à exclure. Aucun PDF n’a été créé.',
+        extractIncludesBoth:
+            'Les pièces jointes du document et ses métadonnées restent dans le nouveau PDF, sauf si vous choisissez de les exclure.',
+        extractIncludesAttachments: 'Les pièces jointes du document restent dans le nouveau PDF, sauf si vous choisissez de les exclure.',
+        extractIncludesMetadata:
+            'Les métadonnées du document (comme le titre, l’auteur et les dates) restent dans le nouveau PDF, sauf si vous choisissez de les exclure.',
+        extractOmitAttachments: 'Exclure les pièces jointes du document',
+        extractOmitMetadata: 'Exclure les métadonnées du document',
+        extractAction: 'Extraire…',
     },
     activity: {
         regionLabel: 'Tâches en cours',
@@ -2318,6 +2332,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Avis sur les composants tiers',
         privacyPolicyLinkLabel: 'Politique de confidentialité',
         backToViewer: 'Retour au lecteur',
+        backTo: 'Retour à « {name} »',
     },
     settings: {
         search: 'Rechercher dans les paramètres',
@@ -2944,6 +2959,8 @@ export default {
             documentLeftOut: 'Un document d’une session précédente n’a pas pu être repris. Ses fichiers sont conservés dans {path}.',
             documentExposed:
                 'Un document d’une session précédente n’a pas pu être repris. Ses fichiers se trouvent dans {path}. Ne lancez pas une version antérieure d’EVB Viewer avant que ces fichiers aient été déplacés dans un autre dossier, car elle les supprimerait.',
+            earlierDraftMissing:
+                'Le brouillon précédent est introuvable dans {path}. Seules les modifications lisibles ont pu être récupérées.',
             changesLeftOut:
                 'Certaines modifications non enregistrées n’ont pas pu être lues. Les autres sont ouvertes et une copie complète est conservée dans {path}.',
             windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',

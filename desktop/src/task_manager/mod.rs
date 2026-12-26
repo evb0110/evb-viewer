@@ -635,7 +635,7 @@ mod tests {
     fn a_stuck_engine_leaves_the_version_unknown_and_the_numbers_alone() {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt as _;
-        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        use std::os::unix::fs::OpenOptionsExt as _;
 
         let dir = tempfile::tempdir().unwrap();
         let entered = dir.path().join("entered");
@@ -645,16 +645,14 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(gate_c.as_ptr(), 0o600) }, 0);
 
         let gated_engine = dir.path().join("gated-engine");
-        std::fs::write(
+        crate::test_exec::write_script(
             &gated_engine,
-            format!(
+            &format!(
                 "#!/bin/sh\n: > '{}'\nIFS= read -r _ < '{}'\necho 'evb-engine 9.9.9'\n",
                 entered.display(),
                 gate.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&gated_engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         let started = Instant::now();
         let mut sampler = Sampler::default();
@@ -758,12 +756,10 @@ mod tests {
         let engine = dir.path().join("engine");
         // Its child keeps the output open after the engine itself is stopped.
         let receipt = engine.with_extension("started");
-        std::fs::write(
+        crate::test_exec::write_script(
             &engine,
             "#!/bin/sh\nsleep 60 &\n: > \"$0.started\"\nexec sleep 61\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         let started = Instant::now();
         let error = probe_engine_version_within(&engine, VERSION_LIMIT).unwrap_err();
