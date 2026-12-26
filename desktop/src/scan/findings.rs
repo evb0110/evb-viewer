@@ -61,14 +61,53 @@ fn is_automatic_spread(
     finding_classification(record, size_review) == Some(Layout::Spread)
 }
 
+/// Only spread-like width outliers ask the layout question ("Check layout" ->
+/// Spread / Single); height-only outliers and mild crop reductions ask the
+/// crop question directly ("Page reduced" / "Check crop" -> Check crop / Keep
+/// this size).
+fn is_layout_size_candidate(entry: &MatchedSizeEntry) -> bool {
+    match entry.axes {
+        SizeReviewAxes::Height => false,
+        SizeReviewAxes::Width => match entry.role {
+            SizeReviewRole::FittedToCanvas => {
+                entry.scale_percent.is_none_or(|percent| percent <= 75.0)
+            }
+            SizeReviewRole::SetsSize | SizeReviewRole::OversizedPeer => true,
+        },
+        SizeReviewAxes::Both => match entry.role {
+            SizeReviewRole::FittedToCanvas => {
+                entry.scale_percent.is_none_or(|percent| percent <= 75.0)
+                    && entry.width_points >= entry.height_points * 0.9
+            }
+            SizeReviewRole::SetsSize | SizeReviewRole::OversizedPeer => true,
+        },
+    }
+}
+
+fn entry_overflow_severity(entry: &MatchedSizeEntry, review: &MatchedSizeReview) -> f64 {
+    match (review.target_width_points, review.target_height_points) {
+        (Some(tw), Some(th)) if tw > 0.0 && th > 0.0 => {
+            (entry.width_points / tw).max(entry.height_points / th)
+        }
+        _ => entry.width_points * entry.height_points,
+    }
+}
+
 /// Stable key identifying one measured matched-size outlier decision (`sizeOutlierKey`).
 /// "Keep this size" stores these keys so a changed crop, role, or target size asks again while
 /// revisiting the same measured size retains the acknowledgment.
-pub fn size_outlier_key(entry: &MatchedSizeEntry, review: &MatchedSizeReview) -> String {
+pub fn size_outlier_key(
+    entry: &MatchedSizeEntry,
+    review: &MatchedSizeReview,
+    options: &Options,
+) -> String {
+    let page = options.page(entry.page);
+    let crop = page.manual_content_boxes.get(entry.half);
+    let margins = page.margins_mm.unwrap_or(options.margins_mm);
     let target_w = review.target_width_points.unwrap_or(0.0);
     let target_h = review.target_height_points.unwrap_or(0.0);
     format!(
-        "{}:{}:{:?}:{:?}:{:.1}:{:.1}:{:.1}:{:.1}",
+        "{}:{}:{:?}:{:?}:{:.1}:{:.1}:{:.1}:{:.1}:{:.1}:{crop:?}:{margins:?}",
         entry.page,
         entry.half.id(),
         entry.role,
@@ -77,6 +116,7 @@ pub fn size_outlier_key(entry: &MatchedSizeEntry, review: &MatchedSizeReview) ->
         entry.height_points,
         target_w,
         target_h,
+        entry.scale_percent.unwrap_or_default(),
     )
 }
 
@@ -100,15 +140,27 @@ impl SizeWarnings {
         let mut by_page: BTreeMap<u32, MatchedSizeEntry> = BTreeMap::new();
         for entry in &review.entries {
             if options.page(entry.page).excluded
-                || acknowledged.contains(&size_outlier_key(entry, review))
+                || acknowledged.contains(&size_outlier_key(entry, review, options))
             {
                 continue;
             }
-            match by_page.get(&entry.page) {
-                Some(existing) if existing.role.rank() <= entry.role.rank() => {}
-                _ => {
-                    by_page.insert(entry.page, entry.clone());
-                }
+            let Some(existing) = by_page.get_mut(&entry.page) else {
+                by_page.insert(entry.page, entry.clone());
+                continue;
+            };
+            // Preserve the other final scale while selecting the half to inspect.
+            if existing.role.rank() < entry.role.rank()
+                || (existing.role.rank() == entry.role.rank()
+                    && entry_overflow_severity(existing, review)
+                        >= entry_overflow_severity(entry, review))
+            {
+                existing.other_half_scale = entry.scale_percent;
+            } else {
+                let other_half_scale = existing.scale_percent;
+                *existing = MatchedSizeEntry {
+                    other_half_scale,
+                    ..entry.clone()
+                };
             }
         }
         Self {
@@ -175,9 +227,12 @@ pub fn page_findings(
 
     if let Some(layout_finding) = layout_finding {
         findings.push(layout_finding);
-    } else if effective_size.is_some() {
+    } else if let Some(entry) = effective_size {
         findings.push(
-            if !layout_chosen && !is_automatic_spread(record, effective_size) {
+            if !layout_chosen
+                && !is_automatic_spread(record, effective_size)
+                && is_layout_size_candidate(entry)
+            {
                 Finding::LayoutSize
             } else {
                 Finding::MatchedSize
@@ -260,6 +315,58 @@ fn size_sentence_key(entry: &MatchedSizeEntry) -> &'static str {
     }
 }
 
+pub fn fitted_page_text(page: u32, half: Half, scale: f64, strings: &Strings) -> String {
+    let label = match half {
+        Half::Full => page.to_string(),
+        Half::Left => format!("{page} ({})", strings.text("scanCleanup.pageSize.halfLeft")),
+        Half::Right => format!(
+            "{page} ({})",
+            strings.text("scanCleanup.pageSize.halfRight")
+        ),
+    };
+    fill(
+        strings.text("scanCleanup.preview.sizeReview.fittedBothPercent"),
+        &[
+            ("page", label),
+            ("percent", strings.format_decimal(scale, 1)),
+        ],
+    )
+}
+
+fn spread_fit_text(entry: &MatchedSizeEntry, scale: f64, strings: &Strings) -> String {
+    let line = |half, value| fitted_page_text(entry.page, half, value, strings);
+    match (entry.half, entry.other_half_scale) {
+        (_, Some(other)) if other == scale => line(Half::Full, scale),
+        (Half::Left, Some(right)) => {
+            format!("{} {}", line(Half::Left, scale), line(Half::Right, right))
+        }
+        (Half::Right, Some(left)) => {
+            format!("{} {}", line(Half::Left, left), line(Half::Right, scale))
+        }
+        _ => line(entry.half, scale),
+    }
+}
+
+fn size_sentence(entry: &MatchedSizeEntry, strings: &Strings) -> String {
+    if entry.role == SizeReviewRole::FittedToCanvas
+        && let Some(scale) = entry.scale_percent.filter(|v| v.is_finite() && *v > 0.0)
+    {
+        if entry.paper_fit || entry.half != Half::Full {
+            return spread_fit_text(entry, scale, strings);
+        }
+        let key = match entry.axes {
+            SizeReviewAxes::Width => "scanCleanup.pages.size.fittedWidthPercent",
+            SizeReviewAxes::Height => "scanCleanup.pages.size.fittedHeightPercent",
+            SizeReviewAxes::Both => "scanCleanup.pages.size.fittedBothPercent",
+        };
+        return fill(
+            strings.text(key),
+            &[("percent", strings.format_decimal(scale.clamp(0.1, 99.9), 1))],
+        );
+    }
+    strings.text(size_sentence_key(entry)).to_owned()
+}
+
 fn classification_label(layout: Option<Layout>, strings: &Strings) -> String {
     match layout {
         Some(Layout::Spread) => strings
@@ -294,7 +401,7 @@ pub fn hint_text(
     match finding {
         Finding::SidewaysText => strings.text("scanCleanup.pages.textAxisHint").to_owned(),
         Finding::MatchedSize => size_review
-            .map(|entry| strings.text(size_sentence_key(entry)).to_owned())
+            .map(|entry| size_sentence(entry, strings))
             .unwrap_or_default(),
         Finding::CohortConflict
         | Finding::LayoutFallback
@@ -349,7 +456,7 @@ pub fn hint_text(
                 Finding::MatchedSize | Finding::SidewaysText => unreachable!(),
             };
             match size_review {
-                Some(entry) => format!("{lead} {}", strings.text(size_sentence_key(entry))),
+                Some(entry) => format!("{lead} {}", size_sentence(entry, strings)),
                 None => lead,
             }
         }
@@ -483,6 +590,26 @@ pub fn size_review_jump_text(jump: &SizeReviewJump, strings: &Strings) -> (Strin
         jump.count == 1 || (jump.unique_driver && jump.entry.role == SizeReviewRole::SetsSize);
     let message = if !named {
         strings.count("scanCleanup.preview.sizeReview.multiple", jump.count)
+    } else if jump.entry.half != Half::Full && jump.entry.role == SizeReviewRole::FittedToCanvas {
+        size_sentence(&jump.entry, strings)
+    } else if jump.entry.role == SizeReviewRole::FittedToCanvas
+        && let Some(scale) = jump
+            .entry
+            .scale_percent
+            .filter(|v| v.is_finite() && *v > 0.0)
+    {
+        let key = match jump.entry.axes {
+            SizeReviewAxes::Width => "scanCleanup.preview.sizeReview.fittedWidthPercent",
+            SizeReviewAxes::Height => "scanCleanup.preview.sizeReview.fittedHeightPercent",
+            SizeReviewAxes::Both => "scanCleanup.preview.sizeReview.fittedBothPercent",
+        };
+        fill(
+            strings.text(key),
+            &[
+                ("page", jump.page.to_string()),
+                ("percent", strings.format_decimal(scale.clamp(0.1, 99.9), 1)),
+            ],
+        )
     } else {
         let key = match (jump.entry.role, jump.entry.axes) {
             (SizeReviewRole::SetsSize, SizeReviewAxes::Width) => {
@@ -594,6 +721,9 @@ mod tests {
             role: SizeReviewRole::SetsSize,
             width_points: 700.0,
             height_points: 800.0,
+            other_half_scale: None,
+            paper_fit: false,
+            scale_percent: None,
         };
         let mut page = PageOverride::default();
         assert_eq!(
@@ -624,10 +754,43 @@ mod tests {
             entries: vec![size.clone()],
             ..Default::default()
         };
-        let ack = BTreeSet::from([size_outlier_key(&size, &review)]);
-        let warnings = SizeWarnings::build(Some(&review), &Options::default(), &ack);
+        let mut options = Options::default();
+        options.edit_page(2, |p| {
+            p.manual_content_boxes.full = Some(crate::scan::settings::Rect {
+                rotation_degrees: 0,
+                x_normalized: 0.1,
+                y_normalized: 0.1,
+                width_normalized: 0.6,
+                height_normalized: 0.7,
+            });
+            p.margins_mm = Some(crate::scan::settings::Margins {
+                left_mm: 4.,
+                right_mm: 8.,
+                ..Default::default()
+            });
+        });
+        let ack = BTreeSet::from([size_outlier_key(&size, &review, &options)]);
+        let warnings = SizeWarnings::build(Some(&review), &options, &ack);
         assert!(warnings.entry_for(2).is_none());
         assert!(page_findings(Some(&record), &page, warnings.entry_for(2)).is_empty());
+        let mut moved = options.clone();
+        moved.edit_page(2, |p| {
+            p.manual_content_boxes.full.as_mut().unwrap().x_normalized = 0.2
+        });
+        assert!(
+            SizeWarnings::build(Some(&review), &moved, &ack)
+                .entry_for(2)
+                .is_some()
+        );
+        options.edit_page(2, |p| {
+            let m = p.margins_mm.as_mut().unwrap();
+            std::mem::swap(&mut m.left_mm, &mut m.right_mm);
+        });
+        assert!(
+            SizeWarnings::build(Some(&review), &options, &ack)
+                .entry_for(2)
+                .is_some()
+        );
     }
 
     #[test]
@@ -673,6 +836,9 @@ mod tests {
             role: SizeReviewRole::FittedToCanvas,
             width_points: 205.4,
             height_points: 108.0,
+            other_half_scale: None,
+            paper_fit: false,
+            scale_percent: Some(54.4),
         };
         let mut page = PageOverride {
             layout_override: PageLayout::Single,
@@ -697,6 +863,167 @@ mod tests {
         assert_eq!(
             page_findings(Some(&record), &excluded_page, Some(&fresh_entry)),
             vec![Finding::SidewaysText]
+        );
+    }
+
+    #[test]
+    fn paper_review_names_the_insert_without_advising_crop_confirmation() {
+        let review = MatchedSizeReview::from_value(&serde_json::json!({
+            "settled":true,"totalCount":1,"targetWidthPoints":600,"targetHeightPoints":800,
+            "entries":[{"pageNumber":4,"half":"whole","role":"fitted-to-canvas","axes":"both",
+                "widthPoints":900,"heightPoints":1200,"paperFit":true,"scalePercent":66.7}]
+        }))
+        .unwrap();
+        let strings = Strings::new(0);
+        let text = size_sentence(&review.entries[0], &strings);
+        assert!(text.contains("Page 4 was scaled to 66.7%"), "{text}");
+        assert!(!text.contains("crop"));
+    }
+
+    #[test]
+    fn crop_and_height_outliers_ask_matched_size_while_uncut_spread_asks_layout_size() {
+        let strings = Strings::new(0);
+        let record = sample_record(10);
+        let auto_page = PageOverride::default();
+
+        // Mild width crop outlier (86.2% scale) asks Check crop / Keep this size with its real %.
+        let mild_crop = MatchedSizeEntry {
+            page: 10,
+            half: Half::Full,
+            axes: SizeReviewAxes::Width,
+            role: SizeReviewRole::FittedToCanvas,
+            width_points: 116.0,
+            height_points: 150.0,
+            other_half_scale: None,
+            paper_fit: false,
+            scale_percent: Some(86.2),
+        };
+        assert_eq!(
+            page_findings(Some(&record), &auto_page, Some(&mild_crop)),
+            vec![Finding::MatchedSize]
+        );
+        let mild_hint = hint_text(
+            Finding::MatchedSize,
+            Some(&record),
+            Some(&mild_crop),
+            &strings,
+        );
+        assert!(
+            mild_hint.contains("86.2%"),
+            "expected 86.2% in hint: {mild_hint}"
+        );
+
+        // Height-only outlier even at 60% asks MatchedSize, never LayoutSize.
+        let height_outlier = MatchedSizeEntry {
+            page: 10,
+            half: Half::Full,
+            axes: SizeReviewAxes::Height,
+            role: SizeReviewRole::FittedToCanvas,
+            width_points: 100.0,
+            height_points: 250.0,
+            other_half_scale: None,
+            paper_fit: false,
+            scale_percent: Some(60.0),
+        };
+        assert_eq!(
+            page_findings(Some(&record), &auto_page, Some(&height_outlier)),
+            vec![Finding::MatchedSize]
+        );
+
+        // Uncut spread (~50% width scale) asks LayoutSize (Spread / Single) and names 50%.
+        let uncut_spread = MatchedSizeEntry {
+            page: 10,
+            half: Half::Full,
+            axes: SizeReviewAxes::Width,
+            role: SizeReviewRole::FittedToCanvas,
+            width_points: 200.0,
+            height_points: 150.0,
+            other_half_scale: None,
+            paper_fit: false,
+            scale_percent: Some(50.0),
+        };
+        assert_eq!(
+            page_findings(Some(&record), &auto_page, Some(&uncut_spread)),
+            vec![Finding::LayoutSize]
+        );
+        let spread_hint = hint_text(
+            Finding::LayoutSize,
+            Some(&record),
+            Some(&uncut_spread),
+            &strings,
+        );
+        assert!(
+            spread_hint.contains("50%"),
+            "expected 50% in spread hint: {spread_hint}"
+        );
+
+        // Near-100% reduction keeps one decimal and never rounds up to 100%.
+        let jump = SizeReviewJump {
+            page: 10,
+            entry: MatchedSizeEntry {
+                scale_percent: Some(99.4),
+                ..mild_crop
+            },
+            count: 1,
+            unique_driver: false,
+        };
+        let (jump_msg, _) = size_review_jump_text(&jump, &strings);
+        assert!(
+            jump_msg.contains("99.4%"),
+            "expected 99.4% in jump text: {jump_msg}"
+        );
+    }
+
+    #[test]
+    fn size_warnings_picks_offending_spread_half_for_check_crop() {
+        let review = MatchedSizeReview {
+            settled: true,
+            total_count: 1,
+            target_width_points: Some(100.0),
+            target_height_points: Some(150.0),
+            entries: vec![
+                MatchedSizeEntry {
+                    page: 4,
+                    half: Half::Left,
+                    axes: SizeReviewAxes::Width,
+                    role: SizeReviewRole::FittedToCanvas,
+                    width_points: 100.0,
+                    height_points: 150.0,
+                    other_half_scale: None,
+                    paper_fit: false,
+                    scale_percent: Some(71.4),
+                },
+                MatchedSizeEntry {
+                    page: 4,
+                    half: Half::Right,
+                    axes: SizeReviewAxes::Width,
+                    role: SizeReviewRole::FittedToCanvas,
+                    width_points: 140.0,
+                    height_points: 100.0,
+                    other_half_scale: None,
+                    paper_fit: false,
+                    scale_percent: Some(71.4),
+                },
+            ],
+            ..Default::default()
+        };
+        let warnings = SizeWarnings::build(Some(&review), &Options::default(), &BTreeSet::new());
+        assert_eq!(warnings.entry_for(4).map(|e| e.half), Some(Half::Right));
+        let mut mixed = review;
+        mixed.entries[0].scale_percent = Some(85.7);
+        mixed.entries[1].scale_percent = Some(64.3);
+        mixed.entries[1].paper_fit = true;
+        let warnings = SizeWarnings::build(Some(&mixed), &Options::default(), &BTreeSet::new());
+        let strings = Strings::new(0);
+        let text = size_sentence(warnings.entry_for(4).unwrap(), &strings);
+        assert!(text.contains("Page 4 (left) was scaled to 85.7%"), "{text}");
+        assert!(
+            text.contains("Page 4 (right) was scaled to 64.3%"),
+            "{text}"
+        );
+        assert_eq!(
+            size_review_jump_text(&warnings.jump().unwrap(), &strings).0,
+            text
         );
     }
 }

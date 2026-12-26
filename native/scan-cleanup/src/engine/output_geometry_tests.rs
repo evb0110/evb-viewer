@@ -584,6 +584,7 @@ fn spread_vertical_alignment_pins_asymmetric_crop_headroom_to_one_anchor() {
         margins_reduced: false,
         margins_unavailable: false,
         overflow: false,
+        overflow_fit: 1.0,
         ink_aligned: false,
         paper_scale: 1.0,
         undersized_paper: false,
@@ -640,6 +641,7 @@ fn deferred_spread_placement_uses_the_shared_vertical_content_anchor() {
         margins_reduced: false,
         margins_unavailable: false,
         overflow: false,
+        overflow_fit: 1.0,
         ink_aligned: false,
         paper_scale: 1.0,
         undersized_paper: false,
@@ -693,6 +695,7 @@ fn deferred_vertical_alignment_leaves_a_single_page_unchanged() {
         margins_reduced: false,
         margins_unavailable: false,
         overflow: false,
+        overflow_fit: 1.0,
         ink_aligned: false,
         paper_scale: 1.0,
         undersized_paper: false,
@@ -1262,6 +1265,7 @@ fn matched_gray_primary_with_intrinsic_margins_is_materialized_on_canvas() {
         margins_reduced: false,
         margins_unavailable: false,
         overflow: false,
+        overflow_fit: 1.0,
         ink_aligned: false,
         paper_scale: 1.0,
         undersized_paper: false,
@@ -1879,6 +1883,7 @@ fn warning_event_placement() -> CanvasPlacement {
         margins_reduced: false,
         margins_unavailable: false,
         overflow: false,
+        overflow_fit: 1.0,
         ink_aligned: false,
         paper_scale: 1.0,
         undersized_paper: false,
@@ -1894,9 +1899,48 @@ fn placement_without_conditions_reports_no_warning_events() {
 }
 
 #[test]
+fn cropped_review_matches_placed_pixels_with_resolved_margin_scale() {
+    let canvas = DocumentCanvas {
+        width_points: 200.,
+        height_points: 300.,
+        width_px: 400,
+        height_px: 600,
+    };
+    let options = CleanupOptions {
+        dpi: 144.,
+        crop_content: true,
+        match_page_size: true,
+        cropped_margin_scale: Some(2.),
+        margins_mm: Some(crate::MarginsMm {
+            left_mm: 12.7,
+            right_mm: 12.7,
+            top_mm: 0.,
+            bottom_mm: 0.,
+        }),
+        ..Default::default()
+    };
+    let placement = plan_canvas_placement_for(
+        480,
+        400,
+        800.,
+        1200.,
+        true,
+        &options,
+        PageHalf::Full,
+        &canvas,
+    );
+    assert_eq!(placement.content_width, 112);
+    assert!(
+        (cropped_fit(canvas, &options, 240., 200.) - placement.content_width as f64 / 480.).abs()
+            < 1e-9
+    );
+}
+
+#[test]
 fn fitted_placement_reports_the_margin_box_it_was_fitted_into() {
     let placement = CanvasPlacement {
         overflow: true,
+        overflow_fit: 0.625,
         content_width: 600,
         content_height: 500,
         requested_margins: [24, 24, 24, 24],
@@ -1912,6 +1956,7 @@ fn fitted_placement_reports_the_margin_box_it_was_fitted_into() {
             inner_height: 952.0,
             document_canvas_width: Some(1_000.0),
             document_canvas_height: Some(1_000.0),
+            scale_percent_tenths: Some(625),
         }]
     );
 }
@@ -1995,6 +2040,56 @@ fn reduced_and_unavailable_margins_report_their_own_codes() {
             CanvasWarning::MatchedCanvasMarginsUnavailable,
         ]
     );
+}
+
+#[test]
+fn mixed_spread_raster_reports_the_final_scale_of_each_half() {
+    let canvas = DocumentCanvas {
+        width_points: 432.,
+        height_points: 648.,
+        width_px: 432,
+        height_px: 648,
+    };
+    let leaf = |half, width, height| GeometryOutput {
+        options: CleanupOptions {
+            dpi: 72.,
+            crop_content: true,
+            match_page_size: true,
+            margins_pixels: Some([0.; 4]),
+            ..Default::default()
+        },
+        width,
+        paper_width: 576.,
+        paper_height: 864.,
+        content_detected: half == PageHalf::Left,
+        ..deferred_output(5, half, height, None)
+    };
+    let pair = [
+        leaf(PageHalf::Left, 504, 648),
+        leaf(PageHalf::Right, 576, 864),
+    ];
+    let placed = plan_canvas_placements(&pair, &canvas);
+    assert_eq!(placed[0].content_width, 432);
+    assert_eq!(placed[1].content_width, 370);
+    for (i, expected) in [(0usize, 857), (1, 643)] {
+        let notices = canvas_placement_warning_events(placed[i], &canvas, pair[i].content_detected);
+        let scales: Vec<_> = notices
+            .into_iter()
+            .map(canvas_warning_to_protocol)
+            .filter_map(|event| match event {
+                CleanupWarningEvent::MatchedCanvasContentFitted {
+                    scale_percent_tenths,
+                    ..
+                } => scale_percent_tenths,
+                CleanupWarningEvent::MatchedCanvasPaperDownscaled {
+                    scale_percent_tenths,
+                    ..
+                } => Some(scale_percent_tenths),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(scales, [expected]);
+    }
 }
 
 #[test]

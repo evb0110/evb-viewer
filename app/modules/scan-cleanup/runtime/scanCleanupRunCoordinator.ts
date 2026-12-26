@@ -16,6 +16,7 @@ import { getScanCleanupCapability } from '@app/utils/getScanCleanupCapability';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { createFailureToastPresenter, FAILURE_TOAST_DURATION_MS, type IFailureToastTarget } from '@app/composables/useFailureToast';
 import { formatScanCleanupErrorByCode } from '@app/modules/scan-cleanup/runtime/formatScanCleanupErrorMessage';
+import { scanCleanupFittedPageText } from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
 import { formatScanCleanupProgress } from '@app/modules/scan-cleanup/runtime/formatScanCleanupProgress';
 import { toBridgeSafeScanCleanupPayload } from '@app/modules/scan-cleanup/runtime/toBridgeSafeScanCleanupPayload';
 import { toPlainScanCleanupOptions } from '@contracts/scan-cleanup/scanCleanupSettings';
@@ -733,6 +734,32 @@ async function handleTerminalState(state: TScanCleanupJobState) {
                     .filter(([, count]) => count > 0)
                     .map(([fact, count]) => t(`scanCleanup.summaryDetails.${fact}`, { count })),
             ];
+            const sizeNotices = new Set<string>();
+            const fits = new Map<number, Map<number, 'left' | 'right' | 'full'>>();
+            for (const { event, pageNumber, half = 'full' } of summary.warningEvents ?? []) {
+                if (pageNumber === undefined) {
+                    continue;
+                }
+                if (event.code === 'matched-canvas-margins-reduced') {
+                    sizeNotices.add(t('scanCleanup.reducedPageMargins', { page: pageNumber }));
+                } else if (
+                    (event.code === 'matched-canvas-paper-downscaled' || event.code === 'matched-canvas-content-fitted') &&
+                    event.scalePercentTenths !== undefined &&
+                    event.scalePercentTenths > 0 &&
+                    event.scalePercentTenths < 1000
+                ) {
+                    const scales = fits.get(pageNumber) ?? new Map<number, 'left' | 'right' | 'full'>();
+                    const previous = scales.get(event.scalePercentTenths);
+                    scales.set(event.scalePercentTenths, previous !== undefined && previous !== half ? 'full' : half);
+                    fits.set(pageNumber, scales);
+                }
+            }
+            for (const [page, scales] of fits) {
+                for (const [tenths, half] of scales) {
+                    sizeNotices.add(scanCleanupFittedPageText(t, page, half, tenths / 10, terminalDependencies.locale()));
+                }
+            }
+            notices.push(...sizeNotices);
             const omission = state.summary.sourceTextOmission;
             if (omission && omission.count > 0) {
                 notices.push(
@@ -756,14 +783,15 @@ async function handleTerminalState(state: TScanCleanupJobState) {
             }
             // A completion that lost something stays as long as a failure, so
             // the reader has time to read what changed.
-            const lostSourceContent = Boolean(
+            const showWarning = Boolean(
+                sizeNotices.size ||
                 state.summary.sourceTextOmission?.count ||
                 state.summary.accessibilityTagsRemoved ||
                 state.summary.sourceLayersReconstructed,
             );
             terminalDependencies.toast.add({
-                color: lostSourceContent ? 'warning' : 'success',
-                ...(lostSourceContent ? { duration: FAILURE_TOAST_DURATION_MS } : {}),
+                color: showWarning ? 'warning' : 'success',
+                ...(showWarning ? { duration: FAILURE_TOAST_DURATION_MS } : {}),
                 title: terminalDependencies.t(state.partial ? 'scanCleanup.completedPartialTitle' : 'scanCleanup.completedTitle'),
                 description: notices.join(' '),
                 actions: [

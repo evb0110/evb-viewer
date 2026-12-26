@@ -5557,6 +5557,9 @@ mod tests {
                                 axes: SizeReviewAxes::Width,
                                 width_points: 612.0,
                                 height_points: 792.0,
+                                other_half_scale: None,
+                                paper_fit: false,
+                                scale_percent: None,
                             }],
                         },
                     );

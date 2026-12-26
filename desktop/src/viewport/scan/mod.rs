@@ -1310,7 +1310,7 @@ impl Viewer {
             .to_owned();
         let unsaved = document.dirty();
         let line = summary_text(summary, unsaved, strings);
-        let warning = summary.lost_source_content();
+        let warning = summary.lost_source_content() || !summary.size_notices.is_empty();
         let save_viewer = viewer.downgrade();
         let mut item = ToastItem::new(
             format!("scan-summary-{}", shared.entity_id()),
@@ -1555,6 +1555,21 @@ fn summary_text(
             lines.push(strings.count(key, count as usize));
         }
     }
+    for notice in &summary.size_notices {
+        use crate::scan::job::SizeNotice;
+        lines.push(match *notice {
+            SizeNotice::Fitted(page, half, tenths) => crate::scan::findings::fitted_page_text(
+                page,
+                half,
+                f64::from(tenths) / 10.,
+                strings,
+            ),
+            SizeNotice::ReducedMargins(page) => fill(
+                strings.text("scanCleanup.reducedPageMargins"),
+                &[("page", page.to_string())],
+            ),
+        });
+    }
     if let Some(omission) = summary
         .source_text_omission
         .as_ref()
@@ -1688,6 +1703,38 @@ mod tests {
         let content = content.unwrap();
         assert!((content.x - 0.55).abs() < 1e-9 && (content.y - 0.05).abs() < 1e-9);
         assert!((content.w - 0.4).abs() < 1e-9 && (content.h - 0.9).abs() < 1e-9);
+    }
+
+    #[test]
+    fn summary_names_reduced_paper_and_adjusted_margins_in_every_language() {
+        let summary: Summary = serde_json::from_value(serde_json::json!({
+            "inputPages":4,"outputPages":4,"spreadsSplit":0,"offcutsDiscarded":0,
+            "excludedPages":0,"blankPagesSkipped":0,
+            "warningEvents":[
+                {"pageNumber":1,"half":"left","event":{"code":"matched-canvas-content-fitted","scalePercentTenths":889}},
+                {"pageNumber":1,"half":"right","event":{"code":"matched-canvas-content-fitted","scalePercentTenths":889}},
+                {"pageNumber":2,"half":"left","event":{"code":"matched-canvas-content-fitted","scalePercentTenths":857}},
+                {"pageNumber":2,"half":"right","event":{"code":"matched-canvas-paper-downscaled","scalePercentTenths":643}},
+                {"pageNumber":4,"event":{"code":"matched-canvas-paper-downscaled","scalePercentTenths":667}},
+                {"pageNumber":3,"event":{"code":"matched-canvas-margins-reduced"}}
+            ]
+        })).unwrap();
+        assert_eq!(summary.size_notices.len(), 5);
+        for language in 0..9 {
+            let strings = crate::shell::catalog::Strings::new(language);
+            let text = summary_text(&summary, false, &strings);
+            assert!(text.contains(&strings.format_decimal(88.9, 1)), "{text}");
+            assert!(text.contains(&strings.format_decimal(66.7, 1)), "{text}");
+            assert!(text.contains('3') && !text.contains("{page}"), "{text}");
+        }
+        let text = summary_text(&summary, false, &crate::shell::catalog::Strings::new(0));
+        assert!(text.contains("Page 4 was scaled to 66.7%"), "{text}");
+        assert!(text.contains("Page 2 (left) was scaled to 85.7%"), "{text}");
+        assert!(
+            text.contains("Page 2 (right) was scaled to 64.3%"),
+            "{text}"
+        );
+        assert_eq!(text.matches("88.9%").count(), 1);
     }
 
     #[test]
@@ -4629,6 +4676,9 @@ mod tests {
                                 axes: SizeReviewAxes::Both,
                                 width_points: 500.0,
                                 height_points: 750.0,
+                                other_half_scale: None,
+                                paper_fit: false,
+                                scale_percent: None,
                             }],
                         },
                     );

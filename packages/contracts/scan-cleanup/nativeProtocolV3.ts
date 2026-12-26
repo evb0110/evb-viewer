@@ -303,6 +303,7 @@ const contentFitted = v.message(
             innerHeight: warningEventExtent,
             documentCanvasWidth: v.optional(warningEventExtent),
             documentCanvasHeight: v.optional(warningEventExtent),
+            scalePercentTenths: v.optional(warningEventScalePercentTenths),
         }),
         v.check(
             (value) =>

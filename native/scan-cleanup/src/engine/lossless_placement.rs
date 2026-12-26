@@ -6,8 +6,8 @@
 //! decision onto the preview's pixel canvas, so the preview and the assembled
 //! page are one program.
 use crate::domain::geometry::{AppliedMargins, PageHalf};
-use crate::engine::render::{quantize_decimal_half_up, CleanupWarningEvent, WarningExtentUnit};
 use crate::engine::render::{AnalysisOutputMetadata, CleanupMetadata};
+use crate::engine::render::{CleanupWarningEvent, WarningExtentUnit};
 use crate::protocol::manifest_v3::DocumentCanvas;
 use crate::{CleanupOptions, OrthogonalRotation, PageAlignment};
 use scan_primitives::Rect;
@@ -268,8 +268,11 @@ fn grid_at_dpi(width: PhysPt, height: PhysPt, dpi: f64) -> (GridPx, GridPx) {
     (width.grid_px_at_dpi(dpi), height.grid_px_at_dpi(dpi))
 }
 
-fn fit_scale(box_width: UserPt, box_height: UserPt, width: UserPt, height: UserPt) -> f64 {
-    (box_width / width).min(box_height / height)
+/// Overflow of the retained region inside its frame, after paper scaling.
+/// Both sizes must use the same axes and units.
+pub fn retained_fit(frame: (f64, f64), region: (f64, f64), paper_scale: f64) -> f64 {
+    crate::engine::render::paper_fit(frame, (region.0 * paper_scale, region.1 * paper_scale))
+        .min(1.)
 }
 
 /// Reduces a margin pair that leaves no content pixel on its axis to the pair
@@ -500,6 +503,124 @@ fn displayed_anchor_x(
     })
 }
 
+/// Fit a detected upright crop in physical points using the export grid.
+pub fn cropped_fit(
+    canvas: DocumentCanvas,
+    options: &CleanupOptions,
+    width: f64,
+    height: f64,
+) -> f64 {
+    let (_, frame) = margin_frames(canvas, options.source_dpi(), options, 0., 1.);
+    let fitted = frame(
+        true,
+        PdfRect {
+            x: 0.,
+            y: 0.,
+            width,
+            height,
+        },
+    );
+    retained_fit(
+        (fitted.inner_width.get(), fitted.inner_height.get()),
+        (width, height),
+        1.,
+    )
+}
+
+fn margin_frames(
+    canvas: DocumentCanvas,
+    dpi: f64,
+    options: &CleanupOptions,
+    display_degrees: f64,
+    unit: f64,
+) -> (bool, impl Fn(bool, PdfRect) -> FittedMargins) {
+    let swaps_axes = quarter_turns(display_degrees) % 2 == 1;
+    let canvas_width = PhysPt(canvas.width_points);
+    let canvas_height = PhysPt(canvas.height_points);
+    let (box_width, box_height) = if swaps_axes {
+        (canvas_height.to_user(unit), canvas_width.to_user(unit))
+    } else {
+        (canvas_width.to_user(unit), canvas_height.to_user(unit))
+    };
+    let (grid_width, grid_height) = grid_at_dpi(canvas_width, canvas_height, dpi);
+    let grid_dpi = grid_width.get() / canvas_width.get() * 72.0;
+    let points_per_pixel_x = canvas_width / grid_width;
+    let points_per_pixel_y = canvas_height / grid_height;
+    let margins_mm = options
+        .margins_mm
+        .map(crate::MarginsMm::values)
+        .unwrap_or([0.0; 4]);
+    let placement_scale = options.matched_margin_scale(canvas.width_points, canvas.height_points);
+    let requested = margins_mm.map(|millimeters| {
+        (millimeters * grid_dpi * placement_scale / 25.4)
+            .round()
+            .max(0.0)
+    });
+    let margins_requested = requested.iter().any(|margin| *margin > 0.0);
+    let absorb_px = (2.5 / 72.0 * grid_dpi).max(GRID_TOLERANCE_PX.get());
+    let fit_margins = move |available: bool, crop: PdfRect| {
+        let [left, top, right, bottom] = if available { requested } else { [0.0; 4] };
+        let (mut left_px, mut right_px) = fit_margin_axis(left, right, grid_width.get());
+        let (mut top_px, mut bottom_px) = fit_margin_axis(top, bottom, grid_height.get());
+        let reduced = left_px != left || top_px != top || right_px != right || bottom_px != bottom;
+        // Match raster `canvas_fit_for`: absorb sub-2.5 pt overflow into up to
+        // 25% of the requested margin sum before scaling content down.
+        if available && !reduced {
+            let crop_phys_x = UserPt(crop.width).to_phys(unit);
+            let crop_phys_y = UserPt(crop.height).to_phys(unit);
+            let (visual_crop_w, visual_crop_h) = if swaps_axes {
+                (crop_phys_y, crop_phys_x)
+            } else {
+                (crop_phys_x, crop_phys_y)
+            };
+            let scaled_w = visual_crop_w.get() / points_per_pixel_x.get();
+            let scaled_h = visual_crop_h.get() / points_per_pixel_y.get();
+            let absorb_axis = |leading: &mut f64, trailing: &mut f64, total: f64, scaled: f64| {
+                let sum = *leading + *trailing;
+                let inner = (total - sum).max(1.0);
+                let limit = absorb_px.min((sum * 0.25).max(GRID_TOLERANCE_PX.get()));
+                if scaled <= inner || scaled > total || scaled > inner + limit {
+                    return;
+                }
+                let trim = scaled - inner;
+                let a = (trim * 0.5).min(*leading);
+                let b = (trim - a).min(*trailing);
+                *leading -= a + (trim - a - b).min(*leading - a);
+                *trailing -= b;
+            };
+            absorb_axis(&mut left_px, &mut right_px, grid_width.get(), scaled_w);
+            absorb_axis(&mut top_px, &mut bottom_px, grid_height.get(), scaled_h);
+        }
+        let reduced = reduced
+            || left + top + right + bottom
+                > left_px + top_px + right_px + bottom_px + GRID_TOLERANCE_PX.get();
+        let visual = Insets {
+            left: points_per_pixel_x * left_px,
+            top: points_per_pixel_y * top_px,
+            right: points_per_pixel_x * right_px,
+            bottom: points_per_pixel_y * bottom_px,
+        };
+        let oriented = orient_insets(visual, display_degrees);
+        let page_left = oriented.left.to_user(unit);
+        let page_right = oriented.right.to_user(unit);
+        let page_top = oriented.top.to_user(unit);
+        let page_bottom = oriented.bottom.to_user(unit);
+        FittedMargins {
+            visual,
+            page_left,
+            page_bottom,
+            inner_width: points_per_pixel_x
+                .to_user(unit)
+                .max(box_width - page_left - page_right),
+            inner_height: points_per_pixel_y
+                .to_user(unit)
+                .max(box_height - page_top - page_bottom),
+            reduced,
+        }
+    };
+    (margins_requested, fit_margins)
+}
+
 /// Plans every analysis output of one page onto the document canvas, or keeps
 /// each output at its own crop when there is no canvas.
 pub(crate) fn plan_lossless_page(
@@ -564,57 +685,17 @@ pub(crate) fn plan_lossless_page(
     // Margins are fitted on the pixel grid this page's raster would carry,
     // which is the grid the raster route fits them on.
     let dpi = page.source_dpi;
-    let (grid_width, grid_height) = grid_at_dpi(canvas_width, canvas_height, dpi);
-    let (page_grid_width, page_grid_height) = grid_at_dpi(phys_box_width, phys_box_height, dpi);
-    let grid_dpi = grid_width.get() / canvas_width.get() * 72.0;
-    let points_per_pixel_x = canvas_width / grid_width;
-    let points_per_pixel_y = canvas_height / grid_height;
-    let margins_mm = options
-        .margins_mm
-        .map(crate::MarginsMm::values)
-        .unwrap_or([0.0; 4]);
-    let placement_scale = options.matched_margin_scale(canvas.width_points, canvas.height_points);
-    let requested = margins_mm.map(|millimeters| {
-        (millimeters * grid_dpi * placement_scale / 25.4)
-            .round()
-            .max(0.0)
-    });
-    let margins_requested = requested.iter().any(|margin| *margin > 0.0);
+    let (margins_requested, fit_margins) =
+        margin_frames(canvas, dpi, options, display_degrees, unit);
     // The raster route's rule: margins frame detected content, so an output
     // whose detection abstained keeps its whole page without them.
     let margins_available =
         |output: &AnalysisOutputMetadata| options.crop_content && output.content_box.is_some();
-    let fit_margins = |available: bool| {
-        let [left, top, right, bottom] = if available { requested } else { [0.0; 4] };
-        let (left_px, right_px) = fit_margin_axis(left, right, grid_width.get());
-        let (top_px, bottom_px) = fit_margin_axis(top, bottom, grid_height.get());
-        let visual = Insets {
-            left: points_per_pixel_x * left_px,
-            top: points_per_pixel_y * top_px,
-            right: points_per_pixel_x * right_px,
-            bottom: points_per_pixel_y * bottom_px,
-        };
-        let oriented = orient_insets(visual, display_degrees);
-        let page_left = oriented.left.to_user(unit);
-        let page_right = oriented.right.to_user(unit);
-        let page_top = oriented.top.to_user(unit);
-        let page_bottom = oriented.bottom.to_user(unit);
-        FittedMargins {
-            visual,
-            page_left,
-            page_bottom,
-            inner_width: points_per_pixel_x
-                .to_user(unit)
-                .max(box_width - page_left - page_right),
-            inner_height: points_per_pixel_y
-                .to_user(unit)
-                .max(box_height - page_top - page_bottom),
-            reduced: left_px != left || top_px != top || right_px != right || bottom_px != bottom,
-        }
-    };
-    let frames = [fit_margins(false), fit_margins(true)];
-    let frame_for =
-        |output: &AnalysisOutputMetadata| &frames[usize::from(margins_available(output))];
+    let frames = outputs
+        .iter()
+        .zip(&crops)
+        .map(|(output, &crop)| fit_margins(margins_available(output), crop))
+        .collect::<Vec<_>>();
     // Split halves share one frame: the oriented sheet divided by output count.
     let paper = |half: PageHalf| -> (UserPt, UserPt) {
         let divisor = if half == PageHalf::Full { 1.0 } else { 2.0 };
@@ -633,21 +714,22 @@ pub(crate) fn plan_lossless_page(
     let scales = outputs
         .iter()
         .zip(&crops)
-        .map(|(output, crop)| {
-            let fitted = frame_for(output);
+        .zip(&frames)
+        .map(|((output, crop), fitted)| {
             let (paper_width, paper_height) = paper(output.half);
             let paper_scale = if options.crop_content && output.content_box.is_some() {
                 1.0
             } else {
-                fit_scale(box_width, box_height, paper_width, paper_height)
+                crate::engine::render::paper_fit(
+                    (box_width.get(), box_height.get()),
+                    (paper_width.get(), paper_height.get()),
+                )
             };
-            let leaf_fit = fit_scale(
-                fitted.inner_width,
-                fitted.inner_height,
-                UserPt(crop.width) * paper_scale,
-                UserPt(crop.height) * paper_scale,
-            )
-            .min(1.0);
+            let leaf_fit = retained_fit(
+                (fitted.inner_width.get(), fitted.inner_height.get()),
+                (crop.width, crop.height),
+                paper_scale,
+            );
             (paper_scale, leaf_fit)
         })
         .collect::<Vec<_>>();
@@ -661,8 +743,9 @@ pub(crate) fn plan_lossless_page(
             .fold(f64::INFINITY, f64::min)
     });
     let preview_grid = preview.then(|| canvas.at_dpi(canvas.dpi().floor().max(1.0)));
-    for ((output, crop), (paper_scale, leaf_fit)) in outputs.iter_mut().zip(crops).zip(scales) {
-        let fitted = frame_for(output);
+    for (((output, crop), fitted), (paper_scale, leaf_fit)) in
+        outputs.iter_mut().zip(crops).zip(frames).zip(scales)
+    {
         let (paper_width, paper_height) = paper(output.half);
         let mut warning_events = Vec::new();
         if margins_requested && !margins_available(output) {
@@ -672,23 +755,20 @@ pub(crate) fn plan_lossless_page(
             warning_events.push(CleanupWarningEvent::MatchedCanvasMarginsReduced);
         }
         let fit = shared_spread_fit.unwrap_or(leaf_fit);
-        let scale = paper_scale * fit;
-        if !options.crop_content
-            && (page_grid_width * (paper_width / box_width) > page_grid_width + GRID_TOLERANCE_PX
-                || page_grid_height * (paper_height / box_height)
-                    > page_grid_height + GRID_TOLERANCE_PX)
-        {
+        let scale = crate::engine::render::matched_output_scale(paper_scale, fit);
+        let paper_reduced = paper_scale < 1. - CONTENT_SCALE_EPSILON;
+        if paper_reduced {
             warning_events.push(CleanupWarningEvent::MatchedCanvasPaperDownscaled {
                 unit: WarningExtentUnit::Pt,
-                scale_percent_tenths: quantize_decimal_half_up(paper_scale * 100.0, 1),
+                scale_percent_tenths: crate::engine::render::fitted_percent_tenths(scale),
                 document_canvas_width: phys_box_width.get(),
                 document_canvas_height: phys_box_height.get(),
                 paper_width: Some(paper_width.to_phys(unit).get()),
                 paper_height: Some(paper_height.to_phys(unit).get()),
             });
         }
-        let canvas_overflow = fit < 1.0 - CONTENT_SCALE_EPSILON;
-        if canvas_overflow {
+        let canvas_overflow = fit < 1.0 - 1e-9;
+        if canvas_overflow && !paper_reduced && scale < 1. - 1e-9 {
             warning_events.push(CleanupWarningEvent::MatchedCanvasContentFitted {
                 unit: WarningExtentUnit::Pt,
                 content_width: (UserPt(crop.width) * scale).to_phys(unit).get(),
@@ -697,6 +777,7 @@ pub(crate) fn plan_lossless_page(
                 inner_height: fitted.inner_height.to_phys(unit).get(),
                 document_canvas_width: None,
                 document_canvas_height: None,
+                scale_percent_tenths: Some(crate::engine::render::fitted_percent_tenths(scale)),
             });
         }
         let alignment = options.placement_for(output.half);
@@ -704,7 +785,7 @@ pub(crate) fn plan_lossless_page(
             .placement_anchor_for(output.half)
             .and_then(|anchor| anchor.y_normalized);
         let anchor_x = displayed_anchor_x(options, output, cleanup_rotation, unit);
-        let content_scaled = (scale - 1.0).abs() > CONTENT_SCALE_EPSILON;
+        let content_scaled = canvas_overflow || (scale - 1.0).abs() > CONTENT_SCALE_EPSILON;
         let (crop_rect, content_transform, placed_content) = if content_scaled {
             let placed = place_box(
                 PdfRect {
@@ -1121,6 +1202,57 @@ mod tests {
         assert!(placement
             .warning_events
             .contains(&CleanupWarningEvent::MatchedCanvasMarginsUnavailable));
+    }
+
+    #[test]
+    fn a_sheet_without_a_detected_box_reports_paper_reduction_on_both_routes() {
+        let canvas = DocumentCanvas {
+            width_points: 600.,
+            height_points: 800.,
+            width_px: 600,
+            height_px: 800,
+        };
+        let options = CleanupOptions {
+            dpi: 72.,
+            crop_content: true,
+            match_page_size: true,
+            ..Default::default()
+        };
+        let raster = crate::engine::output_geometry::plan_canvas_placement_for(
+            900,
+            1200,
+            900.,
+            1200.,
+            false,
+            &options,
+            PageHalf::Full,
+            &canvas,
+        );
+        assert!(raster.undersized_paper);
+        assert_eq!((raster.content_width, raster.content_height), (600, 800));
+        let mut outputs = [output(
+            PageHalf::Full,
+            Rect::new(0., 0., 900., 1200.),
+            (900, 1200),
+        )];
+        outputs[0].content_box = None;
+        plan_lossless_page(
+            &mut outputs,
+            &page(900., 1200., 0),
+            OrthogonalRotation::None,
+            &options,
+            Some(canvas),
+            false,
+        );
+        let placed = outputs[0].pdf_placement.as_ref().unwrap();
+        assert!((placed.content_transform.unwrap().scale - raster.paper_scale).abs() < 1e-9);
+        assert!(placed.warning_events.iter().any(|e| matches!(
+            e,
+            CleanupWarningEvent::MatchedCanvasPaperDownscaled {
+                scale_percent_tenths: 667,
+                ..
+            }
+        )));
     }
 
     #[test]
@@ -1872,6 +2004,102 @@ mod tests {
         assert!(
             run_case(4.0, 12).is_none(),
             "clipped intrinsic overflow must fall back to raster instead of shifting content"
+        );
+    }
+
+    #[test]
+    fn lossless_absorbs_small_overflow_into_margins_like_raster() {
+        let geom = page(400.0, 600.0, 0);
+        let opts = CleanupOptions {
+            dpi: 300.0,
+            crop_content: true,
+            match_page_size: true,
+            ..options([10.0; 4], PageAlignment::Center)
+        };
+        let margin_pt = 20.0 * 72.0 / 25.4;
+        // Canvas inner width is 300 pt; 10 mm each side gives 25% cap = 14.17 pt > 2.5 pt.
+        let canvas_w = 300.0 + margin_pt;
+        let canvas_h = 400.0 + margin_pt;
+        let canvas = DocumentCanvas {
+            width_points: canvas_w,
+            height_points: canvas_h,
+            width_px: (canvas_w / 72.0 * 300.0).round() as usize,
+            height_px: (canvas_h / 72.0 * 300.0).round() as usize,
+        };
+        let run = |content_w_pt: f64| {
+            let mut outputs = vec![output(
+                PageHalf::Full,
+                Rect::new(200.0, 500.0, content_w_pt * 10.0, 4000.0),
+                (4000, 6000),
+            )];
+            plan_lossless_page(
+                &mut outputs,
+                &geom,
+                OrthogonalRotation::None,
+                &opts,
+                Some(canvas),
+                true,
+            );
+            outputs.pop().unwrap().pdf_placement.unwrap()
+        };
+
+        // 2.0 pt overflow (<= 2.5 pt and <= 25% of 56.7 pt margins): absorbed, no scale, reported margin adjustment.
+        let absorbed = run(302.0);
+        assert!(
+            !absorbed.content_scaled,
+            "2.0 pt overflow should be absorbed into margins without scaling"
+        );
+        assert!(
+            absorbed.content_transform.is_none(),
+            "absorbed page must stay unscaled"
+        );
+        assert!(
+            absorbed.warning_events == [CleanupWarningEvent::MatchedCanvasMarginsReduced],
+            "absorbed page must report only the margin adjustment: {:?}",
+            absorbed.warning_events
+        );
+
+        // 4.0 pt overflow (> 2.5 pt): scaled uniformly into untrimmed inner width with scale_percent_tenths.
+        let fitted = run(304.0);
+        assert!(fitted.content_scaled, "4.0 pt overflow must scale down");
+        let transform = fitted.content_transform.expect("expected transform");
+        assert!((cropped_fit(canvas, &opts, 304., 400.) - transform.scale).abs() < 1e-9);
+        let expected_scale = 300.0 / 304.0;
+        assert!(
+            (transform.scale - expected_scale).abs() < 1e-3,
+            "scale {} != expected {}",
+            transform.scale,
+            expected_scale
+        );
+        assert!(fitted.warning_events.iter().any(|event| matches!(
+            event,
+            CleanupWarningEvent::MatchedCanvasContentFitted {
+                scale_percent_tenths: Some(tenths),
+                ..
+            } if (*tenths - (expected_scale * 1000.0).round() as i64).abs() <= 1
+        )));
+
+        // Rotated 90-degree sheet swaps axes and still absorbs 2.0 pt overflow on visual width.
+        let rotated_geom = page(600.0, 400.0, 90);
+        let mut rot_outputs = vec![output(
+            PageHalf::Full,
+            Rect::new(200.0, 500.0, 3020.0, 4000.0),
+            (4000, 6000),
+        )];
+        plan_lossless_page(
+            &mut rot_outputs,
+            &rotated_geom,
+            OrthogonalRotation::None,
+            &opts,
+            Some(canvas),
+            true,
+        );
+        let rot_absorbed = rot_outputs.pop().unwrap().pdf_placement.unwrap();
+        assert!(
+            !rot_absorbed.content_scaled
+                && rot_absorbed.warning_events
+                    == [CleanupWarningEvent::MatchedCanvasMarginsReduced],
+            "rotated 2.0 pt overflow must also be absorbed without scaling"
         );
     }
 }

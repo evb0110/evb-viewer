@@ -237,6 +237,12 @@ export default {
                 fittedWidth: 'Cette page a été réduite pour tenir dans la largeur commune.',
                 fittedHeight: 'Cette page a été réduite pour tenir dans la hauteur commune.',
                 fittedBoth: 'Cette page a été réduite pour tenir dans le format de page commun.',
+                fittedWidthPercent:
+                    'Cette page a été réduite à {percent} % pour tenir dans la largeur commune. Confirmez manuellement le recadrage pour en tenir compte dans le choix du format.',
+                fittedHeightPercent:
+                    'Cette page a été réduite à {percent} % pour tenir dans la hauteur commune. Confirmez manuellement le recadrage pour en tenir compte dans le choix du format.',
+                fittedBothPercent:
+                    'Cette page a été réduite à {percent} % pour tenir dans le format de page commun. Confirmez manuellement le recadrage pour en tenir compte dans le choix du format.',
             },
             findingSummary: {
                 checkLayout: 'Mise en page à revoir',
@@ -384,6 +390,9 @@ export default {
                 fittedWidth: 'La page {page} a été réduite pour tenir dans la largeur commune.',
                 fittedHeight: 'La page {page} a été réduite pour tenir dans la hauteur commune.',
                 fittedBoth: 'La page {page} a été réduite pour tenir dans le format de page commun.',
+                fittedWidthPercent: 'La page {page} a été réduite à {percent} % pour tenir dans la largeur commune.',
+                fittedHeightPercent: 'La page {page} a été réduite à {percent} % pour tenir dans la hauteur commune.',
+                fittedBothPercent: 'La page {page} a été réduite à {percent} % pour tenir dans le format de page commun.',
                 affects: 'La page {page} influe sur le format de page commun.',
                 multiple: plural({
                     one: '{count} page influe sur le format de page commun.',
@@ -600,6 +609,7 @@ export default {
         sourceTextOmittedMorePages: '{pages} et {remaining} autres',
         accessibilityTagsRemoved:
             'Les balises d’accessibilité ont été supprimées, car les pages nettoyées ne correspondent plus à la structure d’origine du document.',
+        reducedPageMargins: 'Les marges de la page {page} ont été réduites pour faire tenir le contenu.',
         sourceLayersReconstructed:
             'Les calques de texte compacts d’origine ont été reconstruits à partir des images des pages ; le fichier peut donc être plus volumineux qu’avec l’application de bureau.',
     },

@@ -26,6 +26,7 @@ pub(crate) enum CanvasWarning {
         inner_height: f64,
         document_canvas_width: Option<f64>,
         document_canvas_height: Option<f64>,
+        scale_percent_tenths: Option<i64>,
     },
     MatchedCanvasMarginsReduced,
     MatchedCanvasMarginsUnavailable,
@@ -871,6 +872,8 @@ pub(crate) struct CanvasPlacement {
     /// which happens when margins push content past the paper it was measured
     /// on. Nothing is clipped; the page is simply smaller than its neighbours.
     pub(crate) overflow: bool,
+    /// Uniform content fit scale applied when `overflow` is true (1.0 when unfitted).
+    pub(crate) overflow_fit: f64,
     /// What the paper this output was cut from is worth on the canvas. Above 1
     /// a smaller sheet is resampled up to the document's scale, which is the
     /// point of matching; below 1 the sheet is larger than the rectangle the
@@ -993,6 +996,52 @@ pub(crate) fn matched_output_paper_dimensions_for(
     let shares = if half == PageHalf::Full { 1.0 } else { 2.0 };
     (oriented_width as f64 / shares, oriented_height as f64)
 }
+/// Fit a detected upright crop on the same pixel grid as raster placement.
+pub fn cropped_fit(
+    canvas: DocumentCanvas,
+    options: &CleanupOptions,
+    width: f64,
+    height: f64,
+) -> f64 {
+    let dpi = options.placement_dpi();
+    let pixels = |points: f64| (points * dpi / 72.).round().max(1.) as usize;
+    canvas_fit_for(
+        pixels(width),
+        pixels(height),
+        width,
+        height,
+        true,
+        options,
+        &canvas.at_dpi(dpi),
+    )
+    .overflow_fit
+}
+
+/// Fit a retained, uncropped region on its own raster grid. The nominal
+/// paper frame stays centered even when the cut was off center.
+pub fn paper_region_fit(
+    canvas: DocumentCanvas,
+    dpi: f64,
+    paper: (f64, f64),
+    region: (usize, usize),
+) -> (f64, f64) {
+    let options = CleanupOptions {
+        dpi,
+        match_page_size: true,
+        ..Default::default()
+    };
+    let fit = canvas_fit_for(
+        region.0,
+        region.1,
+        paper.0,
+        paper.1,
+        false,
+        &options,
+        &canvas.at_dpi(dpi),
+    );
+    (fit.paper_scale, fit.overflow_fit)
+}
+
 pub(crate) fn canvas_fit_for(
     width: usize,
     height: usize,
@@ -1046,12 +1095,14 @@ pub(crate) fn canvas_fit_for(
     } else {
         let paper_w = paper_width.max(1.0) / options.placement_dpi() * 72.0;
         let paper_h = paper_height.max(1.0) / options.placement_dpi() * 72.0;
-        let scale = (canvas.width_points / paper_w).min(canvas.height_points / paper_h);
-        let undersized = !options.crop_content
-            && (paper_w / canvas.width_points * canvas.width_px as f64
-                > canvas.width_px as f64 + CANVAS_GRID_TOLERANCE_PX
-                || paper_h / canvas.height_points * canvas.height_px as f64
-                    > canvas.height_px as f64 + CANVAS_GRID_TOLERANCE_PX);
+        let scale = crate::engine::render::paper_fit(
+            (canvas.width_points, canvas.height_points),
+            (paper_w, paper_h),
+        );
+        let undersized = paper_w / canvas.width_points * canvas.width_px as f64
+            > canvas.width_px as f64 + CANVAS_GRID_TOLERANCE_PX
+            || paper_h / canvas.height_points * canvas.height_px as f64
+                > canvas.height_px as f64 + CANVAS_GRID_TOLERANCE_PX;
         (scale, undersized)
     };
     let expected_w = canvas.width_points / 72.0 * options.placement_dpi();
@@ -1084,6 +1135,15 @@ pub(crate) fn canvas_fit_for(
         absorb_axis(ml, mr, canvas.width_px, scaled_width);
         absorb_axis(mt, mb, canvas.height_px, scaled_height);
     }
+    // Ignore one pixel of grid rounding, but report actual whitespace
+    // consumed to keep the content at full scale.
+    let margins_reduced = margins_reduced
+        || requested_before_fit
+            .iter()
+            .zip(requested_margins)
+            .map(|(before, after)| before.saturating_sub(after))
+            .sum::<usize>()
+            > 1;
     let [margin_left, margin_top, margin_right, margin_bottom] = requested_margins;
     let inner_width = canvas
         .width_px
@@ -1551,7 +1611,7 @@ pub(crate) fn plan_canvas_placement(
     // TopCenter fallback, and wide crops on portrait sheets stay anchored.
     let letterboxed_landscape_sheet = raw_ink_anchor.is_some()
         && half == PageHalf::Full
-        && (overflow || undersized_paper)
+        && (overflow || (undersized_paper && !options.crop_content))
         && paper_width > paper_height
         && canvas.height_px > canvas.width_px;
     let ink_anchor = raw_ink_anchor.filter(|_| !letterboxed_landscape_sheet);
@@ -1683,6 +1743,7 @@ pub(crate) fn plan_canvas_placement(
         margins_reduced,
         margins_unavailable,
         overflow,
+        overflow_fit: fit,
         ink_aligned: ink_anchor.is_some(),
         paper_scale,
         undersized_paper,
@@ -1694,7 +1755,9 @@ pub(crate) fn canvas_placement_warning_events(
     content_box_detected: bool,
 ) -> Vec<CanvasWarning> {
     let mut events = Vec::new();
-    if placement.overflow {
+    let scale =
+        crate::engine::render::matched_output_scale(placement.paper_scale, placement.overflow_fit);
+    if placement.overflow && !placement.undersized_paper {
         let [margin_left, margin_top, margin_right, margin_bottom] = placement.requested_margins;
         let inner_width = canvas
             .width_px
@@ -1713,6 +1776,8 @@ pub(crate) fn canvas_placement_warning_events(
             inner_height: inner_height as f64,
             document_canvas_width: Some(canvas.width_px as f64),
             document_canvas_height: Some(canvas.height_px as f64),
+            scale_percent_tenths: (scale < 1.0)
+                .then(|| crate::engine::render::fitted_percent_tenths(scale)),
         });
     }
     if placement.intrinsic_overflow_left > 0 || placement.intrinsic_overflow_right > 0 {
@@ -1743,7 +1808,7 @@ pub(crate) fn canvas_placement_warning_events(
     }
     if placement.undersized_paper {
         events.push(CanvasWarning::MatchedCanvasPaperDownscaled {
-            paper_scale: placement.paper_scale,
+            paper_scale: scale,
             document_canvas_width: canvas.width_px as f64,
             document_canvas_height: canvas.height_px as f64,
             paper_width: None,
@@ -2517,7 +2582,7 @@ pub(crate) fn canvas_warning_to_protocol(
             inner_height,
             document_canvas_width,
             document_canvas_height,
-            ..
+            scale_percent_tenths,
         } => CleanupWarningEvent::MatchedCanvasContentFitted {
             unit: WarningExtentUnit::Px,
             content_width,
@@ -2526,6 +2591,7 @@ pub(crate) fn canvas_warning_to_protocol(
             inner_height,
             document_canvas_width,
             document_canvas_height,
+            scale_percent_tenths,
         },
         CanvasWarning::MatchedCanvasMarginsReduced => {
             CleanupWarningEvent::MatchedCanvasMarginsReduced
@@ -2542,7 +2608,7 @@ pub(crate) fn canvas_warning_to_protocol(
             ..
         } => CleanupWarningEvent::MatchedCanvasPaperDownscaled {
             unit: WarningExtentUnit::Px,
-            scale_percent_tenths: crate::engine::render::quantize_decimal(paper_scale * 100.0, 1),
+            scale_percent_tenths: crate::engine::render::fitted_percent_tenths(paper_scale),
             document_canvas_width,
             document_canvas_height,
             paper_width,

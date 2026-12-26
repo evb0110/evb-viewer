@@ -237,6 +237,12 @@ export default {
                 fittedWidth: 'Esta página foi reduzida para caber na largura comum.',
                 fittedHeight: 'Esta página foi reduzida para caber na altura comum.',
                 fittedBoth: 'Esta página foi reduzida para caber no tamanho de página comum.',
+                fittedWidthPercent:
+                    'Esta página foi reduzida para {percent}% para caber na largura comum. Confirme o recorte manualmente para o incluir na escolha do tamanho.',
+                fittedHeightPercent:
+                    'Esta página foi reduzida para {percent}% para caber na altura comum. Confirme o recorte manualmente para o incluir na escolha do tamanho.',
+                fittedBothPercent:
+                    'Esta página foi reduzida para {percent}% para caber no tamanho de página comum. Confirme o recorte manualmente para o incluir na escolha do tamanho.',
             },
             findingSummary: {
                 checkLayout: 'Rever disposição',
@@ -384,6 +390,9 @@ export default {
                 fittedWidth: 'A página {page} foi reduzida para caber na largura comum.',
                 fittedHeight: 'A página {page} foi reduzida para caber na altura comum.',
                 fittedBoth: 'A página {page} foi reduzida para caber no tamanho de página comum.',
+                fittedWidthPercent: 'A página {page} foi reduzida para {percent}% para caber na largura comum.',
+                fittedHeightPercent: 'A página {page} foi reduzida para {percent}% para caber na altura comum.',
+                fittedBothPercent: 'A página {page} foi reduzida para {percent}% para caber no tamanho de página comum.',
                 affects: 'A página {page} influencia o tamanho de página comum.',
                 multiple: plural({
                     one: '{count} página influencia o tamanho de página comum.',
@@ -602,6 +611,7 @@ export default {
         sourceTextOmittedMorePages: '{pages} e mais {remaining}',
         accessibilityTagsRemoved:
             'As etiquetas de acessibilidade foram removidas porque as páginas limpas já não correspondem à estrutura original do documento.',
+        reducedPageMargins: 'As margens da página {page} foram reduzidas para caber o conteúdo.',
         sourceLayersReconstructed:
             'As camadas de texto compactas originais foram reconstruídas a partir das imagens das páginas, pelo que o ficheiro pode ser maior do que na aplicação de computador.',
     },

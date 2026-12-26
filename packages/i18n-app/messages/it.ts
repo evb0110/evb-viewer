@@ -239,6 +239,12 @@ export default {
                 fittedWidth: 'Questa pagina è stata ridotta per rientrare nella larghezza comune.',
                 fittedHeight: 'Questa pagina è stata ridotta per rientrare nell’altezza comune.',
                 fittedBoth: 'Questa pagina è stata ridotta per rientrare nel formato di pagina comune.',
+                fittedWidthPercent:
+                    'Questa pagina è stata ridotta al {percent}% per rientrare nella larghezza comune. Conferma il ritaglio a mano per tenerne conto nella scelta del formato.',
+                fittedHeightPercent:
+                    "Questa pagina è stata ridotta al {percent}% per rientrare nell'altezza comune. Conferma il ritaglio a mano per tenerne conto nella scelta del formato.",
+                fittedBothPercent:
+                    'Questa pagina è stata ridotta al {percent}% per rientrare nel formato di pagina comune. Conferma il ritaglio a mano per tenerne conto nella scelta del formato.',
             },
             findingSummary: {
                 checkLayout: 'Controlla layout',
@@ -386,6 +392,9 @@ export default {
                 fittedWidth: 'La pagina {page} è stata ridotta per rientrare nella larghezza comune.',
                 fittedHeight: 'La pagina {page} è stata ridotta per rientrare nell’altezza comune.',
                 fittedBoth: 'La pagina {page} è stata ridotta per rientrare nel formato di pagina comune.',
+                fittedWidthPercent: 'La pagina {page} è stata ridotta al {percent}% per rientrare nella larghezza comune.',
+                fittedHeightPercent: "La pagina {page} è stata ridotta al {percent}% per rientrare nell'altezza comune.",
+                fittedBothPercent: 'La pagina {page} è stata ridotta al {percent}% per rientrare nel formato di pagina comune.',
                 affects: 'La pagina {page} influisce sul formato di pagina comune.',
                 multiple: plural({
                     one: '{count} pagina influisce sul formato di pagina comune.',
@@ -602,6 +611,7 @@ export default {
         sourceTextOmittedMorePages: '{pages} e altre {remaining}',
         accessibilityTagsRemoved:
             'I tag di accessibilità sono stati rimossi perché le pagine pulite non corrispondono più alla struttura originale del documento.',
+        reducedPageMargins: 'I margini della pagina {page} sono stati ridotti per far entrare il contenuto.',
         sourceLayersReconstructed:
             'I livelli di testo compatti originali sono stati ricostruiti dalle immagini delle pagine, quindi il file può risultare più grande che nell’app desktop.',
     },

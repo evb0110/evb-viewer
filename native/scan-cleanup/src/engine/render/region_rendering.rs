@@ -2007,11 +2007,8 @@ fn detect_region_content(
     } else if let Some(manual) =
         options.resolved_content_for(half, normalized.width(), normalized.height())
     {
-        let left = manual.x.clamp(0.0, working_width.saturating_sub(1) as f64);
-        let top = manual.y.clamp(0.0, working_height.saturating_sub(1) as f64);
-        let right = manual.right().clamp(left + 1.0, working_width as f64);
-        let bottom = manual.bottom().clamp(top + 1.0, working_height as f64);
-        let source_content = Rect::new(left, top, right - left, bottom - top);
+        let source_content =
+            crate::content::content_in_region(manual, working_width as f64, working_height as f64);
         let deskewed_content = transform_rect_bounds(source_content, local_deskew_forward);
         let output_content = if let Some(model) = &dewarp_model {
             map_rect_bounds(deskewed_content, |point| {

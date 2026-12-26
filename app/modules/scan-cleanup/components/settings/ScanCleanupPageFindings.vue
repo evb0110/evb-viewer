@@ -155,7 +155,7 @@ const emit = defineEmits<{
     'keep-size': [];
     'keep-half': [suggestion: IScanCleanupKeepHalfSuggestion];
 }>();
-const { t } = useTypedI18n();
+const { t, locale } = useTypedI18n();
 const findingsRoot = useTemplateRef<HTMLElement>('findingsRoot');
 const summaryDescriptionId = useId();
 
@@ -249,7 +249,7 @@ const findingActions = computed<Record<TScanCleanupPageFinding, IFindingAction[]
         ],
     };
 });
-const attentionHints = computed(() => (part === 'hints' ? scanCleanupPageAttentionHints(t, facts) : []));
+const attentionHints = computed(() => (part === 'hints' ? scanCleanupPageAttentionHints(t, facts, locale.value) : []));
 const summaryTopic = computed(() => {
     const lead = attentionHints.value[0];
     if (lead === undefined) {

@@ -238,6 +238,12 @@ export default {
                 fittedWidth: 'Deze pagina is verkleind om binnen de gemeenschappelijke breedte te passen.',
                 fittedHeight: 'Deze pagina is verkleind om binnen de gemeenschappelijke hoogte te passen.',
                 fittedBoth: 'Deze pagina is verkleind om binnen het gemeenschappelijke paginaformaat te passen.',
+                fittedWidthPercent:
+                    'Deze pagina is verkleind naar {percent}% om binnen de gemeenschappelijke breedte te passen. Bevestig de uitsnede handmatig om die mee te tellen bij de formaatkeuze.',
+                fittedHeightPercent:
+                    'Deze pagina is verkleind naar {percent}% om binnen de gemeenschappelijke hoogte te passen. Bevestig de uitsnede handmatig om die mee te tellen bij de formaatkeuze.',
+                fittedBothPercent:
+                    'Deze pagina is verkleind naar {percent}% om binnen het gemeenschappelijke paginaformaat te passen. Bevestig de uitsnede handmatig om die mee te tellen bij de formaatkeuze.',
             },
             findingSummary: {
                 checkLayout: 'Indeling nakijken',
@@ -386,6 +392,9 @@ export default {
                 fittedWidth: 'Pagina {page} is verkleind om binnen de gemeenschappelijke breedte te passen.',
                 fittedHeight: 'Pagina {page} is verkleind om binnen de gemeenschappelijke hoogte te passen.',
                 fittedBoth: 'Pagina {page} is verkleind om binnen het gemeenschappelijke paginaformaat te passen.',
+                fittedWidthPercent: 'Pagina {page} is verkleind naar {percent}% om binnen de gemeenschappelijke breedte te passen.',
+                fittedHeightPercent: 'Pagina {page} is verkleind naar {percent}% om binnen de gemeenschappelijke hoogte te passen.',
+                fittedBothPercent: 'Pagina {page} is verkleind naar {percent}% om binnen het gemeenschappelijke paginaformaat te passen.',
                 affects: 'Pagina {page} beïnvloedt het gemeenschappelijke paginaformaat.',
                 multiple: plural({
                     one: '{count} pagina beïnvloedt het gemeenschappelijke paginaformaat.',
@@ -603,6 +612,7 @@ export default {
         sourceTextOmittedMorePages: '{pages} en nog {remaining}',
         accessibilityTagsRemoved:
             'De toegankelijkheidstags zijn verwijderd, omdat de opgeschoonde pagina’s niet meer overeenkomen met de oorspronkelijke documentstructuur.',
+        reducedPageMargins: 'De marges van pagina {page} zijn verkleind zodat de inhoud past.',
         sourceLayersReconstructed:
             'De oorspronkelijke compacte tekstlagen zijn opnieuw opgebouwd uit de paginabeelden, dus het bestand kan groter zijn dan in de desktop-app.',
     },

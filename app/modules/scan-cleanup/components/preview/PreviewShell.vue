@@ -830,10 +830,10 @@ const emit = defineEmits<{
     invalidateDetail: [];
     requestDetail: [viewports: NonNullable<IScanCleanupPreviewRequest['detail']>['viewports']];
 }>();
-const { t } = useTypedI18n();
+const { t, locale } = useTypedI18n();
 const { isCompactViewport } = useCompactViewport();
 const sizeReviewNotice = computed(() =>
-    sizeReviewJump === null ? null : { page: sizeReviewJump.page, ...scanCleanupSizeReviewJumpText(t, sizeReviewJump) },
+    sizeReviewJump === null ? null : { page: sizeReviewJump.page, ...scanCleanupSizeReviewJumpText(t, sizeReviewJump, locale.value) },
 );
 const previewSurface = useTemplateRef<HTMLElement>('previewSurface');
 const cutterStage = useTemplateRef<HTMLElement>('cutterStage');

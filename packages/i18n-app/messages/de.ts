@@ -239,6 +239,12 @@ export default {
                 fittedWidth: 'Diese Seite wurde verkleinert, damit sie in die gemeinsame Breite passt.',
                 fittedHeight: 'Diese Seite wurde verkleinert, damit sie in die gemeinsame Höhe passt.',
                 fittedBoth: 'Diese Seite wurde verkleinert, damit sie in die gemeinsame Seitengröße passt.',
+                fittedWidthPercent:
+                    'Diese Seite wurde auf {percent} % verkleinert, damit sie in die gemeinsame Breite passt. Bestätigen Sie den Zuschnitt manuell, damit er bei der Größenwahl zählt.',
+                fittedHeightPercent:
+                    'Diese Seite wurde auf {percent} % verkleinert, damit sie in die gemeinsame Höhe passt. Bestätigen Sie den Zuschnitt manuell, damit er bei der Größenwahl zählt.',
+                fittedBothPercent:
+                    'Diese Seite wurde auf {percent} % verkleinert, damit sie in die gemeinsame Seitengröße passt. Bestätigen Sie den Zuschnitt manuell, damit er bei der Größenwahl zählt.',
             },
             findingSummary: {
                 checkLayout: 'Layout prüfen',
@@ -387,6 +393,9 @@ export default {
                 fittedWidth: 'Seite {page} wurde verkleinert, damit sie in die gemeinsame Breite passt.',
                 fittedHeight: 'Seite {page} wurde verkleinert, damit sie in die gemeinsame Höhe passt.',
                 fittedBoth: 'Seite {page} wurde verkleinert, damit sie in die gemeinsame Seitengröße passt.',
+                fittedWidthPercent: 'Seite {page} wurde auf {percent} % verkleinert, damit sie in die gemeinsame Breite passt.',
+                fittedHeightPercent: 'Seite {page} wurde auf {percent} % verkleinert, damit sie in die gemeinsame Höhe passt.',
+                fittedBothPercent: 'Seite {page} wurde auf {percent} % verkleinert, damit sie in die gemeinsame Seitengröße passt.',
                 affects: 'Seite {page} beeinflusst die gemeinsame Seitengröße.',
                 multiple: plural({
                     one: '{count} Seite beeinflusst die gemeinsame Seitengröße.',
@@ -606,6 +615,7 @@ export default {
         sourceTextOmittedMorePages: '{pages} und {remaining} weitere',
         accessibilityTagsRemoved:
             'Barrierefreiheits-Tags wurden entfernt, weil die bereinigten Seiten nicht mehr zur ursprünglichen Dokumentstruktur passen.',
+        reducedPageMargins: 'Auf Seite {page} wurden die Ränder verkleinert, damit der Inhalt auf die Seite passt.',
         sourceLayersReconstructed:
             'Die ursprünglichen kompakten Textebenen wurden aus den Seitenbildern neu erstellt, daher kann die Datei größer sein als in der Desktop-App.',
     },

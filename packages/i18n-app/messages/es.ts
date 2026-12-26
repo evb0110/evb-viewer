@@ -237,6 +237,12 @@ export default {
                 fittedWidth: 'Esta página se redujo para ajustarse al ancho común.',
                 fittedHeight: 'Esta página se redujo para ajustarse al alto común.',
                 fittedBoth: 'Esta página se redujo para ajustarse al tamaño de página común.',
+                fittedWidthPercent:
+                    'Esta página se redujo al {percent}% para ajustarse al ancho común. Confirma el recorte manualmente para que cuente al elegir el tamaño.',
+                fittedHeightPercent:
+                    'Esta página se redujo al {percent}% para ajustarse al alto común. Confirma el recorte manualmente para que cuente al elegir el tamaño.',
+                fittedBothPercent:
+                    'Esta página se redujo al {percent}% para ajustarse al tamaño de página común. Confirma el recorte manualmente para que cuente al elegir el tamaño.',
             },
             findingSummary: {
                 checkLayout: 'Revisar diseño',
@@ -385,6 +391,9 @@ export default {
                 fittedWidth: 'La página {page} se redujo para ajustarse al ancho común.',
                 fittedHeight: 'La página {page} se redujo para ajustarse al alto común.',
                 fittedBoth: 'La página {page} se redujo para ajustarse al tamaño de página común.',
+                fittedWidthPercent: 'La página {page} se redujo al {percent}% para ajustarse al ancho común.',
+                fittedHeightPercent: 'La página {page} se redujo al {percent}% para ajustarse al alto común.',
+                fittedBothPercent: 'La página {page} se redujo al {percent}% para ajustarse al tamaño de página común.',
                 affects: 'La página {page} influye en el tamaño de página común.',
                 multiple: plural({
                     one: '{count} página influye en el tamaño de página común.',
@@ -600,6 +609,7 @@ export default {
         sourceTextOmittedMorePages: '{pages} y {remaining} más',
         accessibilityTagsRemoved:
             'Se eliminaron las etiquetas de accesibilidad porque las páginas limpiadas ya no coinciden con la estructura original del documento.',
+        reducedPageMargins: 'Se redujeron los márgenes de la página {page} para que cupiera el contenido.',
         sourceLayersReconstructed:
             'Las capas de texto compactas originales se reconstruyeron a partir de las imágenes de las páginas, por lo que el archivo puede ser más grande que en la aplicación de escritorio.',
     },

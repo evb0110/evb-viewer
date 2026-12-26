@@ -4,7 +4,14 @@ import * as v from 'valibot';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, defineComponent, h, nextTick, type VNode } from 'vue';
 import ScanCleanupSettingsPanel from '@app/modules/scan-cleanup/components/settings/ScanCleanupSettingsPanel.vue';
-import type { IScanCleanupPageFacts } from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
+import {
+    scanCleanupPageFindings,
+    scanCleanupPageSizeSentence,
+    scanCleanupSizeReviewJumpText,
+    selectScanCleanupPrincipalSizeEntry,
+    type IScanCleanupPageFacts,
+} from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
+import type { TTranslateFn } from '@i18n-app';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import type { IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import { DEFAULT_SCAN_CLEANUP_PAGE_OVERRIDE } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
@@ -249,6 +256,30 @@ describe('SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA', () => {
         expect(parsed.widthDriver).toBeUndefined();
         expect(parsed.heightDriver).toBeUndefined();
     });
+
+    it('accepts more than 64 entries and preserves real scalePercent values', () => {
+        const entries = Array.from({ length: 75 }, (_, idx) => ({
+            pageNumber: idx + 1,
+            half: 'whole' as const,
+            axes: 'width' as const,
+            role: 'fitted-to-canvas' as const,
+            widthPoints: 340,
+            heightPoints: 420,
+            scalePercent: 86.1,
+        }));
+        const parsed = v.parse(SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA, {
+            identity: BaseIdentity,
+            appliedPolicy: 'cropped-matched',
+            settled: true,
+            targetWidthPoints: 300,
+            targetHeightPoints: 420,
+            entries,
+            totalCount: 75,
+        });
+
+        expect(parsed.entries).toHaveLength(75);
+        expect(parsed.entries[74]?.scalePercent).toBe(86.1);
+    });
 });
 
 describe('ScanCleanupSettingsPanel matched-size summary', () => {
@@ -446,5 +477,113 @@ describe('ScanCleanupSettingsPanel binarization description', () => {
             expect(select?.getAttribute('aria-describedby')).toBe(note?.id);
             expect(select?.getAttribute('data-wrap-value')).toBe('true');
         }
+    });
+});
+
+describe('scan-cleanup matched-size findings and scale notices', () => {
+    const mockT: TTranslateFn = (key, ...args) => {
+        const params = args[0];
+        if (!params || typeof params !== 'object') {
+            return key;
+        }
+        return `${key}:${Object.entries(params)
+            .map(([name, value]) => `${name}=${String(value)}`)
+            .join(',')}`;
+    };
+
+    it('routes crop and height outliers to matched-size while uncut spreads stay layout-size', () => {
+        const base = createPageFacts({ classification: 'single-uncut-page', layoutConfidence: 0.95 });
+        const mildCrop = {
+            pageNumber: requirePageNumber(10),
+            half: 'whole' as const,
+            axes: 'width' as const,
+            role: 'fitted-to-canvas' as const,
+            widthPoints: 116,
+            heightPoints: 150,
+            scalePercent: 86.2,
+        };
+        const heightOutlier = {
+            pageNumber: requirePageNumber(10),
+            half: 'whole' as const,
+            axes: 'height' as const,
+            role: 'fitted-to-canvas' as const,
+            widthPoints: 100,
+            heightPoints: 250,
+            scalePercent: 60,
+        };
+        const uncutSpread = {
+            pageNumber: requirePageNumber(10),
+            half: 'whole' as const,
+            axes: 'width' as const,
+            role: 'fitted-to-canvas' as const,
+            widthPoints: 200,
+            heightPoints: 150,
+            scalePercent: 50,
+        };
+
+        expect(scanCleanupPageFindings({ ...base, sizeReview: mildCrop })).toEqual(['matched-size']);
+        expect(scanCleanupPageFindings({ ...base, sizeReview: heightOutlier })).toEqual(['matched-size']);
+        expect(scanCleanupPageFindings({ ...base, sizeReview: uncutSpread })).toEqual(['layout-size']);
+    });
+
+    it('formats real scale percentages including near-100% reductions and picks the offending spread half', () => {
+        const nearFull = {
+            pageNumber: requirePageNumber(12),
+            half: 'whole' as const,
+            axes: 'width' as const,
+            role: 'fitted-to-canvas' as const,
+            widthPoints: 100.6,
+            heightPoints: 150,
+            scalePercent: 99.4,
+        };
+        expect(
+            scanCleanupPageSizeSentence(mockT, { ...nearFull, pageNumber: requirePageNumber(4), paperFit: true, scalePercent: 66.7 }, 'de'),
+        ).toBe('scanCleanup.preview.sizeReview.fittedBothPercent:page=4,percent=66,7');
+        expect(scanCleanupPageSizeSentence(mockT, nearFull, 'de')).toContain('percent=99,4');
+        expect(scanCleanupPageSizeSentence(mockT, nearFull)).toBe('scanCleanup.pages.size.fittedWidthPercent:percent=99.4');
+        expect(
+            scanCleanupSizeReviewJumpText(mockT, {
+                page: 12,
+                entry: nearFull,
+                count: 1,
+                uniqueDriver: false,
+            }).message,
+        ).toBe('scanCleanup.preview.sizeReview.fittedWidthPercent:page=12,percent=99.4');
+
+        const principal = selectScanCleanupPrincipalSizeEntry(
+            [
+                {
+                    pageNumber: requirePageNumber(4),
+                    half: 'left' as const,
+                    axes: 'width' as const,
+                    role: 'fitted-to-canvas' as const,
+                    widthPoints: 100,
+                    heightPoints: 150,
+                    scalePercent: 71.4,
+                },
+                {
+                    pageNumber: requirePageNumber(4),
+                    half: 'right' as const,
+                    axes: 'width' as const,
+                    role: 'fitted-to-canvas' as const,
+                    widthPoints: 140,
+                    heightPoints: 100,
+                    scalePercent: 71.4,
+                },
+            ],
+            { targetWidthPoints: 100, targetHeightPoints: 150 },
+        );
+        expect(principal?.half).toBe('right');
+        const mixed = selectScanCleanupPrincipalSizeEntry([
+            { ...nearFull, half: 'left' as const, scalePercent: 85.7 },
+            { ...nearFull, half: 'right' as const, scalePercent: 64.3, paperFit: true, widthPoints: 144 },
+        ]);
+        if (!mixed) {
+            throw new Error('Missing spread review');
+        }
+        const text = scanCleanupPageSizeSentence(mockT, mixed);
+        expect(text).toContain('page=12 (scanCleanup.pageSize.halfLeft),percent=85.7');
+        expect(text).toContain('page=12 (scanCleanup.pageSize.halfRight),percent=64.3');
+        expect(scanCleanupSizeReviewJumpText(mockT, { page: 12, entry: mixed, count: 1, uniqueDriver: false }).message).toBe(text);
     });
 });

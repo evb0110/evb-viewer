@@ -330,6 +330,14 @@ impl Default for FoldBand {
 }
 
 impl FoldBand {
+    pub(crate) fn sealed(cutter: f64, left_end: f64, right_start: f64) -> Self {
+        if left_end < cutter - 0.5 || right_start > cutter + 0.5 {
+            FoldBand::measured(left_end.min(cutter), right_start.max(cutter))
+        } else {
+            FoldBand::unmeasured(FoldBandUnmeasuredReason::CutterInvalidated)
+        }
+    }
+
     pub(crate) fn measured(left_x_px: f64, right_x_px: f64) -> Self {
         Self::Measured {
             left_x_px,
@@ -577,11 +585,7 @@ impl SplitResult {
         let Some(cutter) = self.cutter_x else {
             return;
         };
-        self.diagnostics.fold_band = if left_end < cutter - 0.5 || right_start > cutter + 0.5 {
-            FoldBand::measured(left_end.min(cutter), right_start.max(cutter))
-        } else {
-            FoldBand::unmeasured(FoldBandUnmeasuredReason::CutterInvalidated)
-        };
+        self.diagnostics.fold_band = FoldBand::sealed(cutter, left_end, right_start);
         self.pages = leaf_polygons(width, height, cutter, self.diagnostics.fold_band);
     }
 
