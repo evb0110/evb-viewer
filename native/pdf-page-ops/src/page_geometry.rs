@@ -428,3 +428,222 @@ fn apply_restored_crop_box_on_store(
     page.set("CropBox", object);
     Ok(())
 }
+
+/// Collects a page's effective `/Resources` dictionary and inherited indirect
+/// resource IDs iteratively up to [`PAGE_TREE_DEPTH_LIMIT`], matching
+/// `lopdf::Document::get_page_resources` without `lopdf`'s 100-level recursive
+/// nesting cap.
+pub(crate) fn collect_page_resources(
+    document: &Document,
+    page_id: ObjectId,
+) -> lopdf::Result<(Option<&Dictionary>, Vec<ObjectId>)> {
+    let mut resource_dict = None;
+    let mut resource_ids = Vec::new();
+    let Ok(mut page_node) = document.get_dictionary(page_id) else {
+        return Ok((resource_dict, resource_ids));
+    };
+    let mut already_seen = HashSet::from([page_id]);
+    loop {
+        match page_node.get(b"Resources") {
+            Ok(Object::Reference(resource_id)) => resource_ids.push(*resource_id),
+            // Callers inspect the direct dictionary after inherited IDs so it
+            // overrides them; only capture an ancestor's direct dictionary when
+            // nothing nearer supplied `/Resources`.
+            Ok(Object::Dictionary(dict)) if resource_dict.is_none() && resource_ids.is_empty() => {
+                resource_dict = Some(dict);
+            }
+            _ => {}
+        }
+        let Ok(parent_id) = page_node.get(b"Parent").and_then(Object::as_reference) else {
+            break;
+        };
+        if !already_seen.insert(parent_id) {
+            return Err(lopdf::Error::ReferenceCycle(parent_id));
+        }
+        if already_seen.len() > PAGE_TREE_DEPTH_LIMIT {
+            return Err(lopdf::Error::RecursionLimit);
+        }
+        page_node = document.get_dictionary(parent_id)?;
+    }
+    Ok((resource_dict, resource_ids))
+}
+
+#[cfg(test)]
+mod resource_depth_tests {
+    use super::*;
+
+    fn deep_tree_document(depth: usize) -> (Document, ObjectId, ObjectId) {
+        let mut doc = Document::with_version("1.7");
+        let image_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 16,
+                "Height" => 16,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![128u8; 256],
+        ));
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let resources_id = doc.add_object(dictionary! {
+            "XObject" => dictionary! { "Im0" => image_id },
+            "Font" => dictionary! { "F1" => font_id },
+        });
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"q 612 0 0 792 0 0 cm /Im0 Do Q BT /F1 12 Tf 72 720 Td (Hi) Tj ET".to_vec(),
+        ));
+
+        let mut parent_id: Option<ObjectId> = None;
+        let mut root_pages_id = (0, 0);
+        for level in 0..depth {
+            let node_id = doc.new_object_id();
+            if level == 0 {
+                root_pages_id = node_id;
+            }
+            let mut dict = dictionary! {
+                "Type" => "Pages",
+                "Count" => 1,
+                "Kids" => Vec::<Object>::new(),
+            };
+            if level == 0 {
+                dict.set("MediaBox", vec![0.into(), 0.into(), 612.into(), 792.into()]);
+                dict.set("Resources", resources_id);
+            }
+            if let Some(pid) = parent_id {
+                dict.set("Parent", pid);
+                doc.get_dictionary_mut(pid)
+                    .unwrap()
+                    .set("Kids", vec![node_id.into()]);
+            }
+            doc.objects.insert(node_id, Object::Dictionary(dict));
+            parent_id = Some(node_id);
+        }
+        let leaf_parent = parent_id.expect("depth >= 1");
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => leaf_parent,
+            "Contents" => content_id,
+        });
+        doc.get_dictionary_mut(leaf_parent)
+            .unwrap()
+            .set("Kids", vec![page_id.into()]);
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => root_pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        (doc, page_id, resources_id)
+    }
+
+    #[test]
+    fn collect_page_resources_handles_deep_trees_up_to_limit_and_cycles() {
+        for depth in [1usize, 100, 101, 128, 200, 255] {
+            let (doc, page_id, resources_id) = deep_tree_document(depth);
+            let (direct, ids) = collect_page_resources(&doc, page_id)
+                .unwrap_or_else(|err| panic!("depth {depth} should succeed: {err}"));
+            assert!(direct.is_none(), "depth {depth}");
+            assert_eq!(ids, vec![resources_id], "depth {depth}");
+
+            let sizes = crate::page_sizes::collect_page_sizes(&doc)
+                .unwrap_or_else(|err| panic!("page sizes at depth {depth} failed: {err}"));
+            assert_eq!(sizes.pages.len(), 1);
+            let json = serde_json::to_value(&sizes.pages[0]).unwrap();
+            assert_eq!(json["dominantImageWidthPx"], 16);
+            assert_eq!(json["dominantImageHeightPx"], 16);
+
+            let fonts = crate::text_layer::page_fonts(&doc, page_id)
+                .unwrap_or_else(|err| panic!("page_fonts at depth {depth} failed: {err}"));
+            assert!(fonts.contains_key(b"F1".as_slice()), "depth {depth}");
+
+            let xobjects = crate::text_layer::page_xobjects(&doc, page_id)
+                .unwrap_or_else(|err| panic!("page_xobjects at depth {depth} failed: {err}"))
+                .expect("inherited XObject dict");
+            assert!(xobjects.has(b"Im0"), "depth {depth}");
+        }
+
+        // Depth 256 exceeds PAGE_TREE_DEPTH_LIMIT (256 nodes including the leaf).
+        let (too_deep, page_id, _) = deep_tree_document(256);
+        assert!(matches!(
+            collect_page_resources(&too_deep, page_id),
+            Err(lopdf::Error::RecursionLimit)
+        ));
+
+        // Self-cycle on the page leaf is rejected immediately.
+        let mut self_cycle = Document::with_version("1.7");
+        let page_id = self_cycle.new_object_id();
+        self_cycle.objects.insert(
+            page_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Page",
+                "Parent" => page_id,
+            }),
+        );
+        assert!(matches!(
+            collect_page_resources(&self_cycle, page_id),
+            Err(lopdf::Error::ReferenceCycle(id)) if id == page_id
+        ));
+
+        // Ancestor cycle is rejected with the repeated ancestor ID.
+        let mut parent_cycle = Document::with_version("1.7");
+        let p1 = parent_cycle.new_object_id();
+        let p2 = parent_cycle.new_object_id();
+        parent_cycle.objects.insert(
+            p1,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Parent" => p2,
+            }),
+        );
+        parent_cycle.objects.insert(
+            p2,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Parent" => p1,
+            }),
+        );
+        let leaf = parent_cycle.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => p1,
+        });
+        assert!(matches!(
+            collect_page_resources(&parent_cycle, leaf),
+            Err(lopdf::Error::ReferenceCycle(id)) if id == p1
+        ));
+    }
+
+    #[test]
+    fn collect_page_resources_matches_lopdf_across_repository_fixtures() {
+        let mut checked_pages = 0usize;
+        for path in crate::pdf_source::repository_fixture_pdfs() {
+            let Ok(doc) = Document::load(&path) else {
+                continue;
+            };
+            for page_id in doc.get_pages().into_values() {
+                let expected = doc.get_page_resources(page_id);
+                let actual = collect_page_resources(&doc, page_id);
+                assert_eq!(
+                    actual.as_ref().ok(),
+                    expected.as_ref().ok(),
+                    "resource mismatch on {} page {:?}",
+                    path.display(),
+                    page_id
+                );
+                assert_eq!(
+                    actual.is_err(),
+                    expected.is_err(),
+                    "error mismatch on {} page {:?}",
+                    path.display(),
+                    page_id
+                );
+                checked_pages += 1;
+            }
+        }
+        assert!(checked_pages > 0);
+    }
+}

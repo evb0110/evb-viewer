@@ -209,7 +209,7 @@ fn collect_xobjects(
 }
 
 fn page_xobjects(document: &Document, page_id: ObjectId) -> Result<HashMap<Vec<u8>, PageXObject>> {
-    let (direct_resources, resource_ids) = document.get_page_resources(page_id)?;
+    let (direct_resources, resource_ids) = crate::collect_page_resources(document, page_id)?;
     let mut xobjects = HashMap::new();
     // Inherited resources are the fallback; a nearer page resource with the
     // same name overrides them.

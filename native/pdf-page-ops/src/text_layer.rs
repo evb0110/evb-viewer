@@ -226,7 +226,7 @@ pub(crate) fn page_fonts(
     if let Ok(resources) = page_resources(document, page_id) {
         collect_fonts_from_resources(document, &resources, &mut fonts);
     }
-    let (direct_resources, inherited_resource_ids) = document.get_page_resources(page_id)?;
+    let (direct_resources, inherited_resource_ids) = collect_page_resources(document, page_id)?;
     // A nearer resource dictionary shadows the inherited one with the same name.
     for resource_id in inherited_resource_ids.into_iter().rev() {
         if let Ok(resources) = document.get_dictionary(resource_id) {
@@ -241,7 +241,7 @@ pub(crate) fn page_fonts(
 
 /// The page's effective /XObject resource dictionary, nearest first.
 pub(crate) fn page_xobjects(document: &Document, page_id: ObjectId) -> Result<Option<Dictionary>> {
-    let (direct, inherited) = document.get_page_resources(page_id)?;
+    let (direct, inherited) = collect_page_resources(document, page_id)?;
     let candidates = direct.into_iter().chain(
         inherited
             .into_iter()

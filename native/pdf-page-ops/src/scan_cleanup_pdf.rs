@@ -1486,8 +1486,7 @@ fn page_raster_inventory_read<'d>(
     read_stream: impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<Cow<'d, Stream>>,
     stream_length_of: impl Fn(Option<ObjectId>, &Stream) -> Option<u64>,
 ) -> Result<RasterInventory> {
-    let (direct_resources, resource_ids) = document
-        .get_page_resources(page_id)
+    let (direct_resources, resource_ids) = crate::collect_page_resources(document, page_id)
         .map_err(|error| reclassify_domain_error(error.into(), NativeErrorCode::CorruptXref))?;
     // Inherited resources are the fallback; nearer page resources override them.
     let inherited = resource_ids
@@ -2615,8 +2614,7 @@ fn scan_paint_program_read<'d>(
     if catalog_has_non_device_output_intent(document) {
         return Ok(Err("document has output intents"));
     }
-    let (direct_resources, resource_ids) = document
-        .get_page_resources(page_id)
+    let (direct_resources, resource_ids) = crate::collect_page_resources(document, page_id)
         .map_err(|error| reclassify_domain_error(error.into(), NativeErrorCode::CorruptXref))?;
     let inherited = resource_ids
         .into_iter()
