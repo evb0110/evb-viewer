@@ -35,7 +35,7 @@ use std::{
     fmt::Display,
     num::NonZeroU32,
     ptr::NonNull,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::Arc,
 };
 
@@ -601,6 +601,31 @@ where
         .map_err(handle_connection_error)
         .and_then(|response| response.reply().map_err(|reply_error| anyhow!(reply_error)))
         .with_context(failure_context)
+}
+
+thread_local! {
+    static URGENT_X11_WINDOWS: RefCell<Vec<(xproto::Window, Weak<XCBConnection>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+fn track_x11_urgency(x_window: xproto::Window, xcb: &Rc<XCBConnection>) {
+    URGENT_X11_WINDOWS.with_borrow_mut(|windows| {
+        windows.retain(|(id, conn)| *id != x_window && conn.strong_count() > 0);
+        windows.push((x_window, Rc::downgrade(xcb)));
+    });
+}
+
+fn untrack_x11_urgency(x_window: xproto::Window) {
+    URGENT_X11_WINDOWS.with_borrow_mut(|windows| windows.retain(|(id, _)| *id != x_window));
+}
+
+pub(crate) fn cancel_x11_attention() {
+    let windows = URGENT_X11_WINDOWS.with_borrow_mut(std::mem::take);
+    for (x_window, weak_xcb) in windows {
+        if let Some(xcb) = weak_xcb.upgrade() {
+            set_wm_hints_urgency(&xcb, x_window, false);
+        }
+    }
 }
 
 /// Sets or clears the ICCCM WM_HINTS urgency flag, preserving the other hints.
@@ -1429,6 +1454,7 @@ impl X11WindowStatePtr {
         // the client, and focus is the conventional means for the user to zero it.
         if state.active && !was_active {
             set_wm_hints_urgency(&self.xcb, self.x_window, false);
+            untrack_x11_urgency(self.x_window);
         }
 
         // Maximized changes without a geometry change get no ConfigureNotify, so report them as a move.
@@ -1456,6 +1482,7 @@ impl X11WindowStatePtr {
     }
 
     pub fn close(&self) {
+        untrack_x11_urgency(self.x_window);
         let state = self.state.borrow();
         let client = state.client.clone();
         let children = state.children.clone();
@@ -1952,6 +1979,7 @@ impl PlatformWindow for X11Window {
         }
 
         set_wm_hints_urgency(&self.0.xcb, self.0.x_window, true);
+        track_x11_urgency(self.0.x_window, &self.0.xcb);
     }
 
     fn is_active(&self) -> bool {

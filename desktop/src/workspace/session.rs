@@ -17,7 +17,7 @@ pub use history::{
 };
 
 use super::{
-    about,
+    about, attention,
     checkpoint::{self, Checkpoints, Claim, Stored, TabState},
     close::{self, Changes, Confirmations, Decision, Scope},
     document::{self, SharedDocument},
@@ -2234,6 +2234,7 @@ fn start_quit(allow_unpreserved: bool, cx: &mut App) {
         if allow_unpreserved {
             quitting.allow_unpreserved = true;
         }
+        cx.defer(re_present_quit);
         return;
     }
     // A prompt can wait for the reader while the system ends the session.
@@ -2343,7 +2344,34 @@ pub fn extracted_from(job: &close::Job, cx: &App) -> Option<String> {
 pub fn confirm_quit(changes: &Changes, cx: &mut App) {
     if let Some(quitting) = &mut cx.global_mut::<Session>().quitting {
         quitting.answers.record(changes);
+        attention::cancel(cx);
         cx.defer(continue_quit);
+    }
+}
+
+/// Brings an already-waiting quit question (or windowless quit attention) back
+/// to the front when the reader asks to quit again.
+pub(super) fn re_present_quit(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    let windowless = match &cx.global::<Session>().quitting {
+        Some(quitting) if !quitting.ended && !quitting.preserving => quitting.windowless,
+        _ => return,
+    };
+    if windowless {
+        attention::present_windowless(cx);
+        return;
+    }
+    for handle in workspaces(cx) {
+        if matches!(
+            handle.update(cx, |workspace, window, cx| {
+                workspace.present_close_question(Scope::Quit, window, cx)
+            }),
+            Ok(true)
+        ) {
+            return;
+        }
     }
 }
 
@@ -2360,7 +2388,7 @@ fn continue_quit(cx: &mut App) {
         let decision = handle.update(cx, |workspace, window, cx| {
             let decision = workspace.prepare_close(Scope::Quit, &quitting.answers, window, cx);
             if decision == Decision::Prompted {
-                window.activate_window();
+                workspace.present_close_prompt(window, cx);
             }
             decision
         });
@@ -2370,7 +2398,14 @@ fn continue_quit(cx: &mut App) {
                 cx.global_mut::<Session>().quitting = Some(quitting);
                 return;
             }
-            Ok(Decision::Blocked) | Err(_) => {
+            Ok(Decision::Blocked) => {
+                quit_stopped(cx);
+                let _ = handle.update(cx, |workspace, window, cx| {
+                    workspace.present_blocked_close(Scope::Quit, window, cx);
+                });
+                return;
+            }
+            Err(_) => {
                 quit_stopped(cx);
                 return;
             }
@@ -2381,6 +2416,7 @@ fn continue_quit(cx: &mut App) {
             let waited = std::mem::replace(&mut quitting.windowless, true);
             let attempt = quitting.attempt;
             cx.global_mut::<Session>().quitting = Some(quitting);
+            attention::present_windowless(cx);
             if !waited {
                 limit_extractions(attempt, cx);
             }
@@ -2438,6 +2474,7 @@ fn continue_quit(cx: &mut App) {
         quitting.windowless = false;
         quitting.ended = true;
         cx.global_mut::<Session>().quitting = Some(quitting);
+        attention::cancel(cx);
         close_about_window(cx);
         crate::application::shutdown::quit(cx);
         return;
@@ -2512,7 +2549,7 @@ fn settle_quit_preservation(
         let decision = handle.update(cx, |workspace, window, cx| {
             let decision = workspace.prepare_close(Scope::Quit, &quitting.answers, window, cx);
             if decision == Decision::Prompted {
-                window.activate_window();
+                workspace.present_close_prompt(window, cx);
             }
             decision
         });
@@ -2524,7 +2561,14 @@ fn settle_quit_preservation(
                 end_called_off(cx);
                 return QuitPreserve::Reconfirm;
             }
-            Ok(Decision::Blocked) | Err(_) => {
+            Ok(Decision::Blocked) => {
+                quit_stopped(cx);
+                let _ = handle.update(cx, |workspace, window, cx| {
+                    workspace.present_blocked_close(Scope::Quit, window, cx);
+                });
+                return QuitPreserve::Reconfirm;
+            }
+            Err(_) => {
                 quit_stopped(cx);
                 return QuitPreserve::Reconfirm;
             }
@@ -2594,7 +2638,7 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
     };
     if let Some(handle) = front(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
-            window.activate_window();
+            attention::present(window, cx);
             workspace.toasts().update(cx, |host, cx| {
                 host.push(
                     crate::ui::ToastItem::error(
@@ -2604,6 +2648,7 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
                         Option::<String>::None,
                     )
                     .lifetime(crate::ui::ToastLifetime::Persistent)
+                    .on_dismiss(|_, cx| attention::cancel(cx))
                     .action(crate::ui::ToastAction::new(
                         "quit-anyway",
                         quit_label,
@@ -2615,6 +2660,7 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
                                     });
                                 });
                             }
+                            attention::cancel(cx);
                             quit_anyway(cx);
                         },
                     )),
@@ -2622,6 +2668,8 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
                 );
             });
         });
+    } else {
+        attention::present_windowless(cx);
     }
 }
 
@@ -2636,6 +2684,7 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
         return;
     }
     let answers = std::mem::take(&mut quitting.answers);
+    attention::cancel(cx);
     cx.global_mut::<Session>().pending_scan_failures.clear();
     stop_extractions(cx);
     close_about_window(cx);
@@ -2652,6 +2701,7 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
 }
 
 fn quit_stopped(cx: &mut App) {
+    attention::cancel(cx);
     crate::application::shutdown::quit_cancelled();
     end_called_off(cx);
 }
@@ -2691,6 +2741,7 @@ pub fn begin_update_restart(on_ready: impl FnOnce(bool, &mut App) + 'static, cx:
 pub fn confirm_update_restart(changes: &Changes, cx: &mut App) {
     if let Some(restarting) = &mut cx.global_mut::<Session>().restarting {
         restarting.answers.record(changes);
+        attention::cancel(cx);
         cx.defer(continue_update_restart);
     }
 }
@@ -2841,7 +2892,7 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
             let decision =
                 workspace.prepare_close(Scope::UpdateRestart, &restarting.answers, window, cx);
             if decision == Decision::Prompted {
-                window.activate_window();
+                workspace.present_close_prompt(window, cx);
             }
             decision
         });
@@ -2879,6 +2930,7 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
 /// event interrupted the install). Dismisses any open update-restart prompt
 /// and leaves every document's unsaved edits untouched.
 pub fn cancel_update_restart(cx: &mut App) {
+    attention::cancel(cx);
     if cx.global_mut::<Session>().restarting.take().is_none() {
         return;
     }
@@ -2894,6 +2946,7 @@ pub fn cancel_update_restart(cx: &mut App) {
 /// (used after a recheck failure or refusal once the updater has left
 /// `Preserving`).
 pub fn clear_update_restart(cx: &mut App) {
+    attention::cancel(cx);
     if !cx.has_global::<Session>() || cx.global_mut::<Session>().restarting.take().is_none() {
         return;
     }
@@ -2904,10 +2957,24 @@ pub fn clear_update_restart(cx: &mut App) {
     }
 }
 
+/// Brings the front window (or requests windowless attention) when an update
+/// restart is held so the reader sees why the restart did not happen.
+pub(crate) fn present_restart_held(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    if let Some(handle) = front(cx) {
+        let _ = handle.update(cx, |_, window, cx| attention::present(window, cx));
+    } else {
+        attention::present_windowless(cx);
+    }
+}
+
 /// Runs once `Event::Exit` commits the update restart: retires any documents
 /// the user explicitly chose Don't Save on and updates the window checkpoints
 /// before `shutdown::relaunch` flushes and exits.
 pub fn finish_update_restart(cx: &mut App) {
+    attention::cancel(cx);
     if !cx.has_global::<Session>() {
         return;
     }

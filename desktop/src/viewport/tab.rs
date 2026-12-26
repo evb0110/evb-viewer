@@ -728,7 +728,7 @@ impl Viewer {
 
     /// What takes the keyboard when this tab is shown.
     pub fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
-        self.password_focus(cx)
+        self.dialog_focus(cx)
             .or_else(|| self.editor.draft_focus(cx))
             .unwrap_or_else(|| self.focus.clone())
     }
