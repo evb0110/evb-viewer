@@ -376,7 +376,7 @@ impl LineStrokeBudget {
         })
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     fn local_budget_at(&self, center_x: f64, center_y: f64) -> Option<LocalStrokeBudget> {
         let mut scratch = Vec::new();
         self.local_budget_at_with_scratch(center_x, center_y, &mut scratch)
@@ -4035,7 +4035,7 @@ fn tile_paper_deviation(image: &GrayImage) -> f64 {
 }
 
 #[inline]
-fn accumulate_histogram_u32_4way(
+pub(crate) fn accumulate_histogram_u32_4way(
     slice: &[u8],
     h0: &mut [u32; 256],
     h1: &mut [u32; 256],
