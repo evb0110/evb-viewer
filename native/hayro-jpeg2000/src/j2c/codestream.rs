@@ -10,11 +10,9 @@ use crate::reader::BitReader;
 const MAX_LAYER_COUNT: u8 = 32;
 const MAX_RESOLUTION_COUNT: u8 = 32;
 const MAX_PRECINCT_EXPONENT: u8 = 31;
-// ISO/IEC 15444-1 SOT `Isot` is a 16-bit tile index (at most 65,535 tiles).
+// ISO/IEC 15444-1 Table A.5 defines the SOT tile index `Isot` as a 16-bit integer
+// (0..=65534), so a valid codestream has at most 65,535 tiles.
 const MAX_TILES: u32 = 65_535;
-const MAX_TILE_COMPONENTS: usize = 262_144;
-pub(crate) const MAX_DECODED_PIXELS: usize = 80_000_000;
-const MAX_DECODED_SAMPLES: usize = 160_000_000;
 
 #[derive(Debug)]
 pub(crate) struct Header {
@@ -50,9 +48,22 @@ pub(crate) fn read_header<'a>(
     let mut qcd = None;
 
     let num_components = size_data.component_sizes.len() as u16;
-    let mut cod_components = vec![None; num_components as usize];
-    let mut qcd_components = vec![None; num_components as usize];
-    let mut roi_shifts = vec![0; num_components as usize];
+    let num_components_usize = num_components as usize;
+    let mut cod_components = Vec::new();
+    cod_components
+        .try_reserve_exact(num_components_usize)
+        .map_err(|_| ValidationError::ImageTooLarge)?;
+    cod_components.resize(num_components_usize, None);
+    let mut qcd_components = Vec::new();
+    qcd_components
+        .try_reserve_exact(num_components_usize)
+        .map_err(|_| ValidationError::ImageTooLarge)?;
+    qcd_components.resize(num_components_usize, None);
+    let mut roi_shifts = Vec::new();
+    roi_shifts
+        .try_reserve_exact(num_components_usize)
+        .map_err(|_| ValidationError::ImageTooLarge)?;
+    roi_shifts.resize(num_components_usize, 0);
     let mut ppm_markers = vec![];
     let mut progression_changes = vec![];
 
@@ -189,26 +200,6 @@ pub(crate) fn read_header<'a>(
 }
 
 fn validate(header: &Header) -> Result<()> {
-    let tile_count = header.size_data.num_tiles()? as usize;
-    let num_components = header.component_infos.len();
-    if tile_count
-        .checked_mul(num_components)
-        .is_none_or(|n| n > MAX_TILE_COMPONENTS)
-    {
-        bail!(ValidationError::ImageTooLarge);
-    }
-
-    let pixels = (header.size_data.image_width() as usize)
-        .checked_mul(header.size_data.image_height() as usize)
-        .filter(|&p| p <= MAX_DECODED_PIXELS)
-        .ok_or(ValidationError::ImageTooLarge)?;
-    if pixels
-        .checked_mul(num_components)
-        .is_none_or(|s| s > MAX_DECODED_SAMPLES)
-    {
-        bail!(ValidationError::ImageTooLarge);
-    }
-
     for info in &header.component_infos {
         let max_resolution_idx = info.coding_style.parameters.num_resolution_levels - 1;
         let quantization_style = info.quantization_info.quantization_style;
@@ -606,7 +597,8 @@ fn size_marker_inner(reader: &mut BitReader<'_>) -> Option<SizeData> {
         return None;
     }
 
-    let mut components = Vec::with_capacity(csiz as usize);
+    let mut components = Vec::new();
+    components.try_reserve_exact(csiz as usize).ok()?;
     for _ in 0..csiz {
         let ssiz = reader.read_byte()?;
         let x_rsiz = reader.read_byte()?;

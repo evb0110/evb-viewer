@@ -6,7 +6,7 @@ use super::codestream::WaveletTransform;
 use super::decode::{DecompositionStorage, TileDecodeContext};
 use super::rect::IntRect;
 use crate::cancel::Cancel;
-use crate::error::Result;
+use crate::error::{Result, ValidationError};
 use crate::j2c::Header;
 use crate::math::{self, Level, SIMD_WIDTH, Simd, dispatch, f32x8};
 
@@ -53,10 +53,13 @@ pub(crate) fn apply(
     );
 
     if decompositions.is_empty() {
+        let ll_coeffs = &storage.coefficients[ll_sub_band.coefficients.clone()];
         output.coefficients.clear();
         output
             .coefficients
-            .extend_from_slice(&storage.coefficients[ll_sub_band.coefficients.clone()]);
+            .try_reserve_exact(ll_coeffs.len())
+            .map_err(|_| ValidationError::ImageTooLarge)?;
+        output.coefficients.extend_from_slice(ll_coeffs);
 
         output.rect = ll_sub_band.rect;
 
@@ -67,7 +70,9 @@ pub(crate) fn apply(
     let mut max_scratch_len = 0_usize;
     let mut target_scratch = decompositions.len().is_multiple_of(2);
     for decomposition in decompositions {
-        let area = decomposition.rect.width() as usize * decomposition.rect.height() as usize;
+        let area = (decomposition.rect.width() as usize)
+            .checked_mul(decomposition.rect.height() as usize)
+            .ok_or(ValidationError::ImageTooLarge)?;
         if target_scratch {
             max_scratch_len = max_scratch_len.max(area);
         } else {
@@ -80,8 +85,12 @@ pub(crate) fn apply(
         if buf.len() < needed {
             cancel.check()?;
             if buf.capacity() < needed {
-                // Request pre-zeroed memory from the OS (calloc) to avoid eager user-space memset.
-                *buf = vec![0.0; needed];
+                let mut fresh = Vec::new();
+                fresh
+                    .try_reserve_exact(needed)
+                    .map_err(|_| ValidationError::ImageTooLarge)?;
+                fresh.resize(needed, 0.0);
+                *buf = fresh;
             } else {
                 cancel.resize(buf, needed)?;
             }

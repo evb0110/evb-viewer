@@ -129,5 +129,6 @@ pub(crate) fn parse<'a>(data: &'a [u8], mut settings: DecodeSettings) -> Result<
         settings,
         color_space,
         has_alpha,
+        max_pixels: None,
     })
 }

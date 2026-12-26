@@ -42,6 +42,8 @@ pub(crate) fn decode_raw<'a>(
         bail!(TileError::Invalid);
     }
 
+    validate_stream_precincts(data.len(), &tiles, header, decode_component_mask)?;
+
     let single_tile = tiles.len() == 1;
     ctx.reset(
         header,
@@ -112,6 +114,59 @@ pub(crate) fn decode_raw<'a>(
     Ok(None)
 }
 
+/// Verifies that the codestream contains enough packet bytes for the decoded
+/// resolution levels before full-frame sample buffers are reserved.
+///
+/// ISO/IEC 15444-1 Annex B.10.1 byte-aligns every packet header, so even a
+/// completely blank (all-zero) precinct still consumes at least 1 byte (`0x00`)
+/// in layer 0. No valid (untruncated) codestream can have fewer tile-part + PPM
+/// bytes than its decoded layer-0 precinct count, so this stops headers that
+/// promise vastly more than the stream can hold even under Linux overcommit
+/// without rejecting any healthy image (including blank areas that compress to
+/// almost nothing).
+fn validate_stream_precincts(
+    codestream_len: usize,
+    tiles: &[Tile<'_>],
+    header: &Header,
+    decode_component_mask: Option<&[bool]>,
+) -> Result<()> {
+    let mut raw_available: usize = header.ppm_packets.iter().map(Vec::len).sum();
+    for tile in tiles {
+        for tp in &tile.tile_parts {
+            raw_available = raw_available.saturating_add(tp.packet_bytes());
+        }
+    }
+    let available_bytes = raw_available.min(codestream_len) as u64;
+
+    let mut required_precincts = 0_u64;
+    for tile in tiles {
+        for (idx, component_tile) in tile.component_tiles().enumerate() {
+            if let Some(mask) = decode_component_mask
+                && !mask[idx]
+            {
+                continue;
+            }
+            let decoded_resolutions = component_tile
+                .component_info
+                .num_resolution_levels()
+                .checked_sub(header.skipped_resolution_levels)
+                .filter(|r| *r > 0)
+                .ok_or(ValidationError::InvalidComponentMetadata)?;
+            for resolution in 0..decoded_resolutions {
+                let res_tile = ResolutionTile::new(component_tile, resolution);
+                required_precincts = required_precincts
+                    .checked_add(res_tile.num_precincts())
+                    .ok_or(ValidationError::ImageTooLarge)?;
+                if required_precincts > available_bytes {
+                    bail!(ValidationError::ImageTooLarge);
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// A decoder context for decoding JPEG2000 images.
 #[derive(Default)]
 pub struct DecoderContext<'a> {
@@ -134,6 +189,11 @@ impl DecoderContext<'_> {
 
         let num_comps = initial_tile.component_infos.len();
         self.channel_data.truncate(num_comps);
+        if num_comps > self.channel_data.len() {
+            self.channel_data
+                .try_reserve(num_comps - self.channel_data.len())
+                .map_err(|_| ValidationError::ImageTooLarge)?;
+        }
         let image_w = header.size_data.image_width();
         let image_h = header.size_data.image_height();
         let sample_count = (image_w as usize)
@@ -166,11 +226,11 @@ impl DecoderContext<'_> {
             if let Some(existing) = self.channel_data.get_mut(idx) {
                 existing.bit_depth = info.size_info.precision;
                 if !will_swap {
-                    existing.container.reset_zeros(target_len);
+                    existing.container.try_reset_zeros(target_len)?;
                 }
             } else {
                 self.channel_data.push(ComponentData {
-                    container: SimdBuffer::zeros(target_len),
+                    container: SimdBuffer::try_zeros(target_len)?,
                     bit_depth: info.size_info.precision,
                 });
             }
@@ -707,10 +767,10 @@ fn store<'a>(
             && idwt_output.rect.height() == image_height
             && idwt_output.coefficients.len() == image_width as usize * image_height as usize
         {
-            channel_data.container.swap_from_vec(
+            channel_data.container.try_swap_from_vec(
                 &mut idwt_output.coefficients,
                 image_width as usize * image_height as usize,
-            );
+            )?;
             return Ok(());
         }
 
@@ -968,15 +1028,15 @@ mod tests {
             let make_comps = || {
                 vec![
                     ComponentData {
-                        container: SimdBuffer::new(p0.clone()),
+                        container: SimdBuffer::try_new(p0.clone()).unwrap(),
                         bit_depth: 8,
                     },
                     ComponentData {
-                        container: SimdBuffer::new(p1.clone()),
+                        container: SimdBuffer::try_new(p1.clone()).unwrap(),
                         bit_depth: 8,
                     },
                     ComponentData {
-                        container: SimdBuffer::new(p2.clone()),
+                        container: SimdBuffer::try_new(p2.clone()).unwrap(),
                         bit_depth: 8,
                     },
                 ]

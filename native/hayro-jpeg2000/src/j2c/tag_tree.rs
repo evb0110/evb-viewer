@@ -1,5 +1,6 @@
 use alloc::vec::Vec;
 
+use crate::error::{Result, ValidationError};
 use crate::reader::BitReader;
 
 #[derive(Debug, PartialEq, Eq, Clone, Default)]
@@ -157,21 +158,41 @@ pub(crate) struct TagTree {
 }
 
 impl TagTree {
-    pub(crate) fn new(width: u32, height: u32, nodes: &mut Vec<TagNode>) -> Self {
-        let level = u32::max(
-            width.next_power_of_two().ilog2(),
-            height.next_power_of_two().ilog2(),
-        );
+    pub(crate) fn try_new(width: u32, height: u32, nodes: &mut Vec<TagNode>) -> Result<Self> {
+        let width_pow2 = width
+            .checked_next_power_of_two()
+            .ok_or(ValidationError::ImageTooLarge)?;
+        let height_pow2 = height
+            .checked_next_power_of_two()
+            .ok_or(ValidationError::ImageTooLarge)?;
+        let level = u32::max(width_pow2.ilog2(), height_pow2.ilog2());
+
+        let mut total_nodes = 1_usize;
+        if width > 0 && height > 0 {
+            let mut w = width as usize;
+            let mut h = height as usize;
+            for _ in 0..level {
+                let level_nodes = w.checked_mul(h).ok_or(ValidationError::ImageTooLarge)?;
+                total_nodes = total_nodes
+                    .checked_add(level_nodes)
+                    .ok_or(ValidationError::ImageTooLarge)?;
+                w = w.div_ceil(2);
+                h = h.div_ceil(2);
+            }
+        }
+        nodes
+            .try_reserve(total_nodes)
+            .map_err(|_| ValidationError::ImageTooLarge)?;
 
         let node = TagNode::build(width, height, level as u16, nodes);
         let idx = nodes.len();
         nodes.push(node);
 
-        Self {
+        Ok(Self {
             root: idx,
             width,
             height,
-        }
+        })
     }
 
     pub(crate) fn read(

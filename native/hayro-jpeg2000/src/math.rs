@@ -1,3 +1,4 @@
+#[cfg(test)]
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -1703,52 +1704,71 @@ pub(crate) struct SimdBuffer<const N: usize> {
 }
 
 impl<const N: usize> SimdBuffer<N> {
-    pub(crate) fn new(mut data: Vec<f32>) -> Self {
+    pub(crate) fn try_new(mut data: Vec<f32>) -> crate::error::Result<Self> {
         let original_len = data.len();
-        let padded_len = Self::padded_len(original_len);
+        let padded_len = Self::checked_padded_len(original_len)?;
         if padded_len > original_len {
+            data.try_reserve(padded_len - original_len)
+                .map_err(|_| crate::error::ValidationError::ImageTooLarge)?;
             data.resize(padded_len, 0.0);
         }
-        Self { data, original_len }
+        Ok(Self { data, original_len })
     }
 
-    pub(crate) fn zeros(original_len: usize) -> Self {
-        let padded_len = Self::padded_len(original_len);
-        let data = vec![0.0; padded_len];
-        Self { data, original_len }
+    pub(crate) fn try_zeros(original_len: usize) -> crate::error::Result<Self> {
+        let padded_len = Self::checked_padded_len(original_len)?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(padded_len)
+            .map_err(|_| crate::error::ValidationError::ImageTooLarge)?;
+        data.resize(padded_len, 0.0);
+        Ok(Self { data, original_len })
     }
 
     pub(crate) fn truncated(&self) -> &[f32] {
         &self.data[..self.original_len]
     }
 
-    pub(crate) fn reset_zeros(&mut self, original_len: usize) {
-        let padded_len = Self::padded_len(original_len);
+    pub(crate) fn try_reset_zeros(&mut self, original_len: usize) -> crate::error::Result<()> {
+        let padded_len = Self::checked_padded_len(original_len)?;
         if self.data.capacity() < padded_len {
-            // Fresh zeroed allocation via OS calloc when growing beyond existing capacity.
-            self.data = vec![0.0; padded_len];
+            let mut fresh = Vec::new();
+            fresh
+                .try_reserve_exact(padded_len)
+                .map_err(|_| crate::error::ValidationError::ImageTooLarge)?;
+            fresh.resize(padded_len, 0.0);
+            self.data = fresh;
         } else {
             self.data.clear();
             self.data.resize(padded_len, 0.0);
         }
         self.original_len = original_len;
+        Ok(())
     }
 
-    pub(crate) fn swap_from_vec(&mut self, src: &mut Vec<f32>, original_len: usize) {
-        let padded_len = Self::padded_len(original_len);
+    pub(crate) fn try_swap_from_vec(
+        &mut self,
+        src: &mut Vec<f32>,
+        original_len: usize,
+    ) -> crate::error::Result<()> {
+        let padded_len = Self::checked_padded_len(original_len)?;
         if src.len() < padded_len {
+            src.try_reserve(padded_len - src.len())
+                .map_err(|_| crate::error::ValidationError::ImageTooLarge)?;
             src.resize(padded_len, 0.0);
         } else {
             src.truncate(padded_len);
         }
         core::mem::swap(&mut self.data, src);
         self.original_len = original_len;
+        Ok(())
     }
 
-    fn padded_len(original_len: usize) -> usize {
+    fn checked_padded_len(original_len: usize) -> crate::error::Result<usize> {
         let remainder = original_len % N;
         let padding = N - remainder;
-        original_len + padding
+        original_len
+            .checked_add(padding)
+            .ok_or_else(|| crate::error::ValidationError::ImageTooLarge.into())
     }
 }
 
@@ -1946,9 +1966,9 @@ mod tests {
                 }
 
                 // Reference: unfused f32x8 MCT over padded SimdBuffers, then scalar poppler pack.
-                let mut b0 = SimdBuffer::<8>::new(s0.clone());
-                let mut b1 = SimdBuffer::<8>::new(s1.clone());
-                let mut b2 = SimdBuffer::<8>::new(s2.clone());
+                let mut b0 = SimdBuffer::<8>::try_new(s0.clone()).unwrap();
+                let mut b1 = SimdBuffer::<8>::try_new(s1.clone()).unwrap();
+                let mut b2 = SimdBuffer::<8>::try_new(s2.clone()).unwrap();
                 dispatch!(Level::new(), simd => {
                     for ((y0, y1), y2) in b0
                         .as_chunks_mut::<8>()

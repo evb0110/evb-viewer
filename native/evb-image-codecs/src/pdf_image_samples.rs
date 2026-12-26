@@ -180,7 +180,8 @@ pub fn decode_jpx(
     }
     admit(width, height, components, max_pixels)?;
     let image = Image::new(bytes, &DecodeSettings::default())
-        .map_err(|error| format!("JPEG 2000 image is not decodable: {error}"))?;
+        .map_err(|error| format!("JPEG 2000 image is not decodable: {error}"))?
+        .with_max_pixels(max_pixels);
     let Some(data) = image
         .decode_poppler_8bit(width, height, components)
         .map_err(|error| match error {

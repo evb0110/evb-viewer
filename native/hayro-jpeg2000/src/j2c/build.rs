@@ -1,15 +1,13 @@
-use super::codestream::MAX_DECODED_PIXELS;
 use super::decode::{DecompositionStorage, TileDecompositions};
 use super::rect::IntRect;
 use super::tag_tree::TagTree;
 use super::tile::{ResolutionTile, Tile};
 use crate::cancel::Cancel;
-use crate::error::{DecodingError, Result, ValidationError, bail};
+use crate::error::{DecodingError, Result, ValidationError};
 use alloc::vec;
+use alloc::vec::Vec;
 use core::iter;
 use core::ops::Range;
-
-const MAX_PRECINCTS_PER_SUBBAND: u64 = 1_000_000;
 
 pub(crate) fn build(
     tile: &Tile<'_>,
@@ -43,13 +41,14 @@ fn build_decompositions(
         );
     }
     let max_coefficients = component_samples.iter().copied().max().unwrap_or(0);
-    if max_coefficients > MAX_DECODED_PIXELS {
-        bail!(ValidationError::ImageTooLarge);
-    }
 
     if storage.coefficients.is_empty() {
-        // Fast path that requests pre-zeroed memory from the OS where available.
-        storage.coefficients = vec![0.0; max_coefficients];
+        let mut coeffs = Vec::new();
+        coeffs
+            .try_reserve_exact(max_coefficients)
+            .map_err(|_| ValidationError::ImageTooLarge)?;
+        coeffs.resize(max_coefficients, 0.0);
+        storage.coefficients = coeffs;
         storage.coefficients_dirty = false;
     } else {
         cancel.resize(&mut storage.coefficients, max_coefficients)?;
@@ -128,9 +127,12 @@ fn build_precincts(
     storage: &mut DecompositionStorage<'_>,
     cancel: Cancel<'_>,
 ) -> Result<Range<usize>> {
-    if resolution_tile.num_precincts() > MAX_PRECINCTS_PER_SUBBAND {
-        bail!(ValidationError::ImageTooLarge);
-    }
+    let num_precincts = usize::try_from(resolution_tile.num_precincts())
+        .map_err(|_| ValidationError::ImageTooLarge)?;
+    storage
+        .precincts
+        .try_reserve(num_precincts)
+        .map_err(|_| ValidationError::ImageTooLarge)?;
 
     let start = storage.precincts.len();
 
@@ -177,9 +179,9 @@ fn build_precincts(
         )?;
 
         let code_inclusion_tree =
-            TagTree::new(code_blocks_x, code_blocks_y, &mut storage.tag_tree_nodes);
+            TagTree::try_new(code_blocks_x, code_blocks_y, &mut storage.tag_tree_nodes)?;
         let zero_bitplane_tree =
-            TagTree::new(code_blocks_x, code_blocks_y, &mut storage.tag_tree_nodes);
+            TagTree::try_new(code_blocks_x, code_blocks_y, &mut storage.tag_tree_nodes)?;
 
         storage.precincts.push(Precinct {
             code_blocks: blocks,
@@ -209,6 +211,20 @@ fn build_code_blocks(
     let code_block_height = tile_instance.code_block_height();
 
     let start = storage.code_blocks.len();
+    let total_blocks = (code_blocks_x as usize)
+        .checked_mul(code_blocks_y as usize)
+        .ok_or(ValidationError::ImageTooLarge)?;
+    let total_layers = total_blocks
+        .checked_mul(tile.num_layers as usize)
+        .ok_or(ValidationError::ImageTooLarge)?;
+    storage
+        .code_blocks
+        .try_reserve(total_blocks)
+        .map_err(|_| ValidationError::ImageTooLarge)?;
+    storage
+        .layers
+        .try_reserve(total_layers)
+        .map_err(|_| ValidationError::ImageTooLarge)?;
 
     for y_idx in 0..code_blocks_y {
         cancel.check()?;

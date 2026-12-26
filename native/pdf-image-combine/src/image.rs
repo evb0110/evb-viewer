@@ -1219,7 +1219,7 @@ pub(crate) fn read_oriented_jpeg_page(
 fn read_jpx_page(bytes: Vec<u8>, max_pixels: u64, default_dpi: Option<u32>) -> Result<ImagePage> {
     let metadata = parse_jpx_metadata(&bytes)?;
     assert_pixel_limit(metadata.width, metadata.height, max_pixels)?;
-    validate_jpx_codestream(&bytes, metadata)?;
+    validate_jpx_codestream(&bytes, metadata, max_pixels)?;
     let dpi = default_dpi.unwrap_or(DEFAULT_DPI);
     Ok(ImagePage {
         width: metadata.width,

@@ -137,6 +137,7 @@ pub struct Image<'a> {
     pub(crate) settings: DecodeSettings,
     pub(crate) has_alpha: bool,
     pub(crate) color_space: ColorSpace,
+    pub(crate) max_pixels: Option<u64>,
 }
 
 impl<'a> Image<'a> {
@@ -190,11 +191,31 @@ impl<'a> Image<'a> {
         self.header.component_infos[0].size_info.precision
     }
 
+    /// Limit the decoded pixel count (`width * height` at the requested resolution)
+    /// that this image may allocate before decoding starts.
+    pub fn with_max_pixels(mut self, max_pixels: u64) -> Self {
+        self.max_pixels = Some(max_pixels);
+        self
+    }
+
+    fn check_pixel_budget(&self) -> Result<()> {
+        if let Some(limit) = self.max_pixels {
+            let pixels = u64::from(self.width())
+                .checked_mul(u64::from(self.height()))
+                .ok_or(ValidationError::ImageTooLarge)?;
+            if pixels > limit {
+                bail!(ValidationError::ImageTooLarge);
+            }
+        }
+        Ok(())
+    }
+
     /// Decode the image and return its decoded components.
     pub fn decode<'b>(
         &'a self,
         decoder_context: &'b mut DecoderContext<'a>,
     ) -> Result<DecodedImage<'b>> {
+        self.check_pixel_budget()?;
         let settings = &self.settings;
         let cancel = Cancel(settings.cancel.as_ref());
         j2c::decode(self.codestream, &self.header, decoder_context, cancel)?;
@@ -245,6 +266,7 @@ impl<'a> Image<'a> {
         expected_height: u32,
         expected_components: u8,
     ) -> Result<Option<Vec<u8>>> {
+        self.check_pixel_budget()?;
         let components = usize::from(expected_components);
         let num_comps = self.header.component_infos.len();
 
@@ -351,8 +373,16 @@ impl<'a> Image<'a> {
             can_fuse_mct,
         )?;
 
-        let n = expected_width as usize * expected_height as usize;
-        let mut out = vec![0_u8; n * components];
+        let n = (expected_width as usize)
+            .checked_mul(expected_height as usize)
+            .ok_or(ValidationError::ImageTooLarge)?;
+        let out_len = n
+            .checked_mul(components)
+            .ok_or(ValidationError::ImageTooLarge)?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(out_len)
+            .map_err(|_| ValidationError::ImageTooLarge)?;
+        out.resize(out_len, 0_u8);
 
         #[inline(always)]
         fn to_poppler_byte(v: f32, prec: u8, sgnd: bool, irreversible: bool) -> u8 {
@@ -584,8 +614,14 @@ impl DecodedImage<'_> {
     /// Return the decoded image as interleaved unsigned 8-bit sample data.
     pub fn data_u8(&self) -> core::result::Result<Vec<u8>, Cancelled> {
         let components = self.components();
-        let buffer_size = components[0].samples().len() * components.len();
-        let mut buf = vec![0; buffer_size];
+        let buffer_size = components[0]
+            .samples()
+            .len()
+            .checked_mul(components.len())
+            .ok_or(Cancelled)?;
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(buffer_size).map_err(|_| Cancelled)?;
+        buf.resize(buffer_size, 0);
         self.store_u8_into(&mut buf)?;
 
         Ok(buf)
@@ -847,8 +883,16 @@ fn resolve_palette_indices(
                     .get(column_idx)
                     .ok_or(ColorError::PaletteResolutionFailed)?;
 
-                let mut mapped =
-                    Vec::with_capacity(component.container.truncated().len() + SIMD_WIDTH);
+                let capacity = component
+                    .container
+                    .truncated()
+                    .len()
+                    .checked_add(SIMD_WIDTH)
+                    .ok_or(ValidationError::ImageTooLarge)?;
+                let mut mapped = Vec::new();
+                mapped
+                    .try_reserve_exact(capacity)
+                    .map_err(|_| ValidationError::ImageTooLarge)?;
 
                 for (i, &sample) in component.container.truncated().iter().enumerate() {
                     if i % CHUNK == 0 {
@@ -864,7 +908,7 @@ fn resolve_palette_indices(
                 }
 
                 resolved.push(ComponentData {
-                    container: math::SimdBuffer::new(mapped),
+                    container: math::SimdBuffer::try_new(mapped)?,
                     bit_depth: column_info.bit_depth,
                 });
             }
@@ -1205,7 +1249,16 @@ mod tests {
         }
     }
 
-    fn minimal_j2c(width: u32, height: u32, tile_w: u32, tile_h: u32, components: u16) -> Vec<u8> {
+    fn minimal_j2c_with_options(
+        width: u32,
+        height: u32,
+        tile_w: u32,
+        tile_h: u32,
+        components: u16,
+        decomp_levels: u8,
+        precinct_byte: Option<u8>,
+        packet_payload: &[u8],
+    ) -> Vec<u8> {
         let mut out = Vec::new();
         // SOC
         out.extend_from_slice(&[0xFF, 0x4F]);
@@ -1226,41 +1279,130 @@ mod tests {
         for _ in 0..components {
             out.extend_from_slice(&[7, 1, 1]); // 8-bit unsigned, 1x1 subsampling
         }
-        // COD (0 decomposition levels, 1 layer, 5-3 reversible)
+        // COD
+        let num_res = usize::from(decomp_levels) + 1;
+        let scod = if precinct_byte.is_some() { 1_u8 } else { 0_u8 };
+        let lcod = 12_u16
+            + if precinct_byte.is_some() {
+                num_res as u16
+            } else {
+                0
+            };
+        out.extend_from_slice(&[0xFF, 0x52]);
+        out.extend_from_slice(&lcod.to_be_bytes());
         out.extend_from_slice(&[
-            0xFF, 0x52, 0x00, 0x0C, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x04, 0x04, 0x00, 0x01,
+            scod,
+            0, // LRCP
+            0,
+            1, // 1 layer
+            0, // no MCT
+            decomp_levels,
+            4,
+            4,
+            0,
+            1, // 5-3 reversible
         ]);
-        // QCD (no quantization, 1 LL subband)
-        out.extend_from_slice(&[0xFF, 0x5C, 0x00, 0x04, 0x40, 0x40]);
-        // SOT + SOD + EOC
-        out.extend_from_slice(&[
-            0xFF, 0x90, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0E, 0x00, 0x01, 0xFF, 0x93,
-            0xFF, 0xD9,
-        ]);
+        if let Some(p) = precinct_byte {
+            for _ in 0..num_res {
+                out.push(p);
+            }
+        }
+        // QCD (no quantization: 1 LL + 3 * decomp_levels subbands)
+        let num_subbands = 1 + 3 * usize::from(decomp_levels);
+        let lqcd = 3_u16 + num_subbands as u16;
+        out.extend_from_slice(&[0xFF, 0x5C]);
+        out.extend_from_slice(&lqcd.to_be_bytes());
+        out.push(0x40);
+        for _ in 0..num_subbands {
+            out.push(0x40);
+        }
+        // SOT + SOD + packet payload + EOC
+        let psot = 14_u32 + packet_payload.len() as u32;
+        out.extend_from_slice(&[0xFF, 0x90, 0x00, 0x0A, 0x00, 0x00]);
+        out.extend_from_slice(&psot.to_be_bytes());
+        out.extend_from_slice(&[0x00, 0x01, 0xFF, 0x93]);
+        out.extend_from_slice(packet_payload);
+        out.extend_from_slice(&[0xFF, 0xD9]);
         out
     }
 
     #[test]
-    fn rejects_oversized_dimensions_samples_and_tile_counts_at_header_parse() {
-        let cases = [
-            // Oversized height and > 65535 tiles (128 x 8_388_736, tile 128 x 128)
-            minimal_j2c(128, 8_388_736, 128, 128, 1),
-            // Single tile exceeding pixel ceiling (10_000 x 10_000 = 100 MP)
-            minimal_j2c(10_000, 10_000, 10_000, 10_000, 1),
-            // Within pixel ceiling (64 MP) but 3 components exceed decoded sample ceiling (192M)
-            minimal_j2c(8_000, 8_000, 8_000, 8_000, 3),
-            // Small image with > 65535 tiles (exceeds ISO 15444-1 16-bit Isot tile index)
-            minimal_j2c(1, 65_536, 1, 1, 1),
-        ];
-        for (idx, codestream) in cases.iter().enumerate() {
-            let err = Image::new(codestream, &DecodeSettings::default())
+    fn accepts_healthy_large_scans_and_reduced_resolution_maps() {
+        // 8000 x 8000 x 3 RGB (192M samples) and A3 600 DPI 7016 x 9933 x 3 (209M samples)
+        // must pass header validation.
+        for (w, h) in [(8_000, 8_000), (7_016, 9_933)] {
+            let j2c = minimal_j2c_with_options(w, h, w, h, 3, 0, None, &[0, 0, 0]);
+            let img = Image::new(&j2c, &DecodeSettings::default())
+                .unwrap_or_else(|e| panic!("healthy {w}x{h} RGB rejected: {e}"));
+            assert_eq!((img.width(), img.height()), (w, h));
+        }
+
+        // A >80 MP map (12000 x 12000 = 144 MP) decoded at a reduced resolution level
+        // needs only 1500 x 1500 pixels and must pass both validation and decoding.
+        let empty_packets = vec![0_u8; 4 * 3]; // 4 resolutions * 3 components (1 precinct each)
+        let map_j2c =
+            minimal_j2c_with_options(12_000, 12_000, 12_000, 12_000, 3, 3, None, &empty_packets);
+        let settings = DecodeSettings {
+            target_resolution: Some((1_500, 1_500)),
+            ..DecodeSettings::default()
+        };
+        let img = Image::new(&map_j2c, &settings)
+            .expect("reduced-resolution >80 MP map must pass header validation")
+            .with_max_pixels(16_000_000);
+        assert_eq!((img.width(), img.height()), (1_500, 1_500));
+        let mut ctx = DecoderContext::default();
+        let decoded = img
+            .decode(&mut ctx)
+            .expect("reduced-resolution map should decode");
+        assert_eq!(decoded.components().len(), 3);
+        assert_eq!(decoded.components()[0].samples().len(), 1_500 * 1_500);
+    }
+
+    #[test]
+    fn rejects_invalid_tile_counts_unbacked_streams_and_caller_budget_excess() {
+        // 1) Exceeds ISO/IEC 15444-1 16-bit Isot limit (> 65,535 tiles), including the 81-byte case.
+        for codestream in [
+            minimal_j2c_with_options(128, 8_388_736, 128, 128, 1, 0, None, &[]),
+            minimal_j2c_with_options(1, 65_536, 1, 1, 1, 0, None, &[]),
+        ] {
+            let err = Image::new(&codestream, &DecodeSettings::default())
                 .err()
-                .unwrap_or_else(|| panic!("case {idx} should fail header validation"));
+                .expect("tile count > 65535 must fail header parse");
+            assert_eq!(err, DecodeError::Validation(ValidationError::ImageTooLarge));
+        }
+
+        // 2) Within 65,535 tiles, but the stream cannot physically hold the declared tiles
+        //    (65,535 tiles * 12B SOT > 16 remaining bytes) or precincts (257 precincts > 0 bytes,
+        //    or 1x1 precinct bomb on 4096x4096 > 1 byte).
+        let unbacked_cases = [
+            minimal_j2c_with_options(128, 8_388_480, 128, 128, 1, 0, None, &[]),
+            minimal_j2c_with_options(128, 8_388_736, 128, 8_388_736, 1, 0, None, &[]),
+            minimal_j2c_with_options(4_096, 4_096, 4_096, 4_096, 1, 0, Some(0x00), &[0]),
+        ];
+        for (idx, codestream) in unbacked_cases.iter().enumerate() {
+            let img = Image::new(codestream, &DecodeSettings::default())
+                .unwrap_or_else(|e| panic!("unbacked case {idx} should parse header first: {e}"));
+            let mut ctx = DecoderContext::default();
+            let err = img
+                .decode(&mut ctx)
+                .err()
+                .unwrap_or_else(|| panic!("unbacked case {idx} must fail before allocating"));
             assert_eq!(
                 err,
                 DecodeError::Validation(ValidationError::ImageTooLarge),
-                "case {idx} returned unexpected error"
+                "unbacked case {idx} returned unexpected error"
             );
         }
+
+        // 3) Caller budget rejects a valid header before allocating frame buffers.
+        let big_rgb = minimal_j2c_with_options(8_000, 8_000, 8_000, 8_000, 3, 0, None, &[0, 0, 0]);
+        let img = Image::new(&big_rgb, &DecodeSettings::default())
+            .unwrap()
+            .with_max_pixels(16_000_000);
+        let mut ctx = DecoderContext::default();
+        assert_eq!(
+            img.decode(&mut ctx).err(),
+            Some(DecodeError::Validation(ValidationError::ImageTooLarge))
+        );
     }
 }

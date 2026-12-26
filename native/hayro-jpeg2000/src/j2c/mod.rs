@@ -105,6 +105,7 @@ pub(crate) fn parse<'a>(
         settings: settings.clone(),
         color_space,
         has_alpha,
+        max_pixels: None,
     })
 }
 

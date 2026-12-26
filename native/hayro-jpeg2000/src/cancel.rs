@@ -1,4 +1,4 @@
-use crate::error::{Cancelled, Result};
+use crate::error::{Cancelled, Result, ValidationError};
 use crate::sync::Arc;
 use alloc::vec::Vec;
 
@@ -59,7 +59,8 @@ impl Cancel<'_> {
 
     pub(crate) fn resize(self, buf: &mut Vec<f32>, len: usize) -> Result<()> {
         buf.truncate(len);
-        buf.reserve(len - buf.len());
+        buf.try_reserve(len - buf.len())
+            .map_err(|_| ValidationError::ImageTooLarge)?;
 
         while buf.len() < len {
             self.check()?;

@@ -61,10 +61,25 @@ impl<'a> TilePart<'a> {
             TilePart::Separated(s) => &mut s.body,
         }
     }
+
+    pub(crate) fn packet_bytes(&self) -> usize {
+        match self {
+            TilePart::Merged(m) => m.data.tail().map_or(0, <[u8]>::len),
+            TilePart::Separated(s) => {
+                let header_bytes: usize = s
+                    .headers
+                    .iter()
+                    .map(|h| h.tail().map_or(0, <[u8]>::len))
+                    .sum();
+                let body_bytes = s.body.tail().map_or(0, <[u8]>::len);
+                header_bytes.saturating_add(body_bytes)
+            }
+        }
+    }
 }
 
 impl<'a> Tile<'a> {
-    fn new(idx: u32, header: &Header) -> Self {
+    fn try_new(idx: u32, header: &Header) -> Result<Self> {
         let rect = {
             let size_data = &header.size_data;
 
@@ -94,15 +109,21 @@ impl<'a> Tile<'a> {
             IntRect::from_ltrb(x0, y0, x1, y1)
         };
 
-        Tile {
+        let mut component_infos = Vec::new();
+        component_infos
+            .try_reserve_exact(header.component_infos.len())
+            .map_err(|_| ValidationError::ImageTooLarge)?;
+        component_infos.extend(header.component_infos.iter().cloned());
+
+        Ok(Tile {
             tile_parts: vec![],
             rect,
-            component_infos: header.component_infos.clone(),
+            component_infos,
             progression_order: header.global_coding_style.progression_order,
             progression_changes: vec![],
             mct: header.global_coding_style.mct,
             num_layers: header.global_coding_style.num_layers,
-        }
+        })
     }
 
     pub(crate) fn component_tiles(&self) -> impl Iterator<Item = ComponentTile<'_>> {
@@ -117,9 +138,24 @@ pub(crate) fn parse<'a>(
     main_header: &'a Header,
 ) -> Result<Vec<Tile<'a>>> {
     let tile_count = main_header.size_data.num_tiles()?;
-    let mut tiles = (0..tile_count)
-        .map(|idx| Tile::new(idx, main_header))
-        .collect::<Vec<_>>();
+    // ISO/IEC 15444-1 Annex A.4.2 requires at least one 12-byte SOT marker segment per tile,
+    // even for completely blank tiles, so no valid codestream can hold fewer than tile_count * 12
+    // remaining bytes.
+    let remaining = reader.tail().map_or(0, <[u8]>::len);
+    let min_tile_bytes = (tile_count as usize)
+        .checked_mul(12)
+        .ok_or(ValidationError::ImageTooLarge)?;
+    if remaining < min_tile_bytes {
+        bail!(ValidationError::ImageTooLarge);
+    }
+
+    let mut tiles = Vec::new();
+    tiles
+        .try_reserve_exact(tile_count as usize)
+        .map_err(|_| ValidationError::ImageTooLarge)?;
+    for idx in 0..tile_count {
+        tiles.push(Tile::try_new(idx, main_header)?);
+    }
 
     let mut tile_part_idx = 0;
 
@@ -789,7 +825,7 @@ mod tests {
             strict: false,
         };
 
-        let tile_0_0 = Tile::new(0, &header);
+        let tile_0_0 = Tile::try_new(0, &header).unwrap();
         let coords_0_0 = ComponentTile::new(&tile_0_0, &component_info_0).rect;
         assert_eq!(coords_0_0.x0, 152);
         assert_eq!(coords_0_0.y0, 234);
@@ -798,7 +834,7 @@ mod tests {
         assert_eq!(coords_0_0.width(), 244);
         assert_eq!(coords_0_0.height(), 63);
 
-        let tile_1_0 = Tile::new(1, &header);
+        let tile_1_0 = Tile::try_new(1, &header).unwrap();
         let coords_1_0 = ComponentTile::new(&tile_1_0, &component_info_0).rect;
         assert_eq!(coords_1_0.x0, 396);
         assert_eq!(coords_1_0.y0, 234);
@@ -807,7 +843,7 @@ mod tests {
         assert_eq!(coords_1_0.width(), 396);
         assert_eq!(coords_1_0.height(), 63);
 
-        let tile_0_1 = Tile::new(4, &header);
+        let tile_0_1 = Tile::try_new(4, &header).unwrap();
         let coords_0_1 = ComponentTile::new(&tile_0_1, &component_info_0).rect;
         assert_eq!(coords_0_1.x0, 152);
         assert_eq!(coords_0_1.y0, 297);
@@ -816,7 +852,7 @@ mod tests {
         assert_eq!(coords_0_1.width(), 244);
         assert_eq!(coords_0_1.height(), 297);
 
-        let tile_1_1 = Tile::new(5, &header);
+        let tile_1_1 = Tile::try_new(5, &header).unwrap();
         let coords_1_1 = ComponentTile::new(&tile_1_1, &component_info_0).rect;
         assert_eq!(coords_1_1.x0, 396);
         assert_eq!(coords_1_1.y0, 297);
@@ -825,7 +861,7 @@ mod tests {
         assert_eq!(coords_1_1.width(), 396);
         assert_eq!(coords_1_1.height(), 297);
 
-        let tile_3_3 = Tile::new(15, &header);
+        let tile_3_3 = Tile::try_new(15, &header).unwrap();
         let coords_3_3 = ComponentTile::new(&tile_3_3, &component_info_0).rect;
         assert_eq!(coords_3_3.x0, 1188);
         assert_eq!(coords_3_3.y0, 891);
@@ -866,7 +902,7 @@ mod tests {
         assert_eq!(tile_1_1_comp1.width(), 198);
         assert_eq!(tile_1_1_comp1.height(), 148);
 
-        let tile_2_1 = Tile::new(6, &header);
+        let tile_2_1 = Tile::try_new(6, &header).unwrap();
         let tile_2_1_comp1 = ComponentTile::new(&tile_2_1, &component_info_1).rect;
         assert_eq!(tile_2_1_comp1.x0, 396);
         assert_eq!(tile_2_1_comp1.y0, 149);

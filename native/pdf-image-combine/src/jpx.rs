@@ -123,13 +123,18 @@ pub(crate) fn parse_jpx_metadata(bytes: &[u8]) -> Result<JpxMetadata> {
     Ok(metadata)
 }
 
-pub(crate) fn validate_jpx_codestream(bytes: &[u8], metadata: JpxMetadata) -> Result<()> {
+pub(crate) fn validate_jpx_codestream(
+    bytes: &[u8],
+    metadata: JpxMetadata,
+    max_pixels: u64,
+) -> Result<()> {
     let settings = DecodeSettings {
         strict: true,
         ..DecodeSettings::default()
     };
     let image = Image::new(bytes, &settings)
-        .map_err(|error| format!("JPEG 2000 payload is not decodable: {error}"))?;
+        .map_err(|error| format!("JPEG 2000 payload is not decodable: {error}"))?
+        .with_max_pixels(max_pixels);
     if image.width() != metadata.width
         || image.height() != metadata.height
         || image.original_bit_depth() != metadata.bits_per_component
