@@ -263,4 +263,63 @@ mod tests {
         });
         assert_eq!(opened.err(), Some(super::super::limited::unanswered()));
     }
+
+    #[test]
+    fn dbus_errors_classify_refusals_missing_service_and_missing_bus() {
+        let reply = |name: &str| -> zbus::Error {
+            zbus::Message::error_for_serial(":1.1", std::num::NonZeroU32::new(1).unwrap(), name)
+                .build(&"detail")
+                .unwrap()
+                .into()
+        };
+
+        // FDO replies converted by zbus 6 into Error::FDO.
+        let access_denied = reply("org.freedesktop.DBus.Error.AccessDenied");
+        assert!(matches!(
+            &access_denied,
+            zbus::Error::FDO(inner) if matches!(inner.as_ref(), zbus::fdo::Error::AccessDenied(_))
+        ));
+        assert_eq!(failed(access_denied), Failure::Denied);
+
+        let service_unknown = reply("org.freedesktop.DBus.Error.ServiceUnknown");
+        assert!(matches!(
+            &service_unknown,
+            zbus::Error::FDO(inner) if matches!(inner.as_ref(), zbus::fdo::Error::ServiceUnknown(_))
+        ));
+        assert_eq!(
+            failed(service_unknown),
+            Failure::Unavailable("no Secret Service is running".into())
+        );
+
+        // Missing session bus socket surfaces as Error::Connection in zbus 6.
+        let address: zbus::Address = "unix:path=/nonexistent/evb-bus".parse().unwrap();
+        let connection = zbus::Error::Connection(
+            std::sync::Arc::new(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            Box::new(address),
+        );
+        assert_eq!(
+            failed(connection),
+            Failure::Unavailable("no session D-Bus".into())
+        );
+
+        // Non-FDO Secret Service replies remain Error::MethodError.
+        assert_eq!(
+            failed(reply("org.freedesktop.Secret.Error.IsLocked")),
+            Failure::Unavailable("the keyring is locked".into())
+        );
+        assert_eq!(
+            failed(reply("org.freedesktop.Secret.Error.Cancelled")),
+            Failure::Cancelled
+        );
+        assert_eq!(
+            failed(reply("org.freedesktop.Secret.Error.Dismissed")),
+            Failure::Cancelled
+        );
+
+        // Unclassified errors stay generic failures.
+        assert!(matches!(
+            failed(reply("org.freedesktop.DBus.Error.Failed")),
+            Failure::Failed(_)
+        ));
+    }
 }

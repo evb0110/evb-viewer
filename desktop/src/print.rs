@@ -400,13 +400,44 @@ mod platform {
         );
     }
 
+    #[test]
+    fn portal_errors_keep_refusals_separate_from_other_failures() {
+        let reply = |name: &str| -> zbus::Error {
+            zbus::Message::error_for_serial(":1.1", std::num::NonZeroU32::new(1).unwrap(), name)
+                .build(&"refused")
+                .unwrap()
+                .into()
+        };
+
+        // zbus 6 converts org.freedesktop.DBus.Error.AccessDenied replies into Error::FDO.
+        let access_denied = reply("org.freedesktop.DBus.Error.AccessDenied");
+        assert!(matches!(
+            &access_denied,
+            zbus::Error::FDO(inner) if matches!(inner.as_ref(), zbus::fdo::Error::AccessDenied(_))
+        ));
+        assert_eq!(portal_error(access_denied).code, "denied");
+
+        // Portal-specific NotAllowed remains a MethodError.
+        let not_allowed = reply("org.freedesktop.portal.Error.NotAllowed");
+        assert!(matches!(&not_allowed, zbus::Error::MethodError(..)));
+        assert_eq!(portal_error(not_allowed).code, "denied");
+
+        // Other FDO and portal failures do not report as denied so CUPS fallback still works.
+        assert_eq!(
+            portal_error(reply("org.freedesktop.DBus.Error.ServiceUnknown")).code,
+            "portal"
+        );
+        assert_eq!(
+            portal_error(reply("org.freedesktop.portal.Error.Failed")).code,
+            "portal"
+        );
+    }
+
     fn portal_error(error: zbus::Error) -> Error {
         let denied = match &error {
-            zbus::Error::MethodError(name, ..) => matches!(
-                name.as_str(),
-                "org.freedesktop.DBus.Error.AccessDenied"
-                    | "org.freedesktop.portal.Error.NotAllowed"
-            ),
+            zbus::Error::MethodError(name, ..) => {
+                name.as_str() == "org.freedesktop.portal.Error.NotAllowed"
+            }
             zbus::Error::FDO(inner) => matches!(inner.as_ref(), zbus::fdo::Error::AccessDenied(_)),
             _ => false,
         };
