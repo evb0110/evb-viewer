@@ -317,12 +317,33 @@ fn settled_chrome_controls_fit() {
                         let last = bounds("mode").or_else(|| bounds("fit-page")).or_else(|| bounds("zoom-in")).unwrap();
                         let left = bounds("redo").or_else(|| bounds("print")).unwrap();
                         let right = bounds("drag-mode").unwrap_or_else(|| bounds("toolbar-annotate").unwrap());
-                        // Blank history slots may extend past the last mounted left control.
+                        // Blank history slots may extend past the last mounted left control,
+                        // and a blank nav-history spacer sits before first-page when nav_history is on.
                         let history_slot = if bounds("redo").is_none() {
-                            px((2. * tokens::TOOLBAR_CONTROL_SIZE + tokens::TOOLBAR_GROUP_GAP + tokens::TOOLBAR_SECTION_GAP) * scale)
-                        } else { px(0.) };
+                            px((2. * tokens::TOOLBAR_CONTROL_SIZE
+                                + tokens::TOOLBAR_GROUP_GAP
+                                + tokens::TOOLBAR_SECTION_GAP)
+                                * scale)
+                        } else {
+                            px(0.)
+                        };
+                        let nav_slot = if bounds("navigate-back").is_none()
+                            && ToolbarLayout::for_width(
+                                reader_toolbar_inner_width(width as f32, scale),
+                                scale,
+                            )
+                            .nav_history
+                        {
+                            let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
+                            let seg_w = (control_h * 0.85).round();
+                            px(seg_w * 2.
+                                + (tokens::TOOLBAR_GROUP_GAP + tokens::TOOLBAR_SECTION_GAP) * scale)
+                        } else {
+                            px(0.)
+                        };
                         let gap = px(tokens::TOOLBAR_SECTION_GAP * scale);
-                        let slack = (first.left() - left.right() - history_slot - gap).max(px(0.))
+                        let slack = (first.left() - left.right() - history_slot - nav_slot - gap)
+                            .max(px(0.))
                             + (right.left() - last.right() - gap).max(px(0.));
                         let additional = (measure(annotate) - a.bounds().size.width).max(px(0.))
                             + (measure(scan) - b.bounds().size.width).max(px(0.));

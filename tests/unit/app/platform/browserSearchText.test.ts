@@ -250,6 +250,10 @@ describe('extractBrowserSearchPageText', () => {
             expect(findPdfSearchMatches(pointed, pointed)).toHaveLength(1);
         }
         expect(normalizeSearchText('oﬃce')).toBe('office');
+        expect(findPdfSearchMatches('co\u00ADoperate cooperate', 'cooperate')).toEqual([
+            { startOffset: 0, endOffset: 10 },
+            { startOffset: 11, endOffset: 20 },
+        ]);
     });
 });
 
