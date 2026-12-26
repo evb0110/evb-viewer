@@ -3195,3 +3195,97 @@ fn a_save_without_a_lock_offers_a_copy_and_retry_repeats_what_failed(
     }
     let _ = fs::remove_dir_all(dir);
 }
+
+/// Two views of one document, each with the notice of its own failed Save. Retry repeats what its notice tells
+/// of. When the other view has saved or been refused since, a Save writes nothing, and a Save As or a copy still
+/// only asks where to go.
+#[gpui::test]
+fn retry_belongs_to_the_save_its_notice_tells_of(cx: &mut gpui::TestAppContext) {
+    let refused = || {
+        crate::engine::Error::new("publication", "no lock")
+            .with_reason(crate::engine::UserReason::SaveUnknown("/state".into()))
+    };
+    let (views, cx) = linked(cx, "retry-of-its-own-save");
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        let (a, b) = (views.a.clone(), views.b.clone());
+        (a, b, views.shared.clone(), views.dir.clone())
+    });
+    cx.update(|_, cx| {
+        a.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits
+                .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+        });
+    });
+    cx.run_until_parked();
+    let picked = || FailedSave::SaveAs {
+        path: dir.join("picked.pdf"),
+        fact: None,
+    };
+    let copy = || FailedSave::NewCopy("Copy.pdf".into());
+    enum Since {
+        Nothing,
+        Refused(FailedSave),
+        Saved,
+    }
+    let cases = [
+        ("alone", FailedSave::Save, Since::Nothing),
+        ("Save As since", FailedSave::Save, Since::Refused(picked())),
+        (
+            "Save since",
+            FailedSave::Save,
+            Since::Refused(FailedSave::Save),
+        ),
+        ("copy since", FailedSave::Save, Since::Refused(copy())),
+        ("saved since", FailedSave::Save, Since::Saved),
+        ("Save As", picked(), Since::Refused(FailedSave::Save)),
+        ("Save As, saved since", picked(), Since::Saved),
+        ("copy", copy(), Since::Refused(FailedSave::Save)),
+        ("copy, saved since", copy(), Since::Saved),
+    ];
+    for (case, own, since) in cases {
+        let is_alone = matches!(since, Since::Nothing);
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.save_refused_intent(refused(), own.clone(), cx);
+                viewer.editor.last_publish_target = None;
+            });
+            match since {
+                Since::Nothing => {}
+                Since::Refused(other) => b.update(cx, |viewer, cx| {
+                    viewer.save_refused_intent(refused(), other, cx);
+                }),
+                Since::Saved => shared.update(cx, |shared, cx| {
+                    shared.failed_save = None;
+                    cx.notify();
+                }),
+            }
+            let toasts = a.read(cx).collect_toasts("tab-a", &a, cx);
+            let action = { toasts }
+                .into_iter()
+                .flat_map(|toast| toast.actions)
+                .find(|action| action.id.as_ref() == "save-again")
+                .expect(case);
+            (action.on_click)(window, cx);
+        });
+        let target = cx.read(|cx| a.read(cx).editor.last_publish_target.clone());
+        cx.run_until_parked();
+        let (new_path, folder) = (cx.did_prompt_for_new_path(), cx.did_prompt_for_paths());
+        assert_eq!(target, is_alone.then_some(None), "{case}");
+        assert_eq!(new_path, matches!(own, FailedSave::SaveAs { .. }), "{case}");
+        assert_eq!(folder, matches!(own, FailedSave::NewCopy(_)), "{case}");
+        if new_path {
+            cx.simulate_new_path_selection(|_| None);
+        }
+        if folder {
+            cx.simulate_path_prompt_response(|_| None);
+        }
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(a.read(cx).editor.last_publish_target.is_some(), is_alone));
+        assert_eq!(fs::read(dir.join("pages.pdf")).unwrap(), b"%PDF-1.4\n");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

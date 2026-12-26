@@ -271,6 +271,8 @@ pub(super) struct Editor {
     busy: Option<BusyKind>,
     notice: Option<NoticeText>,
     notice_warning: bool,
+    /// The failed Save that `notice` tells of, with its number (`SharedDocument::save_refused`).
+    failed: Option<(FailedSave, u64)>,
     /// The last Save from this view left out recovered metadata. Its notice stands beside `notice`,
     /// which tells how that Save went otherwise.
     pub(super) recovered_left: bool,
@@ -377,6 +379,7 @@ impl Editor {
         self.notice = (!key.is_empty()).then_some(NoticeText::Key(key));
         self.detail = None;
         self.notice_warning = false;
+        self.failed = None;
     }
     pub(super) fn feedback_key_with_detail(&mut self, key: &'static str, detail: String) {
         self.feedback_notice(NoticeText::Key(key), Some(detail), false);
@@ -413,6 +416,12 @@ impl Editor {
         self.notice = Some(notice);
         self.detail = detail.filter(|s| !s.trim().is_empty());
         self.notice_warning = persistent_warning;
+        self.failed = None;
+    }
+
+    /// Whether the notice tells of a copy that could not be made.
+    pub(super) fn is_copy_refused(&self) -> bool {
+        matches!(self.failed, Some((FailedSave::NewCopy(_), _)))
     }
 
     /// A tool is dragging out a stroke, a figure or a text box.
@@ -1808,13 +1817,15 @@ impl Viewer {
     fn save_refused_intent(&mut self, error: Error, intent: FailedSave, cx: &mut Context<Self>) {
         self.settle_close(false, cx);
         self.record(json!({"event":"save-refused","code":error.code}));
+        let mut failed = None;
         if !matches!(error.code.as_str(), "unprotected" | "busy" | "unchanged")
             && let Some(shared) = self.shared().cloned()
         {
-            shared.update(cx, |shared, cx| {
-                shared.failed_save = Some(intent);
+            let number = shared.update(cx, |shared, cx| {
                 cx.notify();
+                shared.save_refused(intent.clone())
             });
+            failed = Some((intent, number));
         }
         let detail = format!("[{}] {}", error.code, error.message);
         crate::app_log::error(&format!("save refused: {detail}"));
@@ -1846,6 +1857,7 @@ impl Viewer {
         };
         let notice = NoticeText::from_error(&error, key).for_save(self.has_open_edits(cx));
         self.editor.feedback_refused(notice, &error);
+        self.editor.failed = failed;
     }
 
     /// Whether this document has work, in this view or another one, that its file lacks.
@@ -1862,14 +1874,22 @@ impl Viewer {
         self.editor.feedback_notice(notice, Some(detail), false);
     }
 
-    /// What failed last, once more. A new name is asked for again, and only a Save writes the document's own file.
+    /// What this view's notice tells of, once more. A new name or folder is asked for again. Only a Save writes
+    /// the document's own file, and only while no view has saved or been refused since.
     pub(super) fn save_again(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        let failed = self.shared().map(|it| it.read(cx).failed_save.clone());
         let target = self.document.as_ref().map(|doc| doc.id);
-        let command = match failed.flatten() {
-            Some(FailedSave::NewCopy(_)) => return self.save_new_copy(cx),
-            Some(FailedSave::SaveAs { .. }) => Command::SaveAs,
-            Some(FailedSave::Save | FailedSave::Repair) | None => Command::Save,
+        let command = match self.editor.failed.clone() {
+            Some((FailedSave::NewCopy(_), _)) => return self.save_new_copy(cx),
+            Some((FailedSave::SaveAs { .. }, _)) => Command::SaveAs,
+            Some((FailedSave::Save | FailedSave::Repair, number))
+                if (self.shared()).is_some_and(|it| it.read(cx).is_last_failure(number)) =>
+            {
+                Command::Save
+            }
+            _ => {
+                self.editor.feedback_key("");
+                return cx.notify();
+            }
         };
         self.dispatch(Action::Reader(command), Origin::Toolbar, target, window, cx);
     }

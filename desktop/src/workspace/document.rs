@@ -101,6 +101,7 @@ pub struct SharedDocument {
     saved_without_waiting: bool,
     /// Set while the most recent save attempt on this document failed (C5).
     pub failed_save: Option<FailedSave>,
+    failures: u64,
     pub requires_save_as: bool,
     /// The document is a repaired copy that may lack pages of its damaged file.
     pub pages_missing: bool,
@@ -278,6 +279,7 @@ impl SharedDocument {
             during_save: None,
             saved_without_waiting: false,
             failed_save: None,
+            failures: 0,
             views: 0,
             scan_views: Vec::new(),
             notes: NoteDrafts::new(),
@@ -331,6 +333,18 @@ impl SharedDocument {
     pub fn age_save_for_test(&mut self) {
         let long_ago = std::time::Duration::from_secs(11);
         self.saving_since = self.saving_since.checked_sub(long_ago).unwrap();
+    }
+
+    /// Keeps what failed for the next Save. The answer tells this failure from every other one of the document.
+    pub fn save_refused(&mut self, intent: FailedSave) -> u64 {
+        self.failed_save = Some(intent);
+        self.failures += 1;
+        self.failures
+    }
+
+    /// Whether nothing was saved or refused since the failure `number`, in any view.
+    pub fn is_last_failure(&self, number: u64) -> bool {
+        self.failed_save.is_some() && self.failures == number
     }
 
     pub fn save_failed(&self) -> bool {
@@ -1442,12 +1456,11 @@ impl SharedDocument {
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);
         self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
-        self.failed_save = if result.is_err() {
-            intent.or(Some(FailedSave::Save))
-        } else {
-            None
-        };
         let projection = edits.projection();
+        self.failed_save = None;
+        if result.is_err() {
+            self.save_refused(intent.unwrap_or(FailedSave::Save));
+        }
         // A Save that wrote nothing (refused before any commit, such as `save-as` for a document with no
         // file) leaves the bytes as they were: the views keep them, and a Save As it led to still finds
         // the same document when its dialog returns.

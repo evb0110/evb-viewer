@@ -13,7 +13,7 @@ use crate::shell::{
 use crate::ui::{
     Heading as _, ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens,
 };
-use crate::workspace::{close::JobKind, document::FailedSave, recent::Entry, session};
+use crate::workspace::{close::JobKind, recent::Entry, session};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Focusable, IntoElement, MouseButton, MouseDownEvent,
     Role, SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px, svg,
@@ -2622,10 +2622,7 @@ impl Viewer {
             )
         );
         // A copy that failed is asked for once more, not a Save As.
-        let failed_copy = is_refused
-            && self.shared().is_some_and(|shared| {
-                matches!(shared.read(cx).failed_save, Some(FailedSave::NewCopy(_)))
-            });
+        let failed_copy = is_refused && self.editor.is_copy_refused();
         if is_refused && !failed_copy && !self.editor.busy() && self.shared().is_some() {
             let save_viewer = weak.clone();
             let target = self.document.as_ref().map(|doc| doc.id);
