@@ -219,7 +219,10 @@ impl Viewer {
         let path = shared.map(|s| s.destination());
         AgentTab {
             file_name: Some(self.shown_title(cx)).filter(|t| !t.is_empty()),
-            djvu: path.as_deref().is_some_and(crate::djvu::is_djvu),
+            djvu: document.map_or_else(
+                || path.as_deref().is_some_and(crate::djvu::is_djvu),
+                |doc| matches!(doc.source, super::Source::Djvu(_)),
+            ),
             path,
             opening: matches!(self.status, Status::Opening),
             failed: matches!(self.status, Status::Failed(_)),

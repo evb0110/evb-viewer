@@ -2586,6 +2586,26 @@ fn blur_cancels_a_held_drag(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn blur_cancels_a_held_page_reorder(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("reorder-blur", cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |viewer, cx| viewer.toggle_sidebar(window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let label = |cx: &mut VisualTestContext, id| cx.debug_bounds(id).expect(id).center();
+    let first = label(cx, "thumb-label-1");
+    let second = label(cx, "thumb-label-2") + point(px(0.), px(20.));
+    cx.simulate_mouse_down(first, Left, Modifiers::none());
+    cx.simulate_mouse_move(second, Left, Modifiers::none());
+    cx.read(|cx| assert!(view.read(cx).rail.dropping_slot().is_some()));
+    cx.deactivate_window();
+    cx.read(|cx| assert_eq!(view.read(cx).rail.dropping_slot(), None));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn a_released_pointer_completes_the_drag_once_even_if_mouse_up_was_lost(
     cx: &mut gpui::TestAppContext,
 ) {

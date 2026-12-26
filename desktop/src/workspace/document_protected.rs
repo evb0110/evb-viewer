@@ -35,9 +35,22 @@ pub fn find_prepared(path: &Path, cx: &App) -> Option<Entity<SharedDocument>> {
     session::documents(cx).find(|document| document.read(cx).holds_file(path))
 }
 
+/// Save As writes a PDF. Preserve an unfamiliar ending as part of the name.
+fn pdf_name(source: &Path) -> Option<String> {
+    let name = source.file_name()?.to_string_lossy();
+    if source
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+    {
+        Some(name.into_owned())
+    } else {
+        name_with_suffix(&format!("{name}.pdf"), "").ok()
+    }
+}
+
 /// The first free "name (copy).pdf" beside `source`, then "(copy 2)" and on. `None`: the name has no room.
 pub fn copy_name(source: &Path) -> Option<String> {
-    let name = source.file_name()?.to_string_lossy();
+    let name = pdf_name(source)?;
     (1u32..).find_map(|copy| {
         let suffix = if copy == 1 {
             " (copy)".to_string()
@@ -102,11 +115,7 @@ impl SharedDocument {
     /// that should stay. A repaired copy that may lack pages leaves its damaged original, and a protected
     /// PDF is saved without its protection.
     pub fn save_as_name(&self) -> Option<String> {
-        let name = self
-            .destination()
-            .file_name()?
-            .to_string_lossy()
-            .into_owned();
+        let name = pdf_name(&self.destination())?;
         let other = if self.pages_missing {
             name_with_suffix(&name, "-repaired").ok()
         } else if self.protected {
@@ -167,6 +176,33 @@ mod tests {
                 document.protected = protected;
                 document.pages_missing = pages_missing;
                 assert_eq!(document.save_as_name().as_deref(), Some(name));
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn save_as_keeps_an_unfamiliar_ending_and_proposes_a_valid_pdf(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("report.2024");
+        std::fs::write(&source, b"%PDF-1.7").unwrap();
+        cx.update(crate::workspace::session::tests::test_session);
+        let document = cx.new(|cx| SharedDocument::new(source.clone(), String::new(), None, cx));
+        document.update(cx, |document, _| {
+            for (protected, missing, expected) in [
+                (false, false, "report.2024.pdf"),
+                (true, false, "report.2024 (copy).pdf"),
+                (false, true, "report.2024-repaired.pdf"),
+            ] {
+                document.protected = protected;
+                document.pages_missing = missing;
+                let name = document.save_as_name().unwrap();
+                assert_eq!(name, expected);
+                crate::store::directory::DocumentDirectory::check_save_as_target(
+                    "pdf",
+                    &dir.path().join(name),
+                )
+                .unwrap();
+                assert_eq!(document.destination(), source);
             }
         });
     }

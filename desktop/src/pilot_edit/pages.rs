@@ -720,7 +720,7 @@ impl PageTicket {
             let mut paths = Vec::new();
             let mut total = 0u32;
             let mut offset = 0;
-            let pdf = |path: &Path| crate::application::extension(path).eq_ignore_ascii_case("pdf");
+            let pdf = |path: &Path| crate::application::format(path) == Some("pdf");
             for group in sources.chunk_by(|a, b| !pdf(a) && !pdf(b)) {
                 going()?;
                 let (holder, path, lost) =

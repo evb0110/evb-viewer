@@ -1,6 +1,7 @@
 //! Builds the output page and annotation graph once for both PDF writers.
 use super::*;
 use crate::annotation_threads::transform_split_annotations;
+use crate::resource_pruning::{objects_reached_by_pages, prune_removed_page_resources};
 use crate::split_pages::validate_content_transform;
 use lopdf::dictionary;
 
@@ -333,6 +334,18 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
     target.max_id = source_doc.max_id;
     target.trailer = source_doc.trailer.clone();
     let mut target_reals = HashMap::new();
+    let kept_pages = instructions
+        .pages
+        .iter()
+        .filter_map(|page| u32::try_from(page.source_page_index).ok()?.checked_add(1))
+        .collect::<HashSet<_>>();
+    let removed = objects_reached_by_pages(
+        &source_doc,
+        source_pages
+            .iter()
+            .filter(|(number, _)| !kept_pages.contains(number))
+            .map(|(_, id)| *id),
+    );
     let page_origins = build_split_output(
         &source_doc,
         Some(source.reals()),
@@ -347,6 +360,13 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
             target.objects.entry(id).or_insert(object);
         }
     }
+    let output_pages = target.get_pages().into_values().collect::<Vec<_>>();
+    prune_removed_page_resources(&mut target, &output_pages, &removed, |id, stream| {
+        source
+            .with_bytes(id, stream, MAX_DECOMPRESSED_PDF_STREAM_BYTES)
+            .ok()
+            .map(std::borrow::Cow::into_owned)
+    });
     target.prune_objects();
     let accessibility_tags_removed = source_tagged && !has_tags(&target);
     let pages = u32::try_from(target.get_pages().len())?;
