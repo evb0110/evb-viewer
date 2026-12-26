@@ -1200,15 +1200,23 @@ impl Settings {
         if self.path.is_none() || (!self.pending && !self.saving) {
             return false;
         }
-        let saved = self.saved.as_deref();
-        let on_disk = saved
-            .and_then(|bytes| serde_json::from_slice(bytes).ok())
-            .unwrap_or_else(|| json!({}));
-        let counts = crate::assistant::usage::State::from_settings(&on_disk).enabled;
-        (!self.active.usage_count && counts)
-            || (self.active.error_reports == Consent::Denied
-                && Consent::from_settings(&on_disk) != Consent::Denied)
-            || (!self.active.agent_mcp && consent::given(&on_disk))
+        // A failed folder flush leaves two possible settings at the next
+        // start. A refusal must be safe under both, also during Retry.
+        let allows = |bytes: Option<&[u8]>| {
+            let on_disk = bytes
+                .and_then(|bytes| serde_json::from_slice(bytes).ok())
+                .unwrap_or_else(|| json!({}));
+            let counts = crate::assistant::usage::State::from_settings(&on_disk).enabled;
+            (!self.active.usage_count && counts)
+                || (self.active.error_reports == Consent::Denied
+                    && Consent::from_settings(&on_disk) != Consent::Denied)
+                || (!self.active.agent_mcp && consent::given(&on_disk))
+        };
+        allows(self.saved.as_deref())
+            || self
+                .unflushed
+                .as_deref()
+                .is_some_and(|bytes| allows(Some(bytes)))
     }
 
     /// A refusal that could not be saved still holds, whatever the file says, and is written again.
@@ -1700,20 +1708,13 @@ impl Settings {
         }
         let granted = Consent::from_settings(&snapshot) == Consent::Granted;
         let bytes = serde_json::to_vec_pretty(&snapshot).expect("settings object");
-        let unflushed = store.unflushed.take();
-        let before = unflushed.clone().or_else(|| store.saved.clone());
+        let before = store.unflushed.as_ref().or(store.saved.as_ref()).cloned();
         store.saving = true;
         let edited = std::mem::take(&mut store.pending);
         let task = cx.background_executor().spawn(async move {
             match write(&path, before.as_deref(), &bytes) {
                 Ok(()) => Ok(bytes),
-                Err(error) => {
-                    let installed = read(&path)
-                        .ok()
-                        .flatten()
-                        .filter(|now| *now == bytes || Some(now) == unflushed.as_ref());
-                    Err((error, installed))
-                }
+                Err(error) => Err((error, bytes, read(&path))),
             }
         });
         cx.spawn(async move |cx| {
@@ -1743,8 +1744,12 @@ impl Settings {
                             }
                         }
                     }
-                    Err((error, installed)) => {
-                        store.unflushed = installed;
+                    Err((error, bytes, installed)) => {
+                        if let Ok(now) = installed {
+                            store.unflushed = now.filter(|now| {
+                                *now == bytes || Some(now) == store.unflushed.as_ref()
+                            });
+                        }
                         let detail = error.to_string();
                         crate::app_log::error(&format!("cannot save settings: {detail}"));
                         store.pending |= edited;
@@ -1818,6 +1823,67 @@ mod tests {
         let reloaded = Settings::load(Some(dir.path()));
         assert!(reloaded.active.dark);
         assert_eq!(reloaded.data["defaultZoomPreset"], "fit-height");
+    }
+
+    #[gpui::test]
+    fn settings_retry_keeps_each_refusal_until_it_is_durable(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::testing;
+        for choice in ["reports", "usage", "mcp"] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("settings.json");
+            fs::write(&file, r#"{"clientDiagnosticsPreference":"denied","usageCountEnabled":false,"agentMcpEnabled":false}"#).unwrap();
+            let set = |yes, cx: &mut App| match choice {
+                "reports" => Settings::set_preference(
+                    PreferenceEdit::ErrorReports(if yes {
+                        Consent::Granted
+                    } else {
+                        Consent::Denied
+                    }),
+                    cx,
+                ),
+                "usage" => Settings::set_preference(PreferenceEdit::UsageCount(yes), cx),
+                _ => Settings::set_agent_mcp(yes, cx),
+            };
+            let enabled = || {
+                let active = Settings::load(Some(dir.path())).active;
+                match choice {
+                    "reports" => active.error_reports == Consent::Granted,
+                    "usage" => active.usage_count,
+                    _ => active.agent_mcp,
+                }
+            };
+            testing::on("atomic-directory-sync", || {
+                Err(io::ErrorKind::StorageFull.into())
+            });
+            cx.update(|cx| {
+                cx.set_global(Settings::load(Some(dir.path())));
+                set(true, cx);
+                set(false, cx);
+            });
+            cx.run_until_parked();
+            testing::clear();
+            assert!(enabled(), "{choice} was installed");
+            testing::on("manifest-temp-written", || {
+                Err(io::ErrorKind::StorageFull.into())
+            });
+            cx.update(Settings::reload);
+            let during_retry = cx.read(|cx| cx.global::<Settings>().refusal_unsaved());
+            cx.run_until_parked();
+            let mut drain = cx.update(Settings::drain);
+            cx.run_until_parked();
+            testing::clear();
+            assert_eq!(drain.try_recv().unwrap(), Some(false));
+            assert!(enabled());
+            assert!(
+                cx.read(|cx| cx.global::<Settings>().refusal_unsaved()),
+                "{choice} after failed Retry"
+            );
+            assert!(during_retry, "{choice} while retrying");
+            cx.update(Settings::reload);
+            cx.run_until_parked();
+            assert!(!enabled(), "{choice} after successful Retry");
+            assert!(!cx.read(|cx| cx.global::<Settings>().refusal_unsaved()));
+        }
     }
 
     #[test]
