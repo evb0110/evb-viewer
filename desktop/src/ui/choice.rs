@@ -108,6 +108,7 @@ impl RenderOnce for Badge {
             BadgeTone::Error => theme.error,
         };
 
+        let high_contrast = crate::ui::contrast::active();
         let (bg, fg, border): (Hsla, Hsla, Hsla) = if self.tone == BadgeTone::Neutral {
             match self.variant {
                 BadgeVariant::Solid => (
@@ -116,8 +117,39 @@ impl RenderOnce for Badge {
                     gpui::transparent_black(),
                 ),
                 BadgeVariant::Outline => (theme.chrome, theme.text, theme.strong_border),
-                BadgeVariant::Soft => (theme.elevated, theme.text, gpui::transparent_black()),
-                BadgeVariant::Subtle => (theme.elevated, theme.text, theme.strong_border),
+                BadgeVariant::Soft => (
+                    if high_contrast {
+                        theme.chrome
+                    } else {
+                        theme.elevated
+                    },
+                    theme.text,
+                    if high_contrast {
+                        theme.border
+                    } else {
+                        gpui::transparent_black()
+                    },
+                ),
+                BadgeVariant::Subtle => (
+                    if high_contrast {
+                        theme.chrome
+                    } else {
+                        theme.elevated
+                    },
+                    theme.text,
+                    theme.strong_border,
+                ),
+            }
+        } else if high_contrast {
+            match self.variant {
+                BadgeVariant::Solid => (
+                    tone_color,
+                    rgba(palette.text_inverted).into(),
+                    gpui::transparent_black(),
+                ),
+                BadgeVariant::Outline | BadgeVariant::Soft | BadgeVariant::Subtle => {
+                    (theme.chrome, tone_color, tone_color)
+                }
             }
         } else {
             match self.variant {
@@ -307,6 +339,7 @@ pub struct RadioCardGroup<T: Clone + PartialEq + 'static> {
     compact: bool,
     spaced: bool,
     disabled: bool,
+    controlled_focus: Option<(FocusHandle, bool)>,
     on_change: Option<CardChangeHandler<T>>,
 }
 
@@ -330,6 +363,7 @@ impl<T: Clone + PartialEq + 'static> RadioCardGroup<T> {
             compact: false,
             spaced: false,
             disabled: false,
+            controlled_focus: None,
             on_change: None,
         }
     }
@@ -373,6 +407,14 @@ impl<T: Clone + PartialEq + 'static> RadioCardGroup<T> {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Keeps focus on a caller-owned handle (such as a dialog surface) instead of creating
+    /// per-card focus handles, reporting `aria_active_descendant` and painting the focus ring
+    /// on the selected card whenever `active` is true.
+    pub fn controlled_focus(mut self, focus: FocusHandle, active: bool) -> Self {
+        self.controlled_focus = Some((focus, active));
         self
     }
 
@@ -444,18 +486,21 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
             .or_else(|| self.options.iter().position(|o| !o.disabled))
             .unwrap_or(0);
 
-        let handles: Vec<FocusHandle> = (0..self.options.len())
-            .map(|ix| {
-                let key = (self.id.clone(), SharedString::from(format!("card-{ix}")));
-                let is_tab_stop =
-                    !group_disabled && !self.options[ix].disabled && ix == selected_ix;
-                window
-                    .use_keyed_state(key, cx, |_, cx| cx.focus_handle())
-                    .read(cx)
-                    .clone()
-                    .tab_stop(is_tab_stop)
-            })
-            .collect();
+        let controlled_focus = self.controlled_focus;
+        let handles: Option<Vec<FocusHandle>> = controlled_focus.is_none().then(|| {
+            (0..self.options.len())
+                .map(|ix| {
+                    let key = (self.id.clone(), SharedString::from(format!("card-{ix}")));
+                    let is_tab_stop =
+                        !group_disabled && !self.options[ix].disabled && ix == selected_ix;
+                    window
+                        .use_keyed_state(key, cx, |_, cx| cx.focus_handle())
+                        .read(cx)
+                        .clone()
+                        .tab_stop(is_tab_stop)
+                })
+                .collect()
+        });
 
         let is_table = self.variant == RadioCardVariant::Table;
         let compact_table = is_table && self.compact;
@@ -496,14 +541,27 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
         for (ix, opt) in all_options.iter().enumerate() {
             let is_selected = self.selected.as_ref() == Some(&opt.value);
             let item_disabled = group_disabled || opt.disabled;
-            let handle = handles[ix].clone();
-            let focused = handle.is_focused(window) && window.last_input_was_keyboard();
+            let (focused, active_descendant) = match (&controlled_focus, &handles) {
+                (Some((owner, active)), _) => (
+                    *active
+                        && is_selected
+                        && owner.is_focused(window)
+                        && window.last_input_was_keyboard(),
+                    *active && is_selected && !item_disabled,
+                ),
+                (None, Some(handles)) => (
+                    handles[ix].is_focused(window) && window.last_input_was_keyboard(),
+                    false,
+                ),
+                (None, None) => (false, false),
+            };
             let value = opt.value.clone();
             let on_click = self.on_change.clone();
-            let on_key = self.on_change.clone();
-            let nav_options = all_options.clone();
-            let nav_handles = handles.clone();
-            let click_focus = handle.clone();
+            let controlled_click_focus = controlled_focus.as_ref().map(|(owner, _)| owner.clone());
+            let own_handle = handles.as_ref().map(|handles| handles[ix].clone());
+            let own_key_state = handles
+                .as_ref()
+                .map(|handles| (self.on_change.clone(), all_options.clone(), handles.clone()));
 
             let (bg, border) = if is_selected {
                 (
@@ -545,10 +603,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                     Toggled::False
                 })
                 .when_some(a11y_desc, |el, desc| el.aria_description(desc))
+                .when(active_descendant, |el| el.aria_active_descendant())
                 .when(item_disabled, |el| {
                     el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                 })
-                .track_focus(&handle)
+                .when_some(own_handle.clone(), |el, handle| el.track_focus(&handle))
                 .relative()
                 .flex()
                 .when_else(
@@ -604,40 +663,55 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                     if item_disabled {
                         return;
                     }
-                    window.focus(&click_focus, cx);
+                    if let Some(owner) = &controlled_click_focus {
+                        window.focus(owner, cx);
+                        if let Some(handler) = &on_click {
+                            handler(value.clone(), window, cx);
+                        }
+                        return;
+                    }
+                    if let Some(click_focus) = &own_handle {
+                        window.focus(click_focus, cx);
+                    }
                     if !is_selected && let Some(handler) = &on_click {
                         handler(value.clone(), window, cx);
                     }
                 })
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if group_disabled {
-                        return;
-                    }
-                    if matches!(event.keystroke.key.as_str(), "space" | "enter") {
-                        if !item_disabled {
+                .when_some(own_key_state, |el, (on_key, nav_options, nav_handles)| {
+                    el.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        if group_disabled {
+                            return;
+                        }
+                        if matches!(event.keystroke.key.as_str(), "space" | "enter") {
+                            if !item_disabled {
+                                cx.stop_propagation();
+                                if !is_selected && let Some(handler) = &on_key {
+                                    handler(nav_options[ix].value.clone(), window, cx);
+                                }
+                            }
+                            return;
+                        }
+                        let target = match event.keystroke.key.as_str() {
+                            "down" | "right" => {
+                                next_enabled_card(&nav_options, ix, 1, group_disabled)
+                            }
+                            "up" | "left" => {
+                                next_enabled_card(&nav_options, ix, -1, group_disabled)
+                            }
+                            "home" => edge_enabled_card(&nav_options, false, group_disabled),
+                            "end" => edge_enabled_card(&nav_options, true, group_disabled),
+                            _ => None,
+                        };
+                        if let Some(next_ix) = target {
                             cx.stop_propagation();
-                            if !is_selected && let Some(handler) = &on_key {
-                                handler(nav_options[ix].value.clone(), window, cx);
+                            window.focus(&nav_handles[next_ix], cx);
+                            if (next_ix != ix || !is_selected)
+                                && let Some(handler) = &on_key
+                            {
+                                handler(nav_options[next_ix].value.clone(), window, cx);
                             }
                         }
-                        return;
-                    }
-                    let target = match event.keystroke.key.as_str() {
-                        "down" | "right" => next_enabled_card(&nav_options, ix, 1, group_disabled),
-                        "up" | "left" => next_enabled_card(&nav_options, ix, -1, group_disabled),
-                        "home" => edge_enabled_card(&nav_options, false, group_disabled),
-                        "end" => edge_enabled_card(&nav_options, true, group_disabled),
-                        _ => None,
-                    };
-                    if let Some(next_ix) = target {
-                        cx.stop_propagation();
-                        window.focus(&nav_handles[next_ix], cx);
-                        if (next_ix != ix || !is_selected)
-                            && let Some(handler) = &on_key
-                        {
-                            handler(nav_options[next_ix].value.clone(), window, cx);
-                        }
-                    }
+                    })
                 });
 
             if self.indicator == RadioIndicator::Start {

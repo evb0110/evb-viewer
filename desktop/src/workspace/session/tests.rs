@@ -13802,151 +13802,333 @@ fn a_closed_window_ends_the_wait_for_its_opening_tabs(cx: &mut gpui::TestAppCont
 fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::app_log::{Period, PeriodOverview, PeriodSummary};
+    use crate::app_log::{LOG_FILE_NAME, Period, PeriodOverview, PeriodSummary};
     let root = crate::store::testing::scratch("save-log-dialog")
         .canonicalize()
         .unwrap();
+    let log_dir = root.join("logs");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    let now = crate::app_log::now_millis();
+    let ts_ago = |hours: i64| {
+        now.checked_sub(jiff::SignedDuration::from_hours(hours))
+            .unwrap()
+            .to_string()
+    };
+    let session_pid = 4242;
+    std::fs::write(
+        log_dir.join(LOG_FILE_NAME),
+        format!(
+            "{old} INFO  [pid=1] older-than-week-marker\n\
+             {week} INFO  [pid=2] within-week-marker\n\
+             {day} INFO  [pid=3] within-day-marker\n\
+             {start} INFO  [pid=4242] startup version=0.2.0\n\
+             {back} ERROR [pid=4242] backward-clock-session-marker\n",
+            old = ts_ago(24 * 30),
+            week = ts_ago(24 * 3),
+            day = ts_ago(6),
+            start = ts_ago(0),
+            back = ts_ago(48),
+        ),
+    )
+    .unwrap();
+
     cx.executor().allow_parking();
     cx.update(|cx| {
         let options = test_session(cx);
         cx.global_mut::<Session>().store = Some(Store::open(&root.join("store")).unwrap());
+        cx.global_mut::<Session>().test_log = Some((log_dir.clone(), session_pid));
         window::open(options, vec![Seed::blank()], None, cx);
     });
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
-    view.simulate_accessibility_activation();
-    view.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
+    let active_descendant = |view: &mut gpui::VisualTestContext| -> (String, String) {
+        view.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let id = tree["active_descendant_focus"]
+                .as_str()
+                .expect("Save Log dialog must report active_descendant_focus");
+            let aria = &tree["nodes"][id]["aria"];
+            (
+                aria["role"].as_str().unwrap_or_default().to_owned(),
+                aria["label"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+    };
 
-    view.update(|_, cx| save_log(cx));
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    // 1. Open dialog, check keyboard navigation + a11y active_descendant, click card 2
+    //    ("Last 7 days"), then press Enter to submit — verifies RadioCard does not steal Enter
+    //    and that the written file actually contains only the chosen period's lines.
+    {
+        let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+        view.simulate_accessibility_activation();
+        view.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
 
-    assert_eq!(
-        handle
-            .update(&mut view, |w, _, cx| w
-                .active_viewer()
-                .unwrap()
-                .read(cx)
-                .dialog_kind())
-            .unwrap(),
-        Some("save-log")
-    );
-    assert!(view.debug_bounds("save-log-privacy").is_some());
-    for selector in [
-        "save-log-periods-0",
-        "save-log-periods-1",
-        "save-log-periods-2",
-        "save-log-periods-3",
-    ] {
+        view.update(|_, cx| save_log(cx));
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert_eq!(
+            handle
+                .update(&mut view, |w, _, cx| w
+                    .active_viewer()
+                    .unwrap()
+                    .read(cx)
+                    .dialog_kind())
+                .unwrap(),
+            Some("save-log")
+        );
+        assert!(view.debug_bounds("save-log-privacy").is_some());
+        for selector in [
+            "save-log-periods-0",
+            "save-log-periods-1",
+            "save-log-periods-2",
+            "save-log-periods-3",
+        ] {
+            assert!(
+                view.debug_bounds(selector).is_some(),
+                "period card {selector} must be rendered"
+            );
+        }
         assert!(
-            view.debug_bounds(selector).is_some(),
-            "period card {selector} must be rendered"
+            view.debug_bounds("save-log-limit-note").is_none(),
+            "non-truncated default period must not show the 20 MB limit note"
+        );
+        assert_eq!(
+            active_descendant(&mut view),
+            ("RadioButton".into(), "Since the app started".into())
+        );
+
+        // Down arrow moves selection AND updates screen-reader active descendant.
+        view.simulate_keystrokes("down");
+        view.run_until_parked();
+        assert_eq!(
+            active_descendant(&mut view),
+            ("RadioButton".into(), "Last 24 hours".into())
+        );
+
+        // Clicking a period card keeps focus on the dialog so Enter still submits.
+        let week_card = view.debug_bounds("save-log-periods-2").unwrap();
+        view.simulate_click(week_card.center(), gpui::Modifiers::none());
+        view.run_until_parked();
+        assert_eq!(
+            active_descendant(&mut view),
+            ("RadioButton".into(), "Last 7 days".into())
+        );
+
+        view.simulate_keystrokes("enter");
+        view.run_until_parked();
+        assert_eq!(
+            handle
+                .update(&mut view, |w, _, cx| w
+                    .active_viewer()
+                    .unwrap()
+                    .read(cx)
+                    .dialog_kind())
+                .unwrap(),
+            None,
+            "Enter after clicking a period card must submit Save Log"
         );
     }
-    assert!(
-        view.debug_bounds("save-log-limit-note").is_none(),
-        "non-truncated default period must not show the 20 MB limit note"
-    );
-
-    // Inject an overview where "Everything kept" exceeds 20 MB and verify the last
-    // choice switches to "Newest 20 MB" with a "From <date>" line and shows the limit note.
-    let from_ts: jiff::Timestamp = "2026-12-24T09:15:00.000Z".parse().unwrap();
-    let overview = PeriodOverview {
-        periods: [
-            PeriodSummary {
-                period: Period::Session,
-                written_bytes: 1_536,
-                total_log_bytes: 1_200,
-                truncated: false,
-                earliest: Some(from_ts),
-                written_from: Some(from_ts),
-            },
-            PeriodSummary {
-                period: Period::Last24Hours,
-                written_bytes: 24_576,
-                total_log_bytes: 24_000,
-                truncated: false,
-                earliest: Some(from_ts),
-                written_from: Some(from_ts),
-            },
-            PeriodSummary {
-                period: Period::Last7Days,
-                written_bytes: 524_288,
-                total_log_bytes: 520_000,
-                truncated: false,
-                earliest: Some(from_ts),
-                written_from: Some(from_ts),
-            },
-            PeriodSummary {
-                period: Period::All,
-                written_bytes: 20_000_000,
-                total_log_bytes: 35_000_000,
-                truncated: true,
-                earliest: Some("2026-12-01T00:00:00.000Z".parse().unwrap()),
-                written_from: Some(from_ts),
-            },
-        ],
-    };
-    handle
-        .update(&mut view, |w, _, cx| {
-            w.active_viewer()
-                .unwrap()
-                .update(cx, |v, cx| v.set_save_log_overview_for_test(overview, cx));
-        })
-        .unwrap();
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
-
-    // Verify a11y tree reflects "Newest 20 MB" + "From ..." + size for the 4th radio button.
-    let fourth_card = view.update(|window, _| {
-        let nodes = crate::ui::a11y_nodes(window);
-        nodes
-            .values()
-            .find(|node| {
-                node["aria"]["role"] == "RadioButton" && node["aria"]["label"] == "Newest 20 MB"
-            })
-            .cloned()
-    });
-    let fourth_card = fourth_card.expect("last choice must say 'Newest 20 MB' when > 20 MB kept");
-    let desc = fourth_card["aria"]["description"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(
-        desc.contains("From ") && desc.contains("MB"),
-        "4th choice description must include its date and size, got: {desc}"
-    );
-
-    // Click the 4th card to select it and verify the 20 MB limit note appears.
-    let card_bounds = view.debug_bounds("save-log-periods-3").unwrap();
-    view.simulate_click(card_bounds.center(), gpui::Modifiers::none());
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(
-        view.debug_bounds("save-log-limit-note").is_some(),
-        "selecting a truncated period must show the 20 MB limit note"
-    );
-
-    // Click the primary Save Log button and verify the log file is written cleanly.
-    let destination = root.join("chosen-log.txt");
-    let save_button = view.debug_bounds("dialog-button-1").unwrap();
-    view.simulate_click(save_button.center(), gpui::Modifiers::none());
-    view.run_until_parked();
-    assert_eq!(
-        handle
-            .update(&mut view, |w, _, cx| w
-                .active_viewer()
-                .unwrap()
-                .read(cx)
-                .dialog_kind())
-            .unwrap(),
-        None
-    );
-    drop(view);
-    cx.simulate_new_path_selection(|_| Some(destination.clone()));
+    let week_path = root.join("last-7-days.txt");
+    cx.simulate_new_path_selection(|_| Some(week_path.clone()));
     cx.run_until_parked();
-    let written = std::fs::read_to_string(&destination).unwrap();
-    assert!(written.contains("This log may contain document names."));
+    let week_written = std::fs::read_to_string(&week_path).unwrap();
+    assert!(
+        week_written.contains("within-week-marker"),
+        "{week_written}"
+    );
+    assert!(week_written.contains("within-day-marker"), "{week_written}");
+    assert!(
+        week_written.contains("backward-clock-session-marker"),
+        "{week_written}"
+    );
+    assert!(
+        !week_written.contains("older-than-week-marker"),
+        "Last 7 days export must exclude 30-day-old lines: {week_written}"
+    );
+
+    // 2. Click a period card, Tab to Cancel and activate with Space, then reopen, click card 0
+    //    ("Since the app started"), Tab + Right to Save Log and activate with Space — verifying
+    //    both footer keyboard activation AND session-mark filtering under a backward clock step.
+    {
+        let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+        view.simulate_accessibility_activation();
+
+        view.update(|_, cx| save_log(cx));
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+
+        let day_card = view.debug_bounds("save-log-periods-1").unwrap();
+        view.simulate_click(day_card.center(), gpui::Modifiers::none());
+        view.run_until_parked();
+        view.simulate_keystrokes("tab");
+        view.run_until_parked();
+        assert_eq!(
+            active_descendant(&mut view),
+            ("Button".into(), "Cancel".into())
+        );
+        view.simulate_keystrokes("space");
+        view.run_until_parked();
+        assert_eq!(
+            handle
+                .update(&mut view, |w, _, cx| w
+                    .active_viewer()
+                    .unwrap()
+                    .read(cx)
+                    .dialog_kind())
+                .unwrap(),
+            None,
+            "Space on Cancel after clicking a card must dismiss Save Log"
+        );
+
+        view.update(|_, cx| save_log(cx));
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+
+        let session_card = view.debug_bounds("save-log-periods-0").unwrap();
+        view.simulate_click(session_card.center(), gpui::Modifiers::none());
+        view.run_until_parked();
+        view.simulate_keystrokes("tab");
+        view.run_until_parked();
+        view.simulate_keystrokes("right");
+        view.run_until_parked();
+        assert_eq!(
+            active_descendant(&mut view),
+            ("Button".into(), "Save Log".into())
+        );
+        view.simulate_keystrokes("space");
+        view.run_until_parked();
+        assert_eq!(
+            handle
+                .update(&mut view, |w, _, cx| w
+                    .active_viewer()
+                    .unwrap()
+                    .read(cx)
+                    .dialog_kind())
+                .unwrap(),
+            None,
+            "Space on Save Log after Tab/Right must submit Save Log"
+        );
+    }
+    let session_path = root.join("this-session.txt");
+    cx.simulate_new_path_selection(|_| Some(session_path.clone()));
+    cx.run_until_parked();
+    let session_written = std::fs::read_to_string(&session_path).unwrap();
+    assert!(
+        session_written.contains("startup version=0.2.0"),
+        "{session_written}"
+    );
+    assert!(
+        session_written.contains("backward-clock-session-marker"),
+        "Since the app started must keep lines written after a backward clock step: {session_written}"
+    );
+    assert!(
+        !session_written.contains("within-day-marker"),
+        "Since the app started must exclude lines before startup: {session_written}"
+    );
+    assert!(
+        !session_written.contains("older-than-week-marker"),
+        "{session_written}"
+    );
+
+    // 3. Truncation UI: when "Everything kept" exceeds 20 MB, the last choice switches to
+    //    "Newest 20 MB" with a "From <date>" line and shows the 20 MB limit note on selection.
+    {
+        let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+        view.simulate_accessibility_activation();
+
+        view.update(|_, cx| save_log(cx));
+        view.run_until_parked();
+        let from_ts: jiff::Timestamp = "2026-12-24T09:15:00.000Z".parse().unwrap();
+        let overview = PeriodOverview {
+            periods: [
+                PeriodSummary {
+                    period: Period::Session,
+                    written_bytes: 1_536,
+                    total_log_bytes: 1_200,
+                    truncated: false,
+                    earliest: Some(from_ts),
+                    written_from: Some(from_ts),
+                },
+                PeriodSummary {
+                    period: Period::Last24Hours,
+                    written_bytes: 24_576,
+                    total_log_bytes: 24_000,
+                    truncated: false,
+                    earliest: Some(from_ts),
+                    written_from: Some(from_ts),
+                },
+                PeriodSummary {
+                    period: Period::Last7Days,
+                    written_bytes: 524_288,
+                    total_log_bytes: 520_000,
+                    truncated: false,
+                    earliest: Some(from_ts),
+                    written_from: Some(from_ts),
+                },
+                PeriodSummary {
+                    period: Period::All,
+                    written_bytes: 20_000_000,
+                    total_log_bytes: 35_000_000,
+                    truncated: true,
+                    earliest: Some("2026-12-01T00:00:00.000Z".parse().unwrap()),
+                    written_from: Some(from_ts),
+                },
+            ],
+        };
+        handle
+            .update(&mut view, |w, _, cx| {
+                w.active_viewer()
+                    .unwrap()
+                    .update(cx, |v, cx| v.set_save_log_overview_for_test(overview, cx));
+            })
+            .unwrap();
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+
+        let fourth_card = view.update(|window, _| {
+            let nodes = crate::ui::a11y_nodes(window);
+            nodes
+                .values()
+                .find(|node| {
+                    node["aria"]["role"] == "RadioButton" && node["aria"]["label"] == "Newest 20 MB"
+                })
+                .cloned()
+        });
+        let fourth_card =
+            fourth_card.expect("last choice must say 'Newest 20 MB' when > 20 MB kept");
+        let desc = fourth_card["aria"]["description"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            desc.contains("From ") && desc.contains("MB"),
+            "4th choice description must include its date and size, got: {desc}"
+        );
+
+        let card_bounds = view.debug_bounds("save-log-periods-3").unwrap();
+        view.simulate_click(card_bounds.center(), gpui::Modifiers::none());
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            view.debug_bounds("save-log-limit-note").is_some(),
+            "selecting a truncated period must show the 20 MB limit note"
+        );
+
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+        assert_eq!(
+            handle
+                .update(&mut view, |w, _, cx| w
+                    .active_viewer()
+                    .unwrap()
+                    .read(cx)
+                    .dialog_kind())
+                .unwrap(),
+            None
+        );
+    }
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -13955,23 +14137,23 @@ fn about_window_is_single_instance_accessible_and_does_not_block_restart_or_clos
     cx: &mut gpui::TestAppContext,
 ) {
     cx.executor().allow_parking();
-    cx.update(|cx| {
+    let options = cx.update(|cx| {
         let options = test_session(cx);
         cx.global_mut::<Session>().settled = true;
-        window::open(options, vec![Seed::blank()], None, cx);
+        window::open(options.clone(), vec![Seed::blank()], None, cx);
+        options
     });
     cx.run_until_parked();
     assert_eq!(cx.read(|cx| workspaces(cx).len()), 1);
     assert!(cx.read(about_window).is_none());
 
-    // Opening About creates a single non-workspace window.
+    // 1. Opening About creates a single non-workspace window and reuses it on repeat calls.
     cx.update(show_about_window);
     cx.run_until_parked();
     let first = cx.read(about_window).expect("About window must open");
     assert_eq!(cx.read(|cx| workspaces(cx).len()), 1);
     assert_eq!(cx.read(|cx| cx.windows().len()), 2);
 
-    // Opening About again reuses the existing window rather than creating a second one.
     cx.update(show_about_window);
     cx.run_until_parked();
     let second = cx.read(about_window).expect("About window must stay open");
@@ -13989,33 +14171,145 @@ fn about_window_is_single_instance_accessible_and_does_not_block_restart_or_clos
         "open About window must not prevent last workspace window close from ending the app"
     );
 
-    // Draw About window and verify key content and accessibility names.
-    let mut about_cx = gpui::VisualTestContext::from_window(first.into(), cx);
-    about_cx.simulate_accessibility_activation();
-    about_cx.update(|window, cx| window.draw(cx).clear(cx));
-    for selector in [
-        "about-window",
-        "about-window-title",
-        "about-window-version",
-        "about-window-copyright",
-        "about-window-acknowledgements",
-        "about-window-close",
-    ] {
+    // 2. Verify content, Dialog role + name, Acknowledgements button, and Escape close.
+    {
+        let mut about_cx = gpui::VisualTestContext::from_window(first.into(), cx);
+        about_cx.simulate_accessibility_activation();
+        about_cx.update(|window, cx| window.draw(cx).clear(cx));
+        for selector in [
+            "about-window",
+            "about-window-title",
+            "about-window-version",
+            "about-window-copyright",
+            "about-window-acknowledgements",
+            "about-window-close",
+        ] {
+            assert!(
+                about_cx.debug_bounds(selector).is_some(),
+                "About window must render {selector}"
+            );
+        }
+        let unnamed = about_cx.update(|window, _| crate::ui::a11y_unnamed("about-window", window));
         assert!(
-            about_cx.debug_bounds(selector).is_some(),
-            "About window must render {selector}"
+            unnamed.is_empty(),
+            "About window unnamed a11y nodes: {unnamed:#?}"
         );
-    }
-    let unnamed = about_cx.update(|window, _| crate::ui::a11y_unnamed("about-window", window));
-    assert!(
-        unnamed.is_empty(),
-        "About window unnamed a11y nodes: {unnamed:#?}"
-    );
+        let has_named_dialog = about_cx.update(|window, _| {
+            crate::ui::a11y_nodes(window).values().any(|node| {
+                node["aria"]["role"] == "Dialog" && node["aria"]["label"] == "About EVB Viewer"
+            })
+        });
+        assert!(
+            has_named_dialog,
+            "About window root must expose Role::Dialog with name 'About EVB Viewer'"
+        );
 
-    // Escape closes the About window cleanly.
-    about_cx.simulate_keystrokes("escape");
-    about_cx.run_until_parked();
-    drop(about_cx);
+        // Clicking Acknowledgements opens Settings > Acknowledgements in the front workspace.
+        let ack = about_cx
+            .debug_bounds("about-window-acknowledgements")
+            .unwrap();
+        about_cx.simulate_click(ack.center(), gpui::Modifiers::none());
+        about_cx.run_until_parked();
+        let workspace_on_settings = about_cx.update(|_, cx| {
+            workspaces(cx)[0]
+                .read(cx)
+                .unwrap()
+                .active_viewer()
+                .unwrap()
+                .read(cx)
+                .is_settings_page()
+        });
+        assert!(
+            workspace_on_settings,
+            "Acknowledgements button in About window must open Settings"
+        );
+
+        // Escape closes the About window cleanly.
+        about_cx.simulate_keystrokes("escape");
+        about_cx.run_until_parked();
+    }
     assert!(cx.read(about_window).is_none());
     assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+
+    // 3. Update restart closes the standalone About window.
+    cx.update(show_about_window);
+    cx.run_until_parked();
+    assert!(cx.read(about_window).is_some());
+    cx.update(finish_update_restart);
+    cx.run_until_parked();
+    assert!(
+        cx.read(about_window).is_none(),
+        "finish_update_restart must close the About window"
+    );
+
+    // 4. Closing the last workspace window on Windows/Linux closes About too (both when already
+    //    open AND when an async open is still in flight).
+    cx.update(show_about_window);
+    cx.run_until_parked();
+    assert!(cx.read(about_window).is_some());
+    let ws = cx.read(|cx| workspaces(cx)[0]);
+    cx.update(|cx| {
+        let _ = ws.update(cx, |_, window, _| window.remove_window());
+    });
+    cx.run_until_parked();
+    if cfg!(not(target_os = "macos")) {
+        assert!(
+            cx.read(about_window).is_none(),
+            "closing the last workspace window on Windows/Linux must close About"
+        );
+        assert!(cx.read(|cx| cx.windows().is_empty()));
+
+        // Async open race: opening About right as the last workspace closes must not leave
+        // About alive with zero workspace windows.
+        cx.update(|cx| {
+            window::open(options.clone(), vec![Seed::blank()], None, cx);
+        });
+        cx.run_until_parked();
+        let ws = cx.read(|cx| workspaces(cx)[0]);
+        cx.update(|cx| {
+            show_about_window(cx);
+            let _ = ws.update(cx, |_, window, _| window.remove_window());
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.read(about_window).is_none(),
+            "in-flight About open must not survive closing the last workspace window"
+        );
+        assert!(cx.read(|cx| cx.windows().is_empty()));
+    } else {
+        // Windowless quit on macOS closes any open About window.
+        assert!(cx.read(about_window).is_some());
+        cx.update(quit);
+        cx.run_until_parked();
+        assert!(
+            cx.read(about_window).is_none(),
+            "windowless quit must close About window"
+        );
+        cx.update(|cx| {
+            cx.global_mut::<Session>().quitting = None;
+        });
+    }
+
+    // 5. Ctrl+Q while About window has focus initiates quit and closes all windows.
+    cx.update(|cx| {
+        window::open(options.clone(), vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    cx.update(show_about_window);
+    cx.run_until_parked();
+    let about_for_quit = cx.read(about_window).expect("About window must reopen");
+    {
+        let mut about_cx = gpui::VisualTestContext::from_window(about_for_quit.into(), cx);
+        about_cx.update(|window, cx| window.draw(cx).clear(cx));
+        about_cx.simulate_keystrokes("ctrl-q");
+        about_cx.run_until_parked();
+    }
+    assert!(
+        cx.read(about_window).is_none(),
+        "Ctrl+Q in About window must close About window"
+    );
+    assert!(
+        cx.read(|cx| workspaces(cx).is_empty()),
+        "Ctrl+Q in About window must quit the workspace windows"
+    );
 }

@@ -15,8 +15,8 @@ use crate::{
     workspace::session,
 };
 use gpui::{
-    AnyElement, App, Context, KeyDownEvent, SharedString, Window, div, prelude::*, px, relative,
-    svg,
+    AnyElement, App, Context, Hsla, KeyDownEvent, SharedString, Window, div, prelude::*, px,
+    relative, rgba, svg,
 };
 
 pub(super) struct SaveLogDialog {
@@ -55,6 +55,19 @@ fn format_timestamp(ts: jiff::Timestamp, language: usize) -> String {
     }
 }
 
+/// Colours for the 20 MB limit warning note: amber accent in standard themes
+/// (never red `theme.error`) and solid 1.0-opacity surfaces/borders in High Contrast.
+pub(super) fn limit_note_colors(dark: bool, high_contrast: bool) -> (Hsla, Hsla, Hsla, Hsla) {
+    let theme = Theme::new(dark);
+    let palette = crate::ui::contrast::palette(dark);
+    if high_contrast {
+        (theme.overlay, theme.border, theme.text, theme.text)
+    } else {
+        let amber: Hsla = rgba(palette.warning).into();
+        (amber.opacity(0.10), amber.opacity(0.35), amber, theme.text)
+    }
+}
+
 fn period_card(
     period: Period,
     now: jiff::Timestamp,
@@ -73,9 +86,7 @@ fn period_card(
                 .replace("{date}", &format_timestamp(started_at, lang)),
         ),
         Period::Last24Hours => {
-            let cutoff = period
-                .cutoff(now, started_at)
-                .expect("Last24Hours has cutoff");
+            let cutoff = period.cutoff(now).expect("Last24Hours has cutoff");
             (
                 strings.text("saveLog.last24Hours").to_owned(),
                 strings
@@ -84,9 +95,7 @@ fn period_card(
             )
         }
         Period::Last7Days => {
-            let cutoff = period
-                .cutoff(now, started_at)
-                .expect("Last7Days has cutoff");
+            let cutoff = period.cutoff(now).expect("Last7Days has cutoff");
             (
                 strings.text("saveLog.last7Days").to_owned(),
                 strings
@@ -132,11 +141,13 @@ impl Viewer {
         ) {
             return;
         }
-        let now = jiff::Timestamp::now();
+        let now = app_log::now_millis();
         let started_at = app_log::started_at();
         let gpu = crate::task_manager::gpu_info(window);
         let graphics = format!("adapter={:?} driver={:?}", gpu.0, gpu.1);
         let language = LANGUAGES[cx.global::<Settings>().active.strings.language].0;
+        #[cfg(test)]
+        let test_log = session::test_log(cx);
         self.show_panel(
             Panel::SaveLog(Box::new(SaveLogDialog::new(now, started_at))),
             window,
@@ -154,7 +165,19 @@ impl Viewer {
                     Some(Panel::SaveLog(dialog)) => Some(&mut dialog.measured),
                     _ => None,
                 },
-                move || app_log::measure_periods(language, &graphics, now, started_at),
+                move || {
+                    #[cfg(test)]
+                    if let Some((dir, session_pid)) = &test_log {
+                        return app_log::measure_periods_for_dir(
+                            dir,
+                            *session_pid,
+                            language,
+                            &graphics,
+                            now,
+                        );
+                    }
+                    app_log::measure_periods(language, &graphics, now)
+                },
                 |_, _, result, _| result.ok(),
             );
         }
@@ -203,7 +226,7 @@ impl Viewer {
         {
             window.focus(&previous, cx);
             let period = dialog.period;
-            let now = dialog.now;
+            let now = app_log::now_millis();
             cx.notify();
             session::save_log_for_period(period, now, cx);
         }
@@ -228,10 +251,10 @@ impl Viewer {
             return true;
         };
         match key {
-            "escape" if !event.is_held => {
+            "escape" if !event.is_held && !m.modified() => {
                 self.dismiss(window, cx);
             }
-            "up" | "down" => {
+            "up" | "down" if !m.modified() => {
                 let len = Period::ALL.len();
                 let current = Period::ALL
                     .iter()
@@ -246,37 +269,53 @@ impl Viewer {
                 dialog.footer_selected = None;
                 cx.notify();
             }
-            "tab" | "left" | "right" => {
-                let back = key == "left" || (key == "tab" && m.shift);
-                dialog.footer_selected = if key == "tab" {
-                    match (dialog.footer_selected, back) {
-                        (None, false) => Some(0),
-                        (Some(0), false) => Some(1),
-                        (Some(1), false) => None,
-                        (None, true) => Some(1),
-                        (Some(1), true) => Some(0),
-                        (Some(0), true) => None,
-                        _ => None,
-                    }
+            "home" | "end" if !m.modified() => {
+                dialog.period = if key == "home" {
+                    Period::ALL[0]
                 } else {
-                    match (dialog.footer_selected, back) {
-                        (None, false) => Some(0),
-                        (None, true) => Some(1),
-                        (Some(0), _) => Some(1),
-                        (Some(1), _) => Some(0),
-                        _ => Some(0),
-                    }
+                    Period::ALL[Period::ALL.len() - 1]
+                };
+                dialog.footer_selected = None;
+                cx.notify();
+            }
+            "left" | "right" if !m.modified() => {
+                if let Some(selected) = dialog.footer_selected {
+                    dialog.footer_selected = Some(if selected == 0 { 1 } else { 0 });
+                } else {
+                    let len = Period::ALL.len();
+                    let current = Period::ALL
+                        .iter()
+                        .position(|p| *p == dialog.period)
+                        .unwrap_or(0);
+                    let next = if key == "left" {
+                        (current + len - 1) % len
+                    } else {
+                        (current + 1) % len
+                    };
+                    dialog.period = Period::ALL[next];
+                }
+                cx.notify();
+            }
+            "tab" => {
+                dialog.footer_selected = match (dialog.footer_selected, m.shift) {
+                    (None, false) => Some(0),
+                    (Some(0), false) => Some(1),
+                    (Some(1), false) => None,
+                    (None, true) => Some(1),
+                    (Some(1), true) => Some(0),
+                    (Some(0), true) => None,
+                    _ => None,
                 };
                 cx.notify();
             }
-            "enter" if !event.is_held => {
+            "enter" if !event.is_held && !m.modified() => {
                 if dialog.footer_selected == Some(0) {
                     self.dismiss(window, cx);
                 } else {
                     self.submit_save_log(window, cx);
                 }
             }
-            "space" if !event.is_held => match dialog.footer_selected {
+            "space" if !event.is_held && !m.modified() => match dialog.footer_selected {
                 Some(0) => self.dismiss(window, cx),
                 Some(1) => self.submit_save_log(window, cx),
                 _ => {}
@@ -324,6 +363,7 @@ impl Viewer {
             Some(state.period),
         )
         .variant(RadioCardVariant::Table)
+        .controlled_focus(dialog.focus.clone(), state.footer_selected.is_none())
         .on_change(move |period, _, cx| {
             select_entity.update(cx, |viewer, cx| {
                 viewer.save_log_select_period(period, cx);
@@ -331,6 +371,8 @@ impl Viewer {
         });
 
         let selected_summary = overview.map(|o| o.get(state.period));
+        let (note_bg, note_border, note_icon, note_text) =
+            limit_note_colors(active.dark, crate::ui::contrast::active());
         let limit_note = selected_summary.filter(|s| s.truncated).map(|summary| {
             let text = match summary.written_from {
                 Some(ts) => strings
@@ -347,18 +389,18 @@ impl Viewer {
                 .p(s(tokens::SPACE_6XL))
                 .rounded(s(tokens::CONTROL_RADIUS))
                 .border_1()
-                .border_color(theme.warning.opacity(0.4))
-                .bg(theme.warning.opacity(0.08))
+                .border_color(note_border)
+                .bg(note_bg)
                 .text_size(s(tokens::TEXT_SIZE_BODY_SM))
                 .line_height(relative(tokens::LINE_HEIGHT_SM))
-                .text_color(theme.warning)
+                .text_color(note_text)
                 .child(
                     svg()
                         .path("ph:warning-circle")
                         .size(s(tokens::CONTROL_ICON_SM))
                         .mt(s(2.0))
                         .flex_none()
-                        .text_color(theme.warning),
+                        .text_color(note_icon),
                 )
                 .child(div().min_w_0().whitespace_normal().child(text))
         });
@@ -444,5 +486,42 @@ impl Viewer {
                     .icon("ph:floppy-disk"),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::limit_note_colors;
+    use crate::shell::theme::Theme;
+    use gpui::{Hsla, rgba};
+
+    #[test]
+    fn limit_note_uses_amber_in_standard_themes_and_solid_colors_in_high_contrast() {
+        for dark in [false, true] {
+            let theme = Theme::new(dark);
+            let palette = crate::ui::contrast::palette(dark);
+            let amber: Hsla = rgba(palette.warning).into();
+            let (bg, border, icon, text) = limit_note_colors(dark, false);
+            assert_eq!(icon, amber, "dark={dark}: icon must use amber warning");
+            assert_ne!(
+                icon, theme.error,
+                "dark={dark}: warning note must not use error red"
+            );
+            assert_eq!(text, theme.text);
+            assert!(bg.a < 1.0 && border.a < 1.0);
+
+            let (hc_bg, hc_border, hc_icon, hc_text) = limit_note_colors(dark, true);
+            for (name, color) in [
+                ("bg", hc_bg),
+                ("border", hc_border),
+                ("icon", hc_icon),
+                ("text", hc_text),
+            ] {
+                assert_eq!(
+                    color.a, 1.0,
+                    "dark={dark}: high-contrast {name} must be opaque"
+                );
+            }
+        }
     }
 }

@@ -2778,6 +2778,7 @@ impl Viewer {
         scale: f32,
         main_width: f32,
         page_scrolls: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let dark = cx.global::<Settings>().active.dark;
@@ -2807,19 +2808,58 @@ impl Viewer {
         let strings = &cx.global::<Settings>().active.strings;
         let now_ms = crate::workspace::recent::current_time_ms();
         let compact_table = recent_table_is_compact(main_width, scale);
-        // Layout regimes depend only on available width (never on `any_gone`), so
-        // Clear History stays in the exact same position when "Remove unavailable"
-        // appears or disappears, including at narrow widths in long locales (German).
-        let one_row_header = main_width >= 800.0 * scale;
-        let stacked_actions = main_width <= 560.0 * scale;
-        let icon_only_actions = main_width <= 380.0 * scale;
-        let any_gone = session::has_gone_recent(cx);
-
         let title = text(cx, "emptyState.recentFiles");
         let clear = text(cx, "emptyState.clearHistory");
         let clear_aria = text(cx, "emptyState.clearRecentFiles");
         let remove_gone = text(cx, "emptyState.removeUnavailable");
         let remove_gone_hint = text(cx, "emptyState.removeUnavailableHint");
+
+        let shape_width = |label: &str, font: SharedString, size: f32| -> f32 {
+            let style = gpui::TextStyle {
+                font_family: font,
+                ..Default::default()
+            };
+            let run = style.to_run(label.len());
+            f32::from(
+                window
+                    .text_system()
+                    .shape_line(label.to_owned().into(), px(size), &[run], None)
+                    .width
+                    .ceil(),
+            )
+        };
+        let rem = f32::from(window.rem_size());
+        // Horizontal padding (`px_2`), icon-label gap (`gap_1p5`), and icon width.
+        let button_chrome = rem * 1.375 + tokens::CONTROL_ICON_MD * scale;
+        let controls_gap = tokens::START_RECENT_CONTROLS_GAP * scale;
+        let header_gap = tokens::START_RECENT_HEADER_GAP * scale;
+        let search_min = tokens::START_SEARCH_MIN_WIDTH * scale;
+        let slack = 8.0 * scale;
+        let title_w = shape_width(
+            &title,
+            crate::ui::display_font(cx).into(),
+            tokens::TEXT_SIZE_DISPLAY * scale,
+        );
+        let remove_w = button_chrome
+            + shape_width(
+                &remove_gone,
+                crate::ui::FONT.into(),
+                tokens::TEXT_SIZE_UI * scale,
+            );
+        let clear_w = button_chrome
+            + shape_width(&clear, crate::ui::FONT.into(), tokens::TEXT_SIZE_UI * scale);
+        let text_buttons_w = remove_w + controls_gap + clear_w;
+
+        // Layout regimes depend only on available width and the active locale's measured label
+        // widths (never on `any_gone`), so Clear History stays in the exact same position when
+        // "Remove unavailable" appears or disappears, and buttons never overlap or overflow.
+        let icon_only_actions = main_width < text_buttons_w + slack;
+        let stacked_actions =
+            main_width < (search_min + controls_gap + text_buttons_w + slack).max(560.0 * scale);
+        let one_row_header = main_width
+            >= (title_w + header_gap + search_min + controls_gap + text_buttons_w + slack)
+                .max(800.0 * scale);
+        let any_gone = session::has_gone_recent(cx);
         let search_box = crate::ui::search_field(
             &search,
             "recent-search",
@@ -2919,6 +2959,7 @@ impl Viewer {
 
         let title_el = div()
             .id("recent-title")
+            .debug_selector(|| "recent-title".into())
             .heading(2)
             .aria_label(title.clone())
             .flex_none()
@@ -3504,6 +3545,7 @@ impl Viewer {
             scale,
             start_layout.main_width,
             !start_layout.side_rail,
+            window,
             cx,
         );
         let open_panel = div()

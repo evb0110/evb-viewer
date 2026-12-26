@@ -118,6 +118,7 @@ impl gpui::Render for AboutWindow {
         let s = |v: f32| px(v * scale);
         let strings = &active.strings;
 
+        let title = strings.text("menu.about").to_owned();
         let product_name = version::product_name();
         let mut version_text = strings
             .text("about.version")
@@ -229,6 +230,8 @@ impl gpui::Render for AboutWindow {
         div()
             .id("about-window")
             .debug_selector(|| "about-window".into())
+            .role(Role::Dialog)
+            .aria_label(title)
             .track_focus(&self.focus)
             .on_key_down(|event: &KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
@@ -242,6 +245,14 @@ impl gpui::Render for AboutWindow {
                 {
                     cx.stop_propagation();
                     window.remove_window();
+                } else if !event.is_held
+                    && key.eq_ignore_ascii_case("q")
+                    && (m.control || m.platform)
+                    && !m.alt
+                    && !m.shift
+                {
+                    cx.stop_propagation();
+                    session::quit(cx);
                 } else if key == "tab" && !m.control && !m.platform && !m.alt {
                     cx.stop_propagation();
                     if m.shift {

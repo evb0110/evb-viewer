@@ -365,6 +365,8 @@ pub struct Session {
     /// Standalone About window on Windows and Linux (at most one at a time).
     about_window: Option<WindowHandle<about::AboutWindow>>,
     about_opening: bool,
+    #[cfg(test)]
+    pub(crate) test_log: Option<(PathBuf, u32)>,
     /// The tab whose Combine list takes a selection from Explorer, and when its last picture came.
     /// A tab keeps its id in another window.
     combining: Option<(String, Instant)>,
@@ -418,6 +420,8 @@ pub fn install(
         Some(path) if workspace_path.as_ref() != Some(path) => Trace::open(path),
         _ => log.clone(),
     };
+    #[cfg(not(target_os = "macos"))]
+    let install_about_close_hook = !cx.has_global::<Session>();
     let recent = history::History::start(recent, cx);
     cx.set_global(Session {
         writer,
@@ -444,6 +448,8 @@ pub fn install(
         front: None,
         about_window: None,
         about_opening: false,
+        #[cfg(test)]
+        test_log: None,
         combining: None,
         held: Vec::new(),
         stable_import: None,
@@ -453,6 +459,19 @@ pub fn install(
         options,
         size,
     });
+    #[cfg(not(target_os = "macos"))]
+    if install_about_close_hook {
+        cx.on_window_closed(|cx, _| {
+            if workspaces(cx).is_empty() && !quit_ended(cx) {
+                cx.defer(|cx| {
+                    if workspaces(cx).is_empty() && !quit_ended(cx) {
+                        close_about_window(cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
     super::actions::install(cx);
 }
 
@@ -1066,6 +1085,8 @@ pub(crate) fn save_log_for_period(
                 .unwrap_or_else(|| std::env::temp_dir().join(crate::version::product_name())),
         };
         let words = strings.clone();
+        #[cfg(test)]
+        let test_log = cx.global::<Session>().test_log.clone();
         cx.spawn(async move |cx| {
             let result: Result<Option<PathBuf>, String> = async {
                 let Some(path) = choice
@@ -1081,6 +1102,20 @@ pub(crate) fn save_log_for_period(
                 crate::store::drill::point("export:chosen").unwrap();
                 cx.background_executor()
                     .spawn(async move {
+                        #[cfg(test)]
+                        if let Some((dir, session_pid)) = &test_log {
+                            return file
+                                .save_from_dir(
+                                    dir,
+                                    *session_pid,
+                                    period,
+                                    now,
+                                    language,
+                                    &graphics,
+                                    &words,
+                                )
+                                .map(Some);
+                        }
                         file.save(period, now, language, &graphics, &words)
                             .map(Some)
                     })
@@ -1263,7 +1298,10 @@ pub fn show_about_window(cx: &mut App) {
     }
     // Defer out of any active window update (for example a menu click handler).
     cx.defer(|cx| {
-        if !cx.has_global::<Session>() || quit_ended(cx) {
+        if !cx.has_global::<Session>()
+            || quit_ended(cx)
+            || (!cfg!(target_os = "macos") && workspaces(cx).is_empty())
+        {
             return;
         }
         if let Some(existing) = cx.global::<Session>().about_window {
@@ -1288,7 +1326,7 @@ pub fn show_about_window(cx: &mut App) {
                 }
                 cx.global_mut::<Session>().about_opening = false;
                 if let Ok(handle) = opened {
-                    if quit_ended(cx) {
+                    if quit_ended(cx) || (!cfg!(target_os = "macos") && workspaces(cx).is_empty()) {
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
                     } else {
                         cx.global_mut::<Session>().about_window = Some(handle);
@@ -1318,6 +1356,12 @@ pub(crate) fn about_window(cx: &App) -> Option<WindowHandle<about::AboutWindow>>
         .into_iter()
         .any(|window| window.window_id() == handle.window_id())
         .then_some(handle)
+}
+
+/// Returns the test-only log directory and session pid override if set.
+#[cfg(test)]
+pub(crate) fn test_log(cx: &App) -> Option<(PathBuf, u32)> {
+    cx.try_global::<Session>()?.test_log.clone()
 }
 
 /// Opens Settings in the front window with the keyboard shortcuts unfolded.
@@ -2006,6 +2050,7 @@ fn continue_quit(cx: &mut App) {
         quitting.windowless = false;
         quitting.ended = true;
         cx.global_mut::<Session>().quitting = Some(quitting);
+        close_about_window(cx);
         crate::application::shutdown::quit(cx);
         return;
     }
@@ -2481,6 +2526,7 @@ pub fn finish_update_restart(cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
     }
+    close_about_window(cx);
     let Some(restarting) = cx.global_mut::<Session>().restarting.take() else {
         return;
     };
