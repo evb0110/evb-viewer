@@ -343,6 +343,8 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
             let title = if code.starts_with("model:") {
                 lines.push(strings.text("ocr.languagePicker.retryDownload").to_owned());
                 "errors.ocr.errorCode.modelDownloadFailed"
+            } else if code == "insufficient-scratch" {
+                "scanCleanup.errors.insufficientScratch"
             } else if code == "start" {
                 "errors.ocr.start"
             } else {

@@ -190,6 +190,9 @@ struct Slot {
     /// The metadata of `opened` at that moment, and its content witness once a worker has read it. None
     /// after a crash when the file is not proven to be the version the edits are on.
     fact: Option<String>,
+    /// Also includes the last change time, so a rewrite with a restored
+    /// modification date cannot become the OCR input of a large document.
+    opened_approval: Option<String>,
     content: std::sync::OnceLock<String>,
     /// What each store revision takes on the disk, as the last change of the kept ones left them. Apart
     /// from `directory`, which a worker can hold for long: the UI thread reads this.
@@ -1401,12 +1404,17 @@ impl PilotEdit {
     }
 
     fn with_opened(source: PathBuf, store: Option<Store>, opened: Option<File>) -> Self {
+        let opened_approval = opened
+            .as_ref()
+            .and_then(|file| store::witness::approval_of_file(file).ok());
         Self {
             source,
             document: Arc::new(Slot {
-                fact: opened
-                    .as_ref()
-                    .and_then(|file| store::witness::metadata_fact(file).ok()),
+                fact: opened_approval
+                    .as_deref()
+                    .and_then(store::witness::approved_fact)
+                    .map(str::to_owned),
+                opened_approval,
                 content: Default::default(),
                 sample: Default::default(),
                 revision_bytes: Default::default(),
@@ -1443,7 +1451,8 @@ impl PilotEdit {
     }
 
     /// Reads the opened file of up to `limit` bytes once, so that later a touched file is known from a
-    /// rewritten one. Reads the whole file: call it on a worker.
+    /// rewritten one. On volumes without a change time even a large file needs this witness.
+    /// Reads the whole file, so call it on a worker.
     pub fn remember_content(&self, limit: u64) {
         let slot = &self.document;
         if slot.content.get().is_some() || slot.fact.is_none() {
@@ -1453,11 +1462,16 @@ impl PilotEdit {
         let Ok(mut file) = File::open(&self.source) else {
             return;
         };
-        let same = |file: &File| store::witness::metadata_fact(file).ok() == slot.fact;
+        let Some(approval) = &slot.opened_approval else {
+            return;
+        };
+        let same =
+            |file: &File| store::witness::approval_of_file(file).as_ref().ok() == Some(approval);
         if same(&file)
-            && file
-                .metadata()
-                .is_ok_and(|metadata| metadata.len() <= limit)
+            && (!store::witness::tells_last_change(approval)
+                || file
+                    .metadata()
+                    .is_ok_and(|metadata| metadata.len() <= limit))
             && let Ok(content) = content(&mut file)
             && same(&file)
         {
@@ -1470,7 +1484,8 @@ impl PilotEdit {
     pub fn remember_sample(&self, limit: u64) {
         let slot = &self.document;
         let same = || store::witness::path_fact(&self.source).ok().flatten() == slot.fact;
-        if std::fs::metadata(&self.source).is_ok_and(|file| file.len() > limit)
+        if slot.content.get().is_none()
+            && std::fs::metadata(&self.source).is_ok_and(|file| file.len() > limit)
             && same()
             && let Ok(sample) = sample(&self.source)
             && same()
@@ -3932,7 +3947,7 @@ fn name_full_disk(mut error: Error, folder: &Path, needed: u64) -> Error {
 
 /// The engine is another process: of its I/O error only the text comes back, which ends with the number
 /// the system gave.
-fn is_full_disk(message: &str) -> bool {
+pub(crate) fn is_full_disk(message: &str) -> bool {
     use std::io::{Error, ErrorKind::*};
     message
         .rsplit_once("(os error ")

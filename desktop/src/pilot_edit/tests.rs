@@ -3471,6 +3471,103 @@ fn redate(path: &std::path::Path, seconds: u64) {
         .unwrap();
 }
 
+#[test]
+fn ocr_can_select_on_a_full_disk_and_stop_before_copying() {
+    use crate::store::{drill::testing as hooks, fsio::NO_CLONE};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.pdf");
+    File::create(&path).unwrap().set_len(70 << 20).unwrap();
+    let edits = PilotEdit::new(path, None);
+    edits.remember_sample(64 << 20);
+    let basis = edits.ocr_basis().unwrap();
+    NO_CLONE.set(true);
+    hooks::on("ocr-copy", || Err(std::io::ErrorKind::QuotaExceeded.into()));
+    let no_pages = basis.preflight(&|| false, |source| {
+        assert_eq!(std::fs::metadata(source).unwrap().len(), 70 << 20);
+        "no-pages-to-process"
+    });
+    let stopped = basis.settle(&|| true);
+    let full = basis.settle(&|| false);
+    hooks::clear();
+    NO_CLONE.set(false);
+    assert_eq!(no_pages.unwrap(), "no-pages-to-process");
+    assert_eq!(stopped.unwrap_err().code, "cancelled");
+    assert_eq!(full.unwrap_err().code, "insufficient-scratch");
+    assert!(edits.ocr_holds(&basis));
+    assert!(edits.working().is_none());
+}
+
+#[test]
+fn ocr_refuses_a_rewrite_between_the_samples_even_with_the_old_date() {
+    use crate::store::drill::testing as hooks;
+    use std::io::{Seek, SeekFrom, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.pdf");
+    File::create(&path).unwrap().set_len(70 << 20).unwrap();
+    redate(&path, 400_000);
+    let revision = engine::file_revision(&path).unwrap();
+    let before = sample(&path).unwrap();
+    hooks::stop_clock();
+    let edits = PilotEdit::new(path.clone(), None);
+    edits.remember_sample(64 << 20);
+    let basis = edits.ocr_basis().unwrap();
+    hooks::clear();
+    let mut file = File::options().write(true).open(&path).unwrap();
+    file.seek(SeekFrom::Start(512 << 10)).unwrap();
+    file.write_all(b"new page").unwrap();
+    drop(file);
+    redate(&path, 400_000);
+    assert_eq!(sample(&path).unwrap(), before);
+    assert_eq!(engine::file_revision(&path).unwrap(), revision);
+    let result = basis.preflight(&|| false, |_| panic!("wrong input reached selection"));
+    assert_eq!(result.unwrap_err().code, "revision");
+    assert_eq!(basis.settle(&|| false).unwrap_err().code, "revision");
+}
+
+#[test]
+fn ocr_checks_bytes_around_selection_when_the_volume_has_no_change_time() {
+    use crate::store::drill::testing as hooks;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.pdf");
+    std::fs::write(&path, ORIGINAL).unwrap();
+    redate(&path, 400_000);
+    hooks::on(
+        "change-time",
+        || Err(std::io::ErrorKind::Unsupported.into()),
+    );
+    let edits = PilotEdit::new(path.clone(), None);
+    edits.remember_content(1);
+    let basis = edits.ocr_basis().unwrap();
+    let mut selected = false;
+    let result = basis.preflight(&|| false, |_| {
+        selected = true;
+        let mut other = ORIGINAL.to_vec();
+        other[10] ^= 1;
+        std::fs::write(&path, other).unwrap();
+        redate(&path, 400_000);
+    });
+    hooks::clear();
+    assert!(selected);
+    assert_eq!(result.unwrap_err().code, "revision");
+}
+
+#[test]
+fn ocr_does_not_use_a_selection_from_a_replaced_pdf() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.pdf");
+    std::fs::write(&path, ORIGINAL).unwrap();
+    let edits = PilotEdit::new(path.clone(), None);
+    edits.remember_content(u64::MAX);
+    let basis = edits.ocr_basis().unwrap();
+    let result = basis.preflight(&|| false, |_| {
+        let other = dir.path().join("other.pdf");
+        std::fs::write(&other, b"another edition").unwrap();
+        std::fs::rename(other, &path).unwrap();
+        "no-pages-to-process"
+    });
+    assert_eq!(result.unwrap_err().code, "revision");
+}
+
 /// The run reads its own copy, so neither a new date nor what the file held in between touches the
 /// result. Other bytes at the end still refuse it. The disk here cannot clone, as many cannot.
 #[test]

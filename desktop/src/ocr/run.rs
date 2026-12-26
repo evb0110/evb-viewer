@@ -294,6 +294,17 @@ fn engine_outline(error: Option<engine::Error>) -> Outline {
 }
 
 fn failed(code: &str, outline: Outline) -> Finish {
+    // The supervisor can run out of room for its own scratch or output
+    // even if the private input fit, or no input copy was needed.
+    let code = if outline
+        .errors
+        .iter()
+        .any(|message| crate::pilot_edit::is_full_disk(message))
+    {
+        "insufficient-scratch"
+    } else {
+        code
+    };
     Finish::Failed {
         code: code.to_owned(),
         outline,
@@ -324,23 +335,29 @@ fn recognize(
         owner,
     } = request;
     events(Event::Phase(Phase::Preparing));
-    let input = &match basis.settle(&|| handle.cancelled()) {
-        Ok(input) => input,
-        Err(_) if handle.cancelled() => return Finish::Cancelled,
-        Err(error) if error.code == "revision" => return Finish::Changed,
-        Err(error) => return failed("start", engine_outline(Some(error))),
+    let stopped = || handle.cancelled();
+    let preparation_error = |error: engine::Error| match error.code.as_str() {
+        _ if stopped() => Finish::Cancelled,
+        "revision" => Finish::Changed,
+        "insufficient-scratch" => failed(&error.code, Outline::default()),
+        _ => failed("start", engine_outline(Some(error))),
     };
-    let preflight = engine_run(
-        supervisor,
-        handle,
-        Spec {
-            owner: *owner,
-            job: engine_options(pages, settings, &[], true),
-            inputs: vec![input.clone()],
-            resumable: false,
-        },
-        &mut |_, _| {},
-    );
+    let preflight = match basis.preflight(&stopped, |input| {
+        engine_run(
+            supervisor,
+            handle,
+            Spec {
+                owner: *owner,
+                job: engine_options(pages, settings, &[], true),
+                inputs: vec![input.to_owned()],
+                resumable: false,
+            },
+            &mut |_, _| {},
+        )
+    }) {
+        Ok(result) => result,
+        Err(error) => return preparation_error(error),
+    };
     let report = match preflight {
         Ok((_, report)) => report,
         Err(_) if handle.cancelled() => return Finish::Cancelled,
@@ -412,6 +429,10 @@ fn recognize(
     if handle.cancelled() {
         return Finish::Cancelled;
     }
+    let input = &match basis.settle(&stopped) {
+        Ok(input) => input,
+        Err(error) => return preparation_error(error),
+    };
     let all: Vec<&str> = required.iter().chain(&ready).copied().collect();
     let mut inputs = vec![input.clone()];
     inputs.extend(all.iter().map(|code| models.path(code)));
@@ -482,6 +503,19 @@ fn validate(source: &Path, candidate: &Path, report: &Value, handle: &Handle) ->
 mod tests {
     use super::*;
     use crate::ocr::chooser::{PageRange, Quality, Segmentation};
+
+    #[test]
+    fn a_full_engine_workspace_names_the_space_problem() {
+        #[cfg(windows)]
+        let full = 112; // ERROR_DISK_FULL
+        #[cfg(not(windows))]
+        let full = libc::ENOSPC;
+        let error = std::io::Error::from_raw_os_error(full);
+        let outline = engine_outline(Some(error.into()));
+        assert!(
+            matches!(failed("start", outline), Finish::Failed { code, .. } if code == "insufficient-scratch")
+        );
+    }
 
     /// The options Electron's `buildEngineOcrOptions` and `buildSearchablePdfOptions` send for the
     /// same dialog state, field for field.
