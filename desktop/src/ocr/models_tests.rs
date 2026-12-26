@@ -332,7 +332,8 @@ fn a_transient_failure_and_an_interrupted_body_retry() {
 fn a_stalled_body_times_out_after_three_attempts() {
     let dir = tempfile::tempdir().unwrap();
     let body = traineddata(7);
-    let server = serve(200, vec![Reply::Stall(body.clone(), 100)]);
+    let prefix = 100;
+    let server = serve(200, vec![Reply::Stall(body.clone(), prefix)]);
     let clock = TestClock::new();
     let store = models_with_clock(
         dir.path(),
@@ -355,14 +356,14 @@ fn a_stalled_body_times_out_after_three_attempts() {
     };
 
     for attempt in 1..=3usize {
-        let (_, _, polls_before, _, _, _) = clock.snapshot();
         // Wait until this attempt has received its stalled prefix and entered the body stall poll.
         assert!(
             clock.wait_for(Duration::from_secs(30), |state| {
                 server.gets.load(Ordering::SeqCst) >= attempt
-                    && state.body_stall_polls > polls_before
+                    && state.body_timeouts == attempt - 1
+                    && state.stalled_bytes == prefix as u64
             }),
-            "attempt {attempt} never entered the stalled body poll"
+            "attempt {attempt} never polled after consuming the full stalled prefix"
         );
         // 199 ms is below the 200 ms stall clock: this attempt must stay alive.
         let almost = clock.advance(Duration::from_millis(199));
@@ -468,7 +469,7 @@ fn a_cancel_ends_the_download_and_leaves_nothing() {
     );
     assert!(
         clock.wait_for(Duration::from_secs(30), |state| {
-            state.wait_polls > 0 && state.body_stall_polls > 0
+            state.wait_polls > 0 && state.stalled_bytes > 0
         }),
         "caller and worker must enter their real poll loops before cancel"
     );
@@ -520,7 +521,7 @@ fn a_cancel_ends_the_download_and_leaves_nothing() {
     drop(inner);
 
     // Poll-loop checks: verify the wait_changed / recv_poll step sizes and post-cancel iterations.
-    let (wait_while_cancelled, recv_while_aborted, _, _, max_wait_bound, max_recv_bound) =
+    let (wait_while_cancelled, recv_while_aborted, max_wait_bound, max_recv_bound) =
         clock.snapshot();
     assert!(
         max_wait_bound <= Duration::from_millis(100),
