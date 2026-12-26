@@ -154,17 +154,19 @@ export const fileFact = (file: File) => `file-v1:${file.size}:${BigInt(file.last
 
 /**
  * Whether `file` still matches `expected`: checks size and modification time first without reading bytes,
- * and compares content whenever `expected` carries a `content-v2:` witness.
+ * and requires `expected` to carry a `content-v2:` witness whose full content hash matches `file`.
+ * Legacy metadata-only baselines without `content-v2:` are refused so same-size, same-mtime edits cannot be
+ * silently overwritten.
  */
 export async function fileMatchesExpectedWitness(file: File, expected: string | null): Promise<boolean> {
     if (!expected) {
         return false;
     }
-    const meta = fileFact(file);
     const expectedContent = contentOf(expected);
     if (!expectedContent) {
-        return sameWitness(meta, expected);
+        return false;
     }
+    const meta = fileFact(file);
     const hasOtherFacts = expected.split(' ').some((fact) => !fact.startsWith('content-v2:'));
     if (hasOtherFacts && !sameWitness(meta, expected)) {
         return false;
@@ -242,12 +244,13 @@ export function downloadBlob(blob: Blob, fileName: string) {
 }
 
 /**
- * Where browser documents are saved. With a handle: check the file's size, modification time and (when known)
- * content against the baseline, then `createWritable`, write, `close`, and read the file back once: the witness
- * of that one snapshot becomes the baseline when its content is what was written, and anything else is a conflict.
- * A file's witness is its metadata, so opening or checking it never reads it; recovery asks for its content too.
- * Without a handle: a download, whose dispatch is the receipt, so the dispatched bytes become the baseline. The
- * caller asked for write permission before taking the document's lock; nothing here prompts.
+ * Where browser documents are saved. With a handle: check the file's size, modification time and required
+ * `content-v2:` content witness against the baseline before opening `createWritable` and again before `close`,
+ * then read the file back once: the witness of that one snapshot becomes the baseline when its content is what
+ * was written, and anything else is a conflict. Opening a picked file binds its `content-v2:` baseline in one
+ * streaming pass; `witness(destination)` returns metadata by default and adds `content-v2:` when `content` is
+ * requested. Without a handle: a download, whose dispatch is the receipt, so the dispatched bytes become the
+ * baseline. The caller asked for write permission before taking the document's lock; nothing here prompts.
  */
 export const browserPublication: IPublicationPort = {
     async witness(destination, content) {
@@ -290,7 +293,7 @@ export const browserPublication: IPublicationPort = {
                 throw error;
             }
             // `close` replaces the file. Writing a long document leaves time for another program to change it.
-            if (expected !== null && fileFact(await handle.getFile()) !== fileFact(before)) {
+            if (expected !== null && !(await fileMatchesExpectedWitness(await handle.getFile(), expected))) {
                 await writable.abort().catch(() => undefined);
                 return { status: 'conflict' } as const;
             }

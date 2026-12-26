@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { BrowserDocumentStore } from '@app/platform/browser/browserDocumentRepository';
-import { browserPublication, rememberFileHandle } from '@app/platform/browser/browserPublication';
+import { browserPublication, fileFact, rememberFileHandle } from '@app/platform/browser/browserPublication';
 import { openDocument } from '@document-store/documentDirectory';
 import { createNodeStorePort } from '@document-store/nodeStorePort';
 import { BROWSER_DOCUMENT_CHUNK_SIZE } from '@app/platform/browser/browserDocumentConstants';
@@ -144,11 +144,12 @@ it("leaves a Save its file's change refused on the revision it committed, so Sav
     expect(decode(copy.disk.bytes)).toBe('base new save bytes');
 });
 
-it('leaves an edit committed before a stale Save in place', async () => {
+it('leaves an edit committed before a stale Save in place and refuses without publishing', async () => {
     const { repo } = await repository();
     const { ref, entry, doc } = await workingDocument(repo, 'old bytes');
     const token = repo.tokenOf(entry);
     const lease = await stageText(repo, ref, token, ' stale save');
+    const publishSpy = vi.spyOn(browserPublication, 'publish');
     const entered = gate();
     const resume = gate();
     const edit = doc.run(async () => {
@@ -164,14 +165,32 @@ it('leaves an edit committed before a stale Save in place', async () => {
         return run(task);
     });
 
-    const save = repo.save(ref, token, { commit: lease, saveAs: 'download:test.pdf' }).catch(() => undefined);
+    const save = repo.save(ref, token, { commit: lease, saveAs: 'download:test.pdf' });
     await queued.promise;
     resume.resolve();
     await edit;
-    await save;
+    await expect(save).rejects.toMatchObject({ code: 'STALE_REVISION' });
+    expect(publishSpy).not.toHaveBeenCalled();
     await repo.retainRevisions(ref, []);
 
     expect(decode(await repo.read(ref))).toBe('other committed edit');
+    expect(repo.tokenOf(entry)).not.toBe(token);
+
+    // Handle-backed stale Save must also reject without touching the handle or publishing.
+    const picked = pickedFile('stale-handle.pdf', 'disk original');
+    const handleWorking = await repo.cloneAsWorkingCopy(await repo.registerFile(picked.file(), { saveHandle: picked.handle }));
+    const handleEntry = await repo.requireEntry(handleWorking);
+    const staleToken = repo.tokenOf(handleEntry);
+    const staleLease = await stageText(repo, handleWorking, staleToken, ' stale');
+    const createWritable = vi.spyOn(picked.handle, 'createWritable');
+    await handleEntry.doc!.run(() =>
+        handleEntry.doc!.applyMutation(1, { kind: 'rewrite', source: new Blob(['newer work']), drafts: 'keep' }),
+    );
+    await expect(repo.save(handleWorking, staleToken, { commit: staleLease })).rejects.toMatchObject({ code: 'STALE_REVISION' });
+    expect(publishSpy).not.toHaveBeenCalled();
+    expect(createWritable).not.toHaveBeenCalled();
+    expect(decode(picked.disk.bytes)).toBe('disk original');
+    expect(decode(await repo.read(handleWorking))).toBe('newer work');
 });
 
 it('refuses to acknowledge a Save when another program wrote the file right after it, so the next Save keeps that write', async () => {
@@ -757,24 +776,58 @@ it('rejects a truncated stored revision snapshot in readableBlob with NotReadabl
     await expect(repo.readableBlob(ref)).rejects.toMatchObject({ name: 'NotReadableError' });
 });
 
-it('refuses a repeat Save when the file has the same size and mtime but different bytes, while keeping metadata-only baselines and downloads', async () => {
-    const { repo } = await repository();
+it('binds a content baseline on first open and refuses ordinary Save on same-size, same-mtime edits while keeping both versions', async () => {
+    const { repo, store } = await repository();
+
+    // Opening a picked file reads the handle once and records a content-v2 baseline immediately.
+    const fresh = pickedFile('fresh.pdf', '1234');
+    const freshSource = await repo.registerFile(fresh.file(), { saveHandle: fresh.handle });
+    const getFileSpy = vi.spyOn(fresh.handle, 'getFile');
+    const freshWorking = await repo.cloneAsWorkingCopy(freshSource);
+    const freshEntry = await repo.requireEntry(freshWorking);
+    expect(getFileSpy).toHaveBeenCalledOnce();
+    expect(freshEntry.doc!.state().baseline).toContain('content-v2:');
+
+    // Ordinary first Save: another program replaces the file with equal size and identical mtime after staging an edit.
+    const freshEdit = await stageText(repo, freshWorking, repo.tokenOf(freshEntry), '9');
+    const freshMtime = fresh.disk.lastModified;
+    fresh.disk.bytes = encode('5678');
+    fresh.disk.lastModified = freshMtime;
+    const freshWritable = vi.spyOn(fresh.handle, 'createWritable');
+    expect(await repo.save(freshWorking, repo.tokenOf(freshEntry), { commit: freshEdit })).toEqual({ status: 'conflict' });
+    expect(freshWritable).not.toHaveBeenCalled();
+    expect(decode(fresh.disk.bytes)).toBe('5678');
+    expect(decode(await repo.read(freshWorking))).toBe('12349');
+
+    // User keeps both versions via Save As to a separate handle.
+    const savedCopy = pickedFile('fresh-copy.pdf', '');
+    rememberFileHandle('fresh-copy', savedCopy.handle);
+    expect(await repo.save(freshWorking, repo.tokenOf(freshEntry), { saveAs: 'handle:fresh-copy' })).toMatchObject({ status: 'saved' });
+    expect(decode(savedCopy.disk.bytes)).toBe('12349');
+    expect(decode(fresh.disk.bytes)).toBe('5678');
+
+    // Same-size/same-mtime external replacement before first stageAppend must also conflict without materializing foreign bytes.
+    const preEdit = pickedFile('pre-edit.pdf', '1234');
+    const preEditWorking = await repo.cloneAsWorkingCopy(await repo.registerFile(preEdit.file(), { saveHandle: preEdit.handle }));
+    const preEditEntry = await repo.requireEntry(preEditWorking);
+    preEdit.disk.bytes = encode('5678');
+    await expect(stageText(repo, preEditWorking, repo.tokenOf(preEditEntry), '9')).rejects.toThrow();
+    expect(preEditEntry.doc!.state().current).toBeNull();
+
+    // Repeat Save flow: normal saves succeed and same-size/same-mtime replacement still conflicts.
     const picked = pickedFile('picked.pdf', 'AAAA');
     const working = await repo.cloneAsWorkingCopy(await repo.registerFile(picked.file(), { saveHandle: picked.handle }));
     const entry = await repo.requireEntry(working);
 
-    // First Save (legacy/fresh metadata-only baseline): writes v1 and records a content witness in the baseline.
     const edit1 = await stageText(repo, working, repo.tokenOf(entry), '1111');
     expect(await repo.save(working, repo.tokenOf(entry), { commit: edit1 })).toMatchObject({ status: 'saved' });
     expect(decode(picked.disk.bytes)).toBe('AAAA1111');
     expect(entry.doc!.state().baseline).toContain('content-v2:');
 
-    // Normal second Save succeeds when the file on disk still matches the saved bytes.
     const edit2 = await stageText(repo, working, repo.tokenOf(entry), '2222');
     expect(await repo.save(working, repo.tokenOf(entry), { commit: edit2 })).toMatchObject({ status: 'saved' });
     expect(decode(picked.disk.bytes)).toBe('AAAA11112222');
 
-    // Another program replaces the file with equal byte length and the exact same lastModified timestamp.
     const savedMtime = picked.disk.lastModified;
     picked.disk.bytes = encode('BBBBXXXXXXXX');
     expect(picked.disk.bytes.byteLength).toBe(encode('AAAA11112222').byteLength);
@@ -786,7 +839,7 @@ it('refuses a repeat Save when the file has the same size and mtime but differen
     expect(createWritable).not.toHaveBeenCalled();
     expect(decode(picked.disk.bytes)).toBe('BBBBXXXXXXXX');
 
-    // Another program replaces the file while the new bytes are being written: it wins too.
+    // Another program replaces the file with the same size and mtime while the new bytes are being written: it wins too.
     const slow = pickedFile('slow.pdf', '1234');
     const slowWorking = await repo.cloneAsWorkingCopy(await repo.registerFile(slow.file(), { saveHandle: slow.handle }));
     const slowEntry = await repo.requireEntry(slowWorking);
@@ -794,21 +847,36 @@ it('refuses a repeat Save when the file has the same size and mtime but differen
     const openWritable = slow.handle.createWritable.bind(slow.handle);
     vi.spyOn(slow.handle, 'createWritable').mockImplementation(async () => {
         const writable = await openWritable();
-        Object.assign(slow.disk, { bytes: encode('elsewhere'), lastModified: 200 });
+        slow.disk.bytes = encode('5678');
         return writable;
     });
     expect(await repo.save(slowWorking, repo.tokenOf(slowEntry), { commit: slowEdit })).toEqual({ status: 'conflict' });
-    expect(decode(slow.disk.bytes)).toBe('elsewhere');
+    expect(decode(slow.disk.bytes)).toBe('5678');
 
-    // Legacy metadata-only baseline without content-v2 still checks size/mtime only without hashing file bytes.
+    // Legacy metadata-only manifest recovered from disk without content-v2 refuses ordinary Save instead of overwriting.
     const legacy = pickedFile('legacy.pdf', '1234');
-    const legacyWorking = await repo.cloneAsWorkingCopy(await repo.registerFile(legacy.file(), { saveHandle: legacy.handle }));
+    const legacySource = await repo.registerFile(legacy.file(), { saveHandle: legacy.handle });
+    const legacyWorking = await repo.cloneAsWorkingCopy(legacySource);
     const legacyEntry = await repo.requireEntry(legacyWorking);
-    expect(legacyEntry.doc!.state().baseline).not.toContain('content-v2:');
     const legacyEdit = await stageText(repo, legacyWorking, repo.tokenOf(legacyEntry), '9');
+    const legacyId = legacyEntry.doc!.id;
+    const manifestPath = `documents/${legacyId}/manifest.json`;
+    const manifestJson = JSON.parse(decode(await store.port.read(manifestPath))) as Record<string, unknown>;
+    manifestJson.baseline = fileFact(legacy.file());
+    await store.port.writeAtomic(manifestPath, encode(JSON.stringify(manifestJson)));
+    const reopenedLegacyDoc = await openDocument(store, legacyId);
+    expect(reopenedLegacyDoc.state().baseline).not.toContain('content-v2:');
     legacy.disk.bytes = encode('5678');
-    expect(await repo.save(legacyWorking, repo.tokenOf(legacyEntry), { commit: legacyEdit })).toMatchObject({ status: 'saved' });
-    expect(decode(legacy.disk.bytes)).toBe('12349');
+    const legacyWritable = vi.spyOn(legacy.handle, 'createWritable');
+    expect(await reopenedLegacyDoc.save({ expected: 1, commit: { kind: 'rewrite', source: new Blob(['12349']), drafts: 'keep' } })).toEqual(
+        {
+            status: 'conflict',
+        },
+    );
+    expect(legacyWritable).not.toHaveBeenCalled();
+    expect(decode(legacy.disk.bytes)).toBe('5678');
+    await reopenedLegacyDoc.close();
+    void legacyEdit;
 
     // Download fallback behaves as today.
     const anchor = { click: vi.fn(), remove: vi.fn(), style: {}, download: '', rel: '', href: '' };
@@ -821,4 +889,36 @@ it('refuses a repeat Save when the file has the same size and mtime but differen
         status: 'saved',
     });
     expect(anchor.click).toHaveBeenCalledOnce();
+});
+
+it('keeps distinct same-name same-size durable imports in Recent and only merges proven equal content', async () => {
+    const storage = new MemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    vi.stubGlobal('window', { localStorage: storage });
+    vi.stubGlobal('indexedDB', new FakeIndexedDbFactory());
+
+    const { repo, store } = await repository();
+    vi.spyOn(repo, 'stores').mockResolvedValue({
+        durable: store,
+        memory: { port: createMemoryStorePort(), publication: browserPublication },
+    });
+    const first = new File([encode('AAAA-1111')], 'report.pdf', { type: 'application/pdf' });
+    const different = new File([encode('BBBB-2222')], 'report.pdf', { type: 'application/pdf' });
+    const identical = new File([encode('AAAA-1111')], 'report.pdf', { type: 'application/pdf' });
+    expect(different.size).toBe(first.size);
+
+    const refA = await repo.registerFile(first, { retention: 'durable' });
+    await repo.touchRecentFile(refA);
+    const refB = await repo.registerFile(different, { retention: 'durable' });
+    await repo.touchRecentFile(refB);
+
+    expect(repo.getRecentFiles().map((entry) => entry.originalPath)).toEqual([refB, refA]);
+    expect(decode(await repo.read(refA))).toBe('AAAA-1111');
+    expect(decode(await repo.read(refB))).toBe('BBBB-2222');
+
+    // Re-importing identical bytes merges refA while keeping the distinct refB untouched.
+    const refA2 = await repo.registerFile(identical, { retention: 'durable' });
+    await repo.touchRecentFile(refA2);
+    expect(repo.getRecentFiles().map((entry) => entry.originalPath)).toEqual([refA2, refB]);
+    expect(decode(await repo.read(refB))).toBe('BBBB-2222');
 });

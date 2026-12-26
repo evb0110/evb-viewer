@@ -169,7 +169,8 @@ export type TRestoreResult = { status: 'committed'; revision: IRevision | null }
  * is created under; the manifest keeps it, and its extension, or `bin`, names the revision files, as `ext` does.
  */
 export type TDocumentInitSource =
-    { destination: string } | { source: TExternalSource | TRevisionWriter; imported?: boolean; openOnly?: boolean; destination?: string };
+    | { destination: string; baseline?: string }
+    | { source: TExternalSource | TRevisionWriter; imported?: boolean; openOnly?: boolean; destination?: string };
 
 export type TDocumentInit = ({ ext: string } | { name: string }) & { id?: string } & TDocumentInitSource;
 
@@ -293,7 +294,7 @@ export class DocumentDirectory {
         const manifest: IManifest = { version: 1, ext, ...('name' in init ? { name: init.name } : {}), next: 2, history: [] };
         const doc = new DocumentDirectory(id, store, manifest, null, undefined);
         if (!('source' in init)) {
-            const baseline = await store.publication.witness(init.destination);
+            const baseline = init.baseline ?? (await store.publication.witness(init.destination));
             if (baseline === null) {
                 throw new Error('The destination has no readable content');
             }
@@ -527,7 +528,10 @@ export class DocumentDirectory {
             !(
                 sameWitness(target.witness, manifest.baseline) &&
                 manifest.destination !== undefined &&
-                sameWitness(await this.store.publication.witness(manifest.destination), target.witness)
+                sameWitness(
+                    await this.store.publication.witness(manifest.destination, contentOf(target.witness) !== undefined),
+                    target.witness,
+                )
             )
         ) {
             return { status: 'conflict' };
@@ -1169,7 +1173,8 @@ export class DocumentDirectory {
         if (!asItIs && !sameWitness(before, baseline)) {
             return null;
         }
-        const created = await this.createRevisionFile(name, await publication.source(destination!));
+        const hasContentBaseline = contentOf(baseline) !== undefined;
+        const created = await this.createRevisionFile(name, await publication.source(destination!), hasContentBaseline);
         const discard = async () => {
             await created.file.close().catch(() => undefined);
             await this.store.port.remove(this.path(name));
@@ -1178,7 +1183,8 @@ export class DocumentDirectory {
             await discard();
             throw error;
         });
-        const unchanged = sameWitness(after, baseline);
+        const contentMatches = !hasContentBaseline || sameWitness(created.witness, baseline);
+        const unchanged = sameWitness(after, baseline) && contentMatches;
         if (sameWitness(before, after) && (unchanged || asItIs)) {
             return { ...created, witness: unchanged ? baseline : undefined };
         }

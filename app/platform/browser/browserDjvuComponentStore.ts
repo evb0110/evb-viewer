@@ -1,4 +1,6 @@
+import { createContentHasher } from '@document-store/contentWitness';
 import { isRecord } from '@contracts/runtimeGuards';
+import { blobContentWitness } from '@app/platform/browser/browserStorePort';
 import { getErrorMessage } from '@app/utils/error';
 
 export const DJVU_COMPONENT_DB_NAME = 'evb-viewer-djvu-components';
@@ -212,6 +214,30 @@ export async function getBrowserDjvuComponentGroup(id: string): Promise<IStoredD
         return null;
     }
     return validateStoredDjvuComponentGroup(stored);
+}
+
+/**
+ * Full content identity of a stored indirect DjVu component group: hashes the index digest together with
+ * every sorted component file's name and full `content-v2:` byte witness so two indirect documents with
+ * matching index or file sizes but different component pages never collide.
+ */
+export async function computeDjvuComponentGroupContentIdentity(id: string): Promise<string | null> {
+    if (!getIndexedDbFactory()) {
+        return null;
+    }
+    const group = await getBrowserDjvuComponentGroup(id).catch(() => null);
+    if (!group) {
+        return null;
+    }
+    const sorted = [...group.files].sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+    const parts: string[] = [group.indexDigest];
+    for (const file of sorted) {
+        parts.push(`${file.name}\0${await blobContentWitness(file)}`);
+    }
+    const hasher = createContentHasher();
+    await hasher.update(new TextEncoder().encode(parts.join('\n')));
+    const digest = (await hasher.finish()).split(':')[2];
+    return digest ? `djvu-group-v1:${digest}` : null;
 }
 
 /** Key-only presence check that never materializes stored blobs. */

@@ -1,3 +1,4 @@
+import * as v from 'valibot';
 import { markSearchablePdf } from '@app/utils/managedDocuments';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import {
@@ -37,8 +38,10 @@ import {
     resolveFileHandle,
     storeFileHandle,
 } from '@app/platform/browser/browserPublication';
-import { BrowserRecentFilesStore } from '@app/platform/browser/browserRecentFilesStore';
+import { computeDjvuComponentGroupContentIdentity, hasBrowserDjvuComponentGroupKey } from '@app/platform/browser/browserDjvuComponentStore';
+import { BrowserRecentFilesStore, normalizeProvenContentIdentity } from '@app/platform/browser/browserRecentFilesStore';
 import {
+    blobContentWitness,
     createMemoryStorePort,
     isOpfsStorePort,
     openBrowserStorePort,
@@ -57,7 +60,17 @@ import {
     type TDocumentRevisionToken,
 } from '@contracts/documentRevision';
 import type { IRecentReadingView } from '@contracts/recentReadingView';
+import { safeJsonParse } from '@contracts/safeJsonParse';
 import { createEpochMs } from '@contracts/timestamps';
+
+const MANIFEST_WITNESS_SCHEMA = v.object({
+    baseline: v.optional(v.string()),
+    current: v.optional(
+        v.object({
+            witness: v.optional(v.string()),
+        }),
+    ),
+});
 
 const DOCUMENT_LOCK_WAIT_MS = 10_000;
 const BROWSER_REVISION_CODEC = createRevisionTokenCodec('browser');
@@ -500,8 +513,10 @@ export class BrowserDocumentStore {
             if (source.saveHandle) {
                 const key = browserDocumentRefId(source.ref);
                 await storeFileHandle(key, source.saveHandle);
-                entry = await this.createEntry(workingRef, { destination: handleDestination(key) }, meta);
-                entry.file = await readPickedFile(key, source.saveHandle);
+                const file = await readPickedFile(key, source.saveHandle);
+                const baseline = `${fileFact(file)} ${await blobContentWitness(file)}`;
+                entry = await this.createEntry(workingRef, { destination: handleDestination(key), baseline }, meta);
+                entry.file = file;
             } else if (source.doc && source.store) {
                 const id = browserDocumentRefId(workingRef);
                 const release = await this.lock(id, 0);
@@ -1019,16 +1034,81 @@ export class BrowserDocumentStore {
         return [...this.entries.values()];
     }
 
+    private async resolveRecentContentIdentityForEntry(entry: IBrowserDocumentEntry): Promise<string | null> {
+        const id = browserDocumentRefId(entry.ref);
+        if (await hasBrowserDjvuComponentGroupKey(id).catch(() => false)) {
+            return computeDjvuComponentGroupContentIdentity(id);
+        }
+        const state = entry.doc?.state();
+        const stored = normalizeProvenContentIdentity(state?.baseline ?? state?.current?.witness ?? null);
+        if (stored) {
+            return stored;
+        }
+        if (entry.file) {
+            return normalizeProvenContentIdentity(await blobContentWitness(entry.file).catch(() => null));
+        }
+        const current = state?.current;
+        if (entry.doc && current && entry.store) {
+            const file = await entry.store.port.open(`documents/${entry.doc.id}/${current.file}`).catch(() => null);
+            try {
+                if (file) {
+                    return normalizeProvenContentIdentity(await file.witness(current.length).catch(() => null));
+                }
+            } finally {
+                await file?.close().catch(() => undefined);
+            }
+        }
+        return null;
+    }
+
+    private async resolveRecentContentIdentityByRef(ref: TDocumentRef): Promise<string | null> {
+        const id = browserDocumentRefId(ref);
+        if (await hasBrowserDjvuComponentGroupKey(id).catch(() => false)) {
+            return computeDjvuComponentGroupContentIdentity(id);
+        }
+        const openEntry = this.entries.get(ref);
+        if (openEntry) {
+            return this.resolveRecentContentIdentityForEntry(openEntry);
+        }
+        const durable = (await this.stores()).durable;
+        if (!durable || !(await this.hasStoredDoc(durable, id))) {
+            return null;
+        }
+        const raw = await durable.port.read(`documents/${id}/manifest.json`).catch(() => null);
+        if (!raw) {
+            return null;
+        }
+        try {
+            const parsed = v.safeParse(MANIFEST_WITNESS_SCHEMA, safeJsonParse(new TextDecoder().decode(raw)));
+            if (!parsed.success) {
+                return null;
+            }
+            return normalizeProvenContentIdentity(parsed.output.baseline ?? parsed.output.current?.witness ?? null);
+        } catch {
+            return null;
+        }
+    }
+
     public async touchRecentFile(ref: string) {
         const entry = await this.requireEntry(ref);
         if (entry.retention === 'transient' || entry.memoryOnly) {
             await this.recentFiles.remove(ref);
         } else {
+            const deduplicateByNameAndSize = !entry.saveHandle && !managedPdfSource(entry.ref);
+            const contentIdentity = deduplicateByNameAndSize
+                ? await this.resolveRecentContentIdentityForEntry(entry).catch(() => null)
+                : null;
             await this.recentFiles.touch(
                 entry.ref,
                 entry.saveName || entry.fileName,
                 await this.sizeOf(entry).catch(() => entry.fileSize),
-                { deduplicateByNameAndSize: !entry.saveHandle && !managedPdfSource(entry.ref) },
+                {
+                    deduplicateByNameAndSize,
+                    contentIdentity,
+                    ...(deduplicateByNameAndSize
+                        ? { resolveCandidateContentIdentity: (candidateRef) => this.resolveRecentContentIdentityByRef(candidateRef) }
+                        : {}),
+                },
             );
         }
     }

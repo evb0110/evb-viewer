@@ -1,4 +1,4 @@
-import { sameWitness } from './contentWitness';
+import { contentOf, sameWitness } from './contentWitness';
 import { hasNoUserEdits } from './manifest';
 import type {
     DocumentDirectory,
@@ -310,7 +310,12 @@ export class OpenDocument {
                         committed = outcome.status === 'committed';
                         return outcome;
                     }
-                    if (!sameWitness(await this.doc.store.publication.witness(afterWrite.destination!), afterWrite.baseline)) {
+                    if (
+                        !sameWitness(
+                            await this.doc.store.publication.witness(afterWrite.destination!, contentOf(afterWrite.baseline) !== undefined),
+                            afterWrite.baseline,
+                        )
+                    ) {
                         return { status: 'conflict' };
                     }
                     const file = await this.doc.store.port.open(output);

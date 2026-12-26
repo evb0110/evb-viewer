@@ -684,16 +684,21 @@ describe('createBrowserDocumentsFileCapability', () => {
             ),
             queryPermission,
             requestPermission,
-            createWritable: vi.fn(async () =>
-                createFileSystemWritableFileStream({
+            createWritable: vi.fn(async () => {
+                const stagedBytes = new Uint8Array(savedBytes.byteLength);
+                let stagedOffset = 0;
+                return createFileSystemWritableFileStream({
                     write: vi.fn(async (chunk: FileSystemWriteChunkType) => {
                         const chunkBytes = new Uint8Array(requireArrayBufferChunk(chunk));
-                        const offset = writes.reduce((sum, current) => sum + current.byteLength, 0);
-                        savedBytes.set(chunkBytes, offset);
+                        stagedBytes.set(chunkBytes, stagedOffset);
+                        stagedOffset += chunkBytes.byteLength;
                         writes.push(chunkBytes);
                     }),
-                }),
-            ),
+                    close: vi.fn(async () => {
+                        savedBytes.set(stagedBytes);
+                    }),
+                });
+            }),
         });
         const sourceRef = await browserDocumentStore.createStoredDocument('large-save.pdf', new Uint8Array(), {
             ...PDF_SOURCE_OPTIONS,
