@@ -9156,7 +9156,7 @@ mod tests {
 
     #[test]
     fn two_thick_stems_are_normalized_in_the_rendered_page() {
-        let render = |dpi, height, fixed_pitch, thick: [usize; 2]| {
+        let render = |dpi, height: usize, fixed_pitch, thick: [usize; 2]| {
             let mut image = GrayImage::new(576, 320, 255);
             let mut x = 80;
             for i in 0..14 {
@@ -9180,7 +9180,7 @@ mod tests {
                 ..Default::default()
             };
             let page = crate::engine::render::clean_page(&image, &options, 0).unwrap();
-            page.outputs[0].image.to_gray()
+            page.outputs[0].image.to_gray().into_owned()
         };
         let widths = |row: &[u8]| {
             row.split(|&p| p >= 128)
