@@ -590,7 +590,9 @@ fn a_drive_that_does_not_answer_keeps_its_record_and_its_place_for_the_next_star
     assert_eq!(problem.record.as_deref(), Some(record.as_path()));
     let strings = crate::shell::catalog::Strings::default();
     let waits = strings.text("errors.export.restoredOnNextStart");
-    assert_eq!(recovered.notices(&strings), [waits]);
+    // The other one tells of the file it kept.
+    assert_eq!(recovered.kept.len(), 1);
+    assert_eq!(recovered.notices(&strings)[1..], [waits]);
     recovered.told();
 
     drive.answer();
