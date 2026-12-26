@@ -130,15 +130,44 @@ impl PageSubset {
     }
 
     /// Checks the `len` bytes `write` wrote to `output`; see `verify_written`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn verify<S: ByteSource, O: ByteSource>(
         &self,
         sources: &[SourcePdf<S>],
         output: &O,
         len: u64,
     ) -> Result<()> {
+        let packed = packs_objects(sources.iter().map(|source| &source.document));
+        self.verify_with_packing(sources, packed, output, len)
+    }
+
+    /// Releases parsed source DOMs and real-number spellings before reopening
+    /// the written output for verification, avoiding a third full `Document`
+    /// in memory while preserving `SourcePdf` byte ranges for stream checks.
+    pub(crate) fn verify_releasing_sources<S: ByteSource, O: ByteSource>(
+        &self,
+        sources: &mut [SourcePdf<S>],
+        output: &O,
+        len: u64,
+    ) -> Result<()> {
+        let packed = packs_objects(sources.iter().map(|source| &source.document));
+        for source in sources.iter_mut() {
+            source.document = Document::new();
+            let _ = source.take_reals();
+        }
+        self.verify_with_packing(sources, packed, output, len)
+    }
+
+    fn verify_with_packing<S: ByteSource, O: ByteSource>(
+        &self,
+        sources: &[SourcePdf<S>],
+        packed: bool,
+        output: &O,
+        len: u64,
+    ) -> Result<()> {
         let cached = evb_pdf_reader::pdf_source::RangeCacheSource::new(output);
         let raw = |id| self.raw(sources, id);
-        if packs_objects(sources.iter().map(|source| &source.document)) {
+        if packed {
             verify_packed(&self.document, raw, &cached, len)
         } else {
             verify_written(&self.document, raw, &cached, len)
@@ -809,32 +838,36 @@ fn page_subset<S: ByteSource>(
                 }
             }
         }
-        let identities = &clone_context.object_map;
+        struct SubsetFormCloner<'a, 'b> {
+            context: &'a mut PageCloneContext<'b>,
+        }
+        impl crate::split_catalog::split_forms::FormCloneTarget for SubsetFormCloner<'_, '_> {
+            fn target_mut(&mut self) -> &mut Document {
+                &mut self.context.target
+            }
+
+            fn copy_object(&mut self, object: Object) -> Result<Object> {
+                self.context.clone_object_references(0, object)
+            }
+
+            fn reserve_field_id(&mut self, source_id: Option<ObjectId>) -> ObjectId {
+                match source_id {
+                    Some(id) => *self
+                        .context
+                        .object_map
+                        .entry((0, id))
+                        .or_insert_with(|| self.context.target.new_object_id()),
+                    None => self.context.target.new_object_id(),
+                }
+            }
+        }
+        let mut form_cloner = SubsetFormCloner {
+            context: &mut clone_context,
+        };
         let form = crate::split_catalog::split_forms::split_form_with_copy(
             source,
-            &mut clone_context.target,
+            &mut form_cloner,
             &annotations,
-            &mut |object| {
-                map_page_object_references(object, None, &mut |id| {
-                    if let Some(copy) = identities.get(&(0, id)) {
-                        return Ok(Object::Reference(*copy));
-                    }
-                    // Removed page/tree references were nulled by the worklist cloner.
-                    if source
-                        .get_dictionary(id)
-                        .ok()
-                        .and_then(|dict| {
-                            dict.get(b"Type")
-                                .ok()
-                                .and_then(|value| value.as_name().ok())
-                        })
-                        .is_some_and(|kind| matches!(kind, b"Page" | b"Pages"))
-                    {
-                        return Ok(Object::Null);
-                    }
-                    Err("Form property was not cloned".into())
-                })
-            },
         )?;
         if let Some(form) = form {
             catalog.set("AcroForm", form);
@@ -1008,6 +1041,9 @@ pub(crate) fn preserve_single_source_document_metadata(
                 | b"Dests"
                 | b"Names"
         ) {
+            continue;
+        }
+        if clone_context.sources.len() == 1 && key.as_slice() == b"AcroForm" {
             continue;
         }
         if !options.include_metadata && key.as_slice() == b"Metadata" {

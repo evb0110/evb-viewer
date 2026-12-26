@@ -4558,3 +4558,119 @@ fn page_edits_keep_fields_whose_actions_are_objects_of_their_own() {
         }
     }
 }
+
+#[test]
+fn single_source_extract_does_not_clone_discarded_form_widgets() {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let mut page_kids = Vec::new();
+    let mut form_fields = Vec::new();
+    for page_idx in 0..5u32 {
+        let content_id = doc.add_object(Stream::new(dictionary! {}, b"q Q".to_vec()));
+        let page_id = doc.new_object_id();
+        let mut annots = Vec::new();
+        for field_idx in 0..40u32 {
+            let widget_id = doc.add_object(dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Widget",
+                "FT" => "Tx",
+                "P" => page_id,
+                "T" => Object::string_literal(format!("p{page_idx}_f{field_idx}")),
+                "V" => Object::string_literal(format!("val_{page_idx}_{field_idx}")),
+                "Rect" => vec![0.into(), 0.into(), 40.into(), 12.into()],
+            });
+            annots.push(Object::Reference(widget_id));
+            form_fields.push(Object::Reference(widget_id));
+        }
+        doc.set_object(
+            page_id,
+            dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                "Contents" => content_id,
+                "Annots" => annots,
+            },
+        );
+        page_kids.push(Object::Reference(page_id));
+    }
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let nonwidget_id = doc.add_object(dictionary! {
+        "FT" => "Tx",
+        "T" => Object::string_literal("virtual_field"),
+        "V" => Object::string_literal("KEEP"),
+    });
+    form_fields.push(Object::Reference(nonwidget_id));
+    let kept_first = form_fields[0].clone();
+    let dropped_last = form_fields[199].clone();
+    doc.set_object(
+        pages_id,
+        dictionary! { "Type" => "Pages", "Count" => 5, "Kids" => page_kids },
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+        "AcroForm" => dictionary! {
+            "Fields" => form_fields,
+            "CO" => vec![kept_first, dropped_last],
+            "DR" => dictionary! { "Font" => dictionary! { "Helv" => font_id } },
+        },
+    });
+    doc.trailer.set("Root", catalog_id);
+    let bytes = ws09_save(&mut doc);
+
+    let sources = open_page_structure_sources([Ok((&bytes[..], bytes.len() as u64))]).unwrap();
+    let subset = edit_page_structure(PageStructureEdit::extract(&[1]), &sources).unwrap();
+    assert!(
+        subset.document.max_id < 100,
+        "discarded widgets should never be allocated in target (max_id={})",
+        subset.document.max_id
+    );
+    let form = subset
+        .document
+        .catalog()
+        .unwrap()
+        .get(b"AcroForm")
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    assert_eq!(form.get(b"Fields").unwrap().as_array().unwrap().len(), 41);
+    assert_eq!(form.get(b"CO").unwrap().as_array().unwrap().len(), 1);
+    let dr = form.get(b"DR").unwrap().as_dict().unwrap();
+    let fonts = dr.get(b"Font").unwrap().as_dict().unwrap();
+    let helv = subset
+        .document
+        .resolved(fonts.get(b"Helv").unwrap())
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    assert_eq!(helv.get(b"BaseFont").unwrap().as_name().unwrap(), b"Helvetica");
+}
+
+#[test]
+fn verify_releasing_sources_drops_source_dom_and_still_validates_output() {
+    let (mut doc, _, _, _) = ws09_two_page_doc();
+    let bytes = ws09_save(&mut doc);
+    let mut sources =
+        open_page_structure_sources([Ok((&bytes[..], bytes.len() as u64))]).unwrap();
+    let subset = edit_page_structure(PageStructureEdit::Delete(&[2]), &sources).unwrap();
+    let mut written = Vec::new();
+    subset.write(&sources, &mut written).unwrap();
+    assert!(!sources[0].document.objects.is_empty());
+
+    subset
+        .verify_releasing_sources(&mut sources, &written.as_slice(), written.len() as u64)
+        .unwrap();
+    assert!(sources[0].document.objects.is_empty());
+    assert!(sources[0].reals_ref().is_empty());
+
+    let mut corrupt = written;
+    corrupt[0] ^= 0xff;
+    assert!(subset
+        .verify_releasing_sources(&mut sources, &corrupt.as_slice(), corrupt.len() as u64)
+        .is_err());
+}

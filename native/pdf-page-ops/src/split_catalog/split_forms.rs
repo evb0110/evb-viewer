@@ -3,19 +3,40 @@ use super::*;
 use crate::catalog::CatalogWalkState;
 use crate::split_output::SplitAnnotationMap;
 
+pub(crate) trait FormCloneTarget {
+    fn target_mut(&mut self) -> &mut Document;
+    fn copy_object(&mut self, object: Object) -> Result<Object>;
+    fn reserve_field_id(&mut self, source_id: Option<ObjectId>) -> ObjectId;
+}
+
+struct IdentityFormTarget<'a>(&'a mut Document);
+
+impl FormCloneTarget for IdentityFormTarget<'_> {
+    fn target_mut(&mut self) -> &mut Document {
+        self.0
+    }
+
+    fn copy_object(&mut self, object: Object) -> Result<Object> {
+        Ok(object)
+    }
+
+    fn reserve_field_id(&mut self, source_id: Option<ObjectId>) -> ObjectId {
+        source_id.unwrap_or_else(|| self.0.new_object_id())
+    }
+}
+
 pub(crate) fn split_form(
     source: &Document,
     target: &mut Document,
     annotations: &SplitAnnotationMap,
 ) -> Result<Option<Dictionary>> {
-    split_form_with_copy(source, target, annotations, &mut |object| Ok(object))
+    split_form_with_copy(source, &mut IdentityFormTarget(target), annotations)
 }
 
 pub(crate) fn split_form_with_copy(
     source: &Document,
-    target: &mut Document,
+    cloner: &mut impl FormCloneTarget,
     annotations: &SplitAnnotationMap,
-    copy: &mut impl FnMut(Object) -> Result<Object>,
 ) -> Result<Option<Dictionary>> {
     let Ok(form) = source.catalog()?.get(b"AcroForm") else {
         return Ok(None);
@@ -30,7 +51,10 @@ pub(crate) fn split_form_with_copy(
     let mut form = source_form.clone();
     form.remove(b"Fields");
     form.remove(b"CO");
-    let mut form = copy(Object::Dictionary(form))?.as_dict()?.clone();
+    let mut form = cloner
+        .copy_object(Object::Dictionary(form))?
+        .as_dict()?
+        .clone();
     let mut walk = FieldWalk::default();
     let mut fields = HashMap::new();
     let mut roots = Vec::new();
@@ -55,13 +79,12 @@ pub(crate) fn split_form_with_copy(
     for field in tops.into_iter().chain(below) {
         for field in split_form_field(
             source,
-            target,
+            cloner,
             field,
-            (None, None),
+            (false, None),
             annotations,
             &mut fields,
             &mut walk,
-            copy,
             0,
         )? {
             roots.push(field.into());
@@ -152,14 +175,13 @@ const FIELD_KEYS: &[&[u8]] = &[
 
 fn split_form_field(
     source: &Document,
-    target: &mut Document,
+    cloner: &mut impl FormCloneTarget,
     object: &Object,
-    // The parent field and the field type it passes down.
-    (parent, field_type): (Option<ObjectId>, Option<&[u8]>),
+    // Whether this field has a parent field and the field type passed down.
+    (has_parent, field_type): (bool, Option<&[u8]>),
     annotations: &SplitAnnotationMap,
     fields: &mut HashMap<ObjectId, ObjectId>,
     walk: &mut FieldWalk,
-    copy: &mut impl FnMut(Object) -> Result<Object>,
     depth: usize,
 ) -> Result<Vec<ObjectId>> {
     let reference = object.as_reference().ok();
@@ -174,43 +196,25 @@ fn split_form_field(
         return Ok(Vec::new());
     }
     let (source_id, field) = source.dereference(object)?;
-    let field = field.as_dict()?;
-    let field_type = field
+    let source_field = field.as_dict()?;
+    let field_type = source_field
         .get(b"FT")
         .ok()
         .and_then(|value| source.resolved(value).ok())
         .and_then(|value| value.as_name().ok())
         .or(field_type);
-    let source_field = field;
     let widget = source_field
         .get(b"Subtype")
         .ok()
         .and_then(|value| source.resolved(value).ok())
         .and_then(|value| value.as_name().ok())
         == Some(b"Widget");
-    let mut field = source_field.clone();
-    field.remove(b"Kids");
-    field.remove(b"Parent");
     if widget {
-        // Its copy on the page carries its actions. Only a field of several copies takes /AA from here.
-        field.remove(b"A");
-        if source_id
-            .and_then(|id| annotations.get(&id))
-            .is_none_or(|copies| copies.len() < 2)
-        {
-            field.remove(b"AA");
-        }
-    }
-    let mut field = copy(Object::Dictionary(field))?.as_dict()?.clone();
-    let id = if widget {
         let copies = source_id.and_then(|id| annotations.get(&id));
         let Some(copies) = copies.filter(|copies| !copies.is_empty()) else {
             return Ok(Vec::new());
         };
-        if let Some(parent) = parent.filter(|_| !FIELD_KEYS.iter().any(|key| field.has(key))) {
-            for (_, id) in copies {
-                target.get_dictionary_mut(*id)?.set("Parent", parent);
-            }
+        if has_parent && !FIELD_KEYS.iter().any(|key| source_field.has(key)) {
             if let Some(source_id) = source_id {
                 fields.insert(source_id, copies[0].1);
             }
@@ -218,11 +222,11 @@ fn split_form_field(
         }
         if copies.len() == 1 {
             let id = copies[0].1;
-            let widget = target.get_dictionary_mut(id)?;
-            if let Some(parent) = parent {
-                widget.set("Parent", parent);
-            } else {
-                widget.remove(b"Parent");
+            if !has_parent {
+                cloner
+                    .target_mut()
+                    .get_dictionary_mut(id)?
+                    .remove(b"Parent");
             }
             if let Some(source_id) = source_id {
                 fields.insert(source_id, id);
@@ -231,7 +235,15 @@ fn split_form_field(
         }
         // A duplicated combined field/widget becomes one field with multiple
         // widget children, preserving its name and value exactly once.
-        let id = target.new_object_id();
+        let mut field = source_field.clone();
+        field.remove(b"Kids");
+        field.remove(b"Parent");
+        field.remove(b"A");
+        let field = cloner
+            .copy_object(Object::Dictionary(field))?
+            .as_dict()?
+            .clone();
+        let id = cloner.target_mut().new_object_id();
         let mut combined = Dictionary::new();
         for key in FIELD_KEYS.iter().copied().chain([b"AA".as_slice()]) {
             if let Ok(value) = field.get(key) {
@@ -240,7 +252,7 @@ fn split_form_field(
         }
         let mut kids = Vec::new();
         for (_, widget) in copies {
-            let dictionary = target.get_dictionary_mut(*widget)?;
+            let dictionary = cloner.target_mut().get_dictionary_mut(*widget)?;
             for key in FIELD_KEYS {
                 dictionary.remove(key);
             }
@@ -248,67 +260,88 @@ fn split_form_field(
             kids.push(Object::Reference(*widget));
         }
         combined.set("Kids", kids);
-        field = combined;
-        id
-    } else {
-        // Actions already copied by the caller must keep naming this rebuilt field.
-        let id = match source_id {
-            Some(id) => copy(Object::Reference(id))?.as_reference()?,
-            None => target.new_object_id(),
-        };
-        if let Ok(kids) = source_field.get(b"Kids") {
-            let kids = source.resolved(kids)?.as_array()?;
-            let options = source_field
-                .get(b"Opt")
-                .ok()
-                .and_then(|value| source.resolved(value).ok())
-                .and_then(|value| value.as_array().ok())
-                .filter(|options| field_type == Some(b"Btn") && options.len() == kids.len());
-            let mut kept = Vec::new();
-            let mut kept_options = Vec::new();
-            walk.open.extend(reference);
-            for (index, child) in kids.iter().enumerate() {
-                if !is_form_field(source, child) {
-                    continue;
-                }
-                for child in split_form_field(
-                    source,
-                    target,
-                    child,
-                    (Some(id), field_type),
-                    annotations,
-                    fields,
-                    walk,
-                    copy,
-                    depth + 1,
-                )? {
-                    kept.push(Object::Reference(child));
-                    if let Some(options) = options {
-                        kept_options.push(copy(options[index].clone())?);
-                    }
-                }
-            }
-            if let Some(id) = reference {
-                walk.open.remove(&id);
-            }
-            if options.is_some() {
-                field.set("Opt", kept_options);
-            }
-            if kept.is_empty() {
-                return Ok(Vec::new());
-            }
-            field.set("Kids", kept);
+        if let Some(source_id) = source_id {
+            fields.insert(source_id, id);
         }
-        id
-    };
-    if let Some(parent) = parent {
-        field.set("Parent", parent);
-    } else {
-        field.remove(b"Parent");
+        cloner.target_mut().set_object(id, combined);
+        return Ok(vec![id]);
+    }
+    let mut kept_ids = Vec::new();
+    let mut kept_option_indices = Vec::new();
+    let mut options = None;
+    if let Ok(kids) = source_field.get(b"Kids") {
+        let kids = source.resolved(kids)?.as_array()?;
+        options = source_field
+            .get(b"Opt")
+            .ok()
+            .and_then(|value| source.resolved(value).ok())
+            .and_then(|value| value.as_array().ok())
+            .filter(|options| field_type == Some(b"Btn") && options.len() == kids.len());
+        walk.open.extend(reference);
+        for (index, child) in kids.iter().enumerate() {
+            if !is_form_field(source, child) {
+                continue;
+            }
+            for child_id in split_form_field(
+                source,
+                cloner,
+                child,
+                (true, field_type),
+                annotations,
+                fields,
+                walk,
+                depth + 1,
+            )? {
+                kept_ids.push(child_id);
+                if options.is_some() {
+                    kept_option_indices.push(index);
+                }
+            }
+        }
+        if let Some(id) = reference {
+            walk.open.remove(&id);
+        }
+        if kept_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+    }
+    // Actions already copied by the caller must keep naming this rebuilt field.
+    let id = cloner.reserve_field_id(source_id);
+    let mut field = source_field.clone();
+    field.remove(b"Kids");
+    field.remove(b"Parent");
+    if options.is_some() {
+        field.remove(b"Opt");
+    }
+    let mut field = cloner
+        .copy_object(Object::Dictionary(field))?
+        .as_dict()?
+        .clone();
+    if let Some(options) = options {
+        let mut kept_options = Vec::with_capacity(kept_option_indices.len());
+        for index in kept_option_indices {
+            kept_options.push(cloner.copy_object(options[index].clone())?);
+        }
+        field.set("Opt", kept_options);
+    }
+    if !kept_ids.is_empty() {
+        for &child_id in &kept_ids {
+            cloner
+                .target_mut()
+                .get_dictionary_mut(child_id)?
+                .set("Parent", id);
+        }
+        field.set(
+            "Kids",
+            kept_ids
+                .into_iter()
+                .map(Object::Reference)
+                .collect::<Vec<_>>(),
+        );
     }
     if let Some(source_id) = source_id {
         fields.insert(source_id, id);
     }
-    target.set_object(id, field);
+    cloner.target_mut().set_object(id, field);
     Ok(vec![id])
 }
