@@ -2385,7 +2385,7 @@ fn unknown(_: &Path) -> Installation {
 /// read says nothing itself, but the launcher's own word stays.
 #[test]
 fn a_windows_installation_that_is_not_complete_says_so_until_it_is() {
-    const GAVE_UP: &str = r#"{"outcome":"recovery-required","version":"0.1.630","code":2,"attempts":1,"problem":"still-running"}"#;
+    const GAVE_UP: &str = r#"{"outcome":"recovery-required","version":"0.1.630","code":2,"attempts":1,"problem":"other"}"#;
     const INSTALLED: &str = r#"{"outcome":"installed","version":"0.1.630"}"#;
     // Without a result: the first native start after an Electron version.
     for (result, installation, problem) in [
@@ -2394,7 +2394,7 @@ fn a_windows_installation_that_is_not_complete_says_so_until_it_is() {
             incomplete as fn(&Path) -> _,
             Some(Problem::Incomplete),
         ),
-        (Some(GAVE_UP), unknown, Some(Problem::StillRunning)),
+        (Some(GAVE_UP), unknown, Some(Problem::Other)),
         (Some(GAVE_UP), |_| Installation::Whole, None),
         (Some(INSTALLED), incomplete, Some(Problem::Incomplete)),
         (Some(INSTALLED), unknown, None),
