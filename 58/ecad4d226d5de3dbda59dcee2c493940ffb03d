@@ -1,0 +1,9 @@
+desktop/src/viewport/editor.rs
+  ai_agent 2053
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "58ecad4d226d5de3dbda59dcee2c493940ffb03d",
+  "prompts": {}
+}
