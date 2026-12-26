@@ -10322,10 +10322,12 @@ fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
     cx.run_until_parked();
     let has = |id, cx: &gpui::TestAppContext| cx.read(|cx| toasts.read(cx).contains(id));
     let close = |id, cx: &mut gpui::TestAppContext| {
-        let act = |_: &mut _, w: &mut _, cx: &mut _| {
-            toasts.update(cx, |h, cx| assert!(h.dismiss(id, w, cx)));
-        };
-        handle.window().update(cx, act).unwrap();
+        handle
+            .window()
+            .update(cx, |_, w, cx| {
+                toasts.update(cx, |h, cx| assert!(h.dismiss(id, w, cx)));
+            })
+            .unwrap();
         cx.run_until_parked();
     };
     assert!(has("next-moved-notice", cx) && !has("next-app-notice", cx) && !advised.exists());
