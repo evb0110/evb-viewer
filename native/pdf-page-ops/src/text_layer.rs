@@ -1845,7 +1845,7 @@ pub(crate) fn append_source_annotations<F: Fn(&Object) -> Result<Option<Object>>
     instruction: &TextLayerInstruction,
     nav: (&[OverlayPage<'_>], &F),
 ) -> Result<()> {
-    let annotations = crate::split_navigation::source_annotation_entries(source, source_page_id);
+    let annotations = crate::split_navigation::source_annotation_entries(source, source_page_id)?;
     let view = resolve_page_view(target, target_page_id)?;
     let output_view = instruction.filter_to_output_page.then_some(view);
     let filter = match (instruction.source_region, output_view) {
@@ -1867,16 +1867,17 @@ pub(crate) fn append_source_annotations<F: Fn(&Object) -> Result<Option<Object>>
     };
     let mut copied = HashMap::from([(source_page_id, target_page_id)]);
     let mut output =
-        page_annotation_array(target, target.get_dictionary(target_page_id)?).unwrap_or_default();
+        page_annotation_array(target, target.get_dictionary(target_page_id)?)?.to_vec();
     let listed = if annotations.is_empty() {
         HashSet::new()
     } else {
         crate::annotation_threads::page_listed_annotation_ids(source, source_page_id)?
     };
     for (slot, annotation) in annotations.iter().enumerate() {
-        let Some(original) = resolved_dictionary(source, annotation) else {
+        if matches!(annotation, Object::Null) {
             continue;
-        };
+        }
+        let original = source.resolved(annotation)?.as_dict()?;
         let owner =
             crate::annotation_threads::thread_owner(source, original, source_page_id, &listed)?;
         let subtype = resolved_name(source, owner.get(b"Subtype").unwrap_or(&Object::Null));

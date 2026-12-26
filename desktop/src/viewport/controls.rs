@@ -36,6 +36,7 @@ mod agent_save;
 mod combine;
 mod crop;
 mod equalize;
+mod extract;
 mod more_tools;
 pub(in crate::viewport) mod numbering;
 mod ocr;
@@ -151,6 +152,8 @@ enum Panel {
     StopOcr(stop_ocr::StopOcrDialog),
     /// A03 (M18): crop margins and the pages they apply to.
     Crop(crop::CropDialog),
+    /// Extract Pages options when document-wide attachments or metadata are present (#3578).
+    Extract(extract::ExtractDialog),
     /// D49 (Next only): Make Pages the Same Size.
     Equalize(Box<equalize::EqualizeDialog>),
     Output(Box<output::OutputDialog>),
@@ -365,6 +368,7 @@ impl Controls {
         Some(match &self.dialog.as_ref()?.panel {
             Panel::Ocr(_) => "ocr",
             Panel::Crop(_) => "crop",
+            Panel::Extract(_) => "extract",
             Panel::Equalize(_) => "equalize",
             Panel::Output(_) => "output",
             Panel::Unprotected(_) => "unprotected",
@@ -1063,6 +1067,13 @@ impl Viewer {
             self.dismiss(window, cx);
         }
         let changes = Changes {
+            scan: self.shared().filter(|_| !survives).and_then(|shared| {
+                let document = shared.read(cx);
+                document
+                    .scan
+                    .not_stored
+                    .map(|_| (document.key, document.scan.prefs_dirty))
+            }),
             document: self.shared().and_then(|shared| {
                 let shared = shared.read(cx);
                 let edits = shared.edits.as_ref()?;
@@ -1091,6 +1102,7 @@ impl Viewer {
         // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
         if self.is_managed_board(cx)
             && changes.document.is_some()
+            && changes.scan.is_none()
             && changes.note.is_none()
             && changes.jobs.is_empty()
         {
@@ -1150,6 +1162,7 @@ impl Viewer {
                 Panel::Ocr(_)
                 | Panel::ClearRecent
                 | Panel::Crop(_)
+                | Panel::Extract(_)
                 | Panel::Output(_)
                 | Panel::PrintConfirm { .. }
                 | Panel::Unprotected(_)
@@ -2156,6 +2169,7 @@ impl Viewer {
         let (kind, rows): (&str, Vec<String>) = match &dialog.panel {
             Panel::Ocr(_) => ("ocr", self.ocr_row_ids(cx)),
             Panel::Crop(_) => ("crop", Vec::new()),
+            Panel::Extract(state) => ("extract", state.rows()),
             Panel::Equalize(_) => ("equalize", self.equalize_rows()),
             Panel::Output(dialog) => ("output", dialog.ids()),
             Panel::Password(_) => ("password", self.password_rows(cx)),
@@ -2762,7 +2776,7 @@ impl Viewer {
             ExtractPages => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 if !targets.pages.is_empty() {
-                    self.extract_pages(targets, None, cx);
+                    self.request_extract_pages(targets, None, window, cx);
                 }
             }
             AddWhiteboardPage => {
@@ -2862,6 +2876,16 @@ impl Viewer {
             }
             Panel::Ocr(_) | Panel::Output(_) => {}
             Panel::Crop(_) => return self.crop_row(index, delta, window, cx),
+            Panel::Extract(state) if index == state.count() + 1 => {
+                return self.confirm_extract_dialog(window, cx);
+            }
+            Panel::Extract(state) if index == state.count() => return self.dismiss(window, cx),
+            Panel::Extract(_) => {
+                if let Panel::Extract(state) = &mut dialog.panel {
+                    state.toggle(index);
+                    cx.notify();
+                }
+            }
             Panel::Equalize(_) => return,
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
@@ -2876,8 +2900,8 @@ impl Viewer {
                 changes,
             } => {
                 let current = self.next_document == *target;
-                // The question about jobs alone has nothing to save: Keep running, or Close.
-                let close = if changes.only_jobs() { 1 } else { 2 };
+                // When there is nothing to save, the second button closes the tab.
+                let close = if changes.without_save() { 1 } else { 2 };
                 if index == 1 && close != 1 && current {
                     // Save, then close: commit any open note draft first, then save before closing.
                     let (scope, changes) = (*scope, changes.clone());
@@ -2937,8 +2961,9 @@ impl Viewer {
             let len = match &dialog.panel {
                 Panel::Updates { .. } => return self.updates_key(event, window, cx),
                 Panel::ClearRecent | Panel::AgentSave(_) | Panel::StopOcr(_) => 2,
+                Panel::Extract(state) => state.count() + 2,
                 Panel::PrintConfirm { .. } => return self.print_confirm_key(event, window, cx),
-                Panel::ConfirmClose { changes, .. } if changes.only_jobs() => 2,
+                Panel::ConfirmClose { changes, .. } if changes.without_save() => 2,
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
                 Panel::Equalize(_) => {

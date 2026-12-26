@@ -272,6 +272,11 @@ impl Document {
         self.reader.catalog.as_ref()?.xfa_form
     }
 
+    pub(in crate::viewport) fn document_extras(&self) -> Option<(bool, bool)> {
+        let catalog = self.reader.catalog.as_ref()?;
+        (!catalog.extras_unknown).then_some((catalog.has_attachments, catalog.has_metadata))
+    }
+
     fn appearance_on(&self, page: u32) -> u64 {
         self.changed_pages
             .get(&page)
@@ -598,6 +603,8 @@ struct Frame {
     area: Option<Bounds<Pixels>>,
     /// A visible page still waits for its sharp picture.
     waiting: bool,
+    /// Tiles in sight without their sharp picture.
+    missing: usize,
     /// The strip over the page column while pages pass too fast to draw.
     strip: Option<quiet::Strip>,
 }
@@ -2718,7 +2725,12 @@ impl Viewer {
                     (-dx, -dy)
                 };
                 let notches = wheel::notches(event.delta);
+                let before = self.scroll;
                 self.scroll_delta(dx, dy, Some((now, notches)));
+                evb_pointer::frames::applied(
+                    [self.scroll.left - before.left, self.scroll.top - before.top],
+                    notches.is_some(),
+                );
             }
         }
         cx.notify();
@@ -3180,7 +3192,8 @@ impl Viewer {
         self.sync_whiteboard_flow(cx);
         let geometry = self.fit(viewport, scale_factor);
         let now = cx.background_executor().now();
-        let driven = self.dragging_pages() || self.motion().moving;
+        let moving = self.motion().moving;
+        let driven = self.dragging_pages() || moving;
         let (top, height) = if self.continuous {
             (self.scroll.top, geometry.content_height)
         } else {
@@ -3258,7 +3271,15 @@ impl Viewer {
         {
             shown.places = places;
         }
-        self.last_prepare_ms = prepare_started.elapsed().as_secs_f64() * 1000.0;
+        let placing = prepare_started.elapsed().as_secs_f64();
+        self.last_prepare_ms = placing * 1000.0;
+        if moving {
+            evb_pointer::frames::view(evb_pointer::frames::View {
+                scroll: [self.scroll.left, self.scroll.top],
+                placing,
+                missing: frame.missing,
+            });
+        }
         frame
     }
 
@@ -4333,6 +4354,7 @@ impl Viewer {
                         .into_iter()
                         .map(|(k, img)| (k.clone(), img.clone()))
                         .collect();
+                    frame.missing += page_keys.len() - sharp.len();
                     if sharp.len() < page_keys.len() {
                         all_complete = false;
                         frame.waiting = true;
@@ -4345,6 +4367,7 @@ impl Viewer {
                 PageReveal::StandIns(stand_ins) => {
                     all_complete = false;
                     frame.waiting = true;
+                    frame.missing += page_keys.len();
                     Resolved::StandIns(
                         stand_ins
                             .into_iter()
@@ -4355,6 +4378,7 @@ impl Viewer {
                 PageReveal::Shell => {
                     all_complete = false;
                     frame.waiting = true;
+                    frame.missing += page_keys.len();
                     Resolved::Shell
                 }
             };
@@ -4472,9 +4496,11 @@ impl Viewer {
     ) -> Vec<Arc<RenderImage>> {
         let mut dropped = Vec::new();
         if let Some(document) = self.document.as_mut() {
+            let mut first = 0;
             for key in keys {
-                document.tiles.painted(key, &mut self.ledger);
+                first += u32::from(document.tiles.painted(key, &mut self.ledger));
             }
+            evb_pointer::frames::uploads(first);
             dropped.extend(document.tiles.frame_painted(&mut self.ledger));
             dropped.append(&mut document.dropped_stand_ins);
         }
@@ -5306,6 +5332,15 @@ impl Render for Viewer {
                         }
                     },
                     move |_area, (frame, mut fading, notices, strip), window, cx| {
+                        evb_pointer::frames::painting(|| evb_pointer::frames::Limits {
+                            low_power: cx.power_mode() == gpui::PowerMode::LowPower,
+                            hot: matches!(
+                                cx.thermal_state(),
+                                gpui::ThermalState::Serious | gpui::ThermalState::Critical
+                            ),
+                            active: window.is_window_active(),
+                            scale: window.scale_factor(),
+                        });
                         for page in &frame.pages {
                             paint_paper(window, *page, frame.zoom);
                         }
@@ -5886,7 +5921,6 @@ impl Viewer {
         if let Some(scan) = self.scan_toast(tab_id, viewer, cx) {
             items.push(scan);
         }
-        items.extend(self.scan_choices_toast(cx));
         if let Some(export) = self.export_toast(tab_id, viewer, cx) {
             items.push(export);
         }

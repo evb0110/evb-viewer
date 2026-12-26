@@ -1330,34 +1330,6 @@ impl Viewer {
         Some(item)
     }
 
-    /// Says that the document's own choices will not be there when it opens again.
-    pub(super) fn scan_choices_toast(&self, cx: &gpui::App) -> Option<crate::ui::ToastItem> {
-        use crate::{
-            scan::preferences::{DOCUMENT_MAX_PAGES, NotStored},
-            ui::{ToastItem, ToastLifetime, ToastTone},
-        };
-        let shared = self.shared()?;
-        let reason = shared.read(cx).scan.not_stored?;
-        let strings = &cx.global::<Settings>().active.strings;
-        let key = match reason {
-            NotStored::FileChanged => "scanCleanup.choicesNotStored.fileChanged",
-            NotStored::TooManyPages => "scanCleanup.choicesNotStored.tooManyPages",
-            NotStored::Failed => "scanCleanup.choicesNotStored.failed",
-        };
-        let max = DOCUMENT_MAX_PAGES.to_string();
-        Some(
-            ToastItem::new(
-                format!("scan-choices-{}", shared.entity_id()),
-                ToastTone::Warning,
-                strings
-                    .text("scanCleanup.choicesNotStored.title")
-                    .to_owned(),
-            )
-            .description(fill(strings.text(key), &[("max", max)]))
-            .lifetime(ToastLifetime::Persistent),
-        )
-    }
-
     /// The view has read text on each of these pages, numbered from one.
     pub(crate) fn shows_text_on(&self, pages: &[u32]) -> bool {
         self.document.as_ref().is_some_and(|document| {
@@ -2184,33 +2156,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn choices_that_are_not_stored_are_named_until_a_write_stores_them(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::scan::preferences::NotStored;
-        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-not-stored", cx);
-        for (reason, says) in [
-            (NotStored::FileChanged, "changed after it was opened"),
-            (NotStored::TooManyPages, "more than 20000 pages"),
-            (NotStored::Failed, "could not be saved"),
-        ] {
-            cx.update(|_, cx| {
-                let shared = view.read(cx).shared().cloned().unwrap();
-                shared.update(cx, |document, _| document.scan.not_stored = Some(reason));
-                let toasts = view.read(cx).collect_toasts("tab-1", &view, cx);
-                let toast = toasts
-                    .iter()
-                    .find(|toast| toast.id.starts_with("scan-choices-"))
-                    .expect("a notice");
-                assert!(toast.description.as_ref().unwrap().contains(says));
-                shared.update(cx, |document, _| document.scan.not_stored = None);
-                assert!(view.read(cx).scan_choices_toast(cx).is_none());
-            });
-        }
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
     fn cleanup_waits_for_the_saved_choices_and_say_so(cx: &mut gpui::TestAppContext) {
         use crate::scan::review::LoadState;
         let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-loading", cx);
@@ -2819,30 +2764,6 @@ mod tests {
                 assert!(
                     moved_right.x + moved_right.w <= narrowed_right.x + narrowed_right.w + 1e-9
                 );
-            });
-        });
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn clean_up_page_label_matches_selected_pages_after_toggling_page_twice(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-cleanup-label", cx);
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.toggle_scan(window, cx);
-                let toggle = Modifiers {
-                    control: true,
-                    ..Modifiers::default()
-                };
-                // Start on page 1, Ctrl-click page 2 twice: page 2 becomes current, but only page 1
-                // remains in the selection that page cleanup executes.
-                viewer.scan_select_page(2, toggle, cx);
-                viewer.scan_select_page(2, toggle, cx);
-                assert_eq!(viewer.scan.page, 2);
-                assert_eq!(viewer.scan_selected_pages(), vec![1]);
-                assert!(!viewer.scan_scope(cx).selected);
             });
         });
         let _ = std::fs::remove_dir_all(dir);

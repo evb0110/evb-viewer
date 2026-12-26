@@ -203,6 +203,62 @@ fn the_button_says_what_it_cleans(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn clean_up_page_label_matches_selected_pages_after_toggling_page_twice(cx: &mut TestAppContext) {
+    use crate::scan::review::LoadState;
+    let (dir, view, cx) = open("scan-cleanup-label", PAGES, cx);
+    cx.simulate_accessibility_activation();
+    cx.simulate_resize(size(px(1280.), px(3200.)));
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            let toggle = Modifiers {
+                control: true,
+                ..Modifiers::default()
+            };
+            viewer.scan_select_page(2, toggle, cx);
+            viewer.scan_select_page(2, toggle, cx);
+            assert_eq!(viewer.scan.page, 2);
+            assert_eq!(viewer.scan_selected_pages(), vec![1]);
+            assert!(!viewer.scan_scope(cx).selected);
+            viewer.scan.settings_tab = SettingsTab::Page;
+            viewer.scan.advanced_open = true;
+            cx.notify();
+        });
+    });
+    check(&view, cx, 2);
+    editable(&view, cx);
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("Clean up page 1"));
+    assert!(!tree.contains("Clean up page 2"));
+
+    scan(&view, cx, |review, _| {
+        review.load_state = LoadState::Loading
+    });
+    click(cx, "scan-cleanuppage");
+    assert!(cx.read(|cx| view.read(cx).scan.refused.is_none()));
+    assert!(!review(&view, cx, Review::has_queued_run));
+
+    scan(&view, cx, |review, _| {
+        review.load_state = LoadState::Loaded;
+        review.edit(|options| options.edit_page(1, |page| page.excluded = true));
+    });
+    click(cx, "scan-cleanuppage");
+    assert!(!review(&view, cx, Review::has_queued_run));
+
+    scan(&view, cx, |review, _| {
+        review.edit(|options| {
+            options.edit_page(1, |page| page.excluded = false);
+            options.edit_page(2, |page| page.excluded = true);
+        });
+    });
+    click(cx, "scan-cleanuppage");
+    let pages = review(&view, cx, |review| {
+        review.queued_run.as_ref().unwrap().pages.clone()
+    });
+    assert_eq!(pages, Some(vec![1]));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn one_press_and_one_cancel_from_checking_to_cleaning(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("foot-press", PAGES, cx);
     check(&view, cx, 2);
@@ -497,5 +553,81 @@ fn a_reader_looks_around_while_cleaning_and_edits_only_after_it(cx: &mut TestApp
     click(cx, "scan-preview-view-mode-0");
     pull(cx);
     assert_ne!(settings(cx), before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn the_size_lines_stay_in_place_while_a_crop_is_measured(cx: &mut TestAppContext) {
+    use crate::scan::{
+        job::{MatchedSizeReview, matched_size_signature},
+        settings::Rect,
+    };
+    let (dir, view, cx) = open("scan-size-lines", PAGES, cx);
+    cx.simulate_resize(size(px(1280.), px(2400.)));
+    cx.update(|_, cx| view.update(cx, |viewer, _| viewer.scan.advanced_open = true));
+    let measure = |width, cx: &mut VisualTestContext| {
+        scan(&view, cx, |review, generation| {
+            review.record_matched_size_review(
+                generation,
+                matched_size_signature(&review.options),
+                MatchedSizeReview {
+                    settled: true,
+                    target_width_points: Some(width),
+                    target_height_points: Some(600.0),
+                    ..Default::default()
+                },
+            );
+        });
+    };
+    measure(400.0, cx);
+    let before = cx.debug_bounds("scan-size-summary").unwrap();
+    scan(&view, cx, |review, _| {
+        review.edit(|options| {
+            options.edit_page(1, |page| {
+                page.manual_content_boxes.full = Some(Rect {
+                    rotation_degrees: 0,
+                    x_normalized: 0.1,
+                    y_normalized: 0.1,
+                    width_normalized: 0.8,
+                    height_normalized: 0.8,
+                });
+            })
+        });
+    });
+    assert_eq!(cx.debug_bounds("scan-size-summary"), Some(before));
+    measure(380.0, cx);
+    assert_eq!(cx.debug_bounds("scan-size-summary"), Some(before));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_failed_write_is_reported_in_the_foot_until_a_write_succeeds(cx: &mut TestAppContext) {
+    use crate::scan::preferences::NotStored;
+    let (dir, view, cx) = open("scan-not-stored", PAGES, cx);
+    for reason in [
+        NotStored::FileChanged,
+        NotStored::TooManyPages,
+        NotStored::Failed,
+    ] {
+        scan(&view, cx, |review, _| review.not_stored = Some(reason));
+        let foot = cx.debug_bounds("scan-foot").unwrap();
+        let message = cx.debug_bounds("scan-choices-not-saved").unwrap();
+        assert!(foot.contains(&message.center()));
+        assert!(message.top() >= cx.debug_bounds("scan-cleanup").unwrap().bottom());
+        click(cx, "scan-back");
+        assert!(!shown(cx, "scan-choices-not-saved"));
+        cx.read(|cx| {
+            assert!(
+                !view
+                    .read(cx)
+                    .collect_toasts("tab-1", &view, cx)
+                    .iter()
+                    .any(|toast| toast.id.starts_with("scan-choices-"))
+            );
+        });
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        scan(&view, cx, |review, _| review.not_stored = None);
+        assert!(!shown(cx, "scan-choices-not-saved"));
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

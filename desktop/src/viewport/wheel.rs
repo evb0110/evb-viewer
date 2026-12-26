@@ -938,4 +938,103 @@ mod tests {
             assert_eq!(turn(viewer, 3., 8), 13);
         });
     }
+
+    /// One test for the whole frame log, because a process has one.
+    #[gpui::test]
+    fn a_frame_log_holds_the_travel_and_the_position_and_no_name(cx: &mut gpui::TestAppContext) {
+        use evb_pointer::frames;
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("frame-log", cx);
+        let mut scroll = |dy: f32| {
+            frames::wheel(frames::now(), || {
+                cx.simulate_event(ScrollEvent {
+                    position: gpui::point(px(400.), px(400.)),
+                    ..packet(dy, TouchPhase::Moved)
+                });
+            });
+            frames::frame(
+                || None,
+                || {
+                    cx.update(|window, cx| {
+                        view.update(cx, |_, cx| cx.notify());
+                        window.draw(cx).clear(cx);
+                    });
+                },
+            );
+            cx.read(|cx| view.read(cx).scroll.top)
+        };
+        let before = scroll(-10.);
+        assert!(frames::take().kept.is_empty(), "nothing before the start");
+
+        let log = dir.join("log");
+        crate::application::frame_log::start(&log).unwrap();
+        let top = scroll(-30.);
+        assert!(top > before);
+        #[cfg(target_os = "macos")]
+        draw_on_a_watched_layer();
+
+        let expected = if cfg!(target_os = "macos") { 4 } else { 3 };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let text = loop {
+            let text = std::fs::read_to_string(dir.join("log.frames")).unwrap();
+            if text.lines().count() >= expected {
+                break text;
+            }
+            assert!(Instant::now() < deadline, "{text}");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let of = |event: &str| -> Vec<_> {
+            lines.iter().filter(|line| line["event"] == event).collect()
+        };
+        let (wheels, drawn, loads) = (of("wheel"), of("frame"), of("load"));
+        assert_eq!(wheels.len(), 1, "{text}");
+        assert_eq!(wheels[0]["applied"][1].as_f64(), Some(top - before));
+        assert_eq!(drawn[0]["scroll"][1].as_f64(), Some(top));
+        assert!(
+            drawn[0]["missing"].as_u64() > Some(0),
+            "the page has no picture yet: {text}"
+        );
+        assert_eq!(drawn[0]["uploads"], 0);
+        assert_eq!(wheels[0]["stepped"], false, "packets of pixels");
+        assert_eq!(drawn[0]["low_power"], false);
+        assert_eq!(drawn[0]["hot"], false);
+        assert!(drawn[0]["active"].is_boolean() && drawn[0]["scale"].is_number());
+        let part = |name: &str| drawn[0][name].as_f64().expect(name);
+        assert!(part("placing") <= part("painting") - part("started"));
+        assert!(part("painting") <= part("ended"));
+        assert_eq!(loads[0]["dropped"], 0);
+        #[cfg(target_os = "macos")]
+        assert!(drawn[1]["waited"].is_number(), "{text}");
+        assert!(!text.contains("frame-log"), "{text}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The real layer class with a real device, without a window.
+    #[cfg(target_os = "macos")]
+    fn draw_on_a_watched_layer() {
+        use evb_pointer::frames;
+        use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+
+        let devices = objc2_metal::MTLCopyAllDevices();
+        let device = devices.iter().next().expect("a Mac has a Metal device");
+        // SAFETY: Plain `CAMetalLayer` calls with their documented types on a live object.
+        unsafe {
+            let layer: Retained<AnyObject> = msg_send![class!(CAMetalLayer), new];
+            let _: () = msg_send![&*layer, setDevice: &*device];
+            let size = objc2_foundation::NSSize::new(64., 64.);
+            let _: () = msg_send![&*layer, setDrawableSize: size];
+            gpui_platform_macos::frame_log::watch(Retained::as_ptr(&layer).cast_mut());
+            frames::frame(
+                || None,
+                || {
+                    let drawable: Option<Retained<AnyObject>> = msg_send![&*layer, nextDrawable];
+                    let drawable = drawable.expect("a watched layer still gives its drawables");
+                    let _: () = msg_send![&*drawable, present];
+                },
+            );
+        }
+    }
 }
