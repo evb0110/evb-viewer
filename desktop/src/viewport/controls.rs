@@ -910,6 +910,16 @@ impl Viewer {
         focus
     }
 
+    fn modal_open(&self, cx: &App) -> bool {
+        self.controls.dialog.is_some()
+            || self.converting()
+            || self
+                .controls
+                .settings_page
+                .as_ref()
+                .is_some_and(|page| page.provider_modal_open(cx))
+    }
+
     pub(super) fn focus_state(&self, window: &Window, cx: &App) -> Focus {
         // Until an open over Start commits, menus and shortcuts see Start.
         let kept = self.keeping_start_while_opening(cx);
@@ -951,7 +961,7 @@ impl Viewer {
             busy: self.editor.busy_non_save()
                 || self.controls.picker
                 || (!kept && matches!(self.status, Status::Opening)),
-            modal: self.controls.dialog.is_some() || self.converting(),
+            modal: self.modal_open(cx),
             fullscreen: shell::fullscreen(window),
             continuous: self.continuous,
             actual_size: matches!(self.zoom, Zoom::Manual(scale) if (scale - 1.0).abs() < 0.0001),
@@ -997,7 +1007,7 @@ impl Viewer {
 
     pub(crate) fn menu_focus(&self, window: &Window, cx: &App) -> (Focus, bool, bool) {
         let mut focus = self.visual_focus_state(window, cx);
-        focus.modal = self.controls.dialog.is_some() || self.converting();
+        focus.modal = self.modal_open(cx);
         let (scan_undo, scan_redo) = if self.scan_focused(window) {
             self.scan_history_available(cx)
         } else {

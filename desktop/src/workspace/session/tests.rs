@@ -14660,6 +14660,9 @@ fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
                         .is_some_and(|d| d.contains(privacy) && d.contains("20 MB"))
             }));
         });
+        view.update(|_, cx| {
+            Settings::set_preference(crate::shell::settings::PreferenceEdit::UiScale(4), cx)
+        });
         view.simulate_resize(gpui::size(gpui::px(800.), gpui::px(340.)));
         view.run_until_parked();
         view.update(|window, cx| window.draw(cx).clear(cx));
@@ -14671,6 +14674,33 @@ fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
             cancel.top() >= gpui::px(0.) && cancel.bottom() <= gpui::px(340.),
             "{cancel:?}"
         );
+        for (key, row) in [
+            ("home", 0),
+            ("up", 3),
+            ("down", 0),
+            ("end", 3),
+            ("left", 2),
+            ("right", 3),
+        ] {
+            view.simulate_keystrokes(key);
+            view.run_until_parked();
+            view.update(|window, cx| window.draw(cx).clear(cx));
+            let card = view
+                .debug_bounds(
+                    [
+                        "save-log-periods-0",
+                        "save-log-periods-1",
+                        "save-log-periods-2",
+                        "save-log-periods-3",
+                    ][row],
+                )
+                .unwrap();
+            let surface = view.debug_bounds("dialog-surface").unwrap();
+            assert!(
+                card.top() >= surface.top() && card.bottom() <= surface.bottom(),
+                "{key}: {card:?} outside {surface:?}"
+            );
+        }
         view.simulate_keystrokes("escape");
         view.run_until_parked();
         assert_eq!(

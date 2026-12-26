@@ -340,6 +340,7 @@ pub struct RadioCardGroup<T: Clone + PartialEq + 'static> {
     spaced: bool,
     disabled: bool,
     controlled_focus: Option<(FocusHandle, bool)>,
+    reveal_selected: Option<gpui::ScrollHandle>,
     on_change: Option<CardChangeHandler<T>>,
 }
 
@@ -364,6 +365,7 @@ impl<T: Clone + PartialEq + 'static> RadioCardGroup<T> {
             spaced: false,
             disabled: false,
             controlled_focus: None,
+            reveal_selected: None,
             on_change: None,
         }
     }
@@ -415,6 +417,12 @@ impl<T: Clone + PartialEq + 'static> RadioCardGroup<T> {
     /// on the selected card whenever `active` is true.
     pub fn controlled_focus(mut self, focus: FocusHandle, active: bool) -> Self {
         self.controlled_focus = Some((focus, active));
+        self
+    }
+
+    /// Reveal the selected row in an enclosing scrollable dialog after keyboard navigation.
+    pub fn reveal_selected(mut self, scroll: Option<gpui::ScrollHandle>) -> Self {
+        self.reveal_selected = scroll;
         self
     }
 
@@ -535,6 +543,26 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
             .w_full()
             .min_w_0()
             .when(has_gap, |el| el.gap(s(tokens::SPACE_3XL)));
+
+        if let Some(scroll) = self.reveal_selected {
+            list = list.on_children_prepainted(move |rows, window, cx| {
+                let Some(row) = rows.get(selected_ix) else {
+                    return;
+                };
+                let viewport = scroll.bounds();
+                let delta = (viewport.top() - row.top()).max(px(0.))
+                    + (viewport.bottom() - row.bottom()).min(px(0.));
+                if delta != px(0.) {
+                    let scroll = scroll.clone();
+                    window.defer(cx, move |window, _| {
+                        let mut offset = scroll.offset();
+                        offset.y += delta;
+                        scroll.set_offset(offset);
+                        window.refresh();
+                    });
+                }
+            });
+        }
 
         let count = self.options.len();
         let all_options = self.options;

@@ -26,6 +26,7 @@ pub(super) struct SaveLogDialog {
     pub(super) measured: Kept<u64, Option<PeriodOverview>>,
     pub(super) footer_selected: Option<usize>,
     scroll: gpui::ScrollHandle,
+    reveal_period: std::cell::Cell<bool>,
 }
 
 impl SaveLogDialog {
@@ -37,6 +38,7 @@ impl SaveLogDialog {
             measured: Kept::new(),
             footer_selected: None,
             scroll: gpui::ScrollHandle::new(),
+            reveal_period: std::cell::Cell::new(false),
         }
     }
 
@@ -137,7 +139,7 @@ fn period_card(
 
 impl Viewer {
     pub(crate) fn open_save_log_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.controls.dialog.is_some() || self.converting() {
+        if self.modal_open(cx) {
             return;
         }
         let now = app_log::now_millis();
@@ -257,65 +259,35 @@ impl Viewer {
             "escape" if !event.is_held && !m.modified() => {
                 self.dismiss(window, cx);
             }
-            "up" | "down" if !m.modified() => {
-                let len = Period::ALL.len();
-                let current = Period::ALL
-                    .iter()
-                    .position(|p| *p == dialog.period)
-                    .unwrap_or(0);
-                let next = if key == "up" {
-                    (current + len - 1) % len
-                } else {
-                    (current + 1) % len
-                };
-                dialog.period = Period::ALL[next];
-                dialog.footer_selected = None;
+            "left" | "right" if !m.modified() && dialog.footer_selected.is_some() => {
+                dialog.footer_selected = Some(usize::from(dialog.footer_selected == Some(0)));
                 cx.notify();
             }
-            "home" | "end" if !m.modified() => {
-                dialog.period = if key == "home" {
-                    Period::ALL[0]
-                } else {
-                    Period::ALL[Period::ALL.len() - 1]
+            "up" | "down" | "left" | "right" | "home" | "end" if !m.modified() => {
+                let periods = Period::ALL;
+                let current = periods.iter().position(|&p| p == dialog.period).unwrap();
+                let next = match key {
+                    "home" => 0,
+                    "end" => periods.len() - 1,
+                    "up" | "left" => (current + periods.len() - 1) % periods.len(),
+                    _ => (current + 1) % periods.len(),
                 };
+                dialog.period = periods[next];
                 dialog.footer_selected = None;
-                cx.notify();
-            }
-            "left" | "right" if !m.modified() => {
-                if let Some(selected) = dialog.footer_selected {
-                    dialog.footer_selected = Some(if selected == 0 { 1 } else { 0 });
-                } else {
-                    let len = Period::ALL.len();
-                    let current = Period::ALL
-                        .iter()
-                        .position(|p| *p == dialog.period)
-                        .unwrap_or(0);
-                    let next = if key == "left" {
-                        (current + len - 1) % len
-                    } else {
-                        (current + 1) % len
-                    };
-                    dialog.period = Period::ALL[next];
-                }
+                dialog.reveal_period.set(true);
                 cx.notify();
             }
             "tab" => {
                 dialog.footer_selected = match (dialog.footer_selected, m.shift) {
-                    (None, false) => Some(0),
-                    (Some(0), false) => Some(1),
-                    (Some(1), false) => None,
-                    (None, true) => Some(1),
-                    (Some(1), true) => Some(0),
-                    (Some(0), true) => None,
+                    (None, false) | (Some(1), true) => Some(0),
+                    (None, true) | (Some(0), false) => Some(1),
                     _ => None,
                 };
-                dialog
-                    .scroll
-                    .scroll_to_item(if dialog.footer_selected.is_some() {
-                        ui::dialog::FOOTER
-                    } else {
-                        0
-                    });
+                if dialog.footer_selected.is_some() {
+                    dialog.scroll.scroll_to_item(ui::dialog::FOOTER);
+                } else {
+                    dialog.reveal_period.set(true);
+                }
                 cx.notify();
             }
             "enter" if !event.is_held && !m.modified() => {
@@ -374,6 +346,12 @@ impl Viewer {
         )
         .variant(RadioCardVariant::Table)
         .controlled_focus(dialog.focus.clone(), state.footer_selected.is_none())
+        .reveal_selected(
+            state
+                .reveal_period
+                .replace(false)
+                .then(|| state.scroll.clone()),
+        )
         .on_change(move |period, _, cx| {
             select_entity.update(cx, |viewer, cx| {
                 viewer.save_log_select_period(period, cx);

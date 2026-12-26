@@ -296,6 +296,10 @@ pub(super) struct SettingsPage {
 }
 
 impl SettingsPage {
+    pub(super) fn provider_modal_open(&self, cx: &App) -> bool {
+        self.assistant.read(cx).modal.is_some()
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<Viewer>) -> Self {
         let active = &cx.global::<Settings>().active;
         let author_text = active.author_name.clone();
@@ -2809,6 +2813,42 @@ mod tests {
             })
         });
         assert_eq!(saved(cx), "Ada\u{4f60}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn save_log_respects_the_provider_confirmation(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("provider-save-log", cx);
+        let profile = tempfile::tempdir().unwrap();
+        cx.update(|_, cx| {
+            crate::assistant::runtime::install_with(
+                Some(profile.path().to_owned()),
+                false,
+                Vec::new(),
+                cx,
+            )
+        });
+        open_on_empty_tab(&view, cx);
+        cx.simulate_input("codex");
+        cx.run_until_parked();
+        view.update_in(cx, |viewer, window, cx| {
+            let assistant = viewer
+                .controls
+                .settings_page
+                .as_ref()
+                .unwrap()
+                .assistant
+                .clone();
+            assistant.update(cx, |state, cx| state.confirm_remove(window, cx));
+            assert!(assistant.read(cx).modal.is_some());
+            viewer.open_save_log_dialog(window, cx);
+            assert_eq!(viewer.dialog_kind(), None);
+            assert!(viewer.menu_focus(window, cx).0.modal);
+            assistant.update(cx, |state, cx| state.close_modal(window, cx));
+            assert!(!viewer.menu_focus(window, cx).0.modal);
+            viewer.open_save_log_dialog(window, cx);
+            assert_eq!(viewer.dialog_kind(), Some("save-log"));
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
