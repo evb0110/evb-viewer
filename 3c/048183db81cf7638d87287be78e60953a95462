@@ -1,0 +1,9 @@
+desktop/src/application/grant.rs
+  ai_agent 45,52,119-136,164-179
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "3c048183db81cf7638d87287be78e60953a95462",
+  "prompts": {}
+}
