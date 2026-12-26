@@ -2007,7 +2007,8 @@ mod tests {
                     3 => 0xFFFF_FFFF_u32,
                     _ => {
                         let sign = ((i & 1) as u32) << 31;
-                        let mag = ((i as u32 * 1_103_515_245).wrapping_add(12345)) & 0x00FF_FFFF;
+                        let mag = ((i as u32).wrapping_mul(1_103_515_245).wrapping_add(12345))
+                            & 0x00FF_FFFF;
                         sign | mag
                     }
                 };

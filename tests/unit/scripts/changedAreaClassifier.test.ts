@@ -345,6 +345,9 @@ const lanesTable = (await import(pathToFileURL(lanesTablePath).href)) as {
 const { expandElectronE2ELaneMatrix, listRequiredElectronE2ELanes } = (await import(
     pathToFileURL(lanesModulePath).href
 )) as IElectronLanesModule;
+const DESKTOP_SCRIPT_TESTS = readdirSync(resolve(process.cwd(), 'desktop/scripts'), { recursive: true, encoding: 'utf8' })
+    .filter((file) => file.endsWith('.test.mjs'))
+    .map((file) => `desktop/scripts/${file.replaceAll('\\', '/')}`);
 const REQUIRED_LANES = listRequiredElectronE2ELanes();
 const ALL_LANES = REQUIRED_LANES.map((lane) => lane.name).sort();
 const BASE_JOBS = ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'unit_wasm', 'build_wasm'];
@@ -1311,6 +1314,9 @@ describe('changed-area classifier', () => {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, { result: selection.selected.includes(job) ? 'success' : 'skipped' }])),
                 build_native_linux: { result: nativeBuildSelected && !nativeCacheHit ? 'success' : 'skipped' },
                 packaging_scripts: { result: packagingScripts ? 'success' : 'skipped' },
+                native_excluded_crates: {
+                    result: selection.complete_set && selection.selected.includes('rust') ? 'success' : 'skipped',
+                },
                 desktop_native_windows_exe: {
                     result: selection.complete_set && selection.selected.includes('desktop_native') ? 'success' : 'skipped',
                 },
@@ -1395,6 +1401,7 @@ describe('changed-area classifier', () => {
                 expect.arrayContaining([
                     'changed_areas',
                     'build_native_linux',
+                    'native_excluded_crates',
                     'desktop_native_windows_exe',
                     'desktop_engine_tests',
                     'browser_integration_esbuild',
@@ -1402,7 +1409,7 @@ describe('changed-area classifier', () => {
                     ...ALL_JOBS,
                 ]),
             );
-            expect(gate.needs).toHaveLength(ALL_JOBS.length + 6);
+            expect(gate.needs).toHaveLength(ALL_JOBS.length + 7);
             expect(jobs.typecheck?.needs).toBe('changed_areas');
             expect(jobs.build_native_linux?.needs).toBe('changed_areas');
             expect(jobs.strict_build?.needs).toEqual(['changed_areas', 'build_wasm', 'build_native_linux']);
@@ -1461,7 +1468,10 @@ describe('changed-area classifier', () => {
                 'patches/app-builder-lib@26.15.3.patch',
                 'scripts/release/nativeArtifacts.ts',
                 'desktop/updater/src/windows.rs',
+                'desktop/build.rs',
+                'desktop/Cargo.lock',
                 'desktop/src/main.rs',
+                'THIRD_PARTY_NOTICES.md',
                 '.github/workflows/ci.yml',
             ]) {
                 expect(selectsPackagingScripts(['docs/gpui-migration.md', file], 'pull_request'), file).toBe(true);
@@ -1476,7 +1486,9 @@ describe('changed-area classifier', () => {
             expect(job.needs).toBe('changed_areas');
             expect(job.if).toBe("${{ needs.changed_areas.outputs.packaging_scripts == 'true' }}");
             expect(jobs.changed_areas?.outputs?.packaging_scripts).toBe('${{ steps.classify.outputs.packaging_scripts }}');
-            expect(job.steps.at(-1)?.run).toBe('node --test desktop/scripts/package.test.mjs');
+            const runs = [...job.steps, ...jobs.desktop_engine_tests!.steps].map(({ run }) => run ?? '').join('\n');
+            const unrun = DESKTOP_SCRIPT_TESTS.filter((file) => !runs.includes(file));
+            expect(unrun, 'no CI job runs these desktop script tests').toEqual([]);
         });
 
         it('accepts no gate without the packaging script tests where they are due', () => {
@@ -1499,7 +1511,7 @@ describe('changed-area classifier', () => {
 
         it('watches every file that the packaging script tests load', () => {
             const seen = new Set<string>();
-            const queue = ['desktop/scripts/package.test.mjs'];
+            const queue = [...DESKTOP_SCRIPT_TESTS];
             for (let file = queue.pop(); file; file = queue.pop()) {
                 if (seen.has(file)) {
                     continue;
@@ -1517,9 +1529,13 @@ describe('changed-area classifier', () => {
             expect([...seen].filter((file) => !selectsPackagingScripts([file], 'pull_request'))).toEqual([]);
         });
 
-        it('checks the desktop locale keys in the desktop lane, because a desktop-only change skips Lint', () => {
+        it('checks the desktop locale keys and ignored-test policy in the desktop lane, because a desktop-only change skips Lint', () => {
             const step = jobs.desktop_native!.steps.find(({ run }) => run === 'node scripts/check-locales.mjs');
             expect(step?.if).toBe("${{ matrix.mode == 'clippy' }}");
+            const ignoredStep = jobs.desktop_native!.steps.find(
+                ({ run }) => run === 'node ../scripts/ci/check-ignored-tests.mjs --scope desktop',
+            );
+            expect(ignoredStep?.if).toBe("${{ matrix.mode == 'clippy' }}");
             for (const completeSet of [false, true]) {
                 expect(expandDesktopNativeMatrix(true, completeSet).map(({ mode }) => mode)).toContain('clippy');
             }
@@ -1543,7 +1559,10 @@ describe('changed-area classifier', () => {
                 SHARD_EXCLUDE: '${{ toJSON(matrix.exclude) }}',
                 SHARD_TARGETS: '${{ matrix.targets }}',
                 SHARD_CACHE_KEY: '${{ matrix.cache_key }}',
+                EVB_REQUIRE_STAGED_TESSDATA: "${{ matrix.needs_tessdata && '1' || '' }}",
             });
+            const rustIgnoredStep = rustJob.steps.find(({ run }) => run === 'node scripts/ci/check-ignored-tests.mjs --scope native');
+            expect(rustIgnoredStep?.if).toBe('${{ matrix.workspace_checks }}');
             expect(clippyStep.run).toContain('pkg_args+=(-p "$crate")');
             expect(testStep.run).toContain('pkg_args+=(-p "$crate")');
             expect(testStep.run).toContain('--cargo-profile test-fast');
@@ -1861,6 +1880,15 @@ describe('changed-area classifier', () => {
                 expect(() => requireWorkflowGates(missingEngineTests, 'push')).toThrow(`desktop_engine_tests: ${result}`);
             }
 
+            for (const result of ['failure', 'cancelled', 'skipped']) {
+                const missingExcludedCrates = makeNeeds(['native/pdf-page-ops/src/lib.rs'], 'push');
+                missingExcludedCrates.native_excluded_crates = { result };
+                expect(() => requireWorkflowGates(missingExcludedCrates, 'push')).toThrow(`native_excluded_crates: ${result}`);
+            }
+            const prRustFocus = makeNeeds(['native/pdf-page-ops/src/lib.rs'], 'pull_request', { desktopFocus: true });
+            expect(prRustFocus.native_excluded_crates).toEqual({ result: 'skipped' });
+            expect(() => requireWorkflowGates(prRustFocus, 'pull_request')).not.toThrow();
+
             const updaterChange = makeNeeds(['desktop/updater/src/lib.rs']);
             expect(JSON.parse(updaterChange.changed_areas.outputs.desktop_crates!)).toEqual([]);
 
@@ -1965,6 +1993,7 @@ describe('changed-area classifier', () => {
                 expect(expandDesktopNativeMatrix(false, true)).toEqual([]);
                 expect(jobs.desktop_native_windows_exe?.if).toContain("needs.changed_areas.outputs.complete_set == 'true'");
                 expect(jobs.desktop_engine_tests?.if).toContain("needs.changed_areas.outputs.complete_set == 'true'");
+                expect(jobs.native_excluded_crates?.if).toContain("needs.changed_areas.outputs.complete_set == 'true'");
             });
 
             it('runs the desktop lanes for an engine change on main, where the engine tests need them', () => {
@@ -2168,6 +2197,7 @@ describe('changed-area classifier', () => {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, { result: selection.selected.includes(job) ? 'success' : 'skipped' }])),
                 build_native_linux: { result: selection.selected.includes('strict_build') ? 'success' : 'skipped' },
                 packaging_scripts: { result: 'skipped' },
+                native_excluded_crates: { result: selection.selected.includes('rust') ? 'success' : 'skipped' },
                 desktop_native_windows_exe: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 desktop_engine_tests: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 browser_integration: { result: splitBrowser.nuxt.length > 0 ? 'success' : 'skipped' },
@@ -2838,6 +2868,7 @@ describe('changed-area classifier', () => {
                     'desktop_native',
                     'desktop_native_windows_exe',
                     'desktop_engine_tests',
+                    'native_excluded_crates',
                     'scan_cleanup_catastrophe',
                     'strict_build',
                     'native_pdf_integration',

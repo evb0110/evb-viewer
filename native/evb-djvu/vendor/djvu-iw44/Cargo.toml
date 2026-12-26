@@ -73,3 +73,5 @@ version = "1.7"
 
 [dev-dependencies.djvu-iff]
 version = "0.46.0"
+
+[workspace]
