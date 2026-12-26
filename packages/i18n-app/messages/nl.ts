@@ -949,6 +949,13 @@ export default {
     tabs: {
         moving: 'Tabblad verplaatsen…',
         splitView: 'Weergave splitsen',
+        splitSideBySide: 'Naast elkaar',
+        splitOneAboveAnother: 'Boven elkaar',
+        switchToOneAboveAnother: 'Wisselen naar boven elkaar',
+        switchToSideBySide: 'Wisselen naar naast elkaar',
+        openOnOtherSide: 'Aan de andere kant openen',
+        closeThisSide: 'Deze kant sluiten',
+        closeThisSideNote: 'De tabbladen blijven open',
         anotherView: 'Andere weergave van deze PDF',
         moveOpenTab: 'Een geopend tabblad verplaatsen',
         joinPanes: 'Alle deelvensters samenvoegen',

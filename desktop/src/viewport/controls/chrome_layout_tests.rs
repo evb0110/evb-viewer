@@ -259,12 +259,36 @@ fn settled_chrome_controls_fit() {
                     .find(|(id, _)| *id == "actual-size")
                     .unwrap()
                     .1;
+                if let Some(sep) = cx.debug_bounds("page-zoom-separator") {
+                    let page_end = buttons
+                        .iter()
+                        .filter(|(id, _)| {
+                            matches!(*id, "page-navigation" | "next-page" | "last-page")
+                        })
+                        .map(|(_, rect)| rect.right())
+                        .max()
+                        .unwrap();
+                    let zoom_start = buttons
+                        .iter()
+                        .filter(|(id, _)| matches!(*id, "zoom-out" | "actual-size"))
+                        .map(|(_, rect)| rect.left())
+                        .min()
+                        .unwrap();
+                    assert!(
+                        page_end <= sep.left() + px(0.5) && sep.right() <= zoom_start + px(0.5),
+                        "{case}: page-zoom-separator must sit between page and zoom groups"
+                    );
+                }
                 let ordinal = cx.debug_bounds("page-ordinal-text");
                 let label = cx.debug_bounds("page-label-text");
                 let current = cx.debug_bounds("page-current-slot");
-                let (zoom_width, ordinal_width) = cx.update(|window, cx| {
+                let max_zoom = strings
+                    .text("scanCleanup.preview.zoomValue")
+                    .replace("{zoom}", "6400");
+                let (zoom_width, ordinal_width) = cx.update(|window, _| {
                     let style = gpui::TextStyle {
-                        font_family: crate::ui::mono_font(cx).into(),
+                        font_family: crate::ui::FONT.into(),
+                        font_features: crate::ui::tabular_digits(),
                         ..Default::default()
                     };
                     let measure = |value: &str| {
@@ -278,7 +302,7 @@ fn settled_chrome_controls_fit() {
                             )
                             .width
                     };
-                    (measure("6400%"), measure(&format!(" ({page})")))
+                    (measure(&max_zoom), measure(&format!(" ({page})")))
                 });
                 assert!(
                     zoom_width <= zoom.size.width - px(12. * scale),
@@ -601,11 +625,22 @@ fn check_tab_strip(app: &mut TestAppContext, dir: &std::path::Path) {
             let strip = cx.debug_bounds(row).unwrap();
             let list = cx.debug_bounds(list).unwrap();
             let add = cx.debug_bounds(add).unwrap();
-            let split = cx.debug_bounds(split).unwrap();
+            assert!(
+                cx.debug_bounds(split).is_none(),
+                "split button moved out of the pane tab strip"
+            );
             assert!(strip.left() <= list.left() && list.right() <= add.left());
-            assert!(add.right() <= split.left() && split.right() <= strip.right());
+            assert!(add.right() <= strip.right());
             if let Some(captions) = cx.debug_bounds("caption-controls") {
-                assert!(split.right() <= captions.left());
+                assert!(add.right() <= captions.left());
+            }
+            if let Some(toolbar) = cx.debug_bounds("reader-toolbar")
+                && let Some(split_btn) = cx.debug_bounds("split-view")
+            {
+                assert!(
+                    toolbar.left() <= split_btn.left() && split_btn.right() <= toolbar.right(),
+                    "split-view button must live inside the shared toolbar"
+                );
             }
             if let Some(menu) = cx.debug_bounds("window-menu") {
                 assert!(menu.right() <= list.left());

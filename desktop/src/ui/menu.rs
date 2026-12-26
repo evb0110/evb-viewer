@@ -200,6 +200,12 @@ pub enum MenuEntry<T> {
         label: SharedString,
         buttons: Vec<MenuIconButton<T>>,
     },
+    /// A list of rows that scrolls once it exceeds `max_rows`, keeping surrounding
+    /// sections visible without scrolling the whole menu.
+    ScrollList {
+        max_rows: usize,
+        items: Vec<MenuItem<T>>,
+    },
     Submenu {
         label: SharedString,
         /// A `ph:` icon name.
@@ -214,6 +220,8 @@ pub enum MenuEntry<T> {
 pub struct MenuItem<T> {
     pub value: T,
     pub label: SharedString,
+    /// Optional quiet note shown beneath the label (and read as its accessible description).
+    pub description: SharedString,
     /// The shortcut as Stable shows it (`Ctrl+O`, `⌘O`), shown even when the row is disabled.
     pub shortcut: SharedString,
     /// A `ph:` icon name.
@@ -230,12 +238,18 @@ impl<T> MenuItem<T> {
         Self {
             value,
             label: label.into(),
+            description: SharedString::default(),
             shortcut: SharedString::default(),
             icon: None,
             disabled: false,
             checked: None,
             danger: false,
         }
+    }
+
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = description.into();
+        self
     }
 
     pub fn shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
@@ -729,6 +743,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                     body = body.child(row);
                 }
                 MenuEntry::IconBar { .. }
+                | MenuEntry::ScrollList { .. }
                 | MenuEntry::Submenu { .. }
                 | MenuEntry::LabelWithDot { .. }
                 | MenuEntry::ColorSwatches { .. }
@@ -831,6 +846,7 @@ fn focus_ring_shadow(primary: gpui::Hsla, scale: f32) -> BoxShadow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RichFocus {
     Row(usize),
+    ScrollItem { entry: usize, item: usize },
     ColorSwatch { entry: usize, swatch: usize },
     BookmarkToggle { entry: usize, toggle: usize },
     BookmarkSwatch { entry: usize, swatch: usize },
@@ -855,6 +871,7 @@ struct RichMenuPanel<T: 'static> {
     search: Option<MenuSearchState<T>>,
     min_width: f32,
     scroll: ScrollHandle,
+    list_scrolls: std::collections::HashMap<usize, ScrollHandle>,
     layout: MenuLayout,
     highlighted: Option<RichFocus>,
     focus: FocusHandle,
@@ -879,6 +896,7 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
             search: None,
             min_width: layout.min_width(),
             scroll: ScrollHandle::new(),
+            list_scrolls: std::collections::HashMap::new(),
             layout,
             highlighted: None,
             focus,
@@ -932,6 +950,16 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
                 | MenuEntry::Submenu {
                     disabled: false, ..
                 } => groups.push(vec![RichFocus::Row(ix)]),
+                MenuEntry::ScrollList { items, .. } => {
+                    for (item_ix, item) in items.iter().enumerate() {
+                        if !item.disabled {
+                            groups.push(vec![RichFocus::ScrollItem {
+                                entry: ix,
+                                item: item_ix,
+                            }]);
+                        }
+                    }
+                }
                 MenuEntry::ColorSwatches { swatches, .. } => {
                     let row: Vec<_> = swatches
                         .iter()
@@ -1026,11 +1054,17 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
         self.highlighted = Some(next);
         let index = match next {
             RichFocus::Row(index)
+            | RichFocus::ScrollItem { entry: index, .. }
             | RichFocus::ColorSwatch { entry: index, .. }
             | RichFocus::BookmarkToggle { entry: index, .. }
             | RichFocus::BookmarkSwatch { entry: index, .. } => index,
         };
         self.scroll.scroll_to_item(index);
+        if let RichFocus::ScrollItem { entry, item } = next
+            && let Some(scroll) = self.list_scrolls.get(&entry)
+        {
+            scroll.scroll_to_item(item);
+        }
         cx.notify();
     }
 
@@ -1113,6 +1147,15 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
     fn activate_focus(&mut self, focus: RichFocus, window: &mut Window, cx: &mut Context<Self>) {
         match focus {
             RichFocus::Row(ix) => self.activate_row(ix, window, cx),
+            RichFocus::ScrollItem { entry, item } => {
+                if let Some(MenuEntry::ScrollList { items, .. }) = self.active_entries().get(entry)
+                    && let Some(row) = items.get(item)
+                    && !row.disabled
+                {
+                    let value = row.value.clone();
+                    self.choose_and_close(value, window, cx);
+                }
+            }
             RichFocus::ColorSwatch { entry, swatch } => {
                 if let Some(MenuEntry::ColorSwatches { swatches, .. }) =
                     self.active_entries().get(entry)
@@ -1291,20 +1334,41 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
         let dot_border: gpui::Hsla = rgba(palette.pdf_context_menu_swatch_border).into();
         let base_bg: gpui::Hsla = rgba(palette.bg).into();
 
+        let scroll_lists: Vec<usize> = self
+            .active_entries()
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, entry)| match entry {
+                MenuEntry::ScrollList { max_rows, items }
+                    if items.len() > *max_rows && *max_rows > 0 =>
+                {
+                    Some(ix)
+                }
+                _ => None,
+            })
+            .collect();
+        for ix in scroll_lists {
+            self.list_scrolls.entry(ix).or_default();
+        }
         let entries = self.active_entries();
         let filtering = self.filtering();
         // A submenu under the pointer marks a row while its parent has the keys. Only the panel with
         // the keys names the current row.
         let has_keys = self.focus.is_focused(window);
         // Headings and separators are no items, so the count leaves them out.
-        let set_size = entries
+        let set_size: usize = entries
             .iter()
-            .filter(|entry| matches!(entry, MenuEntry::Item(_) | MenuEntry::Submenu { .. }))
-            .count();
+            .map(|entry| match entry {
+                MenuEntry::Item(_) | MenuEntry::Submenu { .. } => 1,
+                MenuEntry::ScrollList { items, .. } => items.len(),
+                _ => 0,
+            })
+            .sum();
         let mut position = 0;
         // Preserve consistent icon column alignment within each section.
         let iconic = entries.iter().any(|entry| match entry {
             MenuEntry::Item(item) => item.icon.is_some(),
+            MenuEntry::ScrollList { items, .. } => items.iter().any(|item| item.icon.is_some()),
             MenuEntry::Submenu { icon, .. } => icon.is_some(),
             _ => false,
         });
@@ -1710,6 +1774,9 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         .debug_selector(move || selector)
                         .role(Role::MenuItem)
                         .aria_label(item.label.clone())
+                        .when(!item.description.is_empty(), |el| {
+                            el.aria_description(item.description.clone())
+                        })
                         .aria_position_in_set(position)
                         .aria_size_of_set(set_size)
                         .when(has_keys && highlighted && !disabled, |el| {
@@ -1718,7 +1785,12 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         .flex()
                         .items_center()
                         .gap(s(if toolbar { SPACE_9XL } else { SPACE_3XL }))
-                        .h(px((ROW_HEIGHT * scale).round()))
+                        .when(item.description.is_empty(), |el| {
+                            el.h(px((ROW_HEIGHT * scale).round()))
+                        })
+                        .when(!item.description.is_empty(), |el| {
+                            el.min_h(px((ROW_HEIGHT * scale).round())).py(s(SPACE_SM))
+                        })
                         .flex_none()
                         .px(s(if toolbar { SPACE_9XL + 1. } else { SPACE_3XL }))
                         .rounded(s(CONTROL_RADIUS - 1.))
@@ -1756,6 +1828,28 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     } else if iconic {
                         row = row.child(div().size(s(item_icon_size)).flex_none());
                     }
+                    let label_col = if item.description.is_empty() {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(item.label.clone())
+                    } else {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().min_w_0().truncate().child(item.label.clone()))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(s(FONT_SIZE_XS))
+                                    .text_color(colors.muted)
+                                    .child(item.description.clone()),
+                            )
+                    };
                     row = row
                         .when_some(item.checked, |r, c| {
                             r.role(Role::MenuItemCheckBox).aria_toggled(if c {
@@ -1764,13 +1858,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 accesskit::Toggled::False
                             })
                         })
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(item.label.clone()),
-                        )
+                        .child(label_col)
                         .when(!item.shortcut.is_empty(), |r| {
                             r.child(
                                 div()
@@ -1877,6 +1965,114 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             .inset_0(),
                         );
                     body = body.child(row);
+                }
+                MenuEntry::ScrollList { max_rows, items } => {
+                    let scrolls = items.len() > *max_rows && *max_rows > 0;
+                    let scroll = scrolls
+                        .then(|| self.list_scrolls.get(&ix).cloned())
+                        .flatten();
+                    let mut rows = Vec::with_capacity(items.len());
+                    for (item_ix, item) in items.iter().enumerate() {
+                        position += 1;
+                        let target = RichFocus::ScrollItem {
+                            entry: ix,
+                            item: item_ix,
+                        };
+                        let selector = format!("menu-scroll-row-{ix}-{item_ix}");
+                        let highlighted = self.highlighted == Some(target);
+                        let disabled = item.disabled;
+                        let text_color = if item.danger && !disabled {
+                            colors.error
+                        } else {
+                            colors.text
+                        };
+                        let icon_color = menu_icon_color(dark, item.danger, disabled);
+                        let mut row = div()
+                            .id(("menu-scroll-item", ix * 1024 + item_ix))
+                            .debug_selector(move || selector)
+                            .role(Role::MenuItem)
+                            .aria_label(item.label.clone())
+                            .when(!item.description.is_empty(), |el| {
+                                el.aria_description(item.description.clone())
+                            })
+                            .aria_position_in_set(position)
+                            .aria_size_of_set(set_size)
+                            .when(has_keys && highlighted && !disabled, |el| {
+                                el.aria_active_descendant()
+                            })
+                            .flex()
+                            .items_center()
+                            .gap(s(if toolbar { SPACE_9XL } else { SPACE_3XL }))
+                            .h(px((ROW_HEIGHT * scale).round()))
+                            .flex_none()
+                            .px(s(if toolbar { SPACE_9XL + 1. } else { SPACE_3XL }))
+                            .rounded(s(CONTROL_RADIUS - 1.))
+                            .text_size(s(FONT_SIZE_SM))
+                            .text_color(text_color)
+                            .when(highlighted && !disabled, |el| el.bg(colors.raised.hover))
+                            .when(disabled, |el| {
+                                el.opacity(OPACITY_DISABLED)
+                                    .a11y_synthetic_children(|t| t.parent_node().set_disabled())
+                            })
+                            .when(!disabled, |el| el.control_states(colors.raised, false))
+                            .on_hover(cx.listener(move |this, entered: &bool, window, cx| {
+                                if *entered && !disabled {
+                                    this.point_at(target, window, cx);
+                                }
+                            }))
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .when(!disabled, |el| {
+                                el.on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.activate_focus(target, window, cx);
+                                }))
+                            });
+                        if let Some(icon) = item.icon {
+                            row = row.child(
+                                svg()
+                                    .path(icon)
+                                    .size(s(item_icon_size))
+                                    .flex_none()
+                                    .text_color(icon_color),
+                            );
+                        } else if iconic {
+                            row = row.child(div().size(s(item_icon_size)).flex_none());
+                        }
+                        row = row.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(item.label.clone()),
+                        );
+                        rows.push(row);
+                    }
+                    if let Some(scroll) = scroll {
+                        let visible = *max_rows;
+                        let max_h = px((visible as f32) * (ROW_HEIGHT * scale).round()
+                            + visible.saturating_sub(1) as f32);
+                        let list = div()
+                            .id(("menu-scroll-list", ix))
+                            .debug_selector(|| "menu-scroll-list".into())
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .max_h(max_h)
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .pr(s(SPACE_4XL))
+                            .children(rows);
+                        body = body.child(super::nested_vertical_wheel(
+                            ("menu-scroll-list-wheel", ix),
+                            &scroll,
+                            super::vertical_scrollbar(div().relative().child(list), &scroll),
+                        ));
+                    } else {
+                        body = body.child(div().flex().flex_col().gap(px(1.)).children(rows));
+                    }
                 }
                 MenuEntry::IconBar { .. } => {}
             }
@@ -2279,16 +2475,20 @@ impl<T: Clone + 'static> Menu<T> {
             return Vec::new();
         };
         match &open.content {
-            OpenContent::Rich { panel, .. } => panel
-                .read(cx)
-                .active_entries()
-                .iter()
-                .filter_map(|entry| match entry {
-                    MenuEntry::Item(item) => Some(item.label.to_string()),
-                    MenuEntry::Submenu { label, .. } => Some(format!("{label} >")),
-                    _ => None,
-                })
-                .collect(),
+            OpenContent::Rich { panel, .. } => {
+                let mut labels = Vec::new();
+                for entry in panel.read(cx).active_entries() {
+                    match entry {
+                        MenuEntry::Item(item) => labels.push(item.label.to_string()),
+                        MenuEntry::ScrollList { items, .. } => {
+                            labels.extend(items.iter().map(|item| item.label.to_string()));
+                        }
+                        MenuEntry::Submenu { label, .. } => labels.push(format!("{label} >")),
+                        _ => {}
+                    }
+                }
+                labels
+            }
             _ => Vec::new(),
         }
     }
@@ -2408,6 +2608,13 @@ pub fn collect<T: Clone>(entries: &[MenuEntry<T>], values: &mut Vec<T>) {
     for entry in entries {
         match entry {
             MenuEntry::Item(item) if !item.disabled => values.push(item.value.clone()),
+            MenuEntry::ScrollList { items, .. } => {
+                for item in items {
+                    if !item.disabled {
+                        values.push(item.value.clone());
+                    }
+                }
+            }
             MenuEntry::IconBar { buttons, .. } => {
                 for btn in buttons {
                     if !btn.disabled {
@@ -2491,6 +2698,16 @@ pub fn validate_section_icons<T>(entries: &[MenuEntry<T>]) -> Result<(), String>
                     section_missing_icon.push(item.label.to_string());
                 }
             }
+            MenuEntry::ScrollList { items, .. } => {
+                for item in items {
+                    if item.icon.is_some() {
+                        section_has_icon = true;
+                        section_with_icon.push(item.label.to_string());
+                    } else {
+                        section_missing_icon.push(item.label.to_string());
+                    }
+                }
+            }
             MenuEntry::Submenu {
                 label,
                 icon,
@@ -2527,6 +2744,10 @@ pub(crate) fn toolbar_menu_max_height(window: &Window, top: Pixels) -> Option<Pi
 fn rows_height<T>(entries: &[MenuEntry<T>], scale: f32) -> Pixels {
     let rows = entries.iter().map(|entry| match entry {
         MenuEntry::Separator => px(1. + 2. * SPACE_SM * scale),
+        MenuEntry::ScrollList { max_rows, items } => {
+            let visible = items.len().min(*max_rows);
+            px((visible as f32) * (ROW_HEIGHT * scale).round() + visible.saturating_sub(1) as f32)
+        }
         _ => px((ROW_HEIGHT * scale).round()),
     });
     let gaps = px(entries.len().saturating_sub(1) as f32);

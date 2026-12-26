@@ -185,6 +185,74 @@ impl Node {
         }
     }
 
+    /// Immediate enclosing split for `pane`, returning its id and orientation.
+    pub fn parent_split(&self, pane: &str) -> Option<(String, Orientation)> {
+        match self {
+            Self::Leaf { .. } => None,
+            Self::Split {
+                id,
+                orientation,
+                first,
+                second,
+                ..
+            } => {
+                if let Some(found) = first
+                    .parent_split(pane)
+                    .or_else(|| second.parent_split(pane))
+                {
+                    return Some(found);
+                }
+                let direct = matches!(first.as_ref(), Self::Leaf { pane_id } if pane_id == pane)
+                    || matches!(second.as_ref(), Self::Leaf { pane_id } if pane_id == pane);
+                direct.then(|| (id.clone(), *orientation))
+            }
+        }
+    }
+
+    /// A pane on the other side of `pane`'s immediate enclosing split.
+    pub fn sibling_pane(&self, pane: &str) -> Option<String> {
+        match self {
+            Self::Leaf { .. } => None,
+            Self::Split { first, second, .. } => {
+                if let Some(found) = first
+                    .sibling_pane(pane)
+                    .or_else(|| second.sibling_pane(pane))
+                {
+                    return Some(found);
+                }
+                if matches!(first.as_ref(), Self::Leaf { pane_id } if pane_id == pane) {
+                    second.panes().into_iter().next()
+                } else if matches!(second.as_ref(), Self::Leaf { pane_id } if pane_id == pane) {
+                    first.panes().into_iter().next()
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Switches one split between horizontal (side by side) and vertical (stacked).
+    pub fn set_orientation(&mut self, split_id: &str, orientation: Orientation) -> bool {
+        match self {
+            Self::Leaf { .. } => false,
+            Self::Split {
+                id,
+                orientation: current,
+                first,
+                second,
+                ..
+            } => {
+                if id == split_id {
+                    *current = orientation;
+                    true
+                } else {
+                    first.set_orientation(split_id, orientation)
+                        || second.set_orientation(split_id, orientation)
+                }
+            }
+        }
+    }
+
     /// Sets one split's ratio, kept inside the minimum share (`setSplitRatio`).
     pub fn set_ratio(&mut self, split_id: &str, ratio: f64) {
         if let Self::Split {
@@ -407,5 +475,43 @@ mod tests {
         assert_eq!(tree.pane_depth(&format!("p{MAX_DEPTH}")), Some(MAX_DEPTH));
         assert!(!tree.can_split(&format!("p{MAX_DEPTH}")));
         assert!(tree.can_split("p1"));
+    }
+
+    #[test]
+    fn parent_split_sibling_and_set_orientation_work_on_nested_splits() {
+        let leaf = Node::leaf("a");
+        assert_eq!(leaf.parent_split("a"), None);
+        assert_eq!(leaf.sibling_pane("a"), None);
+
+        // a | (b over c)
+        let mut tree = Node::leaf("a")
+            .split("a", "b", Direction::Right, "s1")
+            .split("b", "c", Direction::Down, "s2");
+        assert_eq!(
+            tree.parent_split("a"),
+            Some(("s1".into(), Orientation::Horizontal))
+        );
+        assert_eq!(
+            tree.parent_split("b"),
+            Some(("s2".into(), Orientation::Vertical))
+        );
+        assert_eq!(
+            tree.parent_split("c"),
+            Some(("s2".into(), Orientation::Vertical))
+        );
+        assert_eq!(tree.sibling_pane("a").as_deref(), Some("b"));
+        assert_eq!(tree.sibling_pane("b").as_deref(), Some("c"));
+        assert_eq!(tree.sibling_pane("c").as_deref(), Some("b"));
+
+        assert!(tree.set_orientation("s2", Orientation::Horizontal));
+        assert_eq!(
+            tree.parent_split("b"),
+            Some(("s2".into(), Orientation::Horizontal))
+        );
+        assert_eq!(
+            tree.parent_split("a"),
+            Some(("s1".into(), Orientation::Horizontal))
+        );
+        assert!(!tree.set_orientation("missing", Orientation::Vertical));
     }
 }

@@ -957,6 +957,13 @@ export default {
     tabs: {
         moving: 'Tab wird verschoben…',
         splitView: 'Ansicht teilen',
+        splitSideBySide: 'Nebeneinander',
+        splitOneAboveAnother: 'Übereinander',
+        switchToOneAboveAnother: 'Zu übereinander wechseln',
+        switchToSideBySide: 'Zu nebeneinander wechseln',
+        openOnOtherSide: 'Auf der anderen Seite öffnen',
+        closeThisSide: 'Diese Seite schließen',
+        closeThisSideNote: 'Die Tabs bleiben offen',
         anotherView: 'Weitere Ansicht dieses PDFs',
         moveOpenTab: 'Offenen Tab verschieben',
         joinPanes: 'Alle Bereiche vereinen',

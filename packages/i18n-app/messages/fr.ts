@@ -952,6 +952,13 @@ export default {
     tabs: {
         moving: 'Déplacement de l’onglet…',
         splitView: 'Diviser la vue',
+        splitSideBySide: 'Côte à côte',
+        splitOneAboveAnother: 'L’un au-dessus de l’autre',
+        switchToOneAboveAnother: 'Passer l’un au-dessus de l’autre',
+        switchToSideBySide: 'Passer côte à côte',
+        openOnOtherSide: 'Ouvrir de l’autre côté',
+        closeThisSide: 'Fermer ce côté',
+        closeThisSideNote: 'Ses onglets restent ouverts',
         anotherView: 'Autre vue de ce PDF',
         moveOpenTab: 'Déplacer un onglet ouvert',
         joinPanes: 'Réunir tous les volets',

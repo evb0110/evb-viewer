@@ -5555,6 +5555,14 @@ impl Viewer {
         !self.scan_open()
             && !self.controls.menu_open(cx)
             && self.controls.zoom_popover_field().is_none()
+            && !self.tab.context.split_menu_open
+    }
+
+    pub(crate) fn button_bounds(&self, id: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.buttons
+            .iter()
+            .find(|(key, _)| *key == id)
+            .map(|(_, rect)| *rect)
     }
 
     /// Commits active inline editors, applies a picture being placed and closes any open menu when
@@ -5674,6 +5682,11 @@ impl Viewer {
     #[cfg(test)]
     pub(crate) fn zoom_scale_for_test(&self) -> f64 {
         self.scale(self.viewport)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn view_zoom_and_sidebar_for_test(&self) -> (Zoom, bool) {
+        (self.zoom, self.tab.sidebar.as_ref().is_some_and(|s| s.open))
     }
 
     #[cfg(test)]

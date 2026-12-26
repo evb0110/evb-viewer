@@ -23,6 +23,18 @@ pub trait KeyboardControl: StatefulInteractiveElement {
             ])
         })
     }
+
+    /// Keyboard focus ring paired with a soft background fill for quiet editable
+    /// numbers (page, zoom) so keyboard users see that the value can be typed into.
+    fn keyboard_control_fill(self, theme: Theme, fill: Hsla) -> Self {
+        self.focusable().tab_stop(true).focus_visible(move |style| {
+            style.bg(fill).shadow(vec![
+                BoxShadow::new(px(0.), px(0.), theme.primary)
+                    .spread_radius(px(2.))
+                    .inset(),
+            ])
+        })
+    }
 }
 
 impl KeyboardControl for gpui::Stateful<gpui::Div> {}
@@ -146,7 +158,7 @@ impl Theme {
             strip: StateColors::strip(&tokens),
             raised: StateColors::raised(&tokens),
             row: StateColors::row(&tokens),
-            tab_quiet: mix(tokens.tabbar_bg, tokens.toolbar_bg, 0.55),
+            tab_quiet: mix(tokens.tabbar_bg, tokens.toolbar_bg, 0.20),
             tab_divider: color(tokens.border).opacity(0.55),
             tab_bar: color(tokens.tabbar_bg),
             scrim: color(tokens.modal_scrim),

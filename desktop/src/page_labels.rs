@@ -49,7 +49,9 @@ pub struct PageLabels {
     segments: std::sync::Arc<[Segment]>,
     /// The labels differ from the saved file's (M18).
     dirty: bool,
-    widest_label: usize,
+    /// Representative widest printed current-page display strings (e.g. `"xviii (18)"`)
+    /// per segment, used to reserve stable toolbar width across preface and body pages.
+    widest_entries: std::sync::Arc<[String]>,
 }
 
 fn roman(mut number: u64, upper: bool) -> String {
@@ -356,12 +358,12 @@ impl PageLabels {
             .collect();
         let implicit = matches!(segments.as_slice(), [only]
             if only.style == Some(Style::Decimal) && only.prefix.is_empty() && only.start_number == 1);
-        let widest_label = if implicit {
-            0
+        let widest_entries: Vec<String> = if implicit {
+            Vec::new()
         } else {
             segments
                 .iter()
-                .map(|segment| {
+                .filter_map(|segment| {
                     let end = segment.end_page;
                     let start =
                         if matches!(segment.style, Some(Style::UpperRoman | Style::LowerRoman)) {
@@ -371,12 +373,19 @@ impl PageLabels {
                             end
                         };
                     (start..=end)
-                        .map(|page| segment.display(page).trim().graphemes(true).count())
-                        .max()
-                        .unwrap_or(0)
+                        .map(|page| {
+                            let label = segment.display(page);
+                            let trimmed = label.trim();
+                            let page_str = page.to_string();
+                            if trimmed.is_empty() || trimmed == page_str {
+                                page_str
+                            } else {
+                                format!("{trimmed} ({page})")
+                            }
+                        })
+                        .max_by_key(|entry| entry.graphemes(true).count())
                 })
-                .max()
-                .unwrap_or(0)
+                .collect()
         };
         Self {
             segments: if implicit {
@@ -385,7 +394,7 @@ impl PageLabels {
                 segments.into()
             },
             dirty: false,
-            widest_label,
+            widest_entries: widest_entries.into(),
         }
     }
 
@@ -399,8 +408,9 @@ impl PageLabels {
         !self.segments.is_empty()
     }
 
-    pub(crate) fn widest_label(&self) -> usize {
-        self.widest_label
+    /// Widest printed current-page display strings across label segments (e.g. `"xviii (18)"`).
+    pub(crate) fn widest_entries(&self) -> &[String] {
+        &self.widest_entries
     }
 
     fn segment(&self, page: usize) -> Option<&Segment> {

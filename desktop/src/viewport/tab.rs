@@ -284,10 +284,12 @@ impl ViewState {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorkspaceContext {
     pub tabs: usize,
     pub can_split: bool,
+    pub is_split: bool,
+    pub split_menu_open: bool,
     pub moving: bool,
     pub can_maximize_pane: bool,
     pub pane_maximized: bool,
@@ -311,6 +313,10 @@ pub enum TabEvent {
     },
     FileOpened(PathBuf),
     Workspace(Action),
+    /// Toggle the workspace split-view menu anchored to the shared toolbar button.
+    ToggleSplitMenu,
+    /// Open the workspace split-view menu (used when switching directly from another open menu).
+    OpenSplitMenu,
     /// The row chosen from a list the window showed here (`Viewer::show_choices`).
     Chosen(usize),
     /// The protected PDF at this path needs the window for its password question (M18).
@@ -821,8 +827,12 @@ impl Viewer {
         self.tab.opened_ok
     }
 
-    pub fn set_context(&mut self, context: WorkspaceContext) {
+    pub fn set_context(&mut self, context: WorkspaceContext) -> bool {
+        if self.tab.context == context {
+            return false;
+        }
         self.tab.context = context;
+        true
     }
 
     /// The name the window shows. An open over Start has not happened for the
@@ -1078,9 +1088,15 @@ impl Viewer {
     }
 
     /// A second view of this document for a split (`linkDocumentView`).
+    /// The new side starts without a side panel and with the whole page width
+    /// in view, leaving the original side unchanged.
     pub fn linked_seed(&self, cx: &gpui::App) -> Option<TabSeed> {
         let mut seed = self.document_seed(false, cx)?;
         seed.note = None;
+        if let Some(view) = seed.view.as_mut() {
+            view.zoom = Zoom::FitWidth;
+            view.sidebar = None;
+        }
         Some(seed)
     }
 

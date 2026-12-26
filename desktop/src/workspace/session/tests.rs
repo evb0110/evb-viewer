@@ -3000,8 +3000,9 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// C2 follow-up: the title-row split-view menu opens on C3 `ui::Menu`, supports
-/// direction changes, linked Another View, Move Open Tab, and Join Panes.
+/// Design 5: the shared-toolbar split-view menu uses plain words, flips split
+/// orientation in place, opens/moves tabs on the other side, and closes only
+/// the active side while keeping unique tabs open.
 #[gpui::test]
 fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("c2-split-menu");
@@ -3013,7 +3014,8 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
     let first_pane = handle
         .update(&mut view, |w, _, _| w.agent_tabs().1[0].1.clone())
         .unwrap();
-    // Open the split-view menu on the single pane.
+    // Open the split-view menu while unsplit: shows plain words ("Side by side",
+    // "One above the other", "Open File...", "New Whiteboard", and inactive open tabs).
     handle
         .update(&mut view, |w, window, cx| {
             w.open_split_menu(&first_pane, window, cx);
@@ -3026,13 +3028,20 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
             .unwrap(),
         "split-view menu must open"
     );
+    let unsplit_labels = handle
+        .update(&mut view, |w, _, cx| w.split_menu_labels_for_test(cx))
+        .unwrap();
+    assert_eq!(unsplit_labels[0], "Side by side");
+    assert_eq!(unsplit_labels[1], "One above the other");
+    assert!(unsplit_labels.iter().any(|l| l == "Open File..."));
+    assert!(unsplit_labels.iter().any(|l| l == "New Whiteboard"));
+    assert!(!unsplit_labels.iter().any(|l| l == "Close this side"));
 
-    // Each arrow splits at once, on its own side. The menu closes and focus
-    // moves to the new view of the same document.
-    view.simulate_keystrokes("right right enter");
+    // Keyboard Down + Enter activates "Side by side": splits into 2 horizontal panes.
+    view.simulate_keystrokes("down enter");
     view.run_until_parked();
     let after_link = panes(handle, &mut view);
-    assert_eq!(after_link.len(), 2, "an arrow must split into 2 panes");
+    assert_eq!(after_link.len(), 2, "Side by side must split into 2 panes");
     assert!(
         !handle
             .update(&mut view, |w, _, cx| w.split_menu_open(cx))
@@ -3041,36 +3050,102 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
     assert_eq!(after_link[0].len(), 3);
     assert_eq!(after_link[1].len(), 1);
 
-    // Move inactive tab `alpha` into a third pane via the split menu.
+    // Reopen while split: first option switches orientation in place, bottom closes this side.
     handle
         .update(&mut view, |w, window, cx| {
             w.open_split_menu(&first_pane, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    let split_labels = handle
+        .update(&mut view, |w, _, cx| w.split_menu_labels_for_test(cx))
+        .unwrap();
+    assert_eq!(split_labels[0], "Switch to one above the other");
+    assert_eq!(
+        split_labels.last().map(String::as_str),
+        Some("Close this side")
+    );
+
+    // Switching orientation flips horizontal -> vertical without adding panes.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.choose_split_switch_orientation_for_test(&first_pane, window, cx);
+            w.open_split_menu(&first_pane, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    assert_eq!(panes(handle, &mut view).len(), 2);
+    let flipped_labels = handle
+        .update(&mut view, |w, _, cx| w.split_menu_labels_for_test(cx))
+        .unwrap();
+    assert_eq!(flipped_labels[0], "Switch to side by side");
+
+    // Moving inactive tab `alpha` while already split puts it on the existing other side.
+    handle
+        .update(&mut view, |w, window, cx| {
             w.choose_split_move_tab_for_test(alpha, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    let after_move = panes(handle, &mut view);
+    assert_eq!(
+        after_move.len(),
+        2,
+        "Open on the other side reuses the existing other pane when already split"
+    );
+    assert!(after_move[1].contains(alpha));
+
+    // Create a 3rd pane and verify "Close this side" closes only the active side
+    // while keeping its unique tabs open in a surviving side.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.open_split_menu(&first_pane, window, cx);
+            w.choose_split_for_test(super::super::layout::Direction::Down, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    assert_eq!(panes(handle, &mut view).len(), 3);
+    handle
+        .update(&mut view, |w, window, cx| {
+            let active = w.agent_tabs().1.last().unwrap().1.clone();
+            w.open_split_menu(&active, window, cx);
+            w.choose_split_close_side_for_test(window, cx);
         })
         .unwrap();
     view.run_until_parked();
     assert_eq!(
         panes(handle, &mut view).len(),
-        3,
-        "Move Open Tab must split into a 3rd pane"
+        2,
+        "Close this side closes only that side in a 3-pane split"
     );
 
-    // Join all panes back into `first_pane`: closes the redundant linked view of `gamma`
-    // while preserving the 3 distinct tabs (`alpha`, `beta`, `gamma`).
+    // Close the second side too: collapses to 1 pane with all 3 distinct tabs preserved.
     handle
         .update(&mut view, |w, window, cx| {
-            w.join_panes(&first_pane, window, cx);
+            let other = w
+                .agent_tabs()
+                .1
+                .into_iter()
+                .find(|(_, pane, ..)| *pane != first_pane)
+                .unwrap()
+                .1;
+            w.open_split_menu(&other, window, cx);
+            w.choose_split_close_side_for_test(window, cx);
         })
         .unwrap();
     view.run_until_parked();
     let joined = panes(handle, &mut view);
-    assert_eq!(joined.len(), 1, "Join Panes collapses back to 1 pane");
+    assert_eq!(
+        joined.len(),
+        1,
+        "Closing the remaining split side collapses to 1 pane"
+    );
     assert_eq!(
         joined[0].len(),
         3,
-        "Join Panes closes the redundant linked view and keeps all 3 distinct tabs"
+        "Close this side keeps all 3 distinct tabs open and drops redundant linked views"
     );
-    assert_eq!(shown(handle, &mut view).0.as_ref(), Some(gamma));
+    assert!(joined[0].contains(gamma));
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -3079,8 +3154,7 @@ fn double_clicking_split_divider_resets_only_that_split_to_equal_halves(
     cx: &mut gpui::TestAppContext,
 ) {
     let root = crate::store::testing::scratch("split-divider-dblclick");
-    let (handle, tabs) = three_tabs(&root, cx);
-    let alpha = &tabs[0];
+    let (handle, _tabs) = three_tabs(&root, cx);
     let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
     view.run_until_parked();
 
@@ -3099,7 +3173,7 @@ fn double_clicking_split_divider_resets_only_that_split_to_equal_halves(
     handle
         .update(&mut view, |w, window, cx| {
             w.open_split_menu(&first_pane, window, cx);
-            w.choose_split_move_tab_for_test(alpha, window, cx);
+            w.choose_split_for_test(super::super::layout::Direction::Down, window, cx);
         })
         .unwrap();
     view.run_until_parked();
@@ -3442,18 +3516,22 @@ fn the_drawn_title_row_keeps_window_menu_and_captions_clear_of_split_panes(
         let window_menu = bounds("window-menu".into());
         assert!(window_menu.size.width > px(0.));
         let captions = bounds("caption-controls".into());
-        let split = bounds(format!("pane-split-{pane}"));
+        assert!(
+            view.debug_bounds(Box::leak(format!("pane-split-{pane}").into_boxed_str()))
+                .is_none(),
+            "split button must live in the shared toolbar, not the pane tab strip"
+        );
         for control in [
             bounds(format!("tab-{tab}")),
             bounds(format!("new-tab-{pane}")),
-            split,
         ] {
             assert!(
                 control.right() <= captions.left(),
                 "{control:?} under caption buttons {captions:?} at {width}"
             );
         }
-        // The control gets its own click.
+        // The shared-toolbar split button gets its own click.
+        let split = bounds("split-view".into());
         view.simulate_click(split.center(), gpui::Modifiers::default());
         view.run_until_parked();
         assert!(
@@ -12798,4 +12876,208 @@ fn a_closed_window_ends_the_wait_for_its_opening_tabs(cx: &mut gpui::TestAppCont
         assert!(session.inspection.is_none(), "nothing is waited for");
         assert!(session.inspected.is_none(), "and nothing was proved");
     });
+}
+
+#[gpui::test]
+fn design5_split_button_stays_in_toolbar_when_assistant_opens_and_closes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("design5-toolbar-split");
+    let (handle, _) = three_tabs(&root, cx);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(820.)));
+    view.update(|_, cx| {
+        cx.global_mut::<crate::shell::settings::Settings>()
+            .active
+            .assistant = true;
+    });
+    view.run_until_parked();
+    view.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+
+    let pane = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[0].1.clone())
+        .unwrap();
+    assert!(
+        view.debug_bounds(Box::leak(format!("pane-split-{pane}").into_boxed_str()))
+            .is_none(),
+        "pane tab strip must not carry a split button"
+    );
+    let toolbar = view.debug_bounds("reader-toolbar").expect("reader-toolbar");
+    let before = view.debug_bounds("split-view").expect("split-view");
+    assert!(
+        toolbar.left() <= before.left() && before.right() <= toolbar.right(),
+        "split-view must sit inside reader-toolbar"
+    );
+
+    // Open and close the assistant side panel: the shared-toolbar Split view button
+    // must stay in the exact same position.
+    for _ in 0..2 {
+        handle
+            .update(&mut view, |_, window, cx| {
+                window.dispatch_action(Box::new(crate::shell::commands::ToggleAssistant), cx);
+            })
+            .unwrap();
+        view.run_until_parked();
+        view.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let now = view.debug_bounds("split-view").expect("split-view");
+        assert_eq!(
+            now, before,
+            "Split view button must not jump when the assistant panel opens or closes"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn design5_new_split_side_starts_fit_width_without_sidebar_while_old_side_stays_unchanged(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("design5-new-side-defaults");
+    let (handle, _) = three_tabs(&root, cx);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(820.)));
+    view.run_until_parked();
+
+    let (first_pane, first_viewer) = handle
+        .update(&mut view, |w, _, _| {
+            let tab = w.agent_tabs().1.last().unwrap();
+            (tab.1.clone(), tab.3.clone())
+        })
+        .unwrap();
+
+    // Open the sidebar and set a manual zoom on the original side.
+    view.update(|window, cx| {
+        first_viewer.update(cx, |viewer, cx| {
+            viewer.show_place_for_test(true, crate::viewport::Zoom::Manual(1.8), 1, 0.0, cx);
+        });
+        window.dispatch_action(Box::new(crate::shell::commands::ToggleSidebar), cx);
+    });
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    let (before_zoom, before_sidebar) =
+        view.read(|cx| first_viewer.read(cx).view_zoom_and_sidebar_for_test());
+    assert_eq!(before_zoom, crate::viewport::Zoom::Manual(1.8));
+    assert!(before_sidebar, "old side should start with sidebar open");
+
+    // Split side by side.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.open_split_menu(&first_pane, window, cx);
+            w.choose_split_for_test(super::super::layout::Direction::Right, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    let new_viewer = handle
+        .update(&mut view, |w, _, _| {
+            w.agent_tabs()
+                .1
+                .into_iter()
+                .find(|(_, pane, ..)| *pane != first_pane)
+                .unwrap()
+                .3
+        })
+        .unwrap();
+    let (old_zoom, old_sidebar) =
+        view.read(|cx| first_viewer.read(cx).view_zoom_and_sidebar_for_test());
+    let (new_zoom, new_sidebar) =
+        view.read(|cx| new_viewer.read(cx).view_zoom_and_sidebar_for_test());
+    assert_eq!(
+        old_zoom,
+        crate::viewport::Zoom::Manual(1.8),
+        "old side keeps its zoom"
+    );
+    assert!(old_sidebar, "old side keeps its open sidebar");
+    assert_eq!(
+        new_zoom,
+        crate::viewport::Zoom::FitWidth,
+        "new split side starts with whole page width in view"
+    );
+    assert!(!new_sidebar, "new split side starts without a side panel");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn design5_split_menu_open_tabs_scrolls_after_six(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("design5-scroll-tabs");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 595., 842.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let seeds: Vec<_> = (1..=10)
+            .map(|i| {
+                let path = root.join(format!("Doc{i:02}.pdf"));
+                std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+                let opened = cx.global::<Session>().readers.inert_pdf(path, page);
+                Seed::opened(Ok(opened))
+            })
+            .collect();
+        window::open(options, seeds, None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));
+    view.run_until_parked();
+
+    let first_pane = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[0].1.clone())
+        .unwrap();
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.open_split_menu(&first_pane, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+
+    let labels = handle
+        .update(&mut view, |w, _, cx| w.split_menu_labels_for_test(cx))
+        .unwrap();
+    for i in 1..=9 {
+        let expected = format!("Doc{i:02}.pdf");
+        assert!(
+            labels.iter().any(|l| l == &expected),
+            "missing tab {expected} in split menu labels: {labels:?}"
+        );
+    }
+    let list_bounds = view
+        .debug_bounds("menu-scroll-list")
+        .expect("open tabs list must scroll when more than 6 tabs are listed");
+    let row_height = crate::ui::menu::ROW_HEIGHT;
+    assert!(
+        f32::from(list_bounds.size.height) <= 6.0 * row_height + 12.0,
+        "scrollable tab list should cap around 6 visible rows, got {:?}",
+        list_bounds.size.height
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn design5_active_side_tab_contrasts_with_quiet_inactive_side_in_light_and_dark() {
+    for dark in [false, true] {
+        let theme = crate::shell::theme::Theme::new(dark);
+        let active_diff = (theme.chrome.l - theme.tab_quiet.l).abs();
+        assert!(
+            active_diff >= 0.02,
+            "dark={dark}: active tab fill ({:?}) must visibly separate from quiet inactive side ({:?})",
+            theme.chrome,
+            theme.tab_quiet
+        );
+        assert_ne!(theme.text, theme.dimmed);
+    }
 }

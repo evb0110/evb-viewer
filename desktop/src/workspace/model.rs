@@ -132,6 +132,25 @@ impl Model {
         self.pane(&self.active_pane)?.active.as_ref()
     }
 
+    /// The surviving pane on the other side of `pane` when the window is split.
+    pub fn other_pane(&self, pane: &str) -> Option<String> {
+        self.layout
+            .sibling_pane(pane)
+            .filter(|id| id != pane && self.pane(id).is_some())
+            .or_else(|| {
+                self.mru
+                    .iter()
+                    .find(|id| id.as_str() != pane && self.pane(id).is_some())
+                    .cloned()
+            })
+            .or_else(|| {
+                self.panes
+                    .iter()
+                    .find(|p| p.id != pane)
+                    .map(|p| p.id.clone())
+            })
+    }
+
     /// Every tab: layout order, then pane order (`collectMergeTabOrder`).
     pub fn tabs(&self) -> Vec<String> {
         self.layout

@@ -952,6 +952,13 @@ export default {
     tabs: {
         moving: 'Movendo aba…',
         splitView: 'Dividir visualização',
+        splitSideBySide: 'Lado a lado',
+        splitOneAboveAnother: 'Um acima do outro',
+        switchToOneAboveAnother: 'Mudar para um acima do outro',
+        switchToSideBySide: 'Mudar para lado a lado',
+        openOnOtherSide: 'Abrir do outro lado',
+        closeThisSide: 'Fechar este lado',
+        closeThisSideNote: 'As abas continuam abertas',
         anotherView: 'Outra visualização deste PDF',
         moveOpenTab: 'Mover uma aba aberta',
         joinPanes: 'Unir todos os painéis',

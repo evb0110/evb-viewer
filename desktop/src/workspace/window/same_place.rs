@@ -169,17 +169,24 @@ fn a_split_shows_the_same_place_twice_and_joining_brings_it_back(cx: &mut TestAp
             for &direction in directions {
                 let before = rig.seen(first);
                 let new = rig.split(first, direction);
-                let (old, new) = (rig.seen(first), rig.seen(&new));
+                let (old, new_seen) = (rig.seen(first), rig.seen(&new));
+                let new_view = rig.viewer(&new);
+                let new_zoom_mode = rig
+                    .view
+                    .read(|cx| new_view.read(cx).view_zoom_and_sidebar_for_test().0);
                 let what = format!("{what}, {directions:?}");
                 old.same_place(&before, &format!("{what}: the old view"));
-                new.same_place(&old, &format!("{what}: the new view"));
-                assert!(
-                    (old.height - new.height).abs() <= 1.0,
-                    "{what}: {old:?} {new:?}"
+                assert_eq!(
+                    new_zoom_mode,
+                    Zoom::FitWidth,
+                    "{what}: the new side starts with whole page width in view"
                 );
+                if new_seen.below > 0.5 || new_seen.down > old.down {
+                    new_seen.same_place(&old, &format!("{what}: the new view"));
+                }
                 assert!(
-                    (old.zoom - new.zoom).abs() < 0.002,
-                    "{what}: {old:?} {new:?}"
+                    (old.height - new_seen.height).abs() <= 1.0,
+                    "{what}: {old:?} {new_seen:?}"
                 );
                 if let Some(typed) = typed {
                     assert_eq!(old.zoom, typed, "{what}");
@@ -263,10 +270,16 @@ fn a_narrow_page_at_the_top_edge_leaves_the_place_across(cx: &mut TestAppContext
     assert!(start > 0.7, "{start}");
     for direction in [Right, Down] {
         let new = rig.split(&first, direction);
-        for pane in [&first, &new] {
-            let now = rig.middle(pane);
-            assert!((now - start).abs() < 0.001, "{direction:?}: {now} {start}");
-        }
+        let kept = rig.middle(&first);
+        assert!(
+            (kept - start).abs() < 0.001,
+            "{direction:?}: {kept} {start}"
+        );
+        let fit = rig.middle(&new);
+        assert!(
+            (fit - 0.5).abs() < 0.02,
+            "{direction:?}: new split side starts fit-width centered, got {fit}"
+        );
         rig.join(&first);
         let now = rig.middle(&first);
         assert!((now - start).abs() < 0.001, "joined: {now} {start}");
