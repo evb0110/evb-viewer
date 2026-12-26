@@ -706,7 +706,13 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             .into_inner()
             .map_err(|error| io_domain_error(error.into_error()))?;
         subset.verify(&sources, &self.sink(), self.sink_len.get())?;
-        Ok(written_response(subset.page_count))
+        let mut report = written_response(subset.page_count);
+        if !subset.damaged_attachments.is_empty() || !subset.disabled_actions.is_empty() {
+            report.data = serde_json::to_vec(
+                &serde_json::json!({ "damagedAttachments": subset.damaged_attachments, "disabledActions": subset.disabled_actions }),
+            )?;
+        }
+        Ok(report)
     }
 
     /// Reads source 0, the one source a read takes.
@@ -1078,10 +1084,13 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         let len = self.source_len(0)?;
         self.sink_len.set(0);
         let mut writer = io::BufWriter::with_capacity(1 << 20, self.sink());
-        let (page_count, report) =
-            split_pages_to_sink(self.source(0), len, tail, &mut writer, |revision| {
-                self.append_to_source_file(len, revision)
-            })?;
+        let (page_count, report) = split_pages_to_sink(
+            self.source(0),
+            len,
+            &parse_split_pages(tail)?,
+            &mut writer,
+            |revision| self.append_to_source_file(len, revision),
+        )?;
         writer
             .into_inner()
             .map_err(|error| io_domain_error(error.into_error()))?;

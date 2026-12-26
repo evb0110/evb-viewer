@@ -23,6 +23,9 @@ export default {
         saveInterruptedDescription:
             'Android closed EVB Viewer before “{name}” was written, so that file may be empty. Your document is unchanged.',
         retryFailed: 'Could not reopen the document. Open it from Recent Files and choose Save As again.',
+        resultUnsavedTitle: 'The finished result could not be stored',
+        resultUnsavedDescription: 'Free some space on this device, then try again. EVB keeps the result until you store or discard it.',
+        discardResult: 'Discard result',
     },
     localPdf: {
         saveCopy: 'Save a copy',
@@ -73,6 +76,11 @@ export default {
         engineVisibility: 'Processing paused. Keep EVB Viewer visible or enable processing notifications.',
         engineTimeout: 'Android paused processing at the background time limit.',
         engineResume: 'Resume',
+        savedPhotos: 'Saved photos',
+        choosePhoto: 'Take or choose a photo',
+        keepPhoto: 'This photo stays in EVB Viewer until you delete it.',
+        usePhoto: 'Use photo',
+        deletePhoto: 'Delete photo',
         engineDiscard: 'Discard',
         updateReady: 'Update ready. Tap to install.',
         updateFailed: 'Update download failed',
@@ -490,6 +498,8 @@ export default {
         penTabletMode: 'Pen tablet mode',
         penTabletModeDescription:
             "Tools stay on after each mark. The pen uses the selected tool, the mouse selects and moves annotations, and the pen's side button or eraser removes strokes.",
+        penTabletModeHelp:
+            "Tools stay on after each mark. Once you use a pen, it draws and the mouse selects and moves. Choose a tool with the mouse to use it with the mouse. The pen's side button or eraser removes strokes.",
         draw: 'Draw',
         text: 'Text',
         highlight: 'Highlight',
@@ -518,6 +528,10 @@ export default {
         createNotes: 'Add note',
         stickyDescription: 'Place a sticky note on the page.',
         placeHint: 'Click inside the document to place a sticky note.',
+        pressAgainToStop: 'Press again to stop.',
+        formFieldTitle: 'This form cannot be filled in here yet.',
+        formFieldDescription: 'You can place a text box instead.',
+        formFieldAction: 'Place a text box',
         page: 'Page',
         annotations: 'Annotations',
         select: 'Select Drawing',
@@ -890,7 +904,7 @@ export default {
             toggle: 'Edit picture and fill zones',
             toggleHint: 'Draw and edit per-page picture or background-fill zones.',
             controlsLabel: 'Manual zone tools',
-            editorLabel: 'Manual zone editor. Drag on the page to draw a zone.',
+            editorLabel: 'Manual zone editor. Drag on the page to draw a zone, or press Enter to add one in the middle.',
             kindLabel: 'New zone type',
             picture: 'Picture',
             fill: 'Fill',
@@ -1239,6 +1253,8 @@ export default {
             panic: 'The native scan cleanup engine failed unexpectedly.',
             nativeFailure: 'The native scan cleanup engine could not complete the operation.',
             toolsUnavailable: 'The tools required for scan cleanup are unavailable on this system.',
+            temporaryFolderUnavailable:
+                'The folder for temporary files cannot be used. Check the free disk space and your access to that folder, then try again.',
             sourceMissing: 'The source PDF is no longer available. It may have been moved or deleted.',
             insufficientScratch: 'Not enough free space on the temporary disk to analyze this document.',
             insufficientScratchSpace: 'Free up disk space and try again: {required} is needed, {available} is free.',
@@ -1267,6 +1283,7 @@ export default {
         },
         completedTitle: 'Scan cleanup complete',
         completedPartialTitle: 'Selected pages cleaned',
+        settingsReset: 'We could not read the saved cleanup settings. We used the defaults.',
         choicesNotStored: {
             close: 'Closing “{name}” will discard its unsaved cleanup settings.',
             title: 'These cleanup settings are not saved',
@@ -2229,6 +2246,19 @@ export default {
         justNow: 'Just now',
     },
     pageOps: {
+        attachmentsDamaged: 'The list of attached files is damaged. Files that could not be read were not kept.',
+        calculationDisabled: 'Some form calculations were disabled. Check the saved values.',
+        formattingDisabled: 'Some field formatting was disabled.',
+        validationDisabled: 'Some field validation was disabled. Check the entries.',
+        submitDisabled: 'Some form submission actions were disabled.',
+        resetDisabled: 'Some form reset actions were disabled.',
+        buttonDisabled: 'Some form button actions were disabled.',
+        signatureRemoved: 'Digital signatures were removed. Verify the originals.',
+        xfaRemoved: 'XFA was removed. Check the remaining form fields.',
+        scriptDisabled: 'Some document scripts were disabled.',
+        visibilityDisabled: 'Some field visibility actions were disabled.',
+        keystrokeDisabled: 'Some input filters were disabled.',
+        importDisabled: 'Form data import was disabled.',
         deletePages: 'Delete Pages',
         extractPages: 'Extract to New PDF',
         rotateCw: 'Rotate Clockwise',
@@ -2301,6 +2331,25 @@ export default {
         privacyPolicyLinkLabel: 'Privacy policy',
         backToViewer: 'Back to viewer',
         backTo: 'Back to {name}',
+        copyright: 'Copyright © 2026 Eugene Barsky',
+    },
+    saveLog: {
+        title: 'Save Log',
+        periodLabel: 'Time period',
+        sinceStart: 'Since the app started',
+        last24Hours: 'Last 24 hours',
+        last7Days: 'Last 7 days',
+        everythingKept: 'Everything kept',
+        everythingKeptHint: 'All saved log files',
+        newest20Mb: 'Newest 20 MB',
+        sinceDate: 'Since {date}',
+        fromDate: 'From {date}',
+        limitNote: 'Only the newest 20 MB will be written.',
+        limitNoteFrom: 'Only the newest 20 MB will be written, from {date}.',
+        privacyNotice:
+            'The log may include file paths, account names, and app and system details. Review it before sharing. For a crash before this session, choose a longer period.',
+        calculatingSize: 'Calculating…',
+        saveAction: 'Save Log',
     },
     settings: {
         search: 'Search settings',
@@ -2744,8 +2793,9 @@ export default {
             writeFailed: 'The files could not be written. Check the folder and the free disk space, then export again.',
             originalKept: '{file} changed during the export, so it was kept. Its earlier version is next to it as {kept}.',
             restoredOnNextStart:
-                'Some files the export replaced could not be put back yet. EVB Viewer puts them back the next time it starts.',
+                'EVB Viewer could not finish checking the files of an unfinished export. Make sure their folder can be reached, then restart EVB Viewer. Until then, keep any copies it left beside your files.',
             unfinishedFile: 'An interrupted export left a hidden file at {path}. It may be incomplete. Check it before deleting it.',
+            nameTaken: 'A file with this name already exists and was not replaced. Choose another name, or select that file to replace it.',
             stillHidden:
                 'An interrupted export left earlier versions of your files under hidden names in {folder}: {files}. EVB Viewer tries again at each start. You can also rename them back yourself.',
             settledOnStart: 'An interrupted export has now been cleaned up. You do not need to do anything.',
@@ -2780,7 +2830,9 @@ export default {
             start: 'Could not start OCR',
             noPdfData: 'No PDF data or path in response',
             createSearchablePdf: 'Could not create a searchable PDF',
-            changedReload: 'OCR results were not applied because the document changed. Reload the file and run OCR again.',
+            documentChanged: 'The document changed during OCR, so the results were not applied. Run OCR again.',
+            fileChanged:
+                'EVB Viewer could not confirm that the file on disk is the same one, so the OCR results were not applied. If you have unsaved changes, keep them with Save As. Then reload the file and run OCR again.',
             noText: 'No OCR text found. Run OCR first.',
             exportDocx: 'Could not export the DOCX',
             cancel: 'Could not cancel OCR',
@@ -2904,6 +2956,8 @@ export default {
                 'The assistant secrets saved by the earlier version cannot be read. Enter them again in Settings for: {accounts}.',
             graphicsDriverFailed:
                 'The graphics driver failed, so the app now draws without it. Your documents are not affected, but scrolling can be slower. Updating the graphics driver often helps.',
+            graphicsStartUnfinished:
+                'The previous start did not finish, so the app draws without the graphics driver for now. Your documents are not affected, but scrolling can be slower.',
             documentNotReopenedTitle: 'Document not reopened',
             pagesMissingDescription:
                 '{fileName} is damaged or incomplete. A repaired copy is open, and pages may be missing from it. Save it under a new name; the original file stays as it is.',
@@ -2931,6 +2985,8 @@ export default {
             quitAnyway: 'Quit anyway',
             storageFull: 'Storage is full. Free some space and try again.',
             storageUnavailable: 'Access to storage is blocked. Allow access and try again.',
+            fileUnusable:
+                'The settings file could not be used. It was left unchanged, and the default settings apply for now. Check the file, then restart EVB Viewer.',
             recovered:
                 'Saved settings could not be used, so defaults were restored. The previous file was kept as a recovery copy when possible.',
             recoveredWithPath: 'Saved settings could not be used, so defaults were restored. The previous file was kept as {path}.',
@@ -3178,9 +3234,16 @@ export default {
             '{path} leads to a folder that both apps use. Nothing was moved, and your work is still in EVB Viewer Next. Give each app its own folder, then start EVB Viewer again.',
         linkedDescription:
             'The data folder of EVB Viewer Next, {path}, is a link. Nothing was moved. Put the real folder in place of the link, then start EVB Viewer again.',
-        appKeptTitle: 'EVB Viewer Next is still installed',
-        appKeptDescription:
-            'Its folder {path} also holds files that are not part of the app, so nothing in it was deleted. Move your files out of it, and EVB Viewer removes the old app at a later start.',
+        completeTitle: 'Your work from EVB Viewer Next is now in EVB Viewer.',
+        completeDescription: 'You can delete EVB Viewer Next.',
+        checkPersonalFiles: 'Check for your own files before deleting it.',
+        checkFolder: 'The folder {path} contains items the app didn’t install. Move your files out before uninstalling EVB Viewer Next.',
+        unreadable: 'We could not check everything in {path}. Move your files out before uninstalling EVB Viewer Next.',
+        hiddenCopy: 'An earlier update left a hidden copy of EVB Viewer Next at {path}.',
+        openFolder: 'Open folder',
+        showOldFolder: 'Show old folder',
+        showInFinder: 'Show in Finder',
+        installedApps: 'Installed apps',
         unfinishedDescription:
             'Part of your work from EVB Viewer Next has not arrived. The folder {path} has all of it. If the folder is missing, put it back from a backup. Then start EVB Viewer again.',
     },

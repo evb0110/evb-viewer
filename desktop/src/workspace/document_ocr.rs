@@ -161,6 +161,9 @@ impl SharedDocument {
                     Err(error) if error.code == "revision" => {
                         document.finish_ocr(&run, Outcome::Changed, cx)
                     }
+                    Err(error) if error.code == "file-changed" => {
+                        document.finish_ocr(&run, Outcome::FileChanged, cx)
+                    }
                     Err(error) => document.finish_ocr(
                         &run,
                         Outcome::Failed {
@@ -316,6 +319,7 @@ impl SharedDocument {
             Outcome::Applied { .. } => "applied".to_owned(),
             Outcome::NothingToDo { .. } => "nothing-to-do".to_owned(),
             Outcome::Changed => "changed".to_owned(),
+            Outcome::FileChanged => "file-changed".to_owned(),
             Outcome::Failed { code, outline } => {
                 let detail = if outline.errors.is_empty() {
                     code.clone()

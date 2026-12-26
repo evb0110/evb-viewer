@@ -250,9 +250,9 @@ fn ocr_snapshot(
             (Value::from("no-pages-to-process"), Value::Null)
         }
         Status::Finished(Outcome::Cancelled) => (Value::from("cancelled"), Value::Null),
-        Status::Finished(Outcome::Changed) => (
+        Status::Finished(changed @ (Outcome::Changed | Outcome::FileChanged)) => (
             Value::from("document-changed"),
-            strings.text("errors.ocr.incomplete").into(),
+            ocr_session::outcome(changed, strings).0.into(),
         ),
         Status::Finished(Outcome::Failed { code, .. }) => {
             (Value::from("failed"), code.clone().into())
@@ -518,8 +518,8 @@ impl Viewer {
                     Outcome::NothingToDo { .. } => {
                         json!({"ok": true, "warning": strings.text("ocr.noPagesToProcess"), "ocr": ocr})
                     }
-                    Outcome::Failed { code, .. } => {
-                        json!({"ok": false, "error": code, "ocr": ocr})
+                    Outcome::Failed { .. } | Outcome::Changed | Outcome::FileChanged => {
+                        json!({"ok": false, "error": ocr["error"], "ocr": ocr})
                     }
                     _ => {
                         json!({"ok": false, "error": strings.text("errors.ocr.incomplete"), "ocr": ocr})
@@ -842,6 +842,26 @@ mod tests {
         .unwrap();
         assert_eq!(options.languages.unwrap(), ["eng", "deu"]);
         assert!(!options.open);
+    }
+
+    #[gpui::test]
+    fn ocr_status_shares_the_readers_advice_for_each_conflict(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |_, _, cx| {
+            for (conflict, key) in [
+                (Outcome::Changed, "errors.ocr.documentChanged"),
+                (Outcome::FileChanged, "errors.ocr.fileChanged"),
+            ] {
+                let status = ocr_snapshot(
+                    &Status::Finished(conflict),
+                    &OcrSettings::default(),
+                    None,
+                    (1, 1),
+                    cx,
+                );
+                assert_eq!(status["outcome"], "document-changed");
+                assert_eq!(status["error"], strings(cx).text(key));
+            }
+        });
     }
 
     #[gpui::test]
