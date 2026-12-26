@@ -4400,13 +4400,20 @@ fn raster_record(bytes: &[u8], mime: &str, width: u32, height: u32) -> Value {
 }
 
 /// File name endings of the formats `places_image` and `svg` take, for the picker.
-pub(crate) const IMAGE_EXTENSIONS: [&str; 11] = [
-    "png", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp", "ico", "svg", "svgz",
+pub(crate) const IMAGE_EXTENSIONS: [&str; 12] = [
+    "png", "apng", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp", "ico", "svg", "svgz",
 ];
 
 pub(crate) fn places_image(format: image::ImageFormat) -> bool {
     use image::ImageFormat::*;
     matches!(format, Png | Jpeg | WebP | Tiff | Gif | Bmp | Ico)
+}
+
+/// Whether the place-image picker accepts a file name ending (ASCII lowercase, without the dot).
+#[cfg(test)]
+pub(crate) fn accepts_image_extension(extension: &str) -> bool {
+    matches!(extension, "apng" | "svg" | "svgz")
+        || image::ImageFormat::from_extension(extension).is_some_and(places_image)
 }
 
 /// Whether a GIF block follows the header and its colour table. Any bytes after the signature read as

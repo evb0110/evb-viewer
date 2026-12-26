@@ -101,14 +101,13 @@ mod tests {
             }
             for extension in extensions {
                 let taken = if files == Files::Image {
-                    extension.starts_with("svg")
-                        || image::ImageFormat::from_extension(extension)
-                            .is_some_and(pilot_edit::places_image)
+                    pilot_edit::accepts_image_extension(extension)
                 } else {
                     combine::combinable(format!("a.{extension}").as_ref())
                 };
                 assert!(taken, "{files:?} lists {extension} and refuses it");
             }
         }
+        assert!(Files::Image.request().3.contains(&"apng"));
     }
 }
