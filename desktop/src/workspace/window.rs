@@ -276,7 +276,7 @@ pub(crate) fn has_open_menu_or_dialog(window: &Window, cx: &App) -> bool {
             let viewer = viewer.read(cx);
             viewer.menu_open(cx) || viewer.dialog_kind().is_some()
         })
-    }
+}
 
 /// Escape in `window` drops the page number being typed over its pages. Returns whether there was one.
 pub fn drop_page_entry(window: &Window, cx: &mut App) -> bool {
