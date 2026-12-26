@@ -1423,7 +1423,7 @@ fn install_key_bindings(cx: &mut App) {
         load_binding("ctrl-shift-z", field::Redo, context, cx),
         load_binding("ctrl-shift-w", CloseWindow, context, cx),
         load_binding("f1", Guide, context, cx),
-        // Preserve Alt+Left/Right for bookmark promote/demote in Edit mode.
+        // Preserve Alt+Left/Right for moving bookmarks out/in inside an editable bookmark tree.
         load_binding("alt-left", gpui::NoAction, Some("BookmarkTree"), cx),
         load_binding("alt-right", gpui::NoAction, Some("BookmarkTree"), cx),
     ]);
@@ -1891,7 +1891,7 @@ mod tests {
                 // AltGr (Ctrl+Alt) must not match Alt+Left/Right.
                 assert_eq!(resolve("ctrl-alt-left", &workspace), None);
                 assert_eq!(resolve("ctrl-alt-right", &workspace), None);
-                // BookmarkTree (Edit mode only) reserves Alt+Left/Right for promote/demote.
+                // BookmarkTree reserves Alt+Left/Right for moving bookmarks out/in.
                 let bookmark_tree = [
                     KeyContext::parse("Workspace").unwrap(),
                     KeyContext::parse("BookmarkTree").unwrap(),
