@@ -452,7 +452,7 @@ impl Owner {
                 step,
                 ..
             } => Some(LastError {
-                key: *key,
+                key,
                 version: version.clone(),
                 reason: reason.clone(),
                 step: *step,
