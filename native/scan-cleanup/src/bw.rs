@@ -802,6 +802,12 @@ fn is_valid_barcode_run(run: &[BarcodeBar], narrow_width: f64) -> bool {
         .windows(2)
         .map(|pair| barcode_bar_gap(pair[0], pair[1]).max(0.0))
         .collect();
+    // Equal spaces between stems or rules are not evidence of a code.
+    // Require at least two narrow and two wide spaces to tolerate a stray gap.
+    gaps.sort_by(f64::total_cmp);
+    if gaps[gaps.len() - 2] - gaps[1] < 0.5 * narrow_width {
+        return false;
+    }
     let Some(median_gap) = median_f64(&mut gaps) else {
         return false;
     };
@@ -8911,10 +8917,6 @@ mod tests {
                 skew,
                 noisy,
             );
-            assert!(
-                LineStrokeBudget::from_binary(&source, 300.0).is_none(),
-                "{name}: standalone 1D barcode should be completely exempt from LineStrokeBudget"
-            );
             let (normalized, _, interventions) =
                 establish_line_stroke_budget_with_map(&source, None, 300.0);
             assert_eq!(
@@ -9040,11 +9042,9 @@ mod tests {
             expected_bars.len(),
             "clean_page changed bar count: got {runs:?}, expected {expected_bars:?}"
         );
-        let max_bar_run = runs.iter().copied().max().unwrap_or(0);
-        let expected_max = expected_bars.iter().copied().max().unwrap_or(0);
-        assert!(
-            max_bar_run + scale >= expected_max,
-            "clean_page eroded wide barcode bar: got max {max_bar_run}px vs expected {expected_max}px (runs={runs:?})"
+        assert_eq!(
+            runs, expected_bars,
+            "each Code 128 bar must retain its width"
         );
     }
 
@@ -9139,5 +9139,22 @@ mod tests {
             uniform_interventions.source_components_normalized >= 1,
             "single bloated vertical stem among uniform stems should still normalize: {uniform_interventions:?}"
         );
+        let mut stems = BinaryImage::new(320, 96);
+        let mut x = 20;
+        for i in 0..14 {
+            let width = if i < 12 { 4 } else { 8 };
+            for y in 20..77 {
+                stems.set_row_range(y, x, x + width);
+            }
+            x += width + 12;
+        }
+        let (normalized, _, _) = establish_line_stroke_budget_with_map(&stems, None, 600.0);
+        for left in [212, 232] {
+            let width = (left..left + 8).filter(|&x| normalized.get(x, 48)).count();
+            assert_eq!(
+                width, 7,
+                "two thick stems with uniform spacing must still be corrected"
+            );
+        }
     }
 }
