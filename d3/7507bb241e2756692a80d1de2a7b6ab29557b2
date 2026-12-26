@@ -1,0 +1,11 @@
+desktop/updater/src/windows/rights.rs
+  ai_agent 23,51,97-100,111-112,114-126
+desktop/updater/src/windows/successor.rs
+  ai_agent 12,67,71,86,92,144-146,148,581,638-641,649-652,655-661,669,671-675,677-680,682-683,685,687,689,697,699
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "d37507bb241e2756692a80d1de2a7b6ab29557b2",
+  "prompts": {}
+}
