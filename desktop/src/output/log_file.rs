@@ -47,43 +47,14 @@ impl LogFile {
         .map_err(|error| Failure::from(error).report(strings).diagnostic_text())
     }
 
-    /// Writes the log for `period` as it is now, unless another file has taken the place since.
+    /// Publish the selected snapshot only if the approved destination is unchanged.
     pub(crate) fn save(
         self,
-        period: app_log::Period,
-        now: jiff::Timestamp,
-        language: &str,
-        graphics: &str,
+        text: io::Result<String>,
         strings: &Strings,
     ) -> Result<PathBuf, String> {
         let report = |failure: Failure| failure.report(strings).diagnostic_text();
-        let text = app_log::take_snapshot_for(period, language, graphics, now)
-            .map_err(|error| report(error.into()))?;
-        self.destination
-            .write(&self.records, &|| Ok(()), |file| {
-                file.write_all(text.as_bytes())
-            })
-            .map_err(report)?;
-        Ok(self.path)
-    }
-
-    /// Test-only write from an isolated log directory and session pid.
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn save_from_dir(
-        self,
-        dir: &std::path::Path,
-        session_pid: u32,
-        period: app_log::Period,
-        now: jiff::Timestamp,
-        language: &str,
-        graphics: &str,
-        strings: &Strings,
-    ) -> Result<PathBuf, String> {
-        let report = |failure: Failure| failure.report(strings).diagnostic_text();
-        let text =
-            app_log::take_snapshot_for_dir(dir, session_pid, period, language, graphics, now)
-                .map_err(|error| report(error.into()))?;
+        let text = text.map_err(|error| report(error.into()))?;
         self.destination
             .write(&self.records, &|| Ok(()), |file| {
                 file.write_all(text.as_bytes())

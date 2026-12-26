@@ -1312,7 +1312,12 @@ fn a_file_that_appears_or_changes_after_the_choice_is_not_replaced_by_the_log(
     let path = root.join("log.txt");
     let save = |cx: &mut gpui::TestAppContext| {
         cx.update(|cx| {
-            save_log_for_period(crate::app_log::Period::All, jiff::Timestamp::now(), cx)
+            save_log_for_period(
+                crate::app_log::Period::All,
+                jiff::Timestamp::now(),
+                None,
+                cx,
+            )
         });
         cx.run_until_parked();
         cx.simulate_new_path_selection(|_| Some(path.clone()));
@@ -13857,6 +13862,7 @@ fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
         })
     };
 
+    let week_description;
     // 1. Open dialog, check keyboard navigation + a11y active_descendant, click card 2
     //    ("Last 7 days"), then press Enter to submit — verifies RadioCard does not steal Enter
     //    and that the written file actually contains only the chosen period's lines.
@@ -13917,6 +13923,15 @@ fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
             ("RadioButton".into(), "Last 7 days".into())
         );
 
+        week_description = view.update(|window, _| {
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let id = tree["active_descendant_focus"].as_str().unwrap();
+            tree["nodes"][id]["aria"]["description"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        });
         view.simulate_keystrokes("enter");
         view.run_until_parked();
         assert_eq!(
@@ -13931,10 +13946,26 @@ fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
             "Enter after clicking a period card must submit Save Log"
         );
     }
+    // The displayed size and period describe the snapshot from before the picker opened.
+    let source = log_dir.join(LOG_FILE_NAME);
+    let original = std::fs::read(&source).unwrap();
+    std::fs::write(&source, format!("{now} INFO  [pid=4242] replacement-log\n")).unwrap();
     let week_path = root.join("last-7-days.txt");
     cx.simulate_new_path_selection(|_| Some(week_path.clone()));
     cx.run_until_parked();
     let week_written = std::fs::read_to_string(&week_path).unwrap();
+    std::fs::write(&source, original).unwrap();
+    assert!(!week_written.contains("replacement-log"));
+    let size = cx.read(|cx| {
+        cx.global::<Settings>()
+            .active
+            .strings
+            .format_bytes(week_written.len() as u64)
+    });
+    assert!(
+        week_description.ends_with(&size),
+        "{week_description} should end with {size}"
+    );
     assert!(
         week_written.contains("within-week-marker"),
         "{week_written}"
@@ -14046,32 +14077,28 @@ fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
             periods: [
                 PeriodSummary {
                     period: Period::Session,
-                    written_bytes: 1_536,
-                    total_log_bytes: 1_200,
+                    text: std::sync::Arc::new("x".repeat(1_536)),
                     truncated: false,
                     earliest: Some(from_ts),
                     written_from: Some(from_ts),
                 },
                 PeriodSummary {
                     period: Period::Last24Hours,
-                    written_bytes: 24_576,
-                    total_log_bytes: 24_000,
+                    text: std::sync::Arc::new("x".repeat(24_576)),
                     truncated: false,
                     earliest: Some(from_ts),
                     written_from: Some(from_ts),
                 },
                 PeriodSummary {
                     period: Period::Last7Days,
-                    written_bytes: 524_288,
-                    total_log_bytes: 520_000,
+                    text: std::sync::Arc::new("x".repeat(524_288)),
                     truncated: false,
                     earliest: Some(from_ts),
                     written_from: Some(from_ts),
                 },
                 PeriodSummary {
                     period: Period::All,
-                    written_bytes: 20_000_000,
-                    total_log_bytes: 35_000_000,
+                    text: std::sync::Arc::new("x".repeat(20_000_000)),
                     truncated: true,
                     earliest: Some("2026-12-01T00:00:00.000Z".parse().unwrap()),
                     written_from: Some(from_ts),

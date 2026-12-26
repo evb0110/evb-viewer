@@ -126,7 +126,7 @@ fn period_card(
 
     let mut card = RadioCard::new(period, title).description(description);
     if let Some(summary) = summary {
-        card = card.size_text(strings.format_bytes(summary.written_bytes));
+        card = card.size_text(strings.format_bytes(summary.text.len() as u64));
     } else if waiting_shown {
         card = card.size_text(strings.text("saveLog.calculatingSize").to_owned());
     }
@@ -226,9 +226,13 @@ impl Viewer {
         {
             window.focus(&previous, cx);
             let period = dialog.period;
-            let now = app_log::now_millis();
+            let measured = dialog
+                .measured
+                .current()
+                .and_then(Option::as_ref)
+                .map(|overview| overview.get(period).text.clone());
             cx.notify();
-            session::save_log_for_period(period, now, cx);
+            session::save_log_for_period(period, dialog.now, measured, cx);
         }
     }
 

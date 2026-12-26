@@ -339,13 +339,11 @@ impl Period {
 }
 
 /// Measured export size and date bounds for one log period.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) struct PeriodSummary {
     pub(crate) period: Period,
-    /// Exact byte size of the exported file (header + kept log lines + trailers).
-    pub(crate) written_bytes: u64,
-    /// Total sanitized log bytes matching this period before the 20 MB cap.
-    pub(crate) total_log_bytes: u64,
+    /// Keep the bytes behind the displayed size even if the log rotates in the file picker.
+    pub(crate) text: Arc<String>,
     /// Whether the matching log lines exceed the 20 MB export limit.
     pub(crate) truncated: bool,
     /// Earliest timestamp seen in this period.
@@ -355,7 +353,7 @@ pub(crate) struct PeriodSummary {
 }
 
 /// Measured export summaries for all four log periods.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) struct PeriodOverview {
     pub(crate) periods: [PeriodSummary; 4],
 }
@@ -425,6 +423,8 @@ fn acquire_log_lock(config: &Config) -> io::Result<Option<LogLock>> {
         match lock.0.try_lock() {
             Ok(()) => return Ok(Some(lock)),
             Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                #[cfg(test)]
+                crate::store::drill::point("log-export:contended")?;
                 thread::sleep(LOCK_RETRY_INTERVAL);
             }
             Err(err) => return Err(io::Error::other(err)),
@@ -528,12 +528,6 @@ struct PreparedLog {
     explicit_handoff: Option<String>,
 }
 
-struct SelectedPeriod {
-    summary: PeriodSummary,
-    kept: Vec<usize>,
-    handoff_section: String,
-}
-
 impl PreparedLog {
     fn load(
         config: &Config,
@@ -629,7 +623,7 @@ impl PreparedLog {
         now: jiff::Timestamp,
         session_pid: u32,
         limit: usize,
-    ) -> SelectedPeriod {
+    ) -> PeriodSummary {
         let matching: Vec<usize> = match period {
             Period::All => (0..self.lines.len()).collect(),
             Period::Session => {
@@ -660,10 +654,8 @@ impl PreparedLog {
             }
         };
 
-        let mut total_log_bytes: u64 = 0;
         let mut earliest: Option<jiff::Timestamp> = None;
         for &idx in &matching {
-            total_log_bytes = total_log_bytes.saturating_add(self.lines[idx].range.len() as u64);
             if let Some(ts) = self.lines[idx].ts {
                 earliest = Some(earliest.map_or(ts, |prev| prev.min(ts)));
             }
@@ -682,10 +674,10 @@ impl PreparedLog {
                 break;
             }
         }
-        let kept = matching[kept_start_pos..].to_vec();
+        let kept = &matching[kept_start_pos..];
 
         let mut written_from: Option<jiff::Timestamp> = None;
-        for &idx in &kept {
+        for &idx in kept {
             if let Some(ts) = self.lines[idx].ts {
                 written_from = Some(written_from.map_or(ts, |prev| prev.min(ts)));
             }
@@ -708,44 +700,33 @@ impl PreparedLog {
             String::new()
         };
 
-        let omitted_len = if truncated {
-            OMITTED_LOG_NOTICE.len()
-        } else {
-            0
-        };
-        let written_bytes = (self.header.len()
-            + omitted_len
-            + kept_log_bytes
-            + self.marker.len()
-            + handoff_section.len()) as u64;
-
-        SelectedPeriod {
-            summary: PeriodSummary {
-                period,
-                written_bytes,
-                total_log_bytes,
-                truncated,
-                earliest,
-                written_from,
-            },
-            kept,
-            handoff_section,
-        }
-    }
-
-    fn render(&self, selected: &SelectedPeriod) -> String {
-        let mut output = String::with_capacity(selected.summary.written_bytes as usize);
+        let mut output = String::with_capacity(
+            self.header.len()
+                + kept_log_bytes
+                + self.marker.len()
+                + handoff_section.len()
+                + if truncated {
+                    OMITTED_LOG_NOTICE.len()
+                } else {
+                    0
+                },
+        );
         output.push_str(&self.header);
-        if selected.summary.truncated {
+        if truncated {
             output.push_str(OMITTED_LOG_NOTICE);
         }
-        for &idx in &selected.kept {
+        for &idx in kept {
             output.push_str(&self.buf[self.lines[idx].range.clone()]);
         }
         output.push_str(&self.marker);
-        output.push_str(&selected.handoff_section);
-        debug_assert_eq!(output.len() as u64, selected.summary.written_bytes);
-        output
+        output.push_str(&handoff_section);
+        PeriodSummary {
+            period,
+            text: Arc::new(output),
+            truncated,
+            earliest,
+            written_from,
+        }
     }
 }
 
@@ -785,7 +766,7 @@ fn snapshot_for_period(
 ) -> io::Result<String> {
     let prepared = PreparedLog::load(config, profile, home, header, handoff)?;
     let selected = prepared.select(period, now, session_pid, limit);
-    Ok(prepared.render(&selected))
+    Ok(Arc::unwrap_or_clone(selected.text))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -801,7 +782,7 @@ fn measure_periods_in(
 ) -> io::Result<PeriodOverview> {
     let prepared = PreparedLog::load(config, profile, home, header, handoff)?;
     Ok(PeriodOverview {
-        periods: Period::ALL.map(|period| prepared.select(period, now, session_pid, limit).summary),
+        periods: Period::ALL.map(|period| prepared.select(period, now, session_pid, limit)),
     })
 }
 
@@ -823,8 +804,8 @@ pub(crate) fn measure_periods(
     now: jiff::Timestamp,
 ) -> io::Result<PeriodOverview> {
     let config = active_config()?;
-    if let Some(sink) = SINK.get() {
-        let _ = sink.flush(FLUSH_TIMEOUT);
+    if SINK.get().is_some_and(|sink| !sink.flush(FLUSH_TIMEOUT)) {
+        return Err(io::Error::other("log flush did not finish"));
     }
     measure_periods_in(
         &config,
@@ -881,30 +862,6 @@ pub(crate) fn take_snapshot_for(
         period,
         now,
         std::process::id(),
-    )
-}
-
-/// Test-only snapshot against an isolated log directory and session pid.
-#[cfg(test)]
-pub(crate) fn take_snapshot_for_dir(
-    dir: &Path,
-    session_pid: u32,
-    period: Period,
-    language: &str,
-    graphics: &str,
-    now: jiff::Timestamp,
-) -> io::Result<String> {
-    let config = Config::default_in(dir.to_path_buf());
-    snapshot_for_period(
-        &config,
-        dir,
-        dirs::home_dir().as_deref(),
-        &export_header(language, graphics, now),
-        None,
-        LOG_EXPORT_LIMIT,
-        period,
-        now,
-        session_pid,
     )
 }
 
@@ -1933,7 +1890,7 @@ mod snapshot_tests {
         )
         .unwrap();
 
-        // Untruncated case: measured written_bytes matches actual snapshot byte-for-byte.
+        // Untruncated case: measured size matches actual snapshot byte-for-byte.
         let header = export_header("en", "test-GPU", now);
         let overview = measure_periods_in(
             &config,
@@ -1948,23 +1905,15 @@ mod snapshot_tests {
         .unwrap();
         for period in Period::ALL {
             let summary = overview.get(period);
-            let actual = snapshot_for_period(
-                &config,
-                &profile,
-                Some(&home),
-                &header,
-                None,
-                LOG_EXPORT_LIMIT,
-                period,
-                now,
-                session_pid,
-            )
-            .unwrap();
             assert!(!summary.truncated, "{period:?} should not be truncated");
-            assert_eq!(
-                summary.written_bytes,
-                actual.len() as u64,
-                "measured bytes must match actual snapshot byte-for-byte for {period:?}"
+            assert!(summary.text.contains("session-clock-back token=[redacted]"));
+            assert!(!summary.text.contains("private-home-directory-name"));
+            assert!(!summary.text.contains('\r'));
+            assert!(summary.text.contains("--- update-health.json ---"));
+            assert!(
+                summary
+                    .text
+                    .ends_with("--- Last update handoff result ---\napplied-ok\n")
             );
         }
         assert_eq!(
@@ -2000,31 +1949,20 @@ mod snapshot_tests {
             Some("2026-12-26T07:00:00.000Z".parse().unwrap())
         );
         for period in Period::ALL {
-            let actual = snapshot_for_period(
-                &config,
-                &profile,
-                Some(&home),
-                &header,
-                None,
-                cap,
-                period,
-                now,
-                session_pid,
-            )
-            .unwrap();
-            assert_eq!(
-                capped.get(period).written_bytes,
-                actual.len() as u64,
-                "capped measured bytes must match actual snapshot for {period:?}"
-            );
+            let text = &capped.get(period).text;
+            assert!(text.contains(OMITTED_LOG_NOTICE));
+            assert!(text.contains("session-clock-back token=[redacted]"));
+            assert!(text.contains("session-entry\n"));
+            assert!(!text.contains("applied-ok"));
         }
 
         // Brief writer lock contention is retried cleanly instead of failing with WouldBlock.
         let lock = open_log_lock(&config).unwrap();
         lock.0.lock().unwrap();
-        let releaser = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(30));
-            drop(lock);
+        let mut held = Some(lock);
+        crate::store::drill::testing::on("log-export:contended", move || {
+            drop(held.take());
+            Ok(())
         });
         let after_contention = snapshot_for_period(
             &config,
@@ -2038,7 +1976,7 @@ mod snapshot_tests {
             session_pid,
         )
         .unwrap();
-        releaser.join().unwrap();
+        crate::store::drill::testing::clear();
         assert!(after_contention.contains("session-clock-back"));
     }
 

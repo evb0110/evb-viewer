@@ -1051,6 +1051,7 @@ pub(crate) fn save_log(cx: &mut App) {
 pub(crate) fn save_log_for_period(
     period: crate::app_log::Period,
     now: jiff::Timestamp,
+    measured: Option<Arc<String>>,
     cx: &mut App,
 ) {
     use crate::{
@@ -1085,8 +1086,6 @@ pub(crate) fn save_log_for_period(
                 .unwrap_or_else(|| std::env::temp_dir().join(crate::version::product_name())),
         };
         let words = strings.clone();
-        #[cfg(test)]
-        let test_log = cx.global::<Session>().test_log.clone();
         cx.spawn(async move |cx| {
             let result: Result<Option<PathBuf>, String> = async {
                 let Some(path) = choice
@@ -1102,22 +1101,11 @@ pub(crate) fn save_log_for_period(
                 crate::store::drill::point("export:chosen").unwrap();
                 cx.background_executor()
                     .spawn(async move {
-                        #[cfg(test)]
-                        if let Some((dir, session_pid)) = &test_log {
-                            return file
-                                .save_from_dir(
-                                    dir,
-                                    *session_pid,
-                                    period,
-                                    now,
-                                    language,
-                                    &graphics,
-                                    &words,
-                                )
-                                .map(Some);
-                        }
-                        file.save(period, now, language, &graphics, &words)
-                            .map(Some)
+                        let text = match measured {
+                            Some(text) => Ok(Arc::unwrap_or_clone(text)),
+                            None => app_log::take_snapshot_for(period, language, &graphics, now),
+                        };
+                        file.save(text, &words).map(Some)
                     })
                     .await
             }
