@@ -978,19 +978,12 @@ impl Viewer {
                 let task = match started {
                     Ok(task) => task,
                     Err(error) => {
-                        viewer.finish_extract_pages(Err(error), agent, cx);
+                        viewer.finish_extract_pages(Err(error), cx);
                         return;
                     }
                 };
                 viewer.editor.feedback_key("pageOps.operationInProgress");
-                cx.spawn(async move |this, cx| {
-                    let written = task.await;
-                    let _ = this.update(cx, |viewer, cx| {
-                        viewer.finish_extract_pages(written, agent, cx);
-                        cx.notify();
-                    });
-                })
-                .detach();
+                viewer.follow_extraction(task, agent, cx);
                 cx.notify();
             });
         })
@@ -998,19 +991,36 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Waits for the worker, which goes on without this view.
+    pub(super) fn follow_extraction(
+        &self,
+        task: gpui::Task<Result<Written, Error>>,
+        agent: Option<PageReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let written = task.await;
+            // The file is there, even if the reader has closed this tab.
+            if let (Ok(_), Some(receipt)) = (&written, agent) {
+                receipt.written();
+            }
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.finish_extract_pages(written, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn finish_extract_pages(
         &mut self,
         written: Result<Written, Error>,
-        agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
         match written {
             Ok(written) => {
                 self.extracted_pages_saved(written.path.clone(), cx);
                 cx.emit(super::TabEvent::PagesExtracted(written));
-                if let Some(receipt) = agent {
-                    receipt.written();
-                }
             }
             Err(error) if error.code == "cancelled" => {
                 self.editor.feedback_key("");
@@ -1403,7 +1413,7 @@ mod tests {
                 path: std::env::temp_dir().join("extracted-p2.pdf"),
                 content: String::new(),
             };
-            viewer.finish_extract_pages(Ok(saved), None, cx);
+            viewer.finish_extract_pages(Ok(saved), cx);
             let toasts = viewer.collect_toasts("tab-1", &cx.entity(), cx);
             assert!(
                 !toasts.iter().any(|t| t.tone == ToastTone::Error),

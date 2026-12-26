@@ -233,8 +233,22 @@ impl Viewer {
         written: output::pdf_copy::Written,
         cx: &mut Context<Self>,
     ) {
-        self.finish_extract_pages(Ok(written), None, cx);
+        self.finish_extract_pages(Ok(written), cx);
         cx.notify();
+    }
+
+    /// The Assistant's Extract with `task` for its worker. Answers what the Assistant waits for.
+    #[cfg(test)]
+    pub(crate) fn agent_extraction_for_test(
+        &mut self,
+        task: gpui::Task<Result<output::pdf_copy::Written, crate::engine::Error>>,
+        cx: &mut Context<Self>,
+    ) -> super::agent::Wait {
+        let pages = serde_json::json!({"selectedPages": [1]});
+        let (receipt, wait, _) =
+            super::agent::PageReceipt::new(pages, std::time::Duration::from_secs(60));
+        self.follow_extraction(task, Some(receipt), cx);
+        wait
     }
 
     /// Asks where, then writes the DOCX of the selected 1-based physical `pages`

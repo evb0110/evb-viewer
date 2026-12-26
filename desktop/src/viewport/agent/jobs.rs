@@ -1247,10 +1247,11 @@ mod tests {
             "cancelled extract must return Err, got {outcome:?}"
         );
 
-        // Verify finish_extract_pages settles success only on Ok and error on Err.
+        // The worker's answer settles it, whatever it is.
         let selected = json!({"selectedPages": [1]});
         let (ok_receipt, mut ok_wait, commit) = PageReceipt::new(selected.clone(), PAGE_OP_TIMEOUT);
         let (err_receipt, mut err_wait, _) = PageReceipt::new(selected, PAGE_OP_TIMEOUT);
+        let ended = |result| gpui::Task::ready(result);
         let saved = dir.join("extracted.pdf");
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
@@ -1259,13 +1260,13 @@ mod tests {
                     path: saved,
                     content: String::new(),
                 };
-                viewer.finish_extract_pages(Ok(written), Some(ok_receipt), cx);
-                viewer.finish_extract_pages(
-                    Err(crate::engine::Error::new("io", "disk full")),
-                    Some(err_receipt),
-                    cx,
-                );
+                viewer.follow_extraction(ended(Ok(written)), Some(ok_receipt), cx);
+                let full = crate::engine::Error::new("io", "disk full");
+                viewer.follow_extraction(ended(Err(full)), Some(err_receipt), cx);
             });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
             assert_eq!(
                 (ok_wait.poll)(cx).unwrap().unwrap(),
                 json!({"selectedPages": [1]})

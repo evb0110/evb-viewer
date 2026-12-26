@@ -4872,6 +4872,129 @@ fn an_extracted_pdf_never_opens_as_an_older_version_of_its_name(cx: &mut gpui::T
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Some shares give their files no id. Two files of one size and time then look like one.
+#[gpui::test]
+fn an_extracted_pdf_opens_beside_one_that_looks_the_same_on_a_share_without_ids(
+    cx: &mut gpui::TestAppContext,
+) {
+    crate::store::drill::testing::no_file_ids();
+    let (root, handle, mut view) = window_of("extract-no-ids", &["chapter.pdf", "book.pdf"], cx);
+    cx.executor().allow_parking();
+    view.update(|_, cx| crate::application::present_for_test(cx));
+    let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let write = |name: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, b"%PDF-1.7\n").unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(time).unwrap();
+        path
+    };
+    let tabs = |view: &mut gpui::VisualTestContext| {
+        handle
+            .update(view, |w, _, cx| {
+                let (active, tabs) = w.agent_tabs();
+                let documents = tabs.iter().map(|tab| {
+                    let shared = tab.3.read(cx).owner().unwrap().clone();
+                    (tab.0.clone(), shared)
+                });
+                (active.unwrap().to_owned(), documents.collect::<Vec<_>>())
+            })
+            .unwrap()
+    };
+    let (_, before) = tabs(&mut view);
+    let (chapter, book) = (before[0].clone(), before[1].0.clone());
+    let same = write("chapter.pdf");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    // As a Save leaves the open document: by its version alone.
+    view.update(|_, cx| {
+        chapter
+            .1
+            .update(cx, |document, _| document.saved_for_test())
+    });
+    let path = write("pages.pdf");
+    let fact = crate::store::witness::path_fact;
+    assert_eq!(fact(&same).unwrap(), fact(&path).unwrap());
+    let written = crate::output::pdf_copy::Written {
+        content: crate::store::witness::content_of_path(&path, 9).unwrap(),
+        path: path.clone(),
+    };
+    let _reader = view.update(|_, cx| {
+        let readers = &cx.global::<Session>().readers;
+        readers.inert_pdf(path, page)
+    });
+    handle
+        .update(&mut view, |w, window, cx| w.activate_tab(&book, window, cx))
+        .unwrap();
+    present_extracted(handle, written, &mut view);
+    let (active, now) = tabs(&mut view);
+    crate::store::drill::testing::clear();
+    assert_eq!(now.len(), 3, "another file came to the front");
+    let front = now.iter().find(|tab| tab.0 == active).unwrap();
+    assert_ne!(front.1, chapter.1, "the new tab shows another file");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The worker goes on when the reader closes the tab or its window, and the Assistant hears how it ended.
+#[gpui::test]
+fn the_assistant_hears_of_an_extraction_whose_tab_was_closed(cx: &mut gpui::TestAppContext) {
+    use crate::{assistant::bridge, engine::Error, output::pdf_copy::Written};
+    for (closes_window, is_written) in [(false, true), (false, false), (true, true)] {
+        let name = format!("extract-closed-{closes_window}-{is_written}");
+        let (root, handle, mut view) = window_of(&name, &["book.pdf", "other.pdf"], cx);
+        let (worker, held) = futures::channel::oneshot::channel::<Result<Written, Error>>();
+        let (window, tab, source, mut wait) = handle
+            .update(&mut view, |w, _, cx| {
+                let (tab, _, _, viewer) = w.agent_tabs().1.remove(0);
+                let (tab, viewer) = (tab.clone(), viewer.clone());
+                let task = cx.background_spawn(async move { held.await.unwrap() });
+                let wait =
+                    viewer.update(cx, |viewer, cx| viewer.agent_extraction_for_test(task, cx));
+                let window = handle.window_id().as_u64();
+                (window, tab, viewer.downgrade(), wait)
+            })
+            .unwrap();
+        handle
+            .update(&mut view, |w, window, cx| {
+                if closes_window {
+                    window.remove_window();
+                } else {
+                    w.close_tab(&tab, window, cx);
+                }
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(source.upgrade().is_none(), "the source tab is still there");
+        assert!(
+            cx.update(|cx| (wait.poll)(cx)).is_none(),
+            "the worker is held"
+        );
+        let written = is_written.then(|| Written {
+            path: root.join("pages.pdf"),
+            content: String::new(),
+        });
+        let _ = worker.send(written.ok_or_else(|| Error::new("io", "disk full")));
+        cx.run_until_parked();
+        let answer = cx.update(|cx| {
+            let result = (wait.poll)(cx).expect("the worker has ended");
+            result.and_then(|value| {
+                bridge::ended(window, "page_ops.extract_selected", &tab, value, cx)
+            })
+        });
+        assert_eq!(answer.is_ok(), is_written, "{answer:?}");
+        if let Ok(answer) = answer {
+            assert_eq!(answer["ok"], true);
+            assert_eq!(answer["selectedPages"], serde_json::json!([1]));
+        }
+        let _ = handle.update(&mut view, |_, window, _| window.remove_window());
+        cx.run_until_parked();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
 #[gpui::test]
 fn a_recent_file_that_cannot_open_leaves_no_empty_tab(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("recent-new-tab-fails", &[], cx);

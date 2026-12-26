@@ -501,7 +501,10 @@ impl SharedDocument {
         }
         if grant.is_just_written() {
             let own = self.grant.as_ref().map(Grant::fact);
-            return witness::same(own.as_deref().or(self.version()), Some(&grant.fact()));
+            let new = grant.fact();
+            // Without a file id another file can have the same size and time. A second view does no harm.
+            return witness::file_id(&new).is_some()
+                && witness::same(own.as_deref().or(self.version()), Some(&new));
         }
         match &self.grant {
             Some(own) => own.same_document(grant),
