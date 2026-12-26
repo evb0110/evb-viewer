@@ -1,6 +1,12 @@
 # Stable, Nightly and EVB Viewer Next
 
-The Electron desktop app has one installation and one update preference. In Settings → Updates,
+As of 0.2.0, the native desktop app (`desktop/`) is the shipping desktop
+release. On native desktop, Stable and Nightly are separate installers (no
+in-app channel switch), and Nightly currently ships only for Apple silicon Macs.
+The legacy Electron release instructions below remain until the Electron app is
+removed.
+
+The legacy Electron desktop app has one installation and one update preference. In Settings → Updates,
 choosing Nightly opts into a less-tested feed and also receives newer Stable
 releases whenever Stable overtakes Nightly. Selecting Nightly does not install
 anything by itself. If the selected build is ahead of Stable, changing back to
@@ -122,50 +128,200 @@ inputs. The Store edition stays on Electron.
   older green `candidate_sha`. It signs five packages, checks all nine files and
   keeps them for seven days as `native-release-<version>-<attempt>`. It creates
   no draft or tag and writes nothing to the mirror.
-- Release: `pnpm release -- --native`, or `cut-release.yml` with
-  `desktop=native`. To resume an unpublished native tag, pass `desktop=native`
-  again; the default would rebuild it with Electron.
-- Way back: publish a higher version with `desktop=electron`. Installed native
-  apps take it from the same update files on Windows and macOS. On macOS the
-  native helper keeps the native app until Electron has run for 10 seconds,
-  because Electron cannot confirm its start. If it does not start, or closes
-  sooner, the native app comes back. From then on Electron updates itself.
+- Release: the first native Stable is 0.2.0: `pnpm release -- minor --native`.
+  Without `minor` the tool takes the next patch. In `cut-release.yml` the choice
+  is `desktop=native`. To resume an unpublished native tag, pass
+  `desktop=native` again; the default would rebuild it with Electron.
+- When the web apps or the extension fail after the desktop release, never run
+  `pnpm release -- minor` again: it would make a new minor. The failure prints
+  the command for what is left, such as
+  `pnpm release -- --resume-web v0.2.0 --skip-vercel`. `--dry-run` shows its plan.
+- Every native release also carries `evb-viewer-native.json`. The last EVB Viewer
+  Next offers the move to EVB Viewer only from a release that has this file.
+  Never add it to an Electron release or remove it from a native one.
+  Next asks its own feed again right before the move. A newer Next replaces the
+  offer, and while that feed gives no answer Next does not move, for 14 days at
+  most. Only a 503 with `x-evb-release-catalog: none-eligible` says that there is
+  no Next; any other 503 is an outage. A newest Next
+  that the reader skipped, or that did not start, does not hold the move back.
+  On macOS the helper of Next installs it like any update, so an EVB Viewer that
+  was there comes back if the new one ends before its first page. On Windows the
+  setup and on Linux the package manager deletes the previous version, as in
+  every update there.
+- `latest-mac.yml` must not carry `minimumSystemVersion` yet, also not the one of
+  0.2.1. `next-v0.1.638-nightly.20261225.5` and the native 0.2.0 refuse a Mac feed
+  with it, so their readers could no longer update. Electron and the native app
+  from 0.2.1 on accept it. The feed of 0.2.2 is the first that may carry it, and
+  only once nobody has to come from those two versions. The value is a Darwin
+  version, so macOS 14 is `23.0.0`.
+- Way back: publish a version above the installed native one with
+  `desktop=electron`, so 0.2.1 or higher after 0.2.0. A 0.1.x never replaces it.
+  Installed native apps take it from the same update files on Windows and macOS.
+  On macOS the native helper keeps the native app until Electron has run for 10
+  seconds, because Electron cannot confirm its start. If it does not start, or
+  closes sooner, the native app comes back. From then on Electron updates itself.
   A native version is confirmed at its first drawn page or Start page. The
   previous app goes only after the new one has passed its signature check again.
+  Electron tells one kept original of a PDF. The native list cannot tell whether
+  Electron dismissed that notice or wrote another one over it. So after a stay in
+  Electron, the native app may name a kept version once more that the person has
+  already dismissed there. A dismissal in the native app is final.
 - Unsigned packages of a topic branch, for layout and Windows or Linux tests:
   `gh workflow run offload.yml --ref <branch> -f lane=desktop-package -f filter=<version>`.
   An installed macOS app refuses unsigned updates.
 
+### What is checked before users get a release
+
+For installed apps a Stable is offered once its GitHub release is public. While
+it is still a draft, `release.yml` checks the exact list of files, each update
+file (name, architecture, size, hash, oldest system), the draft's digests, and
+the mirror copy, which it downloads as an installed app would. Right after the
+promotion it does the same over GitHub and reads the website's answer. A failure
+there names the next step.
+
+The mirror keeps the four newest releases, the live one, the one before it, and
+the last release of the previous version line that was live, so 0.1.637 stays
+during 0.2.x. A release that was only staged does not count as live.
+Old releases are removed only after the new one is live.
+
+### Withdraw a release
+
+Withdraw first and look for the cause later. The example withdraws `v0.2.0` in
+favor of `v0.1.637`.
+
+1. On the landing service, in the production environment, set
+   `NUXT_RELEASE_WITHDRAWN_TAGS` to its old value plus `v0.2.0`. Set
+   `NUXT_RELEASE_STABLE_TAGS` to `v0.1.637`, and clear `NUXT_RELEASE_CANARY_TAG`
+   and `NUXT_RELEASE_CANARY_PERCENT`. `v0.1.637` must stay public and must not be
+   in the withdrawn list.
+2. Deploy the website, because it reads these values only when it is built:
+   `pnpm run deploy:landing:prod`.
+3. Check that this prints `v0.1.637` several times in a row:
+   `curl -fsS https://evb-viewer.com/api/releases/latest | jq -r .release.tag`.
+   Check the download page too.
+4. Leave the GitHub release, its files and the mirror alone. Apps ask the website
+   first, so the mirror's `stable.json` offers nothing. Deleting the release does
+   not replace step 1: the website can use a stored release list for a while.
+   Direct links to the files keep working.
+5. Release a repaired higher version, 0.2.1 or later. Then set
+   `NUXT_RELEASE_STABLE_TAGS` to that tag or clear it, keep `v0.2.0` withdrawn,
+   and deploy again.
+
+This stops new offers. Electron 0.1.637 also asks again before it installs a
+downloaded copy, and drops a withdrawn one. It still installs the copy if the
+website does not answer, or offers no release at all, which is why `v0.1.637`
+must stay eligible. An installed 0.2.0 is not called back and never goes down.
+Only the higher version reaches those users.
+
+Rehearse this with the real updater of 0.1.637 on a private feed (needs
+`node_modules` and the tag; it touches no release and closes its feed):
+`node --import tsx scripts/release/rehearsal/stableSwitchRehearsal.ts <new-dir>`.
+
 ### Update drills on a private feed
 
 A drill uses packages that trust only a feed on the same computer. They carry
-versions `0.1.60000` to `0.1.65535`, which every release path refuses, and
-released apps contain neither the address nor the certificate. Run these from a
-checkout with `node_modules` and `openssl`:
+versions `999.0.1` to `999.0.65535`, higher than any release, which every release
+path refuses, and released apps contain neither the address nor the certificate.
+Run these from a checkout with `node_modules` and `openssl`:
 
 1. Create the certificate once. It lasts 14 days and prints its public half:
    `CA=$(node --import tsx scripts/release/rehearsal/privateFeed.ts --tls <tls-dir>)`.
    Keep `<tls-dir>` private and outside the checkout.
 2. Build each version against it:
-   `gh workflow run offload.yml --ref <branch> -f lane=desktop-package -f target=<win-x64|win-arm64|linux-x64|linux-arm64> -f filter=0.1.60001 -f drill_ca="$CA"`.
+   `gh workflow run offload.yml --ref <branch> -f lane=desktop-package -f target=<win-x64|win-arm64|linux-x64|linux-arm64> -f filter=999.0.1 -f drill_ca="$CA"`.
    Runs for the same target cancel each other, so wait for one before the next.
    Download the artifact into a directory of its own.
 3. Write `catalog.json`, with directories relative to it:
-   `{"releases":[{"tag":"v0.1.60001","dir":"60001","publishedAt":"2026-12-25T10:00:00Z"}],"policy":{"stableTags":["v0.1.60001"]}}`.
+   `{"releases":[{"tag":"v999.0.1","dir":"1","publishedAt":"2026-12-25T10:00:00Z"}],"policy":{"stableTags":["v999.0.1"]}}`.
 4. Start the feed:
    `node --import tsx scripts/release/rehearsal/privateFeed.ts --work <new-dir> --tls <tls-dir> --catalog catalog.json --http-port 47311 --https-port 47312 --seconds 14400`.
    It listens on `127.0.0.1` only. For a test computer without a checkout, run
    it elsewhere and forward both ports under the same numbers:
    `ssh -N -R 47311:127.0.0.1:47311 -R 47312:127.0.0.1:47312 <test-host>`.
 5. Change the percentage, withdraw a release or break a source while it runs:
-   `curl -H "Authorization: Bearer $(cat <new-dir>/control.token)" -H 'Content-Type: application/json' -d '{"policy":{"canaryTag":"v0.1.60002","canaryPercent":100}}' http://127.0.0.1:47311/control/state`.
-   `{"policy":{"withdrawnTags":["v0.1.60002"]}}` withdraws one. `requests.json`
+   `curl -H "Authorization: Bearer $(cat <new-dir>/control.token)" -H 'Content-Type: application/json' -d '{"policy":{"canaryTag":"v999.0.2","canaryPercent":100}}' http://127.0.0.1:47311/control/state`.
+   `{"policy":{"withdrawnTags":["v999.0.2"]}}` withdraws one. `requests.json`
    in `<new-dir>` lists every request after the feed stops.
 
 An Electron version takes part over port 47311. Build one with
 `scripts/release/rehearsal/predecessorFeedConfig.mjs build --sha v0.1.637 --version <x.y.z> --origin http://127.0.0.1:47311 --target win-x64 --work-dir <new-dir>`
 on a computer of that platform: `0.1.637` as the installed version, or a higher
 drill version to test the way back.
+
+#### Windows rehearsal with a different administrator at the UAC prompt
+
+Run this case on a disposable Windows machine with UAC enabled. The hosted
+`second-administrator` test covers a scheduled task in session zero. This case
+keeps setup in the interactive session even when another account approves it.
+
+1. Install a per-user copy in a different folder for each test account. Keep
+   Bob (administrator) signed in and switch to Alice (standard user) so both
+   registry hives stay loaded. Leave a test document in each app folder and
+   close both apps. Record each SID. Compare the following keys before setup,
+   after interruption and after completion.
+   Read each account under `HKEY_USERS\<SID>\Software` in the 64-bit view.
+   Use `b68c769c-a90b-5bb3-99a0-27aba9c7c4f1` for `<id>`.
+   - `<id>` and `Microsoft\Windows\CurrentVersion\Uninstall\<id>`
+   - `<id>-setup` including subkeys, and the EVB entries in
+     `Microsoft\Windows\CurrentVersion\RunOnce`
+2. As Alice, start setup for all users. Have Bob approve the UAC prompt on
+   Alice’s desktop. Confirm the elevated installer runs as Bob in Alice’s
+   session. Interrupt it while it unpacks into the new staging folder.
+3. Before either user signs out, verify that the `User` value under
+   `HKLM\Software\<id>-setup` names Alice’s SID. Only Alice should have the
+   `!<id>-setup-all` notice with `--evb-unfinished=all`. Both per-user
+   installations must still be intact.
+4. Repeat setup to completion with the same approval. Check that the all-users
+   copy opens, Alice’s notice and per-user registration are gone and both test
+   documents remain. Compare Bob’s installation, repair record and RunOnce
+   entries with the original snapshot at both checkpoints. They must be unchanged.
+
+## Native EVB Viewer Nightly
+
+This installer replaces EVB Viewer and uses its profile. Back up your work
+before testing. Install the first Nightly by hand. On macOS, replace the
+installed app, since Stable 0.2.0 can mistake a separate Nightly in
+`~/Applications` for a Stable update and get stuck opening it.
+A build made before the native Nightly updater was included also needs
+a manual install of its successor, even if that successor is Stable.
+
+Deploy the landing site separately before publishing the first build with
+this updater. The build and publish commands do not deploy the site.
+A dated build of EVB Viewer checks both Stable and
+`/api/releases/native-nightly?platform=mac` (Apple silicon) or
+`/api/releases/native-nightly?platform=all` (Windows and Linux). The Mac
+answer requires the DMG, ZIP and update metadata. The other answer requires
+all nine desktop files, so a Mac-only release cannot hide a full release.
+To withdraw a build, include its complete `native-v…` tag in
+`NUXT_RELEASE_WITHDRAWN_TAGS`.
+
+The app chooses the higher eligible version and checks again before installing.
+For example, `0.2.1` replaces `0.2.1-nightly.20261226.10` and returns the app
+to Stable updates only. There is no channel switch in Settings.
+
+From an up-to-date checkout of protected `origin/main`, keep main fixed and run
+`node scripts/release/cut-next.mjs --native-nightly --build`. The default is
+Apple silicon only. Append `--platforms all` to include both Windows and Linux
+architectures. The command sets `channel=nightly`, `native_nightly=true` and
+`platforms=mac` or `all`. It starts packaging in parallel with push CI and
+the platform breakpoint. Resume app merges at `APP MERGES OK` after tag
+reservation. Keep `.github/` frozen and the shared release lock in place
+through draft creation (`FREEZE OVER`).
+
+Test the signed, notarized Mac installer from the draft, including opening
+existing documents and checking the profile. Leave a rejected draft private
+and cut a fresh number. To publish an accepted build, run
+`node scripts/release/cut-next.mjs --native-nightly --publish <version>`
+with the version printed by the build, for example `0.2.1-nightly.20261226.10`.
+Publication requires successful push CI and a green platform breakpoint on
+the tagged commit. It checks the selected platforms, release ID, commit,
+version, names, sizes and SHA-256 digests against that build's 30-day
+`native-release-<version>` artifact and respects `NUXT_RELEASE_WITHDRAWN_TAGS`.
+
+Tags use `native-v<next-patch>-nightly.YYYYMMDD.N`. Slots 1 through 99 reset
+each UTC day, independently of Electron and Next. GitHub marks the release as
+a prerelease and leaves Latest unchanged. No mirror, Android, Store or web
+publication runs.
 
 ## Standalone EVB Viewer Next
 
@@ -193,19 +349,19 @@ and tags reserve their slots independently of Electron). Use an up-to-date
    that SHA (without waiting for it), warns about open `.github/` auto-merge
    PRs, and dispatches `release.yml` (`channel=nightly`, `publish_next=true`,
    `candidate_sha`, `version`).
-   - **Full freeze (Phase 1):** Keep `main` fixed until `Validate release target
-     and credentials` and `Reserve EVB Viewer Next tag` succeed (`APP MERGES OK`);
-     app/code merges may then resume.
-   - **`.github/` freeze (Phase 2):** Keep `.github/` unchanged until `Verify
-     and draft EVB Viewer Next` (`draft_next`) finishes (`FREEZE OVER`),
-     reinforced on PRs by `Publication Policy`
-     (`scripts/release/live-release-freeze.mjs`, also exposed as
-     `cut-next.mjs --assert-no-live-release-in-flight`). `draft_next` verifies
-     all five signed legs, uploads the nine assets to a draft prerelease, checks
-     all nine GitHub digests and the tag commit, and uploads the 30-day
-     `next-release-<version>` JSON manifest artifact. Because the tag and draft
-     already exist and publication uses a local `gh` login rather than a
-     workflow token, `.github/` freezes end as soon as the draft is ready.
+    - **Full freeze (Phase 1):** Keep `main` fixed until `Validate release target
+and credentials` and `Reserve EVB Viewer Next tag` succeed (`APP MERGES OK`);
+      app/code merges may then resume.
+    - **`.github/` freeze (Phase 2):** Keep `.github/` unchanged until `Verify
+and draft EVB Viewer Next` (`draft_next`) finishes (`FREEZE OVER`),
+      reinforced on PRs by `Publication Policy`
+      (`scripts/release/live-release-freeze.mjs`, also exposed as
+      `cut-next.mjs --assert-no-live-release-in-flight`). `draft_next` verifies
+      all five signed legs, uploads the nine assets to a draft prerelease, checks
+      all nine GitHub digests and the tag commit, and uploads the 30-day
+      `next-release-<version>` JSON manifest artifact. Because the tag and draft
+      already exist and publication uses a local `gh` login rather than a
+      workflow token, `.github/` freezes end as soon as the draft is ready.
 3. **Hands-on check on the draft's files.** Test the exact signed installers
    from the draft release while `platform-breakpoint.yml` finishes. If a build
    is rejected, leave the draft unpublished (it only uses up its number) and
@@ -249,7 +405,8 @@ again, in one line.
 - **`main` (complete set):** every push to `main` runs every lane its paths
   select, over the whole range since the last green push run
   (`scripts/ci/push-diff-base.sh`): also macOS and Windows desktop tests, the
-  Windows executable, Strict Build, Electron and browser tests, scan export
+  Windows executable, the desktop tests that need the real engine
+  (`scripts/ci/run-desktop-engine-tests.mjs`), Strict Build, Electron and browser tests, scan export
   oracles, Windows PDF replacement and Android. Runs queue and are not
   cancelled; a pending run that a newer push replaces is covered by the newer
   one. A failed lane fails the run, which starts the repair agent.

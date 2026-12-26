@@ -153,10 +153,28 @@ impl Rect {
         }
     }
 
+    /// Moved by `dx`, `dy`. A move that ends at a page edge ends exactly there:
+    /// the engine refuses a mark that a rounding error puts outside the page.
     pub(crate) fn translated(self, dx: f64, dy: f64) -> Self {
+        const ROUNDING: f64 = 1e-9;
+        let settle = |start: f64, span: f64| {
+            let over = start + span - 1.;
+            if (-ROUNDING..0.).contains(&start) {
+                0.
+            } else if span <= 1. && over > 0. && over <= ROUNDING {
+                let start = 1. - span;
+                if start + span > 1. {
+                    start.next_down()
+                } else {
+                    start
+                }
+            } else {
+                start
+            }
+        };
         Self {
-            left: self.left + dx,
-            top: self.top + dy,
+            left: settle(self.left + dx, self.width),
+            top: settle(self.top + dy, self.height),
             ..self
         }
     }
@@ -335,6 +353,39 @@ mod union_tests {
         // Touching edges are not an overlap.
         assert!(!overlaps(&first, &r(0.5, 0.1, 0.1, 0.02)));
         assert!(!overlaps(&r(0.0, 0.0, 0.25, 0.1), &r(0.25, 0.0, 0.25, 0.1)));
+    }
+
+    #[test]
+    fn a_mark_moved_against_a_page_edge_stays_within_what_a_save_accepts() {
+        let mut seed = 1_u64;
+        let mut random = || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        for round in 0..10_000 {
+            let size = if round % 2 == 0 {
+                20. / 595.
+            } else {
+                0.01 + 0.7 * random()
+            };
+            let rect = r(random() * (1. - size), random() * (1. - size), size, size);
+            let press = random();
+            for far in [2., -2.] {
+                let (dx, dy) = crate::pilot_edit::kinds::clamp_delta(rect, (far, far));
+                // A drag keeps the pointer's place, not the distance.
+                let moved = rect.translated((press + dx) - press, (press + dy) - press);
+                assert!(moved.left >= 0. && moved.top >= 0., "{rect:?} {moved:?}");
+                assert!(
+                    moved.left + moved.width <= 1. && moved.top + moved.height <= 1.,
+                    "{rect:?} {moved:?}"
+                );
+            }
+        }
+        // A turned label may reach past the page on purpose.
+        assert_eq!(r(0.5, 0.5, 0.6, 0.1).translated(0.2, -0.6).left, 0.7);
+        assert!(r(0.5, 0.5, 0.6, 0.1).translated(0.2, -0.6).top < -0.09);
     }
 
     #[test]

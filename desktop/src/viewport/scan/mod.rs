@@ -1,11 +1,13 @@
 //! The scan cleanup workspace (A22, `scan-cleanup`), after Electron's `ScanCleanupWorkspace.vue`: the
 //! document's choices beside its pages, the selected page's original with its content boxes, and the
 //! cleaned page as the engine previews it. The review it edits belongs to the shared document
-//! (`scan::review`), so closing the workspace keeps the choices and the detection.
+//! (`scan::review`), so closing the workspace keeps the choices and a finished detection.
 //!
 //! Keyboard focus walks the visible controls directly via Tab, Space and Enter; Control or Command
 //! with Z and Shift+Z undo and redo the review's edits, PageUp and PageDown step pages, and Escape
 //! goes back to the reader. A content box can also be dragged by an edge, a corner or its inside.
+//! Content boxes, the spread cutter, zones and the placement on the page are Tab stops too
+//! (`handles`): arrows move the focused one, and Escape goes back to the workspace.
 //!
 //! A preview shows the choices it was rendered with; while a newer one renders the older stays,
 //! marked as updating, and a preview of other choices, bytes or detection never replaces a newer one.
@@ -15,7 +17,6 @@ use crate::{
     ocr::session::fill,
     scan::{
         job::{Layout, Summary},
-        review::{Ended, RunEnd},
         settings::{
             Alignment, Half, LayoutMode, Options, OutputMode, PageLayout, PageOverride,
             PictureZoneLayer, Rect,
@@ -25,17 +26,21 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl as _, Theme},
     },
-    ui::{self, Kept, TooltipExt as _, tokens},
+    ui::{self, Kept, tokens},
 };
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, Pixels, Point, RenderImage, Role, SharedString, Window, div, font,
-    prelude::*, px, rgba, svg,
+    MouseButton, MouseDownEvent, Pixels, Point, RenderImage, Role, SharedString, Window, div,
+    prelude::*, px, svg,
 };
 use serde_json::json;
 use std::{collections::BTreeSet, sync::Arc};
 
 mod controls;
+mod foot;
+#[cfg(test)]
+mod foot_tests;
+mod handles;
 mod overlays;
 mod preview;
 mod rail;
@@ -171,6 +176,11 @@ pub(super) struct Rendered {
     pub(super) rotation: u16,
     pub(super) outputs: Vec<Shown>,
     pub(super) detected: bool,
+    /// Its halves are final: from the records, chosen by hand, or clear from the page alone.
+    /// Otherwise only the whole document can tell whether this sheet is a spread.
+    pub(super) layout_known: bool,
+    /// Layout choices that determined the regions of this picture.
+    pub(super) layout: (LayoutMode, PageLayout, Option<crate::scan::settings::Split>),
 }
 
 /// Answer stored inside [`Workspace::preview`]: keeps the last rendered picture
@@ -236,6 +246,8 @@ pub(super) enum Grip {
 }
 
 pub(super) struct Drag {
+    pub(super) source: Arc<Rendered>,
+    pub(super) image: Bounds<Pixels>,
     pub(super) half: Half,
     pub(super) grip: Grip,
     pub(super) start: Point<Pixels>,
@@ -255,6 +267,11 @@ pub(super) struct PlacementDrag {
 
 /// An in-progress spread cutter drag on the Original or Cleaned view (PR-S07).
 pub(super) struct CutterDrag {
+    pub(super) source: Option<Arc<Rendered>>,
+    pub(super) original: bool,
+    pub(super) split: Option<crate::scan::settings::Split>,
+    /// Signed pixels per source width at the press, negative on a mirrored spread.
+    pub(super) span: f32,
     pub(super) start_x: f64,
     pub(super) now_x: f64,
     pub(super) start_px: f32,
@@ -284,6 +301,18 @@ pub(super) enum ZoneDragMode {
         corner: ZoneCorner,
         original: Area,
     },
+}
+
+/// Identifies a zone across linked views, including a later load of the saved choices.
+#[derive(Clone, PartialEq)]
+pub(super) struct SelectedZone {
+    page: u32,
+    generation: u64,
+    revision: u64,
+    kind: ZoneKind,
+    index: usize,
+    polygon: crate::scan::settings::ZonePolygon,
+    layer: Option<PictureZoneLayer>,
 }
 
 /// An in-progress manual zone rectangle drag on the Original view (PR-S08, R2.2).
@@ -336,7 +365,6 @@ pub(super) struct Workspace {
     /// Whether the `Technical details` disclosure on the Page tab is expanded.
     technical_details_open: bool,
     /// Activity meter details popover owned by `mod.rs`.
-    activity_popover: Option<gpui::Entity<crate::ui::Popover>>,
     /// Preview-private UI state owned by `preview.rs`.
     preview_ui: preview::PreviewUiState,
     /// Settings-panel-private GPUI control entities owned by `controls.rs`.
@@ -369,12 +397,14 @@ pub(super) struct Workspace {
     /// Active manual zone tool mode, layer, selection and draft drag (PR-S08).
     zone_mode: ZoneToolMode,
     zone_layer: PictureZoneLayer,
-    selected_zone: Option<(ZoneKind, usize)>,
+    selected_zone: Option<SelectedZone>,
     zone_drag: Option<ZoneDrag>,
     /// In-progress drag on a cleaned output canvas to snap its placement anchor (PR-S11).
     placement_drag: Option<PlacementDrag>,
     /// Output half focused on the cleaned preview for arrow-key placement nudging (PR-S11).
     active_placement: Option<Half>,
+    /// The keyboard's handles over the shown preview.
+    handles: Vec<handles::Handle>,
     /// Painted bounds of each cleaned output canvas, for placement hit-testing and dragging.
     output_bounds: Vec<(Half, Bounds<Pixels>)>,
     /// Where the original was painted last.
@@ -407,7 +437,6 @@ impl Default for Workspace {
             margins_linked: true,
             advanced_open: false,
             technical_details_open: false,
-            activity_popover: None,
             preview_ui: preview::PreviewUiState::default(),
             controls_ui: None,
             selected: BTreeSet::new(),
@@ -429,6 +458,7 @@ impl Default for Workspace {
             zone_drag: None,
             placement_drag: None,
             active_placement: None,
+            handles: Vec::new(),
             output_bounds: Vec::new(),
             image: None,
             logged: String::new(),
@@ -441,7 +471,15 @@ impl Default for Workspace {
 
 impl Workspace {
     pub(super) fn shown_rendered(&self) -> Option<&Arc<Rendered>> {
-        self.preview.shown().and_then(|s| s.rendered.as_ref())
+        self.drag
+            .as_ref()
+            .map(|drag| &drag.source)
+            .or_else(|| {
+                self.cutter_drag
+                    .as_ref()
+                    .and_then(|drag| drag.source.as_ref())
+            })
+            .or_else(|| self.preview.shown().and_then(|s| s.rendered.as_ref()))
     }
 
     pub(super) fn set_shown_rendered(&mut self, rendered: Arc<Rendered>) {
@@ -572,8 +610,9 @@ impl Viewer {
             ..Default::default()
         };
         let pages = self.pages().len() as u32;
+        let view = cx.weak_entity();
         shared.update(cx, |document, cx| {
-            document.open_scan(pages, cx);
+            document.enter_scan(view, pages, cx);
         });
         window.focus(&focus, cx);
         self.record(json!({"event": "scan-cleanup", "open": true}));
@@ -585,8 +624,10 @@ impl Viewer {
         self.scan.retire_pending();
         self.scan.retire_detail();
         if let Some(shared) = self.shared().cloned() {
+            let view = cx.weak_entity();
             shared.update(cx, |document, cx| {
                 drop(document.flush_scan_preferences(cx));
+                document.leave_scan(&view, cx);
             });
         }
         let focus = self.scan.focus.take();
@@ -610,7 +651,8 @@ impl Viewer {
                     .scan
                     .focus
                     .as_ref()
-                    .is_some_and(|focus| focus.is_focused(window)))
+                    .is_some_and(|focus| focus.is_focused(window))
+                || self.scan_focused_handle(window).is_some())
     }
 
     pub(super) fn scan_history_available(&self, cx: &App) -> (bool, bool) {
@@ -641,11 +683,21 @@ impl Viewer {
             ..Default::default()
         };
         let pages = self.pages().len() as u32;
+        let view = cx.weak_entity();
         shared.update(cx, |document, cx| {
-            document.open_scan(pages, cx);
+            document.enter_scan(view, pages, cx);
         });
         self.record(json!({"event": "scan-cleanup", "open": true, "restored": true}));
         cx.notify();
+    }
+
+    /// Whether a cleanup runs or waits to. The reader may look around then, but not edit on the
+    /// picture.
+    fn scan_run_in_progress(&self, cx: &App) -> bool {
+        self.shared().is_some_and(|shared| {
+            let scan = &shared.read(cx).scan;
+            scan.run.is_some() || scan.has_queued_run()
+        })
     }
 
     fn scan_options(&self, cx: &App) -> Options {
@@ -670,17 +722,26 @@ impl Viewer {
         self.pages().len().max(1) as u32
     }
 
-    fn scan_has_included_page(&self, cx: &App) -> bool {
-        self.shared().is_some_and(|shared| {
-            let options = &shared.read(cx).scan.options;
-            let total = self.scan_page_count();
-            let mut overrides = options.page_overrides.range(1..=total);
-            if options.page_override_defaults.excluded {
-                overrides.any(|(_, page)| !page.excluded)
-            } else {
-                total as usize > overrides.filter(|(_, page)| page.excluded).count()
-            }
+    /// Cleanup waits for the choices saved for this document.
+    pub(in crate::viewport) fn scan_loading(&self, cx: &App) -> bool {
+        self.shared()
+            .is_some_and(|shared| shared.read(cx).scan.loading())
+    }
+
+    /// The reason why turns, cuts, boxes and zones cannot be changed yet.
+    fn scan_geometry_wait(&self, cx: &App) -> Option<SharedString> {
+        self.shared()?.read(cx).scan_geometry_held(cx).then(|| {
+            let strings = &cx.global::<Settings>().active.strings;
+            strings
+                .text("scanCleanup.runDisabled.loadingChoices")
+                .to_owned()
+                .into()
         })
+    }
+
+    /// Whether the picture is only to look at: its tools wait for a cleanup or the saved choices.
+    fn scan_stage_held(&self, cx: &App) -> bool {
+        self.scan_run_in_progress(cx) || self.scan_geometry_wait(cx).is_some()
     }
 
     fn scan_selected_pages(&self) -> Vec<u32> {
@@ -853,7 +914,20 @@ impl Viewer {
     pub(super) fn scan_step(&mut self, redo: bool, cx: &mut Context<Self>) {
         if let Some(shared) = self.shared().cloned() {
             let pages = self.scan_page_count();
+            let selected = self.scan_selected_zone(cx);
+            let counts = |viewer: &Self, cx: &App| {
+                let zones = viewer.scan_options(cx).page(viewer.scan.page).manual_zones;
+                (zones.picture.len(), zones.fill.len())
+            };
+            let before = selected.map(|_| counts(self, cx));
             shared.update(cx, |document, cx| document.step_scan(pages, redo, cx));
+            // An undo of this view's resize keeps its keyboard handle. An insertion
+            // or deletion can change the meaning of every index.
+            if let Some((kind, index)) = selected
+                && before == Some(counts(self, cx))
+            {
+                self.scan_select_zone(kind, index, cx);
+            }
             self.record(json!({"event": "scan-history", "redo": redo}));
         }
     }
@@ -906,7 +980,12 @@ impl Viewer {
             }
             return true;
         }
-        if let Some(half) = self.scan.active_placement {
+        if self.scan_handle_key(key, m.shift, window, cx) {
+            return true;
+        }
+        if let Some(half) = self.scan.active_placement
+            && !self.scan_run_in_progress(cx)
+        {
             let page = self.scan.page;
             match key {
                 "left" | "right" | "up" | "down" => {
@@ -1065,44 +1144,8 @@ impl Viewer {
         let settings = &cx.global::<Settings>().active;
         let strings = settings.strings.clone();
         let scale = settings.scale();
-        let palette = if settings.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
         let s = |v: f32| px(v * scale);
-        let entity = cx.entity();
-        let primary_fg: gpui::Hsla = rgba(palette.primary_fg).into();
-        let warning_color: gpui::Hsla = rgba(palette.warning).into();
 
-        let (detecting, running, queued, ended, ran) = self
-            .shared()
-            .map(|shared| {
-                let doc = shared.read(cx);
-                let rev = &doc.scan;
-                (
-                    rev.detecting.as_ref().map(|d| (d.done, d.total)),
-                    rev.run.as_ref().map(|r| (r.done, r.total)),
-                    rev.has_queued_run(),
-                    rev.ended(doc.generation).cloned(),
-                    rev.ran.clone(),
-                )
-            })
-            .unwrap_or((None, None, false, None, None));
-
-        let estimate = self.shared().and_then(|shared| {
-            let rev = &shared.read(cx).scan;
-            match (&rev.run, &rev.detecting) {
-                (Some(run), _) => run.estimate.left(),
-                (None, detecting) => detecting.as_ref()?.estimate.left(),
-            }
-        });
-        let time_left = estimate
-            .filter(|_| !self.scan_narrow())
-            .map(|left| crate::jobs::eta::phrase(left, &strings));
-
-        let is_running = running.is_some() || queued;
-        let can_run = self.scan_has_included_page(cx);
         let back_label = strings.text("common.back").to_owned();
         let title_text = strings.text("scanCleanup.workspaceTitle").to_owned();
         let hover_bg = theme.hover;
@@ -1167,444 +1210,26 @@ impl Viewer {
                 )
             });
 
-        // Center zone: Activity meter (with step breakdown popover & ProgressBar) or status/estimate.
-        let meter_active = is_running || detecting.is_some();
-        let center_slot = if meter_active {
-            let pop_entity = self
-                .scan
-                .activity_popover
-                .get_or_insert_with(|| ui::Popover::new(cx))
-                .clone();
-            let (detail_key, count_pair, fraction, active_step) =
-                if let Some((done, total)) = running {
-                    let frac = (total > 0).then(|| (done as f32 / total as f32).clamp(0.0, 1.0));
-                    (
-                        "scanCleanup.activity.detail.rendering",
-                        Some((done, total)),
-                        frac,
-                        1,
-                    )
-                } else if queued {
-                    let frac = detecting
-                        .and_then(|(d, t)| (t > 0).then(|| (d as f32 / t as f32).clamp(0.0, 1.0)));
-                    ("scanCleanup.activity.cleanupQueued", detecting, frac, 0)
-                } else if let Some((done, total)) = detecting {
-                    let frac = (total > 0).then(|| (done as f32 / total as f32).clamp(0.0, 1.0));
-                    (
-                        "scanCleanup.activity.detail.detect",
-                        Some((done, total)),
-                        frac,
-                        0,
-                    )
-                } else {
-                    ("scanCleanup.activity.detail.queued", None, None, 0)
-                };
-            let detail_text = strings.text(detail_key).to_owned();
-            let counter_text = count_pair.map(|(done, total)| format!("{done}/{total}"));
-            let status_aria = match &counter_text {
-                Some(cnt) => format!("{detail_text} · {cnt}"),
-                None => detail_text.clone(),
-            };
-            let trigger_pop = pop_entity.clone();
-            let trigger_hover = theme.hover;
-            let trigger = div()
-                .id("scan-status")
-                .debug_selector(|| "scan-status".into())
-                .message(Voice::Quiet, status_aria.clone())
-                .flex()
-                .flex_col()
-                .w_full()
-                .px(s(tokens::SPACE_3XL))
-                .py(s(tokens::SPACE_SM))
-                .gap(s(tokens::SPACE_SM))
-                .rounded(s(tokens::CONTROL_RADIUS))
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .hover(move |st| st.bg(trigger_hover))
-                .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                    window.prevent_default()
-                })
-                .on_click(move |_, window, cx| {
-                    trigger_pop.update(cx, |p, cx| p.toggle(window, cx));
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(s(tokens::SPACE_SM))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .min_w_0()
-                                .gap(s(tokens::SPACE_SM))
-                                .child(
-                                    div()
-                                        .text_size(s(tokens::TEXT_SIZE_KICKER))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(theme.strong)
-                                        .truncate()
-                                        .child(detail_text.clone()),
-                                )
-                                .when_some(counter_text.clone(), |el, cnt| {
-                                    el.child(
-                                        div()
-                                            .flex_none()
-                                            .font(font(tokens::FONT_MONO[0]))
-                                            .text_size(s(tokens::TEXT_SIZE_KICKER))
-                                            .text_color(theme.muted)
-                                            .whitespace_nowrap()
-                                            .child(format!("· {cnt}")),
-                                    )
-                                })
-                                .when_some(time_left, |el, time| {
-                                    el.child(
-                                        div()
-                                            .debug_selector(|| "scan-time-left".into())
-                                            .flex_none()
-                                            .text_size(s(tokens::TEXT_SIZE_KICKER))
-                                            .text_color(theme.muted)
-                                            .whitespace_nowrap()
-                                            .child(format!("· {time}")),
-                                    )
-                                }),
-                        )
-                        .child(
-                            svg()
-                                .path("ph:caret-down")
-                                .size(s(tokens::ICON_SIZE_XS))
-                                .flex_none()
-                                .text_color(theme.dimmed),
-                        ),
-                )
-                .child(
-                    ui::ProgressBar::new("scan-activity-bar", detail_text)
-                        .value(fraction)
-                        .variant(ui::ProgressBarVariant::Inline),
-                );
-
-            let steps_data = [
-                (
-                    "scanCleanup.activity.step.detect",
-                    "scanCleanup.activity.stepHint.detect",
-                    if active_step > 0 { 2 } else { 1 },
-                ),
-                (
-                    "scanCleanup.activity.step.clean",
-                    "scanCleanup.activity.stepHint.clean",
-                    if active_step == 1 {
-                        1
-                    } else if active_step > 1 {
-                        2
-                    } else {
-                        0
-                    },
-                ),
-                (
-                    "scanCleanup.activity.step.build",
-                    "scanCleanup.activity.stepHint.build",
-                    0,
-                ),
-            ];
-            let mut details = div()
-                .flex()
-                .flex_col()
-                .w(s(300.))
-                .p(s(tokens::SPACE_9XL))
-                .gap(s(tokens::SPACE_3XL))
-                .child(
-                    div()
-                        .text_size(s(tokens::TEXT_SIZE_BODY_SM))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.strong)
-                        .child(strings.text("scanCleanup.activity.title").to_owned()),
-                );
-            if queued {
-                details = details.child(
-                    div()
-                        .text_size(s(tokens::TEXT_SIZE_KICKER))
-                        .text_color(theme.muted)
-                        .whitespace_normal()
-                        .child(
-                            strings
-                                .text("scanCleanup.activity.cleanupQueuedHint")
-                                .to_owned(),
-                        ),
-                );
-            }
-            for (step_key, hint_key, state_code) in steps_data {
-                let (icon, icon_color) = match state_code {
-                    2 => ("ph:check-circle", theme.success),
-                    1 => ("ph:circle-notch", theme.primary),
-                    _ => ("ph:dot-outline", theme.dimmed),
-                };
-                details = details.child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(s(tokens::SPACE_3XL))
-                        .child(crate::ui::motion::icon(
-                            icon,
-                            s(tokens::CONTROL_ICON_SM),
-                            icon_color,
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(s(tokens::SPACE_3XS))
-                                .child(
-                                    div()
-                                        .text_size(s(tokens::TEXT_SIZE_KICKER))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(if state_code == 0 {
-                                            theme.muted
-                                        } else {
-                                            theme.strong
-                                        })
-                                        .child(strings.text(step_key).to_owned()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(s(tokens::TEXT_SIZE_CAPTION))
-                                        .text_color(theme.muted)
-                                        .whitespace_normal()
-                                        .child(strings.text(hint_key).to_owned()),
-                                ),
-                        ),
-                );
-            }
-
-            let meter = ui::popover(
-                &pop_entity,
-                "scan-activity-popover",
-                SharedString::from(strings.text("scanCleanup.activity.title").to_owned()),
-                trigger,
-                details,
-                cx,
-            )
-            .side(ui::PopoverSide::Bottom)
-            .align(ui::PopoverAlign::Center);
-
-            let cancel_det_entity = entity.clone();
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .justify_center()
-                .gap(s(tokens::SPACE_SM))
-                // The meter gives way before it covers the title beside it.
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .max_w(s(if self.scan_narrow() { 180. } else { 280. }))
-                        .child(meter),
-                )
-                .when(detecting.is_some() && !is_running, |el| {
-                    el.child(
-                        ui::IconButton::new(
-                            "scan-detection",
-                            "ph:x",
-                            SharedString::from(
-                                strings
-                                    .text("scanCleanup.detectAll.cancelDetection")
-                                    .to_owned(),
-                            ),
-                        )
-                        .size(s(tokens::CONTROL_HEIGHT_XS))
-                        .icon_size(s(tokens::ICON_SIZE_XS))
-                        .on_click(move |_, _, cx| {
-                            cancel_det_entity.update(cx, |viewer, cx| {
-                                viewer.scan_toggle_detection(cx);
-                            });
-                        }),
-                    )
-                })
-        } else {
-            let run_err = self
-                .scan
-                .refused
-                .or(match ran {
-                    Some(RunEnd::Failed(k)) => Some(k),
-                    _ => None,
-                })
-                .map(|k| strings.text(k).to_owned());
-            let det_err = matches!(ended, Some(Ended::Failed(_)))
-                .then(|| strings.text("scanCleanup.detectAll.failed").to_owned());
-            let estimate = if can_run {
-                self.scan_output_estimate(cx)
-            } else {
-                Some(
-                    strings
-                        .text("scanCleanup.runDisabled.noIncludedPages")
-                        .to_owned(),
-                )
-            };
-
-            let mut slot = div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .justify_center()
-                .gap(s(tokens::SPACE_SM));
-
-            if let Some(err) = run_err {
-                let dismiss_entity = entity.clone();
-                slot = slot
-                    .child(
-                        div()
-                            .id("scan-status")
-                            .debug_selector(|| "scan-status".into())
-                            .message(Voice::Alert, err.clone())
-                            .app_tooltip(err.clone(), "")
-                            .min_w_0()
-                            .text_size(s(tokens::TEXT_SIZE_KICKER))
-                            .text_color(theme.error)
-                            .truncate()
-                            .child(err),
-                    )
-                    .child(
-                        ui::IconButton::new(
-                            "scan-dismiss-error",
-                            "ph:x",
-                            SharedString::from(strings.text("common.close").to_owned()),
-                        )
-                        .size(s(tokens::CONTROL_HEIGHT_XS))
-                        .icon_size(s(tokens::ICON_SIZE_XS))
-                        .on_click(move |_, _, cx| {
-                            dismiss_entity.update(cx, |viewer, cx| {
-                                viewer.scan.refused = None;
-                                if let Some(shared) = viewer.shared().cloned() {
-                                    shared.update(cx, |doc, _| {
-                                        if matches!(doc.scan.ran, Some(RunEnd::Failed(_))) {
-                                            doc.scan.ran = None;
-                                        }
-                                    });
-                                }
-                                cx.notify();
-                            });
-                        }),
-                    );
-            } else if let Some(err) = det_err {
-                slot = slot.child(
-                    div()
-                        .id("scan-status")
-                        .debug_selector(|| "scan-status".into())
-                        .message(Voice::Alert, err.clone())
-                        .app_tooltip(err.clone(), "")
-                        .min_w_0()
-                        .text_size(s(tokens::TEXT_SIZE_KICKER))
-                        .text_color(warning_color)
-                        .truncate()
-                        .child(err),
-                );
-            } else if let Some(est) = estimate {
-                slot = slot.child(
-                    div()
-                        .id("scan-status")
-                        .debug_selector(|| "scan-status".into())
-                        .message(Voice::Status, est.clone())
-                        .min_w_0()
-                        .text_size(s(tokens::TEXT_SIZE_KICKER))
-                        .text_color(theme.muted)
-                        .truncate()
-                        .child(est),
-                );
-            }
-            slot
-        };
-
-        // Right zone: Primary "Clean up" button or outline "Cancel cleanup" button.
-        let right_zone = div()
+        // Center zone: how many pages the new file gets. The foot of the settings starts a cleanup
+        // and tells what it does.
+        let estimate = self.scan_output_estimate(cx);
+        let center_slot = div()
             .flex()
             .flex_1()
-            .when(self.scan_narrow(), |el| el.flex_none())
             .min_w_0()
             .items_center()
-            .justify_end()
-            .child(if is_running {
-                let cancel_label = strings.text("scanCleanup.cancel").to_owned();
+            .justify_center()
+            .children(estimate.map(|estimate| {
                 div()
-                    .id("scan-stoprun")
-                    .debug_selector(|| "scan-stoprun".into())
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(cancel_label.clone()))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(s(tokens::SPACE_SM))
-                    .h(s(tokens::CONTROL_HEIGHT_SM))
-                    .w(s(184.0))
-                    .px(s(tokens::SPACE_6XL))
-                    .rounded(s(tokens::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(theme.strong_border)
-                    .bg(theme.chrome)
-                    .text_size(s(tokens::TEXT_SIZE_BODY_SM))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme.strong)
-                    .whitespace_nowrap()
-                    .keyboard_control(*theme)
-                    .hover(move |st| st.bg(hover_bg))
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                        window.prevent_default()
-                    })
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                        viewer.scan_stop_run(cx);
-                    }))
-                    .child(cancel_label)
-            } else {
-                let run_label = strings.text("scanCleanup.cleanUp").to_owned();
-                let primary_hover = theme.primary.opacity(0.90);
-                div()
-                    .id("scan-run-button")
-                    .debug_selector(|| "scan-cleanup".into())
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(run_label.clone()))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(s(tokens::SPACE_SM))
-                    .h(s(tokens::CONTROL_HEIGHT_SM))
-                    .when(!self.scan_narrow(), |el| el.w(s(184.0)))
-                    .px(s(tokens::SPACE_6XL))
-                    .rounded(s(tokens::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(theme.primary)
-                    .bg(theme.primary)
-                    .text_size(s(tokens::TEXT_SIZE_BODY_SM))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(primary_fg)
-                    .whitespace_nowrap()
-                    .when(can_run, |el| {
-                        el.keyboard_control(*theme)
-                            .hover(move |st| st.bg(primary_hover))
-                            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                                window.prevent_default()
-                            })
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                viewer.scan_start_run(false, cx);
-                            }))
-                    })
-                    .when(!can_run, |el| {
-                        el.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
-                            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                    })
-                    .child(
-                        svg()
-                            .path("ph:play")
-                            .size(s(tokens::ICON_SIZE_XS))
-                            .flex_none()
-                            .text_color(primary_fg),
-                    )
-                    .child(run_label)
-            });
+                    .id("scan-status")
+                    .debug_selector(|| "scan-status".into())
+                    .message(Voice::Quiet, estimate.clone())
+                    .min_w_0()
+                    .text_size(s(tokens::TEXT_SIZE_KICKER))
+                    .text_color(theme.muted)
+                    .truncate()
+                    .child(estimate)
+            }));
 
         div()
             .id("scan-toolbar")
@@ -1625,7 +1250,8 @@ impl Viewer {
             .border_color(theme.border)
             .child(left_zone)
             .child(center_slot)
-            .child(right_zone)
+            // Keeps the estimate in the middle.
+            .when(!self.scan_narrow(), |el| el.child(div().flex_1()))
             .into_any_element()
     }
 
@@ -1733,15 +1359,13 @@ impl Viewer {
         item = item
             .on_dismiss(move |_, cx| {
                 let _ = weak.update(cx, |document, cx| {
-                    document.scan.made = None;
-                    document.scan.made_partial = false;
+                    document.scan.close_notice();
                     cx.notify();
                 });
             })
             .on_expire(move |cx| {
                 let _ = expire_weak.update(cx, |document, cx| {
-                    document.scan.made = None;
-                    document.scan.made_partial = false;
+                    document.scan.close_notice();
                     cx.notify();
                 });
             });
@@ -1766,7 +1390,7 @@ impl Viewer {
 
     pub(super) fn scan_element(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.scan.open {
@@ -1782,6 +1406,7 @@ impl Viewer {
         let crop_focus = self.scan.crop_focus;
         let rail = self.scan_rail(&theme, cx);
         let pages = self.scan_page_list(&theme, cx);
+        self.scan_sync_handles(window, cx);
         let preview = self.scan_preview(&theme, crop_focus, window, cx);
 
         let (page_list_max, settings_max) = self.scan_panel_limits();
@@ -1864,6 +1489,7 @@ impl Viewer {
                 .child(settings_sash)
         };
         // A pane too short for the narrow arrangement scrolls as a whole.
+        let foot = self.scan_foot_below(cx).then(|| self.scan_foot(&theme, cx));
         let content = div()
             .id("scan-cleanup")
             .role(Role::Region)
@@ -1871,17 +1497,22 @@ impl Viewer {
             .when_some(self.scan.focus.clone(), |s, focus| s.track_focus(&focus))
             .flex()
             .flex_col()
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .overflow_y_scroll()
             .child(body);
         Some(
             div()
                 .relative()
+                .flex()
+                .flex_col()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
                 .bg(theme.chrome)
                 .child(content)
+                .children(foot)
                 .children(self.scan_menu_layer(cx))
                 .into_any_element(),
         )
@@ -1974,7 +1605,7 @@ fn summary_text(
 #[cfg(test)]
 mod tests {
     use super::{
-        controls::{ScopeValue, clean_up_pages_label, resolve_mixed},
+        controls::{ScopeValue, resolve_mixed},
         overlays::{MIN_BOX, alignment_from_normalized, clamp_split_x, zone_bounds_from_drag},
         preview::{
             PREVIEW_ZOOM_FIT, PREVIEW_ZOOM_MAX, PREVIEW_ZOOM_MIN, clamp_preview_pan,
@@ -2163,6 +1794,8 @@ mod tests {
                 rotation: 0,
                 outputs: Vec::new(),
                 detected: true,
+                layout_known: true,
+                layout: Default::default(),
             })
         };
 
@@ -2495,7 +2128,7 @@ mod tests {
         );
         assert_eq!(
             scan_rail_row_summary(&options, &own, None, PageRunState::Detecting, &strings),
-            "Detecting…"
+            "Checking…"
         );
         own.rotation_degrees = 90;
         assert_eq!(
@@ -2518,11 +2151,17 @@ mod tests {
     fn scan_rail_label_height_fits_two_text_lines_without_clipping() {
         // Two text_xs lines (~18 px each with Noto Sans descenders) plus top padding need >= 40 px
         // so the summary line ("Einzelseite · S/W", "Page simple · N&B", "Одна · Ч/Б") is never clipped.
-        let label_allowance = ScanRail::row_total_height(100.0) - 100.0;
-        assert!(
-            label_allowance >= 42.0,
-            "scan rail label allowance={label_allowance} clips the second label line"
-        );
+        for scale in [0.8_f32, 1.0, 1.25, 1.5] {
+            let rail = ScanRail {
+                label_height: ScanRail::label_height_at(scale),
+                ..Default::default()
+            };
+            let label_allowance = rail.row_total_height(100.0) - 100.0;
+            assert!(
+                label_allowance >= 42.0 * f64::from(scale.max(1.0)),
+                "scan rail label allowance={label_allowance} clips the second label line at {scale}"
+            );
+        }
         const {
             assert!(SCAN_RAIL_GAP >= 12.0);
         }
@@ -2534,7 +2173,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
-                assert!(viewer.scan_has_included_page(cx));
+                assert!(viewer.scan_scope(cx).pages > 0);
                 let total = viewer.scan_page_count();
                 viewer.scan_edit(
                     |options| {
@@ -2542,7 +2181,7 @@ mod tests {
                     },
                     cx,
                 );
-                assert!(!viewer.scan_has_included_page(cx));
+                assert_eq!(viewer.scan_scope(cx).pages, 0);
                 viewer.scan_edit(
                     |options| {
                         options.page_overrides.clear();
@@ -2551,11 +2190,143 @@ mod tests {
                     },
                     cx,
                 );
-                assert!(!viewer.scan_has_included_page(cx));
+                assert_eq!(viewer.scan_scope(cx).pages, 0);
                 viewer.scan_toggle_excluded(1, cx);
-                assert!(viewer.scan_has_included_page(cx));
+                assert!(viewer.scan_scope(cx).pages > 0);
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn cleanup_waits_for_the_saved_choices_and_say_so(cx: &mut gpui::TestAppContext) {
+        use crate::scan::review::LoadState;
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-loading", cx);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        cx.simulate_resize(size(px(1280.), px(2400.)));
+        cx.simulate_accessibility_activation();
+        for tab in [SettingsTab::Document, SettingsTab::Page] {
+            for (state, held) in [
+                (LoadState::Loading, true),
+                (LoadState::Loaded, false),
+                (LoadState::Loading, true),
+                (LoadState::Failed, false),
+            ] {
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.scan.settings_tab = tab;
+                        viewer.scan.refused = None;
+                        viewer
+                            .shared()
+                            .unwrap()
+                            .clone()
+                            .update(cx, |document, _| document.scan.load_state = state);
+                        cx.notify();
+                    });
+                });
+                crate::viewport::NO_LOADING_INDICATORS.set(true);
+                cx.refresh().unwrap();
+                cx.run_until_parked();
+                let says_so = |cx: &mut gpui::VisualTestContext| {
+                    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+                    tree.contains("Loading settings")
+                };
+                assert!(!says_so(cx), "{state:?}: a quick load shows no words");
+                let button = cx.debug_bounds("scan-cleanup").unwrap();
+                cx.simulate_click(button.center(), gpui::Modifiers::none());
+                let pressed = cx.read(|cx| view.read(cx).scan.refused.is_some());
+                assert_eq!(pressed, !held, "{state:?}: the button waits from the start");
+                crate::viewport::NO_LOADING_INDICATORS.set(false);
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.scan.refused = None;
+                        viewer
+                            .scan_choices_loading
+                            .force_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
+                        cx.notify();
+                    });
+                });
+                cx.refresh().unwrap();
+                cx.run_until_parked();
+                assert_eq!(says_so(cx), held, "{state:?}");
+                let button = cx.debug_bounds("scan-cleanup").unwrap();
+                cx.simulate_click(button.center(), gpui::Modifiers::none());
+                // The sample cannot be cleaned, so a press that gets through is refused.
+                let pressed = cx.read(|cx| view.read(cx).scan.refused.is_some());
+                assert_eq!(pressed, !held, "{state:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn turns_cuts_and_boxes_wait_for_the_saved_choices_and_say_so(cx: &mut gpui::TestAppContext) {
+        use crate::scan::review::LoadState;
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-held-tools", cx);
+        // Only a session with a profile has saved choices to wait for.
+        crate::viewport::tab::tests::install(cx, Some(dir.join("profile")), None);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        cx.simulate_resize(size(px(1280.), px(2400.)));
+        cx.run_until_parked();
+        for (state, held) in [
+            (LoadState::Loading, true),
+            (LoadState::Loaded, false),
+            (LoadState::Loading, true),
+            (LoadState::Failed, false),
+        ] {
+            for (tab, control) in [
+                (SettingsTab::Document, "scan-doc-rotation-1"),
+                (SettingsTab::Page, "scan-page-rotation-seg-1"),
+            ] {
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.scan.settings_tab = tab;
+                        viewer.scan.advanced_open = true;
+                        viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                        viewer.shared().unwrap().clone().update(cx, |document, _| {
+                            document.scan.options = Options::default();
+                            document.scan.load_state = state;
+                        });
+                        cx.notify();
+                    });
+                });
+                cx.refresh().unwrap();
+                cx.run_until_parked();
+                let wait = cx.read(|cx| view.read(cx).scan_geometry_wait(cx));
+                assert_eq!(wait.as_deref(), held.then_some("Loading settings…"));
+
+                let turn = cx.debug_bounds(control).unwrap();
+                cx.simulate_click(turn.center(), gpui::Modifiers::none());
+                let turned = cx.read(|cx| view.read(cx).scan_options(cx).page(1).rotation_degrees);
+                assert_eq!(turned, if held { 0 } else { 90 }, "{control} {state:?}");
+            }
+
+            // A pull at the spread cutter of the original.
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.shared().unwrap().clone().update(cx, |document, _| {
+                        document.scan.options = Options::default();
+                        document
+                            .scan
+                            .options
+                            .edit_page(1, |page| page.layout_override = PageLayout::Spread);
+                        document.scan.load_state = state;
+                    });
+                    viewer.scan.image = Some(Bounds::new(
+                        point(px(100.), px(50.)),
+                        size(px(400.), px(300.)),
+                    ));
+                    viewer.scan.preview_ui.stage_bounds = None;
+                    let press = gpui::MouseDownEvent {
+                        position: point(px(300.), px(150.)),
+                        button: MouseButton::Left,
+                        ..Default::default()
+                    };
+                    assert_eq!(viewer.scan_press(&press, cx), !held, "{state:?}");
+                    assert_eq!(viewer.scan.cutter_drag.take().is_some(), !held, "{state:?}");
+                });
+            });
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2612,10 +2383,20 @@ mod tests {
                         "{locale} {width}×{height}: preview {preview:?}, settings {settings:?}"
                     );
                 }
-                // Switch to Page tab and verify the page cleanup command stays on screen too.
+                // The one button stays in sight without scrolling.
+                let foot = cx.debug_bounds("scan-foot").unwrap();
+                let button = cx.debug_bounds("scan-cleanup").unwrap();
+                assert!(
+                    button.top() >= foot.top()
+                        && button.bottom() <= foot.bottom()
+                        && foot.bottom() <= px(height),
+                    "{locale} {width}×{height}: button {button:?}, foot {foot:?}"
+                );
+                // The Page tab keeps its own cleanup command under Advanced.
                 cx.update(|_, cx| {
                     view.update(cx, |viewer, cx| {
                         viewer.scan.settings_tab = SettingsTab::Page;
+                        viewer.scan.advanced_open = true;
                         cx.notify();
                     });
                 });
@@ -2630,14 +2411,15 @@ mod tests {
                 );
             }
         }
-        // The shortest window scrolls down to the commands and then the preview.
+        // The shortest window scrolls to the preview, and the button stays where it is.
         cx.simulate_resize(size(px(480.), px(320.)));
         cx.run_until_parked();
         let visible = |bounds: Bounds<Pixels>| bounds.top() < px(320.) && bounds.bottom() > px(0.);
-        let mut seen_cleanup = false;
+        let button = cx.debug_bounds("scan-cleanup").unwrap();
+        assert!(button.top() >= px(0.) && button.bottom() <= px(320.));
         let mut seen_preview = false;
         for _ in 0..8 {
-            seen_cleanup |= visible(cx.debug_bounds("scan-cleanup").unwrap());
+            assert_eq!(cx.debug_bounds("scan-cleanup").unwrap(), button);
             seen_preview |= visible(cx.debug_bounds("scan-preview").unwrap());
             cx.simulate_event(ScrollEvent {
                 position: point(px(300.), px(200.)),
@@ -2648,7 +2430,7 @@ mod tests {
             });
             cx.run_until_parked();
         }
-        assert!(seen_cleanup && seen_preview);
+        assert!(seen_preview);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2723,7 +2505,6 @@ mod tests {
             view.read_with(cx, |v, _| v.scan.settings_tab),
             SettingsTab::Page
         );
-        assert!(cx.debug_bounds("scan-cleanuppage").is_some());
         assert_eq!(cx.debug_bounds("scan-settings").unwrap(), settings_before);
 
         cx.simulate_click(doc_tab.center(), Modifiers::none());
@@ -2760,7 +2541,7 @@ mod tests {
 
         // 3. Scroll the settings panel until Advanced is visible, then expand without shifting it.
         for _ in 0..8 {
-            let adv = cx.debug_bounds("scan-doc-advanced-trigger").unwrap();
+            let adv = cx.debug_bounds("scan-advanced-trigger").unwrap();
             if adv.bottom() < px(780.) {
                 break;
             }
@@ -2774,7 +2555,7 @@ mod tests {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
         }
-        let adv_trigger = cx.debug_bounds("scan-doc-advanced-trigger").unwrap();
+        let adv_trigger = cx.debug_bounds("scan-advanced-trigger").unwrap();
         assert!(
             adv_trigger.bottom() < px(800.),
             "Advanced trigger did not scroll into view: {adv_trigger:?}"
@@ -2784,7 +2565,7 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(view.read_with(cx, |v, _| v.scan.advanced_open));
         assert_eq!(
-            cx.debug_bounds("scan-doc-advanced-trigger").unwrap(),
+            cx.debug_bounds("scan-advanced-trigger").unwrap(),
             adv_trigger
         );
 
@@ -2981,6 +2762,8 @@ mod tests {
                         },
                     ],
                     detected: true,
+                    layout_known: true,
+                    layout: Default::default(),
                 };
                 let mut page_override = PageOverride::default();
                 page_override.manual_content_boxes.set(
@@ -3031,35 +2814,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn clean_up_page_label_matches_selected_pages_after_toggling_page_twice(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-cleanup-label", cx);
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.toggle_scan(window, cx);
-                let toggle = Modifiers {
-                    control: true,
-                    ..Modifiers::default()
-                };
-                // Start on page 1, Ctrl-click page 2 twice: page 2 becomes current, but only page 1
-                // remains in the selection that page cleanup executes.
-                viewer.scan_select_page(2, toggle, cx);
-                viewer.scan_select_page(2, toggle, cx);
-                assert_eq!(viewer.scan.page, 2);
-                assert_eq!(viewer.scan_selected_pages(), vec![1]);
-
-                let strings = &cx.global::<Settings>().active.strings;
-                assert_eq!(
-                    clean_up_pages_label(&viewer.scan_selected_pages(), viewer.scan.page, strings),
-                    "Clean up page 1"
-                );
-            });
-        });
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
     fn shift_click_under_needs_review_uses_current_page_when_anchor_is_hidden(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -3096,6 +2850,7 @@ mod tests {
                         input: dir.join("sample.pdf"),
                         generation: document.generation,
                         file_revision: None,
+                        copy_of: None,
                     };
                     let detection = document.scan.options.detection_signature();
                     let serial = document.scan.begin(basis.clone(), 4).serial;
@@ -3270,7 +3025,7 @@ mod tests {
                     button: MouseButton::Left,
                     ..Default::default()
                 };
-                assert!(viewer.scan_cleaned_cutter_press(&press_clean, false, cx));
+                assert!(viewer.scan_cleaned_cutter_press(&press_clean, cx));
                 assert!(viewer.scan_cleaned_cutter_move(
                     &MouseMoveEvent {
                         position: point(px(304.), px(150.)),
@@ -3282,7 +3037,7 @@ mod tests {
                 assert!(viewer.scan_cleaned_cutter_release(cx));
                 assert_eq!(viewer.scan_options(cx).page(1).manual_split, None);
 
-                assert!(viewer.scan_cleaned_cutter_press(&press_clean, false, cx));
+                assert!(viewer.scan_cleaned_cutter_press(&press_clean, cx));
                 assert!(viewer.scan_cleaned_cutter_move(
                     &MouseMoveEvent {
                         position: point(px(281.), px(150.)),
@@ -3388,6 +3143,8 @@ mod tests {
                         margin_geometry: None,
                     }],
                     detected: true,
+                    layout_known: true,
+                    layout: Default::default(),
                 });
                 viewer.scan.set_shown_rendered(shown);
                 let stage = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(800.)));
@@ -3496,6 +3253,8 @@ mod tests {
                 margin_geometry: None,
             }],
             detected: true,
+            layout_known: true,
+            layout: Default::default(),
         };
         let needed = [(
             Half::Full,
@@ -3813,11 +3572,11 @@ mod tests {
     }
 
     #[gpui::test]
-    fn cleaned_crop_handle_drag_updates_manual_crop_without_changing_placement(
+    fn a_crop_drag_on_the_original_writes_the_box_and_a_click_in_it_does_not(
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) =
-            crate::viewport::tab::tests::uneditable_tab("scan-cleaned-crop-drag", cx);
+            crate::viewport::tab::tests::uneditable_tab("scan-original-crop-drag", cx);
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
@@ -3860,12 +3619,13 @@ mod tests {
                         margin_geometry: None,
                     }],
                     detected: true,
+                    layout_known: true,
+                    layout: Default::default(),
                 }));
-                viewer.scan.output_bounds = vec![(Half::Full, fitted)];
+                viewer.scan.image = Some(fitted);
 
-                // Content outline on Cleaned is at x = 100 + 40 = 140..460, y = 50 + 60 = 110..590.
-                // Dragging the left-middle handle inward by +32 px (10% of 320 px content width)
-                // should shift manual box left edge by +0.08 (10% of 0.8) and keep placement empty.
+                // The box is painted at x = 100 + 40 = 140..460, y = 50 + 60 = 110..590 in the
+                // default output mode too. 32 px of the 400 px page are 0.08.
                 let press = gpui::MouseDownEvent {
                     button: MouseButton::Left,
                     position: point(px(140.), px(350.)),
@@ -3873,13 +3633,13 @@ mod tests {
                     click_count: 1,
                     first_mouse: false,
                 };
-                assert!(viewer.scan_cleaned_crop_press(&press, false, cx));
+                assert!(viewer.scan_press(&press, cx));
                 let move_ev = gpui::MouseMoveEvent {
                     position: point(px(172.), px(350.)),
                     pressed_button: Some(MouseButton::Left),
                     modifiers: gpui::Modifiers::none(),
                 };
-                assert!(viewer.scan_cleaned_crop_move(&move_ev, cx));
+                viewer.scan_move(&move_ev, cx);
                 // Escape ends only the drag: Scan Cleanup stays open and nothing is written.
                 let escape = gpui::KeyDownEvent {
                     keystroke: gpui::Keystroke::parse("escape").unwrap(),
@@ -3888,7 +3648,7 @@ mod tests {
                 };
                 assert!(viewer.scan_key(&escape, window, cx));
                 assert!(viewer.scan_open());
-                assert!(!viewer.scan_cleaned_crop_release(cx));
+                viewer.scan_release(&MouseUpEvent::default(), window, cx);
                 assert!(
                     viewer
                         .scan_options(cx)
@@ -3898,20 +3658,23 @@ mod tests {
                         .is_none()
                 );
 
-                assert!(viewer.scan_cleaned_crop_press(&press, false, cx));
+                assert!(viewer.scan_press(&press, cx));
+                // A refit during the gesture must not change what 32 pixels meant at the press.
+                viewer.scan.image = Some(Bounds::new(fitted.origin, size(px(800.), px(1200.))));
                 let move_ev = gpui::MouseMoveEvent {
                     position: point(px(172.), px(350.)),
                     pressed_button: Some(MouseButton::Left),
                     modifiers: gpui::Modifiers::none(),
                 };
-                assert!(viewer.scan_cleaned_crop_move(&move_ev, cx));
-                assert!(viewer.scan_cleaned_crop_release(cx));
+                viewer.scan_move(&move_ev, cx);
+                viewer.scan_release(&MouseUpEvent::default(), window, cx);
+                viewer.scan.image = Some(fitted);
 
                 let page1 = viewer.scan_options(cx).page(1);
                 let manual = page1
                     .manual_content_boxes
                     .get(Half::Full)
-                    .expect("expected manual crop box after Cleaned handle drag");
+                    .expect("expected manual crop box after the edge drag");
                 assert!(
                     (manual.x_normalized - 0.18).abs() < 1e-3,
                     "expected left edge ~0.18, got {}",
@@ -3925,31 +3688,374 @@ mod tests {
                 assert_eq!(
                     page1.placement_overrides.get(Half::Full),
                     None,
-                    "dragging a Cleaned crop handle must not alter placement"
+                    "dragging a crop edge must not alter placement"
                 );
 
-                // Interior press (center of sheet, away from edges) must NOT engage crop drag.
+                // Inside the box a click changes nothing and a real drag moves the box whole.
                 let interior = gpui::MouseDownEvent {
-                    button: MouseButton::Left,
                     position: point(px(300.), px(350.)),
-                    modifiers: gpui::Modifiers::none(),
-                    click_count: 1,
-                    first_mouse: false,
+                    ..press.clone()
                 };
-                assert!(!viewer.scan_cleaned_crop_press(&interior, false, cx));
-
-                // The Original view takes a press on a content box only while it shows the boxes.
-                viewer.scan.image = Some(fitted);
-                assert!(
-                    !viewer.scan_press(&interior, cx),
-                    "a hidden box was grabbed"
-                );
-                assert!(viewer.scan.drag.is_none());
-                viewer.scan_edit(|options| options.preserve_original_quality = true, cx);
+                let to = |x| gpui::MouseMoveEvent {
+                    position: point(px(x), px(350.)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: gpui::Modifiers::none(),
+                };
+                let left = |viewer: &Viewer, cx: &App| {
+                    let boxes = viewer.scan_options(cx).page(1).manual_content_boxes;
+                    boxes.get(Half::Full).unwrap().x_normalized
+                };
                 assert!(viewer.scan_press(&interior, cx));
-                assert!(viewer.scan.drag.is_some());
+                viewer.scan_move(&to(302.), cx);
+                viewer.scan_release(&MouseUpEvent::default(), window, cx);
+                assert!((left(viewer, cx) - 0.18).abs() < 1e-3);
+                assert!(viewer.scan_press(&interior, cx));
+                viewer.scan_move(&to(280.), cx);
+                viewer.scan_release(&MouseUpEvent::default(), window, cx);
+                assert!((left(viewer, cx) - 0.13).abs() < 1e-3);
+
+                // Double-click there zooms and a zoomed page pans. The box stays as it is.
+                let second = gpui::MouseDownEvent {
+                    click_count: 2,
+                    ..interior.clone()
+                };
+                assert!(!viewer.scan_press(&second, cx));
+                viewer.scan.zoom = 2.0;
+                assert!(!viewer.scan_press(&interior, cx));
+                viewer.scan.zoom = PREVIEW_ZOOM_FIT;
+
+                // Without the crop, and while zones are drawn, no box is shown or grabbed.
+                viewer.scan_edit(|options| options.crop = false, cx);
+                assert!(!viewer.scan_press(&press, cx));
+                viewer.scan_edit(|options| options.crop = true, cx);
+                viewer.scan.zone_editing = true;
+                assert!(!viewer.scan_press(&press, cx));
+                assert!(viewer.scan.drag.is_none());
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Tabs until the control named `label` has the keyboard.
+    #[track_caller]
+    fn tab_to(label: &str, cx: &mut gpui::VisualTestContext) {
+        let mut reached = BTreeSet::new();
+        for _ in 0..200 {
+            let name = cx.update(|window, cx| {
+                window.focus_next(cx);
+                window.draw(cx).clear(cx);
+                let tree = window.debug_a11y_tree_json().unwrap();
+                let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+                let focus = tree["gpui_focus"].as_str()?;
+                Some(tree["nodes"][focus]["aria"]["label"].as_str()?.to_owned())
+            });
+            cx.run_until_parked();
+            if name.as_deref() == Some(label) {
+                return;
+            }
+            reached.extend(name);
+        }
+        panic!("Tab does not reach {label:?}, only {reached:?}");
+    }
+
+    #[gpui::test]
+    fn zones_the_cut_the_content_box_and_the_placement_follow_the_arrow_keys(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-keys", cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        let half = |half, x: f64| Shown {
+            half,
+            image: preview::image_of(image::RgbaImage::new(100, 300), 0),
+            canvas_size: (100.0, 300.0),
+            mode: OutputMode::Bw,
+            region: Area {
+                x,
+                y: 0.0,
+                w: 0.5,
+                h: 1.0,
+            },
+            content: Some(Area {
+                x: x + 0.05,
+                y: 0.1,
+                w: 0.4,
+                h: 0.8,
+            }),
+            canvas_content: Area {
+                x: 0.1,
+                y: 0.1,
+                w: 0.8,
+                h: 0.8,
+            },
+            fold_clip: (0.0, 0.0),
+            margin_geometry: None,
+        };
+        let show_spread = |viewer: &mut Viewer, cx: &mut Context<Viewer>| {
+            let split = viewer.scan_options(cx).page(1).manual_split;
+            viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                key: Key {
+                    page: 1,
+                    settings: String::new(),
+                    records: 0,
+                    generation: 0,
+                },
+                original: preview::image_of(image::RgbaImage::new(200, 300), 0),
+                turned: (200, 300),
+                rotation: 0,
+                outputs: vec![half(Half::Left, 0.0), half(Half::Right, 0.5)],
+                detected: true,
+                layout_known: true,
+                layout: (LayoutMode::Auto, PageLayout::Auto, split),
+            }));
+        };
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                show_spread(viewer, cx);
+                viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                viewer.scan.zone_editing = true;
+                viewer.scan.zone_mode = ZoneToolMode::Picture;
+                viewer.scan_edit(
+                    |o| {
+                        o.crop = true;
+                        o.edit_page(1, |p| {
+                            p.manual_zones
+                                .picture
+                                .push(crate::scan::settings::PictureZone {
+                                    polygon: crate::scan::settings::ZonePolygon::rectangle(
+                                        0.2, 0.2, 0.4, 0.4, 0,
+                                    ),
+                                    layer: PictureZoneLayer::Painter2,
+                                });
+                        });
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        let name = |key, values: &[(&str, &'static str)], cx: &gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let values: Vec<_> = values
+                    .iter()
+                    .map(|(name, key)| (*name, text(cx, key)))
+                    .collect();
+                fill(&text(cx, key), &values)
+            })
+        };
+        let page =
+            |cx: &gpui::VisualTestContext| cx.read(|cx| view.read(cx).scan_options(cx).page(1));
+        let near = |is: f64, want: f64| assert!((is - want).abs() < 1e-6, "{is} is not {want}");
+
+        // A zone moves whole, then by a corner. Shift takes the longer step.
+        let zone = name(
+            "scanCleanup.zones.zoneLabel",
+            &[("kind", "scanCleanup.zones.picture")],
+            cx,
+        )
+        .replace("{number}", "1");
+        tab_to(&zone, cx);
+        cx.simulate_keystrokes("right shift-down");
+        let corner = name(
+            "scanCleanup.zones.resizeHandle",
+            &[("direction", "scanCleanup.zones.corners.se")],
+            cx,
+        );
+        tab_to(&corner, cx);
+        cx.simulate_keystrokes("left");
+        let bounds = page(cx).manual_zones.picture[0].polygon.bounds().unwrap();
+        near(bounds.0, 0.21);
+        near(bounds.1, 0.25);
+        near(bounds.2, 0.39);
+        near(bounds.3, 0.4);
+
+        // Undo works from a handle; Delete removes the zone and leaves the keyboard here.
+        cx.simulate_keystrokes("ctrl-z");
+        near(
+            page(cx).manual_zones.picture[0].polygon.bounds().unwrap().2,
+            0.4,
+        );
+        cx.simulate_keystrokes("delete");
+        assert!(page(cx).manual_zones.picture.is_empty());
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.scan_open() && viewer.scan_focused(window));
+        });
+
+        let cutter = name("scanCleanup.preview.cutter", &[], cx);
+        tab_to(&cutter, cx);
+        cx.simulate_keystrokes("right shift-left");
+        near(page(cx).manual_split.unwrap().x_normalized, 0.46);
+
+        // Escape gives the keyboard back to the workspace and does not close it.
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.scan_open() && viewer.scan_focused(window));
+        });
+
+        // The content box belongs to the source page, in the default output mode too.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan.zone_editing = false;
+                show_spread(viewer, cx);
+            })
+        });
+        cx.run_until_parked();
+        let left = "scanCleanup.preview.outputHalf.left";
+        // The right edge of the left page moves by 1% of that page's width.
+        let edge = name(
+            "scanCleanup.preview.resizeContent",
+            &[
+                ("half", left),
+                ("direction", "scanCleanup.preview.resizeDirections.e"),
+            ],
+            cx,
+        );
+        tab_to(&edge, cx);
+        cx.simulate_keystrokes("right down");
+        let area = *page(cx).manual_content_boxes.get(Half::Left).unwrap();
+        near(area.width_normalized, 0.405);
+        near(area.height_normalized, 0.8);
+
+        // On the cleaned pages the cut goes the way it moves on screen, also right to left.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan.preview_view_mode = PreviewViewMode::Cleaned;
+                viewer.scan_edit(
+                    |o| o.reading_order = crate::scan::settings::ReadingOrder::Rtl,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        tab_to(&cutter, cx);
+        cx.simulate_keystrokes("right");
+        near(page(cx).manual_split.unwrap().x_normalized, 0.45);
+        let offered = cx.read(|cx| {
+            let handles = &view.read(cx).scan.handles;
+            handles.iter().filter(|handle| handle.is_box()).count()
+        });
+        assert_eq!(offered, 0, "the result has no crop handles");
+
+        let placement = name("scanCleanup.preview.placement", &[("half", left)], cx);
+        tab_to(&placement, cx);
+        cx.simulate_keystrokes("up");
+        assert!(page(cx).placement_overrides.get(Half::Left).is_some());
+
+        // A zoomed preview scrolls to the handle that gets the keyboard.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                show_spread(viewer, cx);
+                viewer.scan_set_zoom(4.0, cx);
+            });
+        });
+        cx.run_until_parked();
+        let corner_in_view = |cx: &gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let scan = &view.read(cx).scan;
+                let sheet = scan.image?;
+                let corner = point(
+                    sheet.left() + sheet.size.width * 0.05,
+                    sheet.top() + sheet.size.height * 0.1,
+                );
+                Some(scan.preview_ui.stage_bounds?.contains(&corner))
+            })
+        };
+        assert_eq!(corner_in_view(cx), Some(false));
+        let corner = name(
+            "scanCleanup.preview.resizeContent",
+            &[
+                ("half", left),
+                ("direction", "scanCleanup.preview.resizeDirections.nw"),
+            ],
+            cx,
+        );
+        tab_to(&corner, cx);
+        assert_eq!(corner_in_view(cx), Some(true));
+
+        // It also scrolls after a handle the arrow keys move.
+        for _ in 0..8 {
+            cx.simulate_keystrokes("shift-down");
+            cx.run_until_parked();
+            let area = *page(cx).manual_content_boxes.get(Half::Left).unwrap();
+            cx.read(|cx| {
+                let scan = &view.read(cx).scan;
+                let sheet = scan.image.unwrap();
+                let corner = point(
+                    sheet.left() + sheet.size.width * area.x_normalized as f32,
+                    sheet.top() + sheet.size.height * area.y_normalized as f32,
+                );
+                let stage = scan.preview_ui.stage_bounds.unwrap();
+                assert!(stage.contains(&corner), "{corner:?} is outside {stage:?}");
+            });
+        }
+
+        tab_to(&cutter, cx);
+        for (key, presses) in [("shift-left", 6), ("shift-right", 12)] {
+            for _ in 0..presses {
+                cx.simulate_keystrokes(key);
+                cx.run_until_parked();
+                let split = page(cx).manual_split.unwrap().x_normalized as f32;
+                cx.read(|cx| {
+                    let scan = &view.read(cx).scan;
+                    let (sheet, stage) =
+                        (scan.image.unwrap(), scan.preview_ui.stage_bounds.unwrap());
+                    let x = sheet.left() + sheet.size.width * split;
+                    assert!(
+                        stage.left() <= x && x <= stage.right(),
+                        "{key}: the cut at {split} is at {x:?}, outside {stage:?}"
+                    );
+                });
+            }
+        }
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan.preview_view_mode = PreviewViewMode::Cleaned;
+                viewer.scan_set_zoom(PREVIEW_ZOOM_FIT, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        // Pages keep their own size: there is no place to choose, by pointer or by key.
+        let press = MouseDownEvent {
+            button: MouseButton::Left,
+            ..Default::default()
+        };
+        let placed = |cx: &gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let scan = &view.read(cx).scan;
+                let offered = |handle: &handles::Handle| handle.is_placement();
+                (
+                    scan.handles.iter().any(offered),
+                    scan.active_placement.is_some(),
+                    scan.placement_drag.is_some(),
+                )
+            })
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan_placement_press(Half::Left, &press, cx);
+            });
+        });
+        assert_eq!(placed(cx), (true, true, true));
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan_edit(|o| o.match_page_size = false, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(placed(cx), (false, false, false));
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan_placement_press(Half::Left, &press, cx);
+            });
+        });
+        assert_eq!(placed(cx), (false, false, false));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3997,7 +4103,7 @@ mod tests {
                     first_mouse: false,
                 };
                 assert!(viewer.scan_press(&click_inside, cx));
-                assert_eq!(viewer.scan.selected_zone, Some((ZoneKind::Picture, 0)));
+                assert_eq!(viewer.scan_selected_zone(cx), Some((ZoneKind::Picture, 0)));
                 let up = gpui::MouseUpEvent {
                     button: MouseButton::Left,
                     position: point(px(260.), px(260.)),
@@ -4103,6 +4209,8 @@ mod tests {
                     rotation: 0,
                     outputs: Vec::new(),
                     detected: true,
+                    layout_known: true,
+                    layout: Default::default(),
                 }));
                 viewer.scan.image = Some(Bounds::new(
                     point(px(100.), px(100.)),
@@ -4136,6 +4244,7 @@ mod tests {
                 let basis_v1 = crate::scan::job::Basis {
                     input: std::path::PathBuf::from("/tmp/book.pdf"),
                     file_revision: Some("rev-1".to_owned()),
+                    copy_of: None,
                     generation: 1,
                 };
                 let basis_v2 = crate::scan::job::Basis {
@@ -4273,6 +4382,8 @@ mod tests {
                     rotation: 0,
                     outputs,
                     detected: true,
+                    layout_known: true,
+                    layout: Default::default(),
                 }));
 
                 // Switch to RTL reading order and verify Cleaned layout places Right left of Left.
@@ -4332,7 +4443,7 @@ mod tests {
                     click_count: 1,
                     first_mouse: false,
                 };
-                assert!(viewer.scan_cleaned_cutter_press(&press, false, cx));
+                assert!(viewer.scan_cleaned_cutter_press(&press, cx));
                 let drag_px = f32::from(cutter.span_width) * 0.10;
                 assert!(viewer.scan_cleaned_cutter_move(
                     &gpui::MouseMoveEvent {
@@ -4404,6 +4515,7 @@ mod tests {
                             input: dir.join("sample.pdf"),
                             generation: doc.generation,
                             file_revision: None,
+                            copy_of: None,
                         };
                         let detection = doc.scan.options.detection_signature();
                         let serial = doc.scan.begin(basis.clone(), 1).serial;
@@ -4434,6 +4546,7 @@ mod tests {
                 }
                 viewer.scan_review_size_page(1, cx);
                 assert!(viewer.scan.rail.needs_review_only);
+                assert!(viewer.scan.advanced_open);
                 assert_eq!(viewer.scan.settings_tab, SettingsTab::Page);
             });
         });
@@ -4442,6 +4555,42 @@ mod tests {
             .debug_bounds("scan-pages-header")
             .expect("pages header bounds");
         assert!(f32::from(hdr.size.width) <= 130.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_large_interface_keeps_the_page_status_and_the_header_on_their_lines(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-large-interface", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan.page_list_width = PAGE_LIST_MIN;
+            });
+        });
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        let label = |scale: f32, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                cx.global_mut::<Settings>()
+                    .active
+                    .set_scale_override_for_test(Some(scale));
+                view.update(cx, |_, cx| cx.notify());
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            let header = cx.debug_bounds("scan-pages-header").unwrap();
+            assert!(
+                f32::from(header.size.height) <= tokens::SCAN_HEADER_HEIGHT * scale + 1.0,
+                "the header wraps at {scale}: {header:?}"
+            );
+            f32::from(cx.debug_bounds("scan-row-label-1").unwrap().size.height)
+        };
+        let normal = label(1.0, cx);
+        let large = label(1.5, cx);
+        assert!(large >= normal * 1.5 - 1.0, "{normal} grows to {large}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -4521,6 +4670,7 @@ mod tests {
                         input: dir.join("sample.pdf"),
                         generation: doc.generation,
                         file_revision: None,
+                        copy_of: None,
                     };
                     let detection = doc.scan.options.detection_signature();
                     let serial = doc.scan.begin(basis.clone(), 1).serial;
@@ -4625,7 +4775,7 @@ mod tests {
                 assert_eq!(
                     viewer.scan_output_estimate(cx).unwrap(),
                     format!(
-                        "{} source pages → {} output pages",
+                        "Source pages: {} → output pages: {}",
                         total - 1,
                         2 * (total - 1)
                     )
@@ -4698,7 +4848,10 @@ mod tests {
                 toast.actions.len()
             };
             assert_eq!(
-                buttons(&|document, cx| document.end_ocr(Finish::Cancelled, 1, cx)),
+                buttons(&|document, cx| {
+                    let run = document.admit_ocr_for_test(Pages::All { count: 8 });
+                    document.end_ocr(&run, Finish::Cancelled, 1, cx)
+                }),
                 2
             );
             let mut applied = |first, last, errors: &[&str]| {
@@ -4708,7 +4861,8 @@ mod tests {
                         ..Outline::default()
                     };
                     let pages = Pages::Ranges(vec![(first, last)]);
-                    document.ocr_committed(Adopted { after: 2 }, pages, outline, cx);
+                    let run = document.admit_ocr_for_test(pages);
+                    document.ocr_committed(&run, Adopted { after: 2 }, outline, cx);
                 })
             };
             assert_eq!(applied(1, 1, &[]), 2, "seven pages are left");
@@ -4733,6 +4887,7 @@ mod tests {
                         accessibility_tags_removed: Some(true),
                         ..Summary::default()
                     });
+                    document.scan.ocr_offer = Some(OcrOffer::new(1));
                     if let Some(saved) = saved {
                         let edits = document.edits.as_mut().unwrap();
                         edits.fake_publish_as_for_test(saved);
@@ -4755,6 +4910,7 @@ mod tests {
             "the tab still holds the unsaved result"
         );
         assert!(save(Some(|| Saved::Done)).is_none());
+        assert!(cx.read(|cx| shared.read(cx).scan.ocr_offer.is_none()));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -4873,6 +5029,126 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_undecided_sheet_is_no_result_until_its_document_is_read(cx: &mut gpui::TestAppContext) {
+        use crate::scan::review::Ended;
+
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-undecided", cx);
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        let whole = |page, settings: &str, generation, layout_known| {
+            let img = preview::image_of(image::RgbaImage::new(300, 200), 0);
+            Arc::new(Rendered {
+                key: Key {
+                    page,
+                    settings: settings.to_owned(),
+                    records: 0,
+                    generation,
+                },
+                original: img.clone(),
+                turned: (300, 200),
+                rotation: 0,
+                outputs: vec![Shown {
+                    half: Half::Full,
+                    image: img,
+                    canvas_size: (300.0, 200.0),
+                    mode: OutputMode::Bw,
+                    region: Area::PAGE,
+                    content: Some(Area::PAGE),
+                    canvas_content: Area::PAGE,
+                    fold_clip: (0.0, 0.0),
+                    margin_geometry: None,
+                }],
+                detected: false,
+                layout_known,
+                layout: Default::default(),
+            })
+        };
+        let show = |layout_known, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let generation = viewer.shared().unwrap().read(cx).generation;
+                    let settings = viewer.scan_options(cx).engine_settings().to_string();
+                    let shown = whole(1, &settings, generation, layout_known);
+                    viewer.scan.set_shown_rendered(shown);
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+        };
+        let stage = |cx: &mut gpui::VisualTestContext| {
+            let detecting = cx.debug_bounds("scan-detecting").is_some();
+            let cleaned = cx.debug_bounds("scan-cleaned").is_some();
+            let handles = cx.read(|cx| view.read(cx).scan.handles.len());
+            (detecting, cleaned, handles)
+        };
+        let serial = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let shared = viewer.shared().cloned().unwrap();
+                shared.update(cx, |document, _| {
+                    let basis = job::Basis {
+                        input: "scan.pdf".into(),
+                        generation: document.generation,
+                        file_revision: None,
+                        copy_of: None,
+                    };
+                    let serial = document.scan.begin(basis, 116).serial;
+                    // The counter has long left page 1, which still has no record.
+                    assert!(document.scan.progress(serial, 80, 116));
+                    serial
+                })
+            })
+        });
+
+        // Nothing clear from the page alone: no sheet that looks done and nothing to edit.
+        show(false, cx);
+        assert_eq!(stage(cx), (true, false, 0));
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, cx| {
+                let image = viewer.scan.image.expect("the original is painted");
+                assert!(viewer.scan.handles.is_empty());
+                let press = MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: image.origin,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                assert!(!viewer.scan_press(&press, cx), "a hidden box was grabbed");
+                viewer.scan.preview_view_mode = PreviewViewMode::Cleaned;
+            });
+        });
+
+        // A page that is clear by itself is shown cleaned while the others are still read.
+        show(true, cx);
+        let (detecting, cleaned, _) = stage(cx);
+        assert!(!detecting && cleaned);
+
+        // Detection that ends without records leaves the page's own answer, not a wait for ever.
+        show(false, cx);
+        assert!(stage(cx).0);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let shared = viewer.shared().cloned().unwrap();
+                shared.update(cx, |document, _| {
+                    assert!(document.scan.settle(serial, Err(Ended::Stopped)));
+                });
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        let (detecting, cleaned, _) = stage(cx);
+        assert!(!detecting && cleaned);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn crop_handles_hide_when_shown_rotation_mismatches_after_undo(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-rot-undo-crop", cx);
         cx.update(|window, cx| {
@@ -4893,17 +5169,69 @@ mod tests {
                     rotation: 90,
                     outputs: Vec::new(),
                     detected: true,
+                    layout_known: true,
+                    layout: Default::default(),
                 }));
-                assert!(viewer.scan_rotation_matches(&viewer.scan_options(cx).page(1), cx));
+                assert!(viewer.scan_geometry_matches(&viewer.scan_options(cx).page(1), cx));
 
                 // Undo returns page to 0° while `shown` still carries the 90° render.
                 viewer.scan_step(false, cx);
                 let page_after_undo = viewer.scan_options(cx).page(1);
                 assert_eq!(page_after_undo.rotation_degrees, 0);
                 assert!(
-                    !viewer.scan_rotation_matches(&page_after_undo, cx),
+                    !viewer.scan_geometry_matches(&page_after_undo, cx),
                     "stale 90° preview must suppress crop handles after undo back to 0°"
                 );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn nothing_is_drawn_on_the_picture_of_the_page_before(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-other-page", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let generation = viewer.shared().map(|s| s.read(cx).generation).unwrap_or(0);
+                viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    key: Key {
+                        page: 1,
+                        settings: String::new(),
+                        records: 0,
+                        generation,
+                    },
+                    original: preview::image_of(image::RgbaImage::new(200, 300), 0),
+                    turned: (200, 300),
+                    rotation: 0,
+                    outputs: Vec::new(),
+                    detected: true,
+                    layout_known: true,
+                    layout: Default::default(),
+                }));
+                let bounds = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(300.)));
+                viewer.scan_edit(|o| o.match_page_size = true, cx);
+                viewer.scan.output_bounds = vec![(Half::Full, bounds)];
+                let press = MouseDownEvent {
+                    position: point(px(100.), px(100.)),
+                    click_count: 1,
+                    ..Default::default()
+                };
+                let drags_on = |page: u32, viewer: &mut Viewer, cx: &mut Context<Viewer>| {
+                    viewer.scan.page = page;
+                    viewer.scan.placement_drag = None;
+                    viewer.scan_placement_press(Half::Full, &press, cx);
+                    let own = viewer.scan_options(cx).page(page);
+                    let editable = viewer.scan_geometry_matches(&own, cx);
+                    (editable, viewer.scan.placement_drag.take().is_some())
+                };
+                assert_eq!(drags_on(1, viewer, cx), (true, true));
+                assert_eq!(drags_on(2, viewer, cx), (false, false));
+                viewer.shared().unwrap().clone().update(cx, |document, _| {
+                    let scan = &mut document.scan;
+                    scan.begin_run(vec![1], scan.options.clone());
+                });
+                assert_eq!(drags_on(1, viewer, cx), (true, false));
             });
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -5059,6 +5387,8 @@ mod tests {
                             margin_geometry: None,
                         }],
                         detected: true,
+                        layout_known: true,
+                        layout: Default::default(),
                     })
                 };
                 let r1 = make(key1.clone());

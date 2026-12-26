@@ -9,14 +9,20 @@ lets you put files in order before creating a single PDF.
 On desktop, use the application menus. In a wide browser, the menus sit beside
 the file tabs. In a smaller window or a split view, look under **Menu**.
 
-| To do this                                         | Open           |
-| -------------------------------------------------- | -------------- |
-| Save a copy, print or export a document            | **File**       |
-| Undo an edit, work with the clipboard or find text | **Edit**       |
-| Insert, rotate, extract or delete PDF pages        | **Pages**      |
-| Change zoom, page layout or rotation while reading | **View**       |
-| Highlight text, draw or add a note                 | **Annotate**   |
-| Clean up a scan, recognize text or review it       | **Scan & OCR** |
+| To do this                                                 | Open           |
+| ---------------------------------------------------------- | -------------- |
+| Save a copy, print or export a document                    | **File**       |
+| Undo an edit, work with the clipboard or find text         | **Edit**       |
+| Insert, rotate, extract or delete PDF pages                | **Pages**      |
+| Change zoom, page layout or rotation while reading         | **View**       |
+| Open the Annotations panel, add a note, or insert an image | **Annotate**   |
+| Clean up a scan, recognize text or review it               | **Scan & OCR** |
+| Switch tabs, move tabs between windows, or merge windows   | **Window**     |
+| Open the guide, shortcuts, Task Manager, logs, or updates  | **Help**       |
+
+Highlight and drawing tools live in the Annotations sidebar and toolbar. On
+macOS, **About EVB Viewer** and **Check for Updates** sit in the application
+menu instead of **Help**.
 
 With a document open, choose **More tools** (the three dots) to search for a
 command. Try typing `Word` to export a document. Press **Down** to move to a
@@ -45,10 +51,14 @@ To turn a sideways page just for reading, choose **View → Rotate View Clockwis
 
 ## Split the workspace
 
-Choose **Split view** at the end of the tab row and pick a direction. You can
-move another open tab into the new pane, open a file, or start a whiteboard.
-**Another view of this PDF** lets you read two pages at once. The views share
-edits and keep their own reading positions.
+Choose **Split view** at the end of the tab row. On desktop, click one of the
+four direction icons (**Split Left**, **Split Right**, **Split Up**, or
+**Split Down**) to immediately open another view of the current document in
+that direction (or an empty pane when no document is open). **Open File...**,
+**New Whiteboard**, and **Move an open tab** open a new pane to the right. (In
+the browser app, pick a direction first and then choose **Another view of this
+PDF**, **Open File**, **New Whiteboard**, or another tab.) Linked views of the
+same PDF share edits and keep their own reading positions.
 
 You can also drag a tab to an edge of the page. The shaded area shows where
 the pane will appear. Drag the current PDF to its own edge for a second view,
@@ -84,6 +94,40 @@ warning before continuing.
 
 Open **Settings** and type in **Search settings** to narrow the page to matching
 sections. **General** controls appearance and language. **Viewer Defaults** sets
-the initial view and whether to remember your place. **PDF Save As** controls
-optimization and the password warning. Expand **Keyboard Shortcuts** to see
+the initial view and whether to remember your place. **Saving** controls file
+size on Save As and the password warning. **Performance** also says whether
+background tabs keep their memory. Expand **Keyboard Shortcuts** to see
 the shortcuts available on your device.
+
+**Updates** (on direct-download desktop builds) checks for and installs new
+releases. Stable and Nightly are separate installers on native desktop (there is
+no in-app channel switch), and Nightly builds are currently available only for
+Apple silicon Macs. Nightly builds show a **Nightly** badge beside the version
+in **About** and also receive newer Stable releases when Stable overtakes
+Nightly. Microsoft Store builds update through Microsoft Store.
+
+## Screen readers and keyboard access
+
+The native desktop app exposes its menus, toolbar, sidebar, Settings, dialogs,
+status announcements, and visible PDF pages through each system's accessibility
+interface (VoiceOver on macOS, Narrator and NVDA on Windows, and Orca on Linux).
+For tagged PDFs, the page tree exposes headings, links, figures with alt text,
+and text runs; for untagged PDFs, it exposes text runs in reading order. Page
+annotations are exposed after the page text as well as in the Annotations
+sidebar. On Windows, system contrast themes are followed automatically.
+
+Current limitations:
+
+- **Live speech testing is still in progress.** Automated accessibility tree
+  checks pass, but end-to-end speech output across VoiceOver, Narrator, NVDA,
+  and Orca has not yet been fully verified by hand.
+- **No screen-reader text-range selection on PDF pages.** Assistive technology
+  cannot drag arbitrary character ranges on a PDF page; use keyboard shortcuts
+  such as Select All and Copy, or pointer selection.
+- **Scanned pages without OCR have no text.** Run **Scan & OCR → Recognize text
+  (OCR)** first so a screen reader can read image-only scans.
+- **Scan Cleanup handles.** The cut line and content box handles in Scan Cleanup
+  cannot yet be adjusted with the keyboard alone.
+- **High-contrast and text-size overrides.** High-contrast themes on macOS and
+  Linux and OS text-size overrides are not yet followed automatically; use
+  **Interface scale** in Settings to adjust UI size.

@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::ocr_layer_contents::{
-    is_evb_ocr_layer_stream, read_content_stream, PageTextScan, MAX_OCR_CONTENT_STREAM_BYTES,
+    is_evb_ocr_layer_stream, read_content_stream, Clip, PageTextScan, MAX_OCR_CONTENT_STREAM_BYTES,
 };
 use crate::split_pages::PdfMatrix;
 use base64::Engine as _;
@@ -24,7 +24,7 @@ pub(crate) const MAX_OCR_PAGE_FORM_VISITS: usize = 512;
 const MIN_SCAN_IMAGE_LONG_EDGE_PX: i64 = 100;
 const MIN_SCAN_IMAGE_SHORT_EDGE_PX: i64 = 8;
 /// Cap on clipped image rects per page so exact 2D union stays bounded.
-const MAX_IMAGE_COVERAGE_RECTS: usize = 256;
+pub(crate) const MAX_IMAGE_COVERAGE_RECTS: usize = 256;
 
 /// `ocr-text-visibility` stdout; `@contracts/pdfOcrTextVisibility` decodes it.
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -279,7 +279,7 @@ pub(crate) fn transform_rect_bbox(ctm: PdfMatrix, rect: PdfRect) -> Option<PdfRe
     })
 }
 
-fn intersect_positive_rect(left: PdfRect, right: PdfRect) -> Option<PdfRect> {
+pub(crate) fn intersect_positive_rect(left: PdfRect, right: PdfRect) -> Option<PdfRect> {
     let x1 = left.x1.max(right.x1);
     let y1 = left.y1.max(right.y1);
     let x2 = left.x2.min(right.x2);
@@ -843,7 +843,7 @@ fn inspect_xobject_with_budget(
     name: &[u8],
     mode: i64,
     draw_ctm: Option<PdfMatrix>,
-    clip_bounds: Option<PdfRect>,
+    clip_bounds: Clip,
     count_images: bool,
     image_rects: &mut Vec<PdfRect>,
     bitonal_image_rects: &mut Vec<PdfRect>,
@@ -878,7 +878,7 @@ fn inspect_xobject_with_budget(
                 && !stream.dict.has(b"OC")
                 && is_qualifying_scan_image(document, &stream.dict)
             {
-                if let (Some(ctm), Some(bounds)) = (draw_ctm, clip_bounds) {
+                if let Some(ctm) = draw_ctm {
                     if let Some(bbox) = transform_rect_bbox(
                         ctm,
                         PdfRect {
@@ -889,11 +889,15 @@ fn inspect_xobject_with_budget(
                         },
                     )
                     .filter(|raw| is_near_axis_aligned_unit_quad(ctm, *raw))
-                    .and_then(|bbox| intersect_positive_rect(bbox, bounds))
                     {
-                        push_image_rect(image_rects, bbox);
-                        if is_bitonal_scan_image(document, &stream.dict) {
-                            push_image_rect(bitonal_image_rects, bbox);
+                        let bitonal = is_bitonal_scan_image(document, &stream.dict);
+                        for &bounds in clip_bounds.iter() {
+                            if let Some(piece) = intersect_positive_rect(bbox, bounds) {
+                                push_image_rect(image_rects, piece);
+                                if bitonal {
+                                    push_image_rect(bitonal_image_rects, piece);
+                                }
+                            }
                         }
                     }
                 }
@@ -962,31 +966,12 @@ fn inspect_xobject_with_budget(
         .zip(form_matrix)
         .map(|(outer, inner)| outer.concat(inner))
         .filter(is_finite_pdf_matrix);
-    let form_clip = clip_bounds.and_then(|bounds| {
-        let Some(ctm) = form_ctm else {
-            return Some(bounds);
-        };
-        let Some([bx1, by1, bx2, by2]) = stream
-            .dict
-            .get(b"BBox")
-            .ok()
-            .and_then(|raw| resolve_finite_numbers::<4>(document, raw))
-        else {
-            return Some(bounds);
-        };
-        transform_rect_bbox(
-            ctm,
-            PdfRect {
-                x1: bx1,
-                y1: by1,
-                x2: bx2,
-                y2: by2,
-            },
-        )
-        .and_then(|bbox| intersect_positive_rect(bbox, bounds))
-    });
-    let mut scan = PageTextScan::default();
-    scan.mode = mode;
+    let form_box = stream
+        .dict
+        .get(b"BBox")
+        .ok()
+        .and_then(|raw| resolve_finite_numbers::<4>(document, raw));
+    let mut scan = PageTextScan::in_form(mode, form_ctm, clip_bounds, form_box);
     let mut draws = Vec::new();
     scan.scan_stream(
         &content.operations,
@@ -1011,25 +996,10 @@ fn inspect_xobject_with_budget(
         active_path.push(id);
     }
     let child_count_images = count_images && !stream.dict.has(b"OC");
-    for (child, child_mode, local_ctm, local_clip) in draws {
+    for (child, child_mode, child_ctm, child_clip) in draws {
         if budget.is_exhausted() {
             break;
         }
-        let child_ctm = form_ctm
-            .zip(local_ctm)
-            .map(|(outer, inner)| outer.concat(inner))
-            .filter(is_finite_pdf_matrix);
-        let child_clip = match (form_clip, local_clip, form_ctm) {
-            (Some(bounds), Some(local), Some(ctm)) => {
-                if local.x2 > local.x1 && local.y2 > local.y1 {
-                    transform_rect_bbox(ctm, local)
-                        .and_then(|transformed| intersect_positive_rect(bounds, transformed))
-                } else {
-                    None
-                }
-            }
-            (bounds, _, _) => bounds,
-        };
         inspect_xobject_with_budget(
             incremental,
             inspection,
@@ -1077,6 +1047,7 @@ fn inspect_page_text_visibility(
         });
     let active_budget = cover.as_ref().map_or(&budget, |c| &c.budget);
     let mut scan = PageTextScan::with_cover(cover.is_some());
+    scan.clip = visible.into_iter().collect();
     let mut form_active_path = Vec::new();
     let mut image_rects: Vec<PdfRect> = Vec::new();
     let mut bitonal_image_rects: Vec<PdfRect> = Vec::new();
@@ -1149,11 +1120,6 @@ fn inspect_page_text_visibility(
             if active_budget.is_exhausted() {
                 break;
             }
-            let clip_bounds = match (visible, draw_clip) {
-                (Some(vis), Some(clip)) => intersect_positive_rect(vis, clip),
-                (vis, None) => vis,
-                (None, _) => None,
-            };
             match name {
                 Some(name) => inspect_xobject_with_budget(
                     incremental,
@@ -1163,7 +1129,7 @@ fn inspect_page_text_visibility(
                     &name,
                     mode,
                     draw_ctm,
-                    clip_bounds,
+                    draw_clip,
                     true,
                     &mut image_rects,
                     &mut bitonal_image_rects,
@@ -1971,6 +1937,119 @@ mod tests {
         report.pages.into_iter().next().unwrap()
     }
 
+    fn clipped_scan(streams: &[&str]) -> f64 {
+        let mut contents: Vec<_> = streams.iter().map(|s| s.as_bytes().to_vec()).collect();
+        contents.push(b"BT /F1 10 Tf 10 80 Td (Visible text) Tj ET".to_vec());
+        let page = inspect_single_page(
+            (100., 100.),
+            0,
+            contents,
+            vec![(b"Im", image_stream(128, 128, true))],
+        );
+        assert!(page.painted_text && !page.hidden_text);
+        assert_eq!(page.image_coverage, page.bitonal_image_coverage);
+        page.image_coverage
+    }
+
+    #[test]
+    fn image_coverage_commits_the_complete_clip_only_at_end_of_path() {
+        for rule in ["W", "W*"] {
+            let start = format!("q 0 0 m 10 0 l 10 10 l 0 10 l h {rule}");
+            assert_eq!(clipped_scan(&[&start, "100 0 0 100 0 0 cm /Im Do n Q"]), 1.);
+            assert_eq!(
+                clipped_scan(&[
+                    &start,
+                    "10 0 90 100 re 0 10 10 90 re n 100 0 0 100 0 0 cm /Im Do Q"
+                ]),
+                1.
+            );
+            for paint in ["n", "S", "s", "f", "F", "f*", "B", "B*", "b", "b*"] {
+                assert_eq!(
+                    clipped_scan(&[&start, &format!("{paint} 100 0 0 100 0 0 cm /Im Do Q")]),
+                    0.01
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn image_coverage_counts_only_the_filled_parts_of_compound_clips() {
+        for (path, expected) in [
+            ("0 0 10 10 re 90 90 10 10 re W", 0.02),
+            ("0 0 100 100 re 2 2 96 96 re W*", 0.0784),
+            ("0 0 100 100 re 2 98 96 -96 re W", 0.0784),
+            ("0 0 100 100 re 2 2 96 96 re W", 1.),
+            ("0 0 100 100 re 40 40 20 20 re W*", 0.96),
+            ("0 0 m 100 0 l 100 100 l 0 100 l h W", 1.),
+            ("0 1 -1 0 100 0 cm 0 0 m 10 0 l 10 10 l 0 10 l h W", 0.01),
+            ("0 0 10 10 re 90 90 10 10 re W n 0 0 100 50 re W", 0.01),
+        ] {
+            assert_eq!(
+                clipped_scan(&[&format!("q {path} n 100 0 0 100 0 0 cm /Im Do Q")]),
+                expected,
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn image_coverage_intersects_form_clips_in_page_space() {
+        let form = Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                "Matrix" => vec![0.into(), 1.into(), (-1).into(), 0.into(), 100.into(), 0.into()],
+            },
+            b"0 0 10 10 re 90 90 10 10 re W n 100 0 0 100 0 0 cm /Im Do".to_vec(),
+        );
+        let page = inspect_single_page(
+            (100., 100.),
+            0,
+            vec![b"q 0 0 100 50 re W n /Fm Do Q".to_vec()],
+            vec![(b"Im", image_stream(128, 128, false)), (b"Fm", form)],
+        );
+        assert_eq!(page.image_coverage, 0.01);
+        assert_eq!(page.bitonal_image_coverage, 0.);
+    }
+
+    #[test]
+    fn image_coverage_does_not_infer_a_scan_from_malformed_clips() {
+        for path in [
+            "0 0 10 re W",
+            "10 m W",
+            "10 10 l 40 30 l W",
+            "0 0 100 100 re 1 W*",
+        ] {
+            assert_eq!(
+                clipped_scan(&[&format!("q {path} n 100 0 0 100 0 0 cm /Im Do Q")]),
+                0.
+            );
+        }
+        assert_eq!(clipped_scan(&["q W n 100 0 0 100 0 0 cm /Im Do Q"]), 1.);
+        assert_eq!(
+            clipped_scan(&["q 0 0 10 10 re W n Q 100 0 0 100 0 0 cm /Im Do"]),
+            1.
+        );
+    }
+
+    #[test]
+    fn image_coverage_does_not_credit_empty_space_inside_diagonal_or_curved_bounds() {
+        for path in [
+            "0 0 m 100 99 l 100 100 l h",
+            "0 0 m 30 30 70 70 100 100 c 100 99 l h",
+        ] {
+            assert!(clipped_scan(&[&format!("q {path} W n 100 0 0 100 0 0 cm /Im Do Q")]) < 0.01);
+        }
+        for path in [
+            "0 0 m 100 0 l 100 100 l h",
+            "0 0 m 100 0 100 100 0 100 c h",
+            "0 0 m 100 0 100 100 v 0 100 0 0 y h",
+        ] {
+            let area = clipped_scan(&[&format!("q {path} W n 100 0 0 100 0 0 cm /Im Do Q")]);
+            assert!((0.45..0.9).contains(&area), "{path}: {area}");
+        }
+    }
+
     #[test]
     fn measures_image_coverage_for_stencils_clips_fills_and_overlapping_tiles() {
         // Pure text page has 0 coverage.
@@ -2304,12 +2383,12 @@ mod tests {
             0.10,
         );
 
-        // Non-rectangular path after `re` clears pending_rect so clip does not narrow to 10x10.
-        assert_exact_cov(
-            "non-rect path invalidates pending re",
-            b"q 0 0 10 10 re 0 0 m 100 0 l 100 100 l h W n 100 0 0 100 0 0 cm /Im Do Q",
-            1.00,
-        );
+        // A triangle plus a 10x10 corner covers 50.5%. Sloping
+        // boundaries contribute only their proven interior.
+        let mixed = clipped_scan(&[
+            "q 0 0 10 10 re 0 0 m 100 0 l 100 100 l h W n 100 0 0 100 0 0 cm /Im Do Q",
+        ]);
+        assert!((0.45..=0.505).contains(&mixed));
 
         // 2. One image in page, second image above / right / touching page edges.
         assert_exact_cov(
@@ -2487,6 +2566,16 @@ mod tests {
             .unwrap();
             report.pages.into_iter().next().unwrap()
         };
+
+        // The transformed Form box can itself be a thin diagonal even
+        // when its image cancels the shear and spans the entire page.
+        let sliver = inspect_sheared(
+            [0, 0, 1, 100],
+            [1, 0, 1, 1, 0, 0],
+            b"q 100 0 -100 100 0 0 cm /Im Do Q",
+        );
+        assert!(sliver.image_coverage <= 0.01);
+        assert!(sliver.bitonal_image_coverage <= 0.01);
 
         let zero_w = inspect_sheared(
             [-100, 0, 100, 100],

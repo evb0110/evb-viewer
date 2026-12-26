@@ -585,7 +585,7 @@ fn code_highlights(
     theme: Theme,
     dark: bool,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let warning: gpui::Hsla = rgba(palette.warning).into();
     tokenize_code(code, language)
         .into_iter()
@@ -731,7 +731,7 @@ fn parse_inline(nodes: &[markdown_ast::Node]) -> ParsedInline {
 }
 
 fn styled_inline(inline: &ParsedInline, theme: Theme, dark: bool, base_bold: bool) -> StyledText {
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let code_bg: gpui::Hsla = rgba(palette.bg_accented).into();
     let highlights = inline.runs.iter().map(|(range, style)| {
         let highlight = HighlightStyle {
@@ -880,7 +880,7 @@ fn render_code_block(
         .try_global::<Settings>()
         .is_some_and(|settings| settings.active.dark);
     let theme = Theme::new(dark);
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let mono = mono_font(cx);
 
     let block_key = data.block_key;
@@ -1147,7 +1147,7 @@ fn render_heading_block(data: &ParsedHeading, cx: &App) -> impl IntoElement {
 
 fn text_view_style(dark: bool, mono: &'static str) -> TextViewStyle {
     let theme = Theme::new(dark);
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let code_block = StyleRefinement::default()
         .rounded(px(tokens::RADIUS_2XL))
         .border_1()
@@ -1158,7 +1158,7 @@ fn text_view_style(dark: bool, mono: &'static str) -> TextViewStyle {
     TextViewStyle {
         paragraph_gap: rems(tokens::SPACE_7XL / tokens::FONT_SIZE_BASE),
         heading_base_font_size: px(tokens::TEXT_SIZE_BODY),
-        highlight_theme: if dark {
+        highlight_theme: if super::contrast::is_dark(dark) {
             HighlightTheme::default_dark()
         } else {
             HighlightTheme::default_light()
@@ -1168,7 +1168,7 @@ fn text_view_style(dark: bool, mono: &'static str) -> TextViewStyle {
             background_color: Some(rgba(palette.bg_accented).into()),
             ..Default::default()
         },
-        is_dark: dark,
+        is_dark: super::contrast::is_dark(dark),
         ..TextViewStyle::default()
     }
 }
@@ -1189,7 +1189,7 @@ pub fn markdown(
         .try_global::<Settings>()
         .is_some_and(|settings| settings.active.dark);
     let theme = Theme::new(dark);
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let mono = mono_font(cx);
 
     let inline_code = StyleRefinement::default()

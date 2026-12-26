@@ -1,7 +1,7 @@
 //! A scripted view process sends a second reply after a terminal failure. This
 //! makes consuming the wrong reply observable without waiting for a timeout.
 use super::*;
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{fs, process::Command};
 
 const ENGINE: &str = r#"#!/usr/bin/env python3
 import json, os, sys, time
@@ -172,12 +172,9 @@ fn copy_uses_only_the_current_terminal_reply() {
     let dir = tempfile::tempdir().unwrap();
     let runner = dir.path().join("copy-test");
     let exe = std::env::current_exe().unwrap();
-    if fs::hard_link(&exe, &runner).is_err() {
-        fs::copy(exe, &runner).unwrap();
-    }
+    crate::test_exec::copy_executable(&exe, &runner);
     let engine = dir.path().join("evb-engine");
-    fs::write(&engine, ENGINE).unwrap();
-    fs::set_permissions(engine, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_exec::write_script(&engine, ENGINE);
     fs::write(dir.path().join("book.pdf"), b"%PDF-1.4\n").unwrap();
     let whole = ["open", "stale", "modified", "missing", "older", "djvu"].map(|case| (case, None));
     let chosen =
@@ -189,6 +186,8 @@ fn copy_uses_only_the_current_terminal_reply() {
             .args([
                 "--exact",
                 "selection::copy::process_tests::copy_uses_only_the_current_terminal_reply",
+                // Lets the copy find the stand-in engine beside it.
+                "--include-ignored",
                 "--nocapture",
             ])
             .env("EVB_COPY_CASE", case)

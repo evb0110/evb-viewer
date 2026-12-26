@@ -791,6 +791,7 @@ fn text_status_uses_non_user_facing_diagnostic_enum() {
     text.receive(1, Some(layer::PageData::Text(inventory_partial())));
     assert_eq!(text.status(2), layer::TextStatus::Partial);
     assert_eq!(text.status(2).as_str(), "partial");
+    assert!(!text.has_text_on(2), "the rest of the page may have none");
 
     // Failed / unavailable text read.
     assert!(text.request(1, 1).is_some());
@@ -803,6 +804,7 @@ fn text_status_uses_non_user_facing_diagnostic_enum() {
     text.receive(1, Some(layer::PageData::Text(inventory("emoji"))));
     assert_eq!(text.status(4), layer::TextStatus::Ready);
     assert_eq!(text.status(4).as_str(), "ready");
+    assert!(text.has_text_on(4));
 }
 
 fn indexed_hit(page_match_index: usize, start_offset: usize, matched: &str) -> crate::search::Hit {
@@ -1209,16 +1211,31 @@ fn marked_inventory(entries: &[(&str, &str, f64, f64)]) -> Inventory {
         "content": {
             "items": items,
             "styles": {
-                "f1": { "ascent": 800, "descent": -200, "charWidths": {} }
+                "f1": { "ascent": 0.8, "descent": -0.2, "charWidths": {} }
             }
         }
     }))
     .expect("marked inventory")
 }
 
+#[test]
+fn a_mark_covers_the_words_under_it_in_text_order() {
+    let page = marked_inventory(&[
+        ("mc0", "Metric", 72.0, 660.0),
+        ("mc1", "Value", 240.0, 660.0),
+        ("mc2", "Revenue", 72.0, 635.0),
+    ]);
+    assert_eq!(page.words_in(&[[240., 655., 270., 675.]]), "Value");
+    assert_eq!(
+        page.words_in(&[[72., 630., 114., 650.], [72., 655., 270., 675.]]),
+        "Metric Value Revenue"
+    );
+    assert_eq!(page.words_in(&[]), "");
+}
+
 struct A11yProbeView {
     layer: layer::Layer,
-    actions: std::rc::Rc<std::cell::RefCell<Vec<layer::LinkAction>>>,
+    actions: std::rc::Rc<std::cell::RefCell<Vec<layer::PageAction>>>,
 }
 
 impl gpui::Render for A11yProbeView {
@@ -1240,6 +1257,137 @@ impl gpui::Render for A11yProbeView {
                 *actions.borrow_mut() = emitted;
             })
     }
+}
+
+/// OCR of a tagged scan adds text that no tag names. A screen reader said nothing on such a page.
+#[gpui::test]
+fn text_and_links_that_no_tag_names_are_still_spoken(cx: &mut gpui::TestAppContext) {
+    let figure = json!({"role": "Figure", "children": []});
+    for children in [json!([]), json!([figure])] {
+        let mut text = layer::Layer::default();
+        text.place([placed(1)].into_iter());
+        assert!(text.request(1, 1).is_some());
+        let inventory = marked_inventory(&[("mc0", "Read by OCR", 72.0, 720.0)]);
+        text.receive(1, Some(layer::PageData::Text(inventory)));
+        assert_eq!(text.request(1, 1).unwrap()["kind"], "structure");
+        text.receive(
+            1,
+            layer::PageData::decode(json!({
+                "kind": "structure", "tree": {"role": "Root", "children": children}
+            })),
+        );
+        assert_eq!(text.request(1, 1).unwrap()["kind"], "annotations");
+        text.receive(
+            1,
+            layer::PageData::decode(json!({
+                "kind": "annotations",
+                "annotations": [
+                    {"subtype": "Link", "id": "19R", "rect": [72, 395, 160, 415], "url": "https://example.invalid"}
+                ]
+            })),
+        );
+        let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let layer = text.clone();
+            let actions = actions.clone();
+            move |_, _| A11yProbeView {
+                layer: layer.clone(),
+                actions: actions.clone(),
+            }
+        });
+        cx.simulate_accessibility_activation();
+        let tree = cx.update(|window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+            window.debug_a11y_tree_json().expect("a11y tree")
+        });
+        assert!(tree.contains("Read by OCR"), "{tree}");
+        assert_eq!(actions.borrow().len(), 1);
+    }
+}
+
+/// The page is a tagged scan that names only its picture; the engine's own OCR writer fills it.
+#[gpui::test]
+#[ignore = "needs evb-engine beside the test binary"]
+fn a_tagged_scan_that_ocr_has_filled_is_spoken(cx: &mut gpui::TestAppContext) {
+    use crate::{engine::Reply, session::Session};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let scan = dir.path().join("scan.pdf");
+    let filled = dir.path().join("filled.pdf");
+    let picture = "/Figure << /MCID 0 >> BDC 0.9 g 100 100 200 200 re f EMC";
+    write_minimal_pdf(
+        &scan,
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>"
+                .to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /StructParents 0 >>"
+                .to_owned(),
+            format!(
+                "<< /Length {} >>\nstream\n{picture}\nendstream",
+                picture.len()
+            ),
+            "<< /Type /StructTreeRoot /K 6 0 R /ParentTree << /Nums [0 [6 0 R]] >> >>".to_owned(),
+            "<< /Type /StructElem /S /Figure /P 5 0 R /Pg 3 0 R /K 0 >>".to_owned(),
+        ],
+    );
+    let word = |text: &str, x: f64, space: bool| {
+        json!({
+            "text": text, "bbox": [x, 50.0, x + 60.0, 70.0], "direction": "ltr", "spaceAfter": space
+        })
+    };
+    let layer = json!({
+        "rasterWidthPx": 612.0, "rasterHeightPx": 792.0,
+        "blocks": [{"lines": [{
+            "bbox": [20.0, 50.0, 160.0, 70.0], "direction": "ltr",
+            "words": [word("Read", 20.0, true), word("aloud", 100.0, false)]
+        }]}]
+    });
+    crate::ocr::process_tests::with_layer(&scan, &layer, &filled);
+
+    let revision = crate::engine::file_revision(&filled).unwrap();
+    let mut session = Session::open(filled, revision).unwrap();
+    while !matches!(
+        session.next(Duration::from_secs(20)).unwrap().unwrap(),
+        Reply::Opened
+    ) {}
+    let mut text = layer::Layer::default();
+    text.place([placed(1)].into_iter());
+    let mut generation = 1;
+    let mut tagged = false;
+    while let Some(query) = text.request(generation, 1) {
+        session.read_viewer_data(generation, query).unwrap();
+        let data = loop {
+            match session.next(Duration::from_secs(20)).unwrap().unwrap() {
+                Reply::Data {
+                    generation: answered,
+                    data,
+                    ..
+                } if answered == generation => break data,
+                _ => continue,
+            }
+        };
+        let data = data.and_then(layer::PageData::decode);
+        tagged |= matches!(&data, Some(layer::PageData::Structure(Some(_))));
+        text.receive(generation, data);
+        generation += 1;
+    }
+    let _ = session.close();
+    assert!(tagged, "OCR keeps the tags of the page");
+
+    let (_, cx) = cx.add_window_view(move |_, _| A11yProbeView {
+        layer: text,
+        actions: Default::default(),
+    });
+    cx.simulate_accessibility_activation();
+    let tree = cx.update(|window, cx| {
+        window.refresh();
+        let _ = window.draw(cx);
+        window.debug_a11y_tree_json().expect("a11y tree")
+    });
+    assert!(tree.contains("Read") && tree.contains("aloud"), "{tree}");
 }
 
 #[gpui::test]
@@ -1411,6 +1559,8 @@ fn tagged_pdf_preserves_nested_tables_lists_and_containers_in_a11y_tree(
 
     // Artifact must be omitted completely.
     assert!(!json_text.contains("Page header artifact"));
+    // AccessKit counts heading levels from zero.
+    assert_eq!(find_role("Heading")[0].1["aria"]["level"], 0);
 
     // Outer pages document contains the PDF Document node directly (not flattened cells).
     let (_, pages_doc) = nodes
@@ -2482,4 +2632,37 @@ fn a_double_click_on_the_last_letter_takes_its_word() {
     text.receive(1, Some(layer::PageData::Text(inventory("ligature"))));
     text.begin(pointer(148., 92.), 2);
     assert_eq!(text.copy_text(), "oﬃce");
+}
+
+/// The engine's reading of a page whose font draws "ffi" with one glyph. It names no width for
+/// letters that share a glyph.
+#[test]
+fn a_match_inside_a_glyph_of_several_letters_marks_the_whole_glyph() {
+    let data = json!({"kind": "text", "content": {"items": [{
+        "str": "office", "dir": "ltr", "transform": [20., 0., 0., 20., 40., 200.],
+        "width": 47.12, "height": 20., "fontName": "f", "hasEOL": false}],
+        "styles": {"f": {"fontFamily": "sans-serif", "ascent": 0.718, "descent": -0.207,
+            "vertical": false, "charWidths": {"o": 556, "c": 500, "e": 500}}}, "lang": null}});
+    let mut page = Inventory::from_data(data).unwrap();
+    page.index_search([0., 0., 400., 300.]);
+    let marked = |text: &str| {
+        let hit = indexed_hit(0, "office".find(text).unwrap(), text);
+        let query = crate::search::Query {
+            text: text.into(),
+            ..Default::default()
+        };
+        let hits = std::slice::from_ref(&hit);
+        let (start, end) = page
+            .visual_hit_range(&Default::default(), &query, hits, &hit)
+            .unwrap();
+        let quads = page.mark_quads(start, end).unwrap();
+        assert_eq!(quads.len(), 1, "{text}");
+        [quads[0][0].round(), quads[0][2].round()]
+    };
+    // o is 11.12 wide, the glyph 16, c and e 10 each.
+    assert_eq!(marked("fi"), [51., 67.]);
+    assert_eq!(marked("ff"), [51., 67.]);
+    assert_eq!(marked("of"), [40., 67.]);
+    assert_eq!(marked("ice"), [51., 87.]);
+    assert_eq!(marked("ce"), [67., 87.]);
 }

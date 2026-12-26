@@ -2,7 +2,7 @@
 //! original document target, including a menu left open during a save.
 use super::{
     Opened, PilotEdit, Source, Status, Viewer, Zoom,
-    bookmarks::BookmarkIdentity,
+    bookmarks::RowTarget,
     context_menu::{BookmarkChoice, CanvasChoice},
     export::annotations::TakeOut,
     pages::Targets,
@@ -19,7 +19,7 @@ use crate::{
     },
     ui,
     workspace::{
-        close::{Changes, Confirmations, Decision, Scope},
+        close::{Changes, Confirmations, Decision, Job, Scope},
         session,
     },
 };
@@ -32,6 +32,7 @@ use std::path::PathBuf;
 
 #[cfg(test)]
 mod a11y_tests;
+mod agent_save;
 mod combine;
 mod crop;
 mod equalize;
@@ -46,6 +47,7 @@ mod status_bar;
 mod stop_ocr;
 mod task_manager_page;
 mod view;
+pub(crate) use agent_save::AgentSaveAnswer;
 pub(super) use stop_ocr::AfterOcr;
 
 /// Stable's Annotate dropdown, also reachable through More when the toolbar folds.
@@ -92,7 +94,7 @@ pub(super) enum Choice {
     /// A canvas point context-menu action captured at right-click / Shift+F10 time (C3).
     Canvas(CanvasChoice),
     /// An outline (bookmark) context-menu action captured at right-click / Shift+F10 time (C3).
-    Bookmark(BookmarkIdentity, BookmarkChoice),
+    Bookmark(RowTarget, BookmarkChoice),
     SelectAllPages,
     InvertPageSelection,
     /// Copy or save the annotations the list shows.
@@ -161,6 +163,8 @@ enum Panel {
     Password(protected::PasswordDialog),
     /// M18: a Save of a protected PDF writes it without the protection.
     Unprotected(protected::UnprotectedDialog),
+    /// The Assistant wants to save over the file without pages it removed.
+    AgentSave(agent_save::AgentSaveDialog),
     /// A14 (M18): Optimize PDF.
     Optimize(Box<optimize::OptimizeDialog>),
     /// Searchable "More tools" directory sheet (`CompactTaskMenu.vue`).
@@ -362,9 +366,11 @@ impl Controls {
             Panel::Crop(_) => "crop",
             Panel::Equalize(_) => "equalize",
             Panel::Output(_) => "output",
+            Panel::Unprotected(_) => "unprotected",
             Panel::Optimize(_) => "optimize",
             Panel::MoreTools(_) => "more-tools",
             Panel::ConfirmClose { .. } => "confirm-close",
+            Panel::AgentSave(_) => "assistant-save",
             Panel::StopOcr(_) => "stop-ocr",
             _ => "other",
         })
@@ -443,7 +449,6 @@ impl Controls {
     }
 
     /// The first open menu row matching `predicate`, as a click on it would choose it.
-    #[cfg(test)]
     pub(super) fn menu_choice_matching(
         &self,
         predicate: impl Fn(&Choice) -> bool,
@@ -509,6 +514,7 @@ impl Viewer {
             || self.exporting()
             || self.converting()
             || self.combine_running()
+            || self.optimize_job().is_some()
             || matches!(self.capture, super::capture::Capture::Copying)
             || self.review_applying()
             || (self
@@ -908,6 +914,7 @@ impl Viewer {
             editable: !kept && self.editable(),
             can_annotate: !kept && self.can_annotate(),
             has_selection: document.is_some_and(|doc| doc.text.has_selection()),
+            can_step_match: self.can_step_match(cx),
             has_path: !kept && self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),
             tool: self.editor.tool.map(super::editor::Tool::action),
@@ -995,8 +1002,7 @@ impl Viewer {
         self.busy_loading.force_elapsed_for_test(elapsed);
     }
 
-    /// Whether this view may close now. `survives`: another view keeps its document. Otherwise unsaved
-    /// work asks first, and the answer comes back as a `TabEvent`.
+    /// Whether the file has a whiteboard's name and place: its tools and controls follow that.
     pub(super) fn is_whiteboard(&self, cx: &App) -> bool {
         if let Some(shared) = self.shared() {
             return crate::whiteboard::is_whiteboard_path(&shared.read(cx).destination());
@@ -1006,6 +1012,16 @@ impl Viewer {
             .is_some_and(|doc| crate::whiteboard::is_whiteboard_path(&doc.grant.path))
     }
 
+    /// Asked at each close, so a Save As decides it anew.
+    fn is_managed_board(&self, cx: &App) -> bool {
+        self.shared().is_some_and(|shared| {
+            let shared = shared.read(cx);
+            crate::whiteboard::is_managed(&shared.destination(), &session::whiteboard_root(cx))
+        })
+    }
+
+    /// Whether this view may close now. `survives`: another view keeps its document. Otherwise unsaved
+    /// work asks first, and the answer comes back as a `TabEvent`.
     pub fn may_close(
         &mut self,
         scope: Scope,
@@ -1046,34 +1062,42 @@ impl Viewer {
             self.dismiss(window, cx);
         }
         let changes = Changes {
+            scan: self.shared().filter(|_| !survives).and_then(|shared| {
+                let document = shared.read(cx);
+                document
+                    .scan
+                    .not_stored
+                    .map(|_| (document.key, document.scan.prefs_dirty))
+            }),
             document: self.shared().and_then(|shared| {
                 let shared = shared.read(cx);
                 let edits = shared.edits.as_ref()?;
-                (!survives && edits.dirty() && !shared.leaves_waiting())
+                // The next start brings back what was read back from the disk, still unsaved.
+                let kept = scope == Scope::UpdateRestart && shared.unsaved_work_proven();
+                (!survives && !kept && edits.dirty() && !shared.leaves_waiting())
                     .then_some((shared.key, edits.generation()))
             }),
             note: self
                 .unsaved_note_draft(cx)
                 .map(|note| (self.tab.id.clone(), note)),
             jobs: self
-                .shared()
-                .filter(|_| !survives)
-                .map(|shared| shared.read(cx).running_jobs())
-                .unwrap_or_default()
+                .running_jobs(survives, cx)
                 .into_iter()
                 .map(|(job, _)| job)
+                .chain(session::stopped_extractions(scope, cx))
                 .collect(),
         };
         if answers.covers(&changes) {
             return Decision::Ready;
         }
-        // ED-34 (C9), R02.3: a whiteboard saves on close without prompting.
+        // ED-34 (C9), R02.3, A36.01: a whiteboard the app manages saves on close without prompting.
         // Keep the caller's pending close state (`Session.quitting`,
         // `Session.closing`, `Session.restarting`) alive while the save runs, so
         // `settle_close` finishes the close or cancels cleanly. If `save_guarded`
         // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
-        if self.is_whiteboard(cx)
+        if self.is_managed_board(cx)
             && changes.document.is_some()
+            && changes.scan.is_none()
             && changes.note.is_none()
             && changes.jobs.is_empty()
         {
@@ -1100,6 +1124,22 @@ impl Viewer {
         Decision::Prompted
     }
 
+    /// The long jobs that closing this view would stop, and the pages each has done of how many
+    /// once it counts them. A document's own jobs go on while another view `survives`.
+    pub(super) fn running_jobs(&self, survives: bool, cx: &App) -> Vec<(Job, Option<(u32, u32)>)> {
+        let document = self
+            .shared()
+            .filter(|_| !survives)
+            .map(|shared| shared.read(cx).running_jobs());
+        document
+            .into_iter()
+            .flatten()
+            .chain(self.export_job())
+            .chain(self.optimize_job().map(|job| (job, None)))
+            .chain(self.combine_job().map(|job| (job, None)))
+            .collect()
+    }
+
     /// Whether the open dialog keeps its view open: it has work running, or it is itself the
     /// question of another close. Any other dialog closes with its view.
     fn dialog_holds_close(&self, cx: &App) -> bool {
@@ -1107,21 +1147,20 @@ impl Viewer {
             return false;
         };
         self.controls.closing.is_some()
-            || self.exporting()
             || match &dialog.panel {
                 Panel::ConfirmClose { .. } => true,
                 Panel::Updates { .. } => update::held(cx),
-                Panel::Ocr(_) => self
-                    .shared()
-                    .is_some_and(|shared| shared.read(cx).ocr.active()),
                 Panel::Equalize(equalize) => equalize.is_running(),
                 Panel::Optimize(optimize) => optimize.working(),
                 Panel::Password(password) => password.checking,
-                Panel::ClearRecent
+                // A run goes on without its dialog, and the question of the close names it.
+                Panel::Ocr(_)
+                | Panel::ClearRecent
                 | Panel::Crop(_)
                 | Panel::Output(_)
                 | Panel::PrintConfirm { .. }
                 | Panel::Unprotected(_)
+                | Panel::AgentSave(_)
                 | Panel::StopOcr(_)
                 | Panel::MoreTools(_) => false,
             }
@@ -1215,6 +1254,8 @@ impl Viewer {
                     command,
                     update::Command::Defer
                         | update::Command::Download
+                        | update::Command::DownloadForMe
+                        | update::Command::DownloadForAdministrator
                         | update::Command::DownloadPage
                         | update::Command::Install
                 ) {
@@ -1848,7 +1889,7 @@ impl Viewer {
     }
 
     /// Opens the anchored zoom popover with presets and inline custom zoom input.
-    pub(super) fn open_zoom_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_zoom_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.is_none()
             || shell::fullscreen(window)
             || self.controls.settings_page.is_some()
@@ -1928,6 +1969,13 @@ impl Viewer {
     /// values keep the previous value; open notes/labels keep their own lifecycle.
     pub(crate) fn commit_inline_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_inline_editors_except(false, window, cx);
+    }
+
+    /// Applies what every inline editor shows before the system ends the app, even the part of a bookmark title
+    /// an input method still composes: nobody can finish it.
+    pub(crate) fn keep_typed_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_rename(window, cx);
+        self.commit_inline_editors(window, cx);
     }
 
     /// Whether a field that changes the document holds a value `commit_inline_editors` would apply.
@@ -2119,6 +2167,7 @@ impl Viewer {
             Panel::Output(dialog) => ("output", dialog.ids()),
             Panel::Password(_) => ("password", self.password_rows(cx)),
             Panel::Unprotected(_) => ("unprotected", self.unprotected_rows()),
+            Panel::AgentSave(_) => ("assistant-save", vec!["cancel".into(), "save".into()]),
             Panel::Optimize(_) => ("optimize", self.optimize_rows()),
             Panel::MoreTools(sheet) => ("more-tools", sheet.row_ids()),
             Panel::ConfirmClose { .. } => ("confirm-close", Vec::new()),
@@ -2399,8 +2448,8 @@ impl Viewer {
     ) {
         use Action::*;
         use Command::*;
-        let receipt = if action == Reader(SaveAs) {
-            self.editor.pending_agent_save_as.take()
+        let receipt = if matches!(action, Reader(SaveAs) | RepairAndSave) {
+            self.editor.pending_agent_save.take()
         } else {
             None
         };
@@ -2449,7 +2498,7 @@ impl Viewer {
             // The action keeps its original target. Recheck availability on
             // completion, before recording or running it.
             self.after_note(window, cx, move |viewer, window, cx| {
-                viewer.editor.pending_agent_save_as = receipt;
+                viewer.editor.pending_agent_save = receipt;
                 viewer.dispatch_on(action, source, target, pages, window, cx);
             });
             return;
@@ -2613,15 +2662,18 @@ impl Viewer {
             PasteImage => {
                 self.paste_image(cx);
             }
-            Reader(Undo | Redo) => self.history(action == Reader(Redo), cx),
+            Reader(Undo | Redo) => {
+                // The Assistant's step does not take the reader away from the page.
+                self.step_history(action == Reader(Redo), source != Origin::Agent, None, cx)
+            }
             Reader(Save) => self.keep_note_open_then(window, cx, |viewer, window, cx| {
                 viewer.save_guarded(protected::Saving::Save, window, cx);
             }),
             Reader(SaveAs) => self.keep_note_open_then(window, cx, move |viewer, window, cx| {
                 viewer.save_guarded_with_receipt(protected::Saving::SaveAs, receipt, window, cx);
             }),
-            RepairAndSave => self.keep_note_open_then(window, cx, |viewer, window, cx| {
-                viewer.save_guarded(protected::Saving::Repair, window, cx);
+            RepairAndSave => self.keep_note_open_then(window, cx, move |viewer, window, cx| {
+                viewer.save_guarded_with_receipt(protected::Saving::Repair, receipt, window, cx);
             }),
             Edit => {
                 if !focus.sidebar {
@@ -2708,13 +2760,13 @@ impl Viewer {
             RotatePagesClockwise | RotatePagesCounterclockwise => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 if !targets.pages.is_empty() {
-                    self.rotate_pages(action == RotatePagesClockwise, targets, cx);
+                    self.rotate_pages(action == RotatePagesClockwise, targets, None, cx);
                 }
             }
             DeletePages => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 if !targets.pages.is_empty() {
-                    self.delete_pages(targets, cx);
+                    self.delete_pages(targets, None, cx);
                 }
             }
             ExtractPages => {
@@ -2737,6 +2789,7 @@ impl Viewer {
                     self.pages().len() as u32,
                     false,
                     self.shown_generation(),
+                    None,
                     cx,
                 ),
             },
@@ -2798,7 +2851,7 @@ impl Viewer {
         cx.notify();
     }
 
-    fn activate_row(
+    pub(super) fn activate_row(
         &mut self,
         index: usize,
         delta: isize,
@@ -2822,6 +2875,7 @@ impl Viewer {
             Panel::Equalize(_) => return,
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
+            Panel::AgentSave(_) => return self.agent_save_row(index, window, cx),
             Panel::StopOcr(_) if index == 1 => return self.stop_ocr_and_go_on(window, cx),
             Panel::StopOcr(_) => return self.dismiss(window, cx),
             Panel::Optimize(_) => return self.optimize_row(index, window, cx),
@@ -2832,8 +2886,8 @@ impl Viewer {
                 changes,
             } => {
                 let current = self.next_document == *target;
-                // The question about jobs alone has nothing to save: Keep running, or Close.
-                let close = if changes.only_jobs() { 1 } else { 2 };
+                // When there is nothing to save, the second button closes the tab.
+                let close = if changes.without_save() { 1 } else { 2 };
                 if index == 1 && close != 1 && current {
                     // Save, then close: commit any open note draft first, then save before closing.
                     let (scope, changes) = (*scope, changes.clone());
@@ -2892,9 +2946,9 @@ impl Viewer {
         if let Some(dialog) = &mut self.controls.dialog {
             let len = match &dialog.panel {
                 Panel::Updates { .. } => return self.updates_key(event, window, cx),
-                Panel::ClearRecent | Panel::StopOcr(_) => 2,
+                Panel::ClearRecent | Panel::AgentSave(_) | Panel::StopOcr(_) => 2,
                 Panel::PrintConfirm { .. } => return self.print_confirm_key(event, window, cx),
-                Panel::ConfirmClose { changes, .. } if changes.only_jobs() => 2,
+                Panel::ConfirmClose { changes, .. } if changes.without_save() => 2,
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
                 Panel::Equalize(_) => {
@@ -2926,7 +2980,7 @@ impl Viewer {
                 }
                 Panel::Output(_) => return self.output_key(event, window, cx),
                 Panel::Password(_) => return self.password_key(event, window, cx),
-                Panel::Unprotected(_) => 4,
+                Panel::Unprotected(notice) => notice.len(),
                 Panel::Optimize(_) => return self.optimize_key(event, window, cx),
                 Panel::MoreTools(_) => return self.more_tools_key(event, window, cx),
                 Panel::Ocr(_) => unreachable!("handled above"),
@@ -3205,6 +3259,18 @@ fn menu_rows(
                                     "⌘M"
                                 } else {
                                     "Ctrl+M"
+                                }
+                            } else if action.as_any().is::<shell::commands::Guide>()
+                                && !cfg!(target_os = "macos")
+                            {
+                                "F1"
+                            } else if action.as_any().is::<crate::field::NextMatch>() {
+                                "F3"
+                            } else if action.as_any().is::<crate::field::PreviousMatch>() {
+                                if cfg!(target_os = "macos") {
+                                    "⇧F3"
+                                } else {
+                                    "Shift+F3"
                                 }
                             } else {
                                 ""
