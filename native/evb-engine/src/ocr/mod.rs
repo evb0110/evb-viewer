@@ -513,7 +513,6 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
 
         // Group pages stably by engine recipe key so warm recognizers stay hot.
         let ordered = order_pages_by_recipe(pages_to_recognize);
-        let max_workers = host.max_workers().max(1);
 
         // Per-page deterministic diagnostics/errors collected by page order so
         // streaming completion order never affects report ordering.
@@ -619,6 +618,8 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
             Ok(())
         };
 
+        #[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
+        let max_workers = host.max_workers().max(1);
         #[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
         let use_streaming_pool = max_workers > 1 && ordered.len() > 1;
         #[cfg(all(target_family = "wasm", not(target_os = "wasi")))]

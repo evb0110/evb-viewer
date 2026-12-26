@@ -349,24 +349,28 @@ fn policy_and_tier_for(
             _ => 32 * GIB,
         }),
     };
-    let effective = match (base, available_memory) {
-        (Some(b), Some(a)) => Some(b.min(a)),
-        (Some(b), None) => Some(b),
-        (None, Some(a)) => Some(a),
-        (None, None) => None,
-    };
-    let tier = Tier::for_memory(effective);
-    let mut policy = Policy::for_memory(effective);
-    // Under severe free-memory pressure (< 768 MiB available), shrink the
-    // constrained pool below 96 MiB down to `COMBINED_FLOOR` so off-screen
-    // tiles shed aggressively while one visible view still fits.
-    if let Some(eff) = effective
-        && eff < 768 * MIB
-    {
-        let pool = (eff / 8).clamp(COMBINED_FLOOR, Policy::CONSTRAINED.pool_bytes());
-        let half = pool / 2;
-        policy.cpu_bytes = half;
-        policy.gpu_bytes = pool - half;
+    let mut tier = Tier::for_memory(base);
+    let mut policy = Policy::for_memory(base);
+    // Keep normal page-turning, zoom, and read-ahead performance untouched
+    // unless live available RAM is genuinely tight.
+    if let Some(avail) = available_memory {
+        if avail <= 512 * MIB {
+            // Severe low-memory pressure: constrain to prevent OOM while still
+            // holding at least one visible view (`COMBINED_FLOOR`).
+            tier = Tier::Constrained;
+            policy = Policy::CONSTRAINED;
+            let pool = (avail / 8).clamp(COMBINED_FLOOR, Policy::CONSTRAINED.pool_bytes());
+            let half = pool / 2;
+            policy.cpu_bytes = half;
+            policy.gpu_bytes = pool - half;
+        } else if avail < policy.pool_bytes().saturating_mul(4) {
+            // Moderate memory pressure: cap retained tile pool to 25% of free
+            // RAM without dropping tier, in-flight pipelining, or read-ahead.
+            let pool = (avail / 4).clamp(COMBINED_FLOOR, policy.pool_bytes());
+            let half = pool / 2;
+            policy.cpu_bytes = half;
+            policy.gpu_bytes = pool - half;
+        }
     }
     (policy, tier)
 }
@@ -962,23 +966,38 @@ mod tests {
             None,
         );
         assert_eq!(pool.tier(), Some(Tier::Medium));
-        assert!(pool.policy().pool_bytes() > 400 * MIB);
+        let full_medium_pool = pool.policy().pool_bytes();
+        assert!(full_medium_pool > 400 * MIB);
+        assert!(pool.policy().read_ahead);
 
-        // Free memory tightens to 1.5 GiB: budget drops to Constrained (no read-ahead).
-        assert!(pool.update_available(Some(1536 * MIB)));
-        assert_eq!(pool.tier(), Some(Tier::Constrained));
-        assert!(pool.policy().pool_bytes() <= 96 * MIB);
-        assert!(!pool.policy().read_ahead);
+        // Normal multitasking free RAM (2 GiB free on an 8 GiB host) keeps full
+        // tier, read-ahead, and pipelining with zero performance compromise.
+        assert!(!pool.update_available(Some(2 * GIB)));
+        assert_eq!(pool.tier(), Some(Tier::Medium));
+        assert_eq!(pool.policy().pool_bytes(), full_medium_pool);
+        assert!(pool.policy().read_ahead);
+        assert_eq!(pool.policy().in_flight, 2);
 
-        // Severe pressure (512 MiB free): budget shrinks below 96 MiB while keeping COMBINED_FLOOR.
+        // Tight free RAM (1 GiB free): caps pool smoothly without disabling
+        // read-ahead or tile pipelining.
+        assert!(pool.update_available(Some(GIB)));
+        assert_eq!(pool.tier(), Some(Tier::Medium));
+        assert_eq!(pool.policy().pool_bytes(), 256 * MIB);
+        assert!(pool.policy().read_ahead);
+        assert_eq!(pool.policy().in_flight, 2);
+
+        // Severe pressure (512 MiB free): drops to Constrained while keeping COMBINED_FLOOR.
         assert!(pool.update_available(Some(512 * MIB)));
+        assert_eq!(pool.tier(), Some(Tier::Constrained));
         assert!(pool.policy().pool_bytes() < 96 * MIB);
         assert!(pool.policy().pool_bytes() >= COMBINED_FLOOR);
+        assert!(!pool.policy().read_ahead);
 
-        // Free memory recovers to 6 GiB: budget expands back to Medium.
+        // Free memory recovers to 6 GiB: budget expands back to full Medium.
         assert!(pool.update_available(Some(6 * GIB)));
         assert_eq!(pool.tier(), Some(Tier::Medium));
-        assert!(pool.policy().pool_bytes() > 192 * MIB);
+        assert_eq!(pool.policy().pool_bytes(), full_medium_pool);
+        assert!(pool.policy().read_ahead);
 
         // Explicit harness override is never overwritten by live available RAM.
         let overridden = Pool::for_mode_with_available(

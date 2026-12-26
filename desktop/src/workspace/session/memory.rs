@@ -271,6 +271,7 @@ pub(crate) fn low_memory_cooldown(consecutive: u32) -> Duration {
 }
 
 /// Throttles repeated low-memory releases so pressure bursts cannot thrash.
+#[cfg(test)]
 pub(crate) fn should_trigger_low_memory(last: Option<Instant>, now: Instant) -> bool {
     should_trigger_low_memory_with_backoff(last, 1, now)
 }
@@ -335,16 +336,27 @@ fn release_hidden_window(window_id: WindowId, cx: &mut App) -> u64 {
             .into_iter()
             .map(|(_, _, shown, viewer)| (shown, viewer.clone()))
             .collect();
+        // Keep active-pane engine caches warm on normal minimize/hide so
+        // returning and zooming or reading never pays a cold re-decode penalty.
+        // Background tabs still release both tiles and backing engine caches
+        // unless shared with a visible window or an active tab.
+        let mut protected_readers = visible_readers;
+        for (shown, viewer) in &tabs {
+            if *shown && let Some(key) = viewer.read(cx).reader_key() {
+                protected_readers.insert(key);
+            }
+        }
         for (shown, viewer) in tabs {
             let scope = if shown {
-                ReleaseScope::KeepVisiblePage
+                ReleaseScope::KeepVisibleAndAhead
             } else {
                 ReleaseScope::DropAll
             };
             freed = freed.saturating_add(viewer.update(cx, |v, _| {
                 let bytes = v.release_for_memory(scope, true, Some(window));
-                if let Some(key) = v.reader_key()
-                    && !visible_readers.contains(&key)
+                if !shown
+                    && let Some(key) = v.reader_key()
+                    && !protected_readers.contains(&key)
                     && released_readers.insert(key)
                     && v.request_engine_release_if_needed()
                 {
@@ -557,8 +569,8 @@ mod tests {
         );
         assert_eq!(
             cx.read(|cx| active_viewer.read(cx).reader_release_count_for_test()),
-            1,
-            "active tab engine caches must be released when window is hidden"
+            0,
+            "active tab engine stays warm on normal minimize so return + zoom never slows down"
         );
         assert!(
             cx.read(|cx| active_viewer
@@ -585,27 +597,43 @@ mod tests {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let page = letter_page();
-        let path = dir.path().join("shared.pdf");
-        std::fs::write(&path, b"%PDF-1.4\n%shared\n").unwrap();
+        let shared_path = dir.path().join("shared.pdf");
+        let other_path = dir.path().join("other.pdf");
+        std::fs::write(&shared_path, b"%PDF-1.4\n%shared\n").unwrap();
+        std::fs::write(&other_path, b"%PDF-1.4\n%other\n").unwrap();
 
         cx.update(|cx| {
             let options = test_session(cx);
             let readers = cx.global::<Session>().readers.clone();
-            let opened1 = readers.inert_pdf_pages(path.clone(), vec![page; 3]);
-            let opened2 = crate::viewport::Opened::open(path.clone(), None, readers, None).unwrap();
-            window::open(options.clone(), vec![Seed::opened(Ok(opened1))], None, cx);
-            window::open(options, vec![Seed::opened(Ok(opened2))], None, cx);
+            let opened_shared1 = readers.inert_pdf_pages(shared_path.clone(), vec![page; 3]);
+            let opened_other = readers.inert_pdf_pages(other_path.clone(), vec![page; 3]);
+            let opened_shared2 =
+                crate::viewport::Opened::open(shared_path.clone(), None, readers, None).unwrap();
+            // Window 1 has `shared.pdf` as an inactive background tab (`other.pdf` is active).
+            // Window 2 displays `shared.pdf` as its active visible tab.
+            window::open(
+                options.clone(),
+                vec![
+                    Seed::opened(Ok(opened_shared1)),
+                    Seed::opened(Ok(opened_other)),
+                ],
+                None,
+                cx,
+            );
+            window::open(options, vec![Seed::opened(Ok(opened_shared2))], None, cx);
         });
         cx.run_until_parked();
         let handles = cx.read(workspaces);
         assert_eq!(handles.len(), 2);
 
-        let viewer1 = cx.read(|cx| {
+        let viewer1_bg = cx.read(|cx| {
             handles[0]
                 .read(cx)
                 .unwrap()
-                .active_viewer()
-                .cloned()
+                .agent_tabs()
+                .1
+                .into_iter()
+                .find_map(|(_, _, shown, v)| (!shown).then_some(v))
                 .unwrap()
         });
         let viewer2 = cx.read(|cx| {
@@ -617,30 +645,33 @@ mod tests {
                 .unwrap()
         });
         assert!(
-            cx.read(|cx| viewer1.read(cx).shares_reader_for_test(viewer2.read(cx))),
+            cx.read(|cx| viewer1_bg.read(cx).shares_reader_for_test(viewer2.read(cx))),
             "both windows must share one backing Reader"
         );
 
-        // Hide window 1 while window 2 remains visible showing the same reader.
+        // Hide window 1 while window 2 remains visible showing `shared.pdf`.
         cx.simulate_window_visibility_change(handles[0].window(), WindowVisibility::Hidden);
         cx.executor()
             .advance_clock(HIDDEN_WINDOW_RELEASE_DELAY + Duration::from_millis(500));
         cx.run_until_parked();
         assert_eq!(
-            cx.read(|cx| viewer1.read(cx).reader_release_count_for_test()),
+            cx.read(|cx| viewer1_bg.read(cx).reader_release_count_for_test()),
             0,
             "must not release a reader still displayed in another visible window"
         );
 
-        // Hide window 2 as well: now no visible window shows the reader, so release fires.
+        // Now hide window 2, restore and re-hide window 1: once no visible window
+        // shows `shared.pdf`, hiding window 1 releases the background tab's engine caches.
         cx.simulate_window_visibility_change(handles[1].window(), WindowVisibility::Hidden);
+        cx.simulate_window_visibility_change(handles[0].window(), WindowVisibility::Visible);
+        cx.simulate_window_visibility_change(handles[0].window(), WindowVisibility::Hidden);
         cx.executor()
             .advance_clock(HIDDEN_WINDOW_RELEASE_DELAY + Duration::from_millis(500));
         cx.run_until_parked();
         assert_eq!(
-            cx.read(|cx| viewer1.read(cx).reader_release_count_for_test()),
+            cx.read(|cx| viewer1_bg.read(cx).reader_release_count_for_test()),
             1,
-            "once all windows showing the reader are hidden, engine caches must be released"
+            "once no visible window displays the shared reader, background tab release fires"
         );
     }
 

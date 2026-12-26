@@ -220,6 +220,8 @@ mod platform {
         let mem = SendHandle(mem_handle);
         let stop = SendHandle(stop_event);
         let spawned = crate::worker::builder("evb-memory-pressure").spawn(move || {
+            let stop = stop;
+            let mem = mem;
             let handles = [stop.0, mem.0];
             'outer: loop {
                 // SAFETY: both handles stay valid until after this thread joins.

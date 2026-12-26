@@ -159,9 +159,14 @@ pub(crate) fn refresh_memory_budget(cx: &mut gpui::App) -> bool {
 pub(crate) enum ReleaseScope {
     /// Background/hidden tab: drop every tile and auxiliary picture.
     DropAll,
-    /// Active pane tab: drop off-screen tiles and auxiliary pictures, keeping
-    /// the current viewport page intact so restore never flashes blank.
+    /// Active pane tab under OS low-memory pressure: drop off-screen tiles and
+    /// auxiliary pictures, keeping only the current viewport page intact so
+    /// restore never flashes blank or rough.
     KeepVisiblePage,
+    /// Active pane tab on normal window hide/minimize: drop older off-screen
+    /// pages, thumbnails, and preview caches while keeping the current viewport
+    /// page AND already-rendered read-ahead pages so return + next page stay instant.
+    KeepVisibleAndAhead,
 }
 
 /// Snapshot of the process-wide raster reservation pool for Task Manager.
@@ -1287,7 +1292,11 @@ impl Viewer {
         // When keeping the visible page while a zoom, rotation, or page turn
         // has not finished its sharp tiles yet, keep the transition stand-ins
         // so returning to the window never flashes blank or blurred.
-        let keep_transition_stand_ins = matches!(scope, ReleaseScope::KeepVisiblePage)
+        let keeps_visible = matches!(
+            scope,
+            ReleaseScope::KeepVisiblePage | ReleaseScope::KeepVisibleAndAhead
+        );
+        let keep_transition_stand_ins = keeps_visible
             && self
                 .document
                 .as_ref()
@@ -1335,16 +1344,19 @@ impl Viewer {
                     document.session.plan(&[]);
                     self.ledger.set_hidden(true);
                 }
-                ReleaseScope::KeepVisiblePage => {
-                    retired.extend(
-                        document
-                            .tiles
-                            .release_non_visible(&mut self.ledger, immediate_drain),
-                    );
+                ReleaseScope::KeepVisiblePage | ReleaseScope::KeepVisibleAndAhead => {
+                    let keep_ahead = matches!(scope, ReleaseScope::KeepVisibleAndAhead);
+                    retired.extend(document.tiles.release_non_visible(
+                        &mut self.ledger,
+                        immediate_drain,
+                        keep_ahead,
+                    ));
                     let kept = document.tiles.viewport_plan().to_vec();
                     document.session.plan(&kept);
                     self.planned = kept;
-                    self.ahead.clear();
+                    if !keep_ahead {
+                        self.ahead.clear();
+                    }
                     self.rail_overscan.clear();
                     self.rested = document.tiles.viewport_ready();
                     if hidden_window {
@@ -1364,7 +1376,7 @@ impl Viewer {
                 document.preview_cached_pages.clear();
             }
         }
-        let keep_scan_detail = matches!(scope, ReleaseScope::KeepVisiblePage);
+        let keep_scan_detail = keeps_visible;
         freed = freed.saturating_add(self.scan.clear_caches_for_scope(keep_scan_detail));
 
         let mut unique: Vec<Arc<RenderImage>> = Vec::with_capacity(retired.len());
