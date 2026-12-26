@@ -107,6 +107,9 @@ struct Record {
     plain: bool,
     /// Where the file was before it got its name, and its metadata fact, which a move leaves as it is.
     from: Option<(String, String)>,
+    /// The file's metadata fact once it has the name `kept`, where known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
     /// It came from the list of another profile, which can be taken over again (`merge`).
     #[serde(default)]
     taken: bool,
@@ -512,7 +515,40 @@ struct Copy {
     receipt: Option<String>,
     seen: u64,
     from: Option<(String, String)>,
+    version: Option<String>,
     taken: bool,
+}
+
+impl Copy {
+    /// The file's metadata fact, whether already at `kept` or recorded from before its move.
+    fn version(&self) -> Option<&str> {
+        self.version
+            .as_deref()
+            .or_else(|| self.from.as_ref().map(|(_, fact)| fact.as_str()))
+    }
+
+    /// Whether this copy's file is still waiting at its hidden pre-move path.
+    fn is_hidden(&self) -> bool {
+        self.from.as_ref().is_some_and(|(from, fact)| {
+            from != &self.kept && witness::holds_version(Path::new(from), fact)
+        })
+    }
+
+    /// Whether a file at `kept` with metadata `current` (or `exists` when unreadable) matches this copy.
+    fn matches_kept(&self, current: Option<&str>, exists: bool) -> bool {
+        match self.version() {
+            Some(version) => current.is_some_and(|now| witness::is_version(now, version)),
+            None => exists,
+        }
+    }
+
+    /// Whether this copy's file is currently at `kept` and matches its recorded version, if any.
+    fn is_at_kept(&self) -> bool {
+        match self.version() {
+            Some(version) => witness::holds_version(Path::new(&self.kept), version),
+            None => fs::metadata(&self.kept).is_ok(),
+        }
+    }
 }
 
 /// Whether an entry with a cause tells of `kept`, the copy under the plain key `pdf`.
@@ -553,6 +589,7 @@ fn dismiss(notices: &mut Notices, copy: &Copy) {
         seen: now(),
         plain: false,
         from: None,
+        version: None,
         taken: true,
     };
     let name = serde_json::to_string(&record).expect("a record is plain JSON");
@@ -615,6 +652,7 @@ fn copies(notices: &Notices) -> Vec<Copy> {
                 held,
                 seen: record.as_ref().map_or(0, |record| record.seen),
                 from: record.as_ref().and_then(|record| record.from.clone()),
+                version: record.as_ref().and_then(|record| record.version.clone()),
                 taken: record.as_ref().is_some_and(|record| record.taken),
                 receipt: record.map(|record| record.receipt),
             })
@@ -637,6 +675,7 @@ fn add(notices: &mut Notices, copy: Copy) {
             seen: if copy.seen == 0 { now() } else { copy.seen },
             plain: is_free || copy.held == Held::Left,
             from: copy.from,
+            version: copy.version,
             taken: copy.taken,
         };
         let name = serde_json::to_string(&record).expect("a record is plain JSON");
@@ -724,21 +763,33 @@ pub(super) fn expect(
     let (wanted, receipt) = (Wanted::new(original), fsio::random_hex(8));
     let fact = witness::path_fact(source).ok().flatten();
     let [from, name] = [source, kept].map(|path| path.to_string_lossy().into_owned());
-    let place = fact.map(|fact| (from.clone(), fact));
+    let place = fact.as_ref().map(|fact| (from.clone(), fact.clone()));
     let listed = RefCell::new(None);
     let written = change(&profile, |notices| {
         wanted.settle(notices, &name);
-        let mut told = wanted.copies(notices);
-        // It stays where it was listed already.
+        let told = wanted.copies(notices);
+        // It stays where the same version was listed already.
         *listed.borrow_mut() = told
             .iter()
-            .find(|copy| from == name && copy.kept == name && copy.receipt.is_some())
+            .find(|copy| {
+                from == name
+                    && copy.kept == name
+                    && copy.receipt.is_some()
+                    && copy.cause == cause
+                    && fact.as_deref().is_none_or(|now| {
+                        copy.version()
+                            .is_some_and(|version| witness::is_version(now, version))
+                    })
+            })
             .and_then(|copy| copy.receipt.clone());
         if listed.borrow().is_some() {
             return;
         }
         // The same file, written down for a move that did not happen, or where it was left before.
-        told.retain(|copy| (place.is_none() || copy.from != place) && copy.kept != from);
+        // When the file already holds `name`, supersede earlier entries for `name` unless their hidden copy stays.
+        let (mut told, retired): (Vec<_>, Vec<_>) = told.into_iter().partition(|copy| {
+            (place.is_none() || copy.from != place) && (copy.kept != from || copy.is_hidden())
+        });
         told.push(Copy {
             pdf: wanted.key.clone(),
             kept: name.clone(),
@@ -746,10 +797,12 @@ pub(super) fn expect(
             held: Held::Own,
             receipt: Some(receipt.clone()),
             seen: 0,
-            from: place.clone(),
+            from: if from == name { None } else { place.clone() },
+            version: (from == name).then(|| fact.clone()).flatten(),
             taken: false,
         });
         tell(notices, &wanted, told);
+        retired.iter().for_each(|copy| dismiss(notices, copy));
     });
     // The replacement of the list, also one that an earlier try made.
     let written = written
@@ -762,6 +815,47 @@ pub(super) fn expect(
     let receipt = listed.into_inner().unwrap_or(receipt);
     expect_known(kept, Known { receipt, is_listed });
     written
+}
+
+/// Records that the copy `expect` wrote down now holds `kept` on disk, updates its version fact,
+/// and retires any superseded entries for `kept` whose own hidden copy is gone.
+pub(super) fn established(original: &Path, kept: &Path) {
+    let Some((profile, receipt)) = expected(|expected| {
+        let expected = expected.as_ref()?;
+        let known = expected.keys.get(kept)?;
+        known
+            .is_listed
+            .then(|| (expected.profile.clone(), known.receipt.clone()))
+    }) else {
+        return;
+    };
+    let wanted = Wanted::new(original);
+    let name = kept.to_string_lossy().into_owned();
+    let version = witness::path_fact(kept).ok().flatten();
+    let changed = change(&profile, |notices| {
+        let mut told = wanted.copies(notices);
+        let Some(own) = told
+            .iter_mut()
+            .find(|copy| copy.receipt.as_deref() == Some(receipt.as_str()))
+        else {
+            // Already dismissed by the reader before we got here.
+            return;
+        };
+        let fallback = own.from.take().map(|(_, fact)| fact);
+        if let Some(version) = version.clone().or(fallback) {
+            own.version = Some(version);
+        }
+        let (kept_copies, retired): (Vec<_>, Vec<_>) = told.into_iter().partition(|copy| {
+            copy.receipt.as_deref() == Some(receipt.as_str())
+                || copy.kept != name
+                || copy.is_hidden()
+        });
+        tell(notices, &wanted, kept_copies);
+        retired.iter().for_each(|copy| dismiss(notices, copy));
+    });
+    if let Err(error) = changed {
+        log::warn!("the list of kept versions could not retire an earlier entry: {error}");
+    }
 }
 
 fn expect_known(kept: &Path, known: Known) {
@@ -816,6 +910,7 @@ pub fn note(profile: &Path, notice: &KeptOriginal) -> io::Result<Noted> {
     let absolute = std::path::absolute(&notice.original);
     let absolute = absolute.unwrap_or_else(|_| notice.original.clone());
     let kept = notice.kept.to_string_lossy().into_owned();
+    let version = witness::path_fact(&notice.kept).ok().flatten();
     let _held = WRITE_LOCK
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
@@ -833,6 +928,7 @@ pub fn note(profile: &Path, notice: &KeptOriginal) -> io::Result<Noted> {
             seen: now(),
             plain: false,
             from: None,
+            version,
             taken: false,
         };
         let name = serde_json::to_string(&record).expect("a record is plain JSON");
@@ -858,22 +954,28 @@ fn is_listed(profile: &Path, notice: &KeptOriginal) -> bool {
 pub fn remember_noted(profile: &Path, notice: &KeptOriginal, noted: &Noted) -> io::Result<()> {
     let wanted = Wanted::new(&notice.original);
     let kept = notice.kept.to_string_lossy().into_owned();
+    let version = witness::path_fact(&notice.kept).ok().flatten();
     let is_it = |copy: &Copy| copy.receipt.as_ref() == Some(&noted.0);
     change(profile, |notices| {
         // Gone means that the reader has dismissed it.
-        let Some(own) = copies(notices).into_iter().find(is_it) else {
+        let Some(mut own) = copies(notices).into_iter().find(is_it) else {
             return;
         };
+        if own.version.is_none() {
+            own.version = version.clone();
+        }
         notices.retain(|key, its| {
             let record = parts(key, its).1.and_then(record);
             record.is_none_or(|record| record.receipt != noted.0)
         });
         wanted.settle(notices, &kept);
-        let mut told = wanted.copies(notices);
-        // The plain entry without its record.
-        told.retain(|copy| copy.held != Held::Plain || copy.kept != kept);
+        let (mut told, retired): (Vec<_>, Vec<_>) = wanted
+            .copies(notices)
+            .into_iter()
+            .partition(|copy| copy.kept != kept || copy.is_hidden());
         told.push(own);
         tell(notices, &wanted, told);
+        retired.iter().for_each(|copy| dismiss(notices, copy));
     })
 }
 
@@ -941,10 +1043,26 @@ pub(super) fn merge(
         }
         let orig_pdf = copy.pdf.clone();
         let orig_kept = copy.kept.clone();
+        let was_at_kept = copy.version.is_some()
+            || copy.from.as_ref().is_some_and(|(_, fact)| {
+                !copy.is_hidden() && witness::holds_version(Path::new(&orig_kept), fact)
+            });
         let mut pdf = rename(&copy.pdf);
         copy.kept = rename(&copy.kept);
-        if let Some((from, _)) = &mut copy.from {
-            *from = rename(from);
+        if let Some((from, fact)) = &mut copy.from {
+            let renamed = rename(from);
+            if renamed != *from {
+                *from = renamed;
+                if let Some(now) = witness::path_fact(Path::new(&*from)).ok().flatten() {
+                    *fact = now;
+                }
+            }
+        }
+        if copy.kept != orig_kept && was_at_kept {
+            copy.version = witness::path_fact(Path::new(&copy.kept)).ok().flatten();
+            if copy.version.is_some() {
+                copy.from = None;
+            }
         }
         if copy.receipt.is_some() {
             copy.taken = true;
@@ -1004,7 +1122,7 @@ pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
         return Vec::new();
     };
     let wanted = Wanted::new(original);
-    let mut told: BTreeMap<PathBuf, (u64, KeptOriginal)> = BTreeMap::new();
+    let mut told: BTreeMap<PathBuf, ((bool, u64), KeptOriginal)> = BTreeMap::new();
     let mut is_dated = true;
     for copy in copies(&notices) {
         let cause = match (wanted.claim(&copy.pdf, &copy.kept), copy.held) {
@@ -1013,25 +1131,26 @@ pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
             (Claim::Sure, Held::Left) => KeptCause::Earlier,
             (Claim::Sure, Held::Plain | Held::Own) => copy.cause,
         };
-        let is_at = |(from, fact): &(String, String)| {
-            witness::path_fact(Path::new(from)).is_ok_and(|found| found.as_ref() == Some(fact))
-        };
-        let kept = PathBuf::from(match copy.from.filter(is_at) {
-            Some((from, _)) => from,
-            None if fs::metadata(&copy.kept).is_ok() => copy.kept,
+        let hidden = copy
+            .is_hidden()
+            .then(|| copy.from.as_ref().map(|(from, _)| from.clone()))
+            .flatten();
+        let kept = PathBuf::from(match hidden {
+            Some(from) => from,
+            None if copy.is_at_kept() => copy.kept.clone(),
             None => continue,
         });
         is_dated &= copy.receipt.is_none() || !is_older(copy.seen, SEEN);
-        let receipt = copy.receipt;
+        let rank = (copy.version().is_some(), copy.seen);
         let notice = KeptOriginal {
             original: original.to_owned(),
             kept: kept.clone(),
             cause,
-            receipt,
+            receipt: copy.receipt,
         };
-        // Of two with one name the newer is the one that is there.
-        if (told.get(&kept)).is_none_or(|(seen, _)| *seen <= copy.seen) {
-            told.insert(kept, (copy.seen, notice));
+        // Of two with one name, a version-verified entry and then the newer one wins.
+        if (told.get(&kept)).is_none_or(|(best, _)| *best <= rank) {
+            told.insert(kept, (rank, notice));
         }
     }
     let found: Vec<_> = told.into_values().map(|(_, notice)| notice).collect();
@@ -1064,11 +1183,39 @@ fn date(notices: &mut Notices, found: &[KeptOriginal]) {
 pub fn forget(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
     let wanted = Wanted::new(&notice.original);
     let kept = notice.kept.to_string_lossy();
+    let current = witness::path_fact(&notice.kept).ok().flatten();
+    let exists = current.is_some() || fs::metadata(&notice.kept).is_ok();
     let is_it = |copy: &Copy| {
         copy.receipt == notice.receipt && (notice.receipt.is_some() || copy.kept == kept)
     };
     change(profile, |notices| {
-        let (gone, told): (Vec<_>, Vec<_>) = wanted.copies(notices).into_iter().partition(is_it);
+        let own = wanted.copies(notices);
+        let dismissed_at_kept: Vec<_> = own
+            .iter()
+            .filter(|copy| {
+                notice.receipt.is_some()
+                    && is_it(copy)
+                    && copy.kept == kept
+                    && copy.matches_kept(current.as_deref(), exists)
+            })
+            .collect();
+        let retiring_at_kept = !dismissed_at_kept.is_empty();
+        let dismissed_seen = dismissed_at_kept.iter().map(|copy| copy.seen).max();
+        let dismissed_has_version = dismissed_at_kept
+            .iter()
+            .any(|copy| copy.version().is_some());
+        let is_superseded = |copy: &Copy| {
+            retiring_at_kept
+                && copy.kept == kept
+                && !copy.is_hidden()
+                && (!copy.matches_kept(current.as_deref(), exists)
+                    || (dismissed_has_version && copy.version().is_none())
+                    || (dismissed_seen.is_some_and(|seen| copy.seen <= seen)
+                        && (dismissed_has_version || copy.version().is_none())))
+        };
+        let (gone, told): (Vec<_>, Vec<_>) = own
+            .into_iter()
+            .partition(|copy| is_it(copy) || is_superseded(copy));
         for copy in copies(notices) {
             if is_it(&copy) && wanted.claim(&copy.pdf, &copy.kept) == Claim::Unclear {
                 remove(notices, &copy);

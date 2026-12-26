@@ -5040,6 +5040,159 @@ fn an_old_notice_does_not_dismiss_a_newer_copy_of_the_same_name() {
     assert_eq!(told(&profile, &book), [(kept, KeptCause::FailedSave)]);
 }
 
+/// Deleting a kept copy without dismissing it and later keeping another copy under the same name never lets
+/// the earlier receipt come back after the newer notice is dismissed, including for a list that already holds
+/// two receipts from an earlier build; an earlier receipt whose own hidden copy still exists stays.
+#[test]
+fn a_dismissed_notice_does_not_come_back_for_a_reused_kept_name() {
+    // 1. Two successive Saves, deletion without dismissal, dismissal of the second copy, and restart.
+    {
+        let (fixture, profile) = listing("listed-reused-name");
+        let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+        let mut doc = fixture.open_from(&book);
+        let first = save_beside_a_change(&mut doc, &book);
+        hooks::clear();
+        assert_eq!(
+            told(&profile, &book),
+            [(first.clone(), KeptCause::OtherProgram)]
+        );
+        // Reader deletes the copy without dismissing its notice.
+        fs::remove_file(&first).unwrap();
+
+        // A later failed Save keeps a different version under the now-free name.
+        append(&mut doc, EDIT_B);
+        fail_and_leave_hidden();
+        assert!(save_fails(&mut doc));
+        hooks::clear();
+        drop(doc);
+        fs::write(&book, EXTERNAL).unwrap();
+        drop(fixture.reopen());
+
+        let shown = kept_notices::find(&profile, &book);
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(shown[0].kept, first);
+        assert_eq!(shown[0].cause, KeptCause::FailedSave);
+        let kept_bytes = fs::read(&first).unwrap();
+        kept_notices::forget(&profile, &shown[0]).unwrap();
+
+        // Restart: the earlier receipt must not come back for the newer copy.
+        kept_notices::begin(&profile);
+        drop(fixture.reopen());
+        assert_eq!(told(&profile, &book), []);
+        assert_eq!(fs::read(&first).unwrap(), kept_bytes);
+    }
+
+    // 2. An earlier receipt whose original hidden copy still exists is preserved when a new keep takes the name.
+    {
+        let (fixture, profile) = listing("listed-reused-preserves-hidden");
+        let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+        let staged = book.with_file_name(".0123456789abcdef.tmp");
+        fs::write(&staged, EXTERNAL).unwrap();
+        hooks::on("kept-listed", || Err(io::Error::other(drill::Forced)));
+        assert!(
+            publication::keep_original_beside(&staged, &book, Some(KeptCause::FailedSave)).is_err()
+        );
+        hooks::clear();
+        assert_eq!(
+            told(&profile, &book),
+            [(staged.clone(), KeptCause::FailedSave)]
+        );
+
+        let mut doc = fixture.open_from(&book);
+        let kept = save_beside_a_change(&mut doc, &book);
+        hooks::clear();
+        let shown = kept_notices::find(&profile, &book);
+        assert_eq!(shown.len(), 2, "{shown:?}");
+        assert!(
+            shown
+                .iter()
+                .any(|it| it.kept == staged && it.cause == KeptCause::FailedSave)
+        );
+        let newer = shown
+            .iter()
+            .find(|it| it.kept == kept && it.cause == KeptCause::OtherProgram)
+            .cloned()
+            .unwrap();
+        kept_notices::forget(&profile, &newer).unwrap();
+
+        kept_notices::begin(&profile);
+        assert_eq!(told(&profile, &book), [(staged, KeptCause::FailedSave)]);
+    }
+
+    // 3. Two receipts already in a list written by an earlier build (with `from` metadata or without `from`).
+    for has_from in [true, false] {
+        let (fixture, profile) = listing(&format!("listed-two-existing-{has_from}"));
+        let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+        let kept = fsio::resolve_destination(&fixture.file("Book (original).pdf", EDIT_B)).unwrap();
+        let hidden = publication::displaced_path(&book);
+        let stale = fixture.file("Stale.pdf", EXTERNAL);
+        let stale_fact = witness::path_fact(&stale).unwrap().unwrap();
+        let current_fact = witness::path_fact(&kept).unwrap().unwrap();
+        fs::remove_file(&stale).unwrap();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let pdf_key = kept_notices::normalize_key(&book);
+        let kept_text = kept.to_string_lossy().into_owned();
+        let hidden_text = hidden.to_string_lossy().into_owned();
+        let record_key =
+            |cause: &str, receipt: &str, seen: u64, plain: bool, fact: Option<&str>| {
+                let from = fact.map(|fact| json!([&hidden_text, fact]));
+                let record = json!({
+                    "cause": cause,
+                    "receipt": receipt,
+                    "seen": seen,
+                    "plain": plain,
+                    "from": from,
+                    "taken": false,
+                })
+                .to_string();
+                format!("{pdf_key}\n{record}\n{kept_text}")
+            };
+        let mut entries = serde_json::Map::new();
+        entries.insert(pdf_key.clone(), json!(&kept_text));
+        entries.insert(
+            record_key(
+                "other-program",
+                "1111111111111111",
+                now_ms.saturating_sub(2_000),
+                true,
+                has_from.then_some(stale_fact.as_str()),
+            ),
+            json!(&kept_text),
+        );
+        entries.insert(
+            record_key(
+                "failed-save",
+                "2222222222222222",
+                now_ms.saturating_sub(1_000),
+                false,
+                has_from.then_some(current_fact.as_str()),
+            ),
+            json!(&kept_text),
+        );
+        fs::write(
+            kept_notices::path(&profile),
+            serde_json::Value::Object(entries).to_string(),
+        )
+        .unwrap();
+
+        let shown = kept_notices::find(&profile, &book);
+        assert_eq!(shown.len(), 1, "has_from={has_from}: {shown:?}");
+        assert_eq!(shown[0].kept, kept);
+        assert_eq!(shown[0].cause, KeptCause::FailedSave);
+        kept_notices::forget(&profile, &shown[0]).unwrap();
+
+        kept_notices::begin(&profile);
+        assert_eq!(
+            told(&profile, &book),
+            [],
+            "has_from={has_from}: stale earlier receipt must not come back after dismissal"
+        );
+    }
+}
+
 /// 0.1.637 gives its notices no receipt. One of them is not about what this app keeps under the name later.
 #[test]
 fn a_notice_of_the_old_app_does_not_dismiss_a_newer_copy_of_the_same_name() {

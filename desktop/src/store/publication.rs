@@ -493,7 +493,12 @@ fn keep_beside(
         }
         if found.is_err() {
             match fsio::move_to_new(source, &kept) {
-                Ok(()) => return Ok(kept),
+                Ok(()) => {
+                    if cause.is_some() && owed.is_none() {
+                        kept_notices::established(target, &kept);
+                    }
+                    return Ok(kept);
+                }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => {
                     if let Some((owe, cause)) = owe.as_mut().zip(owed)
@@ -512,6 +517,9 @@ fn keep_beside(
         if fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
             drill::point("kept-proved")?;
             fsio::remove_on_drive(source)?;
+            if cause.is_some() && owed.is_none() {
+                kept_notices::established(target, &kept);
+            }
             return Ok(kept);
         }
         if let Some(witness) = from_witness.as_deref() {
