@@ -516,14 +516,6 @@ mod tests {
         assert_eq!(base.system, Duration::from_millis(4_500));
     }
 
-    /// A step that runs `busy` and succeeds.
-    fn busy(busy: Duration) -> Step {
-        Step::new("busy", move || {
-            thread::sleep(busy);
-            Ok(())
-        })
-    }
-
     struct Run {
         coordinator: Coordinator,
         exits: mpsc::Receiver<(Exit, Instant)>,
@@ -535,20 +527,12 @@ mod tests {
         preservation: impl Fn(Context) -> Vec<Step> + Send + Sync + 'static,
         cleanup: impl Fn(Context) -> Vec<Step> + Send + Sync + 'static,
     ) -> Run {
-        run_with(SCALED, preservation, cleanup)
-    }
-
-    fn run_with(
-        clocks: Clocks,
-        preservation: impl Fn(Context) -> Vec<Step> + Send + Sync + 'static,
-        cleanup: impl Fn(Context) -> Vec<Step> + Send + Sync + 'static,
-    ) -> Run {
         let (sender, exits) = mpsc::channel();
         let sender = Mutex::new(sender);
         let log = Arc::new(Mutex::new(Vec::new()));
         let lines = log.clone();
         let coordinator = Coordinator::new(
-            clocks,
+            SCALED,
             Phases {
                 preservation: Box::new(preservation),
                 cleanup: Box::new(cleanup),
@@ -566,6 +550,21 @@ mod tests {
         }
     }
 
+    fn pause_phase() -> (
+        impl Fn(Context) -> Vec<Step> + Clone + Send + Sync + 'static,
+        mpsc::Receiver<mpsc::Sender<()>>,
+    ) {
+        let timeout = Duration::from_secs(10);
+        let (entered, phase) = mpsc::channel();
+        let pause = move |_: Context| {
+            let (release, resume) = mpsc::channel();
+            entered.send(release).unwrap();
+            let _ = resume.recv_timeout(timeout);
+            Vec::new()
+        };
+        (pause, phase)
+    }
+
     impl Run {
         fn exit(&self) -> (Exit, Duration) {
             let (exit, at) = self
@@ -580,16 +579,25 @@ mod tests {
 
     #[test]
     fn graceful_preservation_has_no_global_cutoff() {
-        // Five steps of 70 ms: preservation takes longer than the 230 ms
-        // graceful clock, which is armed only once it settles.
-        let run = run(
-            |_| (0..5).map(|_| busy(Duration::from_millis(70))).collect(),
-            |_| vec![busy(Duration::from_millis(10))],
-        );
+        // Preservation advances past the 230 ms graceful clock; that clock is
+        // armed only once preservation settles.
+        let timeout = Duration::from_secs(10);
+        let (pause, phase) = pause_phase();
+        let run = run(pause, |_| vec![Step::new("cleanup", || Ok(()))]);
+        let inner = &run.coordinator.inner;
+        inner.lock().clock_override = Some(run.started);
         run.coordinator.request_quit(Reason::Graceful, None, None);
-        let (exit, elapsed) = run.exit();
-        assert_eq!(exit, Exit::Finished { code: 0 });
-        assert!(elapsed >= Duration::from_millis(350), "{elapsed:?}");
+
+        let preservation = phase.recv_timeout(timeout).expect("preservation");
+        {
+            let mut state = inner.lock();
+            assert_eq!(state.deadlines[slot(Clock::Graceful)], None);
+            state.clock_override = Some(run.started + SCALED.graceful() * 2);
+            inner.wake.notify_all();
+            assert!(!state.exited);
+        }
+        preservation.send(()).unwrap();
+        assert_eq!(run.exit().0, Exit::Finished { code: 0 });
     }
 
     #[test]
@@ -640,24 +648,30 @@ mod tests {
 
     #[test]
     fn the_fatal_clock_bounds_a_stalled_preservation() {
-        // Twenty steps that each hang for their 80 ms bound: 1.6 s.
-        let run = run(
-            |_| (0..20).map(|_| busy(Duration::from_secs(5))).collect(),
-            |_| Vec::new(),
-        );
+        let timeout = Duration::from_secs(10);
+        let (pause, phase) = pause_phase();
+        let run = run(pause, |_| Vec::new());
+        let inner = &run.coordinator.inner;
+        inner.lock().clock_override = Some(run.started);
         run.coordinator.request_fatal(7);
-        let (exit, elapsed) = run.exit();
+
+        let preservation = phase.recv_timeout(timeout).expect("preservation");
+        {
+            let mut state = inner.lock();
+            let deadline = run.started + SCALED.fatal();
+            assert_eq!(state.deadlines[slot(Clock::Fatal)], Some(deadline));
+            assert!(!state.exited);
+            state.clock_override = Some(deadline);
+            inner.wake.notify_all();
+        }
+        let (exit, _) = run.exit();
+        preservation.send(()).unwrap();
         assert_eq!(
             exit,
             Exit::Forced {
                 clock: Clock::Fatal,
                 code: 7
             }
-        );
-        assert!(elapsed >= SCALED.fatal(), "{elapsed:?}");
-        assert!(
-            elapsed < SCALED.fatal() + Duration::from_millis(400),
-            "{elapsed:?}"
         );
         assert!(
             run.log
@@ -679,7 +693,7 @@ mod tests {
                         preserve_recovery_state: true
                     }
                 );
-                vec![busy(Duration::from_millis(5))]
+                vec![Step::new("preserve", || Ok(()))]
             },
             |_| Vec::new(),
         );
@@ -689,29 +703,37 @@ mod tests {
 
     #[test]
     fn the_system_clock_fires_and_drops_the_relaunch() {
+        let timeout = Duration::from_secs(10);
         let relaunched = Arc::new(Mutex::new(false));
         let flag = relaunched.clone();
-        let run = run(
-            |_| (0..3).map(|_| busy(Duration::from_secs(5))).collect(),
-            |_| Vec::new(),
-        );
+        let (pause, phase) = pause_phase();
+        let run = run(pause, |_| Vec::new());
+        let inner = &run.coordinator.inner;
+        inner.lock().clock_override = Some(run.started);
         run.coordinator.request_quit(
             Reason::RecoveryRelaunch,
             Some(Box::new(move || *flag.lock().unwrap() = true)),
             None,
         );
+
+        let preservation = phase.recv_timeout(timeout).expect("preservation");
         run.coordinator.request_system_shutdown();
-        let (exit, elapsed) = run.exit();
+        {
+            let mut state = inner.lock();
+            let deadline = run.started + SCALED.system;
+            assert_eq!(state.deadlines[slot(Clock::System)], Some(deadline));
+            assert!(!state.exited);
+            state.clock_override = Some(deadline);
+            inner.wake.notify_all();
+        }
+        let (exit, _) = run.exit();
+        preservation.send(()).unwrap();
         assert_eq!(
             exit,
             Exit::Forced {
                 clock: Clock::System,
                 code: 0
             }
-        );
-        assert!(
-            elapsed >= SCALED.system && elapsed < Duration::from_millis(240),
-            "{elapsed:?}"
         );
         assert!(!*relaunched.lock().unwrap());
     }
@@ -750,30 +772,25 @@ mod tests {
 
     #[test]
     fn a_settled_system_shutdown_preserves_and_skips_the_install() {
+        let timeout = Duration::from_secs(10);
         let installed = Arc::new(Mutex::new(false));
         let flag = installed.clone();
         let seen = Arc::new(Mutex::new(None));
         let context_seen = seen.clone();
-        // This checks what a settled system shutdown preserves and skips,
-        // so its clock is long enough for a slow runner to settle first.
-        let clocks = Clocks {
-            system: Duration::from_secs(5),
-            ..SCALED
-        };
-        let run = run_with(
-            clocks,
-            |_| vec![busy(Duration::from_millis(20))],
-            move |context| {
-                *context_seen.lock().unwrap() = Some(context);
-                Vec::new()
-            },
-        );
+        let (pause, phase) = pause_phase();
+        let run = run(pause, move |context| {
+            *context_seen.lock().unwrap() = Some(context);
+            Vec::new()
+        });
+        run.coordinator.inner.lock().clock_override = Some(run.started);
         run.coordinator.request_quit(
             Reason::Graceful,
             Some(Box::new(move || *flag.lock().unwrap() = true)),
             None,
         );
+        let preservation = phase.recv_timeout(timeout).expect("preservation");
         run.coordinator.request_system_shutdown();
+        preservation.send(()).unwrap();
         assert_eq!(run.exit().0, Exit::Finished { code: 0 });
         assert!(!*installed.lock().unwrap());
         assert_eq!(
@@ -834,22 +851,27 @@ mod tests {
     /// and then the end): the first request owns the shutdown.
     #[test]
     fn a_repeated_system_shutdown_preserves_once_and_exits_once() {
+        let timeout = Duration::from_secs(10);
         let preserved = Arc::new(Mutex::new(0));
         let count = preserved.clone();
-        let run = run_with(
-            Clocks {
-                system: Duration::from_secs(5),
-                ..SCALED
-            },
+        let (entered, phase) = mpsc::channel();
+        let run = run(
             move |_| {
                 *count.lock().unwrap() += 1;
-                vec![busy(Duration::from_millis(30))]
+                let (release, resume) = mpsc::channel();
+                entered.send(release).unwrap();
+                let _ = resume.recv_timeout(timeout);
+                Vec::new()
             },
             |_| Vec::new(),
         );
-        for _ in 0..3 {
+        run.coordinator.inner.lock().clock_override = Some(run.started);
+        run.coordinator.request_system_shutdown();
+        let preservation = phase.recv_timeout(timeout).expect("preservation");
+        for _ in 0..2 {
             run.coordinator.request_system_shutdown();
         }
+        preservation.send(()).unwrap();
         assert_eq!(run.exit().0, Exit::Finished { code: 0 });
         run.coordinator.request_system_shutdown();
         run.coordinator.request_quit(Reason::Graceful, None, None);
@@ -861,27 +883,25 @@ mod tests {
     /// joins the system shutdown and runs no relaunch.
     #[test]
     fn a_quit_during_a_system_shutdown_stays_final() {
+        let timeout = Duration::from_secs(10);
         let relaunched = Arc::new(Mutex::new(false));
         let flag = relaunched.clone();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let contexts = seen.clone();
-        let run = run_with(
-            Clocks {
-                system: Duration::from_secs(5),
-                ..SCALED
-            },
-            |_| vec![busy(Duration::from_millis(30))],
-            move |context| {
-                contexts.lock().unwrap().push(context);
-                Vec::new()
-            },
-        );
+        let (pause, phase) = pause_phase();
+        let run = run(pause, move |context| {
+            contexts.lock().unwrap().push(context);
+            Vec::new()
+        });
+        run.coordinator.inner.lock().clock_override = Some(run.started);
         run.coordinator.request_system_shutdown();
+        let preservation = phase.recv_timeout(timeout).expect("preservation");
         run.coordinator.request_quit(
             Reason::RecoveryRelaunch,
             Some(Box::new(move || *flag.lock().unwrap() = true)),
             None,
         );
+        preservation.send(()).unwrap();
         assert_eq!(run.exit().0, Exit::Finished { code: 0 });
         assert!(!*relaunched.lock().unwrap());
         assert_eq!(
@@ -906,7 +926,7 @@ mod tests {
                     Step::new("workspace", || {
                         Err(StepError::Failed("a draft was not written".into()))
                     }),
-                    busy(Duration::from_millis(5)),
+                    Step::new("after", || Ok(())),
                 ]
             },
             move |context| {

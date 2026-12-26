@@ -2028,7 +2028,8 @@ fn the_store_refuses_a_live_profile() {
 #[test]
 fn a_diagnostic_session_has_a_store_of_its_own_unless_one_is_named() {
     let root = |named| Store::diagnostic(named).unwrap().root().to_path_buf();
-    let named = std::env::temp_dir().join("named-store");
+    let named_dir = tempfile::tempdir().unwrap();
+    let named = named_dir.path().join("named-store");
     assert_eq!(root(Some(named.clone())), named);
     let own = root(None);
     assert!(own.starts_with(crate::jobs::root()), "{}", own.display());

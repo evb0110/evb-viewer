@@ -1619,7 +1619,10 @@ mod tests {
             .and_then(|mut file| std::io::Write::write_all(&mut file, b"% changed"))
             .unwrap();
         reader.restart();
-        thread::sleep(Duration::from_millis(500));
+        assert!(
+            before == draw(3),
+            "a refused restart keeps the existing engine and its page"
+        );
         assert_eq!(reader.pid(), second);
     }
 
@@ -1886,9 +1889,11 @@ mod tests {
         }]);
         queue.withdraw(&sender, Some(&[]));
         let mut session = Session::from_replies(Vec::new());
+        let (cancel_tx, cancel_rx) = mpsc::channel();
+        session.on_cancel(cancel_tx);
         let engine = session.replies_for_test();
         let decode = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(60));
+            assert_eq!(cancel_rx.recv_timeout(Duration::from_secs(30)).unwrap(), 1);
             let Ok(Reply::Tile(mut tile)) = raster() else {
                 unreachable!()
             };

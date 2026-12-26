@@ -465,7 +465,6 @@ mod posix {
         use std::{
             net::Shutdown,
             os::unix::{fs::DirBuilderExt, net::UnixListener},
-            thread,
         };
 
         struct Fixture {
@@ -627,22 +626,36 @@ mod posix {
         #[test]
         #[ignore = "started by the test of a live owner"]
         fn waiting_viewer() {
+            let mut stderr = io::stderr().lock();
+            stderr.write_all(b"READY\n").unwrap();
+            stderr.flush().unwrap();
             let _ = io::stdin().read(&mut [0]);
         }
 
         #[test]
         fn a_live_owner_is_never_replaced_whatever_its_lock_or_socket_says() {
+            use std::io::{BufRead as _, BufReader};
+
             let f = Fixture::new();
             let lock = f.profile.join(LOCK);
             let program = f.profile.join("evb-viewer");
             fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
             let mut viewer = std::process::Command::new(&program)
-                .args(["--ignored", "--exact"])
+                .args(["--ignored", "--exact", "--nocapture"])
                 .arg("application::instance::predecessor::posix::tests::waiting_viewer")
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
                 .spawn()
                 .unwrap();
+            // Wait until the child has completed execve and entered `waiting_viewer`,
+            // because glibc `posix_spawn` wakes the parent before Linux swaps `tsk->mm`
+            // (so `/proc/<pid>/exe` can still point to the parent test binary).
+            let mut lines = BufReader::new(viewer.stderr.take().unwrap()).lines();
+            assert!(
+                lines.any(|line| line.ok().as_deref() == Some("READY")),
+                "waiting_viewer exited before signalling readiness"
+            );
             let owners = [hostname(), "name-on-another-network".into()]
                 .map(|host| PathBuf::from(format!("{host}-{}", viewer.id())));
             let refused = owners.iter().all(|owner| {
@@ -654,7 +667,22 @@ mod posix {
             });
             viewer.kill().unwrap();
             // Ended, but not yet collected by its parent.
-            thread::sleep(std::time::Duration::from_millis(200));
+            // SAFETY: P_PID waits for this child and WNOWAIT leaves it unreaped.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            loop {
+                let waited = unsafe {
+                    libc::waitid(
+                        libc::P_PID,
+                        viewer.id() as libc::id_t,
+                        &mut info,
+                        libc::WEXITED | libc::WNOWAIT,
+                    )
+                };
+                if waited == 0 {
+                    break;
+                }
+                assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EINTR));
+            }
             symlink(&owners[0], &lock).unwrap();
             let replaced = start(&f).map(drop);
             viewer.wait().unwrap();
