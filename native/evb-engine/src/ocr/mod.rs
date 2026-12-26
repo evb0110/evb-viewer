@@ -306,6 +306,9 @@ pub struct OcrCheckpointWord {
 #[serde(rename_all = "camelCase")]
 pub struct OcrCheckpoint {
     pub version: u32,
+    /// Revision of the reader. Pages of another reader are read again.
+    #[serde(default)]
+    pub recognizer: u32,
     pub page_number: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<Layer>,
@@ -1287,7 +1290,7 @@ fn load_needed_models(
     for (idx, code) in model_names.iter().enumerate() {
         available_inputs.entry(code.clone()).or_insert(idx + 1);
     }
-    let store = ModelStore::new(available_inputs);
+    let store = ModelStore::new(available_inputs, host.cancel_flag());
     for (idx, code) in model_names.iter().enumerate() {
         if needed_set.contains(code.as_str()) && !store.has_model_entry(code) {
             let bytes = host.input(idx + 1)?;
@@ -1358,7 +1361,10 @@ fn restore_checkpoint(host: &impl Host, page_number: u32) -> Result<Option<OcrCh
     let Ok(checkpoint) = serde_json::from_slice::<OcrCheckpoint>(&bytes) else {
         return Ok(None);
     };
-    if checkpoint.version != CHECKPOINT_VERSION || checkpoint.page_number != page_number {
+    if checkpoint.version != CHECKPOINT_VERSION
+        || checkpoint.recognizer != evb_ocr::REVISION
+        || checkpoint.page_number != page_number
+    {
         return Ok(None);
     }
     Ok(Some(checkpoint))
