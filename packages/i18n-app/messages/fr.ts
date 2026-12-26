@@ -2855,7 +2855,14 @@ export default {
                 'Le PDF a été modifié ailleurs pendant l’enregistrement. La version qui se trouvait sur le disque juste avant votre enregistrement a été conservée à côté sous le nom {path}. Vos modifications sont toujours ouvertes ici ; utilisez « Enregistrer sous » pour les conserver.',
             recoveryKeptOriginalTitle: 'Une version a été conservée à côté de ce PDF',
             recoveryKeptOriginal:
-                'Un autre programme a modifié ce PDF après qu’EVB Viewer a commencé à l’enregistrer, pendant l’enregistrement ou plus tard ; la version d’avant cet enregistrement a donc été conservée à côté sous le nom {path}. Comparez les deux fichiers et gardez celui que vous voulez : si ce PDF est le bon, supprimez {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
+                'Un autre programme a peut-être modifié ou verrouillé ce PDF. La version précédente a été conservée sous le nom {path}. Comparez les deux fichiers et gardez celui que vous voulez : si ce PDF est le bon, supprimez {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
+            unidentifiedSaveFile: 'EVB Viewer ne sait pas de quel fichier il s’agit et l’a laissé à son emplacement {path}.',
+            unknownSaveFolder:
+                'Le lecteur ne peut pas identifier le dossier d’origine {path}. EVB Viewer a laissé les fichiers intacts. Vérifiez si le dossier contient des fichiers de l’enregistrement interrompu.',
+            saveLocationUnavailable:
+                'L’emplacement d’origine de {path} est inaccessible. Reconnectez le lecteur ou le partage pour reprendre la récupération.',
+            saveFileLeftBehind:
+                'Un fichier est resté à cet emplacement après l’enregistrement : {path}. Il peut être incomplet. Vérifiez-le avant de le supprimer.',
             failedSaveKeptOriginal:
                 'L’enregistrement de ce PDF a échoué alors que le fichier avait déjà été remplacé ; la version d’avant cet enregistrement a donc été conservée à côté sous le nom {path}. Comparez les deux fichiers et gardez celui que vous voulez : si ce PDF est le bon, supprimez {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
             earlierVersionKept:
@@ -2889,8 +2896,7 @@ export default {
                 'Enregistré, sauf les modifications récupérées qui n’ont pas pu être lues. Une copie complète est conservée dans {path}.',
             savedLostRights:
                 'Enregistré. Les droits d’accès de ce fichier n’ont pas pu être conservés. Il a maintenant les droits d’accès de son dossier.',
-            savedOtherKept:
-                'Enregistré. Un autre programme a modifié le fichier entre-temps ; sa version a été conservée sous le nom {fileName}.',
+            savedOtherKept: 'Enregistré. La version précédente a été conservée sous le nom {fileName}.',
             savedUnacknowledged: 'Enregistré. Le suivi de l’enregistrement a échoué ; il sera vérifié à nouveau au prochain démarrage.',
             savedUnadopted:
                 'La copie a été enregistrée, mais cet onglet n’a pas pu basculer vers elle. Il utilise toujours le fichier d’origine.',

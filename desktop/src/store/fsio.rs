@@ -292,22 +292,35 @@ fn copy_bytes(source: &Path, target: &Path) -> io::Result<()> {
         options.mode(permissions.mode());
     }
     let mut to = options.open(target)?;
+    copy_pieces(&mut from, &mut to, |_| {})?;
+    to.set_permissions(permissions)
+}
+
+/// Both a new copy and a reserved Save need the same progress and flush checks.
+/// The Save supplies a length-limited reader and hashes exactly the bytes written.
+pub(super) fn copy_pieces(
+    from: &mut impl Read,
+    to: &mut File,
+    mut written: impl FnMut(&[u8]),
+) -> io::Result<()> {
     let mut piece = vec![0; PIECE];
     let (mut unflushed, mut at_once) = (0, *FLUSHED.start());
     loop {
         super::reach::still_wanted()?;
-        let read = read_piece(&mut from, &mut piece)?;
+        let read = read_piece(from, &mut piece)?;
         if read == 0 {
             break;
         }
+        super::reach::still_wanted()?;
         to.write_all(&piece[..read])?;
+        written(&piece[..read]);
         super::drill::point("piece-copied")?;
         super::lease::beat();
         unflushed += read;
         if unflushed >= at_once {
             let since = Instant::now();
             // The system can tell of lost bytes only once: the last flush may succeed after it.
-            sync_file(&to)?;
+            sync_file(to)?;
             super::lease::beat();
             unflushed = 0;
             at_once = match since.elapsed().as_millis() {
@@ -317,11 +330,11 @@ fn copy_bytes(source: &Path, target: &Path) -> io::Result<()> {
             };
         }
     }
-    to.set_permissions(permissions)
+    Ok(())
 }
 
 /// Reads the next bytes, up to a piece, and shows others that this goes on. 0 at the end of the file.
-pub(super) fn read_piece(file: &mut File, into: &mut [u8]) -> io::Result<usize> {
+pub(super) fn read_piece(file: &mut impl Read, into: &mut [u8]) -> io::Result<usize> {
     let most = into.len().min(PIECE);
     loop {
         match file.read(&mut into[..most]) {
@@ -412,6 +425,12 @@ fn own(target: &Path) -> io::Result<()> {
 /// id to several, so the same bytes are asked for too. A link is not the file it leads to. An error where nothing
 /// tells: a file cannot be read or changes meanwhile, or (`Unsupported`) the volume does not show every change.
 pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
+    compare_names(left, right, false)
+}
+
+// Only an exclusive hard link we just created permits the full byte comparison
+// to stand in for a change time. Pre-existing names still need both proofs.
+fn compare_names(left: &Path, right: &Path, just_linked: bool) -> io::Result<bool> {
     use super::witness::{approval, path_stat, proves_unchanged, read_approved, same_as_file};
     if [left, right].into_iter().any(super::reach::is_known_silent) {
         return Err(io::ErrorKind::TimedOut.into());
@@ -449,7 +468,8 @@ pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
     let (Some((same, _)), (Some(one), Some(two)), true) = (same, &before, seen()? == before) else {
         return Err(changed());
     };
-    if same && !(proves_unchanged(one, one) && proves_unchanged(two, two)) {
+    let reliable = proves_unchanged(one, one) && proves_unchanged(two, two);
+    if same && !just_linked && !reliable {
         return Err(io::ErrorKind::Unsupported.into());
     }
     // The reads follow a link that took one of the names meanwhile.
@@ -543,58 +563,129 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
     }
 }
 
-/// `moveFileToMissingPath`: a hard link that refuses an existing entry, then the source's unlink, whose
-/// failure `keep_source_on_error` tolerates. Volumes refuse a hard link or an exclusive rename with many
-/// different errors, so any failure but an existing entry goes on to the next way. The last one, a plain
-/// rename, checks the target immediately before: it is what moved a replaced file aside, so a Save that got
-/// that far can finish or be undone.
+/// Try a hard link before falling back to rename. Once the link succeeds
+/// an unlink failure must never start another move.
+///
+/// Calls with `keep_source_on_error` accept a link whose source remains.
 ///
 /// Windows starts with a rename it is asked to write through: after a link or a plain rename, a loss of power
 /// could take the new name back although the old version is already removed.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
-    move_by(source, target, keep_source_on_error, |source, target| {
-        fs::rename(source, target)
-    })
+    match move_entry(source, target, rename_plain)? {
+        Some(error) if !keep_source_on_error => Err(error),
+        _ => Ok(()),
+    }
 }
 
-/// `move_to_missing` to a name that had no file yet. The last way makes an empty file there, which fails when
-/// another one has the name, also when a server just gave it to a file as its short one, and then replaces only
-/// that. A name that is taken is `AlreadyExists`. An empty file can stay after a crash, and what another program
-/// writes between the last look and the rename is lost.
-///
-/// Only for one that holds the lock of `target`: a Save As or an export to a new name, and `keep_original_beside`.
-/// The recovery of an unfinished export must not come to the last way: it leaves the files in place.
+/// Export requires both installation and removal. Save verifies the installed
+/// bytes independently and records a staging name left after promotion.
 pub fn move_to_new(source: &Path, target: &Path) -> io::Result<()> {
-    move_by(source, target, false, |source, target| {
-        let made = witness::stat(
-            &OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(target)?,
-        )?;
-        super::drill::point("move-reserved")?;
-        let is_ours = witness::path_stat(target)?.is_some_and(|now| {
-            now.size == 0 && (now.dev, now.told_ino()) == (made.dev, made.told_ino())
-        });
-        if !is_ours {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        fs::rename(source, target).inspect_err(|_| {
-            // A share can answer with an error after it moved the file.
-            let is_empty = fs::symlink_metadata(target).is_ok_and(|meta| meta.len() == 0);
-            if is_empty && fs::symlink_metadata(source).is_ok() {
-                let _ = fs::remove_file(target);
-            }
-        })
-    })
+    match move_entry(source, target, reserve_new)? {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
-fn move_by(
+pub(super) fn promote_to_new(source: &Path, target: &Path) -> io::Result<()> {
+    move_entry(source, target, reserve_new).map(|_| ())
+}
+
+pub(super) enum Keep {
+    New,
+    Restore,
+}
+
+/// A kept version is in place even if its old name cannot be removed.
+pub(super) fn move_for_keep(
     source: &Path,
     target: &Path,
-    keep_source_on_error: bool,
+    kind: Keep,
+) -> io::Result<Option<PathBuf>> {
+    let last = match kind {
+        Keep::New => reserve_new,
+        Keep::Restore => rename_plain,
+    };
+    Ok(move_entry(source, target, last)?.map(|_| source.to_owned()))
+}
+
+fn rename_plain(source: &Path, target: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
+    fs::rename(source, target)
+}
+
+/// Only under the new name's lock. Never leave an empty placeholder at a
+/// missing original during restoration. An outside write after the last
+/// check and before rename remains possible on these volumes.
+fn reserve_new(source: &Path, target: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
+    let made = witness::stat(
+        &OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(target)?,
+    )?;
+    super::drill::point("move-reserved")?;
+    let ours = || -> io::Result<bool> {
+        Ok(regular_file(target)?
+            && witness::path_stat(target)?.is_some_and(|now| {
+                now.size == 0 && (now.dev, now.told_ino()) == (made.dev, made.told_ino())
+            }))
+    };
+    if !ours()? {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    rename_plain(source, target).inspect_err(|_| {
+        // A server may report a failure after it moved the file.
+        if made.told_ino() != 0 && regular_file(source).unwrap_or(false) {
+            let _ = unlink(
+                target,
+                || {
+                    if ours()? {
+                        Ok(())
+                    } else {
+                        Err(super::replace::changed())
+                    }
+                },
+                "before-file-unlink",
+            );
+        }
+    })
+}
+
+pub(super) fn lacks_identity(path: &Path) -> bool {
+    matches!(super::witness::approval(path), Ok(Some(fact))
+        if super::witness::file_id(&fact).is_none()
+            && !super::witness::proves_unchanged(&fact, &fact))
+}
+
+// FAT and network filesystems can refuse links even within one folder.
+// A transient I/O error is no reason to drop the no-replace guarantee.
+fn links_unsupported(error: &io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::Unsupported | io::ErrorKind::CrossesDevices
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        matches!(
+            error.raw_os_error(),
+            Some(libc::EPERM | libc::ENOSYS | libc::ENOTSUP)
+        )
+    }
+    #[cfg(windows)]
+    {
+        matches!(error.raw_os_error(), Some(1 | 17 | 50 | 120))
+    }
+}
+
+/// An unlink error after a successful link is separate from a failed installation.
+fn move_entry(
+    source: &Path,
+    target: &Path,
     last_way: fn(&Path, &Path) -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<Option<io::Error>> {
     #[cfg(test)]
     super::drill::testing::takes_name(target)?;
     // The inner result is final: a share can answer with an error after it moved the file.
@@ -612,20 +703,23 @@ fn move_by(
             _ => Ok(Err(error)),
         }
     }) {
-        return settled;
+        return settled.map(|()| None);
     }
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
     match linked {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
-        Err(_) => {
+        Err(link_error) => {
             return retry_windows(|| {
                 let exclusive = super::drill::point("move-exclusive-rename")
                     .and_then(|()| rename_to_missing(source, target));
                 match exclusive {
                     Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {}
                     result => return result,
+                }
+                if !links_unsupported(&link_error) && lacks_identity(source) {
+                    return Err(io::Error::new(link_error.kind(), link_error.to_string()));
                 }
                 match fs::symlink_metadata(target) {
                     Ok(_) => Err(io::Error::new(
@@ -638,42 +732,130 @@ fn move_by(
                     }
                     Err(error) => Err(error),
                 }
-            });
+            })
+            .map(|()| None);
         }
     }
-    super::drill::point("move-linked")?;
-    match retry_windows(|| fs::remove_file(source)) {
-        Err(error) if !is_missing(&error) && !keep_source_on_error => Err(error),
-        _ => Ok(()),
-    }
+    Ok(unlink_link_source(source, target, "move-linked")
+        .err()
+        .filter(|error| !is_missing(error)))
 }
 
 /// Moves `source` to `target` in one step of the volume that never replaces a file. Unlike
-/// `move_to_missing` it fails on a volume without such a step.
-pub fn create_from(source: &Path, target: &Path) -> io::Result<()> {
+/// `move_to_missing` it fails on a volume without such a step. Once the target
+/// exists, return the source name separately if its removal could not be proved.
+pub fn create_from(source: &Path, target: &Path) -> io::Result<Option<PathBuf>> {
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
     match linked {
-        // The new file is whole. The caller keeps a record of a staging name that stays.
-        Ok(()) => {
-            let _ = super::drill::point("create-linked")
-                .and_then(|()| retry_windows(|| fs::remove_file(source)));
-            Ok(())
-        }
+        Ok(()) => Ok(unlink_link_source(source, target, "create-linked")
+            .err()
+            .map(|_| source.to_owned())),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
         Err(_) => super::drill::point("move-exclusive-rename")
-            .and_then(|()| retry_windows(|| rename_to_missing(source, target))),
+            .and_then(|()| retry_windows(|| rename_to_missing(source, target)))
+            .map(|()| None),
     }
+}
+
+/// A recorded name that this volume refuses may still exist on the original drive.
+/// Only a regular file or a confirmed absence lets publication cleanup proceed.
+pub fn regular_file(path: &Path) -> io::Result<bool> {
+    assert_no_symlink(path)?;
+    match entry(path) {
+        Ok(entry) if entry.is_file() => Ok(true),
+        Ok(_) => Err(invalid("expected a regular file")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // A disconnected drive can answer NotFound for every name.
+            let parent = path.parent().ok_or_else(|| invalid("file has no parent"))?;
+            if !fs::metadata(parent)?.is_dir() {
+                return Err(invalid("expected a directory"));
+            }
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Both names came from a successful hard link. Pin that file across the
+/// unlink and its Windows retries, including when the old name is reused.
+fn unlink_link_source(source: &Path, target: &Path, point: &str) -> io::Result<()> {
+    use super::{replace, witness};
+    let linked = witness::path_fact(target)?.ok_or_else(replace::changed)?;
+    super::drill::point(point)?;
+    let still_linked = || {
+        if !regular_file(target)?
+            || witness::path_fact(target)?.as_ref() != Some(&linked)
+            || witness::path_fact(source)?.as_ref() != Some(&linked)
+        {
+            return Err(replace::changed());
+        }
+        if witness::file_id(&linked).is_none() && !compare_names(source, target, true)? {
+            return Err(replace::changed());
+        }
+        Ok(())
+    };
+    unlink(source, still_linked, "before-link-unlink")
+}
+
+/// Finish a previous keep only while both names still prove they are one file.
+/// Unlike a fresh link, this needs the ordinary proof on every unlink attempt.
+pub(super) fn finish_keep(source: &Path, kept: &Path) -> io::Result<()> {
+    unlink(
+        source,
+        || {
+            if is_proved_same_file(kept, source)? {
+                Ok(())
+            } else {
+                Err(super::replace::changed())
+            }
+        },
+        "before-link-unlink",
+    )
+}
+
+/// A directory can take the name even after the check. Never descend into it.
+pub fn remove_file(path: &Path) -> io::Result<()> {
+    unlink(path, || Ok(()), "before-file-unlink")
+}
+
+fn unlink(path: &Path, check: impl Fn() -> io::Result<()>, point: &str) -> io::Result<()> {
+    use super::{replace, witness};
+    if !regular_file(path)? {
+        return Ok(());
+    }
+    // Pin the version before retrying. A failed probe must not let a later occupant become the baseline.
+    let before = if cfg!(windows) {
+        witness::approval(path)?
+    } else {
+        None
+    };
+    let mut attempted = false;
+    retry_windows(|| {
+        if attempted {
+            if !regular_file(path)? {
+                return Ok(());
+            }
+            let prior = before.as_deref().ok_or_else(replace::changed)?;
+            let now = witness::approval(path)?.ok_or_else(replace::changed)?;
+            if witness::file_id(prior).is_none() || !witness::proves_unchanged(prior, &now) {
+                return Err(replace::changed());
+            }
+        }
+        attempted = true;
+        check()?;
+        super::drill::point(point)?;
+        super::reach::still_wanted()?;
+        match fs::remove_file(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !regular_file(path)? => Ok(()),
+            result => result,
+        }
+    })
 }
 
 /// Removes one of our own files or folders; a missing path is not an error.
 pub fn remove(path: &Path) -> io::Result<()> {
     let _write = super::gate::write()?;
-    remove_on_drive(path)
-}
-
-/// As `remove`, on a drive of the user, which may never answer.
-pub fn remove_on_drive(path: &Path) -> io::Result<()> {
     super::reach::still_wanted()?;
     let result = match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),

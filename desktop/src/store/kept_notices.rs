@@ -28,6 +28,12 @@ pub const FILE_NAME: &str = "kept-original-notices.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeptCause {
+    /// The drive never supplied a folder id. Report once and leave the folder alone.
+    UnknownFolder,
+    /// No evidence that this file is an earlier version of the document.
+    Unidentified,
+    /// The pending record itself will retry and report this on the next start.
+    Unavailable,
     OtherProgram,
     /// A Save replaced the file and then failed, or never finished.
     FailedSave,
@@ -47,6 +53,17 @@ pub struct KeptOriginal {
 
 impl KeptOriginal {
     pub fn new(original: &Path, kept: PathBuf, cause: KeptCause) -> Self {
+        let cause = if !matches!(cause, KeptCause::UnknownFolder | KeptCause::Unavailable)
+            && kept.file_name().is_some_and(|name| {
+                let name = name.to_string_lossy();
+                name.ends_with(".evb-replaced")
+                    || (cause == KeptCause::OtherProgram
+                        && super::replace::is_sibling_temp_name(&name))
+            }) {
+            KeptCause::Unidentified
+        } else {
+            cause
+        };
         Self {
             original: original.to_owned(),
             kept,
@@ -56,13 +73,15 @@ impl KeptOriginal {
 }
 
 /// The names in the keys of copies beside the plain one.
-const CAUSES: [(&str, KeptCause); 2] = [
+const CAUSES: [(&str, KeptCause); 3] = [
     ("other-program", KeptCause::OtherProgram),
+    ("unidentified", KeptCause::Unidentified),
     ("failed-save", KeptCause::FailedSave),
 ];
 /// The names in the keys that record the copy under the plain key.
-const RECORDS: [(&str, KeptCause); 2] = [
+const RECORDS: [(&str, KeptCause); 3] = [
     ("plain-other-program", KeptCause::OtherProgram),
+    ("plain-unidentified", KeptCause::Unidentified),
     ("plain-failed-save", KeptCause::FailedSave),
 ];
 
@@ -502,6 +521,12 @@ pub struct Noted(Option<String>);
 /// Writes a copy a save kept down at once, as `path` is spelled, and asks no drive. `remember` puts it in its
 /// right place.
 pub fn note(profile: &Path, notice: &KeptOriginal) -> io::Result<Noted> {
+    if matches!(
+        notice.cause,
+        KeptCause::Unavailable | KeptCause::UnknownFolder
+    ) {
+        return Ok(Noted(None));
+    }
     let absolute = std::path::absolute(&notice.original);
     let absolute = absolute.unwrap_or_else(|_| notice.original.clone());
     let kept = notice.kept.to_string_lossy().into_owned();
@@ -535,6 +560,12 @@ pub fn remember(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
 }
 
 fn remember_instead(profile: &Path, notice: &KeptOriginal, noted: Option<&str>) -> io::Result<()> {
+    if matches!(
+        notice.cause,
+        KeptCause::Unavailable | KeptCause::UnknownFolder
+    ) {
+        return Ok(());
+    }
     let wanted = Wanted::new(&notice.original);
     let kept = notice.kept.to_string_lossy().into_owned();
     change(profile, |notices| {
@@ -657,6 +688,12 @@ pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
 
 /// Forgets one kept copy once the user dismisses its notice.
 pub fn forget(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
+    if matches!(
+        notice.cause,
+        KeptCause::Unavailable | KeptCause::UnknownFolder
+    ) {
+        return Ok(());
+    }
     let wanted = Wanted::new(&notice.original);
     let kept = notice.kept.to_string_lossy();
     change(profile, |notices| {
@@ -670,8 +707,18 @@ pub fn forget(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
 /// Formats the localized kept-original notice with bidi isolation around the kept file path.
 pub fn format_notice(notice: &KeptOriginal, strings: &Strings) -> String {
     let display = format!("\u{2068}{}\u{2069}", notice.kept.display());
+    // A reservation can outlive a failed copy. Its name is also recognizable in older notice files.
+    let staged = notice
+        .kept
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(super::replace::is_sibling_temp_name);
     strings
         .text(match notice.cause {
+            KeptCause::Unidentified => "errors.file.unidentifiedSaveFile",
+            KeptCause::UnknownFolder => "errors.file.unknownSaveFolder",
+            KeptCause::Unavailable => "errors.file.saveLocationUnavailable",
+            _ if staged => "errors.file.saveFileLeftBehind",
             KeptCause::OtherProgram => "errors.file.recoveryKeptOriginal",
             KeptCause::FailedSave => "errors.file.failedSaveKeptOriginal",
             KeptCause::Earlier => "errors.file.earlierVersionKept",
@@ -686,6 +733,26 @@ mod stable_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_transient_folder_notice_never_replaces_a_recorded_copy() {
+        let dir = crate::store::testing::scratch("transient-notice");
+        let original = dir.join("Book.pdf");
+        let kept = dir.join("Book (original).pdf");
+        fs::write(&original, b"current").unwrap();
+        fs::write(&kept, b"previous").unwrap();
+        let copy = KeptOriginal::new(&original, kept.clone(), KeptCause::Unidentified);
+        let noted = note(&dir, &copy).unwrap();
+        remember_noted(&dir, &copy, &noted).unwrap();
+        for cause in [KeptCause::UnknownFolder, KeptCause::Unavailable] {
+            let notice = KeptOriginal::new(&original, kept.clone(), cause);
+            let noted = note(&dir, &notice).unwrap();
+            remember_noted(&dir, &notice, &noted).unwrap();
+            forget(&dir, &notice).unwrap();
+            assert_eq!(find(&dir, &original), std::slice::from_ref(&copy));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn remember_find_and_forget_round_trip_and_require_kept_file_on_disk() {

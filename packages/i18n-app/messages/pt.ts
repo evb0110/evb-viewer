@@ -2838,7 +2838,13 @@ export default {
                 'O PDF foi alterado noutro programa durante a gravação. A versão que estava no disco imediatamente antes da sua gravação foi conservada ao lado como {path}. As suas alterações continuam abertas aqui; use «Guardar Como» para as conservar.',
             recoveryKeptOriginalTitle: 'Foi conservada uma versão ao lado deste PDF',
             recoveryKeptOriginal:
-                'Outro programa alterou este PDF depois de o EVB Viewer começar a guardá-lo, durante a gravação ou mais tarde, por isso a versão de imediatamente antes dessa gravação foi conservada ao lado como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até o fechar.',
+                'Outro programa pode ter alterado ou bloqueado este PDF. A versão anterior foi conservada como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até o fechar.',
+            unidentifiedSaveFile: 'O EVB Viewer não sabe que ficheiro é este e deixou-o em {path}.',
+            unknownSaveFolder:
+                'A unidade não consegue identificar a pasta original {path}. O EVB Viewer não alterou os ficheiros. Verifique se a pasta contém ficheiros da gravação interrompida.',
+            saveLocationUnavailable:
+                'A localização original de {path} não está disponível. Volte a ligar a unidade ou a pasta partilhada para retomar a recuperação.',
+            saveFileLeftBehind: 'Ao guardar, ficou um ficheiro em {path}. Pode estar incompleto. Verifique-o antes de o eliminar.',
             failedSaveKeptOriginal:
                 'A gravação deste PDF falhou depois de o ficheiro já ter sido substituído, por isso a versão anterior a essa gravação foi conservada ao lado como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até o fechar.',
             earlierVersionKept:
@@ -2872,7 +2878,7 @@ export default {
                 'Guardado, exceto as alterações recuperadas que não foi possível ler. Foi mantida uma cópia completa em {path}.',
             savedLostRights:
                 'Guardado. Não foi possível manter os direitos de acesso deste ficheiro. Tem agora os direitos de acesso da respetiva pasta.',
-            savedOtherKept: 'Guardado. Entretanto, outro programa alterou o ficheiro; a respetiva versão foi conservada como {fileName}.',
+            savedOtherKept: 'Guardado. A versão anterior foi conservada como {fileName}.',
             savedUnacknowledged: 'Guardado. Não foi possível registar a gravação; será verificada novamente no próximo arranque.',
             savedUnadopted:
                 'A cópia foi guardada, mas não foi possível abri-la neste separador. O separador continua a utilizar o ficheiro original.',

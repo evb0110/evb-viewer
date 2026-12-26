@@ -627,7 +627,7 @@ pub fn atomic_replace(
         Ok(Replaced { lost_rights, stamp })
     };
     if matches!(target, Target::Missing) {
-        match fsio::move_to_new(temp, destination) {
+        match fsio::promote_to_new(temp, destination) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(changed()),
             result => result?,
         }
@@ -687,7 +687,7 @@ pub fn atomic_replace(
         fsync_path(backup);
         drill::point("s4-displaced")?;
         (_, lost_rights) = follow(backup, temp)?;
-        fsio::move_to_missing(temp, destination, false)?;
+        fsio::move_to_missing(temp, destination, true)?;
         return installed(lost_rights);
     }
     let in_place = drill::point("s4-in-place")
@@ -741,7 +741,7 @@ fn journaled_replace(
     if let Err(promotion) = promoted {
         match (inspect(&backup), inspect(destination)) {
             (PathState::Missing, PathState::File) => {
-                let _ = fsio::retry_windows(|| fs::remove_file(journal_path(destination)));
+                let _ = fsio::remove_file(&journal_path(destination));
             }
             (PathState::Unsafe, _) | (_, PathState::Unsafe) => {}
             _ => {
@@ -764,9 +764,9 @@ fn journaled_replace(
         )));
     }
     fsio::sync_parent(destination);
-    if fsio::remove_on_drive(&backup).is_ok() {
+    if fsio::remove_file(&backup).is_ok() {
         // Never a folder that took the name.
-        let _ = fsio::retry_windows(|| fs::remove_file(journal_path(destination)));
+        let _ = fsio::remove_file(&journal_path(destination));
     }
     Ok(())
 }

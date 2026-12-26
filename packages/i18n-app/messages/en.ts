@@ -2799,7 +2799,13 @@ export default {
                 'The PDF changed elsewhere while it was being saved. The version that was on disk just before your save was kept next to it as {path}. Your changes are still open here; use Save As to keep them.',
             recoveryKeptOriginalTitle: 'A version was kept beside this PDF',
             recoveryKeptOriginal:
-                'Another program changed this PDF after EVB Viewer began saving it, during the save or later, so the version from just before that save was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
+                'Another program may have changed or locked this PDF. The previous version was kept as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
+            unidentifiedSaveFile: 'EVB Viewer does not know what this file is and left it in place at {path}.',
+            unknownSaveFolder:
+                'The drive cannot identify the original folder {path}. EVB Viewer left its files untouched. Check the folder for files from the interrupted save.',
+            saveLocationUnavailable:
+                'The original save location for {path} is unavailable. Reconnect the drive or share to resume recovery.',
+            saveFileLeftBehind: 'A save left a file at {path}. It may be incomplete. Check it before deleting it.',
             failedSaveKeptOriginal:
                 'A save of this PDF failed after the file had already been replaced, so the version from before that save was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
             earlierVersionKept:
@@ -2831,7 +2837,7 @@ export default {
                 'Saved, except for recovered changes to bookmarks, page labels or the opening page. This PDF could not be read fully. These changes are kept and tried again on the next start.',
             savedWithoutLeftOut: 'Saved, except for recovered changes that could not be read. A full copy of them is kept in {path}.',
             savedLostRights: 'Saved. The access rights of this file could not be kept. It now has the access rights of its folder.',
-            savedOtherKept: 'Saved. Another program changed the file meanwhile; its version was kept as {fileName}.',
+            savedOtherKept: 'Saved. The previous version was kept as {fileName}.',
             savedUnacknowledged: 'Saved. Recording the save failed; it is checked again on the next start.',
             savedUnadopted: 'Saved the copy, but could not switch this tab to it. This tab still uses the original file.',
             validation: 'The document did not pass its validity check, so nothing was written.',

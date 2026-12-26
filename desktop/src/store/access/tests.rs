@@ -26,10 +26,11 @@ fn replace(destination: &Path, expected: &Expected) -> bool {
         expected,
         None,
         Journal {
-            reserve: &mut |_| Ok(()),
-            stage: &mut |_| Ok(()),
+            reserve: &mut |_, _| Ok(()),
+            stage: &mut |_, _| Ok(()),
         },
         &mut Vec::new(),
+        &mut Default::default(),
     );
     let Ok(publication::Outcome::Published {
         kept_original: None,
@@ -94,6 +95,56 @@ mod unix {
 
     fn set_mode(path: &Path, mode: u32) {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn new_save_as_has_the_revision_mode_before_promotion() {
+        use crate::store::drill::testing as hooks;
+        // The mask belongs to the process, so give each case its own test process.
+        let Ok(mask) = std::env::var("EVB_TEST_SAVE_MASK") else {
+            for mask in ["0022", "0077"] {
+                let status = std::process::Command::new("sh")
+                    .args(["-c", r#"umask "$EVB_TEST_SAVE_MASK" && exec "$@""#, "sh"])
+                    .arg(std::env::current_exe().unwrap())
+                    .arg("new_save_as_has_the_revision_mode_before_promotion")
+                    .env("EVB_TEST_SAVE_MASK", mask)
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "umask {mask}");
+            }
+            return;
+        };
+        for expected in [Expected::Missing, Expected::New, Expected::Any] {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("Copy.pdf");
+            let source = target.with_extension("source");
+            fs::write(&source, NEW).unwrap();
+            let normal = if mask == "0022" { 0o644 } else { 0o600 };
+            assert_eq!(mode(&source), normal);
+            let folder = dir.path().to_owned();
+            for (point, wanted) in [("s3-copied", 0o600), ("s4-checked", normal)] {
+                let folder = folder.clone();
+                hooks::on(point, move || {
+                    let staged = fs::read_dir(&folder)?
+                        .flatten()
+                        .map(|e| e.path())
+                        .find(|p| p.extension().is_some_and(|ext| ext == "tmp"))
+                        .unwrap();
+                    assert_eq!(mode(&staged), wanted);
+                    Ok(())
+                });
+            }
+            assert!(!replace(&target, &expected));
+            hooks::clear();
+            assert_eq!(mode(&target), normal);
+            fs::remove_file(&target).unwrap();
+            set_mode(&source, 0o644);
+            assert!(!replace(&target, &expected));
+            assert_eq!(mode(&target), 0o644);
+            set_mode(&target, 0o640);
+            assert!(!save(&target));
+            assert_eq!(mode(&target), 0o640);
+        }
     }
 
     /// A group of the reader that new files do not get by themselves; none on some machines.

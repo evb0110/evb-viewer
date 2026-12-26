@@ -2843,7 +2843,14 @@ export default {
                 'De PDF is elders gewijzigd tijdens het opslaan. De versie die vlak voor uw opslag op schijf stond, is ernaast bewaard als {path}. Uw wijzigingen zijn hier nog open; gebruik ‘Opslaan als’ om ze te bewaren.',
             recoveryKeptOriginalTitle: 'Er is een versie naast deze PDF bewaard',
             recoveryKeptOriginal:
-                'Een ander programma heeft deze PDF gewijzigd nadat EVB Viewer hem begon op te slaan, tijdens het opslaan of later, daarom is de versie van vlak voor het opslaan ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze PDF juist, verwijder dan {path}. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
+                'Een ander programma heeft deze PDF mogelijk gewijzigd of vergrendeld. De vorige versie is bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze PDF juist, verwijder dan {path}. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
+            unidentifiedSaveFile: 'EVB Viewer weet niet wat dit voor bestand is en heeft het laten staan op {path}.',
+            unknownSaveFolder:
+                'Het station kan de oorspronkelijke map {path} niet identificeren. EVB Viewer heeft de bestanden ongemoeid gelaten. Controleer de map op bestanden van de onderbroken opslag.',
+            saveLocationUnavailable:
+                'De oorspronkelijke opslaglocatie van {path} is niet beschikbaar. Maak opnieuw verbinding met het station of de gedeelde map om het herstel te hervatten.',
+            saveFileLeftBehind:
+                'Bij het opslaan is een bestand achtergebleven op {path}. Het is mogelijk onvolledig. Controleer het voordat u het verwijdert.',
             failedSaveKeptOriginal:
                 'Het opslaan van deze PDF is mislukt nadat het bestand al was vervangen, daarom is de versie van voor het opslaan ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze PDF juist, verwijder dan {path}. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
             earlierVersionKept:
@@ -2877,7 +2884,7 @@ export default {
                 'Opgeslagen, behalve herstelde wijzigingen die niet konden worden gelezen. Een volledige kopie is bewaard in {path}.',
             savedLostRights:
                 'Opgeslagen. De toegangsrechten van dit bestand konden niet worden behouden. Het heeft nu de toegangsrechten van de map.',
-            savedOtherKept: 'Opgeslagen. Een ander programma heeft het bestand intussen gewijzigd. Die versie is bewaard als {fileName}.',
+            savedOtherKept: 'Opgeslagen. De vorige versie is bewaard als {fileName}.',
             savedUnacknowledged:
                 'Opgeslagen. Het opslaan kon niet worden geregistreerd. Bij de volgende start wordt dit opnieuw gecontroleerd.',
             savedUnadopted:

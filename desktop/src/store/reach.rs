@@ -593,7 +593,7 @@ pub(crate) mod drills {
         );
     }
 
-    pub(super) fn wait(file: &Path) {
+    pub(crate) fn wait(file: &Path) {
         wait_for(Step::Look, file);
     }
 

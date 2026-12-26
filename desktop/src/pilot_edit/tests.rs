@@ -933,14 +933,31 @@ fn named(files: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
+/// Fails Save right after the new bytes take the destination name and blocks moving the displaced
+/// original aside during that failed Save, leaving Discard or the next start to settle it.
+fn fail_after_install_keeping_displaced_hidden() {
+    use crate::store::drill::{Forced, testing};
+    testing::on("s4-replaced", || {
+        for point in [
+            "move-write-through",
+            "move-hard-link",
+            "move-exclusive-rename",
+            "move-plain-rename",
+        ] {
+            testing::on(point, || Err(std::io::Error::other(Forced)));
+        }
+        Err(std::io::Error::other(Forced))
+    });
+}
+
 /// Discard removes the only record of where a failed Save moved the original, so the original must be visible
 /// by then: under its own name, or beside a new file that had already taken that name.
 #[test]
 fn discard_after_a_failed_save_never_loses_the_original() {
     use crate::store::drill::{Forced, testing};
     let edited = [ORIGINAL, DELTA].concat();
-    for (points, installed) in [
-        (&["s4-exchange", "s4-displaced"][..], false),
+    for (points, block_keep, installed) in [
+        (&["s4-exchange", "s4-displaced"][..], false, false),
         (
             &[
                 "s4-exchange",
@@ -950,10 +967,11 @@ fn discard_after_a_failed_save_never_loses_the_original() {
                 "move-plain-rename",
             ],
             false,
+            false,
         ),
-        (&["s4-exchanged"], false),
-        (&["s4-exchange", "move-write-through", "move-linked"], true),
-        (&["s4-replaced"], true),
+        (&["s4-exchanged"], false, false),
+        (&["s4-replaced"], true, true),
+        (&["s4-replaced"], false, true),
     ] {
         if cfg!(windows) && points == ["s4-exchanged"] {
             continue;
@@ -963,8 +981,12 @@ fn discard_after_a_failed_save_never_loses_the_original() {
                 if taken {
                     std::fs::write(root.join("source (original).pdf"), b"older copy").unwrap();
                 }
-                for point in points {
-                    testing::on(point, || Err(std::io::Error::other(Forced)));
+                if block_keep {
+                    fail_after_install_keeping_displaced_hidden();
+                } else {
+                    for point in points {
+                        testing::on(point, || Err(std::io::Error::other(Forced)));
+                    }
                 }
             });
             let expected = match (installed, taken) {
@@ -982,7 +1004,10 @@ fn discard_after_a_failed_save_never_loses_the_original() {
                     ("source.pdf", &edited),
                 ]),
             };
-            assert_eq!(discarded, expected, "{points:?}, taken: {taken}");
+            assert_eq!(
+                discarded, expected,
+                "{points:?}, block_keep: {block_keep}, taken: {taken}"
+            );
         }
     }
 }
@@ -4102,13 +4127,14 @@ fn closing_after_an_unsettled_save_leaves_the_drive_to_the_next_start() {
     for discarded in [true, false] {
         let root = tempfile::tempdir().unwrap();
         let mut edits = with_file_entry(root.path());
-        // In the first case the new bytes took the name, in the other one they did not.
-        let points: &[&str] = match discarded {
-            true => &["s4-exchange", "move-write-through", "move-linked"],
-            false => &["s4-exchange", "s4-displaced"],
-        };
-        for point in points {
-            testing::on(point, || Err(std::io::Error::other(Forced)));
+        // In the first case the new bytes took the name (and the displaced original stayed
+        // hidden until the next start), in the other one they did not.
+        if discarded {
+            fail_after_install_keeping_displaced_hidden();
+        } else {
+            for point in ["s4-exchange", "s4-displaced"] {
+                testing::on(point, || Err(std::io::Error::other(Forced)));
+            }
         }
         let failed = edits.save(None, "", &[]);
         testing::clear();
@@ -4183,18 +4209,20 @@ fn undo_after_an_interrupted_save_loses_no_version() {
     use crate::history::ledger::Direction;
     use crate::store::drill::{Forced, testing};
     let changed = [ORIGINAL, b"% searchable\n"].concat();
-    for (points, installed) in [
-        (&["s4-exchange", "s4-displaced"][..], false),
-        (&["s4-exchanged"], false),
-        (&["s4-exchange", "move-write-through", "move-linked"], true),
-        (&["s4-replaced"], true),
+    for (points, block_keep, installed) in [
+        (&["s4-exchange", "s4-displaced"][..], false, false),
+        (&["s4-exchanged"], false, false),
+        (&["s4-replaced"], true, true),
+        (&["s4-replaced"], false, true),
     ] {
         if cfg!(windows) && points == ["s4-exchanged"] {
             continue;
         }
         for shared in [true, false] {
             for discard in [true, false] {
-                let case = format!("{points:?}, shared: {shared}, discard: {discard}");
+                let case = format!(
+                    "{points:?}, block_keep: {block_keep}, shared: {shared}, discard: {discard}"
+                );
                 let root = tempfile::tempdir().unwrap();
                 store::fsio::NO_CLONE.set(!shared);
                 let mut edits = with_file_entry(root.path());
@@ -4207,8 +4235,12 @@ fn undo_after_an_interrupted_save_loses_no_version() {
                         .map(|name| (name.clone(), std::fs::read(root.path().join(name)).unwrap()))
                         .collect::<Vec<_>>()
                 };
-                for point in points {
-                    testing::on(point, || Err(std::io::Error::other(Forced)));
+                if block_keep {
+                    fail_after_install_keeping_displaced_hidden();
+                } else {
+                    for point in points {
+                        testing::on(point, || Err(std::io::Error::other(Forced)));
+                    }
                 }
                 let failed = edits.save(None, "", &[]);
                 testing::clear();
@@ -4222,7 +4254,7 @@ fn undo_after_an_interrupted_save_loses_no_version() {
                 }
                 if discard {
                     let told = edits.retire(true).unwrap();
-                    if points.contains(&"move-linked") {
+                    if block_keep {
                         let kept = root.path().join("source (original).pdf");
                         assert_eq!(told.len(), 1, "{case}");
                         assert_eq!(

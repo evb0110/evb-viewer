@@ -2833,7 +2833,13 @@ export default {
                 'El PDF cambió en otro programa mientras se guardaba. La versión que estaba en el disco justo antes de guardar se conservó junto a él como {path}. Tus cambios siguen abiertos aquí; usa «Guardar como» para conservarlos.',
             recoveryKeptOriginalTitle: 'Se conservó una versión junto a este PDF',
             recoveryKeptOriginal:
-                'Otro programa modificó este PDF después de que EVB Viewer empezara a guardarlo, durante el guardado o más tarde, así que la versión de justo antes de ese guardado se conservó junto a él como {path}. Compara los dos archivos y quédate con el que quieras: si este PDF es el correcto, elimina {path}. Este aviso vuelve cada vez que abres este PDF hasta que lo cierres.',
+                'Puede que otro programa haya modificado o bloqueado este PDF. La versión anterior se conservó como {path}. Compara los dos archivos y quédate con el que quieras: si este PDF es el correcto, elimina {path}. Este aviso vuelve cada vez que abres este PDF hasta que lo cierres.',
+            unidentifiedSaveFile: 'EVB Viewer no sabe qué es este archivo y lo ha dejado en {path}.',
+            unknownSaveFolder:
+                'La unidad no puede identificar la carpeta original {path}. EVB Viewer no ha tocado sus archivos. Comprueba si hay archivos del guardado interrumpido en esa carpeta.',
+            saveLocationUnavailable:
+                'La ubicación original de {path} no está disponible. Vuelve a conectar la unidad o el recurso compartido para continuar la recuperación.',
+            saveFileLeftBehind: 'Al guardar quedó un archivo en {path}. Puede estar incompleto. Revísalo antes de eliminarlo.',
             failedSaveKeptOriginal:
                 'No se pudo completar el guardado de este PDF después de que el archivo ya se hubiera reemplazado, así que la versión anterior a ese guardado se conservó junto a él como {path}. Compara los dos archivos y quédate con el que quieras: si este PDF es el correcto, elimina {path}. Este aviso vuelve cada vez que abres este PDF hasta que lo cierres.',
             earlierVersionKept:
@@ -2867,7 +2873,7 @@ export default {
                 'Guardado, salvo los cambios recuperados que no se pudieron leer. Se conserva una copia completa en {path}.',
             savedLostRights:
                 'Guardado. No se pudieron conservar los derechos de acceso de este archivo. Ahora tiene los derechos de acceso de su carpeta.',
-            savedOtherKept: 'Guardado. Otro programa modificó el archivo mientras tanto; su versión se conservó como {fileName}.',
+            savedOtherKept: 'Guardado. La versión anterior se conservó como {fileName}.',
             savedUnacknowledged: 'Guardado. No se pudo registrar el guardado; se volverá a comprobar en el próximo inicio.',
             savedUnadopted: 'Se guardó la copia, pero no se pudo abrir en esta pestaña. La pestaña sigue usando el archivo original.',
             validation: 'El documento no superó la comprobación de validez, así que no se escribió nada.',

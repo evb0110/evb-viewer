@@ -4202,13 +4202,15 @@ fn publish(
             ..
         }) => {
             slot.replaced.store(false, Ordering::Relaxed);
-            if let (Some(dest), Some(kept)) = (&target_destination, &kept_original) {
-                kept_originals.push(KeptOriginal::new(
-                    dest,
-                    kept.clone(),
-                    KeptCause::OtherProgram,
-                ));
-            }
+            let kept_original = kept_original.filter(|kept| {
+                let Some(dest) = &target_destination else {
+                    return true;
+                };
+                let notice = KeptOriginal::new(dest, kept.clone(), KeptCause::OtherProgram);
+                let identified = notice.cause != KeptCause::Unidentified;
+                kept_originals.push(notice);
+                identified
+            });
             (
                 Outcome::Published(
                     bindings,

@@ -255,6 +255,8 @@ pub struct DocumentDirectory {
     protected: Option<Protected>,
     /// Pairs of `(destination, kept_path)` produced when settling interrupted publishes (ED-24).
     kept_originals: Vec<KeptOriginal>,
+    /// Backups that blocked Save, even after their notices were read.
+    blocked_backups: BTreeMap<PathBuf, publication::BlockedBackup>,
     /// What the last Save left written of the work done meanwhile, until drafts replace it.
     meanwhile: Option<Meanwhile>,
     opening: Option<OpeningDrafts>,
@@ -303,6 +305,7 @@ impl DocumentDirectory {
             retained: BTreeSet::new(),
             leases: Leases::default(),
             kept_originals: Vec::new(),
+            blocked_backups: BTreeMap::new(),
             meanwhile: None,
             opening: None,
             running: None,
@@ -1926,6 +1929,7 @@ impl DocumentDirectory {
         let source_path = self.dir.join(&current.file);
         let destination_text = destination.to_string_lossy().into_owned();
         let mut kept_originals = Vec::new();
+        let mut blocked = std::mem::take(&mut self.blocked_backups);
         let published = {
             let this = RefCell::new(&mut *self);
             let record = |next: PendingPublish, revision: Revision| -> Result<(), StoreError> {
@@ -1961,19 +1965,22 @@ impl DocumentDirectory {
                 &expected,
                 original.as_ref(),
                 publication::Journal {
-                    reserve: &mut |temp| {
+                    reserve: &mut |temp, reserved| {
                         record(
                             PendingPublish {
                                 destination: destination_text.clone(),
                                 temp: Some(temp.to_string_lossy().into_owned()),
+                                extra: reserved,
                                 baseline: expected.version().map(str::to_owned),
                                 ..PendingPublish::default()
                             },
                             current.clone(),
                         )
                     },
-                    stage: &mut |staged| {
-                        let own = progress.borrow().own.clone().unwrap_or_default();
+                    stage: &mut |staged, content| {
+                        let mut own = progress.borrow().own.clone().unwrap_or_default();
+                        own.extra
+                            .insert(publication::CONTENT.into(), Value::from(content));
                         record(
                             PendingPublish {
                                 destination: destination_text.clone(),
@@ -1990,26 +1997,37 @@ impl DocumentDirectory {
                     },
                 },
                 &mut kept_originals,
+                &mut blocked,
             )
         };
-        self.kept_originals.extend(
-            kept_originals
-                .into_iter()
-                .map(|kept| KeptOriginal::new(&destination, kept, KeptCause::FailedSave)),
-        );
+        self.blocked_backups = blocked;
+        for kept in kept_originals {
+            let notice = KeptOriginal::new(&destination, kept, KeptCause::FailedSave);
+            if !self.kept_originals.contains(&notice) {
+                self.kept_originals.push(notice);
+            }
+        }
         let Progress {
             own,
             attempted,
             staged,
         } = progress.into_inner();
         // The staging name is hidden, and only this record can find what is left there.
+        let folder_changed = matches!(&published, Err(StoreError::Io(error)) if error.kind() == io::ErrorKind::NotConnected);
         let left_staged = own.clone().filter(|own| {
-            own.temp.as_deref().is_some_and(|temp| {
-                !fs::symlink_metadata(temp).is_err_and(|error| fsio::is_missing(&error))
-            })
+            folder_changed
+                || own
+                    .temp
+                    .as_deref()
+                    .is_some_and(publication::staging_may_remain)
+                || destination
+                    .parent()
+                    .is_none_or(|folder| publication::check_folder(own, folder).is_err())
         });
         let published = match published {
             Ok(published) => published,
+            // The notice names the occupied backup. Offer a different destination.
+            Err(StoreError::NameTaken) if !staged => return Ok(SaveResult::NeedsSaveAs),
             Err(error) => {
                 if !staged {
                     // A publish that failed before staging its bytes left the destination as it was.
@@ -2484,15 +2502,36 @@ impl DocumentDirectory {
                     (Some(_), true) => Some(&mut expected),
                     _ => None,
                 };
-            let settled = publication::settle(record, expected).ok()?;
             let destination = Path::new(&record.destination);
+            if publication::unknown_folder(record) {
+                let folder = destination.parent().unwrap_or(destination);
+                let notice =
+                    KeptOriginal::new(destination, folder.to_owned(), KeptCause::UnknownFolder);
+                if !kept_originals.contains(&notice) {
+                    kept_originals.push(notice);
+                }
+                return Some(None);
+            }
+            let settled = match publication::settle(record, expected) {
+                Ok(settled) => settled,
+                Err(error) => {
+                    if error.kind() == io::ErrorKind::NotConnected {
+                        kept_originals.push(KeptOriginal::new(
+                            destination,
+                            destination.to_owned(),
+                            KeptCause::Unavailable,
+                        ));
+                    }
+                    return None;
+                }
+            };
             kept_originals.extend(
                 settled
                     .kept_originals
                     .into_iter()
                     .map(|kept| KeptOriginal::new(destination, kept, KeptCause::FailedSave)),
             );
-            Some(settled.witness)
+            settled.durable.then_some(settled.witness)
         };
         let mut left = Vec::new();
         for record in &unsettled {

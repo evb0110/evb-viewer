@@ -2838,7 +2838,14 @@ export default {
                 'Il PDF è stato modificato altrove durante il salvataggio. La versione presente sul disco subito prima del tuo salvataggio è stata conservata accanto come {path}. Le modifiche sono ancora aperte qui; usa «Salva con nome» per conservarle.',
             recoveryKeptOriginalTitle: 'È stata conservata una versione accanto a questo PDF',
             recoveryKeptOriginal:
-                'Un altro programma ha modificato questo PDF dopo che EVB Viewer aveva iniziato a salvarlo, durante il salvataggio o in seguito, quindi la versione di subito prima del salvataggio è stata conservata accanto come {path}. Confronta i due file e tieni quello che ti serve: se questo PDF è corretto, elimina {path}. Questo avviso ricompare a ogni apertura di questo PDF finché non lo chiudi.',
+                'Un altro programma potrebbe aver modificato o bloccato questo PDF. La versione precedente è stata conservata come {path}. Confronta i due file e tieni quello che ti serve: se questo PDF è corretto, elimina {path}. Questo avviso ricompare a ogni apertura di questo PDF finché non lo chiudi.',
+            unidentifiedSaveFile: 'EVB Viewer non sa di che file si tratti e lo ha lasciato in {path}.',
+            unknownSaveFolder:
+                'L’unità non può identificare la cartella originale {path}. EVB Viewer non ha modificato i file. Controlla se nella cartella ci sono file del salvataggio interrotto.',
+            saveLocationUnavailable:
+                'La posizione originale di {path} non è disponibile. Ricollega l’unità o la cartella condivisa per continuare il recupero.',
+            saveFileLeftBehind:
+                'Dopo il salvataggio è rimasto un file in {path}. Potrebbe essere incompleto. Controllalo prima di eliminarlo.',
             failedSaveKeptOriginal:
                 'Il salvataggio di questo PDF non è riuscito dopo che il file era già stato sostituito, quindi la versione precedente al salvataggio è stata conservata accanto come {path}. Confronta i due file e tieni quello che ti serve: se questo PDF è corretto, elimina {path}. Questo avviso ricompare a ogni apertura di questo PDF finché non lo chiudi.',
             earlierVersionKept:
@@ -2872,8 +2879,7 @@ export default {
                 'Salvato, tranne le modifiche recuperate che non è stato possibile leggere. Una copia completa è conservata in {path}.',
             savedLostRights:
                 'Salvato. Non è stato possibile conservare i diritti di accesso di questo file. Ora ha i diritti di accesso della sua cartella.',
-            savedOtherKept:
-                'Salvato. Un altro programma ha modificato il file nel frattempo. La sua versione è stata conservata come {fileName}.',
+            savedOtherKept: 'Salvato. La versione precedente è stata conservata come {fileName}.',
             savedUnacknowledged: 'Salvato. Non è stato possibile registrare il salvataggio. Verrà verificato nuovamente al prossimo avvio.',
             savedUnadopted:
                 'La copia è stata salvata, ma non è stato possibile passare alla copia in questa scheda. La scheda continua a usare il file originale.',
