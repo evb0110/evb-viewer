@@ -43,8 +43,12 @@ impl PdfCopy {
         if !chosen {
             path.as_mut_os_string().push(".pdf");
         }
-        let destination = Destination::select(&path, inputs, store)
-            .map_err(|error| Error::new("destination", Failure::from(error).notice(strings)))?;
+        let destination = Destination::select(&path, inputs, store).map_err(|error| {
+            Error::new(
+                "destination",
+                super::OutputNotice::selection_failure(&path, error, strings).line,
+            )
+        })?;
         // Appending a suffix cannot grant permission to overwrite the resulting name.
         if !chosen && destination.existed() {
             return Err(Error::new(

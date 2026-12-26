@@ -17,7 +17,10 @@ use crate::{
         theme::Theme,
     },
     store::witness::{self, file_witness, is_approved},
-    workspace::{close::Job, document::FailedSave},
+    workspace::{
+        close::Job,
+        document::{FailedSave, SaveFailure, SaveKind},
+    },
 };
 use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
 use label::Label;
@@ -271,8 +274,8 @@ pub(super) struct Editor {
     busy: Option<BusyKind>,
     notice: Option<NoticeText>,
     notice_warning: bool,
-    /// The failed Save that `notice` tells of, with its number (`SharedDocument::save_refused`).
-    failed: Option<(FailedSave, u64)>,
+    /// The failed Save that `notice` tells of.
+    failed: Option<SaveFailure>,
     /// The last Save from this view left out recovered metadata. Its notice stands beside `notice`,
     /// which tells how that Save went otherwise.
     pub(super) recovered_left: bool,
@@ -421,7 +424,7 @@ impl Editor {
 
     /// Whether the notice tells of a copy that could not be made.
     pub(super) fn is_copy_refused(&self) -> bool {
-        matches!(self.failed, Some((FailedSave::NewCopy(_), _)))
+        (self.failed).is_some_and(|failed| failed.kind == SaveKind::NewCopy)
     }
 
     /// A tool is dragging out a stroke, a figure or a text box.
@@ -1794,7 +1797,9 @@ impl Viewer {
             let shared = shared.read(cx);
             let edits = shared.edits.as_ref();
             (
-                shared.failed_save == Some(FailedSave::Repair),
+                shared
+                    .failed_save
+                    .is_some_and(|failure| failure.kind == SaveKind::Repair),
                 edits.is_some_and(PilotEdit::unplaced),
             )
         });
@@ -1811,25 +1816,27 @@ impl Viewer {
 
     #[cfg(test)]
     fn save_refused(&mut self, error: Error, cx: &mut Context<Self>) {
-        self.save_refused_intent(error, FailedSave::Save, cx);
+        self.save_refused_intent(error, SaveKind::Save, cx);
     }
 
-    fn save_refused_intent(&mut self, error: Error, intent: FailedSave, cx: &mut Context<Self>) {
+    fn save_refused_intent(&mut self, error: Error, intent: SaveKind, cx: &mut Context<Self>) {
         self.settle_close(false, cx);
         self.record(json!({"event":"save-refused","code":error.code}));
         let mut failed = None;
         if !matches!(error.code.as_str(), "unprotected" | "busy" | "unchanged")
             && let Some(shared) = self.shared().cloned()
         {
-            let number = shared.update(cx, |shared, cx| {
+            let owner = self.document.as_ref().map(|doc| (cx.entity_id(), doc.id));
+            shared.update(cx, |shared, cx| {
+                failed = Some(SaveFailure::new(intent, owner, cx));
+                shared.failed_save = failed;
                 cx.notify();
-                shared.save_refused(intent.clone())
             });
-            failed = Some((intent, number));
         }
         let detail = format!("[{}] {}", error.code, error.message);
         crate::app_log::error(&format!("save refused: {detail}"));
         let key = match error.code.as_str() {
+            "online-only" => "errors.file.onlineOnly",
             "file-read-only" => "errors.save.fileReadOnly",
             "permission-denied" => "errors.save.permissionDenied",
             "file-busy" => "errors.save.fileBusy",
@@ -1878,14 +1885,12 @@ impl Viewer {
     /// the document's own file, and only while no view has saved or been refused since.
     pub(super) fn save_again(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let target = self.document.as_ref().map(|doc| doc.id);
-        let command = match self.editor.failed.clone() {
-            Some((FailedSave::NewCopy(_), _)) => return self.save_new_copy(cx),
-            Some((FailedSave::SaveAs { .. }, _)) => Command::SaveAs,
-            Some((FailedSave::Save | FailedSave::Repair, number))
-                if (self.shared()).is_some_and(|it| it.read(cx).is_last_failure(number)) =>
-            {
-                Command::Save
-            }
+        let failed = self.editor.failed;
+        let is_last = (self.shared()).is_some_and(|it| it.read(cx).failed_save == failed);
+        let command = match failed.map(|failed| failed.kind) {
+            Some(SaveKind::NewCopy) => return self.save_new_copy(cx),
+            Some(SaveKind::SaveAs) => Command::SaveAs,
+            Some(SaveKind::Save | SaveKind::Repair) if is_last => Command::Save,
             _ => {
                 self.editor.feedback_key("");
                 return cx.notify();
@@ -1902,6 +1907,18 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         self.pick_save_as(None, receipt, cx);
+    }
+
+    fn save_as_choice_failed(
+        &mut self,
+        error: Error,
+        receipt: Option<SaveReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(receipt) = receipt {
+            receipt.finish(Err(error.to_string()));
+        }
+        self.save_refused_intent(error, SaveKind::SaveAs, cx);
     }
 
     /// `changed`: a file that was no longer the approved one. If the reader picks it again, its content is the
@@ -1940,6 +1957,9 @@ impl Viewer {
                         } else {
                             witness::choice(&path)
                         };
+                        // Asks the drive once more, so not on the window thread.
+                        let version =
+                            version.map_err(|error| classify_save_as_choice_error(&path, error));
                         (path, version)
                     })
                     .await,
@@ -1962,12 +1982,7 @@ impl Viewer {
                             receipt.take(),
                             cx,
                         ),
-                        Err(error) => {
-                            if let Some(receipt) = receipt.take() {
-                                receipt.finish(Err(error.to_string()));
-                            }
-                            viewer.save_refused_intent(error.into(), FailedSave::Save, cx)
-                        }
+                        Err(error) => viewer.save_as_choice_failed(error, receipt.take(), cx),
                     },
                     Ok(None) => {
                         if let Some(receipt) = receipt.take() {
@@ -1977,12 +1992,7 @@ impl Viewer {
                         viewer.editor.feedback_key("");
                         viewer.record(json!({"event":"save-cancelled"}));
                     }
-                    Err(error) => {
-                        if let Some(receipt) = receipt.take() {
-                            receipt.finish(Err(error.to_string()));
-                        }
-                        viewer.save_refused_intent(error, FailedSave::Save, cx);
-                    }
+                    Err(error) => viewer.save_as_choice_failed(error, receipt.take(), cx),
                 }
                 cx.notify();
             });
@@ -2045,7 +2055,7 @@ impl Viewer {
             // The refusal stays, with its way out.
             Ok(None) => {}
             // Still a copy: Retry asks for its folder again and never writes the document's own file.
-            Err(error) => self.save_refused_intent(error, FailedSave::NewCopy(name.into()), cx),
+            Err(error) => self.save_refused_intent(error, SaveKind::NewCopy, cx),
         }
     }
 
@@ -2128,7 +2138,7 @@ impl Viewer {
                 if let Some(receipt) = receipt.take() {
                     receipt.finish(Err(error.to_string()));
                 }
-                self.save_refused_intent(error, intent, cx);
+                self.save_refused_intent(error, intent.kind(), cx);
                 cx.notify();
                 return;
             }
@@ -2248,7 +2258,7 @@ impl Viewer {
                             && let FailedSave::SaveAs { path, .. } = &intent =>
                     {
                         let changed = path.clone();
-                        viewer.save_refused_intent(error, FailedSave::Save, cx);
+                        viewer.save_refused_intent(error, intent.kind(), cx);
                         viewer.pick_save_as(Some(changed), receipt.take(), cx);
                     }
                     Err(error) if error.code == "save-as" && !save_as => {
@@ -2263,7 +2273,7 @@ impl Viewer {
                         if let Some(receipt) = receipt.take() {
                             receipt.finish(Err(error.to_string()));
                         }
-                        viewer.save_refused_intent(error, intent, cx);
+                        viewer.save_refused_intent(error, intent.kind(), cx);
                     }
                 }
                 cx.notify();
@@ -2272,4 +2282,17 @@ impl Viewer {
         .detach();
         cx.notify();
     }
+}
+
+fn classify_save_as_choice_error(path: &Path, error: std::io::Error) -> Error {
+    let code = match crate::pilot_edit::write_error_code(&error) {
+        "publication" | "drive-silent"
+            if crate::application::online::is_online_only_failure(path, &error) =>
+        {
+            "online-only"
+        }
+        "publication" => "io",
+        code => code,
+    };
+    Error::new(code, error)
 }

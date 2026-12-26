@@ -2590,6 +2590,11 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull: 'Il disco in cui EVB Viewer salva i propri dati è pieno. Libera spazio e riprova.',
+            full: 'Spazio su disco o quota insufficiente per completare questa operazione. Libera spazio e riprova.',
+            temporaryFull: 'Il disco per i file temporanei è pieno. Libera spazio e riprova.',
+        },
         capture: {
             smallerPixels: 'Seleziona un’area più piccola (al massimo {limit} pixel per lato).',
             smallerFile: 'Seleziona un’area più piccola (al massimo {limit} MiB in formato PNG).',
@@ -2638,6 +2643,8 @@ export default {
                 other: 'Hai selezionato {count} file, superando il limite di {limit}. Nessun file è stato aperto.',
             }),
             openNotFound: 'Impossibile aprire «{name}». Il file potrebbe essere stato spostato o eliminato.',
+            onlineOnly: 'Questo file è archiviato solo online e non è stato possibile scaricarlo. Controlla la connessione e riprova.',
+            partDownloadFailed: 'Non è stato possibile scaricare una parte di questo documento. Controlla la connessione e riprova.',
             passwordPromptTitle: 'Password richiesta',
             passwordPromptDescription: 'Inserisci la password di «{name}» per aprire questo PDF.',
             passwordPromptLabel: 'Password',

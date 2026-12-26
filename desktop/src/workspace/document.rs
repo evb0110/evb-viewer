@@ -46,8 +46,36 @@ mod scan;
 /// one is read after its first edit.
 const CONTENT_AT_OPEN_BYTES: u64 = 64 << 20;
 
-/// What a save command writes, kept when it failed. The next Save repeats only a failed repair: after a failed
-/// Save As the document still belongs to its own file.
+/// A failure remembers the command, never a destination or a replacement approval.
+/// Save As can fail before the picker even returns a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveKind {
+    Save,
+    SaveAs,
+    /// Save a copy, under a name that the app makes up.
+    NewCopy,
+    Repair,
+}
+
+/// Two refusals of the same command still belong to different attempts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SaveFailure {
+    pub kind: SaveKind,
+    pub owner: Option<(gpui::EntityId, u64)>,
+    attempt: u64,
+}
+
+impl SaveFailure {
+    pub fn new(kind: SaveKind, owner: Option<(gpui::EntityId, u64)>, cx: &mut App) -> Self {
+        Self {
+            kind,
+            owner,
+            attempt: session::next_key(cx),
+        }
+    }
+}
+
+/// The target and approval belong only to the publication currently being requested.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FailedSave {
     Save,
@@ -67,6 +95,15 @@ impl FailedSave {
         match self {
             Self::SaveAs { path, .. } | Self::NewCopy(path) => Some(path),
             Self::Save | Self::Repair => None,
+        }
+    }
+
+    pub fn kind(&self) -> SaveKind {
+        match self {
+            Self::Save => SaveKind::Save,
+            Self::SaveAs { .. } => SaveKind::SaveAs,
+            Self::NewCopy(_) => SaveKind::NewCopy,
+            Self::Repair => SaveKind::Repair,
         }
     }
 }
@@ -93,15 +130,14 @@ pub struct SharedDocument {
     version: Option<String>,
     pub saving: bool,
     saving_since: std::time::Instant,
-    saving_intent: Option<FailedSave>,
+    saving_intent: Option<SaveKind>,
     /// Where edits and notes go meanwhile.
     during_save: Option<DuringSave>,
     /// The last Save could not write recovered metadata that waits for a read of the PDF, and the reader
     /// was told so.
     saved_without_waiting: bool,
     /// Set while the most recent save attempt on this document failed (C5).
-    pub failed_save: Option<FailedSave>,
-    failures: u64,
+    pub failed_save: Option<SaveFailure>,
     pub requires_save_as: bool,
     /// The document is a repaired copy that may lack pages of its damaged file.
     pub pages_missing: bool,
@@ -279,7 +315,6 @@ impl SharedDocument {
             during_save: None,
             saved_without_waiting: false,
             failed_save: None,
-            failures: 0,
             views: 0,
             scan_views: Vec::new(),
             notes: NoteDrafts::new(),
@@ -333,18 +368,6 @@ impl SharedDocument {
     pub fn age_save_for_test(&mut self) {
         let long_ago = std::time::Duration::from_secs(11);
         self.saving_since = self.saving_since.checked_sub(long_ago).unwrap();
-    }
-
-    /// Keeps what failed for the next Save. The answer tells this failure from every other one of the document.
-    pub fn save_refused(&mut self, intent: FailedSave) -> u64 {
-        self.failed_save = Some(intent);
-        self.failures += 1;
-        self.failures
-    }
-
-    /// Whether nothing was saved or refused since the failure `number`, in any view.
-    pub fn is_last_failure(&self, number: u64) -> bool {
-        self.failed_save.is_some() && self.failures == number
     }
 
     pub fn save_failed(&self) -> bool {
@@ -1401,7 +1424,7 @@ impl SharedDocument {
         self.saving = ticket.is_ok();
         if self.saving {
             self.saving_since = std::time::Instant::now();
-            self.saving_intent = Some(intent);
+            self.saving_intent = Some(intent.kind());
             self.failed_save = None;
             let stored = self.drafts.stored.take();
             self.drafts.reset();
@@ -1449,18 +1472,19 @@ impl SharedDocument {
             during.end();
         }
         let intent = self.saving_intent.take();
-        let save_as = intent.as_ref().is_some_and(|it| it.chosen().is_some());
+        let save_as = matches!(intent, Some(SaveKind::SaveAs | SaveKind::NewCopy));
         let kept_originals = std::mem::take(&mut done.kept_originals);
         let receipt = done.take_receipt();
         let left_out = done.left_out.take();
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);
         self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
+        self.failed_save = if result.is_err() {
+            intent.map(|kind| SaveFailure::new(kind, None, cx))
+        } else {
+            None
+        };
         let projection = edits.projection();
-        self.failed_save = None;
-        if result.is_err() {
-            self.save_refused(intent.unwrap_or(FailedSave::Save));
-        }
         // A Save that wrote nothing (refused before any commit, such as `save-as` for a document with no
         // file) leaves the bytes as they were: the views keep them, and a Save As it led to still finds
         // the same document when its dialog returns.

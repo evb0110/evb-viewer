@@ -4223,9 +4223,24 @@ fn name_full_disk(mut error: Error, folder: &Path, needed: u64) -> Error {
     error
 }
 
+/// A failure creating a scratch directory under `crate::jobs::root()` positively
+/// identifies the temporary volume when the OS reports full disk or quota.
+pub(crate) fn scratch_error(error: std::io::Error) -> Error {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+    ) {
+        Error::new("temporary-disk-full", error).with_reason(
+            crate::engine::UserReason::TemporaryDiskFull(crate::jobs::root()),
+        )
+    } else {
+        error.into()
+    }
+}
+
 /// The engine is another process: of its I/O error only the text comes back, which ends with the number
 /// the system gave.
-fn is_full_disk(message: &str) -> bool {
+pub(crate) fn is_full_disk(message: &str) -> bool {
     use std::io::{Error, ErrorKind::*};
     message
         .rsplit_once("(os error ")
@@ -4469,8 +4484,12 @@ fn bindings(report: &Value, written: &[Entity]) -> Result<Vec<Binding>, Error> {
     Ok(bindings)
 }
 
-fn write_error_code(error: &std::io::Error) -> &'static str {
+pub(crate) fn write_error_code(error: &std::io::Error) -> &'static str {
+    use crate::application::online;
     use std::io::ErrorKind::*;
+    if let Some(code) = online::cloud_io_code(error) {
+        return code;
+    }
     match error.kind() {
         _ if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) => "file-busy",
         ResourceBusy | ExecutableFileBusy | WouldBlock => "file-busy",
@@ -4505,16 +4524,47 @@ fn save_error(error: StoreError, target: Option<&Path>, baseline: Option<&str>) 
     {
         return Error::new("file-busy", cause);
     }
+    let target_rofs = matches!(
+        &error,
+        StoreError::Publication(failure)
+            if failure.external_write_committed == Some(false)
+            && matches!(
+                &failure.cause,
+                StoreError::Io(cause) if cause.kind() == std::io::ErrorKind::ReadOnlyFilesystem
+            )
+    );
+    let target_online_only = full_store(&error).is_none()
+        && matches!(
+            &error,
+            StoreError::Publication(failure)
+                if failure.external_write_committed == Some(false)
+                && matches!(
+                    &failure.cause,
+                    StoreError::Io(cause)
+                        if matches!(write_error_code(cause), "publication" | "drive-silent")
+                        && target.is_some_and(|path| {
+                            crate::application::online::is_online_only_failure(path, cause)
+                        })
+                )
+        );
     let mut error = store_error(error);
     // As in Stable, distinguish an unwritable file from its folder only
     // after a denial. The store's probe never creates or truncates.
     if error.code == "permission-denied"
+        && !target_rofs
         && target.is_some_and(|path| {
-            store::publication::assert_writable(path)
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+            if crate::application::online::is_online_only(path) {
+                std::fs::symlink_metadata(path).is_ok_and(|meta| meta.permissions().readonly())
+            } else {
+                store::publication::assert_writable(path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+            }
         })
     {
         error.code = "file-read-only".into();
+    }
+    if target_online_only && matches!(error.code.as_str(), "publication" | "drive-silent") {
+        error.code = "online-only".into();
     }
     error
 }
@@ -5023,5 +5073,83 @@ mod save_as_optimize_tests {
             "expected complexity error, got: {}",
             err.message
         );
+    }
+
+    #[test]
+    fn save_error_reports_online_only_for_recall_failure_without_hiding_local_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("cloud.pdf");
+        std::fs::write(&target, b"%PDF-1.4\n").unwrap();
+        let recall_timeout = || {
+            StoreError::publication(
+                StoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "cloud recall timed out",
+                )),
+                Some(false),
+                None,
+            )
+        };
+        // Normal local timeout stays publication.
+        assert_eq!(
+            save_error(recall_timeout(), Some(&target), None).code,
+            "publication"
+        );
+        // Online-only placeholder recall failure reports online-only.
+        let _online = crate::application::online::FakeOnline::mark(&target);
+        assert_eq!(
+            save_error(recall_timeout(), Some(&target), None).code,
+            "online-only"
+        );
+        // Uncertain publication outcome stays uncertain even for an online-only target.
+        let uncertain = StoreError::publication(
+            StoreError::Io(std::io::Error::other("interrupted")),
+            None,
+            None,
+        );
+        let mapped = save_error(uncertain, Some(&target), None);
+        assert_eq!(
+            mapped.user_reason,
+            Some(crate::engine::UserReason::PublicationUncertain)
+        );
+    }
+
+    #[test]
+    fn save_error_does_not_rewrite_store_readonly_or_permission_errors_to_online_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("cloud.pdf");
+        std::fs::write(&target, b"%PDF-1.4\n").unwrap();
+        let _online = crate::application::online::FakeOnline::mark(&target);
+
+        assert_eq!(
+            save_error(
+                StoreError::Invalid("bad manifest".into()),
+                Some(&target),
+                None
+            )
+            .code,
+            "store"
+        );
+        let rofs = StoreError::publication(
+            StoreError::Io(std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem)),
+            Some(false),
+            None,
+        );
+        assert_eq!(
+            save_error(rofs, Some(&target), None).code,
+            "permission-denied"
+        );
+        let denied = StoreError::publication(
+            StoreError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+            Some(false),
+            None,
+        );
+        assert_ne!(save_error(denied, Some(&target), None).code, "online-only");
+        let full = StoreError::publication(
+            StoreError::Io(std::io::Error::from(std::io::ErrorKind::StorageFull)),
+            Some(false),
+            None,
+        );
+        assert_eq!(save_error(full, Some(&target), None).code, "disk-full");
     }
 }
