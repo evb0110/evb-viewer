@@ -1,7 +1,11 @@
 //! A single settings writer for every window. The reader projects only the
 //! preferences it implements, retaining the rest of the Electron object intact.
-use super::catalog::{LANGUAGES, Strings, language};
+use super::{
+    catalog::{LANGUAGES, Strings, language},
+    unprotected_notice::{self, Silenced},
+};
 use crate::{
+    assistant::consent,
     crash_report::{self, Consent},
     store::fsio,
 };
@@ -12,6 +16,10 @@ use serde_json::{Value, json};
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const VERSION: u64 = 2;
@@ -200,11 +208,44 @@ pub fn normalize_annotation_color(raw: &str) -> String {
     normalize_hex_color_opt(raw).unwrap_or_else(|| DEFAULT_ANNOTATION_COLOR.to_owned())
 }
 
+/// Parses a strict `#rrggbb` hex color string (trimmed) into packed 24-bit `0x00rrggbb`.
+pub(crate) fn parse_hex_rrggbb(raw: &str) -> Option<u32> {
+    parse_hex_rrggbb_exact(raw.trim())
+}
+
+/// Parses an untrimmed strict `#rrggbb` hex color string into packed 24-bit `0x00rrggbb`.
+pub(crate) fn parse_hex_rrggbb_exact(raw: &str) -> Option<u32> {
+    let digits = raw.strip_prefix('#')?;
+    (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| u32::from_str_radix(digits, 16).ok())
+        .flatten()
+}
+
 pub(crate) fn normalize_hex_color_opt(raw: &str) -> Option<String> {
+    parse_hex_rrggbb(raw).map(|rgb| format!("#{rgb:06x}"))
+}
+
+/// Parses a strict `#rgb` or `#rrggbb` hex color string into packed 24-bit `0x00rrggbb`.
+pub(crate) fn parse_hex_rgb(raw: &str) -> Option<u32> {
     let trimmed = raw.trim();
-    let bytes = trimmed.as_bytes();
-    (bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit))
-        .then(|| trimmed.to_ascii_lowercase())
+    if let Some(rgb) = parse_hex_rrggbb_exact(trimmed) {
+        return Some(rgb);
+    }
+    let digits = trimmed.strip_prefix('#')?;
+    if digits.len() != 3 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut value = 0_u32;
+    for b in digits.bytes() {
+        let nibble = char::from(b).to_digit(16)?;
+        value = (value << 8) | (nibble << 4) | nibble;
+    }
+    Some(value)
+}
+
+/// Normalizes a strict `#rgb` or `#rrggbb` hex color string into lowercase `#rrggbb`.
+pub(crate) fn normalize_hex_rgb_opt(raw: &str) -> Option<String> {
+    parse_hex_rgb(raw).map(|rgb| format!("#{rgb:06x}"))
 }
 
 fn clamp_finite(value: Option<f64>, default: f64, min: f64, max: f64) -> f64 {
@@ -557,8 +598,8 @@ pub struct Preferences {
     pub assistant: bool,
     /// `agentMcpEnabled`: the external MCP server (M23).
     pub agent_mcp: bool,
-    /// `suppressUnencryptedSaveNotice`: skip confirmation before saving decrypted PDFs (M18).
-    pub suppress_unencrypted_save_notice: bool,
+    /// The saves of a protected PDF that do not ask first (M18).
+    pub unprotected_silenced: Silenced,
     /// `usageCountEnabled`: the anonymous daily count of `assistant::usage`, on by default.
     pub usage_count: bool,
     /// `clientDiagnosticsPreference`: what the user answered about `crash_report`.
@@ -670,8 +711,8 @@ impl Preferences {
                 .unwrap_or_default(),
             optimize_pdf_on_save_as: data["optimizePdfOnSaveAs"] == true,
             assistant: data["assistantPanelEnabled"] == true,
-            agent_mcp: data["agentMcpEnabled"] == true,
-            suppress_unencrypted_save_notice: data["suppressUnencryptedSaveNotice"] == true,
+            agent_mcp: consent::given(data),
+            unprotected_silenced: unprotected_notice::read(data, consent::is_next()),
             usage_count: crate::assistant::usage::State::from_settings(data).enabled,
             error_reports: Consent::from_settings(data),
             suppress_default_viewer_prompt: data["suppressDefaultViewerPrompt"] == true,
@@ -795,7 +836,7 @@ impl Preferences {
     fn migrate(data: &mut Value) {
         // The v1 to v2 migration in contracts/settings.ts supplies these
         // two defaults. Leave a mixed client its other preferences intact.
-        if data["version"].as_u64().unwrap_or(1) == 1 {
+        if data["version"].as_f64() != Some(VERSION as f64) {
             if data["performanceMode"].is_null() {
                 data["performanceMode"] = "auto".into();
             }
@@ -817,7 +858,7 @@ impl Preferences {
             4 => data["defaultContinuousScroll"] = self.continuous.into(),
             5 => data["rememberDocumentView"] = self.remember_view.into(),
             6 => data["assistantPanelEnabled"] = self.assistant.into(),
-            7 => data["agentMcpEnabled"] = self.agent_mcp.into(),
+            7 => consent::record(data, self.agent_mcp),
             _ => {}
         }
     }
@@ -886,6 +927,14 @@ pub enum StartupNotice {
     FileUnusable,
 }
 
+/// What the user refused and no file holds yet.
+#[derive(Clone, Copy, Default)]
+struct Refused {
+    usage_count: bool,
+    error_reports: bool,
+    agent_mcp: bool,
+}
+
 pub struct Settings {
     pub active: Preferences,
     pub error: Option<&'static str>,
@@ -896,10 +945,14 @@ pub struct Settings {
     data: Value,
     saved: Option<Vec<u8>>,
     writable: bool,
+    /// `active.usage_count` for a count about to go out on another thread.
+    usage_consent: Arc<AtomicBool>,
     // A writer owns exactly one snapshot. Edits during its write are
     // coalesced into a single follow-up against the resulting bytes.
     pub saving: bool,
     pending: bool,
+    /// Kept while the file cannot be read, for the next `reload`.
+    refused: Refused,
     pending_placement: Option<super::placement::Placement>,
     proposed: Option<Proposed>,
     /// Waiters awaiting every pending edit (including those queued during a flush) to settle (W26).
@@ -910,22 +963,20 @@ impl Global for Settings {}
 
 fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     use io::Read;
-    let meta = match path.symlink_metadata() {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    if !meta.is_file() || meta.len() > MAX_SETTINGS {
-        return Err(io::Error::other("invalid settings file"));
-    }
-    let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take(MAX_SETTINGS + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_SETTINGS {
-        return Err(io::Error::other("settings file grew"));
-    }
-    Ok(Some(bytes))
+    crate::store::replace::read_recovered(path, || {
+        let meta = path.symlink_metadata()?;
+        if !meta.is_file() || meta.len() > MAX_SETTINGS {
+            return Err(io::Error::other("invalid settings file"));
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(path)?
+            .take(MAX_SETTINGS + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_SETTINGS {
+            return Err(io::Error::other("settings file grew"));
+        }
+        Ok(bytes)
+    })
 }
 
 fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> io::Result<()> {
@@ -973,11 +1024,13 @@ fn unreadable() -> Value {
 
 impl Settings {
     /// Non-mutating schema predicate shared with the one-time Stable importer: accepts a JSON
-    /// object whose optional `version` is a non-negative integer no newer than `VERSION`.
+    /// object unless its `version` is a number above `VERSION`. As in `migrateSettings`, any other
+    /// value there counts as the first version.
     pub(crate) fn is_supported_schema(data: &Value) -> bool {
         data.is_object()
-            && data.get("version").is_none_or(Value::is_u64)
-            && data["version"].as_u64().is_none_or(|v| v <= VERSION)
+            && data["version"]
+                .as_f64()
+                .is_none_or(|version| version <= VERSION as f64)
     }
 
     pub fn load(profile: Option<&Path>) -> Self {
@@ -1014,7 +1067,7 @@ impl Settings {
                 );
             }
         };
-        let parsed = serde_json::from_slice::<Value>(&bytes)
+        let parsed = crate::bounded_json::from_slice::<Value>(&bytes)
             .ok()
             .filter(Self::is_supported_schema);
         if let Some(data) = parsed {
@@ -1091,7 +1144,7 @@ impl Settings {
             (
                 store.profile.clone(),
                 store.active.strings.language,
-                store.writable && store.pending && store.active.error_reports == Consent::Denied,
+                store.unsaved_refusals(),
                 std::mem::take(&mut store.waiters),
             )
         };
@@ -1099,18 +1152,15 @@ impl Settings {
         let shown = &cx.global::<Self>().active;
         reloaded.active.follows_display = shown.follows_display;
         reloaded.active.display_scale = shown.display_scale.clone();
+        reloaded.usage_consent = cx.global::<Self>().usage_consent.clone();
         let ok = reloaded.error.is_none();
         let language_changed = reloaded.active.strings.language != prev_language;
         for waiter in waiters {
             let _ = waiter.send(ok);
         }
-        // A refusal that could not be saved still holds.
-        if refused && reloaded.active.error_reports != Consent::Denied {
-            reloaded.active.error_reports = Consent::Denied;
-            Preferences::migrate(&mut reloaded.data);
-            reloaded.data["clientDiagnosticsPreference"] = Consent::Denied.as_str().into();
-            reloaded.pending = true;
-        }
+        reloaded.keep_refused(refused);
+        let usage = reloaded.active.usage_count;
+        reloaded.usage_consent.store(usage, Ordering::Relaxed);
         crash_report::obey(reloaded.active.error_reports);
         cx.set_global(reloaded);
         Self::flush(cx);
@@ -1118,6 +1168,66 @@ impl Settings {
             super::menus(cx);
         }
         cx.refresh_windows();
+    }
+
+    fn unsaved_refusals(&self) -> Refused {
+        if !self.writable {
+            return self.refused;
+        }
+        Refused {
+            usage_count: self.pending && !self.active.usage_count,
+            error_reports: self.pending && self.active.error_reports == Consent::Denied,
+            agent_mcp: self.pending && !self.active.agent_mcp,
+        }
+    }
+
+    /// Whether the user refused something that the file would allow again at the next start.
+    pub fn refusal_unsaved(&self) -> bool {
+        if !self.writable {
+            let refused = self.refused;
+            return refused.usage_count || refused.error_reports || refused.agent_mcp;
+        }
+        if self.path.is_none() || (!self.pending && !self.saving) {
+            return false;
+        }
+        let saved = self.saved.as_deref();
+        let on_disk = saved
+            .and_then(|bytes| serde_json::from_slice(bytes).ok())
+            .unwrap_or_else(|| json!({}));
+        let counts = crate::assistant::usage::State::from_settings(&on_disk).enabled;
+        (!self.active.usage_count && counts)
+            || (self.active.error_reports == Consent::Denied
+                && Consent::from_settings(&on_disk) != Consent::Denied)
+            || (!self.active.agent_mcp && consent::given(&on_disk))
+    }
+
+    /// A refusal that could not be saved still holds, whatever the file says, and is written again.
+    /// A file that cannot be read allows nothing, so there the refusal waits.
+    fn keep_refused(&mut self, refused: Refused) {
+        if !self.writable {
+            self.refused = refused;
+            return;
+        }
+        let usage_count = refused.usage_count && self.active.usage_count;
+        let error_reports = refused.error_reports && self.active.error_reports != Consent::Denied;
+        let agent_mcp = refused.agent_mcp && self.active.agent_mcp;
+        if !usage_count && !error_reports && !agent_mcp {
+            return;
+        }
+        Preferences::migrate(&mut self.data);
+        if usage_count {
+            self.active.usage_count = false;
+            self.data["usageCountEnabled"] = false.into();
+        }
+        if error_reports {
+            self.active.error_reports = Consent::Denied;
+            self.data["clientDiagnosticsPreference"] = Consent::Denied.as_str().into();
+        }
+        if agent_mcp {
+            self.active.agent_mcp = false;
+            consent::record(&mut self.data, false);
+        }
+        self.pending = true;
     }
 
     /// `scale` is for this window from here on. Nothing needs to be drawn again for it: a window whose
@@ -1138,8 +1248,10 @@ impl Settings {
         startup_notice: Option<StartupNotice>,
         writable: bool,
     ) -> Self {
+        let active = Preferences::from_json(&data);
         Self {
-            active: Preferences::from_json(&data),
+            usage_consent: Arc::new(AtomicBool::new(active.usage_count)),
+            active,
             profile,
             path,
             data,
@@ -1150,6 +1262,7 @@ impl Settings {
             writable,
             saving: false,
             pending: false,
+            refused: Refused::default(),
             pending_placement: None,
             proposed: None,
             waiters: Vec::new(),
@@ -1199,9 +1312,13 @@ impl Settings {
     }
 
     pub fn skipped(&self, tag: &ReleaseTag) -> bool {
+        self.skipped_version() == Some(tag.version())
+    }
+
+    pub fn skipped_version(&self) -> Option<&str> {
         self.data["skippedUpdateVersion"]
             .as_str()
-            .is_some_and(|value| evb_updater::health::normalize_version(value) == tag.version())
+            .map(evb_updater::health::normalize_version)
     }
 
     pub fn cohort(&self) -> Option<&str> {
@@ -1219,8 +1336,8 @@ impl Settings {
         Self::flush(cx);
     }
 
-    /// M23: sets `agentMcpEnabled`, as the row does; used when the user
-    /// cancels a change or Codex registration fails.
+    /// M23: saves whether External MCP is on. Only `assistant::runtime` calls it: with `true` after
+    /// the user's yes, never while the question is open.
     pub fn set_agent_mcp(enabled: bool, cx: &mut App) {
         let store = cx.global_mut::<Self>();
         if store.active.agent_mcp == enabled {
@@ -1229,30 +1346,46 @@ impl Settings {
         store.active.agent_mcp = enabled;
         if store.writable && store.path.is_some() {
             Preferences::migrate(&mut store.data);
-            store.data["agentMcpEnabled"] = enabled.into();
+            consent::record(&mut store.data, enabled);
             store.pending = true;
+        } else if !store.writable {
+            // It holds for this session.
+            store.refused.agent_mcp = !enabled;
+            let key = store.error.unwrap_or("errors.settings.save");
+            let notice = store.active.strings.text(key).to_owned();
+            crate::workspace::session::add_notice(notice, cx);
         }
         Self::flush(cx);
         cx.refresh_windows();
     }
 
-    /// `suppressUnencryptedSaveNotice`: a Save of a protected PDF does not ask first (M18).
-    pub fn suppresses_unencrypted_notice(&self) -> bool {
-        self.active.suppress_unencrypted_save_notice
+    /// Whether a save of a protected PDF does not ask first (M18). `copy`: it writes another file and
+    /// leaves the protected one alone.
+    pub fn suppresses_unencrypted_notice(&self, copy: bool) -> bool {
+        let silenced = self.active.unprotected_silenced;
+        silenced.original || copy && silenced.copy
     }
 
-    /// The reader asked not to see the unencrypted-save notice again. A settings file that cannot be
-    /// written keeps it on, as `unencryptedSaveNoticeGate` does.
-    pub fn suppress_unencrypted_notice(cx: &mut App) {
+    /// The reader asked not to see the unencrypted-save notice again, for a `copy` only if that is what
+    /// they saved. A settings file that cannot be written keeps it on, as `unencryptedSaveNoticeGate`
+    /// does.
+    pub fn suppress_unencrypted_notice(copy: bool, cx: &mut App) {
         let store = cx.global_mut::<Self>();
-        if !store.writable || store.path.is_none() || store.suppresses_unencrypted_notice() {
+        if !store.writable || store.path.is_none() || store.suppresses_unencrypted_notice(copy) {
             return;
         }
-        store.active.suppress_unencrypted_save_notice = true;
         Preferences::migrate(&mut store.data);
-        store.data["suppressUnencryptedSaveNotice"] = true.into();
+        store.silence_unprotected(Silenced {
+            original: !copy,
+            copy: copy || store.active.unprotected_silenced.copy,
+        });
         store.pending = true;
         Self::flush(cx);
+    }
+
+    fn silence_unprotected(&mut self, silenced: Silenced) {
+        self.active.unprotected_silenced = silenced;
+        unprotected_notice::write(&mut self.data, silenced, consent::is_next());
     }
 
     /// The languages of an OCR that started: the next file starts with them.
@@ -1371,11 +1504,15 @@ impl Settings {
                 store.data["assistantPanelEnabled"] = enabled.into();
             }
             PreferenceEdit::SuppressUnencryptedSaveNotice(suppress) => {
-                store.active.suppress_unencrypted_save_notice = suppress;
-                store.data["suppressUnencryptedSaveNotice"] = suppress.into();
+                // The switch speaks for every save, so an answer for copies alone ends here.
+                store.silence_unprotected(Silenced {
+                    original: suppress,
+                    copy: false,
+                });
             }
             PreferenceEdit::UsageCount(enabled) => {
                 store.active.usage_count = enabled;
+                store.usage_consent.store(enabled, Ordering::Relaxed);
                 store.data["usageCountEnabled"] = enabled.into();
             }
             PreferenceEdit::ErrorReports(consent) => {
@@ -1442,6 +1579,11 @@ impl Settings {
         &self.data
     }
 
+    /// Whether usage may be counted, as it is when read.
+    pub fn usage_consent(&self) -> Arc<AtomicBool> {
+        self.usage_consent.clone()
+    }
+
     /// M23: the UTC periods of an accepted usage count, as `persistPeriods` writes them.
     pub fn record_usage((day, week, month): (String, String, String), cx: &mut App) {
         let store = cx.global_mut::<Self>();
@@ -1456,8 +1598,10 @@ impl Settings {
         Self::flush(cx);
     }
 
+    /// Whether no write is under way. What a failed write left has been reported, and would
+    /// otherwise keep an app with a broken settings file from ever being updated.
     pub fn settled(&self) -> bool {
-        self.writable && !self.saving && !self.pending && self.proposed.is_none()
+        !self.saving && self.proposed.is_none()
     }
 
     pub fn can_persist(&self) -> bool {
@@ -1711,6 +1855,44 @@ mod tests {
         );
     }
 
+    /// `updateSettings` of 0.1.637 cuts the author at 256 UTF-16 units, here within an emoji, and wrote this file.
+    #[test]
+    fn an_author_cut_within_an_emoji_does_not_cost_the_stable_settings() {
+        let dir = crate::store::testing::scratch("settings-half-emoji");
+        let written = include_str!("../../tests/fixtures/stable-0.1.637/settings.json.fixture");
+        assert!(written.contains(r#"R\ud83d""#));
+        fs::write(dir.join("settings.json"), written).unwrap();
+        let settings = Settings::load(Some(&dir));
+        assert!(settings.startup_notice.is_none());
+        assert!(settings.active.dark);
+        assert_eq!(settings.active.value(0), "Deutsch");
+        assert_eq!(settings.active.error_reports, Consent::Denied);
+        assert!(!settings.active.usage_count);
+        assert_eq!(
+            settings.active.author_name,
+            format!("{}\u{fffd}", "R".repeat(255))
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `migrateSettings`: only a number above the known version is a newer file. The rest counts as the first.
+    #[test]
+    fn an_odd_version_does_not_cost_the_settings() {
+        let dir = crate::store::testing::scratch("settings-odd-version");
+        let file = dir.join("settings.json");
+        for version in ["null", r#""2""#, "0", "-3", "1.5", "2.0", "[]"] {
+            let text = format!(r#"{{"version":{version},"theme":"dark","locale":"de"}}"#);
+            fs::write(&file, &text).unwrap();
+            let settings = Settings::load(Some(&dir));
+            assert!(settings.startup_notice.is_none(), "{version}");
+            assert!(settings.active.dark, "{version}");
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        }
+        fs::write(&file, r#"{"version":2.5,"theme":"dark"}"#).unwrap();
+        assert!(!Settings::load(Some(&dir)).active.dark);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn changed_locale_preserves_foreign_keys_and_never_overwrites_a_newer_file() {
         let dir = crate::store::testing::scratch("shell-settings");
@@ -1925,6 +2107,92 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_refusal_survives_a_retry_while_the_file_cannot_be_read(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let allows = r#"{"usageCountEnabled":true,"clientDiagnosticsPreference":"granted","agentMcpEnabled":true}"#;
+        fs::write(&file, allows).unwrap();
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        // A folder in place of the file can be neither read nor written.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        cx.update(|cx| {
+            Settings::set_preference(PreferenceEdit::UsageCount(false), cx);
+            Settings::set_preference(PreferenceEdit::ErrorReports(Consent::Denied), cx);
+            Settings::set_agent_mcp(false, cx);
+        });
+        cx.run_until_parked();
+        cx.update(Settings::reload);
+        cx.run_until_parked();
+        assert!(cx.read(|cx| cx.global::<Settings>().error.is_some()));
+
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, allows).unwrap();
+        cx.update(Settings::reload);
+        let refuses = |active: &Preferences| {
+            (
+                !active.usage_count,
+                active.error_reports == Consent::Denied,
+                !active.agent_mcp,
+            )
+        };
+        let shown = cx.read(|cx| refuses(&cx.global::<Settings>().active));
+        assert_eq!(shown, (true, true, true));
+        cx.run_until_parked();
+        let stored = refuses(&Settings::load(Some(dir.path())).active);
+        assert_eq!(stored, (true, true, true));
+    }
+
+    /// The older Next changes `agentMcpEnabled` alone and keeps what it does not know.
+    #[gpui::test]
+    fn an_older_next_that_changed_the_switch_leaves_no_yes(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        consent::IS_NEXT.set(true);
+        let set = |yes: bool, cx: &mut gpui::TestAppContext| -> Value {
+            cx.update(|cx| {
+                cx.set_global(Settings::load(Some(dir.path())));
+                Settings::set_agent_mcp(yes, cx);
+            });
+            cx.run_until_parked();
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap()
+        };
+        let on = || Settings::load(Some(dir.path())).active.agent_mcp;
+        let yes = set(true, cx);
+        assert!(on());
+        assert!(yes["agentMcpEnabled"] != true, "an older Next stays off");
+        for changes in [&[true][..], &[true, false], &[true, false, true]] {
+            let mut older = yes.clone();
+            for change in changes {
+                older["agentMcpEnabled"] = (*change).into();
+            }
+            fs::write(dir.path().join("settings.json"), older.to_string()).unwrap();
+            assert!(!on(), "{older}");
+        }
+        set(true, cx);
+        assert!(on(), "asked again, the yes counts");
+        set(false, cx);
+        assert!(!on());
+        consent::IS_NEXT.set(false);
+    }
+
+    /// Switched off, but the file still says on: that holds a quit as the other refusals do.
+    #[gpui::test]
+    fn external_mcp_switched_off_without_a_save_is_an_unsaved_refusal(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        fs::write(&file, r#"{"agentMcpEnabled":true}"#).unwrap();
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        // The writer never replaces what another program has put there.
+        fs::write(&file, b"foreign write").unwrap();
+        cx.update(|cx| Settings::set_agent_mcp(false, cx));
+        cx.run_until_parked();
+        assert!(cx.read(|cx| cx.global::<Settings>().refusal_unsaved()));
+    }
+
+    #[gpui::test]
     fn drain_waits_for_edits_made_during_the_final_flush(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let mut drained = cx.update(|cx| {
@@ -1982,7 +2250,7 @@ mod tests {
                 Preferences::from_json(&json!({})).pen_pressure,
                 PenPressure::Normal
             );
-            assert!(!defaults.suppress_unencrypted_save_notice);
+            assert!(!defaults.unprotected_silenced.original);
             assert!(!defaults.usage_count, "a choice made in Electron stays");
             assert!(Preferences::from_json(&json!({})).usage_count);
 
@@ -2022,7 +2290,7 @@ mod tests {
         assert!(active.pen_tablet_mode);
         assert!(active.annotation_keep_active);
         assert_eq!(active.pen_pressure, PenPressure::Strong);
-        assert!(active.suppress_unencrypted_save_notice);
+        assert!(active.unprotected_silenced.original);
 
         // Verify exact Stable JSON key names and preservation of excluded/foreign keys.
         assert_eq!(reloaded.data["defaultViewMode"], "facing-first-single");
@@ -2301,5 +2569,118 @@ mod tests {
             // Nothing was sent while the file could not be read. That was not the user's answer.
             assert_eq!(store.active.error_reports, Consent::Unknown);
         });
+    }
+
+    #[test]
+    fn cut_01637_replace_recovers_settings_and_refuses_unsettleable_journal() {
+        // 1. No journal and no file -> defaults, writable, no notice.
+        let empty = tempfile::tempdir().unwrap();
+        let fresh = Settings::load(Some(empty.path()));
+        assert!(fresh.writable);
+        assert!(!fresh.active.dark);
+        assert_eq!(fresh.error, None);
+        assert_eq!(fresh.startup_notice, None);
+
+        // 2. Cut 0.1.637 replace with exact v1 journal and moved backup -> old content restored,
+        // journal and backup gone.
+        let recovered_dir = tempfile::tempdir().unwrap();
+        let file = recovered_dir.path().join("settings.json");
+        let old = br#"{"version":2,"theme":"dark","authorName":"Recovered User","usageCountEnabled":false}"#;
+        let staged = br#"{"version":2,"theme":"light","authorName":"New User"}"#;
+        let (backup, journal) = crate::store::replace::write_cut_01637_replace(&file, old, staged);
+        assert!(!file.exists());
+        let loaded = Settings::load(Some(recovered_dir.path()));
+        assert!(loaded.writable);
+        assert_eq!(loaded.error, None);
+        assert_eq!(loaded.startup_notice, None);
+        assert!(loaded.active.dark);
+        assert_eq!(loaded.active.author_name, "Recovered User");
+        assert!(!loaded.active.usage_count);
+        assert_eq!(fs::read(&file).unwrap(), old);
+        assert!(!journal.exists());
+        assert!(!backup.exists());
+
+        // 3. Unsettleable journals (missing backup, tampered backup, malformed journal) ->
+        // unreadable, nothing written, existing storage notice, journal/backup kept intact.
+        for case in ["missing-backup", "tampered-backup", "malformed-journal"] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("settings.json");
+            let (backup, journal) =
+                crate::store::replace::write_cut_01637_replace(&file, old, staged);
+            match case {
+                "missing-backup" => fs::remove_file(&backup).unwrap(),
+                "tampered-backup" => fs::write(&backup, b"tampered").unwrap(),
+                "malformed-journal" => fs::write(&journal, b"{broken").unwrap(),
+                _ => unreachable!(),
+            }
+            let journal_before = fs::read(&journal).unwrap();
+            let backup_before = fs::read(&backup).ok();
+            let unreadable = Settings::load(Some(dir.path()));
+            assert!(!unreadable.writable, "{case}");
+            assert!(!unreadable.active.usage_count, "{case}");
+            assert_eq!(unreadable.active.error_reports, Consent::Denied, "{case}");
+            assert_eq!(
+                unreadable.error,
+                Some("errors.settings.fileUnusable"),
+                "{case}"
+            );
+            assert_eq!(
+                unreadable.startup_notice,
+                Some(StartupNotice::FileUnusable),
+                "{case}"
+            );
+            assert!(!file.exists(), "{case}");
+            assert_eq!(fs::read(&journal).unwrap(), journal_before, "{case}");
+            assert_eq!(fs::read(&backup).ok(), backup_before, "{case}");
+        }
+
+        // 4. Non-missing settings.json with a stray journal beside it -> file read as-is, journal untouched.
+        let present_dir = tempfile::tempdir().unwrap();
+        let present_file = present_dir.path().join("settings.json");
+        let stray_journal = crate::store::replace::journal_path(&present_file);
+        fs::write(&present_file, old).unwrap();
+        fs::write(&stray_journal, b"{stray").unwrap();
+        let present = Settings::load(Some(present_dir.path()));
+        assert!(present.writable);
+        assert!(present.active.dark);
+        assert_eq!(fs::read(&stray_journal).unwrap(), b"{stray");
+    }
+
+    #[test]
+    fn hex_rgb_parsing_is_strict_and_normalizes_shorthand() {
+        assert_eq!(parse_hex_rrggbb("#0123Ab"), Some(0x0123ab));
+        assert_eq!(parse_hex_rrggbb(" #0123Ab "), Some(0x0123ab));
+        assert_eq!(parse_hex_rrggbb("#fff"), None);
+        assert_eq!(parse_hex_rrggbb_exact("#0123Ab"), Some(0x0123ab));
+        assert_eq!(parse_hex_rrggbb_exact(" #0123Ab "), None);
+        assert_eq!(parse_hex_rrggbb_exact("#fff"), None);
+        assert_eq!(
+            normalize_hex_color_opt(" #0123Ab ").as_deref(),
+            Some("#0123ab")
+        );
+        assert_eq!(normalize_hex_color_opt("#fff"), None);
+        assert_eq!(parse_hex_rgb("#0123Ab"), Some(0x0123ab));
+        assert_eq!(parse_hex_rgb(" #aBc "), Some(0xaabbcc));
+        assert_eq!(parse_hex_rgb("#fff"), Some(0xffffff));
+        assert_eq!(normalize_hex_rgb_opt(" #0fA "), Some("#00ffaa".to_owned()));
+        assert_eq!(normalize_hex_rgb_opt("#1D4ED8"), Some("#1d4ed8".to_owned()));
+        for invalid in [
+            "",
+            "red",
+            "123456",
+            "#+12345",
+            "#-12345",
+            "#12",
+            "#1234",
+            "#12345",
+            "#fffffff",
+            "#11223344",
+            "#gggggg",
+        ] {
+            assert_eq!(parse_hex_rrggbb(invalid), None, "{invalid:?}");
+            assert_eq!(parse_hex_rrggbb_exact(invalid), None, "{invalid:?}");
+            assert_eq!(parse_hex_rgb(invalid), None, "{invalid:?}");
+            assert_eq!(normalize_hex_rgb_opt(invalid), None, "{invalid:?}");
+        }
     }
 }

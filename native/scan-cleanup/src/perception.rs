@@ -764,7 +764,9 @@ fn finalize_outside_mask(
     } else {
         235u8
     };
-    let white_frame_ink_guard = sheet_p80.saturating_sub(28);
+    // The rest of the page can be a photo instead of paper. Its tones must not make ink of the
+    // margin count as paper.
+    let white_frame_ink_guard = sheet_p80.saturating_sub(28).max(200);
     // Preserve full-bleed raster edges and dark authored pixels inside the sheet.
     for y in 0..h {
         let row = gray.row(y);
@@ -1077,6 +1079,35 @@ mod tests {
             folio_black >= 40,
             "expected isolated folio digit to survive, got {folio_black} px"
         );
+    }
+
+    #[test]
+    fn text_in_a_white_margin_beside_a_dark_photo_is_not_outside_the_page() {
+        let (w, h) = (1240, 1754);
+        let mut img = GrayImage::new(w, h, 255);
+        for y in 100..1350 {
+            for x in 100..1140 {
+                img.set(x, y, (20 + (x * 7 + y * 3) % 71) as u8);
+            }
+        }
+        let is_stroke =
+            |x: usize, y: usize| (1450..1470).contains(&y) && (300..900).contains(&x) && x % 8 < 2;
+        for y in 1450..1470 {
+            for x in 300..900 {
+                if is_stroke(x, y) {
+                    img.set(x, y, 60);
+                }
+            }
+        }
+
+        let outside = run_page_perception_outside_only(&img, None).expect("page is large enough");
+
+        assert!(outside.get(2, 2), "the white margin is taken for a canvas");
+        let erased = (1450..1470)
+            .flat_map(|y| (300..900).map(move |x| (x, y)))
+            .filter(|&(x, y)| is_stroke(x, y) && outside.get(x, y))
+            .count();
+        assert_eq!(erased, 0, "caption pixels erased with the margin");
     }
 
     #[test]

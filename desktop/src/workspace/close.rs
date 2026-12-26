@@ -41,6 +41,8 @@ pub struct Job {
 pub struct Changes {
     /// Shared document key and edit generation, independent of its views.
     pub document: Option<(u64, u64)>,
+    /// Document and preference generation of cleanup choices a write could not keep.
+    pub scan: Option<(u64, u64)>,
     /// A composition belongs to one tab, even in a linked document.
     pub note: Option<(String, NoteDraft)>,
     /// The jobs that closing would stop.
@@ -48,15 +50,18 @@ pub struct Changes {
 }
 
 impl Changes {
-    /// Nothing is unsaved: the question is about the running jobs alone.
-    pub fn only_jobs(&self) -> bool {
-        !self.jobs.is_empty() && self.document.is_none() && self.note.is_none()
+    /// Save cannot preserve a job or write the cleanup preferences.
+    pub fn without_save(&self) -> bool {
+        (self.scan.is_some() || !self.jobs.is_empty())
+            && self.document.is_none()
+            && self.note.is_none()
     }
 }
 
 #[derive(Default)]
 pub struct Confirmations {
     documents: BTreeMap<u64, u64>,
+    scan: BTreeMap<u64, u64>,
     notes: NoteDrafts,
     jobs: BTreeSet<Job>,
 }
@@ -65,6 +70,9 @@ impl Confirmations {
     pub fn record(&mut self, changes: &Changes) {
         if let Some((key, generation)) = changes.document {
             self.documents.insert(key, generation);
+        }
+        if let Some((key, generation)) = changes.scan {
+            self.scan.insert(key, generation);
         }
         if let Some((tab, note)) = &changes.note {
             self.notes.insert(tab.clone(), note.clone());
@@ -76,6 +84,9 @@ impl Confirmations {
         changes
             .document
             .is_none_or(|(key, generation)| self.documents.get(&key) == Some(&generation))
+            && changes
+                .scan
+                .is_none_or(|(key, generation)| self.scan.get(&key) == Some(&generation))
             && changes
                 .note
                 .as_ref()
@@ -92,7 +103,10 @@ impl Confirmations {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.documents.is_empty() && self.notes.is_empty() && self.jobs.is_empty()
+        self.documents.is_empty()
+            && self.scan.is_empty()
+            && self.notes.is_empty()
+            && self.jobs.is_empty()
     }
 }
 
@@ -105,6 +119,7 @@ mod tests {
         let mut answers = Confirmations::default();
         let mut changes = Changes {
             document: Some((7, 3)),
+            scan: None,
             note: Some((
                 "left".into(),
                 NoteDraft::new(
@@ -145,7 +160,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert!(run(1).only_jobs() && !Changes::default().only_jobs());
+        assert!(run(1).without_save() && !Changes::default().without_save());
         assert!(!answers.covers(&run(1)));
         answers.record(&run(1));
         assert!(!answers.is_empty());

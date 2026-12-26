@@ -1,7 +1,7 @@
 //! The saved log, published through the shared output destination.
 use super::{
     annotations::Form,
-    publication::{Destination, Failure, Refused},
+    publication::{Destination, Failure},
 };
 use crate::{
     app_log,
@@ -29,22 +29,22 @@ impl LogFile {
         if !chosen {
             path.as_mut_os_string().push(".txt");
         }
-        (|| -> io::Result<Self> {
+        let destination = (|| -> io::Result<Destination> {
             let resolved = fsio::resolve_destination(&path)?;
             if guard::reserved_for_output(&resolved, &app_log::log_dir()?)? {
                 return Err(io::Error::other("cannot save in application state"));
             }
-            let destination = Destination::select(&path, &[], &records)?;
-            if !chosen && destination.existed() {
-                return Err(Refused::NameTaken.into());
-            }
-            Ok(Self {
-                destination,
-                path,
-                records,
-            })
+            Destination::select(&path, &[], &records)
         })()
-        .map_err(|error| Failure::from(error).report(strings).diagnostic_text())
+        .map_err(|error| Failure::from(error).report(strings).diagnostic_text())?;
+        if !chosen && destination.existed() {
+            return Err(strings.text("errors.export.nameTaken").to_owned());
+        }
+        Ok(Self {
+            destination,
+            path,
+            records,
+        })
     }
 
     /// Writes the log as it is now, unless another file has taken the place since.
@@ -64,4 +64,17 @@ impl LogFile {
             .map_err(report)?;
         Ok(self.path)
     }
+}
+
+#[test]
+fn completing_a_log_name_does_not_approve_an_existing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let strings = Strings::default();
+    let path = dir.path().join("log.txt");
+    std::fs::write(&path, b"original").unwrap();
+    let message = LogFile::choose(dir.path().join("log"), dir.path().join("records"), &strings)
+        .err()
+        .expect("log.txt was never selected");
+    assert_eq!(message, strings.text("errors.export.nameTaken"));
+    assert_eq!(std::fs::read(path).unwrap(), b"original");
 }
