@@ -780,10 +780,13 @@ pub(crate) fn keep_earlier(root: &Path, document: &str, name: &str) -> io::Resul
     match fsio::entry(&path) {
         Ok(meta) if meta.is_file() => keep_changes(root, document, name, &path).map(drop),
         Ok(_) => Err(fsio::invalid("the earlier draft is not a regular file")),
-        Err(error)
-            if error.kind() == io::ErrorKind::NotFound
-                && !fsio::list(&folder)?.iter().any(|entry| entry == name) =>
-        {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // fsio::list treats a missing folder as empty. Here the folder itself must be readable.
+            for entry in std::fs::read_dir(&folder)? {
+                if entry?.file_name() == name {
+                    return Err(error);
+                }
+            }
             change(root, |left| {
                 left.missing_drafts.insert(Path::new(document).join(name));
             })
@@ -805,10 +808,26 @@ pub(crate) fn keep_changes(
     fsio::assert_no_symlink(&dir)?;
     // A start that stopped before the next edit left the same copy. Whatever else has its name stays.
     let usual = format!("{document}.{name}");
-    let kept = load(root)?
+    let mut kept = load(root)?
         .take_unsaved(document)
         .chain([usual.clone()])
         .find(|name| holds(&dir.join(name), &bytes).unwrap_or(false));
+    // The copy can have reached disk before the index write failed. Only look among the
+    // alternate names for this draft, and require the same durable bytes as for a recorded copy.
+    const SUFFIX_BYTES: usize = 4;
+    let stem = usual.strip_suffix(".json").unwrap_or(&usual);
+    if kept.is_none() {
+        let prefix = format!("{stem}-");
+        kept = fsio::list(&dir)?.into_iter().find(|name| {
+            name.strip_prefix(&prefix)
+                .and_then(|rest| rest.strip_suffix(".json"))
+                .is_some_and(|suffix| {
+                    suffix.len() == SUFFIX_BYTES * 2
+                        && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+                && holds(&dir.join(name), &bytes).unwrap_or(false)
+        });
+    }
     let copy = match kept {
         Some(copy) => copy,
         None => {
@@ -819,8 +838,7 @@ pub(crate) fn keep_changes(
             let copy = if free {
                 usual
             } else {
-                let stem = usual.strip_suffix(".json").unwrap_or(&usual);
-                format!("{stem}-{}.json", fsio::random_hex(4))
+                format!("{stem}-{}.json", fsio::random_hex(SUFFIX_BYTES))
             };
             fsio::write_atomic(&dir.join(&copy), &bytes)?;
             copy
