@@ -3,6 +3,50 @@ use super::{handoff::*, *};
 use crate::workspace::session;
 use futures::{StreamExt, channel::mpsc, executor::block_on};
 
+fn receive(rx: &mut mpsc::UnboundedReceiver<Activation>) -> handoff::Request {
+    let Some(Activation::Handoff(request)) = block_on(rx.next()) else {
+        panic!("missing handover")
+    };
+    request
+}
+
+#[gpui::test]
+fn an_admitted_retry_needs_neither_the_share_nor_another_window_turn(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path();
+    let (tx, mut rx) = mpsc::unbounded();
+    let instance = Instance::claim(profile, &[], false, tx).unwrap().unwrap();
+    instance.startup(true).unwrap().confirm();
+    let id = fs::read_to_string(profile.join("native-instance")).unwrap();
+    let peer = probe(&id).unwrap().owner;
+    let options = cx.update(session::tests::test_session);
+    cx.spawn(async move |mut cx| session::start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+
+    let picture = profile.join("share.jpg");
+    fs::write(&picture, "picture").unwrap();
+    let batch = Batch::new(std::slice::from_ref(&picture), true);
+    let first = peer.submit(&batch, TIMEOUT).unwrap();
+    let pending = receive(&mut rx);
+    let _second = peer.submit(&batch, TIMEOUT).unwrap();
+    let racing = receive(&mut rx);
+    drop(first);
+    assert_eq!(cx.update(|cx| pending.admit(cx)), Ok(()));
+    fs::remove_file(picture).unwrap();
+    // Do not service another activation. The success must be available
+    // even if the foreground is busy and the original file has gone.
+    assert_eq!(peer.send(&batch, TIMEOUT).unwrap(), Ok(()));
+    assert_eq!(cx.update(|cx| racing.admit(cx)), Ok(()));
+    cx.read(|cx| {
+        let tabs = session::front(cx).unwrap().read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].3.read(cx).combine_names_for_test(), ["share.jpg"]);
+    });
+}
+
 #[gpui::test]
 fn next_waits_for_admission_and_retries_the_same_batch(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -22,9 +66,6 @@ fn next_waits_for_admission_and_retries_the_same_batch(cx: &mut gpui::TestAppCon
     instance.startup(true).unwrap().confirm();
     assert_eq!(probe(&id).unwrap().phase, Phase::Ready);
     assert!(!receipt.exists());
-    fs::create_dir(&receipt).unwrap();
-    assert!(peer.confirm(profile).is_err());
-    fs::remove_dir(&receipt).unwrap();
     let mut wrong = peer.clone();
     wrong.version.push_str(".1");
     assert!(wrong.confirm(profile).is_err());
@@ -33,18 +74,16 @@ fn next_waits_for_admission_and_retries_the_same_batch(cx: &mut gpui::TestAppCon
         Err(Refusal::Unavailable)
     );
     assert!(!receipt.exists());
-    peer.confirm(profile).unwrap();
-    assert_eq!(
-        fs::read_to_string(&receipt).unwrap(),
-        format!("{id} {}", peer.version)
-    );
-
-    let receive = |rx: &mut mpsc::UnboundedReceiver<Activation>| {
-        let Some(Activation::Handoff(request)) = block_on(rx.next()) else {
-            panic!("missing handover")
-        };
-        request
+    let confirm = |cx: &mut gpui::TestAppContext, rx: &mut mpsc::UnboundedReceiver<Activation>| {
+        thread::scope(|scope| {
+            let sent = scope.spawn(|| peer.confirm(profile));
+            let request = receive(rx);
+            let _ = cx.update(|cx| request.admit(cx));
+            sent.join().unwrap()
+        })
     };
+    assert!(confirm(cx, &mut rx).is_err());
+    assert!(!receipt.exists());
     let deliver = |batch: &Batch,
                    cx: &mut gpui::TestAppContext,
                    rx: &mut mpsc::UnboundedReceiver<Activation>| {
@@ -63,6 +102,14 @@ fn next_waits_for_admission_and_retries_the_same_batch(cx: &mut gpui::TestAppCon
     cx.spawn(async move |mut cx| session::start(options, None, &mut cx).await)
         .detach();
     cx.run_until_parked();
+    fs::create_dir(&receipt).unwrap();
+    assert!(confirm(cx, &mut rx).is_err());
+    fs::remove_dir(&receipt).unwrap();
+    confirm(cx, &mut rx).unwrap();
+    assert_eq!(
+        fs::read_to_string(&receipt).unwrap(),
+        format!("{id} {}", peer.version)
+    );
     let mixed = Batch::new(&[picture.clone(), profile.join("missing.pdf")], true);
     assert_eq!(deliver(&mixed, cx, &mut rx), Err(Refusal::Invalid));
     let full = Batch::new(&vec![picture.clone(); MAX_FILES + 1], false);
@@ -95,7 +142,7 @@ fn next_waits_for_admission_and_retries_the_same_batch(cx: &mut gpui::TestAppCon
     let pending = receive(&mut rx);
     drop(lost);
     assert_eq!(cx.update(|cx| pending.admit(cx)), Ok(()));
-    assert_eq!(deliver(&missing, cx, &mut rx), Ok(()));
+    assert_eq!(peer.send(&missing, TIMEOUT).unwrap(), Ok(()));
     cx.run_until_parked();
     cx.read(|cx| {
         let lists: Vec<_> = session::front(cx)
@@ -110,6 +157,7 @@ fn next_waits_for_admission_and_retries_the_same_batch(cx: &mut gpui::TestAppCon
         assert_eq!(lists, [["a #1.jpg"]]);
     });
 
+    fs::remove_file(&receipt).unwrap();
     let closing = Batch::new(&[picture], true);
     let _socket = peer.submit(&closing, TIMEOUT).unwrap();
     let request = receive(&mut rx);
@@ -117,6 +165,8 @@ fn next_waits_for_admission_and_retries_the_same_batch(cx: &mut gpui::TestAppCon
         session::quit(cx);
         assert_eq!(request.admit(cx), Err(Refusal::Closing));
     });
+    assert!(confirm(cx, &mut rx).is_err());
+    assert!(!receipt.exists());
 }
 
 #[test]
@@ -177,8 +227,7 @@ fn system_exit_refuses_new_batches_but_replays_success(cx: &mut gpui::TestAppCon
     let (_new, request) = receive(&fresh);
     let resume = crate::application::shutdown::test_support::pause_system_exit();
     assert_eq!(cx.update(|cx| request.admit(cx)), Err(Refusal::Closing));
-    let (_retry, replay) = receive(&admitted);
-    assert_eq!(cx.update(|cx| replay.admit(cx)), Ok(()));
+    assert_eq!(peer.send(&admitted, TIMEOUT).unwrap(), Ok(()));
     cx.read(|cx| {
         let tabs = session::front(cx).unwrap().read(cx).unwrap().agent_tabs().1;
         assert_eq!(tabs.len(), 1);

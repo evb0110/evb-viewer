@@ -696,7 +696,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             MergePages => PageStructureEdit::Merge,
             _ => return Err("Operation takes no page structure edit".into()),
         };
-        let sources = open_page_structure_sources(
+        let mut sources = open_page_structure_sources(
             (0..source_count).map(|index| Ok((self.source(index), self.source_len(index)?))),
         )?;
         let subset = edit_page_structure(edit, &sources)?;
@@ -705,8 +705,14 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             .write(&sources, io::BufWriter::with_capacity(1 << 20, self.sink()))?
             .into_inner()
             .map_err(|error| io_domain_error(error.into_error()))?;
-        subset.verify(&sources, &self.sink(), self.sink_len.get())?;
-        Ok(written_response(subset.page_count))
+        subset.verify_releasing_sources(&mut sources, &self.sink(), self.sink_len.get())?;
+        let mut report = written_response(subset.page_count);
+        if !subset.damaged_attachments.is_empty() || !subset.disabled_actions.is_empty() {
+            report.data = serde_json::to_vec(
+                &serde_json::json!({ "damagedAttachments": subset.damaged_attachments, "disabledActions": subset.disabled_actions }),
+            )?;
+        }
+        Ok(report)
     }
 
     /// Reads source 0, the one source a read takes.

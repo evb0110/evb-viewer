@@ -362,6 +362,7 @@ pub(super) struct Workspace {
     margin_boundary_visible: bool,
     /// Active Settings panel tab (`Document` vs `Page`).
     settings_tab: SettingsTab,
+    settings_reset_shown: bool,
     /// Whether all four document/page margin inputs stay linked.
     margins_linked: bool,
     /// Whether the `Advanced` disclosure on the Document tab is expanded.
@@ -439,6 +440,7 @@ impl Default for Workspace {
             zone_editing: false,
             margin_boundary_visible: false,
             settings_tab: SettingsTab::Document,
+            settings_reset_shown: false,
             margins_linked: true,
             advanced_open: false,
             technical_details_open: false,
@@ -669,6 +671,7 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return;
         };
+        self.end_tool();
         let focus = self.scan.focus.take().unwrap_or_else(|| cx.focus_handle());
         self.scan.rail.stretched.clear();
         self.retire_stretched();
@@ -3490,6 +3493,12 @@ mod tests {
                 viewer.scan_set_zoom(PREVIEW_ZOOM_FIT, cx);
                 assert_eq!(viewer.scan.pan, (0.0, 0.0));
                 assert_eq!(sheet(viewer), fitted);
+
+                // Unlike a double-click, zooming out with the wheel cannot add new slack.
+                spin(viewer, -40., true, cx);
+                assert!(viewer.scan.zoom < PREVIEW_ZOOM_FIT);
+                let offset = sheet(viewer).center() - fitted.center();
+                assert!(f32::from(offset.x).abs() < 0.01 && f32::from(offset.y).abs() < 0.01);
             });
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -4555,6 +4564,136 @@ mod tests {
                 Some(theme.primary)
             );
         }
+    }
+
+    #[gpui::test]
+    fn scan_rail_tracks_hover_and_reserves_primary_outline_for_leader(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-rail-hover-leader", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                if let Some(doc) = viewer.document.as_mut() {
+                    doc.pages = vec![
+                        crate::layout::PageBox {
+                            view_box: [0., 0., 595., 400.],
+                            rotation: 0,
+                            user_unit: 1.0,
+                        };
+                        3
+                    ];
+                }
+                viewer.toggle_scan(window, cx);
+                viewer.pane = size(px(900.), px(900.));
+                viewer.scan.page_list_width = 128.0;
+                viewer.scan.page = 1;
+                viewer.scan.selected = BTreeSet::from([1, 2]);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (item1, item2, item3, label_h) = cx.read(|cx| {
+            let viewer = view.read(cx);
+            let get = |p| {
+                viewer
+                    .scan
+                    .rail
+                    .items
+                    .iter()
+                    .find(|it| it.page == p && it.visible)
+                    .expect("visible scan rail card")
+                    .bounds
+            };
+            (get(1), get(2), get(3), viewer.scan.rail.label_height)
+        });
+        let card_bounds = |item: Bounds<Pixels>| {
+            Bounds::new(
+                item.origin - point(px(6.0), px(6.0)),
+                size(
+                    item.size.width + px(12.0),
+                    item.size.height + px(label_h + 8.0),
+                ),
+            )
+        };
+        let approx_bounds = |a: Bounds<gpui::ScaledPixels>, b: Bounds<gpui::ScaledPixels>| {
+            (a.origin.x.0 - b.origin.x.0).abs() <= 1.5
+                && (a.origin.y.0 - b.origin.y.0).abs() <= 1.5
+                && (a.size.width.0 - b.size.width.0).abs() <= 1.5
+                && (a.size.height.0 - b.size.height.0).abs() <= 1.5
+        };
+        let theme = cx.read(|cx| Theme::new(cx.global::<Settings>().active.dark));
+
+        // Hover unselected page 3: rail tracks hover and paints theme.bar.hover on the notified frame.
+        cx.simulate_mouse_move(item3.center(), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(view.read(cx).scan.rail.hovered, Some(3));
+            let scale = window.scale_factor();
+            let quads = window.painted_quads();
+            let card3 = card_bounds(item3).scale(scale);
+            assert!(
+                quads.iter().any(|q| {
+                    approx_bounds(q.bounds, card3)
+                        && q.background.as_solid() == Some(theme.bar.hover)
+                }),
+                "hovering unselected scan rail card must paint theme.bar.hover"
+            );
+            // Leader page 1 carries the 2 px primary outline; multi-selected page 2 has
+            // theme.bar.on fill without the leader outline.
+            let outline1 = item1.dilate(px(2.0)).scale(scale);
+            let outline2 = item2.dilate(px(2.0)).scale(scale);
+            let card2 = card_bounds(item2).scale(scale);
+            assert!(
+                quads.iter().any(|q| {
+                    approx_bounds(q.bounds, outline1)
+                        && q.border_widths != gpui::Edges::default()
+                        && q.border_color == theme.primary
+                }),
+                "leader scan rail page must paint primary outline"
+            );
+            assert!(
+                !quads.iter().any(|q| {
+                    approx_bounds(q.bounds, outline2)
+                        && q.border_widths != gpui::Edges::default()
+                        && q.border_color == theme.primary
+                }),
+                "secondary multi-selected scan rail page must not paint leader outline"
+            );
+            assert!(
+                quads.iter().any(|q| {
+                    approx_bounds(q.bounds, card2) && q.background.as_solid() == Some(theme.bar.on)
+                }),
+                "secondary multi-selected scan rail page must keep theme.bar.on fill"
+            );
+        });
+
+        // Hover multi-selected non-leader page 2: card fill upgrades to theme.bar.on_hover.
+        cx.simulate_mouse_move(item2.center(), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(view.read(cx).scan.rail.hovered, Some(2));
+            let scale = window.scale_factor();
+            let card2 = card_bounds(item2).scale(scale);
+            assert!(
+                window.painted_quads().iter().any(|q| {
+                    approx_bounds(q.bounds, card2)
+                        && q.background.as_solid() == Some(theme.bar.on_hover)
+                }),
+                "hovering selected scan rail card must paint theme.bar.on_hover"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

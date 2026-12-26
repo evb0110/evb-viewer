@@ -428,3 +428,407 @@ fn apply_restored_crop_box_on_store(
     page.set("CropBox", object);
     Ok(())
 }
+
+const INHERITED_DEREF_LIMIT: usize = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InheritedOwnerSlot {
+    None,
+    Owner(ObjectId),
+    DerefLimitExceeded,
+}
+
+impl InheritedOwnerSlot {
+    pub(crate) fn into_result(self, key: &[u8]) -> Result<Option<ObjectId>> {
+        match self {
+            Self::None => Ok(None),
+            Self::Owner(id) => Ok(Some(id)),
+            Self::DerefLimitExceeded => Err(format!(
+                "PDF reference chain exceeded the dereference limit while resolving {}",
+                String::from_utf8_lossy(key)
+            )
+            .into()),
+        }
+    }
+}
+
+/// Top-down inherited page-tree state for one `/Pages` or `/Page` node.
+/// Mirrors `inherited_owner`, `resolve_poppler_page_rotation`, and
+/// `lopdf::Document::get_page_resources` in O(1) per node.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PageTreeInheritedState {
+    pub(crate) media_box: InheritedOwnerSlot,
+    pub(crate) crop_box: InheritedOwnerSlot,
+    pub(crate) resources: InheritedOwnerSlot,
+    pub(crate) rotate: InheritedOwnerSlot,
+    poppler_rotate: Option<i32>,
+    pub(crate) parent_matches_ancestors: bool,
+    pub(crate) direct_resources_owner: Option<ObjectId>,
+}
+
+fn slot_step(
+    doc: &impl PdfObjectSource,
+    node_id: ObjectId,
+    dict: &Dictionary,
+    key: &[u8],
+    inherited: InheritedOwnerSlot,
+) -> InheritedOwnerSlot {
+    let Ok(mut value) = dict.get(key) else {
+        return inherited;
+    };
+    for _ in 0..INHERITED_DEREF_LIMIT {
+        match value {
+            Object::Null => return inherited,
+            Object::Reference(id) => match doc.stored_object(*id) {
+                Some(target) => value = target,
+                None => return inherited,
+            },
+            _ => return InheritedOwnerSlot::Owner(node_id),
+        }
+    }
+    InheritedOwnerSlot::DerefLimitExceeded
+}
+
+fn poppler_rotate_step(
+    doc: &impl PdfObjectSource,
+    dict: Option<&Dictionary>,
+    inherited: Option<i32>,
+) -> Option<i32> {
+    let mut effective = inherited?;
+    let Ok(mut object) = dict?.get(b"Rotate") else {
+        return Some(effective);
+    };
+    for _ in 0..INHERITED_DEREF_LIMIT {
+        match object {
+            Object::Reference(next_id) => object = doc.stored_object(*next_id)?,
+            Object::Integer(v) => {
+                if let Ok(int) = i32::try_from(*v) {
+                    effective = int;
+                }
+                return Some(effective);
+            }
+            _ => return Some(effective),
+        }
+    }
+    None
+}
+
+impl PageTreeInheritedState {
+    const EMPTY: Self = Self {
+        media_box: InheritedOwnerSlot::None,
+        crop_box: InheritedOwnerSlot::None,
+        resources: InheritedOwnerSlot::None,
+        rotate: InheritedOwnerSlot::None,
+        poppler_rotate: Some(0),
+        parent_matches_ancestors: true,
+        direct_resources_owner: None,
+    };
+
+    pub(crate) fn root(doc: &impl PdfObjectSource, root_id: ObjectId) -> Self {
+        Self::EMPTY.advance(doc, None, root_id, None)
+    }
+
+    pub(crate) fn advance(
+        self,
+        doc: &impl PdfObjectSource,
+        parent_id: Option<ObjectId>,
+        node_id: ObjectId,
+        indirect_resources: Option<&mut Vec<ObjectId>>,
+    ) -> Self {
+        let dict = doc.dictionary(node_id).ok();
+        let poppler_rotate = poppler_rotate_step(doc, dict, self.poppler_rotate);
+        let Some(dict) = dict else {
+            return Self {
+                poppler_rotate,
+                parent_matches_ancestors: false,
+                ..self
+            };
+        };
+        let parent_ref = dict.get(b"Parent").and_then(Object::as_reference).ok();
+        let parent_matches_ancestors = self.parent_matches_ancestors && parent_ref == parent_id;
+        let mut direct_resources_owner = self.direct_resources_owner;
+        match dict.get(b"Resources") {
+            Ok(Object::Reference(res_id)) => {
+                if let Some(ids) = indirect_resources {
+                    ids.push(*res_id);
+                }
+                direct_resources_owner = None;
+            }
+            Ok(Object::Dictionary(_)) => direct_resources_owner = Some(node_id),
+            _ => {}
+        }
+        Self {
+            media_box: slot_step(doc, node_id, dict, b"MediaBox", self.media_box),
+            crop_box: slot_step(doc, node_id, dict, b"CropBox", self.crop_box),
+            resources: slot_step(doc, node_id, dict, b"Resources", self.resources),
+            rotate: slot_step(doc, node_id, dict, b"Rotate", self.rotate),
+            poppler_rotate,
+            parent_matches_ancestors,
+            direct_resources_owner,
+        }
+    }
+
+    pub(crate) fn slot(self, key: &[u8]) -> InheritedOwnerSlot {
+        match key {
+            b"MediaBox" => self.media_box,
+            b"CropBox" => self.crop_box,
+            b"Resources" => self.resources,
+            b"Rotate" => self.rotate,
+            _ => InheritedOwnerSlot::None,
+        }
+    }
+
+    pub(crate) fn poppler_rotation(self) -> Option<i64> {
+        self.poppler_rotate
+            .map(|r| normalize_page_rotation(i64::from(r)))
+    }
+
+    pub(crate) fn inherited_owner_for(
+        self,
+        doc: &impl PdfObjectSource,
+        page_id: ObjectId,
+        key: &[u8],
+        use_ancestors: bool,
+    ) -> Result<Option<ObjectId>> {
+        if use_ancestors || self.parent_matches_ancestors {
+            self.slot(key).into_result(key)
+        } else {
+            inherited_owner(doc, page_id, key, None)
+        }
+    }
+}
+
+/// Incrementally maintains top-down inherited state along `/Kids` ancestor prefixes
+/// so each `/Pages` node is inspected once instead of O(pages * depth).
+#[derive(Default)]
+pub(crate) struct PageTreeInheritanceStack {
+    frames: Vec<(ObjectId, PageTreeInheritedState, usize)>,
+    indirect_resources: Vec<ObjectId>,
+}
+
+impl PageTreeInheritanceStack {
+    pub(crate) fn page_state(
+        &mut self,
+        doc: &impl PdfObjectSource,
+        page_id: ObjectId,
+        ancestors: &[ObjectId],
+    ) -> PageTreeInheritedState {
+        if self.frames.len() != ancestors.len()
+            || self.frames.last().map(|f| f.0) != ancestors.last().copied()
+        {
+            let common = self
+                .frames
+                .iter()
+                .zip(ancestors)
+                .take_while(|(f, &id)| f.0 == id)
+                .count();
+            if common < self.frames.len() {
+                let res_len = common.checked_sub(1).map_or(0, |i| self.frames[i].2);
+                self.frames.truncate(common);
+                self.indirect_resources.truncate(res_len);
+            }
+            for &node_id in &ancestors[common..] {
+                let (parent_id, base) = self
+                    .frames
+                    .last()
+                    .map_or((None, PageTreeInheritedState::EMPTY), |f| (Some(f.0), f.1));
+                let state =
+                    base.advance(doc, parent_id, node_id, Some(&mut self.indirect_resources));
+                self.frames
+                    .push((node_id, state, self.indirect_resources.len()));
+            }
+        }
+        match self.frames.last() {
+            Some(&(parent_id, state, _)) => state.advance(doc, Some(parent_id), page_id, None),
+            None => PageTreeInheritedState::root(doc, page_id),
+        }
+    }
+
+    pub(crate) fn ancestor_indirect_resources(&self) -> &[ObjectId] {
+        &self.indirect_resources
+    }
+}
+
+/// Caches parsed boxes, rotations, and `/MediaBox` fallback checks per
+/// inheriting `/Pages` ancestor ID (`owner != page_id`), bounded to
+/// `MAX_CACHED_ANCESTORS` entries per table for each operation.
+const MAX_CACHED_ANCESTORS: usize = 512;
+
+#[derive(Default)]
+pub(crate) struct PageGeometryCache {
+    media_boxes: HashMap<ObjectId, PdfRect>,
+    crop_boxes: HashMap<ObjectId, Option<PdfRect>>,
+    rotations: HashMap<ObjectId, i64>,
+    letter_fallbacks: HashMap<ObjectId, bool>,
+}
+
+fn insert_bounded<V>(map: &mut HashMap<ObjectId, V>, key: ObjectId, value: V) {
+    if map.len() >= MAX_CACHED_ANCESTORS {
+        map.clear();
+    }
+    map.insert(key, value);
+}
+
+impl PageGeometryCache {
+    pub(crate) fn resolve_page_boxes(
+        &mut self,
+        doc: &impl PdfObjectSource,
+        page_id: ObjectId,
+        state: PageTreeInheritedState,
+    ) -> Result<(PdfRect, Option<PdfRect>, PdfRect)> {
+        if !state.parent_matches_ancestors {
+            let media_box = resolve_inherited_box(doc, page_id, b"MediaBox")?;
+            let crop_box = resolve_inherited_box(doc, page_id, b"CropBox")
+                .ok()
+                .and_then(|crop| intersect_rect(crop, media_box));
+            return Ok((media_box, crop_box, crop_box.unwrap_or(media_box)));
+        }
+        let media_box = match state.media_box.into_result(b"MediaBox")? {
+            None => US_LETTER_MEDIA_BOX,
+            Some(owner) if owner == page_id => resolve_inherited_box(doc, owner, b"MediaBox")?,
+            Some(owner) => match self.media_boxes.get(&owner).copied() {
+                Some(rect) => rect,
+                None => {
+                    let rect = resolve_inherited_box(doc, owner, b"MediaBox")?;
+                    insert_bounded(&mut self.media_boxes, owner, rect);
+                    rect
+                }
+            },
+        };
+        let raw_crop = match state.crop_box {
+            InheritedOwnerSlot::None | InheritedOwnerSlot::DerefLimitExceeded => None,
+            InheritedOwnerSlot::Owner(owner) if owner == page_id => {
+                resolve_inherited_box(doc, owner, b"CropBox").ok()
+            }
+            InheritedOwnerSlot::Owner(owner) => match self.crop_boxes.get(&owner).copied() {
+                Some(rect) => rect,
+                None => {
+                    let rect = resolve_inherited_box(doc, owner, b"CropBox").ok();
+                    insert_bounded(&mut self.crop_boxes, owner, rect);
+                    rect
+                }
+            },
+        };
+        let crop_box = raw_crop.and_then(|crop| intersect_rect(crop, media_box));
+        Ok((media_box, crop_box, crop_box.unwrap_or(media_box)))
+    }
+
+    pub(crate) fn resolve_rotation(
+        &mut self,
+        doc: &impl PdfObjectSource,
+        page_id: ObjectId,
+        state: PageTreeInheritedState,
+        use_ancestors: bool,
+    ) -> Result<i64> {
+        if !use_ancestors && !state.parent_matches_ancestors {
+            return resolve_page_rotation_with_ancestors(doc, page_id, None);
+        }
+        match state.rotate.into_result(b"Rotate")? {
+            None => Ok(0),
+            Some(owner) if owner == page_id => {
+                resolve_page_rotation_with_ancestors(doc, owner, Some(&[]))
+            }
+            Some(owner) => match self.rotations.get(&owner).copied() {
+                Some(rotation) => Ok(rotation),
+                None => {
+                    let rotation = resolve_page_rotation_with_ancestors(doc, owner, Some(&[]))?;
+                    insert_bounded(&mut self.rotations, owner, rotation);
+                    Ok(rotation)
+                }
+            },
+        }
+    }
+
+    fn media_box_uses_letter_fallback(
+        &mut self,
+        doc: &impl PdfObjectSource,
+        owner: ObjectId,
+        cacheable: bool,
+    ) -> Result<bool> {
+        if cacheable {
+            if let Some(&cached) = self.letter_fallbacks.get(&owner) {
+                return Ok(cached);
+            }
+        }
+        let fallback = media_box_uses_letter_fallback(doc, owner, Some(&[]))?;
+        if cacheable {
+            insert_bounded(&mut self.letter_fallbacks, owner, fallback);
+        }
+        Ok(fallback)
+    }
+}
+
+/// Precomputed per-page inherited owners from a single top-down page-tree walk.
+pub(crate) struct PageTreeInheritedMap {
+    pages: HashMap<ObjectId, PageTreeInheritedState>,
+}
+
+impl PageTreeInheritedMap {
+    pub(crate) fn build(doc: &impl PdfObjectSource) -> Result<Self> {
+        let resolver = PageTreeResolver::new(doc)?;
+        let mut stack = PageTreeInheritanceStack::default();
+        let mut pages = HashMap::with_capacity(resolver.page_count() as usize);
+        resolver.for_each_page_id_with_ancestors_and_count(doc, |page_id, ancestors| {
+            pages.insert(page_id, stack.page_state(doc, page_id, ancestors));
+            Ok(())
+        })?;
+        Ok(Self { pages })
+    }
+
+    pub(crate) fn inherited_owner(
+        &self,
+        doc: &impl PdfObjectSource,
+        page_id: ObjectId,
+        key: &[u8],
+    ) -> Result<Option<ObjectId>> {
+        if let Some(&state) = self
+            .pages
+            .get(&page_id)
+            .filter(|s| s.parent_matches_ancestors)
+        {
+            return state.slot(key).into_result(key);
+        }
+        inherited_owner(doc, page_id, key, None)
+    }
+
+    pub(crate) fn materialize_page_properties(
+        &self,
+        doc: &impl PdfObjectSource,
+        page_id: ObjectId,
+        page: &mut Dictionary,
+        cache: &mut PageGeometryCache,
+    ) -> Result<()> {
+        let Some(&state) = self
+            .pages
+            .get(&page_id)
+            .filter(|s| s.parent_matches_ancestors)
+        else {
+            return materialize_inherited_page_properties(doc, page_id, page, None);
+        };
+        for key in INHERITABLE_PAGE_KEYS {
+            let owner = state.slot(key).into_result(key)?;
+            if key == b"MediaBox"
+                && match owner {
+                    None => true,
+                    Some(id) => cache.media_box_uses_letter_fallback(doc, id, id != page_id)?,
+                }
+            {
+                page.set("MediaBox", us_letter_media_box_object());
+                continue;
+            }
+            match owner {
+                Some(owner_id) if owner_id != page_id => {
+                    page.set(key.to_vec(), doc.dictionary(owner_id)?.get(key)?.clone());
+                }
+                Some(_) => {}
+                None => {
+                    page.remove(key);
+                    if key == b"Resources" {
+                        page.set("Resources", Dictionary::new());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}

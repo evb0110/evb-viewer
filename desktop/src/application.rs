@@ -276,7 +276,6 @@ impl<G, T> Queue<G, T> {
 }
 
 struct Workspace {
-    admitted: VecDeque<String>,
     queue: Queue<Result<Grant, Error>, Result<Opened, Error>>,
     initial_frame: Option<oneshot::Sender<()>>,
     presenting: bool,
@@ -366,7 +365,6 @@ pub(crate) fn present_for_test(cx: &mut App) {
 #[cfg(test)]
 pub(crate) fn install_test_workspace(cx: &mut App) {
     cx.set_global(Workspace {
-        admitted: VecDeque::new(),
         // These tests inspect submitted paths. Occupy the probe slots so a
         // filesystem thread cannot wake GPUI's single-threaded test scheduler.
         queue: Queue {
@@ -974,24 +972,33 @@ pub fn run(
         if let Some(import_outcome) = stable_import {
             session::set_stable_import(import_outcome, cx);
         }
-        if let Some(notice) = next_import {
-            session::set_next_import(notice, cx);
-        }
+        let folders_read = next_import.and_then(|notice| session::set_next_import(notice, cx));
         session::set_next_exports(next_exports, cx);
         shutdown::install(cx);
         crate::default_app::install(!diagnostic, cx);
         if takes_over_next && let Some((profile, root)) = session::profile(cx).zip(store_root) {
-            let retired = cx.background_executor().spawn(async move {
-                crate::store::installed::next::remove_previews(&profile);
-                crate::store::installed::next::take_models(&profile);
-                crate::store::installed::next::retire_app(&profile, &root)
+            update::after_next_import(cx, move |cx| {
+                let (send, mut notices) = mpsc::unbounded();
+                cx.background_executor()
+                    .spawn(async move {
+                        crate::store::installed::next::completion(
+                            &profile,
+                            &root,
+                            folders_read,
+                            |notice| {
+                                let _ = send.unbounded_send(notice);
+                            },
+                        )
+                        .await;
+                    })
+                    .detach();
+                cx.spawn(async move |cx| {
+                    while let Some(notice) = notices.next().await {
+                        cx.update(|cx| session::tell_about_next_app(notice, cx));
+                    }
+                })
+                .detach();
             });
-            cx.spawn(async move |cx| {
-                if let Some(notice) = retired.await {
-                    cx.update(|cx| session::tell_about_next_app(notice, cx));
-                }
-            })
-            .detach();
         }
         stay_awake_for_jobs(crate::jobs::when_started(), cx);
         // The first use sweeps what a session that crashed left in job scratch. The previews of
@@ -1032,7 +1039,6 @@ pub fn run(
         };
         let wait = !diagnostic && !paths.is_empty() && paths.len() <= MAX_FILES;
         cx.set_global(Workspace {
-            admitted: VecDeque::new(),
             queue: Queue::default(),
             initial_frame: wait.then_some(ready),
             presenting: true,

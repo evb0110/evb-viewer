@@ -51,7 +51,7 @@ pub fn install(cx: &mut App) {
             gpui_platform_macos::show_about_panel();
         }
         #[cfg(not(target_os = "macos"))]
-        session::show_about(cx);
+        session::show_about_window(cx);
     });
     cx.on_action(|_: &Acknowledgements, cx| {
         session::show_acknowledgements(cx);
