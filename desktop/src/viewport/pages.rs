@@ -64,16 +64,28 @@ impl Selection {
     /// Shift with an arrow: moves the end of the range by one page of `count` and returns it. Without
     /// a selection the range starts from the page `current`.
     pub fn extend(&mut self, current: usize, forward: bool, count: usize) -> usize {
+        self.extend_with(current, count, |end| {
+            if forward {
+                end + 1
+            } else {
+                end.saturating_sub(1)
+            }
+        })
+    }
+
+    /// Shift with a navigation step: moves the moving end of the range using `step` and returns it.
+    /// Without a selection the range starts from the page `current`.
+    pub fn extend_with(
+        &mut self,
+        current: usize,
+        count: usize,
+        step: impl FnOnce(usize) -> usize,
+    ) -> usize {
         let (anchor, end) = match (self.pages.first(), self.pages.last()) {
             (Some(&first), Some(&last)) => (self.anchor.unwrap_or(first), self.end.unwrap_or(last)),
             _ => (current, current),
         };
-        let end = if forward {
-            end + 1
-        } else {
-            end.saturating_sub(1)
-        }
-        .clamp(1, count.max(1));
+        let end = step(end).clamp(1, count.max(1));
         self.pages = (anchor.min(end)..=anchor.max(end)).collect();
         self.anchor = Some(anchor);
         self.end = Some(end);
