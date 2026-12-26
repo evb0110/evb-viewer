@@ -3499,8 +3499,8 @@ fn a_save_without_a_lock_offers_a_copy_and_retry_repeats_what_failed(
 }
 
 /// Two views of one document, each with the notice of its own failed Save. Retry repeats what its notice tells
-/// of. When the other view has saved or been refused since, a Save writes nothing, and a Save As or a copy still
-/// only asks where to go.
+/// of. When the other view has saved or been refused since, a Save writes nothing, a copy asks for no folder, and
+/// a Save As still only asks where to go. `Save a copy` follows the same rule beside every refusal.
 #[gpui::test]
 fn retry_belongs_to_the_save_its_notice_tells_of(cx: &mut gpui::TestAppContext) {
     let refused = || {
@@ -3544,11 +3544,21 @@ fn retry_belongs_to_the_save_its_notice_tells_of(cx: &mut gpui::TestAppContext) 
         ("saved since", SaveKind::Save, Since::Saved),
         ("Save As", SaveKind::SaveAs, Since::Refused(SaveKind::Save)),
         ("Save As, saved since", SaveKind::SaveAs, Since::Saved),
+        ("copy alone", SaveKind::NewCopy, Since::Nothing),
         ("copy", SaveKind::NewCopy, Since::Refused(SaveKind::Save)),
+        (
+            "copy, copy since",
+            SaveKind::NewCopy,
+            Since::Refused(SaveKind::NewCopy),
+        ),
         ("copy, saved since", SaveKind::NewCopy, Since::Saved),
     ];
-    for (case, own, since) in cases {
+    let clicks = (cases.iter()).flat_map(|case| [(case, "save-new-copy"), (case, "save-again")]);
+    for ((case, own, since), button) in clicks {
+        let own = *own;
         let is_alone = matches!(since, Since::Nothing);
+        let is_copy = button == "save-new-copy" || own == SaveKind::NewCopy;
+        let writes = is_alone && !is_copy;
         cx.update(|window, cx| {
             a.update(cx, |viewer, cx| {
                 viewer.save_refused_intent(refused(), own, cx);
@@ -3557,7 +3567,7 @@ fn retry_belongs_to_the_save_its_notice_tells_of(cx: &mut gpui::TestAppContext) 
             match since {
                 Since::Nothing => {}
                 Since::Refused(other) => b.update(cx, |viewer, cx| {
-                    viewer.save_refused_intent(refused(), other, cx);
+                    viewer.save_refused_intent(refused(), *other, cx);
                 }),
                 Since::Saved => shared.update(cx, |shared, cx| shared.clear_save_failure(cx)),
             }
@@ -3565,16 +3575,17 @@ fn retry_belongs_to_the_save_its_notice_tells_of(cx: &mut gpui::TestAppContext) 
             let action = { toasts }
                 .into_iter()
                 .flat_map(|toast| toast.actions)
-                .find(|action| action.id.as_ref() == "save-again")
+                .find(|action| action.id.as_ref() == button)
                 .expect(case);
             (action.on_click)(window, cx);
         });
         let target = cx.read(|cx| a.read(cx).editor.last_publish_target.clone());
         cx.run_until_parked();
         let (new_path, folder) = (cx.did_prompt_for_new_path(), cx.did_prompt_for_paths());
-        assert_eq!(target, is_alone.then_some(None), "{case}");
-        assert_eq!(new_path, own == SaveKind::SaveAs, "{case}");
-        assert_eq!(folder, own == SaveKind::NewCopy, "{case}");
+        assert_eq!(target, writes.then_some(None), "{case}, {button}");
+        let asks_a_name = own == SaveKind::SaveAs && !is_copy;
+        assert_eq!(new_path, asks_a_name, "{case}, {button}");
+        assert_eq!(folder, is_copy && is_alone, "{case}, {button}");
         if new_path {
             cx.simulate_new_path_selection(|_| None);
         }
@@ -3582,7 +3593,7 @@ fn retry_belongs_to_the_save_its_notice_tells_of(cx: &mut gpui::TestAppContext) 
             cx.simulate_path_prompt_response(|_| None);
         }
         cx.run_until_parked();
-        cx.read(|cx| assert_eq!(a.read(cx).editor.last_publish_target.is_some(), is_alone));
+        cx.read(|cx| assert_eq!(a.read(cx).editor.last_publish_target.is_some(), writes));
         assert_eq!(fs::read(dir.join("pages.pdf")).unwrap(), b"%PDF-1.4\n");
     }
     fs::remove_dir_all(dir).unwrap();
@@ -3671,6 +3682,145 @@ fn superseded_retry(ocr: bool, cx: &mut gpui::TestAppContext) {
         );
     });
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// The question about protection waits between the notice of a refused copy and its folder. Another view that was
+/// refused meanwhile has the newer attempt.
+#[gpui::test]
+fn a_superseded_copy_asks_for_no_folder_after_protection(cx: &mut gpui::TestAppContext) {
+    use crate::viewport::tab::tests::test_tab;
+    use gpui::AppContext as _;
+    const CONTINUE: usize = 2;
+    let (dir, view, cx) = editable_tab("copy-retry-question", cx);
+    let grant = crate::application::grant::Grant::acquire(dir.join("sample.pdf")).unwrap();
+    let other = cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| leave_open_edit(viewer, cx));
+        let shared = view.read(cx).shared().unwrap().clone();
+        cx.new(|cx| test_tab("other", shared, &grant, window, cx))
+    });
+    for is_superseded in [false, true] {
+        view.update_in(cx, |viewer, window, cx| {
+            let shared = viewer.shared().unwrap().clone();
+            shared.update(cx, |doc, _| {
+                doc.protected = true;
+                doc.forget_unprotected_answers();
+            });
+            let error = crate::engine::Error::new("dialog", "no dialog");
+            viewer.new_copy_folder_chosen(Err(error), "Copy.pdf".into(), None, cx);
+            viewer.ask_new_copy(window, cx);
+            assert_eq!(viewer.dialog_kind(), Some("unprotected"));
+        });
+        if is_superseded {
+            other.update(cx, |viewer, cx| {
+                let error = crate::engine::Error::new("dialog", "failed");
+                viewer.save_as_choice_failed(error, None, cx);
+            });
+        }
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.activate_row(CONTINUE, 1, window, cx);
+            assert!(viewer.dialog_kind().is_none());
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.did_prompt_for_paths(), !is_superseded);
+        if !is_superseded {
+            cx.simulate_path_prompt_response(|_| None);
+            cx.run_until_parked();
+        }
+        cx.read(|cx| assert_eq!(view.read(cx).editor.last_publish_target, None));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The drive of the new file dies right after its Save As. A finished Save asks it nothing more. Only after a
+/// conflict is it asked whether another file took the name, and no answer leaves the refusal with its Save As.
+#[gpui::test]
+fn a_drive_that_dies_after_a_save_as_holds_nothing_back(cx: &mut gpui::TestAppContext) {
+    use crate::store::{drill::testing as hooks, reach::drills::Dead};
+    use crate::viewport::tab::tests::{install, test_tab};
+    use crate::workspace::{document::SharedDocument, session::Session};
+    use gpui::AppContext as _;
+    use std::{cell::RefCell, rc::Rc};
+    let dir = crate::store::testing::scratch("save-as-dead-drive");
+    let dir = crate::store::fsio::resolve_destination(&dir).unwrap();
+    let source = dir.join("sample.pdf");
+    let original = crate::whiteboard::build_blank_pdf(4);
+    fs::write(&source, &original).unwrap();
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let store = crate::store::Store::open(&dir.join("store")).unwrap();
+    install(cx, None, Some(store.clone()));
+    cx.update(crate::field::install);
+    cx.update(|cx| {
+        let settings = cx.global_mut::<crate::shell::settings::Settings>();
+        settings.active.optimize_pdf_on_save_as = false;
+    });
+    for is_conflict in [false, true] {
+        let copy = dir.join(format!("copy-{is_conflict}.pdf"));
+        fs::write(&copy, b"approved").unwrap();
+        let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
+        let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+        edits.import(vec![], &revision).unwrap();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let shared =
+                cx.new(|cx| SharedDocument::new(source.clone(), revision.clone(), Some(edits), cx));
+            let view = cx.new(|cx| {
+                let mut viewer = test_tab("save-as-dead-drive", shared, &grant, window, cx);
+                viewer.document.as_mut().unwrap().revision = revision.clone().into();
+                viewer
+            });
+            crate::viewport::chrome::ChromeViewerHost::new(view, window, cx)
+        });
+        let view = cx.update(|_, cx| host.read(cx).viewer());
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+
+        let dead = Rc::new(RefCell::new(None));
+        let (dies, target) = (dead.clone(), copy.clone());
+        hooks::on("save-as-compared", move || {
+            *dies.borrow_mut() = Some(Dead::new(&target));
+            Ok(())
+        });
+        if is_conflict {
+            // Another program replaces the file after the reader agreed to it.
+            let target = copy.clone();
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    let fact = crate::store::witness::choice(&target).unwrap();
+                    fs::write(&target, b"of another program").unwrap();
+                    let intent = FailedSave::SaveAs { path: target, fact };
+                    viewer.publish_with_receipt(intent, None, cx);
+                });
+            });
+        } else {
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
+            cx.run_until_parked();
+            cx.simulate_new_path_selection(|_| Some(copy.clone()));
+        }
+        cx.run_until_parked();
+        hooks::clear();
+        let was_asked = dead.borrow_mut().take().is_some();
+        crate::store::reach::drills::next_start(&copy);
+        assert_eq!(was_asked, is_conflict);
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let shared = viewer.shared().unwrap().read(cx);
+            assert_eq!(shared.save_failed(), is_conflict);
+            if is_conflict {
+                let notice = viewer.editor.notice.as_ref().map(|notice| notice.key());
+                assert_eq!(notice, Some("errors.save.originalChanged"));
+            }
+        });
+        let expected = if is_conflict {
+            &b"of another program"[..]
+        } else {
+            &original[..]
+        };
+        assert_eq!(fs::read(&copy).unwrap(), expected);
+        // Opening the copy would start a real reader, whose thread this test's scheduler does not allow.
+        let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+        cx.run_until_parked();
+    }
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[gpui::test]

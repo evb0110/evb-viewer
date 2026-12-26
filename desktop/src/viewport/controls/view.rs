@@ -2648,7 +2648,8 @@ impl Viewer {
         }
         if (failed_copy || notice_key == Some("errors.save.otherUnknown")) && !self.editor.busy() {
             let (copy, again) = (weak.clone(), weak.clone());
-            let target = self.document.as_ref().map(|doc| doc.id);
+            // The notice can outlast its document and the attempt it tells of.
+            let told = self.told_failure();
             item = item
                 .lifetime(ToastLifetime::Persistent)
                 .action(
@@ -2656,7 +2657,11 @@ impl Viewer {
                         "save-new-copy",
                         text(cx, "localPdf.saveCopy"),
                         move |window, cx| {
-                            let _ = copy.update(cx, |viewer, cx| viewer.ask_new_copy(window, cx));
+                            let _ = copy.update(cx, |viewer, cx| {
+                                if viewer.told_failure() == told {
+                                    viewer.ask_new_copy(window, cx);
+                                }
+                            });
                         },
                     )
                     .primary(),
@@ -2666,8 +2671,7 @@ impl Viewer {
                     text(cx, "common.retry"),
                     move |window, cx| {
                         let _ = again.update(cx, |viewer, cx| {
-                            // The notice can outlast its document.
-                            if viewer.document.as_ref().map(|doc| doc.id) == target {
+                            if viewer.told_failure() == told {
                                 viewer.save_again(window, cx);
                             }
                         });

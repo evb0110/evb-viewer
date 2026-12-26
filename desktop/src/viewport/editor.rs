@@ -1392,7 +1392,7 @@ impl Viewer {
     ) {
         use super::controls::Saving;
         self.controls.closing = Some((scope, changes));
-        if matches!(saving, Saving::SaveAs | Saving::NewCopy) {
+        if matches!(saving, Saving::SaveAs | Saving::NewCopy(_)) {
             self.disarm_save_retry(cx);
         }
         self.after_note(window, cx, move |viewer, window, cx| {
@@ -1912,8 +1912,14 @@ impl Viewer {
         self.editor.feedback_notice(notice, Some(detail), false);
     }
 
-    /// What this view's notice tells of, once more. A new name or folder is asked for again. Only a Save writes
-    /// the document's own file, and only while no view has saved, been refused or asked for a name since.
+    /// The document on view and the failed attempt that its notice tells of.
+    pub(super) fn told_failure(&self) -> (Option<u64>, Option<SaveFailure>) {
+        (self.document.as_ref().map(|doc| doc.id), self.editor.failed)
+    }
+
+    /// What this view's notice tells of, once more. A new name is asked for again. A folder too, but only while no
+    /// view has saved or been refused since. Only a Save writes the document's own file, and only while no view
+    /// has asked for a name since either.
     pub(super) fn save_again(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let target = self.document.as_ref().map(|doc| doc.id);
         let failed = self.editor.failed;
@@ -1933,12 +1939,17 @@ impl Viewer {
         self.dispatch(Action::Reader(command), origin, target, window, cx);
     }
 
-    /// The `Save a copy` of a notice. Like a Save As it ends the authority of earlier retries, takes an open note
-    /// along and asks what a Save As asks.
+    /// The `Save a copy` of a notice, in place of the attempt it tells of. Like a Save As it takes an open note
+    /// along and asks what a Save As asks, and its chooser ends the authority of earlier retries. When a view has
+    /// saved or been refused since, also while it waits for the note or an answer, it asks for no folder.
     pub(super) fn ask_new_copy(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        self.disarm_save_retry(cx);
+        let saving = super::controls::Saving::NewCopy(self.editor.failed);
+        if !saving.current(self, cx) {
+            self.editor.feedback_key("");
+            return cx.notify();
+        }
         self.keep_note_open_then(window, cx, |viewer, window, cx| {
-            viewer.save_guarded(super::controls::Saving::NewCopy, window, cx);
+            viewer.save_guarded(saving, window, cx);
         });
     }
 
@@ -2240,10 +2251,9 @@ impl Viewer {
         // Never behind other work on a drive that does not answer: Save As to another one is the way out.
         let work = files::run_apart(cx.background_executor(), move || {
             let done = ticket.run();
-            // Whether another file took the chosen name since.
-            let is_changed = chosen.is_some_and(|(path, fact)| {
-                is_approved(&path, fact.as_deref()).is_ok_and(|same| !same)
-            });
+            // A finished Save asks its drive nothing more.
+            let is_changed = done.is_conflict()
+                && chosen.is_some_and(|(path, fact)| is_name_taken_since(path, fact));
             (done, is_changed)
         });
         let slow = shared.downgrade();
@@ -2396,6 +2406,19 @@ impl Viewer {
         .detach();
         cx.notify();
     }
+}
+
+/// Whether another file took the name since the reader chose it. `false` where the drive does not tell in time:
+/// the conflict stays and offers Save As.
+fn is_name_taken_since(path: std::path::PathBuf, fact: Option<String>) -> bool {
+    use crate::store::reach;
+    #[cfg(test)]
+    crate::store::drill::point("save-as-compared").unwrap();
+    let asked = path.clone();
+    let is_taken = reach::within(&asked, reach::BRIEF, move || {
+        is_approved(&path, fact.as_deref()).is_ok_and(|same| !same)
+    });
+    is_taken.unwrap_or(false)
 }
 
 fn classify_save_as_choice_error(path: &std::path::Path, error: std::io::Error) -> Error {

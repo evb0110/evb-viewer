@@ -73,6 +73,11 @@ impl SaveFailure {
             attempt: session::next_key(cx),
         }
     }
+
+    /// Also once a chooser has ended the authority of its Retry.
+    pub fn is_attempt(&self, other: &Self) -> bool {
+        self.attempt == other.attempt
+    }
 }
 
 /// The target and approval belong only to the publication currently being requested.

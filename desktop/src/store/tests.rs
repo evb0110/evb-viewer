@@ -3963,6 +3963,70 @@ fn a_save_that_outlives_the_release_changes_nothing_of_the_next_owner() {
     }
 }
 
+/// A copy of unsaved changes gets its name while the app ends. The disk is slow, so the exit cannot wait for it:
+/// it gives nothing away, and the copy that is not in place yet never comes. One that begins after the exit
+/// makes not even its folder.
+#[cfg(unix)]
+#[test]
+fn a_copy_of_unsaved_changes_never_outlives_the_release() {
+    use super::installed::left_out;
+    const CHILD: &str = "EVB_TEST_COPY_AFTER_RELEASE";
+    const DRAFTS: &str = "drafts-1.json";
+    if let Some(base) = std::env::var_os(CHILD).map(PathBuf::from) {
+        let profile = base.join("profile-copy");
+        let owned = super::Ownership {
+            store: Some(super::installed::lock::StoreLock::new(&profile).unwrap()),
+            instance: crate::application::Instance::claim_for_test(&profile)
+                .unwrap()
+                .unwrap(),
+            activation: None,
+            unrecorded: Default::default(),
+        };
+        let _owned = owned.until_exit();
+        let drafts = base.join(DRAFTS);
+        let (waits, waiting) = std::sync::mpsc::channel();
+        let (store, late_drafts, opened) =
+            (base.join("store"), drafts.clone(), base.join("opened"));
+        let late = std::thread::spawn(move || {
+            hooks::on("move-hard-link", move || {
+                waits.send(()).unwrap();
+                wait_for(&opened);
+                Ok(())
+            });
+            assert!(left_out::keep_changes(&store, "book", DRAFTS, &late_drafts).is_err());
+            assert_eq!(fsio::list(&store.join("left-out")).unwrap(), [""; 0]);
+        });
+        waiting.recv().unwrap();
+        super::release_owned();
+        fs::write(base.join("released"), b"").unwrap();
+        late.join().unwrap();
+        let other = base.join("other-store");
+        assert!(left_out::keep_changes(&other, "book", DRAFTS, &drafts).is_err());
+        assert_eq!(fsio::list(&other).unwrap(), [""; 0]);
+        return;
+    }
+    let base = testing::scratch("copy-after-release");
+    for folder in ["profile-copy", "store", "other-store"] {
+        fs::create_dir(base.join(folder)).unwrap();
+    }
+    fs::write(base.join(DRAFTS), b"unsaved text").unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "store::tests::a_copy_of_unsaved_changes_never_outlives_the_release",
+        ])
+        .env(CHILD, &base)
+        .spawn()
+        .unwrap();
+    wait_for(&base.join("released"));
+    let next = super::installed::lock::StoreLock::new(&base.join("profile-copy"));
+    fs::write(base.join("opened"), b"").unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(next.is_err(), "the store is given away under a change");
+    super::installed::lock::StoreLock::new(&base.join("profile-copy")).unwrap();
+    fs::remove_dir_all(base).unwrap();
+}
+
 /// Waits for a file that the other process of a test writes.
 #[cfg(unix)]
 fn wait_for(file: &Path) {

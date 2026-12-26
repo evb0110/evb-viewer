@@ -1103,6 +1103,13 @@ pub struct SaveDone {
     pub left_out: Vec<PathBuf>,
 }
 
+impl SaveDone {
+    /// Nothing was written, because the file is not the one the reader approved.
+    pub fn is_conflict(&self) -> bool {
+        matches!(&self.result, Err(error) if error.code == "conflict")
+    }
+}
+
 /// Keep the draft being read before considering an earlier source that may no longer exist.
 fn keep_draft_copies(store: &Store, directory: &DocumentDirectory) -> Result<(), String> {
     use store::installed::left_out;
