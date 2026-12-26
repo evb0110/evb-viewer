@@ -211,7 +211,7 @@ mod tests {
               43 21 0:53 / /mnt/new rw - brandnewfs none rw\n",
         );
         for (path, is_local) in [
-            ("/home/a.pdf", true),
+            ("/files/a.pdf", true),
             ("/mnt/a.pdf", true),
             ("/mnt/farther/a.pdf", true),
             ("/mnt/far", false),
@@ -222,7 +222,7 @@ mod tests {
         ] {
             assert_eq!(volumes.has_local(Path::new(path)), is_local, "{path}");
         }
-        assert!(!Volumes(Vec::new()).has_local(Path::new("/home/a.pdf")));
+        assert!(!Volumes(Vec::new()).has_local(Path::new("/files/a.pdf")));
     }
 
     /// Nothing on the far drive is looked at, also not behind a link.
