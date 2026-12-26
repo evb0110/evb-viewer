@@ -38,8 +38,12 @@ impl ExtractDialog {
 
     pub(super) fn rows(&self) -> Vec<String> {
         let mut rows = Vec::new();
-        if self.has_attachments { rows.push("extract-omit-attachments".into()); }
-        if self.has_metadata { rows.push("extract-omit-metadata".into()); }
+        if self.has_attachments {
+            rows.push("extract-omit-attachments".into());
+        }
+        if self.has_metadata {
+            rows.push("extract-omit-metadata".into());
+        }
         rows.extend(["cancel".into(), "extract".into()]);
         rows
     }
@@ -53,7 +57,9 @@ impl ExtractDialog {
     }
 
     fn description_key(&self) -> &'static str {
-        if self.unknown { return "pageOps.extractUnknown"; }
+        if self.unknown {
+            return "pageOps.extractUnknown";
+        }
         match (self.has_attachments, self.has_metadata) {
             (true, true) => "pageOps.extractIncludesBoth",
             (true, false) => "pageOps.extractIncludesAttachments",
@@ -149,30 +155,67 @@ impl Viewer {
 
         let keyboard = window.last_input_was_keyboard();
         for (index, (id, label, checked, _)) in [
-            ("extract-omit-attachments", "pageOps.extractOmitAttachments", extract.omit_attachments, extract.has_attachments),
-            ("extract-omit-metadata", "pageOps.extractOmitMetadata", extract.omit_metadata, extract.has_metadata),
-        ].into_iter().filter(|row| row.3).enumerate() {
+            (
+                "extract-omit-attachments",
+                "pageOps.extractOmitAttachments",
+                extract.omit_attachments,
+                extract.has_attachments,
+            ),
+            (
+                "extract-omit-metadata",
+                "pageOps.extractOmitMetadata",
+                extract.omit_metadata,
+                extract.has_metadata,
+            ),
+        ]
+        .into_iter()
+        .filter(|row| row.3)
+        .enumerate()
+        {
             let entity = entity.clone();
             checkboxes = checkboxes.child(
-                div().border_1().rounded_sm()
-                    .border_color(if keyboard && dialog.selected == index { crate::shell::theme::Theme::new(settings.active.dark).primary } else { gpui::transparent_black() })
-                    .child(Checkbox::new(id, checked).label(text(cx,label)).on_change(move |_, window, cx| {
-                        entity.update(cx, |viewer,cx| {
-                            if let Some(Dialog {panel:Panel::Extract(state),selected,focus,..}) = &mut viewer.controls.dialog {
-                                *selected = index;
-                                state.toggle(index);
-                                window.focus(focus, cx);
-                                cx.notify();
-                            }
-                        });
-                    })),
+                div()
+                    .border_1()
+                    .rounded_sm()
+                    .border_color(if keyboard && dialog.selected == index {
+                        crate::shell::theme::Theme::new(settings.active.dark).primary
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .child(Checkbox::new(id, checked).label(text(cx, label)).on_change(
+                        move |_, window, cx| {
+                            entity.update(cx, |viewer, cx| {
+                                if let Some(Dialog {
+                                    panel: Panel::Extract(state),
+                                    selected,
+                                    focus,
+                                    ..
+                                }) = &mut viewer.controls.dialog
+                                {
+                                    *selected = index;
+                                    state.toggle(index);
+                                    window.focus(focus, cx);
+                                    cx.notify();
+                                }
+                            });
+                        },
+                    )),
             );
         }
 
         ModalDialog::new(&dialog.focus, text(cx, "pageOps.extractPages"))
-            .body_description(format!("{} {}",text(cx, extract.description_key()),text(cx,"pageOps.extractPageItems")))
+            .body_description(format!(
+                "{} {}",
+                text(cx, extract.description_key()),
+                text(cx, "pageOps.extractPageItems")
+            ))
             .keyboard(false)
-            .selected(dialog.selected.checked_sub(extract.count()).filter(|_| keyboard))
+            .selected(
+                dialog
+                    .selected
+                    .checked_sub(extract.count())
+                    .filter(|_| keyboard),
+            )
             .close_ring(false)
             .on_dismiss(text(cx, "common.close"), dismiss.clone())
             .on_bounds(track_bounds)
@@ -291,7 +334,10 @@ mod tests {
         cx.simulate_keystrokes("space tab space");
         cx.run_until_parked();
         cx.read(|cx| {
-            let Panel::Extract(state) = &view.read(cx).controls.dialog.as_ref().unwrap().panel else { panic!() };
+            let Panel::Extract(state) = &view.read(cx).controls.dialog.as_ref().unwrap().panel
+            else {
+                panic!()
+            };
             assert!(!state.options().include_attachments && !state.options().include_metadata);
         });
         cx.simulate_keystrokes("space shift-tab space");
@@ -356,12 +402,17 @@ mod tests {
         cx.simulate_keystrokes("space");
         cx.run_until_parked();
         cx.read(|cx| {
-            let Panel::Extract(state) = &view.read(cx).controls.dialog.as_ref().unwrap().panel else { panic!() };
+            let Panel::Extract(state) = &view.read(cx).controls.dialog.as_ref().unwrap().panel
+            else {
+                panic!()
+            };
             assert!(state.options().include_attachments && !state.options().include_metadata);
         });
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        assert!(cx.read(|cx| view.read(cx).controls.dialog.is_none() && !view.read(cx).controls.picking()));
+        assert!(cx.read(
+            |cx| view.read(cx).controls.dialog.is_none() && !view.read(cx).controls.picking()
+        ));
         // 4. Plain document with neither attachments nor metadata skips the dialog.
         cx.update(|window, cx| {
             cx.global_mut::<crate::workspace::session::Session>().store =

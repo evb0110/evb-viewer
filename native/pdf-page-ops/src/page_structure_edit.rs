@@ -920,7 +920,10 @@ fn page_subset<S: ByteSource>(
         let catalog = source.catalog()?;
         let mut pending = Vec::new();
         if !extract_options.include_metadata {
-            for value in [catalog.get(b"Metadata"), source.trailer.get(b"Info")].into_iter().flatten() {
+            for value in [catalog.get(b"Metadata"), source.trailer.get(b"Info")]
+                .into_iter()
+                .flatten()
+            {
                 collect_object_references(value, &mut pending);
             }
         }
@@ -939,11 +942,23 @@ fn page_subset<S: ByteSource>(
         }
         let mut seen = HashSet::new();
         while let Some(id) = pending.pop() {
-            if !seen.insert(id) { continue; }
-            if clone_context.object_map.get(&(0, id)).is_some_and(|copy| clone_context.target.objects.contains_key(copy)) {
-                return Err("Cannot omit shared PDF data: a retained page or document item still uses it".into());
+            if !seen.insert(id) {
+                continue;
             }
-            let object = source.objects.get(&id).ok_or("Cannot verify omitted PDF data")?;
+            if clone_context
+                .object_map
+                .get(&(0, id))
+                .is_some_and(|copy| clone_context.target.objects.contains_key(copy))
+            {
+                return Err(
+                    "Cannot omit shared PDF data: a retained page or document item still uses it"
+                        .into(),
+                );
+            }
+            let object = source
+                .objects
+                .get(&id)
+                .ok_or("Cannot verify omitted PDF data")?;
             if !matches!(object, Object::Stream(_)) {
                 collect_object_references(object, &mut pending);
             }

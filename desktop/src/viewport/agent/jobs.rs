@@ -321,7 +321,9 @@ impl Viewer {
         self.agent_enabled(action, window, cx)?;
         let (receipt, wait, commit) = PageReceipt::new(payload, PAGE_OP_TIMEOUT);
         if self.editor.composing() {
-            self.after_note(window, cx, move |viewer, window, cx| start(viewer, receipt, window, cx));
+            self.after_note(window, cx, move |viewer, window, cx| {
+                start(viewer, receipt, window, cx)
+            });
         } else {
             start(self, receipt, window, cx);
         }
@@ -696,12 +698,18 @@ impl Viewer {
                     Action::RotatePagesCounterclockwise
                 };
                 let payload = self.agent_selection();
-                self.agent_page_op(action, payload, window, cx, move |viewer, receipt, _, cx| {
-                    let targets = viewer.selected_page_targets();
-                    if !targets.pages.is_empty() {
-                        viewer.rotate_pages(clockwise, targets, Some(receipt), cx);
-                    }
-                })
+                self.agent_page_op(
+                    action,
+                    payload,
+                    window,
+                    cx,
+                    move |viewer, receipt, _, cx| {
+                        let targets = viewer.selected_page_targets();
+                        if !targets.pages.is_empty() {
+                            viewer.rotate_pages(clockwise, targets, Some(receipt), cx);
+                        }
+                    },
+                )
             }
             "page_ops.delete_selected" => {
                 let payload = self.agent_selection();
@@ -1224,18 +1232,23 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.rail.selection.toggle(1);
                 let doc = viewer.document.as_mut().unwrap();
-                doc.reader = crate::viewport::reader::Readers::default().inert_pdf_catalog(
-                    doc.path.clone(), doc.pages[0], json!({"hasMetadata": true})
-                ).reader;
-                let Run::Change(mut pending, _) = viewer.agent_action("page_ops.extract_selected", &Map::new(), false, window, cx).unwrap() else {panic!()};
+                doc.reader = crate::viewport::reader::Readers::default()
+                    .inert_pdf_catalog(doc.path.clone(), doc.pages[0], json!({"hasMetadata": true}))
+                    .reader;
+                let Run::Change(mut pending, _) = viewer
+                    .agent_action("page_ops.extract_selected", &Map::new(), false, window, cx)
+                    .unwrap()
+                else {
+                    panic!()
+                };
                 assert_eq!(viewer.controls.dialog_kind(), Some("extract"));
                 assert!((pending.poll)(cx).is_none());
-                viewer.dismiss(window,cx);
+                viewer.dismiss(window, cx);
                 assert!((pending.poll)(cx).unwrap().is_err());
                 let doc = viewer.document.as_mut().unwrap();
-                doc.reader = crate::viewport::reader::Readers::default().inert_pdf_catalog(
-                    doc.path.clone(), doc.pages[0], json!({})
-                ).reader;
+                doc.reader = crate::viewport::reader::Readers::default()
+                    .inert_pdf_catalog(doc.path.clone(), doc.pages[0], json!({}))
+                    .reader;
                 match viewer
                     .agent_action("page_ops.extract_selected", &Map::new(), false, window, cx)
                     .expect("extract_selected should start")

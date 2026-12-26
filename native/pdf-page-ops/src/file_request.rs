@@ -791,8 +791,12 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     }
                     match catalog_extras(source) {
                         Ok((files, metadata)) => {
-                            if files { catalog["hasAttachments"] = true.into(); }
-                            if metadata { catalog["hasMetadata"] = true.into(); }
+                            if files {
+                                catalog["hasAttachments"] = true.into();
+                            }
+                            if metadata {
+                                catalog["hasMetadata"] = true.into();
+                            }
                         }
                         Err(_) => catalog["extrasUnknown"] = true.into(),
                     }
@@ -1526,24 +1530,44 @@ struct CropMarginsPayload {
 }
 
 fn catalog_extras(document: &Document) -> Result<(bool, bool)> {
-    fn value<'a>(doc: &'a Document, dictionary: &'a Dictionary, key: &[u8]) -> Result<Option<&'a Object>> {
-        let Ok(raw) = dictionary.get(key) else { return Ok(None); };
+    fn value<'a>(
+        doc: &'a Document,
+        dictionary: &'a Dictionary,
+        key: &[u8],
+    ) -> Result<Option<&'a Object>> {
+        let Ok(raw) = dictionary.get(key) else {
+            return Ok(None);
+        };
         let resolved = doc.resolved(raw)?;
         Ok((!resolved.is_null()).then_some(resolved))
     }
     let catalog = document.catalog()?;
-    let mut files = value(document, catalog, b"AF")?.map(Object::as_array).transpose()?.is_some_and(|array| !array.is_empty());
+    let mut files = value(document, catalog, b"AF")?
+        .map(Object::as_array)
+        .transpose()?
+        .is_some_and(|array| !array.is_empty());
     if let Some(names) = value(document, catalog, b"Names")? {
         if let Some(tree) = value(document, names.as_dict()?, b"EmbeddedFiles")? {
             let tree = tree.as_dict()?;
-            files |= value(document, tree, b"Names")?.map(Object::as_array).transpose()?.is_some_and(|a| a.len() >= 2);
-            if !files && value(document, tree, b"Kids")?.map(Object::as_array).transpose()?.is_some_and(|a| !a.is_empty()) {
+            files |= value(document, tree, b"Names")?
+                .map(Object::as_array)
+                .transpose()?
+                .is_some_and(|a| a.len() >= 2);
+            if !files
+                && value(document, tree, b"Kids")?
+                    .map(Object::as_array)
+                    .transpose()?
+                    .is_some_and(|a| !a.is_empty())
+            {
                 return Err("Nested attachment directory was not read".into());
             }
         }
     }
-    let metadata = value(document, catalog, b"Metadata")?.is_some() ||
-        value(document, &document.trailer, b"Info")?.map(Object::as_dict).transpose()?.is_some_and(|d| !d.is_empty());
+    let metadata = value(document, catalog, b"Metadata")?.is_some()
+        || value(document, &document.trailer, b"Info")?
+            .map(Object::as_dict)
+            .transpose()?
+            .is_some_and(|d| !d.is_empty());
     Ok((files, metadata))
 }
 

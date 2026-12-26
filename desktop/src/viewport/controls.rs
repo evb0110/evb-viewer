@@ -2868,7 +2868,9 @@ impl Viewer {
             }
             Panel::Ocr(_) | Panel::Output(_) => {}
             Panel::Crop(_) => return self.crop_row(index, delta, window, cx),
-            Panel::Extract(state) if index == state.count() + 1 => return self.confirm_extract_dialog(window, cx),
+            Panel::Extract(state) if index == state.count() + 1 => {
+                return self.confirm_extract_dialog(window, cx);
+            }
             Panel::Extract(state) if index == state.count() => return self.dismiss(window, cx),
             Panel::Extract(_) => {
                 if let Panel::Extract(state) = &mut dialog.panel {
@@ -2950,9 +2952,7 @@ impl Viewer {
         if let Some(dialog) = &mut self.controls.dialog {
             let len = match &dialog.panel {
                 Panel::Updates { .. } => return self.updates_key(event, window, cx),
-                Panel::ClearRecent
-                | Panel::AgentSave(_)
-                | Panel::StopOcr(_) => 2,
+                Panel::ClearRecent | Panel::AgentSave(_) | Panel::StopOcr(_) => 2,
                 Panel::Extract(state) => state.count() + 2,
                 Panel::PrintConfirm { .. } => return self.print_confirm_key(event, window, cx),
                 Panel::ConfirmClose { changes, .. } if changes.only_jobs() => 2,
