@@ -251,7 +251,7 @@ mod tests {
         // 2400 x 2400 pseudo-random RGBA produces a ~23 MiB PNG (>16 MiB, <=128 MiB).
         let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
         let mut raw = vec![0u8; 2400 * 2400 * 4];
-        for chunk in raw.chunks_exact_mut(8) {
+        for chunk in raw.as_chunks_mut::<8>().0 {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;

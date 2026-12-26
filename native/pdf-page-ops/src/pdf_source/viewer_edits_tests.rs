@@ -1496,24 +1496,11 @@ fn allows_aggregate_edit_appearances_above_32_mib_up_to_64_mib() {
     base.trailer.set("Root", catalog_id);
     let pdf_bytes = save_pdf(&mut base);
 
-    // Pad one valid writer PDF to 12 MiB with whitespace before `xref`; 3 copies
-    // total 36 MiB (> old 32 MiB ceiling, <= new 64 MiB ceiling).
+    // Three appearance PDFs of 12 MiB each exceed the old aggregate budget.
     let raw_writer = build_writer_pdf(&[("pad-box", "Large Edit", [20.0, 20.0, 180.0, 50.0])]);
-    let xref_pos = raw_writer
-        .windows(5)
-        .rposition(|window| window == b"xref\n")
-        .unwrap();
-    let startxref_pos = raw_writer
-        .windows(10)
-        .rposition(|window| window == b"startxref\n")
-        .unwrap();
-    let pad_len = 12 * 1024 * 1024usize;
-    let new_xref_offset = xref_pos + pad_len;
-    let mut padded_writer = Vec::with_capacity(raw_writer.len() + pad_len + 32);
-    padded_writer.extend_from_slice(&raw_writer[..xref_pos]);
-    padded_writer.resize(xref_pos + pad_len, b' ');
-    padded_writer.extend_from_slice(&raw_writer[xref_pos..startxref_pos]);
-    padded_writer.extend_from_slice(format!("startxref\n{new_xref_offset}\n%%EOF\n").as_bytes());
+    let mut writer = Document::load_mem(&raw_writer).unwrap();
+    add_spacer_stream(&mut writer, 12 * 1024 * 1024);
+    let padded_writer = save_pdf(&mut writer);
     assert!(padded_writer.len() > 12 * 1024 * 1024);
     assert!(padded_writer.len() < edits::MAX_EDIT_DOCUMENT_BYTES);
 

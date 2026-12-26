@@ -411,56 +411,17 @@ fn custom_color_respects_the_selected_scope() -> Result<()> {
 #[test]
 fn raster_optimize_streams_scanned_pdf_larger_than_512_mib_without_full_read() -> Result<()> {
     struct VirtualOversizeHost {
-        prefix: Vec<u8>,
-        pad_len: u64,
-        suffix: Vec<u8>,
+        input: crate::padded_pdf::PaddedPdf,
         root: PathBuf,
-        bytes_read: std::cell::Cell<u64>,
-    }
-
-    impl VirtualOversizeHost {
-        fn total_len(&self) -> u64 {
-            self.prefix.len() as u64 + self.pad_len + self.suffix.len() as u64
-        }
     }
 
     impl Host for VirtualOversizeHost {
         fn input_len(&self, _: usize) -> io::Result<u64> {
-            Ok(self.total_len())
+            Ok(self.input.total_len())
         }
 
         fn read_at(&self, _: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
-            let prefix_len = self.prefix.len() as u64;
-            let suffix_start = prefix_len + self.pad_len;
-            let total = self.total_len();
-            if offset
-                .checked_add(buffer.len() as u64)
-                .is_none_or(|end| end > total)
-            {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
-            self.bytes_read
-                .set(self.bytes_read.get().saturating_add(buffer.len() as u64));
-            let mut pos = offset;
-            let mut out = buffer;
-            if pos < prefix_len && !out.is_empty() {
-                let take = (prefix_len - pos).min(out.len() as u64) as usize;
-                let start = pos as usize;
-                out[..take].copy_from_slice(&self.prefix[start..start + take]);
-                pos += take as u64;
-                out = &mut out[take..];
-            }
-            if pos >= prefix_len && pos < suffix_start && !out.is_empty() {
-                let take = (suffix_start - pos).min(out.len() as u64) as usize;
-                out[..take].fill(b' ');
-                pos += take as u64;
-                out = &mut out[take..];
-            }
-            if !out.is_empty() {
-                let start = (pos - suffix_start) as usize;
-                out.copy_from_slice(&self.suffix[start..start + out.len()]);
-            }
-            Ok(())
+            self.input.read_at(offset, buffer)
         }
 
         fn create(&self, name: &str) -> io::Result<Box<dyn Write + '_>> {
@@ -544,20 +505,6 @@ fn raster_optimize_streams_scanned_pdf_larger_than_512_mib_without_full_read() -
     let mut raw = Vec::new();
     doc.save_to(&mut raw)?;
 
-    let xref_pos = raw
-        .windows(5)
-        .rposition(|window| window == b"xref\n")
-        .ok_or("missing xref")?;
-    let startxref_pos = raw
-        .windows(10)
-        .rposition(|window| window == b"startxref\n")
-        .ok_or("missing startxref")?;
-    let pad_len = MAX_ENCODED_PDF_BYTES as u64 + 1024 * 1024;
-    let new_xref_offset = xref_pos as u64 + pad_len;
-    let prefix = raw[..xref_pos].to_vec();
-    let mut suffix = raw[xref_pos..startxref_pos].to_vec();
-    suffix.extend_from_slice(format!("startxref\n{new_xref_offset}\n%%EOF\n").as_bytes());
-
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
@@ -565,13 +512,10 @@ fn raster_optimize_streams_scanned_pdf_larger_than_512_mib_without_full_read() -
         std::env::temp_dir().join(format!("optimize-oversize-{}-{stamp}", std::process::id()));
     fs::create_dir_all(&root)?;
     let host = VirtualOversizeHost {
-        prefix,
-        pad_len,
-        suffix,
+        input: crate::padded_pdf::PaddedPdf::new(&raw, MAX_ENCODED_PDF_BYTES as u64 + 1024 * 1024),
         root: root.clone(),
-        bytes_read: std::cell::Cell::new(0),
     };
-    assert!(host.total_len() > MAX_ENCODED_PDF_BYTES as u64);
+    assert!(host.input.total_len() > MAX_ENCODED_PDF_BYTES as u64);
 
     let options = OptimizeOptions {
         preset: OptimizePreset::BalancedScanned,
@@ -585,7 +529,7 @@ fn raster_optimize_streams_scanned_pdf_larger_than_512_mib_without_full_read() -
     };
     let result = optimize(&host, &options);
     let output = host.scratch("output")?;
-    let read_total = host.bytes_read.get();
+    let read_total = host.input.bytes_read.get();
     let _ = fs::remove_dir_all(&root);
 
     let report = result?;

@@ -1,5 +1,7 @@
 #[cfg(test)]
 mod mrc_geometry_tests;
+#[cfg(test)]
+mod padded_pdf;
 mod page_sizes;
 mod scan_cleanup_pdf;
 mod viewer_paths;
