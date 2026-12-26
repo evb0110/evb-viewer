@@ -920,10 +920,7 @@ fn streaming_message_seals_committed_blocks_without_copying_prior_paragraphs() {
 fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
     cx: &mut gpui::TestAppContext,
 ) {
-    use super::{
-        composer::{close_image_preview, open_image_preview, step_image_preview},
-        picker::{close_picker, open_picker, pick_model},
-    };
+    use super::picker::{close_picker, open_picker, pick_model};
     use crate::assistant::{
         providers::{Driver, Instance},
         runtime::Catalog,
@@ -1059,7 +1056,17 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
             div()
                 .size_full()
                 .flex()
-                .justify_end()
+                .child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .debug_selector(|| "preview-reader".into())
+                        .track_focus(&self.viewer.read(cx).focus_handle(cx))
+                        .on_mouse_down(gpui::MouseButton::Left, {
+                            let focus = self.viewer.read(cx).focus_handle(cx);
+                            move |_, window, cx| window.focus(&focus, cx)
+                        }),
+                )
                 .when_some(mounted, |d, (el, _)| d.child(el))
         }
     }
@@ -1137,24 +1144,57 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
         assert!(paste_image(&owner, cx));
         cx.write_to_clipboard(clip);
         assert!(paste_image(&owner, cx));
-        open_image_preview(&owner, 0, cx);
-        assert_eq!(
-            cx.global::<Assistant>().panels[&owner].expanded_image,
-            Some(0)
-        );
         window.draw(cx).clear(cx);
-        step_image_preview(&owner, 1, cx);
-        assert_eq!(
-            cx.global::<Assistant>().panels[&owner].expanded_image,
-            Some(1)
+        let opener = cx.global::<Assistant>().panels[&owner].images[0]
+            .focus
+            .clone();
+        window.focus(&opener, cx);
+        window.draw(cx).clear(cx);
+    });
+    visual.simulate_keystrokes("enter");
+    visual.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    let check_preview = |visual: &mut gpui::VisualTestContext, image: usize, button: usize| {
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let panel = &cx.global::<Assistant>().panels[&owner];
+            let preview = panel.expanded_image.as_ref().expect("preview open");
+            assert_eq!(preview.index, image);
+            assert!(preview.controls[button].is_focused(window));
+            assert_eq!(panel.images.len(), 2);
+        });
+    };
+    check_preview(visual, 0, 0);
+    visual.simulate_keystrokes("shift-tab");
+    check_preview(visual, 0, 2);
+    visual.simulate_keystrokes("tab");
+    check_preview(visual, 0, 0);
+    visual.simulate_keystrokes("right");
+    check_preview(visual, 1, 0);
+    visual.simulate_keystrokes("right");
+    check_preview(visual, 0, 0);
+    visual.simulate_keystrokes("left escape");
+    visual.update(|window, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert!(panel.expanded_image.is_none());
+        assert!(panel.images[0].focus.is_focused(window));
+    });
+
+    visual.update(|window, cx| composer::open_image_preview(&owner, 0, window, cx));
+    check_preview(visual, 0, 0);
+    let reader = visual.debug_bounds("preview-reader").unwrap();
+    visual.simulate_click(reader.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert!(
+            panel.expanded_image.is_none(),
+            "leaving the preview reveals the panel"
         );
-        step_image_preview(&owner, 1, cx);
-        assert_eq!(
-            cx.global::<Assistant>().panels[&owner].expanded_image,
-            Some(0)
-        );
-        close_image_preview(&owner, cx);
-        assert_eq!(cx.global::<Assistant>().panels[&owner].expanded_image, None);
+        assert!(!panel.images[0].focus.is_focused(window));
     });
 
     // Wide, Reasoning is a column beside the list. Below Stable's 640 px it

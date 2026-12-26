@@ -268,15 +268,15 @@
     --app-text: var(--app-color-neutral-800);
     --app-text-toned: var(--app-color-neutral-600);
     --app-text-muted: #64625d;
-    --app-text-dimmed: var(--app-color-neutral-500);
+    --app-text-dimmed: #6c6a63;
     --app-text-highlighted: var(--app-color-neutral-900);
     --app-text-inverted: #ffffff;
     --app-border: var(--app-color-neutral-200);
-    --app-border-accented: var(--app-color-neutral-300);
+    --app-border-accented: color-mix(in oklab, var(--app-color-neutral-400) 45%, var(--app-color-neutral-500) 55%);
     --app-border-inverted: var(--app-color-neutral-900);
-    --app-warning: var(--app-color-warning-500);
-    --app-error: var(--app-color-error-600);
-    --app-info: var(--app-color-info-500);
+    --app-warning: oklch(52.5% 0.14 68);
+    --app-error: oklch(53.5% 0.22 27.325);
+    --app-info: oklch(52% 0.22 261);
 }
 
 .dark {
@@ -293,7 +293,7 @@
     --app-text-highlighted: #ffffff;
     --app-text-inverted: var(--app-color-neutral-900);
     --app-border: var(--app-color-neutral-700);
-    --app-border-accented: var(--app-color-neutral-500);
+    --app-border-accented: color-mix(in oklab, var(--app-border) 35%, var(--app-text-dimmed) 65%);
     --app-border-inverted: #ffffff;
     --app-warning: var(--app-color-warning-400);
     --app-error: var(--app-color-error-400);
@@ -420,7 +420,7 @@
         transparent 100%
     );
     --app-progress-edge-accent: var(--app-color-brand-500);
-    --app-field-border: var(--app-color-neutral-300);
+    --app-field-border: var(--app-border-accented);
     --app-choice-selected-bg: color-mix(in oklab, var(--app-bg-elevated) 25%, var(--app-bg-accented) 75%);
     --app-choice-selected-border: color-mix(in oklab, var(--app-border) 55%, var(--app-text-dimmed) 45%);
     --app-accent-soft-bg: color-mix(in oklab, var(--app-primary) 10%, var(--app-bg));
@@ -765,7 +765,7 @@
     --app-shadow-lg: 0 18px 54px rgb(0 0 0 / 40%);
     --app-progress-track: color-mix(in oklab, var(--app-border) 85%, var(--app-text) 15%);
     --app-progress-edge-accent: var(--app-color-brand-300);
-    --app-field-border: color-mix(in oklab, var(--app-border) 70%, var(--app-text-dimmed));
+    --app-field-border: var(--app-border-accented);
     --app-choice-selected-bg: color-mix(in oklab, var(--app-bg) 78%, var(--app-text) 22%);
     --app-choice-selected-border: color-mix(in oklab, var(--app-border) 70%, var(--app-text) 30%);
     --app-accent-soft-bg: color-mix(in oklab, var(--app-primary) 16%, var(--app-bg));

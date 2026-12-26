@@ -1923,7 +1923,9 @@ mod tests {
                     .values()
                     .find(|node| node["aria"]["role"] == "Document")
                     .unwrap();
-                page["children"]
+                let region = &nodes[page["children"][0].as_str().unwrap()];
+                assert_eq!(region["aria"]["role"], "Region");
+                region["children"]
                     .as_array()
                     .unwrap()
                     .iter()
@@ -1970,6 +1972,7 @@ mod tests {
             viewport::tab::tests::{PAGE, editable_tab},
         };
         let (dir, view, cx) = editable_tab("a11y-note-then-link", cx);
+        cx.simulate_accessibility_activation();
         let note = cx.update(|window, cx| {
             window.activate_window();
             view.update(cx, |viewer, cx| {
@@ -2032,6 +2035,118 @@ mod tests {
         });
         cx.simulate_keystrokes("delete");
         assert_kept(cx);
+
+        // Deliver the same AccessKit action data as the document callback.
+        let (run, action) = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let nodes = crate::ui::a11y_nodes(window);
+            let run = nodes
+                .values()
+                .find(|node| {
+                    node["aria"]["role"] == "TextRun"
+                        && node["aria"]["value"]
+                            .as_str()
+                            .is_some_and(|v| v.starts_with('A'))
+                })
+                .expect("page text");
+            let id = accesskit::NodeId(run["accesskit_id"].as_str().unwrap().parse().unwrap());
+            crate::selection::tests::first_character_action(id)
+        });
+        let select = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let id = viewer.document.as_ref().unwrap().id;
+                    viewer.select_page_text(
+                        id,
+                        std::slice::from_ref(&run),
+                        Some(&action),
+                        window,
+                        cx,
+                    );
+                    let doc = viewer.document.as_mut().unwrap();
+                    assert_eq!(doc.text.copy_text(), "A");
+                    assert!(doc.text.clone().leave_link().is_none());
+                })
+            });
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.open_updates_dialog(window, cx));
+                let id = viewer.document.as_ref().unwrap().id;
+                let focus = window.focused(cx);
+                viewer.select_page_text(id, std::slice::from_ref(&run), Some(&action), window, cx);
+                assert!(
+                    viewer
+                        .document
+                        .as_ref()
+                        .unwrap()
+                        .text
+                        .copy_text()
+                        .is_empty()
+                );
+                assert_eq!(window.focused(cx), focus);
+                viewer.dismiss(window, cx);
+            })
+        });
+        // A refused range across repeated content must retire the old keyboard target too.
+        let refuse = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let mut repeated = run.clone();
+                    repeated.id = accesskit::NodeId(u64::MAX - 1);
+                    let range = accesskit::TextSelection {
+                        anchor: accesskit::TextPosition {
+                            node: run.id,
+                            character_index: 0,
+                        },
+                        focus: accesskit::TextPosition {
+                            node: repeated.id,
+                            character_index: 1,
+                        },
+                    };
+                    viewer.select_page_text(
+                        viewer.document.as_ref().unwrap().id,
+                        &[run.clone(), repeated],
+                        Some(&accesskit::ActionData::SetTextSelection(range)),
+                        window,
+                        cx,
+                    );
+                })
+            });
+        };
+        focus_note(cx);
+        refuse(cx);
+        cx.simulate_keystrokes("delete");
+        assert_kept(cx);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.focus_link(link, window, cx)));
+        let page = cx.read(|cx| view.read(cx).page);
+        refuse(cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(cx.read(|cx| view.read(cx).page), page);
+        focus_note(cx);
+        select(cx);
+        assert_kept(cx);
+        cx.simulate_keystrokes("right down delete backspace");
+        assert_kept(cx);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.focus_link(link, window, cx)));
+        select(cx);
+        let before = cx.read(|cx| view.read(cx).page);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(cx.read(|cx| view.read(cx).page), before);
+        assert_kept(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_draft(
+                    NoteDraft::sticky(0, PAGE, [80., 700.], "#00ffff"),
+                    window,
+                    cx,
+                );
+            })
+        });
+        refuse(cx);
+        cx.read(|cx| assert!(view.read(cx).note_draft(cx).is_some()));
+        select(cx);
+        cx.read(|cx| assert!(view.read(cx).note_draft(cx).is_some()));
         let _ = std::fs::remove_dir_all(dir);
     }
 

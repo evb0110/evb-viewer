@@ -14,6 +14,18 @@ impl Inventory {
         page: Rect,
         limit: usize,
     ) -> Vec<(usize, Node)> {
+        if self.runs.is_empty() && !self.text.is_empty() {
+            let mut node = Node::new(Role::TextRun);
+            node.set_bounds(page);
+            node.set_value(self.text());
+            node.set_character_lengths(
+                self.text
+                    .chars()
+                    .map(|c| c.len_utf8() as u8)
+                    .collect::<Vec<_>>(),
+            );
+            return vec![(0, node)];
+        }
         let mut nodes = Vec::new();
         for (i, run) in self.runs.iter().enumerate() {
             let mut left = 0.;

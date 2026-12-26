@@ -1478,6 +1478,8 @@ export default {
         pdfPage: 'Страница PDF {page}',
         pageRenderFailed: 'Не удалось отобразить эту страницу',
         pageImageIncomplete: 'Изображение на этой странице повреждено. Показана только его часть.',
+        selectionUnavailable: 'Не удалось выделить этот текст.',
+        pageNoText: 'На этой странице нет читаемого текста.',
         pageInteractionFailed: 'Не удалось загрузить ссылки и взаимодействие с аннотациями на странице {page}.',
     },
     print: {

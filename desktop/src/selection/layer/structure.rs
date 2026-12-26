@@ -847,6 +847,24 @@ impl TaggedPlan {
         self.nodes.iter().any(text)
     }
 
+    /// Whether the tags provide any spoken text, alternate text, description, or link.
+    pub(super) fn has_meaningful_content(&self) -> bool {
+        self.nodes.iter().any(|node| {
+            node.value
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty())
+                || node
+                    .label
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty())
+                || node
+                    .description
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty())
+                || node.link_action.is_some()
+        })
+    }
+
     /// Emits this page's nested accessibility subtree into `builder`, appending
     /// only its top-level node IDs into `top_children`.
     #[allow(clippy::too_many_arguments)]
@@ -860,6 +878,7 @@ impl TaggedPlan {
         builder: &mut A11ySubtreeBuilder,
         selection: &mut Option<reading::Reading>,
         actions: &mut Vec<PageAction>,
+        runs: &mut Vec<reading::PublishedRun>,
         top_children: &mut Vec<accesskit::NodeId>,
     ) {
         if self.roots.is_empty() {
@@ -869,6 +888,7 @@ impl TaggedPlan {
             .map(|index| builder.synthetic_node_id((document, page_number, index)))
             .collect();
 
+        let mut emitted = vec![false; self.nodes.len()];
         for (index, planned) in self.nodes.iter().enumerate() {
             let id = ids[index];
             let mut node = accesskit::Node::new(planned.role);
@@ -930,12 +950,33 @@ impl TaggedPlan {
                 actions.push((id, Press::Link(link_key)));
             }
 
-            if builder.push_child(id, node)
-                && planned.role == Role::TextRun
-                && let Some(sel) = selection.as_mut()
+            emitted[index] = builder.push_child(id, node);
+        }
+
+        // Inline links may be allocated before the paragraph's preceding text.
+        // Map endpoints in the same order a reader walks the published tree.
+        let mut pending: Vec<_> = self.roots.iter().rev().copied().collect();
+        while let Some(index) = pending.pop() {
+            if !emitted[index] {
+                continue;
+            }
+            let planned = &self.nodes[index];
+            pending.extend(planned.children.iter().rev().copied());
+            if planned.role == Role::TextRun
                 && let Some(value) = planned.value.as_deref()
             {
-                sel.marked_spans(page_number, id, value, &planned.selection_spans);
+                let id = ids[index];
+                if let Some(sel) = selection.as_mut() {
+                    sel.marked_spans(page_number, id, value, &planned.selection_spans);
+                }
+                if let Some(run) = reading::PublishedRun::from_marked(
+                    page_number,
+                    id,
+                    value,
+                    &planned.selection_spans,
+                ) {
+                    runs.push(run);
+                }
             }
         }
 

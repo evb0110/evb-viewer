@@ -8,8 +8,11 @@ use crate::{
         runtime::{self, Assistant, Catalog},
         secrets::Secret,
     },
-    shell::theme::{KeyboardControl, Theme},
-    ui::{IconButton, TooltipExt as _, tokens},
+    shell::{
+        status::{Message as StatusMessage, Voice},
+        theme::{KeyboardControl, Theme},
+    },
+    ui::{Heading as _, IconButton, TooltipExt as _, tokens},
     viewport::Viewer,
 };
 use gpui::{
@@ -182,7 +185,7 @@ pub(super) fn render_header(
         .child(
             div()
                 .id("assistant-heading")
-                .role(A11y::Heading)
+                .heading(2)
                 .aria_label(SharedString::from(heading.clone()))
                 .flex_1()
                 .min_w_0()
@@ -310,7 +313,6 @@ pub(super) fn render_provider_banner(
             Some(
                 div()
                     .id("assistant-provider-banner")
-                    .role(A11y::Status)
                     .flex_none()
                     .flex()
                     .flex_wrap()
@@ -326,7 +328,12 @@ pub(super) fn render_provider_banner(
                         px(tokens::ICON_SIZE_XS),
                         theme.muted,
                     ))
-                    .child(checking_text)
+                    .child(
+                        div()
+                            .id("assistant-provider-banner-status")
+                            .message(Voice::Status, checking_text.clone())
+                            .child(checking_text),
+                    )
                     .child(
                         IconButton::new(
                             "assistant-banner-refresh",
@@ -350,10 +357,10 @@ pub(super) fn render_provider_banner(
             let dismiss_owner = owner.clone();
             let refresh_label = text(cx, "assistant.refresh");
             let refresh_key_owner = owner.clone();
+            let alert_spoken = format!("{title}. {body}");
             Some(
                 div()
                     .id("assistant-provider-banner")
-                    .role(A11y::Alert)
                     .flex_none()
                     .min_w_0()
                     .mx(px(tokens::SPACE_9XL))
@@ -397,7 +404,14 @@ pub(super) fn render_provider_banner(
                                 }),
                             ),
                     )
-                    .child(div().whitespace_normal().text_color(theme.text).child(body))
+                    .child(
+                        div()
+                            .id("assistant-provider-banner-alert")
+                            .message(Voice::Alert, alert_spoken)
+                            .whitespace_normal()
+                            .text_color(theme.text)
+                            .child(body),
+                    )
                     .child(
                         div().flex().items_center().child(
                             div()

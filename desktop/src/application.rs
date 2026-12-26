@@ -932,6 +932,13 @@ pub fn run(
         crate::ui::install(cx);
         crate::ui::motion::follow_system(cx);
         crate::ui::contrast::follow_system(cx);
+        Settings::follow_text_scale(cx);
+        cx.on_text_scale_factor_change(|cx| {
+            if Settings::follow_text_scale(cx) {
+                cx.refresh_windows();
+            }
+        })
+        .detach();
         if let Some(updates) = updates {
             update::install(updates, cx);
         }

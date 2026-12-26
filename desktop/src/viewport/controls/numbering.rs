@@ -861,6 +861,7 @@ impl Viewer {
             .text_color(primary_fg)
             .when(!target_valid, |btn| {
                 btn.opacity(ui::tokens::OPACITY_DISABLED)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             })
             .when(target_valid, |btn| {
                 btn.on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {

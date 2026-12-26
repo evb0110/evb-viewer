@@ -58,8 +58,7 @@ pub struct Panel {
     pub picker_search: Entity<Field>,
     /// Tab, highlight, and legacy-expansion state inside the model picker.
     pub picker_state: super::panel::PickerState,
-    /// Index into `images` when the full-window image lightbox is open.
-    pub expanded_image: Option<usize>,
+    pub expanded_image: Option<super::panel::ImagePreview>,
     /// Status key of the provider banner the user dismissed (reappears on status change).
     pub dismissed_banner: Option<String>,
     /// The provider instance this tab shows; `None` follows the default.

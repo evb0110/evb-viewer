@@ -1454,6 +1454,8 @@ export default {
         pdfPage: 'Page PDF {page}',
         pageRenderFailed: 'Impossible d’afficher cette page',
         pageImageIncomplete: 'Une image de cette page est endommagée. Seule une partie est affichée.',
+        selectionUnavailable: 'Impossible de sélectionner ce texte.',
+        pageNoText: 'Aucun texte lisible sur cette page.',
         pageInteractionFailed: 'Les liens et les interactions avec les annotations de la page {page} n’ont pas pu être chargés.',
     },
     print: {

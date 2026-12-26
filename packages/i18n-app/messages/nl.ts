@@ -1449,6 +1449,8 @@ export default {
         pdfPage: 'PDF-pagina {page}',
         pageRenderFailed: 'Deze pagina kan niet worden weergegeven',
         pageImageIncomplete: 'Een afbeelding op deze pagina is beschadigd. Slechts een deel wordt weergegeven.',
+        selectionUnavailable: 'Deze tekst kon niet worden geselecteerd.',
+        pageNoText: 'Geen leesbare tekst op deze pagina.',
         pageInteractionFailed: 'Links en interacties met annotaties op pagina {page} konden niet worden geladen.',
     },
     print: {

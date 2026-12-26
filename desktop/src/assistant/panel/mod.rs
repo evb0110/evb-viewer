@@ -53,8 +53,16 @@ pub(crate) fn sash_id(window: &Window) -> gpui::ElementId {
 
 /// A pasted image and its thumbnail, decoded once.
 pub struct Pasted {
+    pub(super) focus: gpui::FocusHandle,
     pub attachment: Attachment,
     pub(super) thumb: std::sync::Arc<gpui::Image>,
+}
+
+#[derive(Clone)]
+pub struct ImagePreview {
+    index: usize,
+    opener: gpui::FocusHandle,
+    controls: [gpui::FocusHandle; 3],
 }
 
 pub fn bind(cx: &mut App) {
@@ -345,7 +353,7 @@ pub fn open_guide(window: &mut Window, cx: &mut App) {
     runtime::refresh_guide(cx);
 }
 
-pub(super) fn show_guide(window: &mut Window, cx: &mut App) {
+pub(crate) fn show_guide(window: &mut Window, cx: &mut App) {
     let id = window.window_handle().window_id().as_u64();
     let opener = window.focused(cx);
     let focus = cx.focus_handle();
@@ -395,6 +403,25 @@ fn mount_with_state(
     }
     ensure(&owner, cx);
     let theme = Theme::new(cx.global::<Settings>().active.dark);
+    // Moving focus to the reader dismisses the preview without taking focus back.
+    if cx
+        .global::<Assistant>()
+        .panels
+        .get(&owner)?
+        .expanded_image
+        .as_ref()
+        .is_some_and(|preview| {
+            !preview
+                .controls
+                .iter()
+                .any(|control| control.is_focused(window))
+        })
+    {
+        cx.global_mut::<Assistant>()
+            .panels
+            .get_mut(&owner)?
+            .expanded_image = None;
+    }
     let assistant = cx.global::<Assistant>();
     let panel = assistant.panels.get(&owner)?;
     if !panel.open {
@@ -433,7 +460,7 @@ fn mount_with_state(
     let scroll = panel.scroll.clone();
     let panel_copied = panel.copied;
     let popover_entity = panel.popover.clone();
-    let expanded_image = panel.expanded_image;
+    let expanded_image = panel.expanded_image.clone();
     let dismissed_banner = panel.dismissed_banner.clone();
     let pasted: Vec<(u64, String, std::sync::Arc<gpui::Image>)> = panel
         .images
@@ -555,7 +582,7 @@ fn mount_with_state(
                             .get(&owner)
                             .is_some_and(|p| p.expanded_image.is_some());
                         if had_lightbox {
-                            composer::close_image_preview(&owner, cx);
+                            composer::close_image_preview(&owner, window, cx);
                             return;
                         }
                         let had_popover = cx

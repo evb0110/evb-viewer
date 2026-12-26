@@ -121,7 +121,18 @@ mod tests {
                 {
                     for (index, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate()
                     {
-                        if line.contains("Role::Status") || line.contains("Role::Alert") {
+                        let raw_role = line
+                            .split_once(".role(")
+                            .and_then(|(_, rest)| rest.split_once(')'))
+                            .is_some_and(|(arg, _)| {
+                                arg.ends_with("::Status") || arg.ends_with("::Alert")
+                            });
+                        if raw_role
+                            || line.contains("Role::Status")
+                            || line.contains("Role::Alert")
+                            || line.contains("A11y::Status")
+                            || line.contains("A11y::Alert")
+                        {
                             found.push(format!("{}:{}", path.display(), index + 1));
                         }
                     }

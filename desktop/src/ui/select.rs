@@ -666,7 +666,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     .when(is_highlighted && !opt_disabled, |el| {
                         el.bg(theme.accent_soft)
                     })
-                    .when(opt_disabled, |el| el.opacity(OPACITY_DISABLED))
+                    .when(opt_disabled, |el| {
+                        el.opacity(OPACITY_DISABLED)
+                            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                    })
                     .when(!opt_disabled, |el| {
                         let hover_bg = theme.accent_soft;
                         el.hover(move |s| s.bg(hover_bg))

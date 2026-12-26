@@ -146,6 +146,8 @@ pub struct Message {
     pub item_id: Option<String>,
     /// True once a completed message or subsequent tool/turn boundary seals this item.
     pub finalized: bool,
+    /// Streaming text sealed by an interruption or failure, not a completed answer.
+    pub incomplete: bool,
     /// Turn that produced this message, when known.
     pub turn: Option<u64>,
     /// Completed Markdown blocks sealed once as immutable `Arc<str>` slices so
@@ -196,6 +198,7 @@ impl Message {
             images: Vec::new(),
             item_id: None,
             finalized: true,
+            incomplete: false,
             turn: None,
             committed_blocks: Vec::new(),
             committed_len: 0,
@@ -236,6 +239,7 @@ impl Message {
             images: Vec::new(),
             item_id,
             finalized: false,
+            incomplete: false,
             turn,
             committed_blocks: Vec::new(),
             committed_len: 0,
@@ -431,6 +435,8 @@ pub struct Conversation {
     session_key: String,
     generation: u64,
     turn: Option<u64>,
+    // Panel mounts are shorter-lived than an answer, including its retries.
+    pub(super) announced_turn: std::cell::Cell<Option<u64>>,
     next_work_id: u64,
     process: Shared,
     /// Ends `process`, also while a worker waits for it.
@@ -471,6 +477,11 @@ impl Conversation {
             let _ = tell.send(());
         });
         told
+    }
+
+    #[cfg(test)]
+    pub fn set_turn_for_test(&mut self, turn: u64) {
+        self.turn = Some(turn);
     }
 
     pub fn active_turn(&self) -> Option<u64> {
@@ -578,6 +589,7 @@ impl Chats {
                 work_items: Vec::new(),
                 turn_started_at: None,
                 retry: None,
+                announced_turn: Default::default(),
                 resumable: None,
                 started_with: None,
                 queued: None,
@@ -1005,12 +1017,21 @@ impl Chats {
             return false;
         }
         let end_turn = |c: &mut Conversation, scopes: &Scopes, work_status: WorkItemStatus| {
-            if let Some(turn) = c.turn.take() {
+            let finished = c.turn.take();
+            if let Some(turn) = finished {
                 scopes.unbind(&c.session_key, turn);
             }
             c.turn_started_at = None;
             c.tool = None;
             for message in &mut c.messages {
+                if work_status != WorkItemStatus::Completed
+                    && (!message.finalized
+                        || (finished.is_some()
+                            && message.turn == finished
+                            && message.role == Role::Assistant))
+                {
+                    message.incomplete = true;
+                }
                 message.finalize();
             }
             for item in &mut c.work_items {

@@ -16,6 +16,7 @@ use crate::{
     field::Field,
     shell::{
         settings::Settings,
+        status::{Message as StatusMessage, Voice},
         theme::{KeyboardControl, Theme},
     },
     ui::{Popover, TooltipExt as _, tokens},
@@ -123,7 +124,7 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
         .global::<Assistant>()
         .panels
         .get(&target.owner)
-        .filter(|p| p.open)
+        .filter(|p| p.open && p.expanded_image.is_none())
         .map(|p| {
             (
                 p.field.clone(),
@@ -232,11 +233,15 @@ pub(super) fn paste_image(owner: &DocumentTab, cx: &mut App) -> bool {
         return false;
     }
     let strings = cx.global::<Settings>().active.strings.clone();
+    let pasted: Vec<_> = pasted
+        .into_iter()
+        .map(|image| (image, cx.focus_handle().tab_stop(true)))
+        .collect();
     let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) else {
         return true;
     };
     panel.error = None;
-    for image in pasted {
+    for (image, focus) in pasted {
         let name = strings
             .text("assistant.imageAttachmentFallbackName")
             .replace("{count}", &(panel.images.len() + 1).to_string());
@@ -249,6 +254,7 @@ pub(super) fn paste_image(owner: &DocumentTab, cx: &mut App) -> bool {
             image.bytes.clone(),
         ) {
             Ok(attachment) => panel.images.push(Pasted {
+                focus,
                 attachment,
                 thumb: std::sync::Arc::new(image),
             }),
@@ -268,12 +274,10 @@ pub(super) fn paste_image(owner: &DocumentTab, cx: &mut App) -> bool {
 
 pub(super) fn remove_image(owner: &DocumentTab, id: u64, window: &mut Window, cx: &mut App) {
     if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
-        panel.images.retain(|i| i.attachment.id != id);
-        if let Some(idx) = panel.expanded_image
-            && idx >= panel.images.len()
-        {
-            panel.expanded_image = panel.images.len().checked_sub(1);
+        if panel.expanded_image.is_some() {
+            return;
         }
+        panel.images.retain(|i| i.attachment.id != id);
         panel.error = None;
     }
     focus_composer(owner, window, cx);
@@ -281,32 +285,48 @@ pub(super) fn remove_image(owner: &DocumentTab, id: u64, window: &mut Window, cx
     cx.refresh_windows();
 }
 
-pub(super) fn open_image_preview(owner: &DocumentTab, index: usize, cx: &mut App) {
+pub(super) fn open_image_preview(
+    owner: &DocumentTab,
+    index: usize,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let controls = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
+    let close = controls[0].clone();
     if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner)
-        && index < panel.images.len()
+        && panel.expanded_image.is_none()
+        && let Some(image) = panel.images.get(index)
     {
-        panel.expanded_image = Some(index);
+        panel.expanded_image = Some(super::ImagePreview {
+            index,
+            opener: image.focus.clone(),
+            controls,
+        });
+        window.focus(&close, cx);
+        cx.refresh_windows();
     }
-    cx.refresh_windows();
 }
 
-pub(super) fn close_image_preview(owner: &DocumentTab, cx: &mut App) {
-    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
-        panel.expanded_image = None;
+pub(super) fn close_image_preview(owner: &DocumentTab, window: &mut Window, cx: &mut App) {
+    if let Some(preview) = cx
+        .global_mut::<Assistant>()
+        .panels
+        .get_mut(owner)
+        .and_then(|p| p.expanded_image.take())
+    {
+        window.focus(&preview.opener, cx);
+        cx.refresh_windows();
     }
-    cx.refresh_windows();
 }
 
 pub(super) fn step_image_preview(owner: &DocumentTab, step: isize, cx: &mut App) {
     if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner)
-        && let Some(current) = panel.expanded_image
-        && !panel.images.is_empty()
+        && let Some(preview) = &mut panel.expanded_image
     {
-        let len = panel.images.len() as isize;
-        let next = (current as isize + step).rem_euclid(len) as usize;
-        panel.expanded_image = Some(next);
+        preview.index =
+            (preview.index as isize + step).rem_euclid(panel.images.len() as isize) as usize;
+        cx.refresh_windows();
     }
-    cx.refresh_windows();
 }
 
 pub(super) fn stop(target: &Target, cx: &mut App) {
@@ -357,7 +377,9 @@ pub(super) fn render_presets(
                 .text_size(px(tokens::TEXT_SIZE_KICKER))
                 .text_color(theme.text)
                 .when(disabled, |el| {
-                    el.opacity(tokens::OPACITY_DISABLED).cursor_default()
+                    el.opacity(tokens::OPACITY_DISABLED)
+                        .cursor_default()
+                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                 })
                 .when(!disabled, |el| {
                     el.keyboard_control(theme)
@@ -551,7 +573,6 @@ pub(super) fn render_composer(
 
     for (index, (id, name, thumb)) in pasted.iter().cloned().enumerate() {
         let preview_owner = owner.clone();
-        let preview_key_owner = owner.clone();
         let remove_owner = owner.clone();
         let remove_key_owner = owner.clone();
         let preview_label = text(cx, "assistant.previewImage").replace("{name}", &name);
@@ -560,11 +581,13 @@ pub(super) fn render_composer(
             div()
                 .id(("assistant-image", index))
                 .role(A11y::ListItem)
+                .aria_label(SharedString::from(name.clone()))
                 .relative()
                 .size(px(THUMBNAIL_SIZE))
                 .child(
                     div()
                         .id(("assistant-image-preview", index))
+                        .track_focus(&cx.global::<Assistant>().panels[owner].images[index].focus)
                         .role(A11y::Button)
                         .aria_label(SharedString::from(preview_label.clone()))
                         .keyboard_control(theme)
@@ -573,16 +596,8 @@ pub(super) fn render_composer(
                         .border_1()
                         .border_color(theme.border)
                         .overflow_hidden()
-                        .on_click(move |_: &ClickEvent, _, cx| {
-                            open_image_preview(&preview_owner, index, cx);
-                        })
-                        .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                && !event.keystroke.modifiers.modified()
-                            {
-                                open_image_preview(&preview_key_owner, index, cx);
-                                cx.stop_propagation();
-                            }
+                        .on_click(move |_: &ClickEvent, window, cx| {
+                            open_image_preview(&preview_owner, index, window, cx);
                         })
                         .child(
                             gpui::img(thumb)
@@ -691,8 +706,7 @@ pub(super) fn render_composer(
                 div()
                     .id("assistant-composer-error")
                     .debug_selector(|| "assistant-composer-error".to_owned())
-                    .role(A11y::Alert)
-                    .aria_label(SharedString::from(error.clone()))
+                    .message(Voice::Alert, error.clone())
                     .flex_none()
                     .max_h(px(f32::from(window.viewport_size().height) * 0.15))
                     .overflow_y_scroll()
@@ -747,12 +761,13 @@ pub(super) fn render_composer(
 pub(super) fn render_lightbox(
     owner: &DocumentTab,
     pasted: &[(u64, String, std::sync::Arc<gpui::Image>)],
-    expanded_index: Option<usize>,
+    preview: Option<super::ImagePreview>,
     theme: Theme,
     window: &Window,
     cx: &App,
 ) -> Option<AnyElement> {
-    let idx = expanded_index?;
+    let preview = preview?;
+    let idx = preview.index;
     let (_, name, thumb) = pasted.get(idx)?.clone();
     let total = pasted.len();
     let dark = cx.global::<Settings>().active.dark;
@@ -783,13 +798,34 @@ pub(super) fn render_lightbox(
     let prev_label = text(cx, "assistant.previousImage");
     let next_label = text(cx, "assistant.nextImage");
 
+    let controls = preview.controls;
+    let cycle = {
+        let controls = controls.clone();
+        move |backward: bool, window: &mut Window, cx: &mut App| {
+            let count = if total > 1 { 3 } else { 1 };
+            let current = controls
+                .iter()
+                .position(|handle| handle.is_focused(window))
+                .unwrap_or(0);
+            let next = (current + if backward { count - 1 } else { 1 }) % count;
+            window.focus(&controls[next], cx);
+        }
+    };
+    let next = cycle.clone();
     let overlay = div()
         .id("assistant-image-lightbox")
+        .key_context("AssistantPanel")
+        .on_action(move |_: &super::PanelNext, window, cx| next(false, window, cx))
+        .on_action(move |_: &super::PanelPrevious, window, cx| cycle(true, window, cx))
+        .on_action(move |_: &super::ClosePanel, window, cx| {
+            close_image_preview(&close_key, window, cx)
+        })
         .role(A11y::Dialog)
         .aria_label(SharedString::from(text(
             cx,
             "assistant.expandedImagePreview",
         )))
+        .a11y_synthetic_children(|tree| tree.parent_node().set_modal())
         .absolute()
         .inset_0()
         .occlude()
@@ -799,15 +835,11 @@ pub(super) fn render_lightbox(
         .items_center()
         .justify_center()
         .gap(px(tokens::SPACE_9XL))
-        .on_click(move |_: &ClickEvent, _, cx| {
-            close_image_preview(&close_bg, cx);
+        .on_click(move |_: &ClickEvent, window, cx| {
+            close_image_preview(&close_bg, window, cx);
         })
         .on_key_down(
             move |event: &KeyDownEvent, _, cx| match event.keystroke.key.as_str() {
-                "escape" => {
-                    close_image_preview(&close_key, cx);
-                    cx.stop_propagation();
-                }
                 "left" if total > 1 => {
                     step_image_preview(&nav_key, -1, cx);
                     cx.stop_propagation();
@@ -822,6 +854,7 @@ pub(super) fn render_lightbox(
         .child(
             div()
                 .id("assistant-lightbox-close")
+                .track_focus(&controls[0])
                 .role(A11y::Button)
                 .aria_label(SharedString::from(close_label.clone()))
                 .keyboard_control(theme)
@@ -837,9 +870,9 @@ pub(super) fn render_lightbox(
                 .items_center()
                 .justify_center()
                 .hover(move |s| s.bg(theme.hover))
-                .on_click(move |_: &ClickEvent, _, cx| {
+                .on_click(move |_: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    close_image_preview(&close_btn, cx);
+                    close_image_preview(&close_btn, window, cx);
                 })
                 .child(
                     svg()
@@ -853,6 +886,7 @@ pub(super) fn render_lightbox(
             el.child(
                 div()
                     .id("assistant-lightbox-prev")
+                    .track_focus(&controls[1])
                     .role(A11y::Button)
                     .aria_label(SharedString::from(prev_label.clone()))
                     .keyboard_control(theme)
@@ -905,6 +939,7 @@ pub(super) fn render_lightbox(
             el.child(
                 div()
                     .id("assistant-lightbox-next")
+                    .track_focus(&controls[2])
                     .role(A11y::Button)
                     .aria_label(SharedString::from(next_label.clone()))
                     .keyboard_control(theme)

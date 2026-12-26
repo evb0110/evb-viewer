@@ -1445,6 +1445,8 @@ export default {
         pdfPage: 'Página {page} del PDF',
         pageRenderFailed: 'No se pudo mostrar esta página',
         pageImageIncomplete: 'Una imagen de esta página está dañada. Solo se muestra una parte.',
+        selectionUnavailable: 'No se pudo seleccionar ese texto.',
+        pageNoText: 'No hay texto legible en esta página.',
         pageInteractionFailed: 'No se pudieron cargar los enlaces y las interacciones con las anotaciones de la página {page}.',
     },
     print: {
