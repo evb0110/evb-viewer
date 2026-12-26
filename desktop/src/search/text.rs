@@ -645,7 +645,7 @@ pub fn joined(text: &str) -> String {
 }
 
 /// Joins broken lines, `SEARCH_LINE_HYPHENATION` of the predecessor:
-/// `\u00AD|-[\p{Zs}\t]*(?:\r\n?|\n)[\p{Zs}\t]*`. The first goes, the second leaves
+/// A soft hyphen also consumes a following line break. Only a hard hyphen leaves
 /// [`BROKEN_LINE`]. Returns the UTF-16 units and the offset each comes from.
 fn join_lines(text: &str) -> (Vec<u16>, Vec<usize>) {
     let gap = |c: char| c == '\t' || space_separator(c);
@@ -655,7 +655,7 @@ fn join_lines(text: &str) -> (Vec<u16>, Vec<usize>) {
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
         let after = &rest[c.len_utf8()..];
-        let next = if c == '-' {
+        let next = if matches!(c, '-' | '\u{ad}') {
             let line = after.trim_start_matches(gap);
             line.strip_prefix("\r\n")
                 .or_else(|| line.strip_prefix(['\r', '\n']))
@@ -664,8 +664,10 @@ fn join_lines(text: &str) -> (Vec<u16>, Vec<usize>) {
             None
         };
         if let Some(next) = next {
-            units.push(BROKEN_LINE as u16);
-            origins.push(at);
+            if c == '-' {
+                units.push(BROKEN_LINE as u16);
+                origins.push(at);
+            }
             at += utf16_len(&rest[..rest.len() - next.len()]);
             rest = next;
             continue;

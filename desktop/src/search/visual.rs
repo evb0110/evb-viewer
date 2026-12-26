@@ -74,21 +74,10 @@ impl Visuals {
             return None;
         }
         let units: Vec<_> = text.encode_utf16().collect();
-        let ranges = if hits.iter().all(|hit| {
-            let excerpt = &hit.excerpt;
-            units
-                .get(hit.start_offset..hit.end_offset)
-                .is_some_and(|span| span.iter().copied().eq(excerpt.matched.encode_utf16()))
-                && (self.worker.is_none() || {
-                    // An inserted copy can have the same spelling at the old
-                    // offset. Let the engine compare uncertain excerpts.
-                    let left = excerpt.before.encode_utf16().collect::<Vec<_>>();
-                    reads(
-                        units[..hit.start_offset].iter().rev(),
-                        left.into_iter().rev(),
-                    ) && reads(units[hit.end_offset..].iter(), excerpt.after.encode_utf16())
-                })
-        }) {
+        let ranges = if hits
+            .iter()
+            .all(|hit| exact_hit(&units, hit, self.worker.is_some()))
+        {
             hits.iter()
                 .map(|hit| (hit.page_match_index, (hit.start_offset, hit.end_offset)))
                 .collect()
@@ -240,6 +229,21 @@ impl Placement {
         ranges.retain(|_, span| claimed.get(span) == Some(&1));
         ranges
     }
+}
+
+/// The indexed span must still identify this occurrence on the displayed text layer.
+pub(crate) fn exact_hit(units: &[u16], hit: &Hit, check_context: bool) -> bool {
+    let excerpt = &hit.excerpt;
+    units
+        .get(hit.start_offset..hit.end_offset)
+        .is_some_and(|span| span.iter().copied().eq(excerpt.matched.encode_utf16()))
+        && (!check_context || {
+            let left = excerpt.before.encode_utf16().collect::<Vec<_>>();
+            reads(
+                units[..hit.start_offset].iter().rev(),
+                left.into_iter().rev(),
+            ) && reads(units[hit.end_offset..].iter(), excerpt.after.encode_utf16())
+        })
 }
 
 /// Whether the page's units, walked away from a match, spell this side of an

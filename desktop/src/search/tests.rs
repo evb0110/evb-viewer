@@ -1130,6 +1130,12 @@ fn a_word_goes_on_through_a_change_of_font_and_ends_at_a_gap() {
 
 #[test]
 fn a_hyphen_at_a_line_end_stays_known_and_is_not_shown() {
+    let soft = "exam\u{ad} \r\n ple x";
+    assert_eq!(text::normalize(soft), "example x");
+    assert_eq!(
+        text::djvu_search_text(soft, &[(0, 4), (9, 12), (13, 14)]),
+        ("example x".to_string(), vec![(0, 4), (4, 7), (8, 9)])
+    );
     let read = text::normalize("COVID- \r\n 19 exam-\nple soft\u{ad}ly well-known -");
     assert_eq!(read, "COVID\u{ad}19 exam\u{ad}ple softly well-known -");
     assert_eq!(text::joined(&read), "COVID19 example softly well-known -");

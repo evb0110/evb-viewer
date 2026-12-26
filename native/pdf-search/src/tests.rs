@@ -2357,3 +2357,28 @@ fn a_word_broken_at_a_line_end_is_found_with_and_without_its_hyphen() {
     assert_eq!(spans("19", false, false)[0], (1, 6, 8));
     assert_eq!(spans(r"exam\w+", false, true), [(1, 9, 17), (2, 15, 22)]);
 }
+
+#[test]
+fn literal_markup_occurrences_keep_their_page_ordinals_and_source_ranges() {
+    for (text, query, whole, expected) in [
+        ("e\u{ad}mail e-mail", "e-mail", false, vec![(0, 6), (7, 13)]),
+        ("oﬃce office", "office", true, vec![(0, 4), (5, 11)]),
+        ("aaa", "aa", false, vec![(0, 2)]),
+        ("foo_bar foo", "foo", true, vec![(8, 11)]),
+        ("art’s art", "art", true, vec![(6, 9)]),
+        ("art's art", "art", true, vec![(6, 9)]),
+        ("e\u{301}a e", "e", true, vec![(4, 5)]),
+        ("日本語", "本", true, vec![(1, 2)]),
+        ("στην οδός Αθηνάς", "ΟΔΌΣ", true, vec![(5, 9)]),
+        ("İstanbul beta", "i", false, vec![]),
+        ("İstanbul beta", "İSTANBUL", false, vec![(0, 8)]),
+        ("𝒜lpha beta", "beta", false, vec![(7, 11)]),
+    ] {
+        let result = match_page_window(text, query, false, whole, false, 20, Some(0)).unwrap();
+        assert_eq!(result.matches.len(), expected.len(), "{text}");
+        for (i, (hit, range)) in result.matches.iter().zip(expected).enumerate() {
+            assert_eq!(hit.page_match_index, i);
+            assert_eq!((hit.start_offset, hit.end_offset), range, "{text}");
+        }
+    }
+}
