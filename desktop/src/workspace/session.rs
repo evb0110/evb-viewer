@@ -1871,14 +1871,16 @@ pub fn add_kept_notice(notice: crate::store::kept_notices::KeptOriginal, cx: &mu
     }
 }
 
-/// Names the copy of recovered changes a Save did not write, in the front workspace window.
-pub fn add_unsaved_copy_notice(copy: PathBuf, cx: &mut App) {
-    if !cx.has_global::<Session>() {
+/// Name each copy separately so dismissing one leaves the others on screen.
+pub fn add_unsaved_copy_notices(copies: Vec<PathBuf>, cx: &mut App) {
+    if copies.is_empty() || !cx.has_global::<Session>() {
         return;
     }
     if let Some(handle) = front(cx) {
         let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.add_copy_notice("errors.save.savedWithoutLeftOut", copy, cx)
+            for copy in copies {
+                workspace.add_copy_notice("errors.save.savedWithoutLeftOut", copy, cx);
+            }
         });
     }
 }
