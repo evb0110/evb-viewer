@@ -10,6 +10,7 @@
 //! - `reach`: whether the drives of the user's files answer, asked before a start reads them.
 //! - `signed`: protected signed originals.
 //! - `guard`: no write to a live profile.
+//! - `held`: the user's files that stay open with their document.
 
 mod access;
 mod attributes;
@@ -17,6 +18,7 @@ pub mod directory;
 pub mod drill;
 pub mod fsio;
 pub mod guard;
+pub(crate) mod held;
 pub(crate) mod installed;
 #[cfg(test)]
 pub use installed::space::ROOM;

@@ -191,7 +191,7 @@ struct Slot {
     real: Option<PathBuf>,
     /// The file as it opened, held open: when its name leaves the folder before the first edit, the
     /// directory is made from these bytes and the edits stay savable (with Save As).
-    opened: Option<Mutex<File>>,
+    opened: Option<store::held::Held>,
     originals: std::sync::OnceLock<original_labels::Originals>,
     /// The metadata of `opened` at that moment, and its content witness once a worker has read it. None
     /// after a crash when the file is not proven to be the version the edits are on.
@@ -415,11 +415,10 @@ impl Slot {
         .flatten()
     }
 
-    /// The bytes that were opened, through the handle that has been open since. Each copy needs
-    /// exclusive access to the file cursor.
-    fn opened_bytes(&self) -> Result<std::sync::MutexGuard<'_, File>, Error> {
+    /// The bytes that were opened, through the handle that has been open since.
+    fn opened_bytes(&self) -> Result<store::held::Bytes<'_>, Error> {
         use std::io::Seek;
-        let mut file = self.opened.as_ref().ok_or_else(changed)?.lock().unwrap();
+        let mut file = self.opened.as_ref().ok_or_else(changed)?.bytes()?;
         if store::witness::metadata_fact(&file).ok() != self.fact
             && content(&mut file).ok().as_ref() != Some(self.content.get().ok_or_else(changed)?)
         {
@@ -1500,8 +1499,7 @@ fn create_directory(
     let other = !moved
         && (engine::file_revision(source)? != revision
             || document.opened.as_ref().is_some_and(|file| {
-                engine::handle_revision(&file.lock().unwrap())
-                    .is_ok_and(|opened| opened != revision)
+                engine::handle_revision(&file.file()).is_ok_and(|opened| opened != revision)
             }))
         && document.unchanged(source).is_none();
     let created = if moved || other {
@@ -1540,7 +1538,7 @@ fn create_directory(
 
 /// The file of a document as it was when it opened. The edits keep it to compare and copy these bytes later.
 pub struct OpenedFile {
-    file: File,
+    file: store::held::Held,
     real: Option<PathBuf>,
     fact: Option<String>,
 }
@@ -1550,7 +1548,11 @@ impl OpenedFile {
         let file = File::open(path).ok()?;
         let fact = store::witness::metadata_fact(&file).ok();
         let real = store::fsio::resolve_destination(path).ok();
-        Some(Self { file, real, fact })
+        Some(Self {
+            file: store::held::Held::new(file),
+            real,
+            fact,
+        })
     }
 }
 
@@ -1578,7 +1580,7 @@ impl PilotEdit {
                 copied: Default::default(),
                 uncertain: Default::default(),
                 unplaced: Default::default(),
-                opened: opened.map(Mutex::new),
+                opened,
                 originals: Default::default(),
                 store,
                 directory: Mutex::new(None),

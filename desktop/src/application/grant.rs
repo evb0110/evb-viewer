@@ -4,7 +4,7 @@
 use crate::{
     bounded_json::{is_place, shown},
     engine::Error,
-    store::{fsio, witness},
+    store::{fsio, held, witness},
 };
 use std::{
     fs::{self, File},
@@ -49,7 +49,7 @@ impl Grant {
         Ok(Self {
             path,
             real,
-            handle: Arc::new(pinned(handle)),
+            handle: Arc::new(held::held(handle)),
             source,
             version,
         })
@@ -116,24 +116,6 @@ pub(crate) fn one_file(
 
 // Classify only failures to acquire the selected file. A missing helper
 // or an unreadable scratch directory must not blame that file.
-/// The same file, held in a way that its drive need not be told of when the handle closes. Every process the app
-/// starts closes its copies of our handles first. On a silent drive no engine would start any more, not even for a
-/// document on another disk.
-#[cfg(target_os = "linux")]
-fn pinned(file: File) -> File {
-    use std::os::{fd::AsRawFd as _, unix::fs::OpenOptionsExt as _};
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH)
-        .open(format!("/proc/self/fd/{}", file.as_raw_fd()))
-        .unwrap_or(file)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn pinned(file: File) -> File {
-    file
-}
-
 fn acquire_error(error: io::Error) -> Error {
     let code = match error.kind() {
         io::ErrorKind::NotFound => "not-found",
@@ -159,24 +141,6 @@ mod tests {
             "permission-denied"
         );
         assert_eq!(acquire_error(io::ErrorKind::Other.into()).code, "io");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_held_file_needs_no_answer_of_its_drive_to_close() {
-        use std::os::fd::AsRawFd as _;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a.pdf");
-        fs::write(&path, b"first").unwrap();
-        let grant = Grant::acquire(path.clone()).unwrap();
-        // SAFETY: the descriptor is open.
-        let flags = unsafe { libc::fcntl(grant.handle.as_raw_fd(), libc::F_GETFL) };
-        assert_ne!(flags & libc::O_PATH, 0);
-        // It still is that very file.
-        grant.recheck().unwrap();
-        fs::remove_file(&path).unwrap();
-        fs::write(&path, b"other").unwrap();
-        assert_eq!(grant.recheck().unwrap_err().code, "revision");
     }
 
     #[test]
