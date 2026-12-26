@@ -384,4 +384,156 @@ mod tests {
             vec![format!("{} {} R", reply_id.0, reply_id.1)]
         );
     }
+
+    #[test]
+    fn mixed_rotation_and_bookmarks_preserves_modern_string_named_dest() {
+        let mut doc = Document::with_version("1.7");
+        let (pages_id, p1, p2) = (
+            doc.new_object_id(),
+            doc.new_object_id(),
+            doc.new_object_id(),
+        );
+        let dest_str_id = doc.add_object(Object::string_literal("chapter"));
+        let link_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Link",
+            "P" => p1,
+            "Rect" => vec![10.into(), 10.into(), 80.into(), 30.into()],
+            "Dest" => dest_str_id,
+        });
+        doc.objects.insert(
+            p1,
+            dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                "Annots" => vec![link_id.into()],
+            }
+            .into(),
+        );
+        doc.objects.insert(
+            p2,
+            dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            }
+            .into(),
+        );
+        doc.objects.insert(
+            pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![p1.into(), p2.into()],
+                "Count" => 2,
+            }
+            .into(),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+            "Dests" => dictionary! {
+                "chapter" => vec![p1.into(), Object::Name(b"Fit".to_vec())],
+            },
+            "Names" => dictionary! {
+                "Dests" => dictionary! {
+                    "Names" => vec![
+                        dest_str_id.into(),
+                        vec![p2.into(), Object::Name(b"Fit".to_vec())].into(),
+                    ],
+                },
+            },
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+
+        let mutations = NativeMutationsFile {
+            page_rotations: vec![PageRotationMutation {
+                page_index: 0,
+                angle: 90,
+            }],
+            bookmarks: Some(BookmarksMutation {
+                total_pages: 2,
+                untitled_label: "Untitled".to_string(),
+                items: vec![BookmarkEntry {
+                    title: "Chapter".to_string(),
+                    page_index: None,
+                    page_y_ratio: None,
+                    named_dest: Some("chapter".to_string()),
+                    original_destination: None,
+                    original_action: None,
+                    original_named_dest: None,
+                    bold: false,
+                    italic: false,
+                    color: None,
+                    items: Vec::new(),
+                }],
+            }),
+            ..NativeMutationsFile::default()
+        };
+
+        let mut full_source =
+            SourcePdf::open_append_base(bytes.as_slice(), bytes.len() as u64).unwrap();
+        let mut full_inc = full_source.take_append_base().unwrap();
+        let mut full_bindings = Vec::new();
+        apply_native_mutations_with_bindings(
+            &mut full_inc,
+            &mutations,
+            "D:20261226000000Z",
+            &mut full_bindings,
+        )
+        .unwrap();
+        let full_revision = appended_revision_bytes(&mut full_inc).unwrap();
+
+        let (_, mut inc) =
+            SourcePdf::open_mutation_append_base(bytes.as_slice(), bytes.len() as u64, &mutations)
+                .unwrap();
+        let mut bindings = Vec::new();
+        apply_native_mutations_with_bindings(
+            &mut inc,
+            &mutations,
+            "D:20261226000000Z",
+            &mut bindings,
+        )
+        .unwrap();
+        let revision = appended_revision_bytes(&mut inc).unwrap();
+        let mut full_saved = bytes.clone();
+        full_saved.extend_from_slice(&full_revision);
+        let mut saved = bytes;
+        saved.extend_from_slice(&revision);
+        crate::pdf_writer::assert_pdf_eq(&saved, &full_saved);
+
+        let reopened = Document::load_mem(&saved).unwrap();
+        let outlines_id = reopened
+            .catalog()
+            .unwrap()
+            .get(b"Outlines")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let first_id = reopened
+            .get_dictionary(outlines_id)
+            .unwrap()
+            .get(b"First")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let raw_dest = reopened
+            .get_dictionary(first_id)
+            .unwrap()
+            .get(b"Dest")
+            .unwrap();
+        assert!(
+            matches!(raw_dest, Object::String(bytes, _) if bytes == b"chapter"),
+            "expected string /Dest (chapter), got {raw_dest:?}"
+        );
+        let modern_dest =
+            crate::catalog::find_name_tree_dest(&reopened, reopened.catalog().unwrap(), b"chapter")
+                .unwrap()
+                .as_array()
+                .unwrap();
+        assert_eq!(modern_dest[0].as_reference().unwrap(), p2);
+        assert_eq!(resolve_page_rotation(&reopened, p1).unwrap(), 90);
+    }
 }
