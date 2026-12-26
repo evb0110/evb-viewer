@@ -13,8 +13,8 @@ mod link;
 mod reading;
 pub(in crate::selection) mod structure;
 
-pub(crate) use link::LinkTarget;
 use link::Target;
+pub(crate) use link::{LinkTarget, address as link_address};
 
 use super::{Inventory, Selection, Stop, copy::CopyRequest, geometry::Run};
 use crate::pilot_edit::{Note, NoteEdits};
@@ -353,6 +353,10 @@ pub(crate) struct Layer {
     range: Option<(End, End)>,
     drag: Option<Drag>,
     focused_link: Option<LinkKey>,
+    // GPUI's debug tree omits the AccessKit node's active descendant. Share
+    // the emitted id with tests across the prepaint snapshot.
+    #[cfg(test)]
+    pub(crate) active_descendant: std::rc::Rc<std::cell::Cell<Option<accesskit::NodeId>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -828,7 +832,7 @@ impl Layer {
         Some(self.pages.get(&number)?.placement.pdf_point(position))
     }
 
-    fn link_key(&self, position: Point<Pixels>) -> Option<LinkKey> {
+    pub fn link_key(&self, position: Point<Pixels>) -> Option<LinkKey> {
         let (number, [x, y]) = self.pdf_point(position)?;
         self.pages[&number]
             .links
@@ -877,7 +881,7 @@ impl Layer {
             .any(|(number, range)| *number == page && range.bytes.contains(&byte))
     }
 
-    fn link_bounds(&self, key: LinkKey) -> Option<Bounds<Pixels>> {
+    pub fn link_bounds(&self, key: LinkKey) -> Option<Bounds<Pixels>> {
         let page = self.pages.get(&key.page)?;
         let [l, b, r, t] = page.links.get(key.index)?.rect;
         let rect = bounds_of(&[[l, t, r, t, l, b, r, b]], page.placement.matrix, 1.)?;
@@ -893,6 +897,10 @@ impl Layer {
             Target::Ready(target) => Some(target.clone()),
             _ => None,
         }
+    }
+
+    pub fn focused_link(&self) -> Option<LinkKey> {
+        self.focused_link
     }
 
     pub fn focus_link(&mut self, key: LinkKey) {
@@ -1493,7 +1501,8 @@ impl Layer {
         document: u64,
         scale: f32,
         edits: NoteEdits,
-        note_label: &str,
+        strings: &crate::shell::catalog::Strings,
+        labels: &crate::page_labels::PageLabels,
         builder: &mut A11ySubtreeBuilder,
     ) -> Vec<PageAction> {
         let mut actions = Vec::new();
@@ -1525,6 +1534,13 @@ impl Layer {
                             &mut selection,
                             &mut actions,
                             top,
+                            |key| {
+                                let Target::Ready(target) = &page.links.get(key.index)?.target
+                                else {
+                                    return None;
+                                };
+                                Some(target.label(strings, labels))
+                            },
                         );
                     }
                     // Tags that name no text on this page, as after OCR of a tagged scan, leave
@@ -1586,7 +1602,7 @@ impl Layer {
                     }
                     let id = builder.synthetic_node_id((document, number, "link", index));
                     let mut node = accesskit::Node::new(Role::Link);
-                    node.set_label(target.label());
+                    node.set_label(target.label(strings, labels));
                     node.add_action(accesskit::Action::Click);
                     node.add_action(accesskit::Action::Focus);
                     let [l, bt, r, t] = link.rect;
@@ -1613,7 +1629,7 @@ impl Layer {
                 let id =
                     builder.synthetic_node_id((document, "note", note.page, note.name.clone()));
                 let mut node = accesskit::Node::new(Role::Note);
-                node.set_label(note_label);
+                node.set_label(strings.text("annotations.text"));
                 // AT-SPI exposes a Note as a comment without the Text interface.
                 // Its description is readable independently of the page text.
                 node.set_description(note.text.clone());
@@ -1672,6 +1688,9 @@ impl Layer {
         if let Some(top) = top_children {
             builder.parent_node().set_children(top);
         }
+        #[cfg(test)]
+        self.active_descendant
+            .set(builder.parent_node().active_descendant());
         actions
     }
 }
