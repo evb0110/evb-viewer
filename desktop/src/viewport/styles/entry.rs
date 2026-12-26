@@ -463,7 +463,19 @@ impl Viewer {
                 .is_some_and(|entry| entry.picker.read(cx).typed(cx).is_some())
     }
 
-    /// Closes the open colour picker, restoring focus to the trigger when the picker held it.
+    /// Focus target when closing the colour picker: an active inline note or label
+    /// draft keeps typing focus; otherwise focus returns to the colour/fill trigger.
+    fn style_color_return_focus(
+        &mut self,
+        property: Property,
+        cx: &mut Context<Self>,
+    ) -> gpui::FocusHandle {
+        self.editor
+            .draft_focus(cx)
+            .unwrap_or_else(|| self.ensure_style_trigger_focus(property, cx))
+    }
+
+    /// Closes the open colour picker, restoring focus to the open draft or trigger when the picker held it.
     fn close_style_color(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.editor.style_entry.take() else {
             return;
@@ -472,7 +484,7 @@ impl Viewer {
         let popover = self.ensure_style_popover(entry.property, cx);
         popover.update(cx, |popover, cx| popover.close(false, window, cx));
         if held_focus {
-            let target = self.ensure_style_trigger_focus(entry.property, cx);
+            let target = self.style_color_return_focus(entry.property, cx);
             window.focus(&target, cx);
         }
         cx.notify();
@@ -556,7 +568,7 @@ impl Viewer {
                 popover_for_commit.update(cx, |p, cx| p.close(false, window, cx));
                 viewer.apply_style_color(property, color, cx);
                 if restore {
-                    let target = viewer.ensure_style_trigger_focus(property, cx);
+                    let target = viewer.style_color_return_focus(property, cx);
                     window.focus(&target, cx);
                 }
                 cx.notify();
@@ -572,7 +584,7 @@ impl Viewer {
             move |viewer, _, _: &ui::ColorCancelled, window, cx| {
                 viewer.editor.style_entry = None;
                 popover_for_cancel.update(cx, |p, cx| p.close(false, window, cx));
-                let target = viewer.ensure_style_trigger_focus(property, cx);
+                let target = viewer.style_color_return_focus(property, cx);
                 window.focus(&target, cx);
                 cx.notify();
             },

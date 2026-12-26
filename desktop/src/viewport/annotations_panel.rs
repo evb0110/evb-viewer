@@ -2746,7 +2746,7 @@ mod tests {
         type_color("#22c55e", cx);
         // Beside the open picker: a press on the picker itself chooses nothing yet.
         let picker = cx.debug_bounds("style-color-popover-content").unwrap();
-        let beside = gpui::point(px(8.), px(700.));
+        let beside = gpui::point(px(2.), px(700.));
         assert!(!picker.contains(&beside));
         press(beside, cx);
         assert_eq!(field("strokeColor", cx), "#22c55e");
