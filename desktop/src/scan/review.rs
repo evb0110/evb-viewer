@@ -698,8 +698,12 @@ pub struct OnDisk {
     /// First choices for this generation, before a worker writes edits the review
     /// made while loading. Missing pages belong to Undo, never to the saved file.
     pub before_edits: Arc<std::sync::OnceLock<(Options, Gone)>>,
-    /// Unreadable choices discovered when carrying settings across a Save before Scan Cleanup opened.
-    pub carried_unreadable: Arc<std::sync::OnceLock<preferences::UnreadableChoices>>,
+    /// Whether the on-disk entry read for this file contained unreadable choices that must be
+    /// carried along on a later Save.
+    pub has_unreadable: bool,
+    /// Pending source entry whose raw unreadable parts still need to be copied onto this file's
+    /// new hash on its next write.
+    pub carry_unreadable: Option<preferences::CarryUnreadableFrom>,
     /// Last choices really read from or stored on disk, and which submitted writes remain owed.
     pub stored: StoredChoices,
 }
@@ -712,7 +716,8 @@ impl OnDisk {
             sha256: None,
             before_save: Arc::default(),
             before_edits: Arc::default(),
-            carried_unreadable: Arc::default(),
+            has_unreadable: false,
+            carry_unreadable: None,
             stored: StoredChoices::default(),
         }
     }
