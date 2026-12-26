@@ -1015,9 +1015,13 @@ mod tests {
                     }
                     let (lock, cv) = &*release1;
                     let guard = lock.lock().unwrap();
-                    let _ = cv
-                        .wait_timeout_while(guard, Duration::from_secs(30), |ready| !*ready)
+                    let (guard, wait_result) = cv
+                        .wait_timeout_while(guard, Duration::from_secs(60), |ready| !*ready)
                         .unwrap();
+                    assert!(
+                        *guard && !wait_result.timed_out(),
+                        "old compute release gate expired before the test released it"
+                    );
                     permit1_held.store(false, Ordering::SeqCst);
                     // Even if the old worker produces a late result, it must not poison cache
                     // or remove the replacement in-flight entry.
@@ -1052,6 +1056,7 @@ mod tests {
             let release2 = release2.clone();
             let compute2_calls = compute2_calls.clone();
             let fresh_sample = fresh_sample.clone();
+            let permit1_held = permit1_held.clone();
             std::thread::spawn(move || {
                 EstimateStore::get_or_compute(
                     &store,
@@ -1064,12 +1069,20 @@ mod tests {
                             !shared.stopped(),
                             "fresh attempt must not inherit the old stop"
                         );
+                        assert!(
+                            permit1_held.load(Ordering::SeqCst),
+                            "replacement compute must enter while the old cancelled compute still holds its permit"
+                        );
                         entered2.wait();
                         let (lock, cv) = &*release2;
                         let guard = lock.lock().unwrap();
-                        let _ = cv
-                            .wait_timeout_while(guard, Duration::from_secs(30), |ready| !*ready)
+                        let (guard, wait_result) = cv
+                            .wait_timeout_while(guard, Duration::from_secs(60), |ready| !*ready)
                             .unwrap();
+                        assert!(
+                            *guard && !wait_result.timed_out(),
+                            "replacement compute release gate expired before the test released it"
+                        );
                         Ok(fresh_sample)
                     },
                 )
@@ -1089,6 +1102,10 @@ mod tests {
         assert!(
             t2_entered,
             "fresh caller must start a new compute rather than joining a stopping attempt"
+        );
+        assert!(
+            permit1_held.load(Ordering::SeqCst),
+            "old permit must still be held when replacement compute enters"
         );
 
         // Now let old attempt exit while caller 2 is still running.
@@ -1172,9 +1189,13 @@ mod tests {
                     entered_sib.wait();
                     let (lock, cv) = &*release_sib;
                     let guard = lock.lock().unwrap();
-                    let _ = cv
-                        .wait_timeout_while(guard, Duration::from_secs(30), |ready| !*ready)
+                    let (guard, wait_result) = cv
+                        .wait_timeout_while(guard, Duration::from_secs(60), |ready| !*ready)
                         .unwrap();
+                    assert!(
+                        *guard && !wait_result.timed_out(),
+                        "sibling compute release gate expired before the test released it"
+                    );
                     saw_stop.store(shared.stopped(), Ordering::SeqCst);
                     Ok(fresh_sample)
                 })
