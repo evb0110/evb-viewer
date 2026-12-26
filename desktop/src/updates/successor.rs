@@ -77,6 +77,48 @@ impl Successor {
     }
 }
 
+/// Opens the verified release after the quit, for a person to install. Its end
+/// is seen only when the new version starts.
+pub(super) struct ByHand(pub(super) Arc<dyn Place>);
+
+impl Installer for ByHand {
+    fn dir(&self) -> &Path {
+        self.0.staging()
+    }
+
+    fn verifier(&self) -> &dyn PublisherVerifier {
+        &*self.0
+    }
+
+    fn running(&self) -> bool {
+        false
+    }
+
+    fn recover(&self, _: &ReleaseTag) -> Result<Option<Receipt>, String> {
+        Ok(None)
+    }
+
+    fn occupied(&self) -> Result<bool, String> {
+        self.0.occupied()
+    }
+
+    fn prepare(
+        &self,
+        stage: VerifiedStage,
+        request: CheckRequest<'_>,
+        policy: &PublisherPolicy,
+        attempt: &Attempt,
+    ) -> Result<Release, Blocked> {
+        self.0.install(
+            stage,
+            request.cohort,
+            policy,
+            &|| attempt.proceed(),
+            &|| attempt.cancelled(),
+        )
+    }
+}
+
 impl Installer for Successor {
     fn dir(&self) -> &Path {
         self.place.staging()
@@ -93,8 +135,29 @@ impl Installer for Successor {
         self.place.obstacle()
     }
 
+    fn for_this_user(&self) -> Option<Arc<dyn Installer>> {
+        Some(Arc::new(Self {
+            place: self.place.for_this_user()?,
+            profile: self.profile.clone(),
+            target: self.target.clone(),
+            patience: self.patience,
+        }))
+    }
+
+    fn folder(&self) -> Option<PathBuf> {
+        self.place.folder().map(Path::to_owned)
+    }
+
+    fn with_administrator(&self) -> Option<Arc<dyn Installer>> {
+        Some(Arc::new(ByHand(self.place.with_administrator()?)))
+    }
+
     fn running(&self) -> bool {
         false
+    }
+
+    fn kept(&self) -> Result<Option<PathBuf>, String> {
+        self.place.kept()
     }
 
     fn recover(&self, _: &ReleaseTag) -> Result<Option<Receipt>, String> {
@@ -117,9 +180,13 @@ impl Installer for Successor {
                 "a newer EVB Viewer is installed already",
             ));
         }
-        let open = self
-            .place
-            .install(stage, request.cohort, policy, &|| attempt.proceed())?;
+        let open = self.place.install(
+            stage,
+            request.cohort,
+            policy,
+            &|| attempt.proceed(),
+            &|| attempt.cancelled(),
+        )?;
         self.hand_over(open)
     }
 

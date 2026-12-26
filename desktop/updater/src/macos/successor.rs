@@ -8,6 +8,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -17,11 +18,13 @@ use super::handoff::{
     HandoffChannel, HandoffManifest, HelperHandle, MOVE_FLAG, place_helper, spawn_with,
     staging_beside, staging_name,
 };
+use super::image::Image;
 use super::install::{
-    LaunchServices, Launcher, Recovery, Room, bundle_idle, check_target, lasting, own_policy,
+    LaunchServices, Launcher, Recovery, Room, bundle_idle, check_target, obstacle, own_policy,
     recover_move,
 };
 use super::journal::{Journal, Phase};
+use super::own_copy::own_copy;
 use super::process::shipit_install_running;
 use super::signature::MacVerifier;
 use super::swap::{
@@ -34,22 +37,37 @@ use crate::{
     VerifiedStage,
 };
 
-const APPLICATIONS: &str = "/Applications";
+pub(super) const APPLICATIONS: &str = "/Applications";
 /// How long the helper may take from the go-ahead to the start of the new app.
 /// It checks both bundles before the exchange and the new one after it.
 const EXCHANGE: Duration = Duration::from_secs(5 * 60);
 
-fn app_name(identity: Identity) -> String {
+pub(super) fn app_name(identity: Identity) -> String {
     format!("{}.app", identity.product_name())
 }
 
-fn exists(path: &Path) -> bool {
+pub(super) fn exists(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
+}
+
+/// `app`, if it is the native EVB Viewer.
+fn native_at(app: &Path) -> Option<Native> {
+    let helper = app.join("Contents/MacOS").join(HELPER_EXECUTABLE);
+    if !helper.is_file() {
+        return None;
+    }
+    let info = bundle::info(app).ok()?;
+    (info.identifier == Identity::Stable.bundle_id()).then(|| Native {
+        app: app.to_owned(),
+        version: ReleaseTag::parse_version(&info.version),
+    })
 }
 
 pub(crate) struct Successor {
     next: PathBuf,
     target: PathBuf,
+    /// The EVB Viewer for all users, if the target is one only for this user.
+    shared: Option<PathBuf>,
     /// The one of EVB Viewer itself, where it looks for an update to confirm.
     staging: PathBuf,
     verifier: MacVerifier,
@@ -57,7 +75,7 @@ pub(crate) struct Successor {
 
 impl Successor {
     /// An EVB Viewer beside Next, else one in Applications, else a new one
-    /// beside Next.
+    /// beside Next. A newer one that this user has alone comes before it.
     pub(crate) fn beside(next: &Path) -> Result<Self, Error> {
         let parent = next
             .parent()
@@ -70,12 +88,23 @@ impl Successor {
         } else {
             sibling
         };
+        let version = |app: &Path| native_at(app).and_then(|native| native.version);
+        match own_copy(&target) {
+            Some(own) if version(&own) > version(&target) => {
+                Self::at(next.to_owned(), own, Some(target))
+            }
+            _ => Self::at(next.to_owned(), target, None),
+        }
+    }
+
+    fn at(next: PathBuf, target: PathBuf, shared: Option<PathBuf>) -> Result<Self, Error> {
         let staging = staging_beside(&target, &staging_name(Identity::Stable))
             .map_err(|error| Error::io("finding a staging directory", error))?;
         Ok(Self {
-            next: next.to_owned(),
+            next,
             verifier: MacVerifier::new(target.clone()),
             target,
+            shared,
             staging,
         })
     }
@@ -88,6 +117,7 @@ impl Successor {
         stage: VerifiedStage,
         cohort: Option<&str>,
         proceed: &dyn Fn() -> bool,
+        was_cancelled: &dyn Fn() -> bool,
     ) -> Result<Open, Error> {
         let manifest = HandoffManifest {
             schema: HANDOFF_SCHEMA,
@@ -95,13 +125,14 @@ impl Successor {
             version: stage.tag().version().to_owned(),
             channel: HandoffChannel::Stable,
             cohort: cohort.map(str::to_owned),
+            app: None,
         };
         let next = MacVerifier::new(self.next.clone());
         place_helper(&self.staging, &manifest, &next, &own_policy()?)?;
         // The helper takes the lock on the directory.
         drop(stage);
         let mut helper = spawn_with(&self.staging, MOVE_FLAG)?;
-        if helper.wait_ready()? != manifest.version {
+        if helper.wait_ready(&|| !was_cancelled())? != manifest.version {
             return Err(Error::new(
                 Reason::Version,
                 "the helper prepared a different release",
@@ -169,31 +200,35 @@ impl Place for Successor {
     }
 
     fn native(&self) -> Option<Native> {
-        let helper = self.target.join("Contents/MacOS").join(HELPER_EXECUTABLE);
-        let info = bundle::info(&self.target).ok()?;
-        (helper.is_file() && info.identifier == Identity::Stable.bundle_id()).then(|| Native {
-            app: self.target.clone(),
-            version: ReleaseTag::parse_version(&info.version),
-        })
+        native_at(&self.target)
     }
 
     fn occupied(&self) -> Result<bool, String> {
-        if !exists(&self.target) {
-            return Ok(false);
-        }
-        let installing = shipit_install_running(Identity::Stable.bundle_id())
-            .map_err(|error| error.to_string())?;
-        Ok(installing || !bundle_idle(&self.target))
+        let apps: Vec<&Path> = [Some(&self.target), self.shared.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(PathBuf::as_path)
+            .collect();
+        occupied(&apps)
     }
 
     fn obstacle(&self) -> Option<Blocked> {
-        lasting(&self.staging, || {
-            if exists(&self.target) {
-                check_target(&self.target, &self.staging)
-            } else {
-                check_new(&self.target, &self.staging)
-            }
-        })
+        obstacle(&self.target, &self.staging)
+    }
+
+    fn for_this_user(&self) -> Option<Arc<dyn Place>> {
+        let own = own_copy(&self.target)?;
+        let place = Self::at(self.next.clone(), own, Some(self.target.clone())).ok()?;
+        Some(Arc::new(place))
+    }
+
+    fn folder(&self) -> Option<&Path> {
+        self.target.parent()
+    }
+
+    fn with_administrator(&self) -> Option<Arc<dyn Place>> {
+        let place = Image::new(self.target.clone(), self.verifier.clone(), true)?;
+        Some(Arc::new(place))
     }
 
     fn recover(&self) -> Result<bool, String> {
@@ -202,12 +237,17 @@ impl Place for Successor {
             .map_err(|error| error.to_string())
     }
 
+    fn kept(&self) -> Result<Option<PathBuf>, String> {
+        kept_app(&self.staging).map_err(|error| error.to_string())
+    }
+
     fn install(
         &self,
         stage: VerifiedStage,
         cohort: Option<&str>,
-        _: &PublisherPolicy,
+        policy: &PublisherPolicy,
         proceed: &dyn Fn() -> bool,
+        was_cancelled: &dyn Fn() -> bool,
     ) -> Result<Open, Blocked> {
         // What is there now decides, and only that folder may be replaced.
         let there = Folder::at(&self.target)
@@ -217,7 +257,7 @@ impl Place for Successor {
             .native()
             .is_some_and(|native| native.version.as_ref() == Some(stage.tag()));
         if there.is_some() && !repairs {
-            return Ok(self.replace(stage, cohort, proceed)?);
+            return Ok(self.replace(stage, cohort, proceed, was_cancelled)?);
         }
         // The recheck that sealed `stage` just extracted and verified this
         // bundle, and `stage` still holds the lock on the directory.
@@ -225,9 +265,18 @@ impl Place for Successor {
         if !proceed() {
             return Err(cancelled().into());
         }
+        if let Some(folder) = self.target.parent() {
+            fs::create_dir_all(folder).map_err(|error| cannot_create(&self.target, &error))?;
+        }
         bundle::single_app(&staging.join(SCRATCH_DIR).join(EXTRACTED_DIR)).and_then(|staged| {
             let id = Identity::Stable.bundle_id();
-            put_in_place(&staged, &self.target, there.as_ref(), staging, id)
+            put_in_place(&staged, &self.target, there.as_ref(), staging, id, &|app| {
+                let trust = self.verifier.trust(policy)?;
+                let info = self
+                    .verifier
+                    .verify_bundle(app, trust, &trust.app_requirement());
+                info.map(drop)
+            })
         })?;
         drop(stage);
         let _ = Updater::discard(&self.staging);
@@ -242,6 +291,17 @@ impl Place for Successor {
     }
 }
 
+/// Whether an EVB Viewer that runs is in the way of replacing one of `apps`.
+pub(super) fn occupied(apps: &[&Path]) -> Result<bool, String> {
+    let there: Vec<_> = apps.iter().filter(|app| exists(app)).collect();
+    if there.is_empty() {
+        return Ok(false);
+    }
+    let installing =
+        shipit_install_running(Identity::Stable.bundle_id()).map_err(|error| error.to_string())?;
+    Ok(installing || !there.into_iter().all(|app| bundle_idle(app)))
+}
+
 fn start(app: &Path) -> Result<(), String> {
     LaunchServices
         .launch(app)
@@ -250,25 +310,38 @@ fn start(app: &Path) -> Result<(), String> {
 
 /// Moves `staged` to `target` if nothing was `there`. Otherwise exchanges it with
 /// that `bundle_id` app, which is the same version and does not run, so it is not
-/// kept. Anything else that has appeared at `target` since stays as it is.
+/// kept. Anything else that has appeared at `target` since stays as it is. If the
+/// app does not pass `check` in its place, `target` is again as it was.
 fn put_in_place(
     staged: &Path,
     target: &Path,
     there: Option<&Folder>,
     staging: &Path,
     bundle_id: &str,
+    check: &dyn Fn(&Path) -> Result<(), Error>,
 ) -> Result<(), Error> {
+    let inspecting = |error| Error::io("inspecting the installation", error);
+    let new = Folder::at(staged).map_err(inspecting)?;
+    let new = new.ok_or_else(|| changed(staged))?;
     let Some(there) = there else {
-        return move_new(staged, target);
+        move_new(staged, target)?;
+        return check(target).map_err(|error| {
+            let aside = free_name(staging);
+            if is_untouched(target, &new) && rename_new(target, &aside).is_ok() {
+                give_back(&aside, target, &new, staged, error)
+            } else {
+                error
+            }
+        });
     };
-    let (new, old) = (bundle::info(staged)?, bundle::info(target)?);
-    if old.identifier != bundle_id {
+    let (new_info, old_info) = (bundle::info(staged)?, bundle::info(target)?);
+    if old_info.identifier != bundle_id {
         return Err(Error::new(
             Reason::Invalid,
             format!("{} is another application", target.display()),
         ));
     }
-    if old.version != new.version {
+    if old_info.version != new_info.version {
         return Err(changed(target));
     }
     check_target(target, staging)?;
@@ -278,13 +351,41 @@ fn put_in_place(
     if Folder::at(target).ok().flatten().as_ref() != Some(there) {
         return Err(changed(target));
     }
-    exchange(staged, target)?;
+    // What comes out gets a name that no check empties, whatever happens next.
+    let aside = free_name(staging);
+    rename_new(staged, &aside)
+        .and_then(|()| sync_dir(staging))
+        .map_err(|error| Error::io("preparing the installation", error))?;
+    if let Err(error) = exchange(&aside, target) {
+        let _ = rename_new(&aside, staged);
+        return Err(error);
+    }
     // The system cannot check the folder in the same step.
-    confirm_exchange(staged, target, there, staging)?;
-    // The new app is in place now, and the broken one is only a leftover.
-    let synced = sync_exchange(staged, target);
-    let _ = fs::remove_dir_all(staged);
-    synced
+    confirm_exchange(&aside, target, there, &new, staged)?;
+    if let Err(error) = check(target) {
+        if is_untouched(target, &new) && exchange(&aside, target).is_ok() {
+            return Err(give_back(&aside, target, &new, staged, error));
+        }
+        return Err(kept_at(&aside, error));
+    }
+    // Only a new app that is checked and safely on the disk makes the broken one
+    // a mere leftover.
+    sync_exchange(&aside, target).map_err(|error| kept_at(&aside, error))?;
+    delete(&aside, staged);
+    Ok(())
+}
+
+/// Whether the app at `target` is still the one that was put there, and nobody
+/// has started it.
+fn is_untouched(target: &Path, new: &Folder) -> bool {
+    Folder::at(target).ok().flatten().as_ref() == Some(new) && bundle_idle(target)
+}
+
+/// Deletes an app that nobody needs. First it goes back to `staged`, which the
+/// next check empties, so that half of it is never taken for a kept app.
+fn delete(aside: &Path, staged: &Path) {
+    let gone = rename_new(aside, staged).map_or(aside, |()| staged);
+    let _ = fs::remove_dir_all(gone);
 }
 
 fn cannot_create(target: &Path, error: &io::Error) -> Error {
@@ -301,33 +402,77 @@ fn changed(target: &Path) -> Error {
     )
 }
 
-/// Puts what came out to `staged` back, unless it is the folder `there`.
+const KEPT_PREFIX: &str = "displaced";
+
+fn free_name(staging: &Path) -> PathBuf {
+    (0u32..)
+        .map(|number| staging.join(format!("{KEPT_PREFIX}-{number}.app")))
+        .find(|path| !exists(path))
+        .expect("some name is free")
+}
+
+/// An app that came out of its place in a move that was cut, or that could not go
+/// back. Nothing in the staging directory with such a name is ever emptied.
+fn kept_app(staging: &Path) -> io::Result<Option<PathBuf>> {
+    let entries = match fs::read_dir(staging) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with(KEPT_PREFIX) {
+            return Ok(Some(entry.path()));
+        }
+    }
+    Ok(None)
+}
+
+/// Checks that the folder `there` came out to `aside`. Anything else goes back.
 fn confirm_exchange(
-    staged: &Path,
+    aside: &Path,
     target: &Path,
     there: &Folder,
-    staging: &Path,
+    new: &Folder,
+    staged: &Path,
 ) -> Result<(), Error> {
-    if Folder::at(staged).ok().flatten().as_ref() == Some(there) {
+    if Folder::at(aside).ok().flatten().as_ref() == Some(there) {
         return Ok(());
     }
-    if exchange(staged, target).is_ok() || rename_new(staged, target).is_ok() {
+    if exchange(aside, target).is_ok() {
+        return Err(give_back(aside, target, new, staged, changed(target)));
+    }
+    if rename_new(aside, target).is_ok() {
         return Err(changed(target));
     }
-    // The scratch directory is emptied by the next check, this name is not.
-    let kept = staging.join("displaced.app");
-    let kept = match rename_new(staged, &kept) {
-        Ok(()) => kept,
-        Err(_) => staged.to_owned(),
-    };
-    let mut error = changed(target);
-    error.detail = format!("{}; it is kept at {}", error.detail, kept.display());
-    Err(error)
+    Err(kept_at(aside, changed(target)))
+}
+
+/// Ends with `error` after the `new` app was taken out of `target` to `aside`.
+/// Another app that came out instead goes back, or stays there and is named.
+fn give_back(aside: &Path, target: &Path, new: &Folder, staged: &Path, error: Error) -> Error {
+    if Folder::at(aside).ok().flatten().as_ref() == Some(new) {
+        // Until the way back is on the disk, a cut could undo it.
+        if sync_exchange(aside, target).is_err() {
+            return kept_at(aside, error);
+        }
+        let _ = rename_new(aside, staged);
+        return error;
+    }
+    if rename_new(aside, target).is_ok() {
+        return error;
+    }
+    kept_at(aside, error)
+}
+
+fn kept_at(aside: &Path, mut error: Error) -> Error {
+    error.detail = format!("{}; it is kept at {}", error.detail, aside.display());
+    error
 }
 
 /// Whether `staged`, on the volume of the staging directory, can move to
-/// `target`, where nothing is yet.
-fn check_new(target: &Path, staged: &Path) -> Result<(), Error> {
+/// `target`, where nothing is yet. A missing folder is made by the installation.
+pub(super) fn check_new(target: &Path, staged: &Path) -> Result<(), Error> {
     let parent = target
         .parent()
         .ok_or_else(|| Error::new(Reason::Invalid, "the target has no parent"))?;
@@ -340,7 +485,11 @@ fn check_new(target: &Path, staged: &Path) -> Result<(), Error> {
             "the app runs from a translocated copy; move it to Applications",
         ));
     }
-    let there = fs::metadata(parent)
+    let folder = parent
+        .ancestors()
+        .find(|dir| dir.exists())
+        .unwrap_or(parent);
+    let there = fs::metadata(folder)
         .map_err(|error| Error::io("inspecting the installation", error))?
         .dev();
     if Room::of(staged)?.device != there {
@@ -349,10 +498,10 @@ fn check_new(target: &Path, staged: &Path) -> Result<(), Error> {
             "the staging directory is on another volume",
         ));
     }
-    check_writable(parent).map_err(|error| cannot_create(target, &error))
+    check_writable(folder).map_err(|error| cannot_create(target, &error))
 }
 
-fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
+pub(super) fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
     check_new(target, staged)?;
     rename_new(staged, target).map_err(|error| cannot_create(target, &error))?;
     let parent = target.parent().expect("a checked target has a folder");
@@ -382,14 +531,14 @@ struct Removal {
 /// Which folder it is, under any name. The device is left out because its
 /// number can change when the computer restarts.
 #[derive(PartialEq, Serialize, Deserialize)]
-struct Folder {
+pub(super) struct Folder {
     inode: u64,
     created: SystemTime,
 }
 
 impl Folder {
     /// `None` only if nothing has this name.
-    fn at(path: &Path) -> io::Result<Option<Self>> {
+    pub(super) fn at(path: &Path) -> io::Result<Option<Self>> {
         match path.symlink_metadata() {
             Ok(metadata) => Ok(Some(Self {
                 inode: metadata.ino(),
@@ -509,9 +658,24 @@ mod tests {
         }
 
         fn put_in_place(&self, target: &Path) -> Result<(), Error> {
+            self.put_and_check(target, &|_| Ok(()))
+        }
+
+        fn put_and_check(
+            &self,
+            target: &Path,
+            check: &dyn Fn(&Path) -> Result<(), Error>,
+        ) -> Result<(), Error> {
             let there = Folder::at(target).unwrap();
             let id = "com.evb.viewer";
-            put_in_place(&self.staged, target, there.as_ref(), &self.staging, id)
+            put_in_place(
+                &self.staged,
+                target,
+                there.as_ref(),
+                &self.staging,
+                id,
+                check,
+            )
         }
     }
 
@@ -541,6 +705,7 @@ mod tests {
             case.put_in_place(&target).unwrap();
             assert_eq!(mark(&target), "native");
             assert!(!case.staged.exists());
+            assert_eq!(kept_app(&case.staging).unwrap(), None);
         }
     }
 
@@ -564,6 +729,7 @@ mod tests {
                 there.as_ref(),
                 &case.staging,
                 "com.evb.viewer",
+                &|_| Ok(()),
             );
             assert!(refused.is_err(), "{repairs}");
             assert_eq!(mark(&target), "copied");
@@ -581,13 +747,152 @@ mod tests {
             app(&older, "com.evb.viewer", "broken");
             let there = Folder::at(&older).unwrap().unwrap();
             app(&target, "com.evb.viewer", "copied");
-            exchange(&case.staged, &target).unwrap();
+            let (aside, new) = exchanged(&case, &target);
             if target_is_gone {
                 fs::remove_dir_all(&target).unwrap();
             }
-            assert!(confirm_exchange(&case.staged, &target, &there, &case.staging).is_err());
+            assert!(confirm_exchange(&aside, &target, &there, &new, &case.staged).is_err());
             assert_eq!(mark(&target), "copied");
             assert_eq!(case.staged.exists(), !target_is_gone);
+            assert_eq!(kept_app(&case.staging).unwrap(), None);
+        }
+    }
+
+    /// As [`put_in_place`] leaves it if it is cut right after the exchange.
+    fn exchanged(case: &Case, target: &Path) -> (PathBuf, Folder) {
+        let aside = free_name(&case.staging);
+        let new = Folder::at(&case.staged).unwrap().unwrap();
+        rename_new(&case.staged, &aside).unwrap();
+        exchange(&aside, target).unwrap();
+        (aside, new)
+    }
+
+    /// Its folder accepts no more changes, and an older kept app has a name too.
+    #[test]
+    fn an_app_that_cannot_go_back_is_kept_and_named_at_every_check() {
+        use std::os::unix::fs::PermissionsExt;
+        let case = case();
+        let target = case.apps.join("EVB Viewer.app");
+        let older = case.apps.join("Older.app");
+        let kept_before = case.staging.join("displaced-0.app");
+        app(&kept_before, "com.evb.viewer", "kept before");
+        app(&older, "com.evb.viewer", "broken");
+        let there = Folder::at(&older).unwrap().unwrap();
+        app(&target, "com.evb.viewer", "copied");
+        let (aside, new) = exchanged(&case, &target);
+        let writable = |mode| {
+            fs::set_permissions(&case.apps, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        writable(0o500);
+        let refused = confirm_exchange(&aside, &target, &there, &new, &case.staged);
+        writable(0o700);
+        let detail = refused.unwrap_err().detail;
+        assert!(detail.contains(&*aside.to_string_lossy()), "{detail}");
+        Updater::discard(&case.staging).unwrap();
+        assert_eq!(mark(&aside), "copied");
+        assert_eq!(mark(&kept_before), "kept before");
+    }
+
+    /// Nobody was told, because the computer went off. The next check does it.
+    #[test]
+    fn an_app_that_a_cut_left_aside_is_named_at_the_next_check() {
+        let case = case();
+        let target = case.apps.join("EVB Viewer.app");
+        app(&target, "com.evb.viewer", "copied");
+        let place = Successor {
+            next: case.apps.join("EVB Viewer Next.app"),
+            target: target.clone(),
+            shared: None,
+            staging: case.staging.clone(),
+            verifier: MacVerifier::new(target.clone()),
+        };
+        assert_eq!(place.kept(), Ok(None));
+        let (aside, _) = exchanged(&case, &target);
+        for _ in 0..2 {
+            assert_eq!(place.recover(), Ok(true));
+            assert_eq!(place.kept(), Ok(Some(aside.clone())));
+            Updater::discard(&case.staging).unwrap();
+            assert_eq!(mark(&aside), "copied");
+        }
+        fs::remove_dir_all(&aside).unwrap();
+        assert_eq!(place.kept(), Ok(None));
+    }
+
+    #[test]
+    fn an_app_that_is_refused_in_its_place_leaves_the_folder_as_it_was() {
+        for broken in [false, true] {
+            let case = case();
+            let target = case.apps.join("EVB Viewer.app");
+            if broken {
+                app(&target, "com.evb.viewer", "broken");
+            }
+            let refused = case.put_and_check(&target, &|placed| {
+                assert_eq!((placed, &*mark(placed)), (&*target, "native"));
+                Err(Error::new(Reason::Untrusted, "Gatekeeper refused it"))
+            });
+            let error = refused.unwrap_err();
+            assert_eq!(error.reason, Reason::Untrusted);
+            assert_eq!(error.detail, "Gatekeeper refused it");
+            assert_eq!(exists(&target), broken);
+            if broken {
+                assert_eq!(mark(&target), "broken");
+            }
+            assert_eq!(kept_app(&case.staging).unwrap(), None);
+        }
+    }
+
+    /// The user puts another app there while the new one is checked.
+    #[test]
+    fn a_refusal_never_moves_an_app_that_came_later() {
+        for broken in [false, true] {
+            let case = case();
+            let target = case.apps.join("EVB Viewer.app");
+            if broken {
+                app(&target, "com.evb.viewer", "broken");
+            }
+            let refused = case.put_and_check(&target, &|_| {
+                fs::rename(&target, case.apps.join("Moved.app")).unwrap();
+                app(&target, "com.evb.viewer", "copied");
+                Err(Error::new(Reason::Untrusted, "Gatekeeper refused it"))
+            });
+            assert!(refused.is_err());
+            assert_eq!(mark(&target), "copied");
+            let kept = kept_app(&case.staging).unwrap();
+            assert_eq!(
+                kept.map(|kept| mark(&kept)),
+                broken.then(|| "broken".into())
+            );
+        }
+    }
+
+    /// The check refuses the new app and the way back fails, or the new app is
+    /// fine but nobody knows whether the exchange is on the disk.
+    #[test]
+    fn the_old_app_stays_until_the_new_one_is_checked_and_on_the_disk() {
+        use std::os::unix::fs::PermissionsExt;
+        for (mode, refused) in [(0o500, true), (0o300, false)] {
+            let case = case();
+            let target = case.apps.join("EVB Viewer.app");
+            app(&target, "com.evb.viewer", "broken");
+            let allow = |mode| {
+                fs::set_permissions(&case.apps, fs::Permissions::from_mode(mode)).unwrap();
+            };
+            let result = case.put_and_check(&target, &|_| {
+                allow(mode);
+                if refused {
+                    return Err(Error::new(Reason::Untrusted, "Gatekeeper refused it"));
+                }
+                Ok(())
+            });
+            allow(0o700);
+            let kept = kept_app(&case.staging)
+                .unwrap()
+                .expect("the old app is kept");
+            assert_eq!((&*mark(&kept), &*mark(&target)), ("broken", "native"));
+            let detail = result.unwrap_err().detail;
+            assert!(detail.contains(&*kept.to_string_lossy()), "{detail}");
+            Updater::discard(&case.staging).unwrap();
+            assert_eq!(mark(&kept), "broken");
         }
     }
 
@@ -688,6 +993,7 @@ mod tests {
             there.as_ref(),
             &case.staging,
             STARTED_ID,
+            &|_| Ok(()),
         );
         assert!(running.stays());
         assert_eq!(refused.unwrap_err().reason, Reason::AppStillRunning);

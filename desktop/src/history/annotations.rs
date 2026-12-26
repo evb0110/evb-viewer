@@ -204,6 +204,15 @@ pub struct AnnotationCommand {
 }
 
 impl AnnotationCommand {
+    /// Makes one command of this one and the one made after it. Returns the annotations of both.
+    pub(super) fn join(&mut self, next: Self) -> BTreeSet<String> {
+        let shared = self.ids.intersection(&next.ids).cloned().collect();
+        self.changes.extend(next.changes);
+        self.ids.extend(next.ids);
+        self.bytes = estimate_changes(&self.changes);
+        shared
+    }
+
     /// Folds a single-entity follow-up edit for `id` into this command,
     /// preserving the original `before` snapshot so repeated Saves stay one Undo step.
     pub(super) fn coalesce_single(&mut self, id: &str, next: &Self) -> bool {
@@ -221,6 +230,18 @@ impl AnnotationCommand {
 }
 
 impl AnnotationCommand {
+    /// The changed annotations as an Undo or Redo leaves them, one it removes as it was.
+    pub fn outcome(&self, undo: bool) -> impl Iterator<Item = &Entity> {
+        self.changes.iter().filter_map(move |change| {
+            let (from, to) = if undo {
+                (&change.after, &change.before)
+            } else {
+                (&change.before, &change.after)
+            };
+            to.as_ref().or(from.as_ref())
+        })
+    }
+
     /// Names the image object the file has of a picture instead of holding the bytes it was placed with.
     pub fn refer_to(&mut self, images: &HashMap<String, Value>) {
         for change in &mut self.changes {
@@ -241,7 +262,7 @@ impl AnnotationCommand {
 }
 
 /// The revisions one Save writes. Only the store that issued it can acknowledge it, once.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Frontier {
     key: u64,
     pub token: Option<String>,

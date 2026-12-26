@@ -126,13 +126,28 @@ inputs. The Store edition stays on Electron.
   Without `minor` the tool takes the next patch. In `cut-release.yml` the choice
   is `desktop=native`. To resume an unpublished native tag, pass
   `desktop=native` again; the default would rebuild it with Electron.
+- When the web apps or the extension fail after the desktop release, never run
+  `pnpm release -- minor` again: it would make a new minor. The failure prints
+  the command for what is left, such as
+  `pnpm release -- --resume-web v0.2.0 --skip-vercel`. `--dry-run` shows its plan.
 - Every native release also carries `evb-viewer-native.json`. The last EVB Viewer
   Next offers the move to EVB Viewer only from a release that has this file.
   Never add it to an Electron release or remove it from a native one.
+  Next asks its own feed again right before the move. A newer Next replaces the
+  offer, and while that feed gives no answer Next does not move, for 14 days at
+  most. Only a 503 with `x-evb-release-catalog: none-eligible` says that there is
+  no Next; any other 503 is an outage. A newest Next
+  that the reader skipped, or that did not start, does not hold the move back.
   On macOS the helper of Next installs it like any update, so an EVB Viewer that
   was there comes back if the new one ends before its first page. On Windows the
   setup and on Linux the package manager deletes the previous version, as in
   every update there.
+- `latest-mac.yml` must not carry `minimumSystemVersion` yet, also not the one of
+  0.2.1. `next-v0.1.638-nightly.20261225.5` and the native 0.2.0 refuse a Mac feed
+  with it, so their readers could no longer update. Electron and the native app
+  from 0.2.1 on accept it. The feed of 0.2.2 is the first that may carry it, and
+  only once nobody has to come from those two versions. The value is a Darwin
+  version, so macOS 14 is `23.0.0`.
 - Way back: publish a version above the installed native one with
   `desktop=electron`, so 0.2.1 or higher after 0.2.0. A 0.1.x never replaces it.
   Installed native apps take it from the same update files on Windows and macOS.
@@ -141,6 +156,10 @@ inputs. The Store edition stays on Electron.
   closes sooner, the native app comes back. From then on Electron updates itself.
   A native version is confirmed at its first drawn page or Start page. The
   previous app goes only after the new one has passed its signature check again.
+  Electron tells one kept original of a PDF. The native list cannot tell whether
+  Electron dismissed that notice or wrote another one over it. So after a stay in
+  Electron, the native app may name a kept version once more that the person has
+  already dismissed there. A dismissal in the native app is final.
 - Unsigned packages of a topic branch, for layout and Windows or Linux tests:
   `gh workflow run offload.yml --ref <branch> -f lane=desktop-package -f filter=<version>`.
   An installed macOS app refuses unsigned updates.
@@ -223,6 +242,81 @@ An Electron version takes part over port 47311. Build one with
 on a computer of that platform: `0.1.637` as the installed version, or a higher
 drill version to test the way back.
 
+#### Windows rehearsal with a different administrator at the UAC prompt
+
+Run this case on a disposable Windows machine with UAC enabled. The hosted
+`second-administrator` test covers a scheduled task in session zero. This case
+keeps setup in the interactive session even when another account approves it.
+
+1. Install a per-user copy in a different folder for each test account. Keep
+   Bob (administrator) signed in and switch to Alice (standard user) so both
+   registry hives stay loaded. Leave a test document in each app folder and
+   close both apps. Record each SID. Compare the following keys before setup,
+   after interruption and after completion.
+   Read each account under `HKEY_USERS\<SID>\Software` in the 64-bit view.
+   Use `b68c769c-a90b-5bb3-99a0-27aba9c7c4f1` for `<id>`.
+   - `<id>` and `Microsoft\Windows\CurrentVersion\Uninstall\<id>`
+   - `<id>-setup` including subkeys, and the EVB entries in
+     `Microsoft\Windows\CurrentVersion\RunOnce`
+2. As Alice, start setup for all users. Have Bob approve the UAC prompt on
+   Alice’s desktop. Confirm the elevated installer runs as Bob in Alice’s
+   session. Interrupt it while it unpacks into the new staging folder.
+3. Before either user signs out, verify that the `User` value under
+   `HKLM\Software\<id>-setup` names Alice’s SID. Only Alice should have the
+   `!<id>-setup-all` notice with `--evb-unfinished=all`. Both per-user
+   installations must still be intact.
+4. Repeat setup to completion with the same approval. Check that the all-users
+   copy opens, Alice’s notice and per-user registration are gone and both test
+   documents remain. Compare Bob’s installation, repair record and RunOnce
+   entries with the original snapshot at both checkpoints. They must be unchanged.
+
+## Native EVB Viewer Nightly
+
+This installer replaces EVB Viewer and uses its profile. Back up your work
+before testing. Install the first Nightly by hand. On macOS, replace the
+installed app, since Stable 0.2.0 can mistake a separate Nightly in
+`~/Applications` for a Stable update and get stuck opening it.
+A build made before the native Nightly updater was included also needs
+a manual install of its successor, even if that successor is Stable.
+
+Deploy the landing site separately before publishing the first build with
+this updater. The build and publish commands do not deploy the site.
+A dated build of EVB Viewer checks both Stable and
+`/api/releases/native-nightly?platform=mac` (Apple silicon) or
+`/api/releases/native-nightly?platform=all` (Windows and Linux). The Mac
+answer requires the DMG, ZIP and update metadata. The other answer requires
+all nine desktop files, so a Mac-only release cannot hide a full release.
+To withdraw a build, include its complete `native-v…` tag in
+`NUXT_RELEASE_WITHDRAWN_TAGS`.
+
+The app chooses the higher eligible version and checks again before installing.
+For example, `0.2.1` replaces `0.2.1-nightly.20261226.10` and returns the app
+to Stable updates only. There is no channel switch in Settings.
+
+From an up-to-date checkout of protected `origin/main`, keep main fixed and run
+`node scripts/release/cut-next.mjs --native-nightly --build`. The default is
+Apple silicon only. Append `--platforms all` to include both Windows and Linux
+architectures. The command sets `channel=nightly`, `native_nightly=true` and
+`platforms=mac` or `all`. It starts packaging in parallel with push CI and
+the platform breakpoint. Resume app merges at `APP MERGES OK` after tag
+reservation. Keep `.github/` frozen and the shared release lock in place
+through draft creation (`FREEZE OVER`).
+
+Test the signed, notarized Mac installer from the draft, including opening
+existing documents and checking the profile. Leave a rejected draft private
+and cut a fresh number. To publish an accepted build, run
+`node scripts/release/cut-next.mjs --native-nightly --publish <version>`
+with the version printed by the build, for example `0.2.1-nightly.20261226.10`.
+Publication requires successful push CI and a green platform breakpoint on
+the tagged commit. It checks the selected platforms, release ID, commit,
+version, names, sizes and SHA-256 digests against that build's 30-day
+`native-release-<version>` artifact and respects `NUXT_RELEASE_WITHDRAWN_TAGS`.
+
+Tags use `native-v<next-patch>-nightly.YYYYMMDD.N`. Slots 1 through 99 reset
+each UTC day, independently of Electron and Next. GitHub marks the release as
+a prerelease and leaves Latest unchanged. No mirror, Android, Store or web
+publication runs.
+
 ## Standalone EVB Viewer Next
 
 Next installs alongside the Electron app. It has its own profile and accepts
@@ -249,19 +343,19 @@ and tags reserve their slots independently of Electron). Use an up-to-date
    that SHA (without waiting for it), warns about open `.github/` auto-merge
    PRs, and dispatches `release.yml` (`channel=nightly`, `publish_next=true`,
    `candidate_sha`, `version`).
-   - **Full freeze (Phase 1):** Keep `main` fixed until `Validate release target
-     and credentials` and `Reserve EVB Viewer Next tag` succeed (`APP MERGES OK`);
-     app/code merges may then resume.
-   - **`.github/` freeze (Phase 2):** Keep `.github/` unchanged until `Verify
-     and draft EVB Viewer Next` (`draft_next`) finishes (`FREEZE OVER`),
-     reinforced on PRs by `Publication Policy`
-     (`scripts/release/live-release-freeze.mjs`, also exposed as
-     `cut-next.mjs --assert-no-live-release-in-flight`). `draft_next` verifies
-     all five signed legs, uploads the nine assets to a draft prerelease, checks
-     all nine GitHub digests and the tag commit, and uploads the 30-day
-     `next-release-<version>` JSON manifest artifact. Because the tag and draft
-     already exist and publication uses a local `gh` login rather than a
-     workflow token, `.github/` freezes end as soon as the draft is ready.
+    - **Full freeze (Phase 1):** Keep `main` fixed until `Validate release target
+and credentials` and `Reserve EVB Viewer Next tag` succeed (`APP MERGES OK`);
+      app/code merges may then resume.
+    - **`.github/` freeze (Phase 2):** Keep `.github/` unchanged until `Verify
+and draft EVB Viewer Next` (`draft_next`) finishes (`FREEZE OVER`),
+      reinforced on PRs by `Publication Policy`
+      (`scripts/release/live-release-freeze.mjs`, also exposed as
+      `cut-next.mjs --assert-no-live-release-in-flight`). `draft_next` verifies
+      all five signed legs, uploads the nine assets to a draft prerelease, checks
+      all nine GitHub digests and the tag commit, and uploads the 30-day
+      `next-release-<version>` JSON manifest artifact. Because the tag and draft
+      already exist and publication uses a local `gh` login rather than a
+      workflow token, `.github/` freezes end as soon as the draft is ready.
 3. **Hands-on check on the draft's files.** Test the exact signed installers
    from the draft release while `platform-breakpoint.yml` finishes. If a build
    is rejected, leave the draft unpublished (it only uses up its number) and

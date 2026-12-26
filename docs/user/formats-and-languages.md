@@ -5,15 +5,15 @@ capabilities need the desktop app.
 
 ## Runtime Matrix
 
-| Capability                 | Desktop (`/electron`)                                 | Browser (`/`)                                          |
-| -------------------------- | ----------------------------------------------------- | ------------------------------------------------------ |
-| PDF viewing/editing        | Yes                                                   | Yes                                                    |
-| PDF + image combine        | Yes                                                   | Yes                                                    |
-| DjVu viewing/conversion    | Yes                                                   | Yes                                                    |
-| Scan cleanup               | Yes                                                   | Yes                                                    |
-| OCR + searchable PDF       | Yes                                                   | Yes, with the limits under [Browser OCR](#browser-ocr) |
-| Auto-updates               | Packaged macOS arm64 and standalone Windows x64/ARM64 | No                                                     |
-| Tabs, splits, recent files | Yes                                                   | Yes                                                    |
+| Capability                 | Desktop                                                                                                    | Browser (`/`)                                          |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| PDF viewing/editing        | Yes                                                                                                        | Yes                                                    |
+| PDF + image combine        | Yes                                                                                                        | Yes                                                    |
+| DjVu viewing/conversion    | Yes                                                                                                        | Yes                                                    |
+| Scan cleanup               | Yes                                                                                                        | Yes                                                    |
+| OCR + searchable PDF       | Yes                                                                                                        | Yes, with the limits under [Browser OCR](#browser-ocr) |
+| Auto-updates               | macOS (Apple Silicon), Windows 10 1803+ / 11 (x64/ARM64), and Linux `.deb` (polkit + systemd; manual fallback) | No                                                     |
+| Tabs, splits, recent files | Yes                                                                                                        | Yes                                                    |
 
 The Android app packages the same browser workspace for interactive viewing and
 edits while running long document jobs (images to PDF, Optimize PDF, scan
