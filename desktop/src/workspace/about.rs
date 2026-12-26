@@ -7,7 +7,9 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, Badge, BadgeSize, BadgeTone, BadgeVariant, ControlStates as _, Heading as _, tokens},
+    ui::{
+        self, Badge, BadgeSize, BadgeTone, BadgeVariant, ControlStates as _, Heading as _, tokens,
+    },
     version,
     workspace::session,
 };
