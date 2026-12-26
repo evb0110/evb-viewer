@@ -199,16 +199,20 @@ fn parse_timestamp_ms(value: &Value) -> Option<i64> {
             offset
         )
     } else if raw.len() == 10 {
-        format!("{raw}T00:00:00Z")
+        format!("{raw}T00:00:00")
     } else {
         raw.to_owned()
     };
-    let instant = iso
-        .parse::<jiff::Timestamp>()
-        .or_else(|_| format!("{iso}Z").parse())
-        .ok()?;
+    let zoned = iso.parse::<jiff::Timestamp>().ok();
+    let read = zoned.or_else(|| format!("{iso}Z").parse().ok())?;
     // Early Next saves used the epoch as the writer's missing modification date.
-    (instant != jiff::Timestamp::UNIX_EPOCH).then(|| instant.as_millisecond())
+    if read == jiff::Timestamp::UNIX_EPOCH {
+        return None;
+    }
+    match zoned {
+        Some(instant) => Some(instant.as_millisecond()),
+        None => crate::local_time::as_written(read.as_millisecond()),
+    }
 }
 
 fn created_timestamp_ms(entity: &Entity) -> Option<i64> {
@@ -1849,6 +1853,14 @@ mod tests {
             parse_timestamp_ms(&json!("D:20260615080400-04'30'")),
             Some(instant)
         );
+        // Without a zone the written time is what is shown.
+        for written in ["D:20260615140000", "2026-06-15T14:00:00"] {
+            let read = parse_timestamp_ms(&json!(written)).unwrap();
+            assert_eq!(
+                crate::local_time::local_datetime(read).unwrap().to_string(),
+                "2026-06-15T14:00:00"
+            );
+        }
         assert!(
             time_label(Some(instant), &Strings::default())
                 .unwrap()

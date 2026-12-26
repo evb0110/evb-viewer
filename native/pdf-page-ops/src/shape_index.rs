@@ -978,6 +978,12 @@ fn read_shape_dates(dict: &Dictionary) -> (Option<i64>, Option<i64>) {
 }
 
 pub(crate) fn parse_pdf_date_timestamp(value: &str) -> Option<i64> {
+    parse_pdf_date(value).map(|(timestamp, _)| timestamp)
+}
+
+/// The date in milliseconds, and whether it names its time zone. One that names none is read as
+/// if it were UTC, so its value only says what a clock showed.
+pub(crate) fn parse_pdf_date(value: &str) -> Option<(i64, bool)> {
     let normalized = value.trim();
     let body = normalized
         .strip_prefix('D')?
@@ -1012,10 +1018,11 @@ pub(crate) fn parse_pdf_date_timestamp(value: &str) -> Option<i64> {
         .checked_add(hours.checked_mul(3_600)?)?
         .checked_add(minutes.checked_mul(60)?)?
         .checked_add(seconds)?;
-    let offset_minutes = parse_date_timezone(&bytes[position..]).unwrap_or(0);
-    local_seconds
-        .checked_sub(offset_minutes.checked_mul(60)?)?
-        .checked_mul(1_000)
+    let zone = parse_date_timezone(&bytes[position..]);
+    let timestamp = local_seconds
+        .checked_sub(zone.unwrap_or(0).checked_mul(60)?)?
+        .checked_mul(1_000)?;
+    Some((timestamp, zone.is_some()))
 }
 
 fn parse_optional_date_part(
@@ -1050,15 +1057,20 @@ fn parse_date_timezone(bytes: &[u8]) -> Option<i64> {
     match bytes.first().copied()? {
         b'Z' | b'z' => Some(0),
         b'+' | b'-' => {
-            if bytes.len() < 5 {
-                return None;
-            }
-            let hours = parse_date_digits(&bytes[1..3])?;
+            let digits = |from: usize| {
+                bytes
+                    .get(from..from + 2)
+                    .filter(|digits| digits.iter().all(u8::is_ascii_digit))
+                    .and_then(parse_date_digits)
+            };
+            let hours = digits(1)?;
             let minute_start = if bytes.get(3) == Some(&b'\'') { 4 } else { 3 };
-            if bytes.len() < minute_start + 2 {
-                return None;
-            }
-            let minutes = parse_date_digits(&bytes[minute_start..minute_start + 2])?;
+            // The minutes may be left out.
+            let minutes = if bytes.len() == minute_start {
+                0
+            } else {
+                digits(minute_start)?
+            };
             let offset = hours.checked_mul(60)?.checked_add(minutes)?;
             Some(if bytes[0] == b'+' { offset } else { -offset })
         }
