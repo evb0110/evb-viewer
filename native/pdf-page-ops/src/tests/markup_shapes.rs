@@ -97,7 +97,7 @@ fn appends_markup_subtype_rewrite_as_incremental_revision() {
 }
 
 #[test]
-fn patches_highlight_without_dropping_rich_text_review_reply_or_unknown_keys() {
+fn patches_highlight_without_dropping_review_reply_or_unknown_keys() {
     let (mut document, _page_id, markup_id) = create_test_markup_pdf("Highlight");
     let foreign_reply_id = document.new_object_id();
     let markup = document.get_dictionary_mut(markup_id).unwrap();
@@ -144,9 +144,10 @@ fn patches_highlight_without_dropping_rich_text_review_reply_or_unknown_keys() {
     assert_unowned_keys_unchanged(
         &before,
         after,
-        &[b"C", b"CA", b"AP", b"Contents", b"M", b"NM", b"QuadPoints"],
+        &[b"C", b"CA", b"AP", b"Contents", b"RC", b"M", b"NM", b"QuadPoints"],
     )
     .unwrap();
+    assert!(!after.has(b"RC"), "it still held the old text");
     assert_eq!(read_annotation_name(after).as_deref(), Some("markup-preserve"));
 }
 
@@ -234,7 +235,7 @@ fn rewrites_existing_markup_geometry_for_all_text_markup_subtypes() {
                     author: None,
                     created_at: None,
                     modified_at: None,
-                    contents: None,
+                    contents: Some("long ".repeat(60_000)),
                     id: None,
                     page_markup_index: Some(0),
                     source: Some("editor".to_string()),
@@ -245,6 +246,8 @@ fn rewrites_existing_markup_geometry_for_all_text_markup_subtypes() {
         .unwrap();
 
         let annotation = document.get_dictionary(markup_id).unwrap();
+        let comment = annotation.get(b"Contents").unwrap();
+        assert_eq!(lopdf::decode_text_string(comment).unwrap().len(), 300_000);
         let quad_points = read_markup_quad_points(&document, annotation).unwrap();
         assert_quad_points_approximately(&quad_points, &expected_quad_points);
         let rect = annotation.get(b"Rect").unwrap().as_array().unwrap();
@@ -1686,6 +1689,79 @@ fn stale_markup_page_hint_uses_the_annotation_owner_without_a_page_walk() {
 }
 
 #[test]
+fn recolours_a_highlight_whose_page_reference_names_another_page() {
+    let (mut base, first_page_id) = create_test_document();
+    let pages_id = base
+        .get_dictionary(first_page_id)
+        .unwrap()
+        .get(b"Parent")
+        .and_then(Object::as_reference)
+        .unwrap();
+    let second_page_id = base.add_object(dictionary! { "Type" => "Page", "Parent" => pages_id });
+    let detached_page_id = base.add_object(dictionary! { "Type" => "Page", "Parent" => pages_id });
+    let pages = base.get_dictionary_mut(pages_id).unwrap();
+    pages.set(
+        "Kids",
+        vec![first_page_id.into(), Object::Reference(second_page_id)],
+    );
+    pages.set("Count", 2);
+
+    for wrong_page_id in [first_page_id, detached_page_id] {
+        let mut document = base.clone();
+        let markup_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Highlight",
+            "Rect" => vec![20.into(), 20.into(), 100.into(), 50.into()],
+            "C" => vec![1.into(), 1.into(), 0.into()],
+            "P" => wrong_page_id,
+        });
+        document
+            .get_dictionary_mut(second_page_id)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(markup_id)]);
+        let mut incremental = IncrementalDocument::from_document(document, 0, None);
+        let mutation = MarkupMutation {
+            hints: vec![MarkupSubtypeHint {
+                subtype: "Highlight".to_string(),
+                page_index: 1,
+                marker_rect: MarkerRect {
+                    left: 0.1,
+                    top: 0.5,
+                    width: 0.4,
+                    height: 0.3,
+                },
+                markup_geometry: None,
+                app_annotation_id: None,
+                annotation_id: Some(format!("{} {} R", markup_id.0, markup_id.1)),
+                color: Some("#00ff00".to_string()),
+                author: None,
+                created_at: None,
+                modified_at: None,
+                contents: None,
+                id: Some("wrong-page-reference".to_string()),
+                page_markup_index: Some(0),
+                source: Some("editor".to_string()),
+                opacity: None,
+            }],
+        };
+
+        apply_markup_mutations(&mut incremental, &mutation, "D:20260829120500+04'00'")
+            .expect("the page that lists the highlight owns it");
+
+        let color = incremental
+            .dictionary(markup_id)
+            .unwrap()
+            .get(b"C")
+            .and_then(Object::as_array)
+            .unwrap()
+            .iter()
+            .map(|value| value.as_float().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(color, [0.0, 1.0, 0.0]);
+    }
+}
+
+#[test]
 fn appends_managed_shape_as_incremental_revision() {
     let (mut document, page_id) = create_test_document();
     let input_path = temp_pdf_path("append-shape-input");
@@ -1979,14 +2055,12 @@ fn validates_each_distinct_new_markup_identity_after_save() {
 }
 
 #[test]
-fn accepts_editor_sized_multilingual_markup_contents() {
+fn accepts_multilingual_markup_contents_of_any_length() {
     let mut hint = test_markup_hint(0);
-    hint.contents = Some("я".repeat(1_025));
-    validate_markup_mutation(&MarkupMutation { hints: vec![hint.clone()] }).unwrap();
-    hint.contents = Some("界".repeat(65_536));
-    validate_markup_mutation(&MarkupMutation { hints: vec![hint.clone()] }).unwrap();
-    hint.contents = Some(format!("{}a", "界".repeat(65_536)));
-    assert!(validate_markup_mutation(&MarkupMutation { hints: vec![hint] }).is_err());
+    for contents in ["я".repeat(1_025), "界".repeat(65_537)] {
+        hint.contents = Some(contents);
+        validate_markup_mutation(&MarkupMutation { hints: vec![hint.clone()] }).unwrap();
+    }
 }
 
 #[test]

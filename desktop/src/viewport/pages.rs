@@ -405,6 +405,10 @@ impl Viewer {
             "busy" if error.message == "errors.pageOps.prepare" => {
                 self.editor.feedback_key("errors.pageOps.prepare")
             }
+            "busy" if error.message == "annotations.inventoryIncompleteDocumentParseFailure" => {
+                self.editor
+                    .feedback_key("annotations.inventoryIncompleteDocumentParseFailure")
+            }
             "busy" => self.editor.feedback_key("pageOps.operationInProgress"),
             "stale" => self.editor.feedback_key("errors.pageOps.changed"),
             "note" => self

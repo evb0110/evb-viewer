@@ -56,6 +56,7 @@ pub struct PageSizes {
 pub enum UserReason {
     AnnotationGone,
     ReadOnlyLabel,
+    LockedNote,
     FreeTextEmpty,
     TextBoxMoved,
     FreeTextDraftKept,
@@ -84,6 +85,7 @@ pub enum UserReason {
     HistoryAfterSave,
     HistoryFileChanged,
     SaveReadingAnnotations,
+    AnnotationsUnreadable,
     SaveApplyingOcr,
     BookmarkDepth(usize),
     RecoveryNoteTooLong,

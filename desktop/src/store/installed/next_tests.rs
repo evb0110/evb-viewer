@@ -1087,6 +1087,8 @@ fn a_running_next_is_left_alone() {
     );
     assert_eq!(files(&pair.next), before);
     assert!(pair.records().is_empty());
+    // A child that another test starts just now shares the file until its exec.
+    lock.unlock().unwrap();
     drop(lock);
     assert!(pair.run().unwrap());
     pair.assert_moved(&before);
@@ -1230,6 +1232,8 @@ fn a_cut_export_waits_while_next_runs() {
         assert_eq!(notice, Some(Notice::Later));
         assert!(exports.kept.is_empty() && exports.problems.is_empty());
         assert_eq!((files(&pair.next), cut.files()), (before, exported), "{at}");
+        // A child that another test starts just now shares the file until its exec.
+        lock.unlock().unwrap();
         drop(lock);
         assert!(pair.run().unwrap());
         assert_eq!(cut.files(), cut.settled(), "{at}");

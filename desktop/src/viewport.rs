@@ -45,6 +45,7 @@ pub(crate) use export::text_lost_in_files;
 pub(crate) use reader::Readers;
 mod tab;
 pub(crate) use tab::SIDEBAR_MIN_DOCUMENT_WIDTH;
+pub(crate) use tab::opening_state;
 pub use tab::{
     LostWork, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState, WorkspaceContext,
     resolve_tab_lifecycle,
@@ -401,6 +402,11 @@ enum Source {
 }
 
 pub(crate) use crate::ui::motion::DelayedLoading;
+#[cfg(test)]
+thread_local! {
+    /// A file a tab reads now never answers, as on a drive that is waking up.
+    pub(crate) static SLOW_FILES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 #[cfg(test)]
 pub(crate) use crate::ui::motion::{LOADING_REVEAL_DELAY, NO_LOADING_INDICATORS};
 
@@ -1278,6 +1284,11 @@ impl Viewer {
         self.opening_delay.active(true, cx);
         self.next_document += 1;
         let id = self.next_document;
+        #[cfg(test)]
+        if SLOW_FILES.get() {
+            cx.notify();
+            return;
+        }
         let edits = self.options.edits.clone();
         let readers = cx
             .global::<crate::workspace::session::Session>()
@@ -6387,12 +6398,13 @@ mod tests {
             let anchor = doc
                 .note_anchor(&draft)
                 .expect("note anchor on scaled outlier page");
-            // `note_anchor` returns the top-right corner of the 20-pt sticky icon at [2478, 3520].
-            let icon_w_px = (20.0 * 2.0 * (559.0 / 4956.0)) as f32;
+            // `note_anchor` returns the top-right corner of the 20-pt sticky icon around
+            // [2478, 3520].
+            let half = (20.0 * (559.0 / 4956.0)) as f32;
             assert!(
-                (f32::from(anchor.x) - (f32::from(center.x) + icon_w_px)).abs() <= 1.5
-                    && (f32::from(anchor.y) - f32::from(center.y)).abs() <= 1.5,
-                "real PDF sticky note top-right must map to scaled screen center+{icon_w_px}px, got {anchor:?} vs {center:?}"
+                (f32::from(anchor.x) - (f32::from(center.x) + half)).abs() <= 1.5
+                    && (f32::from(anchor.y) - (f32::from(center.y) - half)).abs() <= 1.5,
+                "real PDF sticky note must stand around the scaled screen center, {half}px each way, got {anchor:?} vs {center:?}"
             );
         });
     }

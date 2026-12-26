@@ -499,6 +499,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Quit did nothing and said nothing while the OCR dialog showed its own run.
+    #[gpui::test]
+    fn closing_with_the_ocr_dialog_open_asks_about_its_run(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-dialog-close", cx);
+        read_text(&view, cx);
+        for scope in [Scope::Tab, Scope::Quit] {
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.dismiss(window, cx);
+                viewer.open_ocr(window, cx);
+                let dialog = viewer.controls.dialog.as_ref().unwrap();
+                assert!(matches!(dialog.panel, Panel::Ocr(_)));
+                let answers = Confirmations::default();
+                let decision = viewer.may_close(scope, false, &answers, window, cx);
+                assert_eq!(decision, Decision::Prompted);
+                let Panel::ConfirmClose { changes, .. } =
+                    &viewer.controls.dialog.as_ref().unwrap().panel
+                else {
+                    panic!("the question is open");
+                };
+                assert!(changes.only_jobs());
+            });
+        }
+        assert!(untouched(&view, cx), "the run goes on until the answer");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// One question names both jobs, and an answer about one is no answer about the other.
     #[gpui::test]
     fn closing_during_ocr_and_cleanup_names_both(cx: &mut gpui::TestAppContext) {
@@ -650,7 +676,7 @@ mod tests {
         cx.update(|_, cx| {
             let shared = view.read(cx).shared().unwrap().clone();
             shared.update(cx, |shared, _| {
-                shared.failed_save = Some(FailedSave::PickSaveAs);
+                shared.edits.as_ref().unwrap().set_unplaced();
             });
         });
         for (saving, choice) in [

@@ -17,7 +17,7 @@ pub use history::{
 };
 
 use super::{
-    checkpoint::{self, Checkpoints, Claim, Stored},
+    checkpoint::{self, Checkpoints, Claim, Stored, TabState},
     close::{self, Changes, Confirmations, Decision, Scope},
     document::{self, SharedDocument},
     recent::{ReadingView, Recent},
@@ -35,7 +35,7 @@ use crate::{
     scan::completed::{Brought, Waiting},
     store::{Store, directory::DocumentDirectory, installed::left_out},
     ui,
-    viewport::{Opened, Options},
+    viewport::{Opened, Options, opening_state},
 };
 use futures::{FutureExt as _, Stream, StreamExt as _, channel::oneshot, future};
 use gpui::{AnyWindowHandle, App, AsyncApp, Context, Entity, Global, WeakEntity, Window, WindowId};
@@ -352,6 +352,8 @@ pub struct Session {
     /// Pages being written to a file of their own. They go on after their tab closes, and only the
     /// end of the app stops them.
     extracting: Vec<Extraction>,
+    /// The session is kept for an orderly end, so a file still opening then does not stop the app.
+    orderly_end: bool,
     closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
@@ -429,6 +431,7 @@ pub fn install(
         closing: Default::default(),
         restarting: None,
         extracting: Vec::new(),
+        orderly_end: false,
         closed_tabs: Vec::new(),
         front: None,
         combining: None,
@@ -735,6 +738,7 @@ pub(super) fn scan_writes(
 /// update, unless a refusal is lost with it (`Settings::refusal_unsaved`). A document's own Scan
 /// Cleanup choices, which need its file hashed, get `SCAN_WRITES_WAIT` and do not hold a quit.
 pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
+    cx.global_mut::<Session>().orderly_end = true;
     // No close asked the fields.
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
@@ -1238,6 +1242,26 @@ fn target_window(
 /// asks for the disk copy while the other pane keeps showing the edits.
 pub fn present(opened: Opened, new_tab: bool, cx: &mut App) {
     present_in(opened, new_tab, None, cx);
+}
+
+/// The files that would open in `window` but are still being read, as an orderly end keeps them: the pane
+/// each asked for, whether it takes a tab of its own, and what its tab will be. None before such an end.
+pub(super) fn unpresented(window: WindowId, cx: &App) -> Vec<(Option<String>, bool, TabState)> {
+    if !ends_in_order(cx) {
+        return Vec::new();
+    }
+    let files = crate::application::unpresented(cx).into_iter();
+    files
+        .filter_map(|(path, target, new_tab)| {
+            let (handle, pane) = target_window(target.as_ref(), cx);
+            (handle?.window_id() == window)
+                .then(|| (pane, new_tab, opening_state(&path, None, None)))
+        })
+        .collect()
+}
+
+pub(super) fn ends_in_order(cx: &App) -> bool {
+    cx.global::<Session>().orderly_end
 }
 
 pub(crate) fn present_in(
@@ -1830,7 +1854,7 @@ fn continue_quit(cx: &mut App) {
                 return;
             }
             Ok(Decision::Blocked) | Err(_) => {
-                crate::application::shutdown::quit_cancelled();
+                quit_stopped(cx);
                 return;
             }
         }
@@ -1931,10 +1955,11 @@ fn settle_quit_preservation(
             Ok(Decision::Prompted) => {
                 quitting.preserving = false;
                 cx.global_mut::<Session>().quitting = Some(quitting);
+                end_called_off(cx);
                 return QuitPreserve::Reconfirm;
             }
             Ok(Decision::Blocked) | Err(_) => {
-                crate::application::shutdown::quit_cancelled();
+                quit_stopped(cx);
                 return QuitPreserve::Reconfirm;
             }
         }
@@ -1958,7 +1983,7 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
     }
     let quitting = cx.global_mut::<Session>().quitting.take();
     let work_written = quitting.is_some_and(|quitting| quitting.work_written);
-    crate::application::shutdown::quit_cancelled();
+    quit_stopped(cx);
     log(json!({"event": "quit-held"}), cx);
     let (title, description, quit_label) = {
         let settings = cx.global::<crate::shell::settings::Settings>();
@@ -2036,9 +2061,22 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
     }
 }
 
+fn quit_stopped(cx: &mut App) {
+    crate::application::shutdown::quit_cancelled();
+    end_called_off(cx);
+}
+
+/// The end the session was kept for does not come: from now on only what the windows show counts.
+pub(crate) fn end_called_off(cx: &mut App) {
+    if std::mem::take(&mut cx.global_mut::<Session>().orderly_end) {
+        // The answer can come from a window, which cannot be written while it runs.
+        cx.defer(write_checkpoints);
+    }
+}
+
 pub fn cancel_quit(cx: &mut App) {
     cx.global_mut::<Session>().quitting = None;
-    crate::application::shutdown::quit_cancelled();
+    quit_stopped(cx);
 }
 
 /// Starts update-restart preservation (W45): checks that no window or tab is
