@@ -945,8 +945,9 @@ export function requireWorkflowGates(needs, event) {
         }
     }
 
-    // Both jobs belong to desktop_native in the complete set.
+    // Both jobs belong to desktop_native in the complete set; native_excluded_crates belongs to rust in the complete set.
     const desktopCompleteRequired = completeSet && jobs.has('desktop_native');
+    const rustCompleteRequired = completeSet && jobs.has('rust');
     if (outputs.desktop_matrix !== undefined) {
         const desktopMatrix = JSON.parse(outputs.desktop_matrix);
         const expectedDesktopMatrix = expandDesktopNativeMatrix(jobs.has('desktop_native'), completeSet);
@@ -973,6 +974,19 @@ export function requireWorkflowGates(needs, event) {
             const nuxtResult = needs.browser_integration?.result ?? 'missing';
             if (!(nuxtResult === 'success' || (nuxtResult === 'skipped' && !nuxtBrowserRequired))) {
                 failures.push(`browser_integration: ${nuxtResult}`);
+            }
+            return failures;
+        }
+        if (job === 'rust') {
+            /** @type {string[]} */
+            const failures = [];
+            const rustResult = needs.rust?.result ?? 'missing';
+            if (!(rustResult === 'success' || (rustResult === 'skipped' && !jobs.has('rust')))) {
+                failures.push(`rust: ${rustResult}`);
+            }
+            const excludedResult = needs.native_excluded_crates?.result ?? 'missing';
+            if (!(excludedResult === 'success' || (excludedResult === 'skipped' && !rustCompleteRequired))) {
+                failures.push(`native_excluded_crates: ${excludedResult}`);
             }
             return failures;
         }

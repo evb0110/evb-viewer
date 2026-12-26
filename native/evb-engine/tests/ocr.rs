@@ -154,9 +154,27 @@ fn read_fixture(rel: &str) -> Vec<u8> {
     fs::read(repo_root().join(rel)).unwrap_or_else(|e| panic!("read fixture {rel}: {e}"))
 }
 
+fn require_staged_tessdata() -> bool {
+    matches!(
+        std::env::var("EVB_REQUIRE_STAGED_TESSDATA").as_deref(),
+        Ok("1" | "true")
+    )
+}
+
+fn read_model_from(root: &Path, code: &str, required: bool) -> Option<Vec<u8>> {
+    let path = root.join(format!("resources/tesseract/tessdata/{code}.traineddata"));
+    match fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(err) if required => panic!(
+            "required OCR model {code}.traineddata missing at {}: {err} (EVB_REQUIRE_STAGED_TESSDATA is set)",
+            path.display()
+        ),
+        Err(_) => None,
+    }
+}
+
 fn read_model(code: &str) -> Option<Vec<u8>> {
-    let path = repo_root().join(format!("resources/tesseract/tessdata/{code}.traineddata"));
-    fs::read(path).ok()
+    read_model_from(&repo_root(), code, require_staged_tessdata())
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -675,6 +693,30 @@ fn ocr_empty_replacement_guard_and_page_failure_isolation() {
     assert!(iso_host.output().is_some());
     // Failed page 2 must NOT be checkpointed so a rerun retries it.
     assert!(iso_host.scratch_bytes("page-2.json").is_none());
+}
+
+#[test]
+fn read_model_from_panics_when_required_model_is_missing() {
+    let missing_root = std::env::temp_dir().join(format!(
+        "evb-missing-tessdata-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    assert!(read_model_from(&missing_root, "eng", false).is_none());
+    let err = std::panic::catch_unwind(|| read_model_from(&missing_root, "eng", true))
+        .expect_err("required staged tessdata must fail loudly when missing");
+    let message = err
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| err.downcast_ref::<&str>().copied())
+        .unwrap_or("");
+    assert!(
+        message.contains("eng.traineddata") && message.contains("EVB_REQUIRE_STAGED_TESSDATA"),
+        "unexpected panic message: {message}"
+    );
 }
 
 #[test]

@@ -762,8 +762,18 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           skip-install-scripts: 'true'
 
+      - name: Fetch the desktop crates for the notices
+        working-directory: desktop
+        run: cargo fetch --locked
+
       - name: Desktop packaging script tests
-        run: node --test desktop/scripts/package.test.mjs
+        run: >-
+          node --test
+          desktop/scripts/package.test.mjs
+          desktop/scripts/build-inputs.test.mjs
+          desktop/scripts/notices.test.mjs
+          desktop/scripts/pi-disconnect.test.mjs
+          desktop/scripts/scroll-report.test.mjs
 
   # The tests listed in scripts/ci/staged-wasm-tests.mjs. unit_app, unit and
   # native_pdf_integration run every other test and do not wait for build_wasm.
@@ -986,6 +996,10 @@ jobs:
           CARGO_TERM_COLOR: always
         run: '"$CARGO_DENY_BIN" --log-level warn --manifest-path native/Cargo.toml --all-features check bans licenses sources'
 
+      - name: Ignored test and excluded manifest policy
+        if: ${{ matrix.workspace_checks }}
+        run: node scripts/ci/check-ignored-tests.mjs --scope native
+
       - name: Restore cargo-nextest archive
         id: nextest_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1022,6 +1036,7 @@ jobs:
           SHARD_EXCLUDE: ${{ toJSON(matrix.exclude) }}
           SHARD_TARGETS: ${{ matrix.targets }}
           SHARD_CACHE_KEY: ${{ matrix.cache_key }}
+          EVB_REQUIRE_STAGED_TESSDATA: ${{ matrix.needs_tessdata && '1' || '' }}
         run: |
           mapfile -t crates < <(jq -er '.[]' <<< "${SHARD_CRATES:-[]}")
           mapfile -t excludes < <(jq -er '.[]' <<< "${SHARD_EXCLUDE:-[]}")
@@ -1107,6 +1122,41 @@ jobs:
       - name: Scan-cleanup catastrophe baseline
         run: scripts/ci/scan-cleanup-oracles.sh native "$RUNNER_TEMP/scan-cleanup-oracles"
 
+  # Patched crates excluded from native/Cargo.toml (`[patch.crates-io]`) never
+  # run under `--workspace`. Run their unit tests after every merge to main.
+  native_excluded_crates:
+    name: Native Excluded Crates
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'rust') && needs.changed_areas.outputs.complete_set == 'true' }}
+    needs: changed_areas
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Restore Rust dependency cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: native -> target
+          shared-key: native-test-fast-v3
+          cache-all-crates: 'true'
+          save-if: ${{ github.ref == 'refs/heads/main' && false }}
+
+      - name: Test excluded patched native crates
+        env:
+          CARGO_PROFILE_TEST_FAST_OPT_LEVEL: '1'
+        run: >-
+          cargo test --manifest-path native/Cargo.toml --locked --profile test-fast
+          -p djvu-iw44 -p djvu-jb2 -p hayro-jpeg2000 --lib --no-fail-fast
+
   # The native desktop client, EVB Viewer Next (desktop/, docs/gpui-migration.md).
   # Its own Cargo workspace and toolchain: run Cargo from desktop/ so rustup and
   # Cargo read desktop/rust-toolchain.toml and desktop/.cargo. The merge gate
@@ -1155,6 +1205,7 @@ jobs:
             /packages/i18n-core/
             /packages/contracts/
             /scripts/checkDesktopLocales.ts
+            /scripts/ci/check-ignored-tests.mjs
             /scripts/ci/desktop-cargo-cache.mjs
             /scripts/win-system-dll-pattern.sh
             /scripts/release/windows-pe-dependencies.mjs
@@ -1297,6 +1348,10 @@ jobs:
       - name: Locale keys
         if: ${{ matrix.mode == 'clippy' }}
         run: node scripts/check-locales.mjs
+
+      - name: Ignored test and excluded manifest policy
+        if: ${{ matrix.mode == 'clippy' }}
+        run: node ../scripts/ci/check-ignored-tests.mjs --scope desktop
 
       - name: Clippy
         if: ${{ matrix.mode == 'clippy' || matrix.mode == 'full' }}
@@ -2060,6 +2115,12 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
+      - name: Zoom comparison of the hosted macOS check
+        if: ${{ runner.os == 'Linux' }}
+        env:
+          EVB_ENGINE_PATH: .tmp/evb-engine/linux-x64/bin/evb-engine
+        run: node --test desktop/scripts/hosted-macos/compare.test.mjs
+
   # Lean esbuild-only browser acceptance specs (no Nuxt server, no tessdata,
   # no djvulibre-bin). Runs immediately in Wave 1 without waiting on strict_build.
   browser_integration_esbuild:
@@ -2763,6 +2824,7 @@ jobs:
       - unit
       - unit_wasm
       - rust
+      - native_excluded_crates
       - desktop_native
       - desktop_native_windows_exe
       - desktop_engine_tests
@@ -2863,7 +2925,7 @@ jobs:
             const needs = JSON.parse(process.env.NEEDS_JSON || "{}");
             const passed = new Set(
               Object.entries(needs)
-                .filter(([k, v]) => k !== "changed_areas" && k !== "browser_integration_esbuild" && k !== "desktop_native_windows_exe" && k !== "packaging_scripts" && k !== "desktop_engine_tests" && v?.result === "success")
+                .filter(([k, v]) => k !== "changed_areas" && k !== "browser_integration_esbuild" && k !== "desktop_native_windows_exe" && k !== "packaging_scripts" && k !== "desktop_engine_tests" && k !== "native_excluded_crates" && v?.result === "success")
                 .map(([k]) => k),
             );
             if (needs.browser_integration_esbuild?.result === "success" || needs.browser_integration?.result === "success") {

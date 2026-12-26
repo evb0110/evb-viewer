@@ -21,9 +21,16 @@ function fixture(t) {
         'packages/i18n-app',
         'packages/i18n-core',
         'desktop/build.rs',
+        'desktop/Cargo.lock',
         'desktop/scripts/export-shell.mjs',
+        'desktop/src/assistant/mcp/contract.json',
     ]) {
         cpSync(join(root, path), join(dir, path), { recursive: true });
+    }
+    // build.rs lists the sources of these folders; a file keeps each one in linked Git worktrees.
+    for (const folder of ['updater/src', 'vendor']) {
+        mkdirSync(join(desktop, folder), { recursive: true });
+        writeFileSync(join(desktop, folder, 'lib.rs'), '');
     }
     writeFileSync(join(desktop, 'Cargo.toml'), '[package]\nname="build-inputs-test"\nversion="0.1.0"\nedition="2024"\n');
     writeFileSync(join(desktop, 'src/main.rs'), 'fn main() { println!("{}", env!("EVB_BUILD_COMMIT")); }\n');
