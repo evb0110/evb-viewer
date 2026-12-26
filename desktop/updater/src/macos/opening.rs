@@ -16,17 +16,17 @@ const PATIENCE: u32 = 60;
 
 /// Waits for the end of `$1`, opens `$3` with `$2` and leaves in `$4` what went
 /// wrong. `open` ends before macOS has done its part, so that is looked for as
-/// well, for `$5` seconds. After a failure it opens the app `$6`, if there is one.
+/// well, for `$left` seconds. After a failure it opens the app `$6`, if there is one.
 const OPEN: &str = r#"rm -f "$4"
 while kill -0 "$1"; do sleep 0.1; done
 if failed=$("$2" "$3" 2>&1); then
   left=$5
+  failed=$missing
   while [ "$left" -gt 0 ]; do
     if opened "$3"; then exit; fi
     left=$((left - 1))
     sleep 1
   done
-  failed=$missing
 fi
 printf '%s: %s\n' "$3" "$failed" >"$4"
 if [ -n "$6" ]; then "$2" "$6"; fi
@@ -36,13 +36,25 @@ const IMAGE_OPENED: &str = r#"missing="macOS did not mount it"
 opened() { hdiutil info | grep -qF "${1##*/}"; }
 "#;
 
-/// An MCP proxy, which `$proxy` names, is not the app. The list is complete
-/// before the search starts, so that the search does not find itself.
+/// The app has opened when it has removed `$mark`. It has as long for that as it
+/// runs, and none once it has ended. It can remove the mark right before that,
+/// so whether it runs is seen first. An MCP proxy, which `$proxy` names, is not
+/// the app. The list is complete before the search starts, so that the search
+/// does not find itself.
 const APP_OPENED: &str = r#"missing="macOS did not start it"
 proxy=$7
+mark=$8
+seen=
 opened() {
   running=$(ps -axwwo command=)
-  printf '%s\n' "$running" | grep -F "$1/Contents/MacOS/" | grep -qvF -e "$proxy"
+  if printf '%s\n' "$running" | grep -F "$1/Contents/MacOS/" | grep -qvF -e "$proxy"; then
+    seen=1
+    left=2
+    failed="it ended before it showed a page"
+  elif [ -n "$seen" ]; then
+    left=0
+  fi
+  [ ! -e "$mark" ]
 }
 "#;
 
@@ -53,6 +65,8 @@ pub(super) enum Item<'a> {
     App {
         app: &'a Path,
         otherwise: &'a Path,
+        /// What the app removes once it is usable.
+        mark: &'a Path,
     },
 }
 
@@ -77,9 +91,14 @@ fn open_after(
     staging: &Path,
     patience: u32,
 ) -> io::Result<()> {
-    let (opened, path, otherwise) = match item {
-        Item::Image(image) => (IMAGE_OPENED, image, Path::new("")),
-        Item::App { app, otherwise } => (APP_OPENED, app, otherwise),
+    let none = Path::new("");
+    let (opened, path, otherwise, mark) = match item {
+        Item::Image(image) => (IMAGE_OPENED, image, none, none),
+        Item::App {
+            app,
+            otherwise,
+            mark,
+        } => (APP_OPENED, app, otherwise, mark),
     };
     Command::new("/bin/sh")
         .args(["-c", &format!("{opened}{OPEN}"), "sh"])
@@ -88,6 +107,7 @@ fn open_after(
         .arg(patience.to_string())
         .arg(otherwise)
         .arg(NATIVE_ARG)
+        .arg(mark)
         .env("PATH", "/usr/bin:/bin")
         // Otherwise `ps` spells out the letters of a path that are not ASCII.
         .env("LC_ALL", "en_US.UTF-8")
@@ -134,6 +154,7 @@ mod tests {
         let staging = root.join("staging");
         fs::create_dir_all(&staging).unwrap();
         fs::write(staging.join(NOT_OPENED), "an older failure").unwrap();
+        fs::write(mark(root), "").unwrap();
         let path = root.join("opener");
         executable(
             &path,
@@ -158,6 +179,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap();
         (root, path)
+    }
+
+    fn mark(root: &Path) -> PathBuf {
+        root.join("staging/not-started")
     }
 
     fn image_in(root: &Path) -> PathBuf {
@@ -208,24 +233,29 @@ mod tests {
         assert_eq!(failed, None);
     }
 
-    /// Two copies of an app that runs for a while.
-    fn copies(root: &Path) -> [PathBuf; 2] {
+    /// Two copies of an app that does what `script` says.
+    fn copies(root: &Path, script: &str) -> [PathBuf; 2] {
         ["home/Bücher/Viewer.app", "Shared/Viewer.app"].map(|name| {
             let app = root.join(name);
             let bin = app.join("Contents/MacOS");
             fs::create_dir_all(&bin).unwrap();
-            executable(&bin.join("viewer"), "sleep 30");
+            executable(&bin.join("viewer"), script);
             app
         })
     }
 
+    const START: &str = "\"$1/Contents/MacOS/viewer\" </dev/null >/dev/null 2>&1 &";
+
     #[test]
     fn the_app_that_asked_opens_again_if_the_other_copy_does_not() {
         let (_root, root) = root();
-        let [own, shared] = copies(&root);
+        let script = "if [ $# -gt 0 ]; then sleep 60; else sleep 2; fi";
+        let [own, shared] = copies(&root, script);
+        let mark = mark(&root);
         let item = Item::App {
             app: &own,
             otherwise: &shared,
+            mark: &mark,
         };
         // Another program holds a proxy of the copy, which is not the app.
         let mut proxy = Command::new(own.join("Contents/MacOS/viewer"))
@@ -235,10 +265,12 @@ mod tests {
         for (opener, reason) in [
             ("echo 'it is damaged' >&2; exit 1", "it is damaged"),
             ("exit 0", "did not start"),
+            (START, "ended before it showed a page"),
         ] {
             let failed = told(&root, item, opener).unwrap();
             assert!(failed.contains(reason), "{failed}");
             assert!(failed.contains(&*own.to_string_lossy()), "{failed}");
+            assert!(mark.exists());
             within(10, || (asked(&root).len() == 2).then_some(()));
             assert_eq!(asked(&root), [own.clone(), shared.clone()]);
         }
@@ -247,15 +279,18 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_that_starts_leaves_nothing_to_tell_and_opens_nothing_else() {
+    fn a_copy_that_becomes_usable_leaves_nothing_to_tell_and_opens_nothing_else() {
         let (_root, root) = root();
-        let [own, shared] = copies(&root);
+        let mark = mark(&root);
+        // It takes longer than macOS may take to start it.
+        let script = format!("sleep 5; rm -f '{}'; sleep 1", mark.display());
+        let [own, shared] = copies(&root, &script);
         let item = Item::App {
             app: &own,
             otherwise: &shared,
+            mark: &mark,
         };
-        let opener = "\"$1/Contents/MacOS/viewer\" </dev/null >/dev/null 2>&1 &";
-        assert_eq!(told(&root, item, opener), None);
+        assert_eq!(told(&root, item, START), None);
         assert_eq!(asked(&root), [own]);
     }
 }

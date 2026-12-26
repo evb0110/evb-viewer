@@ -62,7 +62,10 @@ pub use install::{
     forget, obstacle, recover, report_launch,
 };
 pub use journal::{Journal, Phase};
-pub use own_copy::{Placed, copy_not_opened, newer_copy, open_copy, own_copy, place_copy};
+pub use own_copy::{
+    Placed, copy_not_opened, newer_copy, open_copy, own_copy, place_copy, report_copy_started,
+    start_is_awaited,
+};
 pub use process::shipit_install_running;
 pub use signature::MacVerifier;
 pub use swap::can_swap;

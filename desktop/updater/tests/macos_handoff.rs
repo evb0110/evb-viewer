@@ -546,6 +546,29 @@ fn when_an_older_copy_has_changed_only_an_intact_app_that_asked_opens() {
     }
 }
 
+/// The disk is full right after the app that asked has agreed to quit.
+#[test]
+fn an_update_that_cannot_be_written_down_opens_the_app_that_asked() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut case, shared, asking) = Case::older_copy();
+    case.runs_ms = Some("8000");
+    let launches = case.stage.join("launches");
+    fs::write(&launches, "").unwrap();
+    let mut child = case.start("");
+    let writable = |mode| fs::set_permissions(&case.stage, fs::Permissions::from_mode(mode));
+    writable(0o500).unwrap();
+    decide(&mut child, "commit");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(fs::read_to_string(&launches).unwrap(), "");
+    drop(asking);
+    let status = child.wait().unwrap();
+    writable(0o700).unwrap();
+    assert_eq!(status.code(), Some(12));
+    assert_eq!(fs::read_to_string(&launches).unwrap(), "free\n");
+    assert!(runs(&shared));
+    case.version(&case.target, OLDER);
+}
+
 /// The update of the user's own copy is asked for by the app for all users,
 /// which has to end before the new version may start.
 #[test]

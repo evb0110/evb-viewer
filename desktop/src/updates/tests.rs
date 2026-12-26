@@ -1430,6 +1430,43 @@ fn a_mac_handoff_that_cannot_be_read_stays_open_until_it_can() {
     assert!(*mac.settled.lock().unwrap());
 }
 
+/// The app for all users opened this copy and waits for the word that it is usable.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_own_copy_says_that_it_is_usable_and_not_before() {
+    use evb_updater::macos::MacVerifier;
+    use std::os::unix::fs::MetadataExt;
+    let running = ReleaseTag::parse_version(VERSION).unwrap();
+    for quits in [false, true] {
+        let probe = Probe::new();
+        fs::create_dir(&probe.dir).unwrap();
+        let bundle = probe.root.path().join("Viewer.app");
+        fs::create_dir(&bundle).unwrap();
+        let mac = macos::Mac {
+            dir: probe.dir.clone(),
+            own_copy: None,
+            verifier: MacVerifier::new(bundle.clone()),
+            settled: Mutex::default(),
+        };
+        let folder = bundle.metadata().unwrap();
+        let folder = serde_json::json!({
+            "inode": folder.ino(),
+            "created": folder.created().unwrap(),
+        });
+        let mark = probe.dir.join("not-started");
+        fs::write(&mark, folder.to_string()).unwrap();
+        let recovered = mac.recover(&running);
+        assert_eq!(recovered, Ok(Some((PreviousHandoff::Finalizing, None))));
+        assert!(mark.exists());
+        if quits {
+            mac.report(&running).unwrap();
+        } else {
+            assert_eq!(mac.confirm(&running), Ok(None));
+        }
+        assert!(!mark.exists());
+    }
+}
+
 #[test]
 fn unsupported_selector_keeps_candidate_health_without_offer() {
     let probe = Probe::new();

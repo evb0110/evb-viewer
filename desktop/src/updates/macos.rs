@@ -140,6 +140,11 @@ impl Installer for Mac {
             previous,
         );
         *settled = !previous.as_ref().is_some_and(PreviousHandoff::is_open);
+        // The app that opened this copy waits for its first page.
+        if *settled && macos::start_is_awaited(bundle, &self.dir) {
+            *settled = false;
+            return Ok(Some((PreviousHandoff::Finalizing, None)));
+        }
         // The person asked for either after whatever else is settled here.
         if *settled && let Some((problem, why)) = copy.or(image) {
             return Ok(Some((PreviousHandoff::NotOpened(problem, why), None)));
@@ -165,7 +170,9 @@ impl Installer for Mac {
     }
 
     fn report(&self, running: &ReleaseTag) -> Result<(), String> {
-        macos::report_launch(&self.dir, self.verifier.installed(), running.version())
+        let bundle = self.verifier.installed();
+        macos::report_copy_started(bundle, &self.dir)
+            .and_then(|()| macos::report_launch(&self.dir, bundle, running.version()))
             .map(drop)
             .map_err(|error| error.to_string())
     }
@@ -175,10 +182,11 @@ impl Installer for Mac {
         if *settled {
             return Ok(None);
         }
-        let previous =
-            macos::acknowledge_launch(&self.dir, self.verifier.installed(), running.version())
-                .map(previous)
-                .map_err(|e| e.to_string())?;
+        let bundle = self.verifier.installed();
+        let previous = macos::report_copy_started(bundle, &self.dir)
+            .and_then(|()| macos::acknowledge_launch(&self.dir, bundle, running.version()))
+            .map(previous)
+            .map_err(|e| e.to_string())?;
         if matches!(previous, Some(PreviousHandoff::Mac(_))) {
             let _ = Updater::discard(&self.dir);
         }

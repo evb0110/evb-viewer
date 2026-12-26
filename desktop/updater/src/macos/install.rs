@@ -670,7 +670,11 @@ impl Session {
         let target = self.journal.target.clone();
         let staged = self.journal.staged.clone();
         if let Err(error) = self.record(Phase::Committed, None, None) {
-            return self.not_applied(error.reason, error.detail, None);
+            let other = self.asked_by_another()
+                && wait_until(timeouts.app_exit, timeouts.poll, || {
+                    self.app.and_then(image).is_none()
+                });
+            return self.not_applied(error.reason, error.detail, other.then_some(launcher));
         }
         #[cfg(feature = "fixture")]
         fixture::checkpoint("committed");
