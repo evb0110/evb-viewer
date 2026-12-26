@@ -585,6 +585,7 @@ impl Viewer {
                 plain(Action::AddWhiteboardPage, "annotations.addWhiteboardPage"),
                 plain(Action::InsertPagesBefore, "pageOps.insertBefore"),
                 plain(Action::InsertPagesAfter, "pageOps.insertAfter"),
+                plain(Action::InsertBlankPage, "pageOps.insertBlankPage"),
                 plain(Action::RotatePagesClockwise, "menu.rotateClockwise"),
                 plain(
                     Action::RotatePagesCounterclockwise,
@@ -1656,16 +1657,25 @@ mod tests {
     #[gpui::test]
     fn only_a_whiteboard_offers_add_page(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("more-tools-board", cx);
-        let first_page_tool = |cx: &mut gpui::VisualTestContext| {
+        let page_tool_labels = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
-                let catalog = view.read(cx).more_tools_catalog(false, window, cx);
-                catalog.page[0].item.label.to_string()
+                view.read(cx)
+                    .more_tools_catalog(false, window, cx)
+                    .page
+                    .into_iter()
+                    .map(|tool| tool.item.label.to_string())
+                    .collect::<Vec<_>>()
             })
         };
+        let insert_blank = cx.read(|cx| text(cx, "pageOps.insertBlankPage"));
+        let add_board = cx.read(|cx| text(cx, "annotations.addWhiteboardPage"));
+        let ordinary_labels = page_tool_labels(cx);
         assert_eq!(
-            first_page_tool(cx),
+            ordinary_labels[0],
             cx.read(|cx| text(cx, "pageOps.insertBefore"))
         );
+        assert!(ordinary_labels.contains(&insert_blank));
+        assert!(!ordinary_labels.contains(&add_board));
         let board = crate::whiteboard::create_whiteboard_file(&dir).unwrap();
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
@@ -1673,10 +1683,9 @@ mod tests {
                 shared.update(cx, |shared, _| shared.set_test_destination(board));
             })
         });
-        assert_eq!(
-            first_page_tool(cx),
-            cx.read(|cx| text(cx, "annotations.addWhiteboardPage"))
-        );
+        let board_labels = page_tool_labels(cx);
+        assert_eq!(board_labels[0], add_board);
+        assert!(!board_labels.contains(&insert_blank));
         let _ = std::fs::remove_dir_all(dir);
     }
 

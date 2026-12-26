@@ -2204,6 +2204,7 @@ export default {
         rotateCcw: 'Linksom draaien',
         insertBefore: 'Pagina’s ervoor invoegen',
         insertAfter: 'Pagina’s erna invoegen',
+        insertBlankPage: 'Lege pagina invoegen',
         setOpeningPage: 'Instellen als openingspagina',
         resetOpeningPage: 'Openingspagina herstellen',
         selectAll: 'Alles selecteren',
@@ -2227,6 +2228,18 @@ export default {
         canceled: 'Paginabewerking geannuleerd. Het document is niet gewijzigd.',
         elapsed: '{time} verstreken',
         exportPages: 'Pagina’s exporteren',
+        deletedDone: plural({
+            one: '{count} pagina verwijderd',
+            other: '{count} pagina’s verwijderd',
+        }),
+        movedDone: plural({
+            one: '{count} pagina verplaatst',
+            other: '{count} pagina’s verplaatst',
+        }),
+        rotatedDone: plural({
+            one: '{count} pagina gedraaid',
+            other: '{count} pagina’s gedraaid',
+        }),
     },
     activity: {
         regionLabel: 'Lopende taken',
@@ -3003,6 +3016,9 @@ export default {
         scopeSelected: 'Geselecteerde pagina’s ({count})',
         apply: 'Bijsnijden toepassen',
         removeCrop: 'Bijsnijden verwijderen',
+        mirrorMargins: 'Linker- en rechtermarge spiegelen op even en oneven pagina’s',
+        previewEven: 'Even',
+        previewOdd: 'Oneven',
     },
     equalizeSizes: {
         dialogTitle: 'Pagina’s dezelfde grootte geven',

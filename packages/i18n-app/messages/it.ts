@@ -2202,6 +2202,7 @@ export default {
         rotateCcw: 'Ruota in senso antiorario',
         insertBefore: 'Inserisci pagine prima',
         insertAfter: 'Inserisci pagine dopo',
+        insertBlankPage: 'Inserisci pagina vuota',
         setOpeningPage: 'Imposta come pagina iniziale',
         resetOpeningPage: 'Ripristina pagina iniziale',
         selectAll: 'Seleziona tutto',
@@ -2225,6 +2226,18 @@ export default {
         canceled: 'Operazione sulle pagine annullata. Il documento non è stato modificato.',
         elapsed: '{time} trascorsi',
         exportPages: 'Esporta pagine',
+        deletedDone: plural({
+            one: '{count} pagina eliminata',
+            other: '{count} pagine eliminate',
+        }),
+        movedDone: plural({
+            one: '{count} pagina spostata',
+            other: '{count} pagine spostate',
+        }),
+        rotatedDone: plural({
+            one: '{count} pagina ruotata',
+            other: '{count} pagine ruotate',
+        }),
     },
     activity: {
         regionLabel: 'Attività in corso',
@@ -2998,6 +3011,9 @@ export default {
         scopeSelected: 'Pagine selezionate ({count})',
         apply: 'Applica ritaglio',
         removeCrop: 'Rimuovi ritaglio',
+        mirrorMargins: 'Rispecchia i margini sinistro e destro sulle pagine pari e dispari',
+        previewEven: 'Pari',
+        previewOdd: 'Dispari',
     },
     equalizeSizes: {
         dialogTitle: 'Rendi le pagine della stessa dimensione',

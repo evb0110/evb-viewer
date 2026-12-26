@@ -54,6 +54,95 @@ impl Margins {
             .iter()
             .all(|side| side.is_finite() && *side >= 0.)
     }
+
+    /// Converts physical MediaBox margins into visual display margins `(top, bottom, left, right)`
+    /// for a page rotated clockwise by `rotation` degrees.
+    fn to_display(self, rotation: u16) -> Self {
+        match crate::layout::quarter(i64::from(rotation)) {
+            90 => Self {
+                top: self.left,
+                bottom: self.right,
+                left: self.bottom,
+                right: self.top,
+            },
+            180 => Self {
+                top: self.bottom,
+                bottom: self.top,
+                left: self.right,
+                right: self.left,
+            },
+            270 => Self {
+                top: self.right,
+                bottom: self.left,
+                left: self.top,
+                right: self.bottom,
+            },
+            _ => self,
+        }
+    }
+
+    fn from_display(display: Self, rotation: u16) -> Self {
+        display.to_display(crate::layout::quarter(-i64::from(rotation)))
+    }
+
+    /// Mirrors visual left and right margins drawn on a page at `ref_rotation` onto a facing
+    /// (opposite-parity) page at `target_rotation`, returning physical MediaBox margins.
+    pub fn mirrored_for(self, ref_rotation: u16, target_rotation: u16) -> Self {
+        let display = self.to_display(ref_rotation);
+        Self::from_display(
+            Self {
+                top: display.top,
+                bottom: display.bottom,
+                left: display.right,
+                right: display.left,
+            },
+            target_rotation,
+        )
+    }
+
+    /// Preserves visual margins drawn on a page at `ref_rotation` on a same-parity page at
+    /// `target_rotation`, returning physical MediaBox margins.
+    pub fn aligned_for(self, ref_rotation: u16, target_rotation: u16) -> Self {
+        if crate::layout::quarter(i64::from(ref_rotation))
+            == crate::layout::quarter(i64::from(target_rotation))
+        {
+            return self;
+        }
+        Self::from_display(self.to_display(ref_rotation), target_rotation)
+    }
+}
+
+/// Whether a crop uses the same left/right margins on every page or swaps visual left/right on
+/// opposite-parity pages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CropMirror {
+    #[default]
+    Uniform,
+    /// Pages with the same parity as zero-based `reference_page` keep its visual margins;
+    /// pages of the opposite parity mirror visual left and right, accounting for each page's
+    /// `/Rotate` entry.
+    OppositeFrom { reference_page: u32 },
+}
+
+impl CropMirror {
+    pub fn margins_for(self, page_index: u32, margins: Margins, pages: &[PageBox]) -> Margins {
+        match self {
+            Self::Uniform => margins,
+            Self::OppositeFrom { reference_page } => {
+                let ref_rotation = pages
+                    .get(reference_page as usize)
+                    .map_or(0, |page| page.rotation);
+                let target_rotation = pages
+                    .get(page_index as usize)
+                    .map_or(ref_rotation, |page| page.rotation);
+                if (page_index & 1) == (reference_page & 1) {
+                    margins.aligned_for(ref_rotation, target_rotation)
+                } else {
+                    margins.mirrored_for(ref_rotation, target_rotation)
+                }
+            }
+        }
+    }
 }
 
 /// One page's target visible dimensions (in standard 1/72-inch points, after `/Rotate`).
@@ -98,6 +187,7 @@ pub enum PageOp {
     Crop {
         pages: Vec<u32>,
         margins: Margins,
+        mirror: CropMirror,
     },
     RemoveCrop {
         pages: Vec<u32>,
@@ -461,6 +551,7 @@ fn page_count(path: &Path) -> Result<u32, Error> {
 fn jobs(
     op: &PageOp,
     count: u32,
+    pages_meta: &[PageBox],
     insert: Option<&Path>,
 ) -> Result<(Vec<Value>, Vec<PathBuf>, PageMap), Error> {
     let structure = |operation: &str, pages: Vec<u32>| json!({"kind": "pdf-operation", "options": {"operation": operation, "pages": pages}});
@@ -490,7 +581,11 @@ fn jobs(
                 .collect();
             (batched, Vec::new(), map)
         }
-        PageOp::Crop { pages, margins } => {
+        PageOp::Crop {
+            pages,
+            margins,
+            mirror,
+        } => {
             if !margins.valid() {
                 return Err(failed(op, "Invalid crop margins"));
             }
@@ -501,8 +596,9 @@ fn jobs(
                     let crops: Vec<Value> = chunk
                         .iter()
                         .map(|page| {
-                            json!({"pageIndex": page, "top": margins.top, "bottom": margins.bottom,
-                                "left": margins.left, "right": margins.right, "physical": true})
+                            let m = mirror.margins_for(*page, *margins, pages_meta);
+                            json!({"pageIndex": page, "top": m.top, "bottom": m.bottom,
+                                "left": m.left, "right": m.right, "physical": true})
                         })
                         .collect();
                     mutation(json!({"pageCrops": crops}))
@@ -668,6 +764,7 @@ impl PageTicket {
         let (batched_jobs, extra, map) = jobs(
             &op,
             count,
+            &pages,
             insertion.as_ref().map(|(_, path, _)| path.as_path()),
         )?;
         let mut on_progress = on_progress;
@@ -880,6 +977,7 @@ mod tests {
                 angle: 90,
             },
             10_001,
+            &[],
             None,
         )
         .unwrap();
@@ -909,8 +1007,10 @@ mod tests {
             &PageOp::Crop {
                 pages: pages.clone(),
                 margins,
+                mirror: CropMirror::Uniform,
             },
             10_001,
+            &[],
             None,
         )
         .unwrap();
@@ -930,7 +1030,7 @@ mod tests {
             1
         );
 
-        let (remove_jobs, _, _) = jobs(&PageOp::RemoveCrop { pages }, 10_001, None).unwrap();
+        let (remove_jobs, _, _) = jobs(&PageOp::RemoveCrop { pages }, 10_001, &[], None).unwrap();
         assert_eq!(remove_jobs.len(), 2);
         assert_eq!(
             remove_jobs[0]["options"]["payload"]["pageCropRemovals"]
@@ -950,12 +1050,72 @@ mod tests {
 
     #[test]
     fn delete_uses_the_editor_bookmark_policy_and_one_based_pages() {
-        let (steps, _, _) = jobs(&PageOp::Delete { pages: vec![1] }, 3, None).unwrap();
+        let (steps, _, _) = jobs(&PageOp::Delete { pages: vec![1] }, 3, &[], None).unwrap();
         assert_eq!(steps.len(), 1);
         assert_eq!(
             steps[0]["options"]["operation"],
             "deletePagesAndPruneBookmarks"
         );
         assert_eq!(steps[0]["options"]["pages"], json!([2]));
+    }
+
+    #[test]
+    fn mirrored_crop_swaps_visual_left_and_right_across_0_90_180_270_and_mixed_rotations() {
+        let margins = Margins {
+            top: 10.,
+            bottom: 60.,
+            left: 15.,
+            right: 25.,
+        };
+        // Expected engine edges in physical top, bottom, left, right order.
+        let unchanged = [10., 60., 15., 25.];
+        let swap_x = [10., 60., 25., 15.];
+        let swap_y = [60., 10., 15., 25.];
+        for (rotations, reference_page, expected) in [
+            ([0; 4], 0, [unchanged, swap_x, unchanged, swap_x]),
+            ([90; 4], 0, [unchanged, swap_y, unchanged, swap_y]),
+            ([270; 4], 1, [swap_y, unchanged, swap_y, unchanged]),
+            ([0, 180, 0, 180], 0, [unchanged, swap_y, unchanged, swap_y]),
+            (
+                [0, 90, 180, 270],
+                0,
+                [
+                    unchanged,
+                    [15., 25., 10., 60.],
+                    [60., 10., 25., 15.],
+                    [25., 15., 60., 10.],
+                ],
+            ),
+        ] {
+            let boxes = rotations.map(|rotation| PageBox {
+                view_box: [0., 0., 300., 200.],
+                rotation,
+                user_unit: 1.,
+            });
+            let (steps, _, _) = jobs(
+                &PageOp::Crop {
+                    pages: vec![0, 1, 2, 3],
+                    margins,
+                    mirror: CropMirror::OppositeFrom { reference_page },
+                },
+                4,
+                &boxes,
+                None,
+            )
+            .unwrap();
+            assert_eq!(steps.len(), 1);
+            let crops = steps[0]["options"]["payload"]["pageCrops"]
+                .as_array()
+                .unwrap();
+            assert_eq!(crops.len(), 4);
+            for (page, [top, bottom, left, right]) in expected.into_iter().enumerate() {
+                assert_eq!(
+                    crops[page],
+                    json!({"pageIndex": page, "top": top, "bottom": bottom, "left": left,
+                        "right": right, "physical": true}),
+                    "rotations {rotations:?}, reference {reference_page}, page {page}"
+                );
+            }
+        }
     }
 }

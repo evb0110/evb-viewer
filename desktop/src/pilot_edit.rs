@@ -56,7 +56,8 @@ pub use ocr::{Adopted, OcrBasis};
 mod metadata;
 mod pages;
 pub use pages::{
-    EqualizeOutcome, EqualizePage, Margins, OutputEdits, PageOp, Paged, PagesDone, extract_name,
+    CropMirror, EqualizeOutcome, EqualizePage, Margins, OutputEdits, PageOp, Paged, PagesDone,
+    extract_name,
 };
 mod protected;
 mod step;

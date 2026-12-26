@@ -10,21 +10,72 @@ use crate::{
     engine::Error,
     history::pages::PageMap,
     layout::{self, PageBox},
-    pilot_edit::{Margins, PageOp, Paged, extract_name},
+    pilot_edit::{CropMirror, Margins, PageOp, Paged, extract_name},
     shell::{
+        catalog::Command,
         commands::{Action, Focus, Origin},
         menu_icons,
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
-    ui,
+    ui::{self, ToastAction, ToastItem, ToastLifetime, ToastTone},
 };
 use gpui::{
-    AnyElement, Bounds, Context, Modifiers, MouseButton, Pixels, Role, Window, div, point,
-    prelude::*, px, size, svg,
+    AnyElement, App, Bounds, Context, Entity, Modifiers, MouseButton, Pixels, Role, Window, div,
+    point, prelude::*, px, size, svg,
 };
 use serde_json::json;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+static PAGE_OP_NOTICE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Summary of a completed delete, move, or rotate page operation for the Undo toast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PageOpSummary {
+    Deleted(usize),
+    Moved(usize),
+    Rotated(usize),
+}
+
+impl PageOpSummary {
+    pub(super) fn from_op(op: &PageOp) -> Option<Self> {
+        match op {
+            PageOp::Delete { pages } if !pages.is_empty() => Some(Self::Deleted(pages.len())),
+            PageOp::Move { pages, .. } if !pages.is_empty() => Some(Self::Moved(pages.len())),
+            PageOp::Rotate { pages, .. } if !pages.is_empty() => Some(Self::Rotated(pages.len())),
+            _ => None,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Deleted(_) => "pageOps.deletedDone",
+            Self::Moved(_) => "pageOps.movedDone",
+            Self::Rotated(_) => "pageOps.rotatedDone",
+        }
+    }
+
+    fn count(self) -> usize {
+        match self {
+            Self::Deleted(count) | Self::Moved(count) | Self::Rotated(count) => count,
+        }
+    }
+}
+
+/// Active completion toast state for a page delete, move, or rotate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PageOpNotice {
+    pub(super) seq: u64,
+    pub(super) summary: PageOpSummary,
+    /// `PilotEdit::content()` immediately after this operation committed.
+    pub(super) after: u64,
+}
 
 /// The page list's selection: one-based pages, the page a Shift range starts from and the page at its
 /// moving end. Its one writer
@@ -251,6 +302,14 @@ impl Viewer {
             ui::MenuEntry::Separator,
             row(InsertPagesBefore, focus),
             row(InsertPagesAfter, focus),
+            row(
+                if focus.whiteboard {
+                    AddWhiteboardPage
+                } else {
+                    InsertBlankPage
+                },
+                focus,
+            ),
         ];
         // One page: Reset when it is the opening page, else Set it.
         if let [page] = targets.pages[..] {
@@ -325,11 +384,18 @@ impl Viewer {
             return self.ask_after_ocr(AfterOcr::Pages(op, generation, agent), cx);
         }
         let name = op.name();
-        let id = self.document.as_ref().map(|doc| doc.id);
+        let summary = PageOpSummary::from_op(&op);
         let mut event = json!({"event": "page-operation", "operation": name,
             "pages": op.pages().iter().map(|page| page + 1).collect::<Vec<_>>()});
         if let PageOp::Insert { after, .. } = &op {
             event["after"] = json!(after);
+        }
+        if let PageOp::Crop {
+            mirror: CropMirror::OppositeFrom { reference_page },
+            ..
+        } = &op
+        {
+            event["mirrorReference"] = json!(reference_page + 1);
         }
         self.record(event);
         let started = shared.update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx));
@@ -342,21 +408,20 @@ impl Viewer {
         };
         self.editor.feedback_key("pageOps.operationInProgress");
         cx.notify();
-        let document = shared.clone();
         cx.spawn(async move |this, cx| {
             let result = task.await;
             // The document took it or not, whatever became of this view.
             if let Some(receipt) = agent
                 && let Ok(Paged::Done { change, .. }) = &result
             {
-                document.update(cx, |document, cx| document.changed_by_agent(generation, cx));
+                shared.update(cx, |document, cx| document.changed_by_agent(generation, cx));
                 receipt.committed(*change);
             }
             let _ = this.update(cx, |viewer, cx| {
-                if viewer.document.as_ref().map(|doc| doc.id) != id && result.is_err() {
+                if viewer.shared() != Some(&shared) {
                     return;
                 }
-                viewer.finish_page_op(name, result, cx);
+                viewer.finish_page_op(name, summary, result, cx);
                 cx.notify();
             });
         })
@@ -366,13 +431,19 @@ impl Viewer {
     pub(super) fn finish_page_op(
         &mut self,
         name: &'static str,
+        summary: Option<PageOpSummary>,
         result: Result<Paged, Error>,
         cx: &mut Context<Self>,
     ) {
         match result {
             // The selection follows its pages when this view reads the new bytes.
-            Ok(Paged::Done { text_lost, .. }) => {
+            Ok(Paged::Done { text_lost, change }) => {
                 self.editor.feedback_key("");
+                self.controls.page_op_notice = summary.map(|summary| PageOpNotice {
+                    seq: PAGE_OP_NOTICE_SEQ.fetch_add(1, Ordering::Relaxed),
+                    summary,
+                    after: change.after,
+                });
                 if !text_lost.is_empty() {
                     cx.emit(super::TabEvent::DjvuTextLost(text_lost));
                 }
@@ -380,6 +451,7 @@ impl Viewer {
             }
             Ok(Paged::Equalized { changed: true, .. }) => {
                 self.editor.feedback_key("");
+                self.controls.page_op_notice = None;
                 self.record(json!({"event": "page-operation-done", "operation": name}));
             }
             Ok(Paged::Unchanged | Paged::Equalized { changed: false, .. }) => {
@@ -388,6 +460,132 @@ impl Viewer {
             }
             Err(error) => self.page_op_failed(name, &error, cx),
         }
+    }
+
+    /// Whether clicking Undo on the page-operation toast is guaranteed to undo that operation now.
+    /// Never promises an Undo button while saving, composing a note or picture, editing in Text
+    /// Review, reopening, showing a modal dialog, or running another operation.
+    fn page_op_undo_ready(&self, after: u64, cx: &App) -> bool {
+        if !crate::application::update::accepting(cx)
+            || self.keeping_start_while_opening(cx)
+            || self.reopening()
+            || matches!(self.status, super::Status::Opening)
+            || self.editor.busy()
+            || self.editor.composing()
+            || self.editor.image.is_some()
+            || self.review_open()
+            || self.scan_open()
+            || self.controls.picking()
+            || self.controls.dialog_kind().is_some()
+            || self.converting()
+        {
+            return false;
+        }
+        let Some(document) = self.document.as_ref() else {
+            return false;
+        };
+        if !matches!(document.source, Source::Pdf(_)) {
+            return false;
+        }
+        let Some(shared) = self.shared().map(|shared| shared.read(cx)) else {
+            return false;
+        };
+        let Some(shared_edits) = shared.edits.as_ref() else {
+            return false;
+        };
+        let Some(view_edits) = document.edits.as_ref() else {
+            return false;
+        };
+        shared.pages_blocked().is_none()
+            && shared_edits.shares_store(view_edits)
+            && shared_edits.generation() == view_edits.generation()
+            && !shared.has_open_note()
+            && !shared.has_open_picture()
+            && shared_edits.content() == after
+            && shared_edits.can_undo()
+            && view_edits.content() == after
+            && view_edits.can_undo()
+            && view_edits.editable()
+    }
+
+    pub(in crate::viewport) fn page_op_toast(
+        &self,
+        tab_id: &str,
+        viewer: &Entity<Viewer>,
+        cx: &App,
+    ) -> Option<ToastItem> {
+        let notice = self.controls.page_op_notice?;
+        let edits = self
+            .shared()
+            .and_then(|shared| shared.read(cx).edits.as_ref())?;
+        if edits.content() != notice.after {
+            return None;
+        }
+        let seq = notice.seq;
+        let after = notice.after;
+        let strings = &cx.global::<Settings>().active.strings;
+        let title = strings.count(notice.summary.key(), notice.summary.count());
+        let dismiss_weak = viewer.downgrade();
+        let expire_weak = viewer.downgrade();
+        let mut item = ToastItem::new(
+            format!("viewer-page-op-{tab_id}"),
+            ToastTone::Success,
+            title,
+        )
+        .revision(seq)
+        .lifetime(ToastLifetime::SavedFile)
+        .on_dismiss(move |_, cx| {
+            let _ = dismiss_weak.update(cx, |viewer, cx| {
+                if viewer
+                    .controls
+                    .page_op_notice
+                    .is_some_and(|current| current.seq == seq)
+                {
+                    viewer.controls.page_op_notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .on_expire(move |cx| {
+            let _ = expire_weak.update(cx, |viewer, cx| {
+                if viewer
+                    .controls
+                    .page_op_notice
+                    .is_some_and(|current| current.seq == seq)
+                {
+                    viewer.controls.page_op_notice = None;
+                    cx.notify();
+                }
+            });
+        });
+        if self.page_op_undo_ready(after, cx) {
+            let undo_label = strings.text("menu.undo").to_owned();
+            let undo_weak = viewer.downgrade();
+            item = item.action(
+                ToastAction::new("page-op-undo", undo_label, move |window, cx| {
+                    let _ = undo_weak.update(cx, |viewer, cx| {
+                        if viewer.controls.page_op_notice != Some(notice)
+                            || !viewer.page_op_undo_ready(after, cx)
+                        {
+                            return;
+                        }
+                        // Finishing an inline editor can itself add a history entry.
+                        viewer.commit_inline_editors(window, cx);
+                        if viewer.page_op_undo_ready(after, cx)
+                            && Action::Reader(Command::Undo)
+                                .state(viewer.focus_state(window, cx))
+                                .enabled
+                        {
+                            viewer.controls.page_op_notice = None;
+                            viewer.history(false, cx);
+                        }
+                        cx.notify();
+                    });
+                })
+                .icon("ph:arrow-u-up-left"),
+            );
+        }
+        Some(item)
     }
 
     pub(super) fn page_op_failed(
@@ -512,12 +710,17 @@ impl Viewer {
         &mut self,
         pages: Vec<u32>,
         margins: Option<Margins>,
+        mirror: CropMirror,
         generation: u64,
         agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
         let op = match margins {
-            Some(margins) => PageOp::Crop { pages, margins },
+            Some(margins) => PageOp::Crop {
+                pages,
+                margins,
+                mirror,
+            },
             None => PageOp::RemoveCrop { pages },
         };
         self.run_page_op_for(op, generation, agent, cx);
@@ -655,14 +858,65 @@ impl Viewer {
     /// Appends one blank A4 portrait page to a whiteboard through the standard
     /// page-insertion path, so the addition is one undoable edit (`PdfAnnotationsPanel.vue`).
     pub(super) fn add_whiteboard_page(&mut self, cx: &mut Context<Self>) {
-        if !self.is_whiteboard(cx) || self.editor.busy() || !self.editable() {
+        if !self.is_whiteboard(cx) {
+            return;
+        }
+        let Some(pages) = self.pdf_pages() else {
+            return;
+        };
+        let after = pages.len() as u32;
+        let generation = self.shown_generation();
+        let size = (
+            f64::from(crate::whiteboard::A4_PORTRAIT_WIDTH),
+            f64::from(crate::whiteboard::A4_PORTRAIT_HEIGHT),
+        );
+        self.insert_blank_page_at(after, size, generation, true, cx);
+    }
+
+    /// Inserts one blank page into any editable PDF, matching the visible size of the
+    /// reference page right before the insertion point (or page 1 / A4 if empty).
+    pub(super) fn insert_blank_page(&mut self, targets: Option<Targets>, cx: &mut Context<Self>) {
+        let Some(pages) = self.pdf_pages() else {
+            return;
+        };
+        let total = pages.len() as u32;
+        let targets = match targets {
+            Some(targets) => {
+                if !self.targets_current(targets.generation, cx) {
+                    return;
+                }
+                targets
+            }
+            None => self.page_targets(),
+        };
+        let after = targets
+            .pages
+            .last()
+            .map_or(self.page as u32, |page| page + 1)
+            .min(total);
+        let generation = targets.generation;
+        let reference = pages
+            .get(after.saturating_sub(1) as usize)
+            .or_else(|| pages.first());
+        let size = blank_page_size(reference);
+        self.insert_blank_page_at(after, size, generation, false, cx);
+    }
+
+    /// Shared owner for blank-page insertion (both ordinary PDFs and whiteboards).
+    pub(super) fn insert_blank_page_at(
+        &mut self,
+        after: u32,
+        size: (f64, f64),
+        generation: u64,
+        whiteboard: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.busy() || !self.editable() {
             return;
         }
         let (Some(shared), Some(pages)) = (self.shared().cloned(), self.pdf_pages()) else {
             return;
         };
-        let after = pages.len() as u32;
-        let generation = self.shown_generation();
         if self.reopening()
             || shared.read(cx).pages_blocked().is_some()
             || shared.read(cx).current(generation).is_err()
@@ -670,15 +924,30 @@ impl Viewer {
             return;
         }
         if self.ocr_reading(cx) {
-            return self.ask_after_ocr(AfterOcr::WhiteboardPage, cx);
+            return self.ask_after_ocr(
+                AfterOcr::BlankPage {
+                    after,
+                    size,
+                    generation,
+                    whiteboard,
+                },
+                cx,
+            );
         }
-        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let temp_path = std::env::temp_dir().join(format!(
-            "evb-whiteboard-page-{}-{seq}.pdf",
-            std::process::id()
-        ));
-        if let Err(error) = std::fs::write(&temp_path, crate::whiteboard::build_blank_pdf(1)) {
+        let scratch = match crate::engine::Scratch::create() {
+            Ok(scratch) => scratch,
+            Err(error) => {
+                self.editor
+                    .feedback_unchanged("errors.pageOps.insert", Some(error.to_string()));
+                cx.notify();
+                return;
+            }
+        };
+        let temp_path = scratch.path().join("blank-page.pdf");
+        if let Err(error) = std::fs::write(
+            &temp_path,
+            crate::whiteboard::build_blank_pdf_with_size(1, size.0, size.1),
+        ) {
             self.editor
                 .feedback_unchanged("errors.pageOps.insert", Some(error.to_string()));
             cx.notify();
@@ -686,34 +955,37 @@ impl Viewer {
         }
         let op = PageOp::Insert {
             after,
-            sources: vec![temp_path.clone()],
+            sources: vec![temp_path],
         };
         let name = op.name();
         let owner = shared.entity_id();
-        self.record(json!({
+        let mut event = json!({
             "event": "page-operation",
             "operation": name,
             "pages": [],
             "after": after,
-            "whiteboard": true,
-        }));
+            "blank": true,
+        });
+        if whiteboard {
+            event["whiteboard"] = json!(true);
+        }
+        self.record(event);
         let started = shared.update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx));
         let task = match started {
             Ok(task) => task,
             Err(error) => {
-                let _ = std::fs::remove_file(&temp_path);
                 if !matches!(error.code.as_str(), "busy" | "stale") {
                     self.page_op_failed(name, &error, cx);
                 }
                 return;
             }
         };
-        self.tab.whiteboard_append = Some((generation, after));
+        self.tab.blank_insert = Some((generation, after));
         self.editor.feedback_key("pageOps.operationInProgress");
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            let _ = std::fs::remove_file(&temp_path);
+            drop(scratch);
             let _ = this.update(cx, |viewer, cx| {
                 if viewer.shared().map(|doc| doc.entity_id()) != Some(owner) {
                     return;
@@ -721,13 +993,14 @@ impl Viewer {
                 if !matches!(
                     result,
                     Ok(Paged::Done { .. } | Paged::Equalized { changed: true, .. })
-                ) && viewer.tab.whiteboard_append == Some((generation, after))
+                ) && viewer.tab.blank_insert == Some((generation, after))
                 {
-                    viewer.tab.whiteboard_append = None;
+                    viewer.tab.blank_insert = None;
                 }
                 match result {
                     Ok(Paged::Done { .. } | Paged::Equalized { changed: true, .. }) => {
                         viewer.editor.feedback_key("");
+                        viewer.controls.page_op_notice = None;
                         viewer.record(json!({"event": "page-operation-done", "operation": name}));
                     }
                     Ok(Paged::Unchanged | Paged::Equalized { changed: false, .. }) => {
@@ -880,6 +1153,35 @@ impl Viewer {
             }
             Err(error) => self.page_op_failed("extract", &error, cx),
         }
+    }
+}
+
+/// Visible physical dimensions (in points) for a blank page inserted beside `page`.
+fn blank_page_size(page: Option<&PageBox>) -> (f64, f64) {
+    let fallback = (
+        f64::from(crate::whiteboard::A4_PORTRAIT_WIDTH),
+        f64::from(crate::whiteboard::A4_PORTRAIT_HEIGHT),
+    );
+    let Some(page) = page else {
+        return fallback;
+    };
+    let [x0, y0, x1, y1] = page.view_box;
+    let unit = if page.user_unit.is_finite() && page.user_unit > 0.0 {
+        page.user_unit
+    } else {
+        1.0
+    };
+    let raw_w = (x1 - x0).abs() * unit;
+    let raw_h = (y1 - y0).abs() * unit;
+    let (w, h) = if matches!(page.rotation % 360, 90 | 270) {
+        (raw_h, raw_w)
+    } else {
+        (raw_w, raw_h)
+    };
+    if w.is_finite() && w > 0.0 && h.is_finite() && h > 0.0 {
+        (w, h)
+    } else {
+        fallback
     }
 }
 
@@ -1200,6 +1502,7 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.finish_page_op(
                     "insert",
+                    None,
                     Ok(Paged::Done {
                         text_lost: Vec::new(),
                         change: crate::pilot_edit::Committed {
@@ -1216,8 +1519,13 @@ mod tests {
         // Cancelled or failed insert never emits the warning.
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.finish_page_op("insert", Err(Error::new("cancelled", "Cancelled")), cx);
-                viewer.finish_page_op("insert", Err(Error::new("insert", "failed")), cx);
+                viewer.finish_page_op(
+                    "insert",
+                    None,
+                    Err(Error::new("cancelled", "Cancelled")),
+                    cx,
+                );
+                viewer.finish_page_op("insert", None, Err(Error::new("insert", "failed")), cx);
             });
         });
         assert_eq!(emitted.load(Ordering::SeqCst), 0);
@@ -1227,6 +1535,7 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.finish_page_op(
                     "insert",
+                    None,
                     Ok(Paged::Done {
                         text_lost: vec![crate::pilot_edit::combine::LostText {
                             file: "book.djvu".into(),
@@ -1467,6 +1776,695 @@ mod tests {
                 );
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn page_op_summary_covers_delete_move_and_rotate_in_every_locale() {
+        use crate::shell::catalog::{LANGUAGES, Strings};
+        assert_eq!(
+            PageOpSummary::from_op(&PageOp::Delete { pages: vec![0, 2] }),
+            Some(PageOpSummary::Deleted(2))
+        );
+        assert_eq!(
+            PageOpSummary::from_op(&PageOp::Move {
+                pages: vec![1],
+                insert_at: 0,
+            }),
+            Some(PageOpSummary::Moved(1))
+        );
+        assert_eq!(
+            PageOpSummary::from_op(&PageOp::Rotate {
+                pages: vec![0, 1, 2],
+                angle: 90,
+            }),
+            Some(PageOpSummary::Rotated(3))
+        );
+        assert_eq!(
+            PageOpSummary::from_op(&PageOp::RemoveCrop { pages: vec![0] }),
+            None
+        );
+        for (index, (code, _)) in LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            for summary in [
+                PageOpSummary::Deleted(1),
+                PageOpSummary::Deleted(2),
+                PageOpSummary::Deleted(5),
+                PageOpSummary::Moved(1),
+                PageOpSummary::Moved(2),
+                PageOpSummary::Moved(5),
+                PageOpSummary::Rotated(1),
+                PageOpSummary::Rotated(2),
+                PageOpSummary::Rotated(5),
+            ] {
+                let rendered = strings.count(summary.key(), summary.count());
+                assert!(
+                    !rendered.is_empty() && rendered != summary.key(),
+                    "{code} {:?}: {rendered}",
+                    summary
+                );
+                assert!(
+                    !rendered.contains("{count}"),
+                    "{code} {:?}: unresolved placeholder in {rendered}",
+                    summary
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    #[ignore = "requires matching evb-engine beside the test executable"]
+    fn delete_move_drop_and_rotate_wire_undo_toast_and_guard_owner_switch(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::tab::tests::{install, test_options};
+        use std::time::{Duration, Instant};
+
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(&dir.path().join("store")).unwrap();
+        install(cx, Some(dir.path().to_owned()), Some(store));
+        let path = dir.path().join("pages.pdf");
+        // Distinct widths make the page order observable without changing PDF offsets.
+        let mut pdf = crate::whiteboard::build_blank_pdf(4);
+        for n in 1..=4 {
+            let at = pdf.windows(7).position(|w| w == b"595 842").unwrap();
+            pdf[at + 2] = b'0' + n;
+        }
+        std::fs::write(&path, pdf).unwrap();
+        let (view, cx) = cx
+            .add_window_view(|window, cx| Viewer::new(test_options(), "pages".into(), window, cx));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| viewer.open_path(path, cx));
+        });
+        let wait = |cx: &mut gpui::VisualTestContext, ready: &dyn Fn(&Viewer, &App) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                if cx.read(|cx| ready(view.read(cx), cx)) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "page operation did not settle");
+                std::thread::yield_now();
+            }
+        };
+        let settled = |viewer: &Viewer, cx: &App| {
+            viewer.editable()
+                && !viewer.reopening()
+                && viewer.shared().is_some_and(|owner| {
+                    let doc = owner.read(cx);
+                    doc.generation == viewer.shown_generation() && doc.pages_blocked().is_none()
+                })
+        };
+        wait(cx, &settled);
+        let original = cx.read(|cx| view.read(cx).pages().to_vec());
+        assert_eq!(original.len(), 4);
+        for (title, order) in [
+            ("Deleted 2 pages", &[1, 3][..]),
+            ("Moved 1 page", &[1, 0, 2, 3]),
+            ("Moved 2 pages", &[2, 3, 0, 1]),
+            ("Rotated 3 pages", &[0, 1, 2, 3]),
+        ] {
+            let before = cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let generation = viewer.shown_generation();
+                    let targets = |pages| Targets { pages, generation };
+                    match title {
+                        "Deleted 2 pages" => viewer.delete_pages(targets(vec![0, 2]), None, cx),
+                        "Moved 1 page" => viewer.move_pages_by(true, targets(vec![0]), cx),
+                        "Moved 2 pages" => viewer.drop_pages(targets(vec![0, 1]), 4, window, cx),
+                        _ => viewer.rotate_pages(true, targets(vec![0, 1, 2]), None, cx),
+                    }
+                    generation
+                })
+            });
+            wait(cx, &|v, cx| v.shown_generation() > before && settled(v, cx));
+            let (after, undo) = cx.read(|cx| {
+                let viewer = view.read(cx);
+                let mut expected: Vec<_> = order.iter().map(|&i: &usize| original[i]).collect();
+                if title == "Rotated 3 pages" {
+                    for page in &mut expected[..3] {
+                        page.rotation = 90;
+                    }
+                }
+                assert_eq!(viewer.pages(), expected, "{title}");
+                let toast = viewer
+                    .page_op_toast("pages", &view, cx)
+                    .expect("completion");
+                assert_eq!(toast.title.as_ref(), title);
+                assert_eq!(toast.actions.len(), 1, "{title}");
+                (viewer.shown_generation(), toast.actions[0].on_click.clone())
+            });
+            cx.update(|window, cx| undo(window, cx));
+            wait(cx, &|v, cx| v.shown_generation() > after && settled(v, cx));
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert_eq!(viewer.pages(), original, "Undo {title}");
+                assert!(viewer.page_op_toast("pages", &view, cx).is_none());
+            });
+        }
+
+        // Inserting after a noncontiguous selection copies the last selected page's width.
+        let before = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let generation = viewer.shown_generation();
+                viewer.rail.selection.clear();
+                viewer.rail.selection.toggle(1);
+                viewer.rail.selection.toggle(3);
+                viewer.page = 1;
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::InsertBlankPage, Origin::Menu, target, window, cx);
+                generation
+            })
+        });
+        wait(cx, &|v, cx| v.shown_generation() > before && settled(v, cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let mut expected = original.clone();
+            expected.insert(3, original[2]);
+            assert_eq!(viewer.pages(), expected);
+            assert_eq!(viewer.page, 4);
+            assert!(viewer.page_op_toast("pages", &view, cx).is_none());
+        });
+
+        // Replace the owner before the async result can be delivered.
+        let (old, generation) = cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let old = viewer.shared().unwrap().clone();
+                let generation = old.read(cx).generation;
+                viewer.delete_pages(viewer.page_targets_at(1), None, cx);
+                assert!(old.read(cx).paging);
+                let other = cx.new(|cx| {
+                    crate::workspace::document::SharedDocument::new(
+                        dir.path().join("other.pdf"),
+                        String::new(),
+                        None,
+                        cx,
+                    )
+                });
+                viewer.set_owner(other);
+                viewer.editor.feedback_key("errors.pageOps.changed");
+                (old, generation)
+            })
+        });
+        wait(cx, &|_, cx| !old.read(cx).paging);
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(old.read(cx).generation > generation);
+            assert!(viewer.controls.page_op_notice.is_none());
+            assert_eq!(
+                viewer.editor.feedback_state().map(|n| n.key()),
+                Some("errors.pageOps.changed")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn delete_move_and_rotate_emit_undo_toast_that_undoes_and_guards_stale_clicks(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::tab::tests::{PAGE, editable_tab};
+
+        let (dir, view, cx) = editable_tab("page-op-undo-toast", cx);
+
+        let cases = [
+            ("delete", PageOpSummary::Deleted(1), "Deleted 1 page"),
+            ("delete", PageOpSummary::Deleted(3), "Deleted 3 pages"),
+            ("reorder", PageOpSummary::Moved(2), "Moved 2 pages"),
+            ("rotate", PageOpSummary::Rotated(1), "Rotated 1 page"),
+            ("rotate", PageOpSummary::Rotated(4), "Rotated 4 pages"),
+        ];
+
+        for (op_name, summary, expected_title) in cases {
+            let after = cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                    let before = edits.content();
+                    edits
+                        .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                        .unwrap();
+                    let after = edits.content();
+                    viewer.commit_edits(edits, cx);
+                    viewer.finish_page_op(
+                        op_name,
+                        Some(summary),
+                        Ok(Paged::Done {
+                            text_lost: Vec::new(),
+                            change: crate::pilot_edit::Committed { before, after },
+                        }),
+                        cx,
+                    );
+                    after
+                })
+            });
+            cx.run_until_parked();
+
+            let undo_click = cx.update(|_, cx| {
+                let toasts = view.read(cx).collect_toasts("tab-1", &view, cx);
+                let toast = toasts
+                    .into_iter()
+                    .find(|t| t.id.as_ref() == "viewer-page-op-tab-1")
+                    .expect("page operation completion toast expected");
+                assert_eq!(toast.tone, ToastTone::Success);
+                assert_eq!(toast.lifetime, ToastLifetime::SavedFile);
+                assert_eq!(toast.title.as_ref(), expected_title);
+                assert_eq!(toast.actions.len(), 1);
+                assert_eq!(toast.actions[0].id.as_ref(), "page-op-undo");
+                assert_eq!(toast.actions[0].label.as_ref(), "Undo");
+                toast.actions[0].on_click.clone()
+            });
+
+            // Clicking the toast's Undo button undoes the change and clears the toast.
+            cx.update(|window, cx| undo_click(window, cx));
+            cx.run_until_parked();
+
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                let (_, edits) = viewer.edit_snapshot().unwrap();
+                assert_ne!(
+                    edits.content(),
+                    after,
+                    "{op_name}: Undo must change content"
+                );
+                assert_eq!(edits.live().count(), 0, "{op_name}: Undo must revert edit");
+                assert!(
+                    !viewer
+                        .collect_toasts("tab-1", &view, cx)
+                        .iter()
+                        .any(|t| t.id.as_ref() == "viewer-page-op-tab-1"),
+                    "{op_name}: toast must clear after Undo"
+                );
+            });
+        }
+
+        // The toast must never promise an Undo button while saving, composing a note, editing in
+        // Text Review, placing a picture, running a busy job, or showing a modal dialog.
+        let captured_undo = cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let before = edits.content();
+                edits
+                    .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                    .unwrap();
+                let after = edits.content();
+                viewer.commit_edits(edits, cx);
+                viewer.finish_page_op(
+                    "delete",
+                    Some(PageOpSummary::Deleted(1)),
+                    Ok(Paged::Done {
+                        text_lost: Vec::new(),
+                        change: crate::pilot_edit::Committed { before, after },
+                    }),
+                    cx,
+                );
+                viewer
+                    .collect_toasts("tab-1", &cx.entity(), cx)
+                    .into_iter()
+                    .find(|t| t.id.as_ref() == "viewer-page-op-tab-1")
+                    .unwrap()
+                    .actions[0]
+                    .on_click
+                    .clone()
+            })
+        });
+        let assert_no_undo_button = |reason: &str, cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let toast = view
+                    .read(cx)
+                    .collect_toasts("tab-1", &view, cx)
+                    .into_iter()
+                    .find(|t| t.id.as_ref() == "viewer-page-op-tab-1")
+                    .unwrap_or_else(|| panic!("{reason}: completion toast should still render"));
+                assert_eq!(toast.title.as_ref(), "Deleted 1 page");
+                assert!(
+                    toast.actions.is_empty(),
+                    "{reason}: toast must not promise Undo when Undo cannot run"
+                );
+            });
+        };
+
+        // Saving blocks Undo.
+        let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
+        cx.update(|_, cx| shared.update(cx, |s, _| s.saving = true));
+        assert_no_undo_button("during Save", cx);
+        cx.update(|window, cx| captured_undo(window, cx));
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(view.read(cx).edit_snapshot().unwrap().1.live().count(), 1));
+        cx.update(|_, cx| shared.update(cx, |s, _| s.saving = false));
+        cx.update(|_, cx| shared.update(cx, |s, _| s.correcting = true));
+        assert_no_undo_button("while applying text corrections", cx);
+        cx.update(|_, cx| shared.update(cx, |s, _| s.correcting = false));
+
+        // Open sticky note blocks Undo.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let note =
+                    crate::pilot_edit::NoteDraft::sticky(0, PAGE, [60., 160.], "#ffc400").unwrap();
+                viewer.restore_note_for_test(note, cx);
+            });
+        });
+        assert_no_undo_button("with open sticky note", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.cancel_note(window, cx));
+        });
+
+        // Open Text Review blocks Undo.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(
+                    Action::Reader(Command::ToggleTextReview),
+                    Origin::Toolbar,
+                    target,
+                    window,
+                    cx,
+                );
+            });
+        });
+        assert_no_undo_button("with Text Review open", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(
+                    Action::Reader(Command::ToggleTextReview),
+                    Origin::Toolbar,
+                    target,
+                    window,
+                    cx,
+                );
+            });
+        });
+
+        // Busy editor blocks Undo.
+        cx.update(|_, cx| view.update(cx, |v, _| v.editor.set_busy_for_test(true)));
+        assert_no_undo_button("while editor is busy", cx);
+        cx.update(|_, cx| view.update(cx, |v, _| v.editor.set_busy_for_test(false)));
+
+        // Open modal dialog blocks Undo.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::ClearRecent, Origin::Menu, target, window, cx);
+            });
+        });
+        assert_no_undo_button("while modal dialog is open", cx);
+        cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
+
+        // Once unblocked, Undo returns and clicking it reverts the edit.
+        let restored_undo = cx.read(|cx| {
+            let toast = view
+                .read(cx)
+                .collect_toasts("tab-1", &view, cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-page-op-tab-1")
+                .unwrap();
+            assert_eq!(toast.actions.len(), 1);
+            toast.actions[0].on_click.clone()
+        });
+        cx.update(|window, cx| restored_undo(window, cx));
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(view.read(cx).edit_snapshot().unwrap().1.live().count(), 0));
+
+        // Unchanged and failed operations do not emit the completion toast.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.finish_page_op(
+                    "delete",
+                    Some(PageOpSummary::Deleted(1)),
+                    Ok(Paged::Unchanged),
+                    cx,
+                );
+                assert!(
+                    !viewer
+                        .collect_toasts("tab-1", &cx.entity(), cx)
+                        .iter()
+                        .any(|t| t.id.as_ref() == "viewer-page-op-tab-1")
+                );
+                viewer.finish_page_op(
+                    "delete",
+                    Some(PageOpSummary::Deleted(1)),
+                    Err(Error::new("delete", "failed")),
+                    cx,
+                );
+                assert!(
+                    !viewer
+                        .collect_toasts("tab-1", &cx.entity(), cx)
+                        .iter()
+                        .any(|t| t.id.as_ref() == "viewer-page-op-tab-1")
+                );
+            });
+        });
+
+        // A later edit hides the stale toast and prevents a captured Undo click from undoing it.
+        let stale_undo = cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let before = edits.content();
+                edits
+                    .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                    .unwrap();
+                let after = edits.content();
+                viewer.commit_edits(edits, cx);
+                viewer.finish_page_op(
+                    "rotate",
+                    Some(PageOpSummary::Rotated(2)),
+                    Ok(Paged::Done {
+                        text_lost: Vec::new(),
+                        change: crate::pilot_edit::Committed { before, after },
+                    }),
+                    cx,
+                );
+                viewer
+                    .collect_toasts("tab-1", &cx.entity(), cx)
+                    .into_iter()
+                    .find(|t| t.id.as_ref() == "viewer-page-op-tab-1")
+                    .unwrap()
+                    .actions[0]
+                    .on_click
+                    .clone()
+            })
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .highlight(0, PAGE, &[[20., 140., 100., 140., 20., 126., 100., 126.]])
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(
+                !viewer
+                    .collect_toasts("tab-1", &view, cx)
+                    .iter()
+                    .any(|t| t.id.as_ref() == "viewer-page-op-tab-1"),
+                "a newer edit must immediately hide the stale Undo toast"
+            );
+        });
+        cx.update(|window, cx| stale_undo(window, cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let (_, edits) = view.read(cx).edit_snapshot().unwrap();
+            assert_eq!(
+                edits.live().count(),
+                2,
+                "stale Undo click must not undo a later edit"
+            );
+        });
+
+        // A new document may have the same content counter. A detached view must retire the notice.
+        view.update(cx, |viewer, cx| {
+            assert!(viewer.controls.page_op_notice.is_some());
+            viewer.detach(false, cx);
+            assert!(viewer.controls.page_op_notice.is_none());
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn blank_page_size_matches_visible_dimensions_including_rotation_and_user_unit() {
+        let letter = PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        assert_eq!(blank_page_size(Some(&letter)), (612., 792.));
+
+        let rotated = PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 90,
+            user_unit: 2.,
+        };
+        assert_eq!(blank_page_size(Some(&rotated)), (1584., 1224.));
+
+        assert_eq!(blank_page_size(None), (595., 842.));
+    }
+
+    #[gpui::test]
+    fn ordinary_pdf_can_insert_blank_page_from_menu_and_thumbnail_targets(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::tab::tests::{linked, logged};
+
+        let (linked, cx) = linked(cx, "ordinary-blank-page");
+        let (a, log, dir) = cx.read(|cx| {
+            let linked = linked.read(cx);
+            (linked.a.clone(), linked.log.clone(), linked.dir.clone())
+        });
+
+        // Page thumbnail context menu offers Insert Blank Page on an ordinary PDF.
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                assert!(!viewer.is_whiteboard(cx));
+                let targets = viewer.page_targets_at(2);
+                let focus = viewer.focus_state(window, cx);
+                let entries = viewer.page_menu_entries(targets, focus, cx);
+                let has_blank = entries.iter().any(|entry| {
+                    matches!(
+                        entry,
+                        ui::MenuEntry::Item(item)
+                            if matches!(
+                                item.value,
+                                Choice::Command {
+                                    action: Action::InsertBlankPage,
+                                    ..
+                                }
+                            ) && !item.disabled
+                    )
+                });
+                assert!(
+                    has_blank,
+                    "thumbnail context menu must offer InsertBlankPage"
+                );
+            });
+        });
+
+        // Dispatching InsertBlankPage without targets inserts after the current page, and an
+        // immediate second press while paging is active is ignored.
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.page = 2;
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::InsertBlankPage, Origin::Menu, target, window, cx);
+                viewer.dispatch(Action::InsertBlankPage, Origin::Menu, target, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let ops = logged(&log, "tab-a", "page-operation");
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0]["operation"], "insert");
+        assert_eq!(ops[0]["after"], 2);
+        assert_eq!(ops[0]["blank"], true);
+        assert!(ops[0].get("whiteboard").is_none());
+
+        // Dispatching InsertBlankPage with explicit thumbnail targets inserts after the last target.
+        // Swap to a fresh SharedDocument so the second dispatch does not race the first task.
+        let path = dir.join("pages.pdf");
+        let revision = crate::engine::file_revision(&path).unwrap();
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                let mut edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+                edits.import(Vec::new(), &revision).unwrap();
+                let fresh = cx.new(|cx| {
+                    crate::workspace::document::SharedDocument::new(
+                        path.clone(),
+                        revision.clone(),
+                        Some(edits),
+                        cx,
+                    )
+                });
+                viewer.set_owner(fresh);
+                let targets = viewer.page_targets_at(3);
+                let doc_target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch_on(
+                    Action::InsertBlankPage,
+                    Origin::Menu,
+                    doc_target,
+                    Some(targets),
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        let ops = logged(&log, "tab-a", "page-operation");
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[1]["operation"], "insert");
+        assert_eq!(ops[1]["after"], 3);
+        assert_eq!(ops[1]["blank"], true);
+
+        // Top-menu InsertBlankPage (pages = None) honors multi-page thumbnail selection.
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                let mut edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+                edits.import(Vec::new(), &revision).unwrap();
+                let fresh = cx.new(|cx| {
+                    crate::workspace::document::SharedDocument::new(
+                        path.clone(),
+                        revision.clone(),
+                        Some(edits),
+                        cx,
+                    )
+                });
+                viewer.set_owner(fresh);
+                viewer.page = 1;
+                viewer.rail.selection.toggle(1);
+                viewer.rail.selection.toggle(3);
+                let doc_target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(
+                    Action::InsertBlankPage,
+                    Origin::Menu,
+                    doc_target,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        let ops = logged(&log, "tab-a", "page-operation");
+        assert_eq!(ops.len(), 3);
+        assert_eq!(ops[2]["operation"], "insert");
+        assert_eq!(ops[2]["after"], 3);
+        assert_eq!(ops[2]["blank"], true);
+
+        // Whiteboards expose AddWhiteboardPage without a duplicate InsertBlankPage command in
+        // either the thumbnail context menu or More Tools.
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                let targets = viewer.page_targets_at(1);
+                let board_focus = Focus {
+                    whiteboard: true,
+                    ..viewer.focus_state(window, cx)
+                };
+                let entries = viewer.page_menu_entries(targets, board_focus, cx);
+                let menu_actions: Vec<Action> = entries
+                    .into_iter()
+                    .filter_map(|entry| match entry {
+                        ui::MenuEntry::Item(item) => match item.value {
+                            Choice::Command { action, .. } => Some(action),
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .collect();
+                assert!(
+                    menu_actions.contains(&Action::AddWhiteboardPage),
+                    "whiteboard thumbnail menu must offer AddWhiteboardPage"
+                );
+                assert!(
+                    !menu_actions.contains(&Action::InsertBlankPage),
+                    "whiteboard thumbnail menu must not duplicate InsertBlankPage"
+                );
+            });
+        });
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

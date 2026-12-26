@@ -1108,6 +1108,7 @@ fn move_insert_and_crop_reopen_as_predicted() {
         PageOp::Crop {
             pages: vec![0, 5],
             margins,
+            mirror: crate::pilot_edit::CropMirror::Uniform,
         },
     )
     .unwrap();
@@ -5705,4 +5706,208 @@ fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
     extract().unwrap();
     assert_eq!(engine::read_page_sizes(&chosen).unwrap().page_count, 1);
     assert_eq!(supervisor.running(), 0);
+}
+
+/// Mirrored crop on turned pages (`/Rotate 90`, `/Rotate 270`, and mixed `0`/`180` duplex)
+/// must mirror visual left/right on the actual written PDF `/CropBox` while keeping visual
+/// top/bottom untouched, and Undo must restore the uncropped boxes.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn mirrored_crop_writes_visually_mirrored_crop_boxes_on_rotated_pages() {
+    use crate::pilot_edit::CropMirror;
+    use serde_json::json;
+
+    let write_rotated = |path: &Path, rotations: &[u16]| {
+        let count = rotations.len();
+        let mut objects: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {count} >>",
+                (0..count)
+                    .map(|i| format!("{} 0 R", 4 + 2 * i))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        ];
+        for (i, &rot) in rotations.iter().enumerate() {
+            let content = format!("BT /F1 24 Tf 30 100 Td (Page number {}) Tj ET", i + 1);
+            let rotate = if rot == 0 {
+                String::new()
+            } else {
+                format!(" /Rotate {rot}")
+            };
+            objects.push(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200]{rotate} \
+                 /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+                5 + 2 * i
+            ));
+            objects.push(format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ));
+        }
+        write_pdf(path, objects);
+    };
+
+    let read_crop_box = |pdf: &Path, one_based_page: usize| -> ([f64; 4], i64) {
+        let query = json!({
+            "kind": "pdf-operation",
+            "options": { "operation": "getPageGeometry", "pages": [one_based_page] }
+        });
+        let result = engine::run(&[pdf], &engine::Scratch::create().unwrap(), query).unwrap();
+        let data = &result.report["data"];
+        let crop = &data["cropBox"];
+        let x = crop["x"].as_f64().unwrap();
+        let y = crop["y"].as_f64().unwrap();
+        let w = crop["width"].as_f64().unwrap();
+        let h = crop["height"].as_f64().unwrap();
+        let rot = data["rotation"].as_i64().unwrap();
+        ([x, y, x + w, y + h], rot)
+    };
+
+    struct Case {
+        name: &'static str,
+        rotations: [u16; 4],
+        margins: Margins,
+        expected: [[f64; 4]; 4],
+    }
+
+    let cases = [
+        // /Rotate 90 on [0 0 300 200]: visual left=60 (phys bottom), right=10 (phys top),
+        // top=15 (phys left), bottom=25 (phys right). Opposite parity swaps phys top<->bottom.
+        Case {
+            name: "mirror-crop-rot90",
+            rotations: [90, 90, 90, 90],
+            margins: Margins {
+                top: 10.,
+                bottom: 60.,
+                left: 15.,
+                right: 25.,
+            },
+            expected: [
+                [15., 60., 275., 190.],
+                [15., 10., 275., 140.],
+                [15., 60., 275., 190.],
+                [15., 10., 275., 140.],
+            ],
+        },
+        // /Rotate 270 on [0 0 300 200]: visual left=60 (phys top), right=10 (phys bottom),
+        // top=15 (phys right), bottom=25 (phys left). Opposite parity swaps phys top<->bottom.
+        Case {
+            name: "mirror-crop-rot270",
+            rotations: [270, 270, 270, 270],
+            margins: Margins {
+                top: 60.,
+                bottom: 10.,
+                left: 25.,
+                right: 15.,
+            },
+            expected: [
+                [25., 10., 285., 140.],
+                [25., 60., 285., 190.],
+                [25., 10., 285., 140.],
+                [25., 60., 285., 190.],
+            ],
+        },
+        // /Rotate 0 baseline on [0 0 300 200].
+        Case {
+            name: "mirror-crop-rot0",
+            rotations: [0, 0, 0, 0],
+            margins: Margins {
+                top: 15.,
+                bottom: 25.,
+                left: 60.,
+                right: 10.,
+            },
+            expected: [
+                [60., 25., 290., 185.],
+                [10., 25., 240., 185.],
+                [60., 25., 290., 185.],
+                [10., 25., 240., 185.],
+            ],
+        },
+        // Mixed duplex [0, 180, 0, 180] on [0 0 300 200]: even 180° pages keep physical x=[60,290]
+        // (visually left=10, right=60) and map visual top=15/bottom=25 to physical y=[15,175].
+        Case {
+            name: "mirror-crop-mixed-0-180",
+            rotations: [0, 180, 0, 180],
+            margins: Margins {
+                top: 15.,
+                bottom: 25.,
+                left: 60.,
+                right: 10.,
+            },
+            expected: [
+                [60., 25., 290., 185.],
+                [60., 15., 290., 175.],
+                [60., 25., 290., 185.],
+                [60., 15., 290., 175.],
+            ],
+        },
+    ];
+
+    for Case {
+        name,
+        rotations: rots,
+        margins,
+        expected: expected_boxes,
+    } in &cases
+    {
+        let mut doc = check_pdf(name, |path| write_rotated(path, rots));
+        run(
+            &mut doc,
+            PageOp::Crop {
+                pages: vec![0, 1, 2, 3],
+                margins: *margins,
+                mirror: CropMirror::OppositeFrom { reference_page: 0 },
+            },
+        )
+        .unwrap();
+
+        // Save to disk so we assert on a genuinely written PDF file, not only working revisions.
+        let cropped_pages = boxes(&doc);
+        doc.edits.save(None, &doc.revision, &cropped_pages).unwrap();
+
+        let sizes = engine::read_page_sizes(&doc.source).unwrap();
+        assert_eq!(sizes.page_count, 4, "{name}");
+        for (idx, expected) in expected_boxes.iter().enumerate() {
+            let (actual, rot) = read_crop_box(&doc.source, idx + 1);
+            assert_eq!(rot, i64::from(rots[idx]), "{name} page {}", idx + 1);
+            for c in 0..4 {
+                assert!(
+                    (actual[c] - expected[c]).abs() < 0.01,
+                    "{name} page {} CropBox mismatch: got {actual:?}, expected {expected:?}",
+                    idx + 1
+                );
+            }
+            let page_size = &sizes.pages[idx];
+            assert!(
+                (page_size.x_points - expected[0]).abs() < 0.01
+                    && (page_size.y_points - expected[1]).abs() < 0.01
+                    && (page_size.width_points - (expected[2] - expected[0])).abs() < 0.01
+                    && (page_size.height_points - (expected[3] - expected[1])).abs() < 0.01,
+                "{name} page {} read_page_sizes mismatch: {page_size:?} vs {expected:?}",
+                idx + 1
+            );
+        }
+
+        // Undo reverts all four pages back to uncropped MediaBox.
+        assert!(doc.edits.undo(), "{name}: Undo must succeed");
+        let undone_sizes = engine::read_page_sizes(&current(&doc)).unwrap();
+        for (idx, page) in undone_sizes.pages.iter().enumerate() {
+            assert_eq!(
+                (
+                    page.x_points,
+                    page.y_points,
+                    page.width_points,
+                    page.height_points
+                ),
+                (0., 0., 300., 200.),
+                "{name} page {} after Undo",
+                idx + 1
+            );
+        }
+        assert_eq!(undone_sizes.page_count, 4);
+    }
 }

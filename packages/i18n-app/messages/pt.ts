@@ -2199,6 +2199,7 @@ export default {
         rotateCcw: 'Rodar no sentido anti-horário',
         insertBefore: 'Inserir páginas antes',
         insertAfter: 'Inserir páginas depois',
+        insertBlankPage: 'Inserir página em branco',
         setOpeningPage: 'Definir como página inicial',
         resetOpeningPage: 'Repor página inicial',
         selectAll: 'Selecionar tudo',
@@ -2222,6 +2223,18 @@ export default {
         canceled: 'Operação de páginas cancelada. O documento não foi alterado.',
         elapsed: '{time} decorrido',
         exportPages: 'Exportar páginas',
+        deletedDone: plural({
+            one: '{count} página eliminada',
+            other: '{count} páginas eliminadas',
+        }),
+        movedDone: plural({
+            one: '{count} página movida',
+            other: '{count} páginas movidas',
+        }),
+        rotatedDone: plural({
+            one: '{count} página rodada',
+            other: '{count} páginas rodadas',
+        }),
     },
     activity: {
         regionLabel: 'Tarefas em curso',
@@ -2991,6 +3004,9 @@ export default {
         scopeSelected: 'Páginas selecionadas ({count})',
         apply: 'Aplicar recorte',
         removeCrop: 'Remover recorte',
+        mirrorMargins: 'Espelhar as margens esquerda e direita nas páginas pares e ímpares',
+        previewEven: 'Pares',
+        previewOdd: 'Ímpares',
     },
     equalizeSizes: {
         dialogTitle: 'Igualar o tamanho das páginas',

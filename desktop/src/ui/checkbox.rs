@@ -144,6 +144,7 @@ pub struct Checkbox {
     label: Option<SharedString>,
     description: Option<SharedString>,
     accessibility_label: Option<SharedString>,
+    focus_handle: Option<FocusHandle>,
     on_change: Option<ChangeHandler>,
 }
 
@@ -159,8 +160,14 @@ impl Checkbox {
             label: None,
             description: None,
             accessibility_label: None,
+            focus_handle: None,
             on_change: None,
         }
+    }
+
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
     }
 
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
@@ -215,10 +222,14 @@ impl RenderOnce for Checkbox {
         let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
 
-        let handle: FocusHandle = window
-            .use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
-            .read(cx)
-            .clone()
+        let handle: FocusHandle = self
+            .focus_handle
+            .unwrap_or_else(|| {
+                window
+                    .use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
+                    .read(cx)
+                    .clone()
+            })
             .tab_stop(!self.disabled);
         let focused = handle.is_focused(window) && window.last_input_was_keyboard();
         let state = self.state;
@@ -357,7 +368,7 @@ impl RenderOnce for Checkbox {
                     return;
                 }
                 // GPUI makes the click itself when the key is released.
-                if event.keystroke.key.as_str() == "space" {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                     cx.stop_propagation();
                 }
             })

@@ -269,6 +269,12 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             )
             .disabled(!enabled(Action::AddWhiteboardPage)),
         );
+    } else {
+        items.insert(
+            1,
+            MenuItem::action(label("pageOps.insertBlankPage"), commands::InsertBlankPage)
+                .disabled(!enabled(Action::InsertBlankPage)),
+        );
     }
     menus.push(pdf_menu("menu.pages", items));
 
@@ -964,6 +970,7 @@ mod tests {
         };
 
         assert!(!disabled_for(0, 3, Action::InsertPagesAfter));
+        assert!(!disabled_for(0, 3, Action::InsertBlankPage));
         assert!(disabled_for(0, 3, Action::RotatePagesClockwise));
         assert!(disabled_for(0, 3, Action::RotatePagesCounterclockwise));
         assert!(disabled_for(0, 3, Action::ExtractPages));
@@ -979,6 +986,29 @@ mod tests {
         assert!(!disabled_for(3, 3, Action::RotatePagesCounterclockwise));
         assert!(!disabled_for(3, 3, Action::ExtractPages));
         assert!(disabled_for(3, 3, Action::DeletePages));
+
+        // Whiteboard keeps AddWhiteboardPage in Pages menu; ordinary PDF offers InsertBlankPage.
+        let actions_for = |whiteboard: bool| -> Vec<Action> {
+            let mut ctx = pdf_context(false);
+            ctx.focus.whiteboard = whiteboard;
+            let menus = build(ctx, &strings);
+            let pages = menus
+                .iter()
+                .find(|m| m.name.as_ref() == strings.text("menu.pages"))
+                .unwrap();
+            let mut items = Vec::new();
+            collect_actions(std::slice::from_ref(pages), &mut items);
+            items
+                .into_iter()
+                .filter_map(|(_, action, _)| Action::from_gpui_action(action))
+                .collect()
+        };
+        let ordinary = actions_for(false);
+        assert!(ordinary.contains(&Action::InsertBlankPage));
+        assert!(!ordinary.contains(&Action::AddWhiteboardPage));
+        let board = actions_for(true);
+        assert!(board.contains(&Action::AddWhiteboardPage));
+        assert!(!board.contains(&Action::InsertBlankPage));
     }
 
     #[test]

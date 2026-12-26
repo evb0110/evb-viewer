@@ -2264,6 +2264,7 @@ export default {
         rotateCcw: 'Повернуть против часовой стрелки',
         insertBefore: 'Вставить страницы перед',
         insertAfter: 'Вставить страницы после',
+        insertBlankPage: 'Вставить пустую страницу',
         setOpeningPage: 'Сделать начальной страницей',
         resetOpeningPage: 'Сбросить начальную страницу',
         selectAll: 'Выделить все',
@@ -2289,6 +2290,24 @@ export default {
         canceled: 'Операция со страницами отменена. Документ не изменён.',
         elapsed: 'прошло {time}',
         exportPages: 'Экспортировать страницы',
+        deletedDone: plural({
+            one: 'Удалена {count} страница',
+            few: 'Удалены {count} страницы',
+            many: 'Удалено {count} страниц',
+            other: 'Удалено страниц: {count}',
+        }),
+        movedDone: plural({
+            one: 'Перемещена {count} страница',
+            few: 'Перемещены {count} страницы',
+            many: 'Перемещено {count} страниц',
+            other: 'Перемещено страниц: {count}',
+        }),
+        rotatedDone: plural({
+            one: 'Повёрнута {count} страница',
+            few: 'Повёрнуты {count} страницы',
+            many: 'Повёрнуто {count} страниц',
+            other: 'Повёрнуто страниц: {count}',
+        }),
     },
     activity: {
         regionLabel: 'Выполняемые задачи',
@@ -3057,6 +3076,9 @@ export default {
         scopeSelected: 'Выбранные страницы ({count})',
         apply: 'Обрезать',
         removeCrop: 'Убрать обрезку',
+        mirrorMargins: 'Зеркалить левое и правое поля на чётных и нечётных страницах',
+        previewEven: 'Чётные',
+        previewOdd: 'Нечётные',
     },
     equalizeSizes: {
         dialogTitle: 'Привести страницы к одному размеру',

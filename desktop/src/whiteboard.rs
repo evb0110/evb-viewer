@@ -22,10 +22,29 @@ pub const A4_PORTRAIT_HEIGHT: u32 = 842;
 
 const MAX_NAME_ATTEMPTS: usize = 100;
 
-/// Builds a valid PDF 1.7 document of `page_count` blank A4 portrait pages
-/// with exact byte-accurate cross-reference offsets (`buildBlankPdf`).
-pub fn build_blank_pdf(page_count: usize) -> Vec<u8> {
+fn format_pdf_number(value: f64) -> String {
+    let rounded = (value * 100.0).round() / 100.0;
+    if (rounded - rounded.round()).abs() < 1e-6 {
+        format!("{}", rounded.round() as i64)
+    } else {
+        let text = format!("{rounded:.2}");
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    }
+}
+
+/// Builds a valid PDF 1.7 document of `page_count` blank pages with the given
+/// MediaBox dimensions in PDF points (falling back to A4 portrait if invalid)
+/// and exact byte-accurate cross-reference offsets.
+pub fn build_blank_pdf_with_size(page_count: usize, width: f64, height: f64) -> Vec<u8> {
     assert!(page_count >= 1, "A blank PDF needs at least one page");
+    let (width, height) =
+        if width.is_finite() && width >= 1.0 && height.is_finite() && height >= 1.0 {
+            (width, height)
+        } else {
+            (f64::from(A4_PORTRAIT_WIDTH), f64::from(A4_PORTRAIT_HEIGHT))
+        };
+    let width = format_pdf_number(width);
+    let height = format_pdf_number(height);
     let page_ids: Vec<usize> = (0..page_count).map(|i| i + 3).collect();
     let kids = page_ids
         .iter()
@@ -39,7 +58,7 @@ pub fn build_blank_pdf(page_count: usize) -> Vec<u8> {
     ));
     for _ in 0..page_count {
         objects.push(format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {A4_PORTRAIT_WIDTH} {A4_PORTRAIT_HEIGHT}] /Resources << >> >>"
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Resources << >> >>"
         ));
     }
     let mut out: Vec<u8> = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".to_vec();
@@ -63,6 +82,16 @@ pub fn build_blank_pdf(page_count: usize) -> Vec<u8> {
         .as_bytes(),
     );
     out
+}
+
+/// Builds a valid PDF 1.7 document of `page_count` blank A4 portrait pages
+/// with exact byte-accurate cross-reference offsets (`buildBlankPdf`).
+pub fn build_blank_pdf(page_count: usize) -> Vec<u8> {
+    build_blank_pdf_with_size(
+        page_count,
+        f64::from(A4_PORTRAIT_WIDTH),
+        f64::from(A4_PORTRAIT_HEIGHT),
+    )
 }
 
 /// Converts days since 1970-01-01 to `(year, month, day)` (Howard Hinnant's algorithm).
@@ -299,6 +328,34 @@ mod tests {
                 "offset {offset} did not point at {expected:?}"
             );
         }
+    }
+
+    #[test]
+    fn blank_pdf_with_size_uses_custom_dimensions_and_falls_back_to_a4() {
+        let letter = build_blank_pdf_with_size(1, 612.0, 792.0);
+        let text = String::from_utf8_lossy(&letter);
+        assert!(text.contains("/MediaBox [0 0 612 792]"));
+        let xref_offset: usize = text
+            .lines()
+            .skip_while(|line| *line != "startxref")
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(letter[xref_offset..].starts_with(b"xref\n0 4\n"));
+
+        let fractional = build_blank_pdf_with_size(1, 792.5, 612.25);
+        assert!(String::from_utf8_lossy(&fractional).contains("/MediaBox [0 0 792.5 612.25]"));
+
+        assert_eq!(build_blank_pdf_with_size(1, 0.0, 792.0), build_blank_pdf(1));
+        assert_eq!(
+            build_blank_pdf_with_size(1, 0.001, 792.0),
+            build_blank_pdf(1)
+        );
+        assert_eq!(
+            build_blank_pdf_with_size(1, f64::NAN, 792.0),
+            build_blank_pdf(1)
+        );
     }
 
     #[test]

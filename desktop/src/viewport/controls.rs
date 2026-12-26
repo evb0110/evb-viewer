@@ -264,6 +264,8 @@ pub(super) struct Controls {
     task_manager_page: Option<task_manager_page::TaskManagerPage>,
     /// Completion toast state for D49 Make Pages the Same Size.
     equalize_notice: Option<equalize::EqualizeNotice>,
+    /// Completion toast with Undo after pages are deleted, moved, or rotated.
+    pub(super) page_op_notice: Option<super::pages::PageOpNotice>,
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
     recent_scroll: gpui::ScrollHandle,
@@ -321,6 +323,7 @@ impl Controls {
             combine_page: None,
             task_manager_page: None,
             equalize_notice: None,
+            page_op_notice: None,
             recent_search: None,
             recent_scroll: gpui::ScrollHandle::new(),
             start_page_shown: false,
@@ -2768,6 +2771,10 @@ impl Viewer {
             AddWhiteboardPage => {
                 window.focus(&self.focus, cx);
                 self.add_whiteboard_page(cx);
+            }
+            InsertBlankPage => {
+                window.focus(&self.focus, cx);
+                self.insert_blank_page(pages, cx);
             }
             InsertPagesBefore => {
                 let targets = pages.unwrap_or_else(|| self.page_targets());

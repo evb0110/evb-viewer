@@ -762,7 +762,14 @@ impl Viewer {
                 };
                 self.agent_page_op(crop, payload, window, cx, move |viewer, receipt, cx| {
                     let shown = viewer.shown_generation();
-                    viewer.crop_pages(zero_based, margins, shown, Some(receipt), cx);
+                    viewer.crop_pages(
+                        zero_based,
+                        margins,
+                        crate::pilot_edit::CropMirror::Uniform,
+                        shown,
+                        Some(receipt),
+                        cx,
+                    );
                 })
             }
             "page_ops.convert_to_pdf" => {
