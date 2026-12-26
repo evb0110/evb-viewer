@@ -3099,8 +3099,9 @@ fn a_save_without_a_lock_offers_a_copy_and_retry_repeats_what_failed(
             .unwrap();
         drop(directory);
         let directory = DocumentDirectory::open(&store, case).unwrap();
-        let (edits, notes) =
+        let (mut edits, notes) =
             PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
+        edits.import(vec![], "").unwrap();
         let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
         let (host, cx) = cx.add_window_view(|window, cx| {
             let shared = document::recovered(source.clone(), edits, notes, cx);
