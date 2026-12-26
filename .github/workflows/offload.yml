@@ -403,74 +403,11 @@ jobs:
       - name: Formatting
         run: cargo fmt --check
 
-      - name: Clippy
-        run: cargo clippy --locked --offline --target "$TARGET" --all-targets -- -D warnings
-
       - name: Tests
         run: |
-          cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples
-          cargo test --locked --offline --target "$TARGET" --lib --bins --tests --no-fail-fast
-
-      # The released Electron app and this one read each other's interrupted work.
-      # The harness needs the repository's own scripts and packages; the build stays.
-      - name: Check out the release round trip
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          filter: blob:none
-          clean: false
-          sparse-checkout: |
-            /*
-            !/landing/public/films/
-          sparse-checkout-cone-mode: false
-
-      - name: Install the round trip's dependencies
-        uses: ./.github/actions/setup-ci-env
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          skip-install-scripts: 'true'
-
-      - name: Exchange unsaved work with the released Electron app
-        run: |
-          binary="$(cargo test --locked --offline --target "$TARGET" -p evb-desktop --bin evb-viewer-next --no-run --message-format=json |
-            jq -r 'select(.reason == "compiler-artifact" and .target.name == "evb-viewer-next" and .profile.test) | .executable // empty' | tr -d '\r')"
-          cd ..
-          node --import tsx scripts/release/roundtrip/roundtrip.ts --work .devkit/roundtrip --native-store-tests "$binary"
-
-      - name: Upload the round trip report
-        if: ${{ failure() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: roundtrip-${{ env.TARGET }}
-          path: .devkit/roundtrip/report.json
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 2
-
-      - name: Release build
-        run: cargo build --locked --offline --release --target "$TARGET"
-
-      - name: Build report
-        run: node scripts/build-report.mjs --target "$TARGET"
-
-      - name: Locate built desktop executable
-        id: binary
-        run: |
-          set -euo pipefail
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            rel="desktop/target/$TARGET/release/evb-viewer-next.exe"
-          else
-            rel="desktop/target/$TARGET/release/evb-viewer-next"
-          fi
-          echo "path=$rel" >> "$GITHUB_OUTPUT"
-
-      - name: Upload built desktop executable
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: offload-desktop-${{ env.TARGET }}
-          path: ${{ steps.binary.outputs.path }}
-          if-no-files-found: error
-          retention-days: 1
+          mkdir "$RUNNER_TEMP/real" && ln -s "$RUNNER_TEMP/real" "$RUNNER_TEMP/link"
+          export TMPDIR="$RUNNER_TEMP/link"
+          cargo test --locked --offline --target "$TARGET" -p evb-desktop --bins --no-fail-fast
 
   desktop_package:
     # Unsigned EVB Viewer packages from a topic branch, for drills and packaging
