@@ -1486,15 +1486,10 @@ fn page_raster_inventory_read<'d>(
     read_stream: impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<Cow<'d, Stream>>,
     stream_length_of: impl Fn(Option<ObjectId>, &Stream) -> Option<u64>,
 ) -> Result<RasterInventory> {
-    let (direct_resources, resource_ids) = document
-        .get_page_resources(page_id)
+    let resources = crate::collect_page_resources(document, page_id)
         .map_err(|error| reclassify_domain_error(error.into(), NativeErrorCode::CorruptXref))?;
     // Inherited resources are the fallback; nearer page resources override them.
-    let inherited = resource_ids
-        .into_iter()
-        .rev()
-        .filter_map(|id| document.get_dictionary(id).ok());
-    let scope = resource_scope(document, inherited.chain(direct_resources));
+    let scope = resource_scope(document, resources.into_iter().rev());
     let mut walk = InventoryWalk {
         document,
         optional_content: OptionalContent::read(document),
@@ -2615,14 +2610,9 @@ fn scan_paint_program_read<'d>(
     if catalog_has_non_device_output_intent(document) {
         return Ok(Err("document has output intents"));
     }
-    let (direct_resources, resource_ids) = document
-        .get_page_resources(page_id)
+    let mut resources = crate::collect_page_resources(document, page_id)
         .map_err(|error| reclassify_domain_error(error.into(), NativeErrorCode::CorruptXref))?;
-    let inherited = resource_ids
-        .into_iter()
-        .rev()
-        .filter_map(|id| document.get_dictionary(id).ok());
-    let resources: Vec<&Dictionary> = inherited.chain(direct_resources).collect();
+    resources.reverse();
     let scope = resource_scope(document, resources.iter().copied());
     let states = ext_g_states(document, &resources);
     let content_bytes = crate::page_content_read_with_limit(
@@ -6113,6 +6103,108 @@ mod tests {
     }
 
     #[test]
+    fn lossless_scan_keeps_the_original_view_unless_the_crop_changed() {
+        use crate::pdf_source::SourcePdfPageOpsExt as _;
+
+        let input = include_bytes!("../tests/fixtures/scan-raster-written-real/input.pdf");
+        let scan = ScanSource::open(input).unwrap();
+        let outline = scan.outline().unwrap();
+        let height = outline[0]["heightPoints"].as_f64().unwrap();
+        let plan = serde_json::json!({"pages": [{
+            "sourcePageIndex": 0, "rotationQuarterTurns": 0, "wholePage": true,
+            "outputs": [{"cropRect": {"x": 0, "y": 0, "width": 576, "height": height}}],
+        }]});
+        let saved_view = |bytes: &[u8]| {
+            let pdf = crate::SourcePdf::open_plaintext(bytes, bytes.len() as u64).unwrap();
+            let page = pdf.document.get_pages()[&1];
+            let view = resolve_page_view(&pdf, page).unwrap();
+            (
+                [view.x1, view.y1, view.x2, view.y2],
+                crate::resolve_page_rotation(&pdf, page).unwrap(),
+            )
+        };
+        let split = |request: &serde_json::Value| {
+            let (saved, _) = scan.split(&serde_json::to_vec(request).unwrap()).unwrap();
+            saved_view(&saved)
+        };
+
+        // The inspection stores f32 boxes. At 150 dpi, rounding this page's
+        // height to that value moves five rows of pixels in Poppler.
+        let exact = [0., 0., 576., 418.08];
+        let inspected = [0., 0., 576., height];
+        assert_ne!(exact, inspected);
+        assert_eq!(split(&plan), (exact, 0));
+        let mut rotated = plan.clone();
+        rotated["pages"][0]["rotationQuarterTurns"] = 1.into();
+        assert_eq!(split(&rotated), (exact, 90));
+        let mut cropped = plan.clone();
+        cropped["pages"][0]["outputs"][0]["cropRect"]["height"] = 418.into();
+        assert_eq!(split(&cropped), ([0., 0., 576., 418.], 0));
+        let mut shifted = plan.clone();
+        shifted["pages"][0]["outputs"][0]["cropRect"]["x"] = 1.into();
+        assert_eq!(split(&shifted), ([1., 0., 577., height], 0));
+
+        // A single automatic offcut can lack a deliberate kept region.
+        let mut offcut = plan.clone();
+        offcut["pages"][0]["wholePage"] = false.into();
+        assert_eq!(split(&offcut), (inspected, 0));
+        let mut clipped = plan.clone();
+        clipped["pages"][0]["outputs"][0]["sourceClipRect"] =
+            serde_json::json!({"x":0,"y":0,"width":500,"height":400});
+        assert_eq!(split(&clipped), (inspected, 0));
+        let mut moved = plan.clone();
+        moved["pages"][0]["outputs"][0]["contentTransform"] =
+            serde_json::json!({"scale":1,"translateX":1,"translateY":0});
+        assert_eq!(split(&moved), (inspected, 0));
+
+        // Direct split always treats the stated coordinates as explicit.
+        let bytes = serde_json::to_vec(&plan).unwrap();
+        let direct = crate::split_pages::split_pages_bytes(input, &bytes).unwrap();
+        assert_eq!(saved_view(&direct.data), (inspected, 0));
+
+        // Exercise the large-file writer with a small append base.
+        let mut source =
+            crate::SourcePdf::open_append_base(input.as_slice(), input.len() as u64).unwrap();
+        let mut append = source.take_append_base().unwrap();
+        let mut request = crate::split_pages::parse_split_pages(&bytes).unwrap();
+        request.from_scan_inspection = true;
+        crate::split_pages::split_pages_incremental(&mut append, Some(&source), &request).unwrap();
+        let mut revised = input.to_vec();
+        revised.extend(crate::build_incremental_revision(&mut append).unwrap());
+        assert_eq!(saved_view(&revised), (exact, 0));
+    }
+
+    #[test]
+    fn scan_restores_all_four_inherited_fractional_edges() {
+        let (mut doc, page) = create_test_document();
+        let parent = doc
+            .get_dictionary(page)
+            .unwrap()
+            .get(b"Parent")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let edges = [12.34, 23.45, 588.34, 441.53];
+        doc.get_dictionary_mut(parent).unwrap().set(
+            "MediaBox",
+            Object::Array(edges.map(|x| Object::Real(x as f32)).to_vec()),
+        );
+        let mut input = Vec::new();
+        doc.save_to(&mut input).unwrap();
+        let scan = ScanSource::open(&input).unwrap();
+        let [x, y, right, top] = edges.map(|x| f64::from(x as f32));
+        let plan = serde_json::json!({"pages":[{
+            "sourcePageIndex":0, "rotationQuarterTurns":0, "wholePage":true,
+            "outputs":[{"cropRect":{"x":x,"y":y,"width":right-x,"height":top-y}}]
+        }]});
+        let (saved, _) = scan.split(&serde_json::to_vec(&plan).unwrap()).unwrap();
+        let pdf = crate::SourcePdf::open_plaintext(saved.as_slice(), saved.len() as u64).unwrap();
+        let page = pdf.document.get_pages()[&1];
+        let view = resolve_page_view(&pdf, page).unwrap();
+        assert_eq!([view.x1, view.y1, view.x2, view.y2], edges);
+    }
+
+    #[test]
     fn places_an_image_by_the_reals_its_producer_wrote() {
         // A 576 x 418.08 pt page scales its 8 x 6 image to 1201 x 872 at
         // 150 DPI only when 418.08 is read as the double Poppler parses; its
@@ -6665,6 +6757,13 @@ mod tests {
             render_scan_cleanup_raster(&with_intent, scan_request_72()),
             Ok(ScanRaster::Unsupported("document has output intents"))
         ));
+        // A page cut out of the file has lost the intent, so the file answers.
+        let allowed = |document: &Document| {
+            let mut bytes = Vec::new();
+            document.clone().save_to(&mut bytes).unwrap();
+            ScanSource::open(&bytes).unwrap().allows_native_samples()
+        };
+        assert!(!allowed(&with_intent));
 
         // Empty /OutputIntents [] still renders exact.
         let mut empty_intent = with_intent;
@@ -6673,6 +6772,7 @@ mod tests {
         empty_intent
             .objects
             .insert(catalog_id, Object::Dictionary(catalog));
+        assert!(allowed(&empty_intent));
         assert!(matches!(
             render_scan_cleanup_raster(&empty_intent, scan_request_72()),
             Ok(ScanRaster::Raster {
@@ -9741,11 +9841,40 @@ impl ByteSource for ScanInput<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ScratchSource<'a> {
+    host: &'a dyn evb_native_support::job::Host,
+    name: &'a str,
+}
+impl ByteSource for ScratchSource<'_> {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+        self.host.read_scratch_at(self.name, offset, buffer)
+    }
+    fn copy_range(
+        &self,
+        mut offset: u64,
+        mut len: u64,
+        output: &mut impl Write,
+    ) -> std::io::Result<()> {
+        let mut chunk = vec![0; len.min(1 << 20) as usize];
+        while len > 0 {
+            let size = len.min(chunk.len() as u64) as usize;
+            self.read_at(offset, &mut chunk[..size])?;
+            output.write_all(&chunk[..size])?;
+            offset += size as u64;
+            len -= size as u64;
+        }
+        Ok(())
+    }
+}
+
 /// A scan job owns one range-backed index across inspection, analysis and export.
 pub struct ScanSource<'a> {
     data: ScanInput<'a>,
     len: u64,
     session: ScanCleanupSourceSession<ScanInput<'a>>,
+    /// Kept between slices, so that a page does not read the whole index again.
+    slices: Option<evb_pdf_reader::pdf_source::ViewerSourceSession<ScanInput<'a>>>,
 }
 impl<'a> ScanSource<'a> {
     pub fn open(data: &'a [u8]) -> Result<Self> {
@@ -9759,6 +9888,7 @@ impl<'a> ScanSource<'a> {
             data,
             len,
             session: ScanCleanupSourceSession::open(data, len)?,
+            slices: None,
         })
     }
     pub fn page_count(&self) -> u32 {
@@ -9789,12 +9919,33 @@ impl<'a> ScanSource<'a> {
             })
             .collect()
     }
-    pub fn slice(&self, page: u32, max: usize) -> Result<Vec<u8>> {
-        evb_pdf_reader::pdf_source::viewer::slice::read_viewer_page_slice(
-            self.data, self.len, page, max,
-        )
+    /// Whether `raster` can answer at all: a catalog output intent rules out every page.
+    /// A page cut out of the file no longer carries the intent, so ask the file.
+    pub fn allows_native_samples(&self) -> bool {
+        !catalog_has_non_device_output_intent(&self.session.source().document)
     }
-    pub fn slice_view(&self, page: u32, media: bool, max: usize) -> Result<Vec<u8>> {
+    pub fn slice(&mut self, page: u32, max: usize) -> Result<Vec<u8>> {
+        use evb_pdf_reader::pdf_source::{
+            viewer::{appearances::ReaderSliceOptions, slice::read_selected_page_slice},
+            ViewerSourceSession,
+        };
+        let session = match &mut self.slices {
+            Some(session) => session,
+            slot => slot.insert(ViewerSourceSession::persistent(self.data, self.len)?),
+        };
+        let slice = read_selected_page_slice(
+            &session.source,
+            session.len,
+            &mut session.indexes,
+            page,
+            max,
+            0,
+            &ReaderSliceOptions::default(),
+        );
+        session.finish_request();
+        slice
+    }
+    pub fn slice_view(&mut self, page: u32, media: bool, max: usize) -> Result<Vec<u8>> {
         let mut bytes = self.slice(page, max)?;
         if media {
             let mut revision = Vec::new();
@@ -9867,10 +10018,12 @@ impl<'a> ScanSource<'a> {
     pub fn split(&self, plan: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
         let mut full = vec![];
         let mut append = vec![];
+        let mut instructions = crate::split_pages::parse_split_pages(plan)?;
+        instructions.from_scan_inspection = true;
         let (_, report) = crate::split_pages::split_pages_to_sink(
             self.data,
             self.len,
-            plan,
+            &instructions,
             &mut full,
             |revision| {
                 self.data.copy_range(0, self.len, &mut append)?;
@@ -9914,5 +10067,236 @@ impl<'a> ScanSource<'a> {
         )?;
         crate::edit_page_structure(crate::PageStructureEdit::Merge, &sources)?
             .write(&sources, Vec::new())
+    }
+    /// Counts pages of a scratch PDF without reading its streams into RAM.
+    pub fn scratch_page_count(host: &dyn evb_native_support::job::Host, name: &str) -> Result<u32> {
+        let len = host.scratch_len(name)?.ok_or_else(|| {
+            domain_error(NativeErrorCode::Io, format!("Missing scratch file {name}"))
+        })?;
+        let pdf = crate::SourcePdf::open_plaintext(ScratchSource { host, name }, len)?;
+        Ok(crate::page_tree_ops::page_count(&pdf.document))
+    }
+    /// Streams `split-pages` directly into scratch file `output_name`.
+    pub fn split_to_scratch(
+        &self,
+        host: &dyn evb_native_support::job::Host,
+        plan: &[u8],
+        output_name: &str,
+    ) -> Result<Vec<u8>> {
+        let full_name = format!("{output_name}.split-full");
+        let append_name = format!("{output_name}.split-append");
+        let mut used_append = false;
+        let mut instructions = crate::split_pages::parse_split_pages(plan)?;
+        instructions.from_scan_inspection = true;
+        let result = (|| -> Result<Vec<u8>> {
+            let mut full_sink =
+                std::io::BufWriter::with_capacity(1 << 20, host.create(&full_name)?);
+            let (_, report) = crate::split_pages::split_pages_to_sink(
+                self.data,
+                self.len,
+                &instructions,
+                &mut full_sink,
+                |revision| {
+                    let mut append_sink =
+                        std::io::BufWriter::with_capacity(1 << 20, host.create(&append_name)?);
+                    self.data.copy_range(0, self.len, &mut append_sink)?;
+                    append_sink.write_all(revision)?;
+                    append_sink.flush()?;
+                    used_append = true;
+                    Ok(revision.to_vec())
+                },
+            )?;
+            full_sink.flush()?;
+            Ok(report)
+        })();
+        match result {
+            Ok(report) => {
+                if used_append {
+                    let _ = host.remove(&full_name);
+                    host.rename(&append_name, output_name)?;
+                } else {
+                    let _ = host.remove(&append_name);
+                    host.rename(&full_name, output_name)?;
+                }
+                Ok(report)
+            }
+            Err(error) => {
+                let _ = host.remove(&full_name);
+                let _ = host.remove(&append_name);
+                Err(error)
+            }
+        }
+    }
+    /// Streams `merge_sources` across scratch files directly into `output_name`.
+    pub fn join_scratch(
+        host: &dyn evb_native_support::job::Host,
+        names: &[String],
+        output_name: &str,
+    ) -> Result<u32> {
+        let mut inputs = Vec::with_capacity(names.len());
+        for name in names {
+            let len = host.scratch_len(name)?.ok_or_else(|| {
+                domain_error(NativeErrorCode::Io, format!("Missing scratch file {name}"))
+            })?;
+            inputs.push((ScratchSource { host, name }, len));
+        }
+        let result = (|| -> Result<u32> {
+            let mut output = host.create(output_name)?;
+            let merged = crate::merge_sources(&inputs, &mut output)?;
+            output.flush()?;
+            Ok(merged.page_count)
+        })();
+        if result.is_err() {
+            let _ = host.remove(output_name);
+        }
+        result
+    }
+    /// Streams `overlay-text` from scratch `target_name` into `output_name`
+    /// without loading whole-book image streams into RAM.
+    pub fn overlay_scratch(
+        &self,
+        host: &dyn evb_native_support::job::Host,
+        target_name: &str,
+        plan: &[u8],
+        output_name: &str,
+    ) -> Result<Vec<u8>> {
+        let target_len = host.scratch_len(target_name)?.ok_or_else(|| {
+            domain_error(
+                NativeErrorCode::Io,
+                format!("Missing scratch file {target_name}"),
+            )
+        })?;
+        let target = ScratchSource {
+            host,
+            name: target_name,
+        };
+        let base_name = format!("{output_name}.overlay-base");
+        let streamed = crate::overlay_sources::overlay_text_streaming(
+            || target,
+            target_len,
+            || self.data,
+            self.len,
+            plan,
+            || {
+                let writer = host.create(&base_name)?;
+                Ok(std::io::BufWriter::with_capacity(1 << 20, writer))
+            },
+            || {
+                let len = host.scratch_len(&base_name)?.ok_or_else(|| {
+                    domain_error(NativeErrorCode::Io, "Missing overlay base scratch file")
+                })?;
+                Ok((
+                    ScratchSource {
+                        host,
+                        name: &base_name,
+                    },
+                    len,
+                ))
+            },
+            |revision| match revision {
+                None => {
+                    host.rename(&base_name, output_name)?;
+                    Ok(())
+                }
+                Some(revision) => {
+                    let base_len = host.scratch_len(&base_name)?.ok_or_else(|| {
+                        domain_error(NativeErrorCode::Io, "Missing overlay base scratch file")
+                    })?;
+                    let base = ScratchSource {
+                        host,
+                        name: &base_name,
+                    };
+                    let write_result = (|| -> Result<()> {
+                        let mut out =
+                            std::io::BufWriter::with_capacity(1 << 20, host.create(output_name)?);
+                        base.copy_range(0, base_len, &mut out)?;
+                        out.write_all(revision)?;
+                        out.flush()?;
+                        Ok(())
+                    })();
+                    if write_result.is_err() {
+                        let _ = host.remove(output_name);
+                    }
+                    write_result?;
+                    let _ = host.remove(&base_name);
+                    Ok(())
+                }
+            },
+        );
+        match streamed {
+            Ok(Some((_, report))) => Ok(report),
+            Err(error) => {
+                let _ = host.remove(&base_name);
+                Err(error)
+            }
+            Ok(None) => {
+                let _ = host.remove(&base_name);
+                let fallback = (|| -> Result<Vec<u8>> {
+                    let mut staged: Option<(Box<dyn Write + '_>, u64)> = None;
+                    let mut unused_sink = std::io::sink();
+                    let (_, report) = crate::overlay_sources::overlay_text_to_sink_with_limit(
+                        || target,
+                        target_len,
+                        || self.data,
+                        self.len,
+                        || target,
+                        plan,
+                        &mut unused_sink,
+                        |at, revision| {
+                            let (writer, written) = match &mut staged {
+                                Some(pair) => pair,
+                                slot => {
+                                    let mut out = host.create(output_name)?;
+                                    target.copy_range(0, target_len, &mut out)?;
+                                    slot.insert((out, target_len))
+                                }
+                            };
+                            if *written != at {
+                                return Err("Scan overlay append offset mismatch".into());
+                            }
+                            writer.write_all(revision)?;
+                            writer.flush()?;
+                            *written = written
+                                .checked_add(revision.len() as u64)
+                                .ok_or("Scan overlay output size overflow")?;
+                            Ok(revision.to_vec())
+                        },
+                        0,
+                    )?;
+                    if let Some((mut writer, _)) = staged {
+                        writer.flush()?;
+                    }
+                    Ok(report)
+                })();
+                if fallback.is_err() {
+                    let _ = host.remove(output_name);
+                }
+                fallback
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod scan_source_tests {
+    use super::ScanSource;
+
+    #[test]
+    fn slices_of_one_source_equal_slices_of_a_source_opened_for_each_page() {
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/electron/document-ops-cleanup-two.pdf"
+        ))
+        .unwrap();
+        let mut kept = ScanSource::open(&bytes).unwrap();
+        for page in [2, 1, 2] {
+            let fresh = ScanSource::open(&bytes)
+                .unwrap()
+                .slice(page, 1 << 26)
+                .unwrap();
+            assert!(kept.slice(page, 1 << 26).unwrap() == fresh, "page {page}");
+        }
+        assert!(kept.slice(3, 1 << 26).is_err());
+        assert!(kept.slice(1, 1 << 26).is_ok());
     }
 }

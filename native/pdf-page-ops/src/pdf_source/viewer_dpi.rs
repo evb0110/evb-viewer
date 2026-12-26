@@ -8,7 +8,7 @@
 
 use super::{PageRead, ViewerSourceSession};
 use crate::page_sizes::FULL_PAGE_EDGE_FRACTION;
-use crate::pdf_source::ByteSource;
+use crate::pdf_source::{open_append_base_index, ByteSource, Reader, XrefIndex};
 use crate::scan_cleanup_pdf::{
     inspect_page_for_source_dpi, placement_bounds, SourceDpiPageInspection, SourceDpiRasterUse,
 };
@@ -16,6 +16,7 @@ use crate::types::Result;
 use crate::PdfRect;
 use evb_native_support::{NativeError, NativeErrorCode};
 use serde_json::{json, Value};
+use std::cell::OnceCell;
 
 const MAX_SAFE_JS_INTEGER: f64 = 9_007_199_254_740_991.0;
 
@@ -141,12 +142,49 @@ pub(super) fn source_dpi<S: ByteSource>(
     }))
 }
 
-/// Physical DPI of the dominant scan, when measurable.
-pub fn page_source_dpi<S: ByteSource>(
+/// Share of the page that images must cover for their resolution to stand for
+/// the page's. Below it, most of the page is something else.
+const MIN_SCAN_PAGE_SHARE: f64 = 0.5;
+
+/// Physical DPI of the images that make up most of the page, and that of a
+/// smaller picture beside other content, when measurable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageImageDpi {
+    Scan(u64),
+    Picture(u64),
+}
+
+/// How finely the page's images were sampled. `view` is the visible page box.
+pub fn page_image_dpi<S: ByteSource>(
     session: &mut ViewerSourceSession<S>,
     page_number: u32,
-) -> Result<Option<u64>> {
-    Ok(inspect_dpi(session, page_number)?.flatten())
+    view: [f64; 4],
+) -> Result<Option<PageImageDpi>> {
+    let Some(inspected) = inspect_rasters(session, page_number)? else {
+        return Ok(None);
+    };
+    let Some(dpi) = resolve_page_source_dpi(&inspected.raster_uses, inspected.user_unit) else {
+        return Ok(None);
+    };
+    let [x1, y1, x2, y2] = view;
+    // The sum is an upper bound, so a page is called a scan when in doubt.
+    let covered: f64 = inspected
+        .raster_uses
+        .iter()
+        .filter(|row| matches!(row.kind, "image" | "stencil"))
+        .map(|row| {
+            placement_bounds(row.placement).map_or(f64::INFINITY, |b| {
+                (b.x2.min(x2) - b.x1.max(x1)).max(0.0) * (b.y2.min(y2) - b.y1.max(y1)).max(0.0)
+            })
+        })
+        .sum();
+    Ok(Some(
+        if covered < (x2 - x1) * (y2 - y1) * MIN_SCAN_PAGE_SHARE {
+            PageImageDpi::Picture(dpi)
+        } else {
+            PageImageDpi::Scan(dpi)
+        },
+    ))
 }
 
 fn inspect_dpi<S: ByteSource>(
@@ -277,20 +315,68 @@ pub fn page_export_dpi<S: ByteSource>(
         .map(|inspected| export_dpi_evidence(&inspected, view)))
 }
 
-/// Existing clipped image coverage, for an ambiguous external-image page only.
-/// Incomplete inspection conservatively keeps the old export choice.
-pub fn export_page_is_mixed<S: ByteSource>(source: S, len: u64, page: u32) -> Result<bool> {
-    let bytes =
-        crate::ocr_layer::visibility::ocr_text_visibility_from_source(source, len, &[page], false)?;
-    let report: crate::ocr_layer::visibility::OcrTextVisibilityReport =
-        serde_json::from_slice(&bytes)?;
-    Ok(report.pages.first().is_some_and(|p| {
-        p.page_number == page
-            && p.uncertain.is_none()
-            && p.unsupported.is_none()
-            && p.image_coverage > 0.0
-            && p.image_coverage < FULL_PAGE_EDGE_FRACTION.powi(2)
+/// At most what the pictures of a page take decoded, whatever size they are drawn
+/// at: the inventory doesn't tell gray from RGB. `None` when it is incomplete.
+pub fn page_picture_bytes<S: ByteSource>(
+    session: &mut ViewerSourceSession<S>,
+    page_number: u32,
+) -> Result<Option<u64>> {
+    Ok(inspect_rasters(session, page_number)?.map(|inspected| {
+        inspected
+            .raster_uses
+            .iter()
+            .map(|image| {
+                let side = |pixels: i64| u64::try_from(pixels).unwrap_or(0);
+                let samples = side(image.width_px).saturating_mul(side(image.height_px));
+                match image.bits_per_component {
+                    1 => samples.div_ceil(8),
+                    16 => samples.saturating_mul(6),
+                    _ => samples.saturating_mul(3),
+                }
+            })
+            .fold(0, u64::saturating_add)
     }))
+}
+
+/// Existing clipped image coverage, for ambiguous external-image pages only.
+/// Every such page of a document reads the same index, opened for the first one.
+pub struct ClippedPageCoverage<'a, S> {
+    source: &'a S,
+    len: u64,
+    index: OnceCell<Option<(Reader<'a, S>, XrefIndex)>>,
+}
+
+impl<'a, S: ByteSource> ClippedPageCoverage<'a, S> {
+    pub fn new(source: &'a S, len: u64) -> Self {
+        Self {
+            source,
+            len,
+            index: OnceCell::new(),
+        }
+    }
+
+    /// Incomplete inspection conservatively keeps the old export choice.
+    pub fn is_mixed(&self, page: u32) -> Result<bool> {
+        let index = self
+            .index
+            .get_or_init(|| open_append_base_index(self.source, self.len).ok());
+        let bytes = crate::ocr_layer::visibility::ocr_text_visibility_from_index(
+            self.source,
+            self.len,
+            index.as_ref(),
+            &[page],
+            false,
+        )?;
+        let report: crate::ocr_layer::visibility::OcrTextVisibilityReport =
+            serde_json::from_slice(&bytes)?;
+        Ok(report.pages.first().is_some_and(|p| {
+            p.page_number == page
+                && p.uncertain.is_none()
+                && p.unsupported.is_none()
+                && p.image_coverage > 0.0
+                && p.image_coverage < FULL_PAGE_EDGE_FRACTION.powi(2)
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -1138,5 +1224,37 @@ mod tests {
             }
         }
         assert!(compared >= 150, "compared only {compared} pages");
+    }
+
+    #[test]
+    fn a_second_clipped_page_reads_the_index_of_the_file_no_second_time() {
+        let mut doc = Document::with_version("1.7");
+        let image = add_image_xobject(&mut doc, 365, 473, 8, false);
+        let mut bytes = build_single_page_pdf(
+            &mut doc,
+            "q 72 72 72 72 re W n 612 0 0 792 0 0 cm /Im Do Q",
+            dictionary! { "Im" => image },
+            Vec::new(),
+            None,
+        );
+        // Put the pointer to the index far away from every object.
+        let pointer = bytes
+            .windows(9)
+            .rposition(|window| window == b"startxref")
+            .unwrap();
+        let pointer = bytes[pointer..].to_vec();
+        bytes.extend(vec![b'\n'; 1 << 20]);
+        bytes.extend(pointer);
+        let len = bytes.len() as u64;
+        // Without the last byte, which every reading looks at for a line end.
+        let (tail, end) = (len - 9, len - 1);
+        let source = RecordingSource::new(&bytes);
+        let clipped = super::ClippedPageCoverage::new(&source, len);
+        assert!(clipped.is_mixed(1).unwrap());
+        assert!(source.overlaps(tail, end));
+        source.reads.borrow_mut().clear();
+        assert!(clipped.is_mixed(1).unwrap());
+        assert!(!source.reads.borrow().is_empty());
+        assert!(!source.overlaps(tail, end));
     }
 }

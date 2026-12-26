@@ -2078,11 +2078,56 @@ mod tests {
         io::{Read, Write},
         sync::{
             atomic::{AtomicUsize, Ordering},
-            Arc, Barrier, Condvar, Mutex,
+            Arc, Condvar, Mutex,
         },
         thread,
         time::{Duration, Instant},
     };
+
+    #[cfg(not(target_family = "wasm"))]
+    fn assert_budget_serializes_pair(budget: &crate::PipelineBudget, reservation: u64) {
+        use std::sync::{atomic::AtomicBool, mpsc};
+
+        let active = Arc::new(AtomicUsize::new(0));
+        let maximum = Arc::new(AtomicUsize::new(0));
+        let second_done = Arc::new(AtomicBool::new(false));
+        let (first_held_tx, first_held_rx) = mpsc::channel();
+
+        thread::scope(|scope| {
+            let active_a = Arc::clone(&active);
+            let maximum_a = Arc::clone(&maximum);
+            let second_done_a = Arc::clone(&second_done);
+            scope.spawn(move || {
+                let _guard = budget.reserve_standalone_bytes(0, reservation).unwrap();
+                let now = active_a.fetch_add(1, Ordering::SeqCst) + 1;
+                maximum_a.fetch_max(now, Ordering::SeqCst);
+                first_held_tx.send(()).unwrap();
+                assert!(
+                    budget.wait_for_blocked_byte_waiter(&second_done_a, Duration::from_secs(30)),
+                    "second reservation of {reservation} bytes should block while first is held"
+                );
+                assert_eq!(active_a.load(Ordering::SeqCst), 1);
+                active_a.fetch_sub(1, Ordering::SeqCst);
+                drop(_guard);
+            });
+
+            let active_b = Arc::clone(&active);
+            let maximum_b = Arc::clone(&maximum);
+            let second_done_b = Arc::clone(&second_done);
+            scope.spawn(move || {
+                first_held_rx.recv().unwrap();
+                let _guard = budget.reserve_standalone_bytes(1, reservation).unwrap();
+                let now = active_b.fetch_add(1, Ordering::SeqCst) + 1;
+                maximum_b.fetch_max(now, Ordering::SeqCst);
+                active_b.fetch_sub(1, Ordering::SeqCst);
+                drop(_guard);
+                second_done_b.store(true, Ordering::Release);
+            });
+        });
+
+        assert!(second_done.load(Ordering::Acquire));
+        assert_eq!(maximum.load(Ordering::SeqCst), 1);
+    }
 
     #[cfg(not(target_family = "wasm"))]
     #[test]
@@ -2138,27 +2183,7 @@ mod tests {
 
         // Two 1_536-byte decodes exceed 2_048 bytes combined, so at most one runs at a time.
         let capped_budget = crate::PipelineBudget::new(8, 2_048);
-        let active = Arc::new(AtomicUsize::new(0));
-        let maximum = Arc::new(AtomicUsize::new(0));
-        let start = Arc::new(Barrier::new(2));
-        thread::scope(|scope| {
-            for seq in 0..2 {
-                let capped_budget = &capped_budget;
-                let active = Arc::clone(&active);
-                let maximum = Arc::clone(&maximum);
-                let start = Arc::clone(&start);
-                scope.spawn(move || {
-                    start.wait();
-                    let _guard = capped_budget.reserve_standalone_bytes(seq, 1_536).unwrap();
-                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
-                    maximum.fetch_max(now, Ordering::SeqCst);
-                    thread::sleep(Duration::from_millis(10));
-                    active.fetch_sub(1, Ordering::SeqCst);
-                    drop(_guard);
-                });
-            }
-        });
-        assert_eq!(maximum.load(Ordering::SeqCst), 1);
+        assert_budget_serializes_pair(&capped_budget, 1_536);
     }
 
     #[test]
@@ -3208,26 +3233,7 @@ mod tests {
                 reservation * 2
             );
             let budget = crate::PipelineBudget::new(4, tight_cap);
-            let active = Arc::new(AtomicUsize::new(0));
-            let max_active = Arc::new(AtomicUsize::new(0));
-            let start = Arc::new(Barrier::new(2));
-            thread::scope(|scope| {
-                for seq in 0..2 {
-                    let budget = &budget;
-                    let active = Arc::clone(&active);
-                    let max_active = Arc::clone(&max_active);
-                    let start = Arc::clone(&start);
-                    scope.spawn(move || {
-                        start.wait();
-                        let _guard = budget.reserve_standalone_bytes(seq, reservation).unwrap();
-                        let now = active.fetch_add(1, Ordering::SeqCst) + 1;
-                        max_active.fetch_max(now, Ordering::SeqCst);
-                        thread::sleep(Duration::from_millis(10));
-                        active.fetch_sub(1, Ordering::SeqCst);
-                    });
-                }
-            });
-            assert_eq!(max_active.load(Ordering::SeqCst), 1);
+            assert_budget_serializes_pair(&budget, reservation);
         }
     }
 

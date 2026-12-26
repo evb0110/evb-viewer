@@ -16,7 +16,7 @@ import {
     androidSafPublication,
     installAndroidDocuments,
 } from '@app/platform/android/androidExternalDocuments';
-import { sendDocument, blobChunks } from '@app/platform/android/androidDocumentTransport';
+import { sendDocument, sendDownloadsDocument, blobChunks } from '@app/platform/android/androidDocumentTransport';
 import { getExternalDocuments } from '@app/platform/browser/externalDocuments';
 import { BrowserDocumentStore, browserDocumentStore } from '@app/platform/browser/browserDocumentRepository';
 import { createBrowserDocumentRef } from '@app/platform/browser/browserDocumentRefs';
@@ -24,7 +24,7 @@ import type { TDocumentRef } from '@contracts/documentRef';
 import { createMemoryStorePort } from '@app/platform/browser/browserStorePort';
 import { downloadDestination, handleDestination } from '@app/platform/browser/browserPublication';
 import { pickSaveTarget } from '@app/platform/browser-api/browserFilePickerAdapter';
-import { onDocumentNotice, onPdfSaved, type ISavedPdf, type TDocumentNotice } from '@app/utils/managedDocuments';
+import { getManagedDocuments, onDocumentNotice, onPdfSaved, type ISavedPdf, type TDocumentNotice } from '@app/utils/managedDocuments';
 
 const shell = vi.hoisted(() => ({
     onEngineJob: vi.fn<(listener: (event: { route: string }) => void) => Promise<{ remove: ReturnType<typeof vi.fn> }>>(async () => ({
@@ -714,5 +714,196 @@ describe('Android document handoffs that cannot finish', () => {
         await expect(getExternalDocuments()!.exportPdf!('book copy.pdf', new Blob(['%PDF']), undefined, source)).rejects.toThrow();
         expect(JSON.parse(pendingDuringPicker!)).toEqual({ name: 'book copy.pdf', source });
         expect(localStorage.getItem('evb-viewer:android:pending-save-as')).toBeNull();
+    });
+
+    it('keeps the first picker source when a second Save As races it', async () => {
+        installAndroidDocuments();
+        channel(() => undefined);
+        const first = createBrowserDocumentRef('book.pdf', 'first');
+        const second = createBrowserDocumentRef('book.pdf', 'second');
+        const picker = Promise.withResolvers<{ id: string }>();
+        shell.beginDocument.mockReturnValueOnce(picker.promise);
+        const save = (source: TDocumentRef) => getExternalDocuments()!.exportPdf!('copy.pdf', new Blob(['%PDF']), undefined, source);
+        const pending = save(first);
+        try {
+            await expect(save(second)).rejects.toThrow();
+            expect(JSON.parse(localStorage.getItem('evb-viewer:android:pending-save-as')!)).toEqual({ name: 'copy.pdf', source: first });
+        } finally {
+            picker.resolve({ id: '' });
+            await expect(pending).rejects.toThrow();
+        }
+    });
+
+    it('records the managed PDF source during Save As so process death can offer Retry', async () => {
+        installAndroidDocuments();
+        channel(() => undefined);
+        const originalLocks = navigator.locks;
+        Object.defineProperty(navigator, 'locks', {
+            configurable: true,
+            value: {
+                request: async (_name: string, optionsOrCb: unknown, maybeCb?: (lock: { name: string }) => Promise<unknown>) =>
+                    typeof optionsOrCb === 'function' ? optionsOrCb({ name: _name }) : maybeCb?.({ name: _name }),
+            },
+        });
+        const stores = vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue({
+            durable: { port: createMemoryStorePort(), publication: androidSafPublication },
+            memory: { port: createMemoryStorePort(), publication: androidSafPublication },
+        });
+        const managedRef = createBrowserDocumentRef('notes.pdf', 'managed-00000000-0000-4000-8000-000000000001');
+        const created = await browserDocumentStore.createStoredDocument('notes.pdf', new Uint8Array([37, 80, 68, 70]), {
+            kind: 'source',
+            mimeType: 'application/pdf',
+            ref: managedRef,
+            memoryFallback: false,
+        });
+        let pendingDuringPicker: string | null = null;
+        shell.beginDocument.mockImplementation(async () => {
+            pendingDuringPicker = localStorage.getItem('evb-viewer:android:pending-save-as');
+            return { id: '' };
+        });
+        try {
+            await getManagedDocuments()!.exportPdf(created);
+            expect(JSON.parse(pendingDuringPicker!)).toEqual({ name: 'notes.pdf', source: created });
+            expect(localStorage.getItem('evb-viewer:android:pending-save-as')).toBeNull();
+        } finally {
+            await browserDocumentStore.remove(created);
+            stores.mockRestore();
+            Object.defineProperty(navigator, 'locks', { configurable: true, value: originalLocks });
+        }
+    });
+
+    it('keeps pending Save As across a transient notice read failure and serializes concurrent notice wakes', async () => {
+        const source = createBrowserDocumentRef('book.pdf', 'transient-source');
+        localStorage.setItem('evb-viewer:android:pending-save-as', JSON.stringify({ name: 'book copy.pdf', source }));
+        const inFlight = Promise.withResolvers<{ notice?: { kind: 'save-interrupted'; name: string } }>();
+        let concurrentCalls = 0;
+        let maxConcurrentCalls = 0;
+        let attempt = 0;
+        shell.takeDocumentNotice.mockImplementation(async () => {
+            concurrentCalls += 1;
+            maxConcurrentCalls = Math.max(maxConcurrentCalls, concurrentCalls);
+            attempt += 1;
+            try {
+                if (attempt === 1) {
+                    throw new Error('Bridge temporarily unavailable');
+                }
+                if (attempt === 2) {
+                    return await inFlight.promise;
+                }
+                return {};
+            } finally {
+                concurrentCalls -= 1;
+            }
+        });
+        installAndroidDocuments();
+        const stop = getExternalDocuments()!.subscribe(vi.fn());
+        try {
+            await vi.waitFor(() => expect(attempt).toBe(1));
+            // Transient failure must not discard the saved source before the notice arrives.
+            expect(localStorage.getItem('evb-viewer:android:pending-save-as')).not.toBeNull();
+
+            // Two rapid wakes must serialize takeDocumentNotice rather than racing concurrently.
+            window.dispatchEvent(new Event('evb-document-intent'));
+            window.dispatchEvent(new Event('evb-document-intent'));
+            await vi.waitFor(() => expect(attempt).toBe(2));
+            expect(maxConcurrentCalls).toBe(1);
+
+            inFlight.resolve({ notice: { kind: 'save-interrupted', name: 'book copy.pdf' } });
+            await vi.waitFor(() => expect(notices).toHaveLength(1));
+            expect(notices[0]).toMatchObject({ kind: 'save-interrupted', name: 'book copy.pdf' });
+            expect(notices[0]!.kind === 'save-interrupted' && typeof notices[0]!.retry).toBe('function');
+            expect(localStorage.getItem('evb-viewer:android:pending-save-as')).toBeNull();
+        } finally {
+            stop();
+        }
+    });
+
+    it('deduplicates concurrent taps on openSupported for mixed shares so the single-use stream is fetched once', async () => {
+        shell.takeDocumentIntent
+            .mockResolvedValueOnce({ files: [intentFile('a', 'photo.heic', 'image/heic'), intentFile('b', 'photo.png', 'image/png')] })
+            .mockResolvedValue({ files: [] });
+        let fetchCount = 0;
+        const gate = Promise.withResolvers<Response>();
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => {
+                fetchCount += 1;
+                return fetchCount === 1 ? gate.promise : new Response(null, { status: 404 });
+            }),
+        );
+        const ref = createBrowserDocumentRef('photo.png');
+        const create = vi.spyOn(browserDocumentStore, 'createStoredDocument').mockResolvedValue(ref);
+        installAndroidDocuments();
+        const receive = vi.fn();
+        const stop = getExternalDocuments()!.subscribe(receive);
+        try {
+            await vi.waitFor(() => expect(notices).toHaveLength(1));
+            const notice = notices[0]!;
+            if (notice.kind !== 'unsupported' || !notice.openSupported) {
+                throw new Error('Expected openSupported callback');
+            }
+            const first = notice.openSupported();
+            const second = notice.openSupported();
+            gate.resolve(new Response(new Uint8Array([1, 2, 3])));
+            await Promise.all([first, second]);
+            expect(fetchCount).toBe(1);
+            expect(receive).toHaveBeenCalledExactlyOnceWith([ref]);
+        } finally {
+            stop();
+            create.mockRestore();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('aborts after beginDocument without staging beforeWrite and aborts stalled frames immediately', async () => {
+        const beginSave = Promise.withResolvers<{ id: string }>();
+        shell.beginDocument.mockReturnValueOnce(beginSave.promise);
+        shell.finishDocument.mockResolvedValue({ ok: true });
+        channel(() => undefined);
+
+        const controller1 = new AbortController();
+        const beforeWrite1 = vi.fn();
+        const savePromise = sendDocument(
+            'save',
+            'doc.pdf',
+            'application/pdf',
+            4,
+            blobChunks(new Blob(['%PDF'])),
+            controller1.signal,
+            beforeWrite1,
+        );
+        controller1.abort();
+        beginSave.resolve({ id: 'late-save' });
+        await expect(savePromise).rejects.toMatchObject({ name: 'AbortError' });
+        expect(beforeWrite1).not.toHaveBeenCalled();
+        expect(shell.finishDocument).toHaveBeenCalledWith({ id: 'late-save', abort: true });
+
+        // Same for sendDownloadsDocument when aborted during beginDocument.
+        const beginDownloads = Promise.withResolvers<{ id: string; uri: string }>();
+        shell.beginDocument.mockReturnValueOnce(beginDownloads.promise);
+        const controller2 = new AbortController();
+        const beforeWrite2 = vi.fn();
+        const downloadsPromise = sendDownloadsDocument('doc.pdf', 'application/pdf', 4, blobChunks(new Blob(['%PDF'])), {
+            signal: controller2.signal,
+            beforeWrite: beforeWrite2,
+        });
+        controller2.abort();
+        beginDownloads.resolve({ id: 'late-dl', uri: 'content://media/external_primary/downloads/99' });
+        await expect(downloadsPromise).rejects.toMatchObject({ name: 'AbortError' });
+        expect(beforeWrite2).not.toHaveBeenCalled();
+        expect(shell.finishDocument).toHaveBeenCalledWith({ id: 'late-dl', abort: true });
+
+        // Stalled writeFrame must abort immediately when signal fires instead of waiting 30s.
+        const stalledPort = Object.assign(new EventTarget(), {
+            postMessage: vi.fn(),
+        });
+        window.EvbDocumentOutput = stalledPort;
+        shell.beginDocument.mockResolvedValueOnce({ id: 'stalled-share' });
+        const controller3 = new AbortController();
+        const sharePromise = sendDocument('share', 'doc.pdf', 'application/pdf', 4, blobChunks(new Blob(['%PDF'])), controller3.signal);
+        await vi.waitFor(() => expect(stalledPort.postMessage).toHaveBeenCalledOnce());
+        controller3.abort();
+        await expect(sharePromise).rejects.toMatchObject({ name: 'AbortError' });
+        expect(shell.finishDocument).toHaveBeenCalledWith({ id: 'stalled-share', abort: true });
     });
 });

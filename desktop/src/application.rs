@@ -77,6 +77,8 @@ enum Activation {
     },
     #[serde(skip)]
     Reopen,
+    #[serde(skip)]
+    Handoff(instance::handoff::Request),
 }
 
 fn file_url(value: &str) -> Option<PathBuf> {
@@ -482,10 +484,10 @@ fn submit_with(
     new_tab: bool,
     written: Option<String>,
     cx: &mut App,
-) {
+) -> bool {
     if paths.is_empty() {
         session::reopen(cx);
-        return;
+        return true;
     }
     // An activation which arrives during revalidation wins over an update.
     // Do not acknowledge a forwarded open only to quit before presenting it.
@@ -500,7 +502,7 @@ fn submit_with(
         Ok(last) => last,
         Err(attempted) => {
             cx.defer(move |cx| report_limit(attempted, cx));
-            return;
+            return false;
         }
     };
     let deadline = cx.background_executor().timer(FIRST_BATCH_BUDGET);
@@ -516,6 +518,7 @@ fn submit_with(
     })
     .detach();
     pump(cx);
+    true
 }
 
 /// Only the format check ignores trailing quotes and whitespace. The path used for
@@ -891,6 +894,10 @@ pub fn run(
         // Without a store the start ends below, and says why.
         _ => Default::default(),
     };
+    let startup = owner
+        .as_ref()
+        .and_then(|owner| owner.startup(next_import.ready));
+    let next_import = next_import.notice;
     let stable_import = profile
         .as_deref()
         .map(crate::stable_import::run_sync_default);
@@ -965,24 +972,33 @@ pub fn run(
         if let Some(import_outcome) = stable_import {
             session::set_stable_import(import_outcome, cx);
         }
-        if let Some(notice) = next_import {
-            session::set_next_import(notice, cx);
-        }
+        let folders_read = next_import.and_then(|notice| session::set_next_import(notice, cx));
         session::set_next_exports(next_exports, cx);
         shutdown::install(cx);
         crate::default_app::install(!diagnostic, cx);
         if takes_over_next && let Some((profile, root)) = session::profile(cx).zip(store_root) {
-            let retired = cx.background_executor().spawn(async move {
-                crate::store::installed::next::remove_previews(&profile);
-                crate::store::installed::next::take_models(&profile);
-                crate::store::installed::next::retire_app(&profile, &root)
+            update::after_next_import(cx, move |cx| {
+                let (send, mut notices) = mpsc::unbounded();
+                cx.background_executor()
+                    .spawn(async move {
+                        crate::store::installed::next::completion(
+                            &profile,
+                            &root,
+                            folders_read,
+                            |notice| {
+                                let _ = send.unbounded_send(notice);
+                            },
+                        )
+                        .await;
+                    })
+                    .detach();
+                cx.spawn(async move |cx| {
+                    while let Some(notice) = notices.next().await {
+                        cx.update(|cx| session::tell_about_next_app(notice, cx));
+                    }
+                })
+                .detach();
             });
-            cx.spawn(async move |cx| {
-                if let Some(notice) = retired.await {
-                    cx.update(|cx| session::tell_about_next_app(notice, cx));
-                }
-            })
-            .detach();
         }
         stay_awake_for_jobs(crate::jobs::when_started(), cx);
         // The first use sweeps what a session that crashed left in job scratch. The previews of
@@ -1110,6 +1126,7 @@ pub fn run(
                         return true;
                     }
                     Activation::Reopen => Vec::new(),
+                    Activation::Handoff(request) => return request.admit(cx).is_ok(),
                 };
                 let requested = !paths.is_empty();
                 submit(paths, cx);
@@ -1120,6 +1137,9 @@ pub fn run(
             cx.update(|cx| {
                 while let Ok(event) = rx.try_recv() {
                     empty_start &= !handle_activation(event, cx);
+                }
+                if let Some(startup) = startup {
+                    update::activation_ready(startup, cx);
                 }
                 if empty_start {
                     update::set_empty_start(true, cx);
