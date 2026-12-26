@@ -96,6 +96,7 @@ impl SharedDocument {
             "errors.ocr.start"
         })?;
         let models = ocr_session::models(cx);
+        let continuing = matches!(mode, run::Mode::Continue(_));
         let request = Request {
             input: basis.input.clone(),
             pages: pages.clone(),
@@ -191,6 +192,15 @@ impl SharedDocument {
                             if handle.cancelled() {
                                 document.finish_ocr(&run, Outcome::Cancelled, cx);
                             } else if current {
+                                // A blank continuation finished reading, but wrote no file step.
+                                if continuing
+                                    && matches!(&other, Finish::Failed { code, .. } if code == "no-text")
+                                    && document.ocr.current(&run)
+                                    && let Some(edits) = &mut document.edits
+                                    && edits.file_revision() == read
+                                {
+                                    edits.set_ocr_rest(None);
+                                }
                                 document.end_ocr(&run, other, read, cx);
                             } else {
                                 document.finish_ocr(&run, Outcome::Changed, cx);
@@ -348,15 +358,18 @@ impl SharedDocument {
         let content = |document: &Self| document.edits.as_ref().map_or(0, PilotEdit::content);
         let before = content(self);
         self.bytes_committed(adopted, cx);
+        if self.ocr.current(run) {
+            self.ocr.applied_command = self.edits.as_ref().and_then(PilotEdit::last_command_key);
+        }
         if !outline.unread.is_empty()
             && let Some(edits) = &mut self.edits
         {
-            edits.leave_ocr_rest(ocr_session::Rest {
+            edits.set_ocr_rest(Some(ocr_session::Rest {
                 settings: run.settings.clone(),
                 chosen: chosen.clone(),
                 unread: Pages::of(&outline.unread),
                 models: run.handle.models.get().cloned().unwrap_or_default(),
-            });
+            }));
         }
         let _ = run.commit.set(Committed {
             before,
@@ -892,8 +905,12 @@ mod tests {
                     assert!(edits.step(direction, false).unwrap());
                     document.set_edits("tab-1", edits, cx);
                 };
-                // One Undo takes the finished pages away, so going on would leave them out.
+                // One Undo takes the finished pages and the notice away, but not the run's receipt.
+                assert!(document.ocr.unseen);
                 step(Direction::Undo, document, cx);
+                assert!(!document.ocr.unseen);
+                assert_eq!(document.ocr.status, Status::Idle);
+                assert!(matches!(run.outcome(), Some(Outcome::Applied { .. })));
                 assert!(!document.unsaved());
                 assert!(document.ocr_rest().is_none());
                 assert!(document.start_ocr(Start::Continue, cx).is_err());

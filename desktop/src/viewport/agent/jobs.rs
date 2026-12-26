@@ -245,6 +245,9 @@ fn ocr_snapshot(
         _ => ("idle", 0, 0),
     };
     let (outcome, error) = match status {
+        Status::Finished(Outcome::Applied { outline }) if !outline.unread.is_empty() => {
+            (Value::from("partial"), Value::Null)
+        }
         Status::Finished(Outcome::Applied { .. }) => (Value::from("applied"), Value::Null),
         Status::Finished(Outcome::NothingToDo { .. }) => {
             (Value::from("no-pages-to-process"), Value::Null)
@@ -273,8 +276,13 @@ fn ocr_snapshot(
         Some(run) if shown => form(&run.settings),
         _ => Value::Null,
     };
-    let applied = matches!(status, Status::Finished(Outcome::Applied { .. }));
     let mut out = draft.clone();
+    let applied = if let Status::Finished(Outcome::Applied { outline }) = status {
+        out["unreadCount"] = outline.unread.len().into();
+        true
+    } else {
+        false
+    };
     let extra = json!({
         "isRunning": active, "phase": phase, "phaseLabel": label,
         "currentPage": page, "totalPages": total_pages,
@@ -501,6 +509,9 @@ impl Viewer {
                 let ocr = ocr_snapshot(&status, &run.settings, Some(&**run), place, cx);
                 let strings = strings(cx);
                 Some(Ok(match outcome {
+                    Outcome::Applied { outline } if !outline.unread.is_empty() => {
+                        json!({"ok": true, "warning": strings.text("ocr.stopped"), "ocr": ocr})
+                    }
                     Outcome::Applied { .. } => json!({"ok": true, "ocr": ocr}),
                     Outcome::NothingToDo { .. } => {
                         json!({"ok": true, "warning": strings.text("ocr.noPagesToProcess"), "ocr": ocr})
@@ -1446,6 +1457,34 @@ mod tests {
             });
             assert_eq!(cancel(cx)["ok"], true);
             assert!(second.cancelled());
+            shared.update(cx, |doc, _| {
+                let run = doc.ocr.run.clone().unwrap();
+                doc.ocr.end(&run, Outcome::Cancelled);
+            });
+
+            // A Keep committed text, but did not read the whole selection.
+            let start = view.update(cx, |viewer, cx| {
+                viewer.agent_action("ocr.start", &input, false, window, cx)
+            });
+            let Run::Change(mut kept, _) = start.unwrap() else {
+                panic!("expected Change");
+            };
+            shared.update(cx, |doc, _| {
+                doc.ocr.cancel();
+                let run = doc.ocr.run.clone().unwrap();
+                let outline = crate::ocr::run::Outline {
+                    read: 1,
+                    unread: vec![2, 3],
+                    ..Default::default()
+                };
+                doc.ocr.end(&run, Outcome::Applied { outline });
+            });
+            let answer = (kept.poll)(cx).unwrap().unwrap();
+            assert_eq!(answer["ok"], true);
+            assert_eq!(answer["warning"], strings(cx).text("ocr.stopped"));
+            assert_eq!(answer["ocr"]["outcome"], "partial");
+            assert_eq!(answer["ocr"]["unreadCount"], 2);
+            assert_eq!(answer["ocr"]["hasResults"], true);
         });
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -364,16 +364,20 @@ impl OcrWork {
         self.0.lock().unwrap().is_some()
     }
 
+    /// After proven exit, age a reusable checkpoint from the end of the run.
     pub fn release(&self) {
-        self.0.lock().unwrap().take();
+        self.settle(true);
     }
 
-    /// Only after adoption or an explicit discard. Dropping an unsettled slot
-    /// instead leaves it resumable after an interruption.
+    /// Only after adoption or an explicit discard.
     pub fn retire(&self) {
+        self.settle(false);
+    }
+
+    fn settle(&self, keep: bool) {
         let held = self.0.lock().unwrap().take();
         if let Some(Workspace::Slot(slot, store)) = held.map(|held| held.workspace) {
-            store.settle(slot, false);
+            store.settle(slot, keep);
         }
     }
 }

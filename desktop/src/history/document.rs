@@ -146,8 +146,8 @@ impl DocumentHistory {
         self.ocr_rest.as_deref()
     }
 
-    pub fn leave_ocr_rest(&mut self, rest: Rest) {
-        self.ocr_rest = Some(Arc::new(rest));
+    pub fn set_ocr_rest(&mut self, rest: Option<Rest>) {
+        self.ocr_rest = rest.map(Arc::new);
     }
 
     /// The live state is now over `revision`: a Save wrote it, or a recovery opened it.

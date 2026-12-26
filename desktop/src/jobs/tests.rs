@@ -28,6 +28,8 @@ if request["job"]["kind"] == "ocr":
         print(json.dumps({"type": "result", "result": {"kind": "ocr", "report": {"outcome": "selected", "neededModels": ["eng"]}}}))
         sys.exit(0)
     if options["pages"]["pageCount"] == 1:
+        # The reader has held this slot longer than its normal lifetime.
+        os.utime(os.path.join(scratch, ".evb-checkpoint.json"), (1, 1))
         os._exit(3)
     options.update(steps=100, delayMs=100)
     if options.get("finishedOnly"):
@@ -891,6 +893,10 @@ fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
         if count == 1 {
             assert!(matches!(finish, run::Finish::Failed { code, outline }
                 if code == "engine" && !outline.errors.is_empty()));
+            let next = DirCheckpoints::new(&fixture.root);
+            assert_eq!(next.sweep(checkpoint::MAX_AGE), 0);
+            assert_eq!(fixture.leftovers().len(), 1);
+            assert_eq!(next.sweep(Duration::ZERO), 1, "the claim was released");
         } else {
             assert!(matches!(finish, run::Finish::Cancelled));
         }
@@ -997,6 +1003,8 @@ if r["job"]["kind"] == "pdf-operation":
     result({"data":{"pageCount":4, "pages":[{"pageNumber":p,"xPoints":0,"yPoints":0,"widthPoints":500,"heightPoints":700,"rotation":0,"userUnit":1} for p in range(1,5)]}})
 elif opts.get("selectOnly"):
     result({"outcome":"selected", "neededModels":["eng"], "optionalModels":["fra"]})
+elif (tail := Path(__file__).parent / "tail-result").exists():
+    result({"outcome":tail.read_text(), "requestedPages":3, "recognizedPages":0})
 elif (source.parent / "skip-only").exists():
     if not opts.get("finishedOnly"):
         print(json.dumps({"type":"progress","completed":1,"total":4}), flush=True)
@@ -1180,6 +1188,30 @@ else:
         for doc in [&first, &second] {
             assert_eq!(doc.read(cx).ocr_rest().unwrap().models, ["eng"]);
         }
+    });
+    // A page failure leaves the selection available. A blank tail finishes
+    // it without adding an Undo step.
+    let tail = root.join("tail-result");
+    for (outcome, expected) in [("failed", "failed"), ("no-text-recognized", "no-text")] {
+        assert_eq!(left(&second, cx), [1, 3, 4]);
+        fs::write(&tail, outcome).unwrap();
+        let finished = cx
+            .update(|cx| second.update(cx, |doc, cx| doc.start_ocr(Start::Continue, cx).unwrap()));
+        wait(&second, false, cx);
+        assert!(
+            matches!(finished.outcome(), Some(Outcome::Failed { code, .. }) if code == expected)
+        );
+        assert!(finished.commit.get().is_none());
+    }
+    fs::remove_file(tail).unwrap();
+    cx.update(|cx| {
+        second.update(cx, |doc, cx| {
+            assert!(doc.ocr_rest().is_none());
+            assert!(doc.start_ocr(Start::Continue, cx).is_err());
+            let edits = doc.edits.as_mut().unwrap();
+            assert!(edits.undo());
+            assert!(!edits.can_undo());
+        })
     });
     let next = read(&first, Start::Continue, cx);
     assert_eq!(next.pages, Pages::of(&[2, 3, 4]));

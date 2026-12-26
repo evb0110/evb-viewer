@@ -108,6 +108,8 @@ pub struct Session {
     /// A stop was asked for and the run has not ended yet.
     pub stopping: bool,
     pub retry: Option<Retry>,
+    /// The file command behind the current success notice.
+    pub applied_command: Option<u64>,
     /// The run's outcome has not been shown in a dialog yet.
     pub unseen: bool,
     /// Bumped when a run ends, so dialogs read model states again.
@@ -184,6 +186,7 @@ impl Session {
     /// Admits a run and shows it from its first phase.
     pub fn begin(&mut self, run: Arc<Run>) {
         self.run = Some(run);
+        self.applied_command = None;
         self.stopping = false;
         self.unseen = false;
         self.status = Status::Running(Phase::Preparing);

@@ -192,8 +192,8 @@ impl PilotEdit {
         self.history.ocr_rest()
     }
 
-    pub fn leave_ocr_rest(&mut self, rest: Rest) {
-        Arc::make_mut(&mut self.history).leave_ocr_rest(rest);
+    pub fn set_ocr_rest(&mut self, rest: Option<Rest>) {
+        Arc::make_mut(&mut self.history).set_ocr_rest(rest);
     }
 
     /// The store revision of the bytes the edits are on. Undo and Redo of a file entry return to it.

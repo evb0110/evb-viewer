@@ -1282,6 +1282,63 @@ fn move_insert_and_crop_reopen_as_predicted() {
     assert_eq!(fs::read(&check.source).unwrap(), check.original);
 }
 
+/// A kept first page, a pending highlight on it and an existing note on the unread page.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn kept_ocr_and_markup_cross_save_undo_and_redo_together() {
+    use crate::ocr::{chooser::Pages, session::Rest};
+    let mut doc = check_pdf("ocr-markup", |path| {
+        numbered_with_notes(path, 2, None, &[1])
+    });
+    highlight(&mut doc, 0);
+    // Stand in for the validated writer output, changing only the first page's text.
+    let candidate = doc.source.with_file_name("kept.pdf");
+    let mut bytes = doc.original.clone();
+    let label = b"Page number 1";
+    let start = bytes.windows(label.len()).position(|w| w == label).unwrap();
+    bytes[start..start + label.len()].copy_from_slice(b"Kept page one");
+    fs::write(&candidate, bytes).unwrap();
+    let basis = doc.edits.ocr_basis().unwrap();
+    let adopted = doc
+        .edits
+        .adopt_ocr(
+            &basis,
+            &doc.revision,
+            &candidate,
+            &Default::default(),
+            &|| false,
+        )
+        .unwrap();
+    doc.edits.ocr_adopted(adopted);
+    let rest = Rest {
+        settings: Default::default(),
+        chosen: Pages::All { count: 2 },
+        unread: Pages::of(&[2]),
+        models: vec!["eng"],
+    };
+    doc.edits.set_ocr_rest(Some(rest.clone()));
+    assert_eq!(doc.edits.overlays().count(), 1);
+    save(&mut doc);
+    let published = fs::read(&doc.source).unwrap();
+    assert_eq!(texts(&doc.source), ["Kept page one", "Page number 2"]);
+    assert_eq!(highlighted(&doc.source), [0]);
+    assert_eq!(doc.edits.get("marker-1").unwrap().page_index, 1);
+    assert_eq!(doc.edits.ocr_rest(), Some(&rest));
+
+    undo(&mut doc);
+    assert_eq!(fs::read(current(&doc)).unwrap(), doc.original);
+    assert_eq!(fs::read(&doc.source).unwrap(), published);
+    assert_eq!(doc.edits.overlays().count(), 1);
+    assert_eq!(doc.edits.get("marker-1").unwrap().page_index, 1);
+    assert!(doc.edits.ocr_rest().is_none());
+
+    redo(&mut doc);
+    assert_eq!(fs::read(current(&doc)).unwrap(), published);
+    assert_eq!(doc.edits.overlays().count(), 0);
+    assert_eq!(doc.edits.get("marker-1").unwrap().page_index, 1);
+    assert_eq!(doc.edits.ocr_rest(), Some(&rest));
+}
+
 /// M20's handoff (section 17): OCR reads the bytes, a page operation commits while it runs, and the
 /// OCR result is then refused as changed; the page operation's revision stays current and one Undo
 /// steps back over it alone.

@@ -2644,12 +2644,15 @@ mod tests {
         cx.update(|_, cx| {
             let count = view.read(cx).pages().len() as u32;
             doc.update(cx, |doc, cx| {
-                doc.edits.as_mut().unwrap().leave_ocr_rest(session::Rest {
-                    settings: doc.ocr.settings.clone(),
-                    chosen: chooser::Pages::All { count },
-                    unread: chooser::Pages::of(&[1]),
-                    models: vec!["eng"],
-                });
+                doc.edits
+                    .as_mut()
+                    .unwrap()
+                    .set_ocr_rest(Some(session::Rest {
+                        settings: doc.ocr.settings.clone(),
+                        chosen: chooser::Pages::All { count },
+                        unread: chooser::Pages::of(&[1]),
+                        models: vec!["eng"],
+                    }));
                 cx.notify();
             });
         });
