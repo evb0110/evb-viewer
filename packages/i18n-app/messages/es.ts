@@ -1916,6 +1916,7 @@ export default {
             'Cada imagen se convierte en una página de 210 mm de ancho (ancho A4). No se modifica ningún píxel. Las páginas PDF y DjVu conservan su tamaño.',
         remove: 'Quitar',
         passwordProtected: 'Este PDF está protegido con contraseña y no se puede combinar.',
+        tryAgain: 'Intentar de nuevo',
     },
     viewerInvariants: {
         bugReportSaved: 'Informe de error guardado',
@@ -3065,9 +3066,9 @@ export default {
             one: '{count} proceso',
             other: '{count} procesos',
         }),
-        sectionYourJobs: 'Tus trabajos',
+        sectionYourJobs: 'Tus tareas',
         sectionMemoryAndProcessor: 'Memoria y procesador',
-        noJobsRunning: 'No hay trabajos en curso.',
+        noJobsRunning: 'No hay tareas en curso.',
         sectionTasks: 'Tareas activas',
         sectionCaches: 'Memoria de páginas y gráficos',
         sectionComputer: 'Equipo y modo',
@@ -3104,6 +3105,7 @@ export default {
         jobWaiting: 'En espera',
         jobQueued: 'En cola',
         jobStopping: 'Deteniendo…',
+        jobAlreadyFinished: 'Esta tarea ya terminó.',
         jobPagesProgress: plural({
             one: '{completed} de {count} página',
             other: '{completed} de {count} páginas',

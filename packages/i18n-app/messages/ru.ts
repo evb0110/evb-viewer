@@ -1966,6 +1966,7 @@ export default {
             'Каждое изображение становится страницей шириной 210 мм (ширина A4). Пиксели не изменяются. Страницы PDF и DjVu сохраняют размер.',
         remove: 'Удалить',
         passwordProtected: 'Этот PDF защищён паролем и не может быть объединён.',
+        tryAgain: 'Попробовать снова',
     },
     viewerInvariants: {
         bugReportSaved: 'Отчёт об ошибке сохранён',
@@ -3176,6 +3177,7 @@ export default {
         jobWaiting: 'Ожидание',
         jobQueued: 'В очереди',
         jobStopping: 'Остановка…',
+        jobAlreadyFinished: 'Эта задача уже завершилась.',
         jobPagesProgress: plural({
             one: '{completed} из {count} страницы',
             few: '{completed} из {count} страниц',

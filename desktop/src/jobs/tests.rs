@@ -908,7 +908,7 @@ fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
 fn active_jobs_classifies_user_jobs_apart_from_previews_and_reads() {
     let fixture = Fixture::new("user-job-classification");
     let supervisor = fixture.supervisor(4);
-    let submit = |kind: &str, owner, mut options: Value| {
+    let submit = |kind: &str, owner, mut options: Value, user_job: Option<UserJobKind>| {
         let path = fixture.pid_file(&format!("{kind}-{owner}"));
         let gate = fs::File::create(&path).unwrap();
         gate.lock().unwrap();
@@ -916,28 +916,242 @@ fn active_jobs_classifies_user_jobs_apart_from_previews_and_reads() {
         let (send, recv) = mpsc::channel();
         let mut job = spec(owner, options, false);
         job.job["kind"] = json!(kind);
-        let id = supervisor.submit(job, send).unwrap();
+        let id = supervisor
+            .submit_named(job, send, user_job, None, Lane::Normal)
+            .unwrap();
         assert!(matches!(next(&recv).report, Report::Started { .. }));
         (gate, recv, id)
     };
 
-    let (g1, r1, id1) = submit("ocr", 11, json!({"pages": {"pageCount": 10}}));
-    let (g2, r2, id2) = submit("scan-convert", 12, json!({"preview": 1}));
-    let (g3, r3, id3) = submit("pdf-operation", 13, json!({"operation": "extractPages"}));
-    let (g4, r4, id4) = submit("pdf-operation", 14, json!({"operation": "readAnnotations"}));
+    let (g1, r1, id1) = submit(
+        "ocr",
+        11,
+        json!({"pages": {"pageCount": 10}}),
+        Some(UserJobKind::Ocr),
+    );
+    let (g2, r2, id2) = submit("scan-convert", 12, json!({"preview": 1}), None);
+    let (g3, r3, id3) = submit(
+        "pdf-operation",
+        13,
+        json!({"operation": "extractPages"}),
+        Some(UserJobKind::Export),
+    );
+    let (g4, r4, id4) = submit(
+        "pdf-operation",
+        14,
+        json!({"operation": "readAnnotations"}),
+        None,
+    );
 
     let active = supervisor.active_jobs();
     let find = |id| active.iter().find(|job| job.id == id).unwrap();
-    assert!(find(id1).user_job);
+    assert_eq!(find(id1).user_job, Some(UserJobKind::Ocr));
     assert_eq!(find(id1).owner, 11);
-    assert!(!find(id2).user_job, "scan preview is internal");
-    assert!(find(id3).user_job, "extractPages export is a user job");
+    assert_eq!(find(id2).user_job, None, "scan preview is internal");
+    assert_eq!(
+        find(id3).user_job,
+        Some(UserJobKind::Export),
+        "extractPages export is a user job"
+    );
     assert_eq!(find(id3).detail.as_deref(), Some("extractPages"));
-    assert!(!find(id4).user_job, "readAnnotations is internal");
+    assert_eq!(find(id4).user_job, None, "readAnnotations is internal");
 
     for (gate, recv, id) in [(g1, r1, id1), (g2, r2, id2), (g3, r3, id3), (g4, r4, id4)] {
         drop(gate);
         assert!(matches!(ending(&recv).report, Report::Completed { .. }));
         assert!(supervisor.forget(id));
     }
+}
+
+#[test]
+fn background_jobs_stay_below_real_jobs_and_cancel_while_waiting() {
+    let fixture = Fixture::new("background-admission");
+    // Even with capacity 2, a single active normal job keeps background probes waiting.
+    let supervisor = fixture.supervisor(2);
+    let gate_path = fixture.pid_file("real-job");
+    let gate = fs::File::create(&gate_path).unwrap();
+    gate.lock().unwrap();
+
+    let (real_tx, real_rx) = mpsc::channel();
+    let real_id = supervisor
+        .submit(
+            spec(1, json!({"holdUntilReleased": gate_path}), false),
+            real_tx,
+        )
+        .unwrap();
+    assert!(matches!(next(&real_rx).report, Report::Started { .. }));
+    assert_eq!(supervisor.running(), 1);
+
+    // A background probe submitted while the real job runs stays queued until stopped or idle.
+    let bg_stop = Stop::default();
+    let bg_sup = supervisor.clone();
+    let bg_stop_thread = bg_stop.clone();
+    let bg_spec = spec(0, json!({"output": "bg"}), false);
+    let bg_handle = thread::spawn(move || bg_sup.run_background(bg_spec, &bg_stop_thread));
+
+    // Wait until the background job is visibly queued (not running).
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let jobs = supervisor.active_jobs();
+        if let Some(bg) = jobs.iter().find(|job| job.id != real_id) {
+            assert_eq!(
+                bg.phase,
+                Phase::Queued,
+                "background job must not preempt or crowd real job"
+            );
+            assert_eq!(bg.user_job, None, "background probe is never a user job");
+            break;
+        }
+        assert!(Instant::now() < deadline, "background job did not queue");
+        thread::yield_now();
+    }
+    assert_eq!(supervisor.running(), 1);
+
+    // Cancelling the queued background probe wakes it immediately without waiting for the real job.
+    bg_stop.stop();
+    assert!(bg_handle.join().unwrap().unwrap_err().is_none());
+
+    // `with_background_slot` also waits behind the real job and yields to normal jobs; Stop wakes it.
+    let slot_stop = Stop::default();
+    let slot_sup = supervisor.clone();
+    let slot_stop_thread = slot_stop.clone();
+    let (queued_tx, queued_rx) = mpsc::channel();
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let slot_handle = thread::spawn(move || {
+        let _ = queued_tx.send(());
+        slot_sup.with_background_slot(&slot_stop_thread, || {
+            let _ = entered_tx.send(());
+            1u32
+        })
+    });
+    queued_rx.recv().unwrap();
+    // Submit a second normal job while the first holds a slot; both run ahead of the background waiter.
+    let (real2_tx, real2_rx) = mpsc::channel();
+    let real2_id = supervisor
+        .submit(spec(2, json!({"output": "real2"}), false), real2_tx)
+        .unwrap();
+    assert!(matches!(ending(&real2_rx).report, Report::Completed { .. }));
+    assert!(supervisor.forget(real2_id));
+    assert!(
+        entered_rx.try_recv().is_err(),
+        "background slot must not enter while a real job holds the supervisor"
+    );
+    slot_stop.stop();
+    assert_eq!(slot_handle.join().unwrap(), None);
+
+    // Once the real job finishes, a background job runs cleanly.
+    drop(gate);
+    assert!(matches!(ending(&real_rx).report, Report::Completed { .. }));
+    assert!(supervisor.forget(real_id));
+
+    let ok = supervisor.run_background(spec(0, json!({"output": "ok"}), false), &Stop::default());
+    assert!(ok.is_ok());
+
+    // Even on a wide supervisor (4 slots), at most ONE background job runs at a time.
+    let wide = fixture.supervisor(4);
+    let bg1_gate_path = fixture.pid_file("bg-one");
+    let bg1_gate = fs::File::create(&bg1_gate_path).unwrap();
+    bg1_gate.lock().unwrap();
+    let bg1_sup = wide.clone();
+    let bg1_spec = spec(0, json!({"holdUntilReleased": bg1_gate_path}), false);
+    let bg1_thread = thread::spawn(move || bg1_sup.run_background(bg1_spec, &Stop::default()));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while wide.running() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "first background job did not start"
+        );
+        thread::yield_now();
+    }
+
+    let bg2_stop = Stop::default();
+    let bg2_sup = wide.clone();
+    let bg2_stop_thread = bg2_stop.clone();
+    let bg2_thread = thread::spawn(move || {
+        bg2_sup.run_background(spec(0, json!({"output": "two"}), false), &bg2_stop_thread)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let active = wide.active_jobs();
+        if active.len() == 2 {
+            assert_eq!(
+                wide.running(),
+                1,
+                "at most one background reader may run at once"
+            );
+            assert!(active.iter().any(|j| j.phase == Phase::Queued));
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "second background job did not queue"
+        );
+        thread::yield_now();
+    }
+    bg2_stop.stop();
+    assert!(bg2_thread.join().unwrap().unwrap_err().is_none());
+    drop(bg1_gate);
+    assert!(bg1_thread.join().unwrap().is_ok());
+}
+
+#[test]
+fn only_explicit_run_user_jobs_carry_user_job_kind() {
+    let fixture = Fixture::new("explicit-user-job-kind");
+    let supervisor = fixture.supervisor(2);
+
+    let internal_gate_path = fixture.pid_file("internal");
+    let internal_gate = fs::File::create(&internal_gate_path).unwrap();
+    internal_gate.lock().unwrap();
+
+    let user_gate_path = fixture.pid_file("user");
+    let user_gate = fs::File::create(&user_gate_path).unwrap();
+    user_gate.lock().unwrap();
+
+    let sup_i = supervisor.clone();
+    let internal_spec = Spec {
+        owner: 1,
+        job: json!({"kind": "djvu-to-pdf", "options": {"holdUntilReleased": internal_gate_path}}),
+        inputs: Vec::new(),
+        resumable: false,
+    };
+    let internal_thread =
+        thread::spawn(move || sup_i.run(internal_spec, &Stop::default(), &mut |_, _| {}));
+
+    let sup_u = supervisor.clone();
+    let user_spec = Spec {
+        owner: 2,
+        job: json!({"kind": "ocr", "options": {"holdUntilReleased": user_gate_path}}),
+        inputs: Vec::new(),
+        resumable: false,
+    };
+    let user_thread = thread::spawn(move || {
+        sup_u.run_user(
+            user_spec,
+            UserJobKind::Ocr,
+            &Stop::default(),
+            &mut |_, _| {},
+        )
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let active = supervisor.active_jobs();
+        if active.len() == 2 {
+            let internal = active.iter().find(|j| j.owner == 1).unwrap();
+            let user = active.iter().find(|j| j.owner == 2).unwrap();
+            assert_eq!(
+                internal.user_job, None,
+                "internal djvu-to-pdf helper must never enter Your jobs"
+            );
+            assert_eq!(user.user_job, Some(UserJobKind::Ocr));
+            break;
+        }
+        assert!(Instant::now() < deadline, "both jobs did not become active");
+        thread::yield_now();
+    }
+
+    drop(internal_gate);
+    drop(user_gate);
+    assert!(internal_thread.join().unwrap().is_ok());
+    assert!(user_thread.join().unwrap().is_ok());
 }

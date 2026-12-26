@@ -1939,6 +1939,7 @@ export default {
             'Jedes Bild wird zu einer 210 mm breiten Seite (A4-Breite). Es werden keine Pixel verändert. PDF- und DjVu-Seiten behalten ihre Größe.',
         remove: 'Entfernen',
         passwordProtected: 'Diese PDF-Datei ist mit einem Passwort geschützt und kann nicht zusammengeführt werden.',
+        tryAgain: 'Erneut versuchen',
     },
     viewerInvariants: {
         bugReportSaved: 'Fehlerbericht gespeichert',
@@ -3160,6 +3161,7 @@ export default {
         jobWaiting: 'Wartet',
         jobQueued: 'In Warteschlange',
         jobStopping: 'Wird beendet…',
+        jobAlreadyFinished: 'Diese Aufgabe ist bereits abgeschlossen.',
         jobPagesProgress: plural({
             one: '{completed} von {count} Seite',
             other: '{completed} von {count} Seiten',

@@ -1874,6 +1874,7 @@ export default {
         combineFailed: 'The files could not be combined.',
         remove: 'Remove',
         passwordProtected: 'This PDF is protected with a password and cannot be combined.',
+        tryAgain: 'Try again',
         removeFile: 'Remove file',
         moveUp: 'Move up',
         moveDown: 'Move down',
@@ -3062,6 +3063,7 @@ export default {
         jobWaiting: 'Waiting',
         jobQueued: 'Queued',
         jobStopping: 'Stopping…',
+        jobAlreadyFinished: 'This job has already finished.',
         jobPagesProgress: plural({
             one: '{completed} of {count} page',
             other: '{completed} of {count} pages',

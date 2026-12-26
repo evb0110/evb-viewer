@@ -651,6 +651,19 @@ impl Viewer {
         }
     }
 
+    /// Stops an uncommitted Optimize run for Task Manager; returns `false` once finished.
+    pub(super) fn cancel_optimize_run(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((_, dialog)) = self.optimize_dialog() else {
+            return false;
+        };
+        let active = matches!(&dialog.state, State::Running(run) if !run.stop.stopped());
+        if active {
+            dialog.stop();
+            cx.notify();
+        }
+        active
+    }
+
     /// The Optimize run behind a hidden dialog, which ends with this view. A dialog on screen
     /// holds the close itself.
     pub(super) fn optimize_job(&self) -> Option<Job> {

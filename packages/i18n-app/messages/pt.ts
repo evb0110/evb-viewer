@@ -1924,6 +1924,7 @@ export default {
             'Cada imagem torna-se uma página com 210 mm de largura (largura A4). Nenhum píxel é alterado. As páginas PDF e DjVu mantêm o tamanho.',
         remove: 'Remover',
         passwordProtected: 'Este PDF está protegido com palavra-passe e não pode ser combinado.',
+        tryAgain: 'Tentar novamente',
     },
     viewerInvariants: {
         bugReportSaved: 'Relatório de erro guardado',
@@ -3122,6 +3123,7 @@ export default {
         jobWaiting: 'A aguardar',
         jobQueued: 'Na fila',
         jobStopping: 'A parar…',
+        jobAlreadyFinished: 'Esta tarefa já terminou.',
         jobPagesProgress: plural({
             one: '{completed} de {count} página',
             other: '{completed} de {count} páginas',

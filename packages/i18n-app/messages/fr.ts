@@ -1932,6 +1932,7 @@ export default {
             'Chaque image devient une page de 210 mm de large (largeur A4). Aucun pixel n’est modifié. Les pages PDF et DjVu conservent leur taille.',
         remove: 'Retirer',
         passwordProtected: 'Ce PDF est protégé par un mot de passe et ne peut pas être combiné.',
+        tryAgain: 'Réessayer',
     },
     viewerInvariants: {
         bugReportSaved: 'Rapport de bogue enregistré',
@@ -3136,13 +3137,14 @@ export default {
         jobWaiting: 'En attente',
         jobQueued: 'En attente',
         jobStopping: 'Arrêt…',
+        jobAlreadyFinished: 'Cette tâche est déjà terminée.',
         jobPagesProgress: plural({
-            one: '{completed} sur {count} page',
-            other: '{completed} sur {count} pages',
+            one: '{completed} page sur {count}',
+            other: '{completed} pages sur {count}',
         }),
         jobFilesProgress: plural({
-            one: '{completed} sur {count} fichier',
-            other: '{completed} sur {count} fichiers',
+            one: '{completed} fichier sur {count}',
+            other: '{completed} fichiers sur {count}',
         }),
         jobOpenTab: 'Aller à l’onglet : {name}',
         jobProgress: 'Étape {completed} sur {total} ({percent} %)',

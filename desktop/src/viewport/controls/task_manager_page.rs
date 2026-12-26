@@ -48,6 +48,8 @@ pub(super) struct TaskManagerPage {
     sort: SortState,
     pointer_over_table: bool,
     selected_row: Option<String>,
+    /// Job IDs whose Stop button was already pressed (cannot be pressed twice; answers at once).
+    stopping_jobs: HashSet<u64>,
     notice: Option<(String, Instant)>,
     #[cfg(test)]
     sample_ticks: usize,
@@ -57,6 +59,29 @@ impl TaskManagerPage {
     fn current_notice(&self) -> Option<&str> {
         let (msg, at) = self.notice.as_ref()?;
         (at.elapsed() < NOTICE_LIFETIME).then_some(msg.as_str())
+    }
+
+    fn apply_stopping_state(&mut self, job_id: u64, strings: &Strings) {
+        let Some(mut snap) = self.snapshot.shown().cloned() else {
+            return;
+        };
+        let target_id = format!("job:{job_id}");
+        let stopping = strings.text("taskManager.jobStopping").to_owned();
+        for job in &mut snap.jobs {
+            if job.descriptor.job_id == job_id {
+                job.descriptor.can_stop = false;
+                job.descriptor.status = stopping.clone();
+                job.descriptor.fraction = None;
+            }
+        }
+        for row in &mut snap.rows {
+            if row.descriptor.id == target_id {
+                row.descriptor.can_end = false;
+                row.descriptor.activity = stopping.clone();
+            }
+        }
+        self.next_sample_key = self.next_sample_key.wrapping_add(1);
+        self.snapshot.set_ready(self.next_sample_key, snap);
     }
 }
 
@@ -112,7 +137,19 @@ fn row_icon(kind: ProcessKind) -> &'static str {
     }
 }
 
-/// The row, its title and whether `End` may stop it.
+fn classify_user_job(kind: jobs::UserJobKind) -> (ProcessKind, &'static str) {
+    match kind {
+        jobs::UserJobKind::Ocr => (ProcessKind::OcrJob, "taskManager.jobOcr"),
+        jobs::UserJobKind::ScanCleanup => {
+            (ProcessKind::ScanCleanupJob, "taskManager.jobScanCleanup")
+        }
+        jobs::UserJobKind::Optimize => (ProcessKind::OptimizeJob, "taskManager.jobOptimize"),
+        jobs::UserJobKind::Export => (ProcessKind::ExportJob, "taskManager.jobExport"),
+        jobs::UserJobKind::Combine => (ProcessKind::CombineJob, "taskManager.jobCombine"),
+    }
+}
+
+/// The row, its title and whether `End` may stop an internal background job.
 fn classify_job(kind: &str, detail: Option<&str>) -> (ProcessKind, &'static str, bool) {
     match kind {
         "ocr" => (ProcessKind::OcrJob, "taskManager.jobOcr", true),
@@ -165,6 +202,12 @@ fn user_job_progress(job: &jobs::JobSummary, strings: &Strings) -> (String, Opti
         jobs::Phase::Queued => (strings.text("taskManager.jobWaiting").to_owned(), Some(0.0)),
         jobs::Phase::Stopping => (strings.text("taskManager.jobStopping").to_owned(), None),
         jobs::Phase::Running | jobs::Phase::Ended => {
+            if job.kind == "images-to-pdf" && job.writing {
+                return (
+                    strings.text("combinePdf.progressWriting").to_owned(),
+                    Some(1.0),
+                );
+            }
             if job.kind == "images-to-pdf"
                 && job.progress.is_some_and(|(_, total)| total == 1)
                 && let Some((page, pages)) = job.input_pages
@@ -230,7 +273,6 @@ fn partition_job_summaries(
     let mut internal_rows = Vec::new();
 
     for job in jobs {
-        let (kind, title_key, cancellable) = classify_job(&job.kind, job.detail.as_deref());
         let (tab_name, has_tab) = if let Some(name) = open_docs.get(&job.owner) {
             (Some(name.clone()), true)
         } else if let Some(name) = open_combines.get(&job.owner) {
@@ -248,7 +290,8 @@ fn partition_job_summaries(
                     .map(|n| n.to_string_lossy().into_owned())
             });
 
-        if job.user_job {
+        if let Some(user_kind) = job.user_job {
+            let (kind, title_key) = classify_user_job(user_kind);
             let (status, fraction) = user_job_progress(&job, strings);
             user_jobs.push(UserJobDescriptor {
                 id: format!("job:{}", job.id),
@@ -261,10 +304,12 @@ fn partition_job_summaries(
                 status,
                 fraction,
                 root_pid: job.engine_pid,
-                can_stop: cancellable && job.phase != jobs::Phase::Stopping,
+                can_stop: job.phase != jobs::Phase::Stopping,
             });
             continue;
         }
+
+        let (kind, title_key, cancellable) = classify_job(&job.kind, job.detail.as_deref());
 
         let activity = match job.phase {
             jobs::Phase::Queued => strings.text("taskManager.jobQueued").to_owned(),
@@ -295,7 +340,11 @@ fn partition_job_summaries(
             in_process: false,
             activity,
             can_end: cancellable && job.phase != jobs::Phase::Stopping,
-            end_action: cancellable.then_some(EndAction::CancelJob { job_id: job.id }),
+            end_action: cancellable.then_some(EndAction::CancelJob {
+                job_id: job.id,
+                owner: job.owner,
+                kind,
+            }),
         });
     }
 
@@ -308,6 +357,76 @@ fn all_workspaces(cx: &App) -> Vec<crate::workspace::window::WorkspaceHandle> {
     } else {
         Vec::new()
     }
+}
+
+/// Cancels the logical UI owner's uncommitted run matching `(owner, kind)`.
+/// Never disturbs an already-committed output; returns `false` once finished.
+fn stop_logical_job_owner(owner: jobs::OwnerId, kind: ProcessKind, cx: &mut App) -> bool {
+    let mut stopped = false;
+    for ws_handle in all_workspaces(cx) {
+        let Ok(ws) = ws_handle.read(cx) else { continue };
+        let viewers: Vec<_> = ws
+            .agent_tabs()
+            .1
+            .into_iter()
+            .map(|(_, _, _, v)| v.clone())
+            .collect();
+        for viewer in viewers {
+            let hit = match kind {
+                ProcessKind::CombineJob => {
+                    viewer.update(cx, |v, cx| v.cancel_combine_for_owner(owner, cx))
+                }
+                ProcessKind::OcrJob => {
+                    let shared = viewer.read(cx).shared().cloned();
+                    match shared {
+                        Some(doc) if doc.read(cx).key == owner => doc.update(cx, |doc, cx| {
+                            if doc.ocr.active() && !doc.ocr.stopping {
+                                doc.cancel_ocr(cx);
+                                true
+                            } else {
+                                false
+                            }
+                        }),
+                        _ => false,
+                    }
+                }
+                ProcessKind::ScanCleanupJob => {
+                    let shared = viewer.read(cx).shared().cloned();
+                    match shared {
+                        Some(doc) if doc.read(cx).key == owner => {
+                            doc.update(cx, |doc, cx| doc.stop_active_scan(cx))
+                        }
+                        _ => false,
+                    }
+                }
+                ProcessKind::OptimizeJob => {
+                    if viewer
+                        .read(cx)
+                        .task_manager_doc_info(cx)
+                        .is_some_and(|info| info.document_key == owner)
+                    {
+                        viewer.update(cx, |v, cx| v.cancel_optimize_run(cx))
+                    } else {
+                        false
+                    }
+                }
+                ProcessKind::ExportJob => {
+                    if viewer
+                        .read(cx)
+                        .task_manager_doc_info(cx)
+                        .is_some_and(|info| info.document_key == owner)
+                    {
+                        viewer.update(cx, |v, cx| v.cancel_engine_export(cx))
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
+            stopped |= hit;
+        }
+    }
+    stopped
 }
 
 /// What the sampler needs from the UI thread, and the paths of the open files.
@@ -690,10 +809,45 @@ impl Viewer {
                 let snapshot = sampler.sample_with_jobs(descriptors, user_jobs, caches, &files);
                 (sampler, report_context, snapshot)
             },
-            |viewer, _, (sampler, report_context, snapshot), _| {
+            |viewer, _, (sampler, report_context, mut snapshot), cx| {
+                let strings = cx.global::<Settings>().active.strings.clone();
                 let page = viewer.controls.task_manager_page.as_mut()?;
                 page.sampler = sampler;
                 page.report_context = report_context;
+                // Keep stopping jobs non-clickable if this sample started before Stop was pressed.
+                let live_ids: HashSet<u64> = snapshot
+                    .jobs
+                    .iter()
+                    .map(|j| j.descriptor.job_id)
+                    .chain(
+                        snapshot
+                            .rows
+                            .iter()
+                            .filter_map(|r| match r.descriptor.end_action {
+                                Some(EndAction::CancelJob { job_id, .. }) => Some(job_id),
+                                _ => None,
+                            }),
+                    )
+                    .collect();
+                page.stopping_jobs.retain(|id| live_ids.contains(id));
+                if !page.stopping_jobs.is_empty() {
+                    let stopping = strings.text("taskManager.jobStopping").to_owned();
+                    for job in &mut snapshot.jobs {
+                        if page.stopping_jobs.contains(&job.descriptor.job_id) {
+                            job.descriptor.can_stop = false;
+                            job.descriptor.status = stopping.clone();
+                            job.descriptor.fraction = None;
+                        }
+                    }
+                    for row in &mut snapshot.rows {
+                        if let Some(EndAction::CancelJob { job_id, .. }) = row.descriptor.end_action
+                            && page.stopping_jobs.contains(&job_id)
+                        {
+                            row.descriptor.can_end = false;
+                            row.descriptor.activity = stopping.clone();
+                        }
+                    }
+                }
                 #[cfg(test)]
                 {
                     page.sample_ticks += 1;
@@ -720,24 +874,24 @@ impl Viewer {
                 true
             }
             "up" | "down" => {
+                let strings = cx.global::<Settings>().active.strings.clone();
                 let Some(page) = self.controls.task_manager_page.as_mut() else {
                     return false;
                 };
                 let Some(snapshot) = page.snapshot.shown() else {
                     return false;
                 };
-                let ordered = page.sort.ordered_indices(
-                    &snapshot.rows,
-                    Instant::now(),
-                    page.pointer_over_table,
-                );
+                let table_rows = snapshot.process_rows(strings.text("taskManager.jobSubtitle"));
+                let ordered =
+                    page.sort
+                        .ordered_indices(&table_rows, Instant::now(), page.pointer_over_table);
                 if ordered.is_empty() {
                     return false;
                 }
                 let current_pos = page.selected_row.as_deref().and_then(|sel| {
                     ordered
                         .iter()
-                        .position(|&idx| snapshot.rows[idx].descriptor.id == sel)
+                        .position(|&idx| table_rows[idx].descriptor.id == sel)
                 });
                 let next_pos = match (key, current_pos) {
                     ("down", None) => 0,
@@ -746,7 +900,7 @@ impl Viewer {
                     ("up", Some(i)) => i.saturating_sub(1),
                     _ => 0,
                 };
-                page.selected_row = Some(snapshot.rows[ordered[next_pos]].descriptor.id.clone());
+                page.selected_row = Some(table_rows[ordered[next_pos]].descriptor.id.clone());
                 cx.notify();
                 true
             }
@@ -755,6 +909,7 @@ impl Viewer {
     }
 
     fn focus_job_tab(&mut self, owner: jobs::OwnerId, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
         // Deferred: this window's `Workspace` is borrowed until the click ends.
         cx.defer(move |cx| {
             let target = all_workspaces(cx).into_iter().find_map(|workspace| {
@@ -777,6 +932,14 @@ impl Viewer {
                 let _ = workspace.update(cx, |ws, window, cx| {
                     window.activate_window();
                     ws.activate_tab(&tab, window, cx);
+                });
+            } else {
+                // Tab closed or job finished between samples: refresh Task Manager promptly.
+                let _ = this.update(cx, |viewer, cx| {
+                    if let Some(page) = viewer.controls.task_manager_page.as_mut() {
+                        page.snapshot.cancel_pending();
+                    }
+                    cx.notify();
                 });
             }
         });
@@ -803,10 +966,83 @@ impl Viewer {
                     }
                 });
             }
-            EndAction::CancelJob { job_id } => {
-                if let Some(supervisor) = jobs::existing_app() {
-                    supervisor.cancel(job_id);
+            EndAction::CancelJob {
+                job_id,
+                owner,
+                kind,
+            } => {
+                let strings = cx.global::<Settings>().active.strings.clone();
+                if let Some(page) = self.controls.task_manager_page.as_mut() {
+                    // Guard against repeated presses before the deferred check or next sample lands.
+                    if !page.stopping_jobs.insert(job_id) {
+                        return;
+                    }
                 }
+                let stopped_engine = jobs::existing_app().is_some_and(|s| s.cancel(job_id));
+                if stopped_engine && let Some(page) = self.controls.task_manager_page.as_mut() {
+                    // Answer immediately in the same frame so Stop disables at once.
+                    page.apply_stopping_state(job_id, &strings);
+                }
+                let this = cx.entity().downgrade();
+                // Deferred: this window's `Workspace` is borrowed until the click ends.
+                cx.defer(move |cx| {
+                    let stopped_owner = stop_logical_job_owner(owner, kind, cx);
+                    let _ = this.update(cx, |viewer, cx| {
+                        let strings = cx.global::<Settings>().active.strings.clone();
+                        let Some(page) = viewer.controls.task_manager_page.as_mut() else {
+                            return;
+                        };
+                        let target_id = format!("job:{job_id}");
+                        if stopped_engine || stopped_owner {
+                            page.apply_stopping_state(job_id, &strings);
+                        } else {
+                            // Never pretend to stop a job that has already finished.
+                            page.stopping_jobs.remove(&job_id);
+                            if let Some(mut snap) = page.snapshot.shown().cloned() {
+                                if let Some(pos) = snap
+                                    .jobs
+                                    .iter()
+                                    .position(|job| job.descriptor.job_id == job_id)
+                                {
+                                    let removed = snap.jobs.remove(pos);
+                                    snap.total_memory_bytes = snap
+                                        .total_memory_bytes
+                                        .saturating_sub(removed.memory_bytes.unwrap_or(0));
+                                    if let (Some(total), Some(cpu)) =
+                                        (&mut snap.total_cpu_percent, removed.cpu_percent)
+                                    {
+                                        *total = (*total - cpu).max(0.0);
+                                    }
+                                    snap.total_process_count = snap
+                                        .total_process_count
+                                        .saturating_sub(removed.process_count);
+                                }
+                                if let Some(pos) = snap
+                                    .rows
+                                    .iter()
+                                    .position(|row| row.descriptor.id == target_id)
+                                {
+                                    let removed = snap.rows.remove(pos);
+                                    snap.total_memory_bytes = snap
+                                        .total_memory_bytes
+                                        .saturating_sub(removed.memory_bytes.unwrap_or(0));
+                                    if let (Some(total), Some(cpu)) =
+                                        (&mut snap.total_cpu_percent, removed.cpu_percent)
+                                    {
+                                        *total = (*total - cpu).max(0.0);
+                                    }
+                                }
+                                page.next_sample_key = page.next_sample_key.wrapping_add(1);
+                                page.snapshot.set_ready(page.next_sample_key, snap);
+                            }
+                            page.notice = Some((
+                                strings.text("taskManager.jobAlreadyFinished").to_owned(),
+                                Instant::now(),
+                            ));
+                        }
+                        cx.notify();
+                    });
+                });
             }
             EndAction::StopAssistantProgram(key) => {
                 assistant::runtime::stop_provider(&key, cx);
@@ -893,13 +1129,16 @@ impl Viewer {
         let display_font = ui::display_font(cx);
 
         let now = Instant::now();
+        let job_subtitle = strings.text("taskManager.jobSubtitle").to_owned();
         let (
             snapshot_opt,
+            table_rows,
             ordered_indices,
             sort_col,
             sort_desc,
             pointer_over_table,
             selected_row,
+            stopping_jobs,
             notice,
             scroll_handle,
             measured,
@@ -909,21 +1148,26 @@ impl Viewer {
                 .task_manager_page
                 .as_mut()
                 .expect("task_manager_page present");
-            let ordered = page
+            let table_rows = page
                 .snapshot
                 .shown()
-                .map(|snap| {
-                    page.sort
-                        .ordered_indices(&snap.rows, now, page.pointer_over_table)
-                })
+                .map(|snap| snap.process_rows(&job_subtitle))
                 .unwrap_or_default();
+            let ordered = if table_rows.is_empty() {
+                Vec::new()
+            } else {
+                page.sort
+                    .ordered_indices(&table_rows, now, page.pointer_over_table)
+            };
             (
                 page.snapshot.shown().cloned(),
+                table_rows,
                 ordered,
                 page.sort.column,
                 page.sort.descending,
                 page.pointer_over_table,
                 page.selected_row.clone(),
+                page.stopping_jobs.clone(),
                 page.current_notice().map(str::to_owned),
                 page.scroll.clone(),
                 page.snapshot.shown().is_some() || page.snapshot.waiting_shown(),
@@ -1017,6 +1261,7 @@ impl Viewer {
                         el.child(
                             div()
                                 .id("tm-status-notice")
+                                .debug_selector(|| "tm-status-notice".into())
                                 .text_size(s(tokens::FONT_SIZE_XS))
                                 .text_color(theme.muted)
                                 .pr(s(4.0))
@@ -1158,7 +1403,7 @@ impl Viewer {
                 };
 
                 let stop_id = SharedString::from(format!("tm-job-stop-{job_id}"));
-                let enabled = job.can_stop;
+                let enabled = job.can_stop && !stopping_jobs.contains(&job_id);
                 let mut stop_btn = div()
                     .id(stop_id.clone())
                     .debug_selector(move || stop_id.to_string())
@@ -1189,10 +1434,18 @@ impl Viewer {
                     })
                     .child(stop_label.clone());
                 if enabled {
+                    let kind = job.kind;
                     stop_btn =
                         stop_btn.on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
                             if event.click_count() < 2 {
-                                viewer.execute_end_action(EndAction::CancelJob { job_id }, cx);
+                                viewer.execute_end_action(
+                                    EndAction::CancelJob {
+                                        job_id,
+                                        owner,
+                                        kind,
+                                    },
+                                    cx,
+                                );
                             }
                         }));
                 } else {
@@ -1203,6 +1456,17 @@ impl Viewer {
 
                 let row_id = SharedString::from(format!("tm-job-row-{job_id}"));
                 let status_id = SharedString::from(format!("tm-job-status-{job_id}"));
+                let metrics_id = SharedString::from(format!("tm-job-metrics-{job_id}"));
+                let metrics_text = match (sample.memory_bytes, sample.cpu_percent) {
+                    (Some(mem), Some(cpu)) => Some(format!(
+                        "{} · {}",
+                        strings.format_bytes(mem),
+                        strings.format_percent_fixed(cpu, 1)
+                    )),
+                    (Some(mem), None) => Some(strings.format_bytes(mem)),
+                    (None, Some(cpu)) => Some(strings.format_percent_fixed(cpu, 1)),
+                    (None, None) => None,
+                };
                 let job_row = div()
                     .id(row_id.clone())
                     .debug_selector(move || row_id.to_string())
@@ -1243,11 +1507,31 @@ impl Viewer {
                             )
                             .child(
                                 div()
-                                    .id(status_id.clone())
-                                    .debug_selector(move || status_id.to_string())
-                                    .text_size(s(tokens::FONT_SIZE_XS))
-                                    .text_color(theme.muted)
-                                    .child(job.status.clone()),
+                                    .w_full()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(s(8.0))
+                                    .child(
+                                        div()
+                                            .id(status_id.clone())
+                                            .debug_selector(move || status_id.to_string())
+                                            .text_size(s(tokens::FONT_SIZE_XS))
+                                            .text_color(theme.muted)
+                                            .child(job.status.clone()),
+                                    )
+                                    .when_some(metrics_text, |el, metrics| {
+                                        el.child(
+                                            div()
+                                                .id(metrics_id.clone())
+                                                .debug_selector(move || metrics_id.to_string())
+                                                .font_family(tokens::FONT_MONO[0])
+                                                .text_size(s(tokens::FONT_SIZE_XS))
+                                                .text_color(theme.muted)
+                                                .child(metrics),
+                                        )
+                                    }),
                             ),
                     )
                     .child(stop_btn);
@@ -1292,10 +1576,12 @@ impl Viewer {
                     el.child(svg().path(icon).size(s(11.0)).text_color(theme.primary))
                 })
                 .on_click(cx.listener(move |viewer, _, _, cx| {
+                    let strings = cx.global::<Settings>().active.strings.clone();
                     if let Some(page) = viewer.controls.task_manager_page.as_mut()
                         && let Some(snap) = page.snapshot.shown()
                     {
-                        page.sort.toggle_column(col, Instant::now(), &snap.rows);
+                        let rows = snap.process_rows(strings.text("taskManager.jobSubtitle"));
+                        page.sort.toggle_column(col, Instant::now(), &rows);
                         cx.notify();
                     }
                 }))
@@ -1425,9 +1711,9 @@ impl Viewer {
                 }
             }));
 
-        if let Some(snapshot) = snapshot_opt.as_ref() {
+        if !table_rows.is_empty() {
             for (display_idx, &row_idx) in ordered_indices.iter().enumerate() {
-                let row: &RowSample = &snapshot.rows[row_idx];
+                let row: &RowSample = &table_rows[row_idx];
                 let row_id = row.descriptor.id.clone();
                 let is_selected = selected_row.as_deref() == Some(row_id.as_str());
                 let icon = row_icon(row.descriptor.kind);
@@ -1528,7 +1814,8 @@ impl Viewer {
                 };
 
                 let row_view = div()
-                    .id(row_el_id)
+                    .id(row_el_id.clone())
+                    .debug_selector(move || row_el_id.to_string())
                     .role(Role::ListItem)
                     .aria_label(format!(
                         "{}, {}: {mem_text}, {}: {cpu_text}",
@@ -1655,17 +1942,19 @@ impl Viewer {
             }
         }
 
-        // Pinned Total footer row (sums the visible rows in "Memory and processor").
-        let rows_totals = snapshot_opt.as_ref().map(Snapshot::rows_totals);
-        let total_mem_text = rows_totals
-            .map(|(mem, _, _)| strings.format_bytes(mem))
+        // Pinned Total footer row (counts every process including running user jobs).
+        let total_mem_text = snapshot_opt
+            .as_ref()
+            .map(|snap| strings.format_bytes(snap.total_memory_bytes))
             .unwrap_or_else(|| "-".into());
-        let total_cpu_text = rows_totals
-            .and_then(|(_, cpu, _)| cpu)
+        let total_cpu_text = snapshot_opt
+            .as_ref()
+            .and_then(|snap| snap.total_cpu_percent)
             .map(|v| strings.format_percent_fixed(v, 1))
             .unwrap_or_else(|| "-".into());
-        let total_proc_text = rows_totals
-            .map(|(_, _, procs)| strings.count("taskManager.processCount", procs))
+        let total_proc_text = snapshot_opt
+            .as_ref()
+            .map(|snap| strings.count("taskManager.processCount", snap.total_process_count))
             .unwrap_or_default();
 
         let table_footer = div()
@@ -2026,6 +2315,7 @@ mod tests {
             "taskManager.noJobsRunning",
             "taskManager.jobStop",
             "taskManager.jobWaiting",
+            "taskManager.jobAlreadyFinished",
             "taskManager.jobOpenTab",
             "taskManager.sectionTasks",
             "taskManager.sectionCaches",
@@ -2290,50 +2580,110 @@ mod tests {
         let mut open_combines = BTreeMap::new();
         open_combines.insert(20, "scan-01.png · 5 files".to_owned());
 
-        let summary = |id, owner, kind: &str, user_job, phase| jobs::JobSummary {
-            id,
-            owner,
-            kind: kind.into(),
-            user_job,
-            input: Some(PathBuf::from("/docs/fallback.pdf")),
-            display_name: None,
-            names: Vec::new(),
-            detail: None,
-            phase,
-            engine_pid: Some(1000 + id as u32),
-            progress: None,
-            input_pages: None,
-            left: None,
-        };
+        let summary =
+            |id, owner, kind: &str, user_job: Option<jobs::UserJobKind>, phase| jobs::JobSummary {
+                id,
+                owner,
+                kind: kind.into(),
+                user_job,
+                input: Some(PathBuf::from("/docs/fallback.pdf")),
+                display_name: None,
+                names: Vec::new(),
+                detail: None,
+                phase,
+                engine_pid: Some(1000 + id as u32),
+                progress: None,
+                input_pages: None,
+                writing: false,
+                left: None,
+            };
 
-        let mut ocr = summary(1, 10, "ocr", true, jobs::Phase::Running);
+        let mut ocr = summary(
+            1,
+            10,
+            "ocr",
+            Some(jobs::UserJobKind::Ocr),
+            jobs::Phase::Running,
+        );
         ocr.progress = Some((40, 500));
         ocr.left = Some(12 * 60);
 
-        let mut queued = summary(2, 10, "scan-detect", true, jobs::Phase::Queued);
+        let mut queued = summary(
+            2,
+            10,
+            "scan-detect",
+            Some(jobs::UserJobKind::ScanCleanup),
+            jobs::Phase::Queued,
+        );
         queued.engine_pid = None;
 
-        let mut stopping = summary(3, 10, "optimize", true, jobs::Phase::Stopping);
+        let mut stopping = summary(
+            3,
+            10,
+            "optimize",
+            Some(jobs::UserJobKind::Optimize),
+            jobs::Phase::Stopping,
+        );
         stopping.progress = Some((10, 24));
 
-        let mut optimize = summary(4, 10, "optimize", true, jobs::Phase::Running);
+        let mut optimize = summary(
+            4,
+            10,
+            "optimize",
+            Some(jobs::UserJobKind::Optimize),
+            jobs::Phase::Running,
+        );
         // Optimize reports `total = pages * 2 + 4` (10 pages => 24).
         optimize.progress = Some((12, 24));
 
-        let mut tiff_export = summary(5, 10, "image-export", true, jobs::Phase::Running);
+        let mut tiff_export = summary(
+            5,
+            10,
+            "image-export",
+            Some(jobs::UserJobKind::Export),
+            jobs::Phase::Running,
+        );
         tiff_export.detail = Some("multipage-tiff".into());
         tiff_export.progress = Some((6, 20));
 
-        let mut combine_multi = summary(6, 20, "images-to-pdf", true, jobs::Phase::Running);
+        let mut combine_multi = summary(
+            6,
+            20,
+            "images-to-pdf",
+            Some(jobs::UserJobKind::Combine),
+            jobs::Phase::Running,
+        );
         combine_multi.progress = Some((2, 5));
 
-        let mut combine_single = summary(7, 20, "images-to-pdf", true, jobs::Phase::Running);
+        let mut combine_single = summary(
+            7,
+            20,
+            "images-to-pdf",
+            Some(jobs::UserJobKind::Combine),
+            jobs::Phase::Running,
+        );
         combine_single.progress = Some((0, 1));
         combine_single.input_pages = Some((412, 2280));
 
-        let mut internal_read = summary(8, 10, "pdf-operation", false, jobs::Phase::Running);
+        let mut combine_writing = summary(
+            8,
+            20,
+            "images-to-pdf",
+            Some(jobs::UserJobKind::Combine),
+            jobs::Phase::Running,
+        );
+        combine_writing.progress = Some((1, 1));
+        combine_writing.writing = true;
+
+        // Internal small work (annotation read, DjVu size estimate, print extractPages,
+        // OCR preflight, lossless rewrite) MUST stay out of "Your jobs".
+        let mut internal_read = summary(9, 10, "pdf-operation", None, jobs::Phase::Running);
         internal_read.detail = Some("readAnnotations".into());
         internal_read.progress = Some((1, 4));
+        let djvu_estimate = summary(10, 10, "djvu-to-pdf", None, jobs::Phase::Running);
+        let mut print_prep = summary(11, 10, "pdf-operation", None, jobs::Phase::Running);
+        print_prep.detail = Some("extractPages".into());
+        let ocr_preflight = summary(12, 10, "ocr", None, jobs::Phase::Running);
 
         let (user_jobs, internal_rows) = partition_job_summaries(
             vec![
@@ -2344,15 +2694,19 @@ mod tests {
                 tiff_export,
                 combine_multi,
                 combine_single,
+                combine_writing,
                 internal_read,
+                djvu_estimate,
+                print_prep,
+                ocr_preflight,
             ],
             &open_docs,
             &open_combines,
             &strings,
         );
 
-        assert_eq!(user_jobs.len(), 7);
-        assert_eq!(internal_rows.len(), 1);
+        assert_eq!(user_jobs.len(), 8);
+        assert_eq!(internal_rows.len(), 4);
         assert_eq!(internal_rows[0].kind, ProcessKind::DocumentReadJob);
 
         assert_eq!(
@@ -2380,6 +2734,8 @@ mod tests {
         assert!(user_jobs[5].has_tab);
         assert_eq!(user_jobs[5].status, "2 of 5 files");
         assert_eq!(user_jobs[6].status, "412 of 2,280 pages");
+        assert_eq!(user_jobs[7].status, "Writing the PDF…");
+        assert_eq!(user_jobs[7].fraction, Some(1.0));
     }
 
     #[gpui::test]
@@ -2500,10 +2856,12 @@ mod tests {
                         root_pid: None,
                         can_stop: true,
                     },
-                    memory_bytes: None,
-                    cpu_percent: None,
-                    process_count: 0,
+                    memory_bytes: Some(256 * 1024 * 1024),
+                    cpu_percent: Some(142.5),
+                    process_count: 1,
                 }];
+                snap.total_memory_bytes += 256 * 1024 * 1024;
+                snap.total_process_count += 1;
                 page.snapshot.set_ready(page.next_sample_key, snap);
                 cx.notify();
             });
@@ -2513,6 +2871,8 @@ mod tests {
         assert!(cx.debug_bounds("tm-jobs-empty").is_none());
         let open_btn = cx.debug_bounds("tm-job-open-42").unwrap();
         assert!(cx.debug_bounds("tm-job-status-42").is_some());
+        assert!(cx.debug_bounds("tm-job-metrics-42").is_some());
+        assert!(cx.debug_bounds("tm-row-job:42").is_some());
         assert!(cx.debug_bounds("tm-job-stop-42").is_some());
         let jobs_box = cx.debug_bounds("tm-jobs-section").unwrap();
         let table_box = cx.debug_bounds("tm-table").unwrap();
@@ -2525,5 +2885,225 @@ mod tests {
             .update(&mut cx, |w, _, _| w.agent_tabs().0.cloned())
             .unwrap();
         assert_eq!(active_tab.as_deref(), Some(doc_tab.as_str()));
+    }
+
+    #[gpui::test]
+    fn stop_after_job_ended_reports_already_finished_and_stops_uncommitted_combine(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("scan.png");
+        std::fs::write(&input, b"png").unwrap();
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            let options = test_options();
+            session::install(
+                None,
+                None,
+                crate::workspace::recent::Recent::load(None, false).unwrap(),
+                options.clone(),
+                (900.0, 680.0),
+                cx,
+            );
+            let seed_combine = crate::workspace::window::Seed::blank();
+            let seed_tm = crate::workspace::window::Seed::blank();
+            crate::workspace::window::open(options, vec![seed_combine, seed_tm], None, cx);
+        });
+        cx.run_until_parked();
+
+        let ws_handle = cx.read(|cx| session::workspaces(cx)[0]);
+        let combine_stop = jobs::Stop::default();
+        let (combine_viewer, tm_viewer, combine_owner) = ws_handle
+            .update(cx, |w, window, cx| {
+                let tabs = w.agent_tabs().1;
+                let combine_viewer = tabs[0].3.clone();
+                let tm_tab = tabs[1].0.clone();
+                let tm_viewer = tabs[1].3.clone();
+                combine_viewer.update(cx, |v, cx| {
+                    v.open_combine_page(window, cx);
+                    v.queue_combine_for_test(vec![input.clone()], cx);
+                    v.run_combine_for_test(combine_stop.clone());
+                });
+                let owner = combine_viewer.read(cx).combine_job_owner().unwrap();
+                w.activate_tab(&tm_tab, window, cx);
+                tm_viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
+                (combine_viewer, tm_viewer, owner)
+            })
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(ws_handle.window(), cx);
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+
+        // Case 1: Stop clicked after a job already finished (no engine job and no active owner).
+        cx.update(|_, cx| {
+            tm_viewer.update(cx, |v, cx| {
+                let page = v.controls.task_manager_page.as_mut().unwrap();
+                let mut snap = page.snapshot.shown().cloned().unwrap();
+                snap.jobs = vec![UserJobSample {
+                    descriptor: UserJobDescriptor {
+                        id: "job:901".into(),
+                        job_id: 901,
+                        owner: 99999,
+                        kind: ProcessKind::OcrJob,
+                        label: "Text recognition".into(),
+                        document_name: Some("Finished.pdf".into()),
+                        has_tab: false,
+                        status: "99 of 100 pages".into(),
+                        fraction: Some(0.99),
+                        root_pid: None,
+                        can_stop: true,
+                    },
+                    memory_bytes: None,
+                    cpu_percent: None,
+                    process_count: 0,
+                }];
+                page.snapshot.set_ready(page.next_sample_key, snap);
+                cx.notify();
+            });
+        });
+        cx.refresh().unwrap();
+
+        let finished_stop = cx.debug_bounds("tm-job-stop-901").unwrap();
+        cx.simulate_click(finished_stop.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+
+        assert!(
+            cx.debug_bounds("tm-job-row-901").is_none(),
+            "stale ended job row must disappear instead of pretending to stop"
+        );
+        assert!(cx.debug_bounds("tm-status-notice").is_some());
+        let notice = tm_viewer.read_with(&cx, |v, _| {
+            v.controls
+                .task_manager_page
+                .as_ref()
+                .and_then(|p| p.current_notice())
+                .map(str::to_owned)
+        });
+        assert_eq!(notice.as_deref(), Some("This job has already finished."));
+
+        // Case 2: Engine job already exited, but Combine has not committed yet (still verifying/adopting).
+        // Task Manager Stop must set Combine's Stop so the result will not open.
+        cx.update(|_, cx| {
+            tm_viewer.update(cx, |v, cx| {
+                let page = v.controls.task_manager_page.as_mut().unwrap();
+                page.notice = None;
+                let mut snap = page.snapshot.shown().cloned().unwrap();
+                snap.jobs = vec![UserJobSample {
+                    descriptor: UserJobDescriptor {
+                        id: "job:902".into(),
+                        job_id: 902,
+                        owner: combine_owner,
+                        kind: ProcessKind::CombineJob,
+                        label: "Combine files".into(),
+                        document_name: Some("scan.png".into()),
+                        has_tab: true,
+                        status: "1 of 1 file".into(),
+                        fraction: Some(1.0),
+                        root_pid: None,
+                        can_stop: true,
+                    },
+                    memory_bytes: None,
+                    cpu_percent: None,
+                    process_count: 0,
+                }];
+                page.snapshot.set_ready(page.next_sample_key, snap);
+                cx.notify();
+            });
+        });
+        cx.refresh().unwrap();
+
+        let combine_stop_btn = cx.debug_bounds("tm-job-stop-902").unwrap();
+        cx.simulate_click(combine_stop_btn.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+
+        assert!(
+            combine_stop.stopped(),
+            "Task Manager Stop must cancel an uncommitted Combine run"
+        );
+        assert!(
+            !combine_viewer.read_with(&cx, |v, _| v.combine_running()),
+            "Combine page must no longer be running after Task Manager Stop"
+        );
+        let status = tm_viewer.read_with(&cx, |v, _| {
+            let page = v.controls.task_manager_page.as_ref().unwrap();
+            (
+                page.current_notice().map(str::to_owned),
+                page.snapshot
+                    .shown()
+                    .and_then(|s| s.jobs.iter().find(|j| j.descriptor.job_id == 902))
+                    .map(|j| (j.descriptor.can_stop, j.descriptor.status.clone())),
+            )
+        });
+        assert_eq!(status.0, None);
+        assert_eq!(status.1, Some((false, "Stopping…".into())));
+
+        // Pressing Stop a second time on the same stopping job is ignored (never fires twice).
+        cx.simulate_click(combine_stop_btn.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        assert_eq!(
+            tm_viewer.read_with(&cx, |v, _| {
+                v.controls
+                    .task_manager_page
+                    .as_ref()
+                    .and_then(|p| p.current_notice())
+                    .map(str::to_owned)
+            }),
+            None
+        );
+
+        // Case 3: Clicking Stop on an already-committed/finished Combine reports already finished
+        // without disturbing the Combine page's remaining state.
+        cx.update(|_, cx| {
+            tm_viewer.update(cx, |v, cx| {
+                let page = v.controls.task_manager_page.as_mut().unwrap();
+                let mut snap = page.snapshot.shown().cloned().unwrap();
+                snap.jobs = vec![UserJobSample {
+                    descriptor: UserJobDescriptor {
+                        id: "job:903".into(),
+                        job_id: 903,
+                        owner: combine_owner,
+                        kind: ProcessKind::CombineJob,
+                        label: "Combine files".into(),
+                        document_name: Some("scan.png".into()),
+                        has_tab: true,
+                        status: "1 of 1 file".into(),
+                        fraction: Some(1.0),
+                        root_pid: None,
+                        can_stop: true,
+                    },
+                    memory_bytes: None,
+                    cpu_percent: None,
+                    process_count: 0,
+                }];
+                page.snapshot.set_ready(page.next_sample_key, snap);
+                cx.notify();
+            });
+        });
+        cx.refresh().unwrap();
+
+        let committed_stop_btn = cx.debug_bounds("tm-job-stop-903").unwrap();
+        cx.simulate_click(committed_stop_btn.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+
+        assert!(cx.debug_bounds("tm-job-row-903").is_none());
+        let notice = tm_viewer.read_with(&cx, |v, _| {
+            v.controls
+                .task_manager_page
+                .as_ref()
+                .and_then(|p| p.current_notice())
+                .map(str::to_owned)
+        });
+        assert_eq!(notice.as_deref(), Some("This job has already finished."));
+        assert_eq!(
+            combine_viewer.read_with(&cx, |v, _| v.combine_names_for_test()),
+            vec!["scan.png"]
+        );
     }
 }

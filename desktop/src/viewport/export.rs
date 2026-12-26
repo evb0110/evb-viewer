@@ -427,6 +427,18 @@ impl Viewer {
         }
     }
 
+    /// Stops an uncommitted engine-backed export for Task Manager; returns `false` once finished.
+    pub(super) fn cancel_engine_export(&mut self, cx: &mut Context<Self>) -> bool {
+        let active = matches!(
+            &self.export.running,
+            Some((Running::Engine(stop, _), ..)) if !stop.stopped()
+        );
+        if active {
+            self.cancel_export(cx);
+        }
+        active
+    }
+
     /// The export's status toast: pages read with Cancel, then its outcome.
     #[cfg(test)]
     pub(crate) fn set_export_outcome_for_test(

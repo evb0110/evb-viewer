@@ -68,8 +68,18 @@ impl Source {
         let pages: Vec<_> = pages.into_iter().map(|i| i + 1).collect();
         let job = json!({"kind": "pdf-operation",
             "options": {"operation": "extractPages", "pages": pages}});
-        let (output, _) =
-            super::run_job(self.owner, vec![input.clone()], job, stop, &mut |_, _| {})?;
+        let display_name = self
+            .destination
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        let (output, _) = super::run_user_export_job(
+            self.owner,
+            vec![input.clone()],
+            job,
+            display_name,
+            stop,
+            &mut |_, _| {},
+        )?;
         if engine::read_page_sizes_cancellable(&output.path, &stopped)?.page_count != count {
             return Err(Error::new(
                 "extract",

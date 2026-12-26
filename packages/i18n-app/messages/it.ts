@@ -1924,6 +1924,7 @@ export default {
             'Ogni immagine diventa una pagina larga 210 mm (larghezza A4). Nessun pixel viene modificato. Le pagine PDF e DjVu mantengono le loro dimensioni.',
         remove: 'Rimuovi',
         passwordProtected: 'Questo PDF è protetto da password e non può essere unito.',
+        tryAgain: 'Riprova',
     },
     viewerInvariants: {
         bugReportSaved: 'Segnalazione di errore salvata',
@@ -3124,6 +3125,7 @@ export default {
         jobSubtitle: 'Attività in background',
         jobQueued: 'In coda',
         jobStopping: 'Arresto…',
+        jobAlreadyFinished: 'Questa operazione è già terminata.',
         jobProgress: 'Passaggio {completed} di {total} ({percent}%)',
         jobRunning: 'In esecuzione',
         assistantProgram: 'Assistente ({provider})',

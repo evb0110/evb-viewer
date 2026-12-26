@@ -1925,6 +1925,7 @@ export default {
             'Elke afbeelding wordt een pagina van 210 mm breed (A4-breedte). Er worden geen pixels gewijzigd. PDF- en DjVu-pagina’s behouden hun formaat.',
         remove: 'Verwijderen',
         passwordProtected: 'Deze pdf is beveiligd met een wachtwoord en kan niet worden samengevoegd.',
+        tryAgain: 'Opnieuw proberen',
     },
     viewerInvariants: {
         bugReportSaved: 'Foutrapport opgeslagen',
@@ -3129,6 +3130,7 @@ export default {
         jobSubtitle: 'Achtergrondtaak',
         jobQueued: 'In wachtrij',
         jobStopping: 'Stoppen…',
+        jobAlreadyFinished: 'Deze taak is al voltooid.',
         jobProgress: 'Stap {completed} van {total} ({percent}%)',
         jobRunning: 'Actief',
         assistantProgram: 'Assistent ({provider})',

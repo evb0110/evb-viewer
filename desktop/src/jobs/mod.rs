@@ -296,13 +296,25 @@ pub enum Phase {
     Ended,
 }
 
+/// User-visible job kind explicitly declared by a real user-started workflow.
+/// Internal helper runs (size estimates, print preparation, OCR preflight, DjVu steps,
+/// scan previews, Combine pre-start probes) omit this so they never appear in "Your jobs".
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UserJobKind {
+    Ocr,
+    ScanCleanup,
+    Optimize,
+    Export,
+    Combine,
+}
+
 /// Snapshot of one active or queued job for Task Manager sampling.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobSummary {
     pub id: JobId,
     pub owner: OwnerId,
     pub kind: String,
-    pub user_job: bool,
+    pub user_job: Option<UserJobKind>,
     pub input: Option<PathBuf>,
     /// A UI-only document name, never sent to the engine or used for a checkpoint.
     pub display_name: Option<String>,
@@ -315,6 +327,8 @@ pub struct JobSummary {
     pub progress: Option<(u32, u32)>,
     /// Page progress inside the current input when the engine reports it (e.g. one-file combine).
     pub input_pages: Option<(u32, u32)>,
+    /// True while the engine reported the final `writing` phase (for example saving a combined PDF).
+    pub writing: bool,
     /// Seconds left, once the job has run long enough to tell.
     pub left: Option<u64>,
 }
@@ -337,10 +351,22 @@ enum Msg {
     Stop { keep_checkpoint: bool },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Lane {
+    /// Urgent user-waiting read (for example Save pre-check). Runs first and may exceed `max_running` by one.
+    Short,
+    /// Normal durable job started by the user or viewer.
+    Normal,
+    /// Low-priority background inspection (for example Combine pre-start probe).
+    /// Runs strictly below `Short`/`Normal`, at most one across the app.
+    Background,
+}
+
 struct Job {
     spec: Arc<Spec>,
+    user_job: Option<UserJobKind>,
     display_name: Option<String>,
-    short: bool,
+    lane: Lane,
     /// The memory its running engine may use.
     granted_mb: u64,
     attempt: AttemptId,
@@ -348,32 +374,10 @@ struct Job {
     engine_pid: Option<u32>,
     progress: Option<(u32, u32)>,
     input_pages: Option<(u32, u32)>,
+    writing: bool,
     estimate: eta::Estimate,
     updates: mpsc::Sender<Update>,
     control: Option<mpsc::Sender<Msg>>,
-}
-
-impl Job {
-    /// Whether this job was started by the user and belongs in Task Manager's "Your jobs" section.
-    fn is_user_job(&self) -> bool {
-        if self.short {
-            return false;
-        }
-        match self.spec.job["kind"].as_str() {
-            Some(
-                "ocr" | "images-to-pdf" | "djvu-to-pdf" | "image-export" | "optimize"
-                | "scan-detect",
-            ) => true,
-            Some("scan-convert") => self.spec.job["options"]["preview"].is_null(),
-            Some("pdf-operation") => {
-                self.spec.job["options"]["operation"].as_str() == Some("extractPages")
-            }
-            Some("pdf-structure") => {
-                self.spec.job["options"]["kind"].as_str() == Some("lossless-rewrite")
-            }
-            _ => false,
-        }
-    }
 }
 
 #[derive(Default)]
@@ -383,6 +387,8 @@ struct State {
     jobs: HashMap<JobId, Job>,
     queue: VecDeque<JobId>,
     running: usize,
+    /// External background readers currently holding a `with_background_slot` permit.
+    background_slots: usize,
     closed: bool,
     /// Reports dropped because their attempt was stale or stopped.
     stale: u64,
@@ -433,15 +439,16 @@ impl Supervisor {
 
     /// Queues a job. Reports go to `updates`.
     pub fn submit(&self, spec: Spec, updates: mpsc::Sender<Update>) -> Result<JobId, Error> {
-        self.submit_named(spec, updates, None, false)
+        self.submit_named(spec, updates, None, None, Lane::Normal)
     }
 
     fn submit_named(
         &self,
         spec: Spec,
         updates: mpsc::Sender<Update>,
+        user_job: Option<UserJobKind>,
         display_name: Option<String>,
-        short: bool,
+        lane: Lane,
     ) -> Result<JobId, Error> {
         let mut state = self.shared.lock();
         if state.closed {
@@ -464,14 +471,16 @@ impl Supervisor {
         let id = state.next_job;
         let job = Job {
             spec: Arc::new(spec),
+            user_job,
             display_name,
-            short,
+            lane,
             granted_mb: 0,
             attempt: state.next_attempt,
             phase: Phase::Queued,
             engine_pid: None,
             progress: None,
             input_pages: None,
+            writing: false,
             estimate: Default::default(),
             updates,
             control: None,
@@ -524,6 +533,7 @@ impl Supervisor {
         job.engine_pid = None;
         job.progress = None;
         job.input_pages = None;
+        job.writing = false;
         job.estimate = Default::default();
         state.queue.push_back(id);
         self.shared.admit(&mut state);
@@ -559,7 +569,8 @@ impl Supervisor {
         for id in ids {
             self.shared.stop(&mut state, id, keep_checkpoints);
         }
-        while state.running > 0 {
+        self.shared.settled.notify_all();
+        while state.running > 0 || state.background_slots > 0 {
             let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                 return false;
             };
@@ -632,7 +643,7 @@ impl Supervisor {
                     id,
                     owner: job.spec.owner,
                     kind: job.spec.job["kind"].as_str().unwrap_or_default().to_owned(),
-                    user_job: job.is_user_job(),
+                    user_job: job.user_job,
                     input: job.spec.inputs.first().cloned(),
                     display_name: job.display_name.clone(),
                     names,
@@ -641,6 +652,7 @@ impl Supervisor {
                     engine_pid: job.engine_pid,
                     progress: job.progress,
                     input_pages: job.input_pages,
+                    writing: job.writing,
                     left: job.estimate.left(),
                 }
             })
@@ -668,10 +680,118 @@ impl Supervisor {
         spec: Spec,
         stop: &Stop,
     ) -> Result<(Option<Output>, Value), Option<Error>> {
-        self.run_with_progress_named(spec, None, true, stop, &mut |_| {})
+        self.run_with_progress_named(spec, None, None, Lane::Short, stop, &mut |_| {})
     }
 
-    /// The same run with an optional name for Task Manager, not the engine.
+    /// Runs a low-priority background inspection strictly below normal and short jobs, sharing
+    /// the app-wide engine ceiling and memory budget. At most one runs at a time.
+    pub fn run_background(
+        &self,
+        spec: Spec,
+        stop: &Stop,
+    ) -> Result<(Option<Output>, Value), Option<Error>> {
+        self.run_with_progress_named(spec, None, None, Lane::Background, stop, &mut |_| {})
+    }
+
+    /// Waits for one low-priority background admission slot strictly below normal and short jobs,
+    /// runs `work`, and releases the slot. Returns `None` if `stop` triggers or the supervisor closes.
+    pub fn with_background_slot<T>(&self, stop: &Stop, work: impl FnOnce() -> T) -> Option<T> {
+        {
+            let mut slot = stop.lock();
+            if slot.0 {
+                return None;
+            }
+            slot.1 = Some(StopActive::Waiter(self.clone()));
+        }
+        let acquired = {
+            let mut state = self.shared.lock();
+            loop {
+                if state.closed || stop.stopped() {
+                    break false;
+                }
+                let has_higher = state.queue.iter().any(|id| {
+                    state
+                        .jobs
+                        .get(id)
+                        .is_some_and(|job| job.lane != Lane::Background)
+                });
+                if !has_higher && self.shared.background_room(&state) {
+                    state.background_slots += 1;
+                    break true;
+                }
+                state = self
+                    .shared
+                    .settled
+                    .wait(state)
+                    .unwrap_or_else(|poison| poison.into_inner());
+            }
+        };
+        stop.lock().1 = None;
+        if !acquired {
+            return None;
+        }
+        struct Release<'a>(&'a Arc<Shared>);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                let mut state = self.0.lock();
+                state.background_slots = state.background_slots.saturating_sub(1);
+                self.0.admit(&mut state);
+                self.0.settled.notify_all();
+            }
+        }
+        let _release = Release(&self.shared);
+        Some(work())
+    }
+
+    fn wake_waiters(&self) {
+        let _state = self.shared.lock();
+        self.shared.settled.notify_all();
+    }
+
+    /// Runs a user-started job that belongs in Task Manager's "Your jobs" section.
+    pub fn run_user(
+        &self,
+        spec: Spec,
+        user_job: UserJobKind,
+        stop: &Stop,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> Result<(Option<Output>, Value), Option<Error>> {
+        self.run_with_progress_named(spec, Some(user_job), None, Lane::Normal, stop, &mut |p| {
+            progress(p.completed, p.total)
+        })
+    }
+
+    /// Runs a user-started job with an optional Task Manager document name.
+    pub fn run_user_named(
+        &self,
+        spec: Spec,
+        user_job: UserJobKind,
+        display_name: Option<String>,
+        stop: &Stop,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> Result<(Option<Output>, Value), Option<Error>> {
+        self.run_with_progress_named(
+            spec,
+            Some(user_job),
+            display_name,
+            Lane::Normal,
+            stop,
+            &mut |p| progress(p.completed, p.total),
+        )
+    }
+
+    /// Runs a user-started job with full progress events.
+    pub fn run_user_with_progress(
+        &self,
+        spec: Spec,
+        user_job: UserJobKind,
+        stop: &Stop,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<(Option<Output>, Value), Option<Error>> {
+        self.run_with_progress_named(spec, Some(user_job), None, Lane::Normal, stop, progress)
+    }
+
+    /// The same internal run with an optional name for Task Manager, not the engine.
     pub fn run_named(
         &self,
         spec: Spec,
@@ -679,7 +799,7 @@ impl Supervisor {
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
     ) -> Result<(Option<Output>, Value), Option<Error>> {
-        self.run_with_progress_named(spec, display_name, false, stop, &mut |p| {
+        self.run_with_progress_named(spec, None, display_name, Lane::Normal, stop, &mut |p| {
             progress(p.completed, p.total)
         })
     }
@@ -690,27 +810,29 @@ impl Supervisor {
         stop: &Stop,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<(Option<Output>, Value), Option<Error>> {
-        self.run_with_progress_named(spec, None, false, stop, progress)
+        self.run_with_progress_named(spec, None, None, Lane::Normal, stop, progress)
     }
 
     fn run_with_progress_named(
         &self,
         spec: Spec,
+        user_job: Option<UserJobKind>,
         display_name: Option<String>,
-        short: bool,
+        lane: Lane,
         stop: &Stop,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<(Option<Output>, Value), Option<Error>> {
         let (tx, rx) = mpsc::channel();
         let id = self
-            .submit_named(spec, tx, display_name, short)
+            .submit_named(spec, tx, user_job, display_name, lane)
             .map_err(Some)?;
-        {
+        let should_cancel = {
             let mut slot = stop.lock();
-            slot.1 = Some((self.clone(), id));
-            if slot.0 {
-                self.cancel(id);
-            }
+            slot.1 = Some(StopActive::Job(self.clone(), id));
+            slot.0
+        };
+        if should_cancel {
+            self.cancel(id);
         }
         let result = loop {
             let Ok(update) = rx.recv() else {
@@ -751,8 +873,14 @@ impl Default for Stop {
     }
 }
 
-/// Whether work has been stopped, and the job running now.
-type StopSlot = (bool, Option<(Supervisor, JobId)>);
+#[derive(Clone)]
+enum StopActive {
+    Job(Supervisor, JobId),
+    Waiter(Supervisor),
+}
+
+/// Whether work has been stopped, and the job or background slot wait running now.
+type StopSlot = (bool, Option<StopActive>);
 
 impl Stop {
     fn lock(&self) -> MutexGuard<'_, StopSlot> {
@@ -762,10 +890,19 @@ impl Stop {
     }
 
     pub fn stop(&self) {
-        let mut slot = self.lock();
-        slot.0 = true;
-        if let Some((supervisor, id)) = &slot.1 {
-            supervisor.cancel(*id);
+        let active = {
+            let mut slot = self.lock();
+            slot.0 = true;
+            slot.1.clone()
+        };
+        match active {
+            Some(StopActive::Job(supervisor, id)) => {
+                supervisor.cancel(id);
+            }
+            Some(StopActive::Waiter(supervisor)) => {
+                supervisor.wake_waiters();
+            }
+            None => {}
         }
     }
 
@@ -822,33 +959,73 @@ impl Shared {
         }
     }
 
-    /// Takes the next job that may start: short ones first, and with all places taken only a short
-    /// one while no other runs.
+    /// Whether a single low-priority background reader may enter now.
+    fn background_room(&self, state: &State) -> bool {
+        let max = self.config.max_running.max(1);
+        let active = state.running + state.background_slots;
+        let bg_running = state.background_slots > 0
+            || state.jobs.values().any(|job| {
+                job.lane == Lane::Background
+                    && matches!(job.phase, Phase::Running | Phase::Stopping)
+            });
+        if bg_running || active >= max {
+            return false;
+        }
+        active == 0 || (max >= 3 && active + 1 < max)
+    }
+
+    /// Takes the next job that may start: short ones first (at most one beyond `max_running`),
+    /// then normal jobs up to `max_running`, then at most one background reader when capacity allows.
     fn next(&self, state: &mut State) -> Option<JobId> {
-        let is_full = state.running >= self.config.max_running.max(1);
+        let max = self.config.max_running.max(1);
+        let active = state.running + state.background_slots;
+        let is_full = active >= max;
         let runs_short = || {
-            state
-                .jobs
-                .values()
-                .any(|job| job.short && matches!(job.phase, Phase::Running | Phase::Stopping))
+            state.jobs.values().any(|job| {
+                job.lane == Lane::Short && matches!(job.phase, Phase::Running | Phase::Stopping)
+            })
         };
-        let short = state
+        if let Some(at) = state
             .queue
             .iter()
-            .position(|id| state.jobs.get(id).is_some_and(|job| job.short))
-            .filter(|_| !is_full || !runs_short());
-        match short {
-            Some(at) => state.queue.remove(at),
-            None if is_full => None,
-            None => state.queue.pop_front(),
+            .position(|id| {
+                state
+                    .jobs
+                    .get(id)
+                    .is_some_and(|job| job.lane == Lane::Short)
+            })
+            .filter(|_| !is_full || !runs_short())
+        {
+            return state.queue.remove(at);
         }
+        if is_full {
+            return None;
+        }
+        if let Some(at) = state.queue.iter().position(|id| {
+            state
+                .jobs
+                .get(id)
+                .is_some_and(|job| job.lane == Lane::Normal)
+        }) {
+            return state.queue.remove(at);
+        }
+        if !self.background_room(state) {
+            return None;
+        }
+        let at = state.queue.iter().position(|id| {
+            state
+                .jobs
+                .get(id)
+                .is_some_and(|job| job.lane == Lane::Background)
+        })?;
+        state.queue.remove(at)
     }
 
     /// What the next job may use. One beyond the limit leaves the running jobs the memory they
     /// were promised, down to what reads an ordinary file.
     fn budget(&self, state: &State) -> JobBudget {
         const LEAST_MB: u64 = 512;
-        let active_jobs = state.running + 1;
+        let active_jobs = state.running + state.background_slots + 1;
         let mut budget = run_budget(active_jobs);
         if active_jobs > self.config.max_running.max(1) {
             let granted = state.jobs.values().map(|job| job.granted_mb).sum::<u64>();
@@ -912,14 +1089,15 @@ impl Shared {
                     Report::Started { engine, .. } => job.engine_pid = Some(*engine),
                     Report::Progress(p) => {
                         job.progress = Some((p.completed, p.total));
-                        if let Some(pages) = p.pages.filter(|&n| n > 0) {
-                            job.input_pages = Some((p.page.unwrap_or(0), pages));
-                        } else if let Some(page) = p.page {
-                            if let Some((done, _)) = &mut job.input_pages {
-                                *done = page;
-                            }
-                        } else if p.phase.as_deref() == Some("writing") {
+                        job.writing = p.phase.as_deref() == Some("writing");
+                        if job.writing {
                             job.input_pages = None;
+                        } else if let Some(pages) = p.pages.filter(|&n| n > 0) {
+                            job.input_pages = Some((p.page.unwrap_or(0), pages));
+                        } else if let Some(page) = p.page
+                            && let Some((done, _)) = &mut job.input_pages
+                        {
+                            *done = page;
                         }
                         if let Some((done, total)) = job.input_pages
                             && p.total == 1
@@ -953,6 +1131,7 @@ impl Shared {
             job.engine_pid = None;
             job.progress = None;
             job.input_pages = None;
+            job.writing = false;
             job.control = None;
             Self::send_to(id, job, report);
         } else {

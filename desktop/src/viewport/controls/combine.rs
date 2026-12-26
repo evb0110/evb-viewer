@@ -38,19 +38,24 @@ use gpui_component::scroll::ScrollableElement as _;
 use serde_json::json;
 use std::{
     cmp::Ordering,
+    collections::HashMap,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering as AtomicOrdering},
-    },
+    sync::atomic::{AtomicU64, Ordering as AtomicOrdering},
 };
 
 pub(super) const COMBINE_NARROW_WIDTH: f32 = 520.0;
+
+static NEXT_COMBINE_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn next_combine_generation() -> u64 {
+    NEXT_COMBINE_GENERATION.fetch_add(1, AtomicOrdering::Relaxed)
+}
 
 /// Page-count & health probe state for one queued Combine input file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::viewport) enum ProbeState {
     Reading,
+    Unprobed,
     Unknown,
     Ready(u32),
     Failed(String),
@@ -62,7 +67,8 @@ pub(in crate::viewport) struct CombineFile {
     pub id: u64,
     pub path: PathBuf,
     pub name: String,
-    pub size: u64,
+    pub size: Option<u64>,
+    pub stamp: Option<combine::FileStamp>,
     pub is_image: bool,
     pub probe: ProbeState,
     /// Sent by the file manager, in no useful order.
@@ -88,13 +94,15 @@ struct CombineNotice {
 pub(in crate::viewport) struct CombinePage {
     files: Vec<CombineFile>,
     next_id: u64,
+    /// Process-unique page/queue generation so closed or cleared pages never affect new rows.
+    generation: u64,
     match_widths: bool,
     /// The active run, where it is, and its supervisor owner id (for Task Manager).
     running: Option<(Stop, Progress, jobs::OwnerId)>,
-    /// Cancels the background file-probe worker when the list is cleared or closed.
-    probe_stop: Arc<AtomicBool>,
-    /// Single worker queue for reading page counts and catching damaged files off the UI thread.
-    probe_tx: Option<std::sync::mpsc::Sender<(u64, PathBuf)>>,
+    /// Reply channel receiving probe deliveries from the shared process-wide Combine reader.
+    probe_reply: Option<futures::channel::mpsc::UnboundedSender<combine::ProbeDelivery>>,
+    /// Active cancellation token per row ID for discarding stale or retried probe deliveries.
+    probe_stops: HashMap<u64, Stop>,
     /// Selected row index for keyboard reordering (`Alt+Up`/`Alt+Down`) and removal (`Delete`).
     selected: Option<usize>,
     /// The user moved a row, so the order is theirs now.
@@ -114,8 +122,9 @@ pub(in crate::viewport) struct CombinePage {
 impl Drop for CombinePage {
     fn drop(&mut self) {
         self.stop();
-        self.probe_tx = None;
-        self.probe_stop.store(true, AtomicOrdering::Relaxed);
+        self.probe_reply = None;
+        self.probe_stops.clear();
+        combine::probe_lane().cancel_generation(self.generation);
     }
 }
 
@@ -203,10 +212,11 @@ impl CombinePage {
         Self {
             files: Vec::new(),
             next_id: 1,
+            generation: next_combine_generation(),
             match_widths: true,
             running: None,
-            probe_stop: Arc::new(AtomicBool::new(false)),
-            probe_tx: None,
+            probe_reply: None,
+            probe_stops: HashMap::new(),
             selected: None,
             reordered: false,
             drag_from: None,
@@ -250,7 +260,10 @@ impl CombinePage {
         for file in &self.files {
             match file.probe {
                 ProbeState::Ready(pages) => sum = sum.saturating_add(u64::from(pages)),
-                ProbeState::Reading | ProbeState::Unknown | ProbeState::Failed(_) => return None,
+                ProbeState::Reading
+                | ProbeState::Unprobed
+                | ProbeState::Unknown
+                | ProbeState::Failed(_) => return None,
             }
         }
         Some(sum)
@@ -267,22 +280,55 @@ impl CombinePage {
         }
     }
 
-    pub(super) fn apply_probe_result(
+    pub(super) fn apply_probe_outcome(
         &mut self,
+        generation: u64,
         id: u64,
-        result: Result<u32, Error>,
+        outcome: combine::ProbeOutcome,
         strings: &Strings,
     ) -> bool {
+        if self.generation != generation {
+            return false;
+        }
         let Some(file) = self.files.iter_mut().find(|file| file.id == id) else {
             return false;
         };
-        file.probe = match result {
-            Ok(pages) => ProbeState::Ready(pages),
-            Err(error) => {
+        if outcome.size.is_some() {
+            file.size = outcome.size;
+        }
+        file.stamp = outcome.stamp;
+        file.probe = match outcome.status {
+            combine::ProbeStatus::Pages(pages) => ProbeState::Ready(pages),
+            combine::ProbeStatus::Unknown => ProbeState::Unknown,
+            combine::ProbeStatus::Invalid(error) => {
                 ProbeState::Failed(probe_error_message(&file.path, &file.name, &error, strings))
             }
         };
         true
+    }
+
+    pub(super) fn apply_probe_delivery(
+        &mut self,
+        delivery: combine::ProbeDelivery,
+        strings: &Strings,
+    ) -> bool {
+        if delivery.stop.stopped() || self.generation != delivery.generation {
+            return false;
+        }
+        if self
+            .probe_stops
+            .get(&delivery.row_id)
+            .is_some_and(|stop| !stop.same(&delivery.stop))
+        {
+            return false;
+        }
+        self.probe_stops.remove(&delivery.row_id);
+        self.apply_probe_outcome(
+            delivery.generation,
+            delivery.row_id,
+            delivery.outcome,
+            strings,
+        )
     }
 
     pub(in crate::viewport) fn is_running(&self) -> bool {
@@ -318,7 +364,8 @@ impl CombinePage {
         });
     }
 
-    /// Adds supported non-empty files to the queue. Returns the number of skipped inputs.
+    /// Adds supported files to the queue without touching the filesystem on the UI thread.
+    /// File size and page counts are read off-thread by the shared Combine background reader.
     pub(super) fn add_paths(&mut self, paths: Vec<PathBuf>, strings: &Strings) -> usize {
         if self.is_busy() {
             return 0;
@@ -326,8 +373,7 @@ impl CombinePage {
         self.reordered &= !self.files.is_empty();
         let mut skipped = 0usize;
         for path in paths {
-            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            if !combine::combinable(&path) || size == 0 {
+            if !combine::combinable(&path) {
                 skipped += 1;
                 continue;
             }
@@ -341,14 +387,15 @@ impl CombinePage {
             let probe = if can_auto_probe() {
                 ProbeState::Reading
             } else {
-                ProbeState::Unknown
+                ProbeState::Unprobed
             };
             self.files.push(CombineFile {
                 id,
                 is_image: crate::pilot_edit::combine::is_image(&path),
                 path,
                 name,
-                size,
+                size: None,
+                stamp: None,
                 probe,
                 sent: false,
             });
@@ -396,13 +443,18 @@ impl CombinePage {
         skipped
     }
 
+    pub(super) fn stop_probes(&mut self) {
+        combine::probe_lane().cancel_generation(self.generation);
+        self.generation = next_combine_generation();
+        self.probe_reply = None;
+        self.probe_stops.clear();
+    }
+
     pub(super) fn clear_files(&mut self) -> bool {
         if self.is_busy() {
             return false;
         }
-        self.probe_tx = None;
-        self.probe_stop.store(true, AtomicOrdering::Relaxed);
-        self.probe_stop = Arc::new(AtomicBool::new(false));
+        self.stop_probes();
         self.files.clear();
         self.selected = None;
         self.drag_from = None;
@@ -415,7 +467,9 @@ impl CombinePage {
         if self.is_busy() || index >= self.files.len() {
             return false;
         }
-        self.files.remove(index);
+        let removed = self.files.remove(index);
+        self.probe_stops.remove(&removed.id);
+        combine::probe_lane().cancel_row(self.generation, removed.id);
         self.selected = if self.files.is_empty() {
             None
         } else {
@@ -500,6 +554,25 @@ impl Viewer {
             .map(|(_, _, owner)| *owner)
     }
 
+    /// Cancels an uncommitted Combine run belonging to `owner` (called by Task Manager Stop).
+    /// Returns `false` once the run has already finished or committed.
+    pub(super) fn cancel_combine_for_owner(
+        &mut self,
+        owner: jobs::OwnerId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let matches = self
+            .controls
+            .combine_page
+            .as_ref()
+            .and_then(|page| page.running.as_ref())
+            .is_some_and(|(_, _, run_owner)| *run_owner == owner);
+        if matches {
+            self.combine_cancel(cx);
+        }
+        matches
+    }
+
     pub(super) fn combine_job_info(&self, strings: &Strings) -> Option<(jobs::OwnerId, String)> {
         let page = self.controls.combine_page.as_ref()?;
         let (_, _, owner) = page.running.as_ref()?;
@@ -529,12 +602,12 @@ impl Viewer {
         if self.controls.combine_page.is_none() {
             self.controls.combine_page = Some(CombinePage::new());
         } else if can_auto_probe() {
-            // A moved Combine page carries over still-reading rows without a worker yet.
+            // A moved Combine page carries over still-reading rows without a reply channel yet.
             let pending: Vec<(u64, PathBuf)> = self
                 .controls
                 .combine_page
                 .as_ref()
-                .filter(|page| page.probe_tx.is_none())
+                .filter(|page| page.probe_reply.is_none())
                 .map(|page| {
                     page.files
                         .iter()
@@ -612,90 +685,64 @@ impl Viewer {
         if items.is_empty() {
             return;
         }
-        let mut needs_worker = false;
-        if let Some(page) = self.controls.combine_page.as_mut() {
-            if let Some(tx) = &page.probe_tx {
-                let mut sent_all = true;
-                for item in &items {
-                    if tx.send(item.clone()).is_err() {
-                        sent_all = false;
-                        break;
-                    }
-                }
-                if sent_all {
-                    return;
-                }
-                page.probe_tx = None;
-            }
-            needs_worker = true;
-        }
-        if !needs_worker {
-            return;
-        }
-
-        let Some(stop) = self
-            .controls
-            .combine_page
-            .as_ref()
-            .map(|page| page.probe_stop.clone())
-        else {
+        let Some(page) = self.controls.combine_page.as_mut() else {
             return;
         };
-        let (work_tx, work_rx) = std::sync::mpsc::channel::<(u64, PathBuf)>();
-        for item in &items {
-            let _ = work_tx.send(item.clone());
-        }
-        let (result_tx, mut result_rx) = futures::channel::mpsc::unbounded();
-        let worker = std::thread::Builder::new()
-            .name("evb-combine-probe".into())
-            .spawn(move || {
-                let stopped = || stop.load(AtomicOrdering::Relaxed);
-                while let Ok((id, path)) = work_rx.recv() {
-                    if stopped() {
-                        break;
-                    }
-                    let outcome = match combine::probe_file(&path, &stopped) {
-                        Ok(pages) => Ok(pages),
-                        Err(Some(error)) => Err(error),
-                        Err(None) => break,
-                    };
-                    if result_tx.unbounded_send((id, outcome)).is_err() {
-                        break;
-                    }
-                }
-            });
-        if worker.is_err() {
-            if let Some(page) = self.controls.combine_page.as_mut() {
-                for (id, _) in items {
-                    if let Some(file) = page.files.iter_mut().find(|f| f.id == id)
-                        && matches!(file.probe, ProbeState::Reading)
-                    {
-                        file.probe = ProbeState::Unknown;
-                    }
-                }
+        let generation = page.generation;
+        let (reply_tx, maybe_rx) = match &page.probe_reply {
+            Some(tx) => (tx.clone(), None),
+            None => {
+                let (tx, rx) = futures::channel::mpsc::unbounded();
+                page.probe_reply = Some(tx.clone());
+                (tx, Some(rx))
             }
+        };
+        let lane = combine::probe_lane();
+        for (id, path) in items {
+            let stop = lane.enqueue(generation, id, path, reply_tx.clone());
+            page.probe_stops.insert(id, stop);
+        }
+        if let Some(mut result_rx) = maybe_rx {
+            cx.spawn(async move |this, cx| {
+                use futures::StreamExt;
+                while let Some(delivery) = result_rx.next().await {
+                    if delivery.stop.stopped() {
+                        continue;
+                    }
+                    let updated = this.update(cx, |viewer, cx| {
+                        let strings = cx.global::<Settings>().active.strings.clone();
+                        if let Some(page) = viewer.controls.combine_page.as_mut()
+                            && page.apply_probe_delivery(delivery, &strings)
+                        {
+                            cx.notify();
+                        }
+                    });
+                    if updated.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+    }
+
+    fn combine_retry_probe(&mut self, row_id: u64, cx: &mut Context<Self>) {
+        if self.combine_busy() {
             return;
         }
-        if let Some(page) = self.controls.combine_page.as_mut() {
-            page.probe_tx = Some(work_tx);
+        let retry = self.controls.combine_page.as_mut().and_then(|page| {
+            let generation = page.generation;
+            let file = page.files.iter_mut().find(|file| file.id == row_id)?;
+            let path = file.path.clone();
+            file.probe = ProbeState::Reading;
+            page.probe_stops.remove(&row_id);
+            combine::probe_lane().cancel_row(generation, row_id);
+            Some((row_id, path))
+        });
+        if let Some(item) = retry {
+            self.enqueue_combine_probes(vec![item], cx);
+            cx.notify();
         }
-        cx.spawn(async move |this, cx| {
-            use futures::StreamExt;
-            while let Some((id, outcome)) = result_rx.next().await {
-                let updated = this.update(cx, |viewer, cx| {
-                    let strings = cx.global::<Settings>().active.strings.clone();
-                    if let Some(page) = viewer.controls.combine_page.as_mut()
-                        && page.apply_probe_result(id, outcome, &strings)
-                    {
-                        cx.notify();
-                    }
-                });
-                if updated.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
     }
 
     pub(in crate::viewport) fn combine_toast(
@@ -877,6 +924,8 @@ impl Viewer {
             cx.notify();
             return;
         };
+        // Stop any background header/page-count reading so Combine owns the resources alone.
+        page.stop_probes();
         let stop = Stop::default();
         let files: Vec<PathBuf> = page.files.iter().map(|f| f.path.clone()).collect();
         let match_widths = page.match_widths;
@@ -967,6 +1016,23 @@ impl Viewer {
         if let Some((stop, _, _)) = page.and_then(|page| page.running.take()) {
             stop.stop();
             self.record(json!({"event": "combine-cancelled"}));
+            if can_auto_probe() {
+                let pending: Vec<(u64, PathBuf)> = self
+                    .controls
+                    .combine_page
+                    .as_ref()
+                    .map(|page| {
+                        page.files
+                            .iter()
+                            .filter(|file| matches!(file.probe, ProbeState::Reading))
+                            .map(|file| (file.id, file.path.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !pending.is_empty() {
+                    self.enqueue_combine_probes(pending, cx);
+                }
+            }
             cx.notify();
         }
     }
@@ -979,6 +1045,7 @@ impl Viewer {
         }));
         let made = document::recovered(pending.name, pending.edits, Default::default(), cx);
         if let Some(page) = self.controls.combine_page.as_mut() {
+            page.stop_probes();
             page.files.clear();
             page.selected = None;
             page.announcement = None;
@@ -1397,20 +1464,52 @@ impl Viewer {
                     });
                 let can_up = index > 0 && !locked;
                 let can_down = index + 1 < file_count && !locked;
-                let size_text = format_bytes(file.size, strings);
-                let meta_line = match &file.probe {
-                    ProbeState::Ready(pages) => format!(
-                        "{} · {size_text}",
+                let size_text = file.size.map(|bytes| format_bytes(bytes, strings));
+                let meta_line = match (&file.probe, &size_text) {
+                    (ProbeState::Ready(pages), Some(size)) => format!(
+                        "{} · {size}",
                         strings.count("export.pageCount", *pages as usize)
                     ),
-                    ProbeState::Reading | ProbeState::Unknown | ProbeState::Failed(_) => {
-                        size_text.clone()
+                    (ProbeState::Ready(pages), None) => {
+                        strings.count("export.pageCount", *pages as usize)
                     }
+                    (_, Some(size)) => size.clone(),
+                    (_, None) => String::new(),
                 };
                 let error_reason = match &file.probe {
                     ProbeState::Failed(reason) => Some(reason.clone()),
                     _ => None,
                 };
+                let file_id = file.id;
+                let retry_btn = (!locked
+                    && matches!(file.probe, ProbeState::Unknown | ProbeState::Failed(_)))
+                .then(|| {
+                    let label = t("combinePdf.tryAgain");
+                    div()
+                        .id(("combine-retry", file_id))
+                        .debug_selector(move || format!("combine-retry-{index}"))
+                        .role(Role::Button)
+                        .aria_label(format!("{label}: {}", file.name))
+                        .keyboard_control(theme)
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .h(px(26.0 * scale))
+                        .px(px(tokens::SPACE_5XL * scale))
+                        .rounded(px(tokens::CONTROL_RADIUS))
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .hover(move |s| s.bg(theme.hover))
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                            viewer.combine_retry_probe(file_id, cx);
+                        }))
+                        .child(label)
+                });
                 let file_kind = super::view::FileTypeKind::from_name(&file.name);
 
                 let row_icon_btn =
@@ -1562,16 +1661,19 @@ impl Viewer {
                     });
 
                 let is_last = index + 1 == file_count;
+                let row_aria = match (meta_line.is_empty(), &error_reason) {
+                    (false, Some(reason)) => {
+                        format!("{}. {} ({meta_line}) - {reason}", index + 1, file.name)
+                    }
+                    (true, Some(reason)) => format!("{}. {} - {reason}", index + 1, file.name),
+                    (false, None) => format!("{}. {} ({meta_line})", index + 1, file.name),
+                    (true, None) => format!("{}. {}", index + 1, file.name),
+                };
                 let row = div()
                     .id(("combine-row", file.id))
                     .debug_selector(move || format!("combine-row-{index}"))
                     .role(Role::ListItem)
-                    .aria_label(SharedString::from(match &error_reason {
-                        Some(reason) => {
-                            format!("{}. {} ({meta_line}) - {reason}", index + 1, file.name)
-                        }
-                        None => format!("{}. {} ({meta_line})", index + 1, file.name),
-                    }))
+                    .aria_label(SharedString::from(row_aria))
                     .flex()
                     .flex_none()
                     .when(narrow_header, |d| d.flex_wrap())
@@ -1677,13 +1779,15 @@ impl Viewer {
                                     .text_color(theme.text)
                                     .child(file.name.clone()),
                             )
-                            .child(
-                                div()
-                                    .debug_selector(move || format!("combine-row-meta-{index}"))
-                                    .text_size(px(tokens::TEXT_SIZE_META * scale))
-                                    .text_color(theme.muted)
-                                    .child(meta_line),
-                            )
+                            .when(!meta_line.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .debug_selector(move || format!("combine-row-meta-{index}"))
+                                        .text_size(px(tokens::TEXT_SIZE_META * scale))
+                                        .text_color(theme.muted)
+                                        .child(meta_line),
+                                )
+                            })
                             .when_some(error_reason, |el, reason| {
                                 el.child(
                                     div()
@@ -1704,6 +1808,7 @@ impl Viewer {
                             .items_center()
                             .when(narrow_header, |d| d.w_full().justify_end())
                             .gap(px(2.0 * scale))
+                            .children(retry_btn)
                             .child(up_btn)
                             .child(down_btn)
                             .child(remove_btn),
@@ -2119,20 +2224,28 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("a.pdf");
         let b = dir.path().join("b.jp2");
-        let empty = dir.path().join("empty.pdf");
+        let missing = dir.path().join("not-on-disk-yet.pdf");
         let unsupported = dir.path().join("notes.txt");
         std::fs::write(&a, b"%PDF-1.4\n").unwrap();
         std::fs::write(&b, b"pngbytes").unwrap();
-        std::fs::write(&empty, b"").unwrap();
         std::fs::write(&unsupported, b"hello").unwrap();
 
         let strings = Strings::default();
         let mut page = CombinePage::new();
         assert!(page.files.is_empty());
 
-        let skipped = page.add_paths(vec![a, b, empty, unsupported], &strings);
-        assert_eq!(skipped, 2, "0-byte and unsupported files must be skipped");
-        assert_eq!(page.file_names(), vec!["a.pdf", "b.jp2"]);
+        // `add_paths` must never read file metadata synchronously on the UI thread:
+        // only unsupported extensions are skipped here; size starts as `None`.
+        let skipped = page.add_paths(vec![a, b, missing, unsupported], &strings);
+        assert_eq!(
+            skipped, 1,
+            "only unsupported extensions are skipped synchronously"
+        );
+        assert_eq!(
+            page.file_names(),
+            vec!["a.pdf", "b.jp2", "not-on-disk-yet.pdf"]
+        );
+        assert!(page.files.iter().all(|f| f.size.is_none()));
         assert!(!page.files[0].is_image);
         assert!(page.files[1].is_image);
         assert!(
@@ -2142,7 +2255,10 @@ mod tests {
 
         // Reorder and announce.
         assert!(page.move_file(1, 0, &strings));
-        assert_eq!(page.file_names(), vec!["b.jp2", "a.pdf"]);
+        assert_eq!(
+            page.file_names(),
+            vec!["b.jp2", "a.pdf", "not-on-disk-yet.pdf"]
+        );
         assert!(
             page.announcement
                 .as_deref()
@@ -2152,7 +2268,7 @@ mod tests {
 
         // Remove and clear.
         assert!(page.remove_file(0));
-        assert_eq!(page.file_names(), vec!["a.pdf"]);
+        assert_eq!(page.file_names(), vec!["a.pdf", "not-on-disk-yet.pdf"]);
         assert!(page.clear_files());
         assert!(page.files.is_empty());
     }
@@ -3048,6 +3164,7 @@ mod tests {
                 "combinePdf.combineFailed",
                 "combinePdf.remove",
                 "combinePdf.passwordProtected",
+                "combinePdf.tryAgain",
                 "combinePdf.removeFile",
                 "combinePdf.moveUp",
                 "combinePdf.moveDown",
@@ -3141,15 +3258,35 @@ mod tests {
         std::fs::write(&b, b"%PDF-1.4\n").unwrap();
         let mut page = CombinePage::new();
         page.add_paths(vec![a, b], &strings);
+        let page_gen = page.generation;
         let id_a = page.files[0].id;
         let id_b = page.files[1].id;
-        assert!(page.apply_probe_result(id_a, Ok(312), &strings));
-        assert!(page.apply_probe_result(
+        assert!(page.apply_probe_outcome(
+            page_gen,
+            id_a,
+            combine::ProbeOutcome {
+                size: Some(1024),
+                stamp: None,
+                status: combine::ProbeStatus::Pages(312),
+            },
+            &strings
+        ));
+        assert!(page.apply_probe_outcome(
+            page_gen,
             id_b,
-            Err(Error::new("corrupt-xref", "bad xref")),
+            combine::ProbeOutcome {
+                size: Some(512),
+                stamp: None,
+                status: combine::ProbeStatus::Invalid(Error::new("corrupt-xref", "bad xref")),
+            },
             &strings
         ));
         let moved = page.moved();
+        assert_ne!(
+            moved.generation, page_gen,
+            "moved page gets a fresh generation"
+        );
+        assert_eq!(moved.files[0].size, Some(1024));
         assert_eq!(moved.files[0].probe, ProbeState::Ready(312));
         assert_eq!(
             moved.files[1].probe,
@@ -3169,7 +3306,7 @@ mod tests {
         std::fs::write(&broken, vec![b'b'; 1024]).unwrap();
         std::fs::write(&good_b, vec![b'c'; 4096]).unwrap();
 
-        let (id_a, id_bad, id_b) = cx.update(|window, cx| {
+        let (page_gen, id_a, id_bad, id_b) = cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.document = None;
                 viewer.status = crate::viewport::Status::Empty;
@@ -3183,7 +3320,12 @@ mod tests {
                 // While reading: foot shows file count alone (no partial page sum).
                 assert_eq!(page.list_summary(strings), "3 files");
                 assert!(!page.has_failed_files());
-                let ids = (page.files[0].id, page.files[1].id, page.files[2].id);
+                let ids = (
+                    page.generation,
+                    page.files[0].id,
+                    page.files[1].id,
+                    page.files[2].id,
+                );
                 cx.notify();
                 ids
             })
@@ -3202,13 +3344,39 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 let strings = cx.global::<Settings>().active.strings.clone();
                 let page = viewer.controls.combine_page.as_mut().unwrap();
-                assert!(page.apply_probe_result(id_a, Ok(312), &strings));
-                assert!(page.apply_probe_result(
-                    id_bad,
-                    Err(Error::new("encrypted", "needs password")),
+                assert!(page.apply_probe_outcome(
+                    page_gen,
+                    id_a,
+                    combine::ProbeOutcome {
+                        size: Some(2048),
+                        stamp: None,
+                        status: combine::ProbeStatus::Pages(312),
+                    },
                     &strings
                 ));
-                assert!(page.apply_probe_result(id_b, Ok(892), &strings));
+                assert!(page.apply_probe_outcome(
+                    page_gen,
+                    id_bad,
+                    combine::ProbeOutcome {
+                        size: Some(1024),
+                        stamp: None,
+                        status: combine::ProbeStatus::Invalid(Error::new(
+                            "encrypted",
+                            "needs password",
+                        )),
+                    },
+                    &strings
+                ));
+                assert!(page.apply_probe_outcome(
+                    page_gen,
+                    id_b,
+                    combine::ProbeOutcome {
+                        size: Some(4096),
+                        stamp: None,
+                        status: combine::ProbeStatus::Pages(892),
+                    },
+                    &strings
+                ));
                 assert!(page.has_failed_files());
                 assert_eq!(page.list_summary(&strings), "3 files");
                 cx.notify();
@@ -3248,11 +3416,203 @@ mod tests {
                 assert!(!page.has_failed_files());
                 assert_eq!(page.list_summary(&strings), "2 files · 1,204 pages");
                 // A late probe result for the removed file is ignored.
-                assert!(!page.apply_probe_result(
+                assert!(!page.apply_probe_outcome(
+                    page_gen,
                     id_bad,
-                    Err(Error::new("invalid", "stale")),
+                    combine::ProbeOutcome {
+                        size: Some(1024),
+                        stamp: None,
+                        status: combine::ProbeStatus::Invalid(Error::new("invalid", "stale")),
+                    },
                     &strings
                 ));
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn stale_probe_result_from_closed_page_cannot_disable_reopened_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-stale-gen", cx);
+        let old_file = dir.join("old-damaged.pdf");
+        let new_file = dir.join("fresh-good.pdf");
+        std::fs::write(&old_file, b"broken").unwrap();
+        std::fs::write(&new_file, b"%PDF-1.7\n").unwrap();
+
+        let (old_gen, old_row_id) = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_combine_page(window, cx);
+                viewer.combine_add_paths(vec![old_file.clone()], cx);
+                let page = viewer.controls.combine_page.as_ref().unwrap();
+                let ids = (page.generation, page.files[0].id);
+                // Close the first page while its row 1 probe is in flight.
+                viewer.close_combine_page(window, cx);
+                // Reopen Combine in the same viewer and add a completely different file.
+                viewer.open_combine_page(window, cx);
+                viewer.combine_add_paths(vec![new_file.clone()], cx);
+                ids
+            })
+        });
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let strings = cx.global::<Settings>().active.strings.clone();
+                let page = viewer.controls.combine_page.as_mut().unwrap();
+                // Both pages started row IDs at 1, but generations differ.
+                assert_eq!(page.files[0].id, old_row_id);
+                assert_ne!(page.generation, old_gen);
+
+                // A late Invalid result from the closed page must be discarded.
+                let stale_delivery = combine::ProbeDelivery {
+                    generation: old_gen,
+                    row_id: old_row_id,
+                    stop: Stop::default(),
+                    outcome: combine::ProbeOutcome {
+                        size: Some(6),
+                        stamp: None,
+                        status: combine::ProbeStatus::Invalid(Error::new(
+                            "corrupt-xref",
+                            "old damaged",
+                        )),
+                    },
+                };
+                assert!(!page.apply_probe_delivery(stale_delivery, &strings));
+
+                // A cancelled delivery for the current generation must also be discarded.
+                let cancelled = Stop::default();
+                cancelled.stop();
+                let cancelled_delivery = combine::ProbeDelivery {
+                    generation: page.generation,
+                    row_id: page.files[0].id,
+                    stop: cancelled,
+                    outcome: combine::ProbeOutcome {
+                        size: Some(9),
+                        stamp: None,
+                        status: combine::ProbeStatus::Invalid(Error::new(
+                            "corrupt-xref",
+                            "cancelled",
+                        )),
+                    },
+                };
+                assert!(!page.apply_probe_delivery(cancelled_delivery, &strings));
+
+                assert!(!page.has_failed_files());
+                assert!(matches!(
+                    page.files[0].probe,
+                    ProbeState::Unprobed | ProbeState::Reading
+                ));
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn unknown_probe_shows_try_again_and_never_disables_combine(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("combine-unknown-retry", cx);
+        let photo = dir.join("scan.png");
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]));
+        img.save(&photo).unwrap();
+        let expected_size = std::fs::metadata(&photo).unwrap().len();
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_combine_page(window, cx);
+                viewer.combine_add_paths(vec![photo.clone()], cx);
+                let strings = cx.global::<Settings>().active.strings.clone();
+                let page = viewer.controls.combine_page.as_mut().unwrap();
+                let page_gen = page.generation;
+                let id = page.files[0].id;
+                assert!(page.apply_probe_outcome(
+                    page_gen,
+                    id,
+                    combine::ProbeOutcome {
+                        size: None,
+                        stamp: None,
+                        status: combine::ProbeStatus::Unknown,
+                    },
+                    &strings
+                ));
+                assert_eq!(page.files[0].probe, ProbeState::Unknown);
+                assert!(
+                    !page.has_failed_files(),
+                    "Unknown must never disable Combine"
+                );
+                assert_eq!(page.list_summary(&strings), "1 file");
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        // Unknown shows no error, keeps Combine clickable, and offers "Try again".
+        assert!(cx.debug_bounds("combine-row-error-0").is_none());
+        let retry_btn = cx.debug_bounds("combine-retry-0").unwrap();
+        let submit = cx.debug_bounds("combine-submit").unwrap();
+
+        // Clicking Combine with an Unknown row is NOT blocked (reaches combine_run -> no store -> notice).
+        cx.simulate_click(submit.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = viewer.controls.combine_page.as_mut().unwrap();
+                assert!(
+                    page.notice.is_some(),
+                    "Combine click with Unknown row must proceed into combine_run"
+                );
+                page.notice = None;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        // Clicking "Try again" re-probes off-thread on the shared lane and populates size + page count.
+        cx.simulate_click(retry_btn.center(), gpui::Modifiers::none());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            let ready = cx.update(|_, cx| {
+                view.read(cx)
+                    .controls
+                    .combine_page
+                    .as_ref()
+                    .is_some_and(|p| p.files[0].probe == ProbeState::Ready(1))
+            });
+            if ready {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Try again did not finish probing scan.png in time"
+            );
+            std::thread::yield_now();
+        }
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            let page = viewer.controls.combine_page.as_ref().unwrap();
+            assert_eq!(page.files[0].size, Some(expected_size));
+            assert_eq!(page.files[0].probe, ProbeState::Ready(1));
+        });
+        assert!(cx.debug_bounds("combine-retry-0").is_none());
+
+        // Starting Combine stops any active background probe tokens and advances generation.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                let page = viewer.controls.combine_page.as_mut().unwrap();
+                let before_gen = page.generation;
+                let probe_stop = Stop::default();
+                page.probe_stops
+                    .insert(page.files[0].id, probe_stop.clone());
+                page.stop_probes();
+                assert_ne!(page.generation, before_gen);
+                assert!(page.probe_stops.is_empty());
+                assert!(page.probe_reply.is_none());
             });
         });
         let _ = std::fs::remove_dir_all(dir);

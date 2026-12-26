@@ -37,8 +37,12 @@ pub enum ProcessKind {
 pub enum EndAction {
     /// Restarts the document's `evb-engine view` process at the same page and zoom.
     RestartReader { document_key: u64 },
-    /// Cancels a durable background job via `jobs::Supervisor::cancel`.
-    CancelJob { job_id: u64 },
+    /// Cancels a background job via `jobs::Supervisor::cancel` and its logical owner if uncommitted.
+    CancelJob {
+        job_id: u64,
+        owner: u64,
+        kind: ProcessKind,
+    },
     /// Stops an assistant provider's process tree and keeps the chat.
     StopAssistantProgram(crate::assistant::chat::Key),
 }
@@ -250,22 +254,30 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// Sum of memory, CPU% and OS process count for the internal-process table rows alone.
-    pub fn rows_totals(&self) -> (u64, Option<f64>, usize) {
-        let memory = self
-            .rows
-            .iter()
-            .filter_map(|row| row.memory_bytes)
-            .sum::<u64>();
-        let mut cpu = None;
-        for row in &self.rows {
-            if let Some(value) = row.cpu_percent {
-                *cpu.get_or_insert(0.0) += value;
-            }
+    /// All rows for the "Memory and processor" table: internal rows plus live user jobs
+    /// (reusing each job's already-sampled memory and CPU so Total matches the table exactly).
+    pub fn process_rows(&self, job_subtitle: &str) -> Vec<RowSample> {
+        let mut out = Vec::with_capacity(self.rows.len() + self.jobs.len());
+        out.extend(self.rows.iter().cloned());
+        for job in &self.jobs {
+            out.push(RowSample {
+                descriptor: RowDescriptor {
+                    id: job.descriptor.id.clone(),
+                    kind: job.descriptor.kind,
+                    label: job.descriptor.label.clone(),
+                    subtitle: job_subtitle.to_owned(),
+                    document_name: job.descriptor.document_name.clone(),
+                    root_pid: job.descriptor.root_pid,
+                    in_process: false,
+                    activity: job.descriptor.status.clone(),
+                    can_end: false,
+                    end_action: None,
+                },
+                memory_bytes: job.memory_bytes,
+                cpu_percent: job.cpu_percent,
+            });
         }
-        let job_processes: usize = self.jobs.iter().map(|job| job.process_count).sum();
-        let processes = self.total_process_count.saturating_sub(job_processes);
-        (memory, cpu, processes)
+        out
     }
 }
 
@@ -925,11 +937,13 @@ mod tests {
         assert!(report.contains("40 of 500 pages · about 12 min left"));
         assert!(report.contains("Memory: in the app | CPU: in the app"));
 
-        // `rows_totals` sums only the internal table rows, keeping the table footer honest
-        // while `total_memory_bytes` / `total_process_count` retain the grand total for reports.
-        let (rows_mem, rows_cpu, rows_procs) = snap.rows_totals();
-        assert_eq!(rows_mem, 6 * 1024 * 1024);
-        assert!((rows_cpu.unwrap() - 142.9).abs() < 0.001);
-        assert_eq!(rows_procs, 3);
+        // `process_rows` includes running user jobs alongside internal rows so the table's
+        // Memory and Processor columns sum directly to the grand totals without double-counting.
+        let table_rows = snap.process_rows("Background job");
+        assert_eq!(table_rows.len(), snap.rows.len() + snap.jobs.len());
+        let sum_mem: u64 = table_rows.iter().filter_map(|r| r.memory_bytes).sum();
+        let sum_cpu: f64 = table_rows.iter().filter_map(|r| r.cpu_percent).sum();
+        assert_eq!(sum_mem, snap.total_memory_bytes);
+        assert!((sum_cpu - snap.total_cpu_percent.unwrap()).abs() < 0.001);
     }
 }

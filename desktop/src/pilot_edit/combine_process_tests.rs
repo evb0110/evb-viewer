@@ -984,8 +984,13 @@ fn probe_file_counts_real_pdf_pages_and_rejects_corrupt_pdf() {
     let broken = docs.join("damaged.pdf");
     fs::write(&broken, b"%PDF-1.7\ncorrupt body without xref").unwrap();
 
-    let never = || false;
-    assert_eq!(combine::probe_file(&valid, &never).unwrap(), 7);
-    let err = combine::probe_file(&broken, &never).unwrap_err().unwrap();
-    assert_ne!(err.code, "not-found");
+    let stop = jobs::Stop::default();
+    let valid_out = combine::probe_file(&valid, &stop).unwrap();
+    assert_eq!(valid_out.status, combine::ProbeStatus::Pages(7));
+    assert!(valid_out.size.unwrap() > 0);
+    assert!(matches!(
+        combine::probe_file(&broken, &stop).unwrap().status,
+        combine::ProbeStatus::Invalid(err)
+            if matches!(err.code.as_str(), "corrupt-xref" | "invalid" | "invalid-source")
+    ));
 }
