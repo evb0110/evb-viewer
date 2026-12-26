@@ -800,7 +800,7 @@ impl Viewer {
                                 strings.size_refusal(size, "combinePdf.combineFailed")
                             })
                             .filter(|reason| *reason != failed);
-                        let line = match (&file, reason) {
+                        let line = match (&file, reason.as_deref()) {
                             (Some(file), Some(reason)) => format!("{failed} {file}: {reason}"),
                             (Some(file), None) => format!("{failed} {file}"),
                             (None, Some(reason)) => format!("{failed} {reason}"),
@@ -811,7 +811,7 @@ impl Viewer {
                         });
                         let detail_body = crate::workspace::job_notice::document_body(
                             notice_file.as_deref(),
-                            reason,
+                            reason.as_deref(),
                         );
                         let error_id = self.controls.combine_page.as_mut().and_then(|page| {
                             page.set_notice_with_detail(line, toast_detail, true);

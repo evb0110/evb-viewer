@@ -283,6 +283,7 @@ mod tests {
             window::{self, Seed},
         },
     };
+    use gpui::AppContext;
     use std::path::PathBuf;
 
     fn test_options(pilot: bool) -> Options {
