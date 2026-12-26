@@ -2205,6 +2205,8 @@ export default {
         submitDisabled: 'Sommige acties voor het verzenden van het formulier zijn uitgeschakeld.',
         resetDisabled: 'Sommige acties voor het opnieuw instellen van het formulier zijn uitgeschakeld.',
         buttonDisabled: 'Sommige acties van formulierknoppen zijn uitgeschakeld.',
+        signatureRemoved: 'Digitale handtekeningen zijn verwijderd. Controleer de originelen.',
+        xfaRemoved: 'XFA is verwijderd. Controleer de resterende formuliervelden.',
         deletePages: 'Pagina’s verwijderen',
         extractPages: 'Naar nieuwe PDF extraheren',
         rotateCw: 'Rechtsom draaien',

@@ -2220,6 +2220,8 @@ export default {
         submitDisabled: 'Einige Aktionen zum Senden des Formulars wurden deaktiviert.',
         resetDisabled: 'Einige Aktionen zum Zurücksetzen des Formulars wurden deaktiviert.',
         buttonDisabled: 'Einige Schaltflächenaktionen im Formular wurden deaktiviert.',
+        signatureRemoved: 'Digitale Signaturen wurden entfernt. Prüfen Sie die Originale.',
+        xfaRemoved: 'XFA wurde entfernt. Prüfen Sie die verbleibenden Formularfelder.',
         deletePages: 'Seiten löschen',
         extractPages: 'In neues PDF extrahieren',
         rotateCw: 'Im Uhrzeigersinn drehen',

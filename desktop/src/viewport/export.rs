@@ -715,6 +715,8 @@ pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String 
         Lost::Submit => strings.text("pageOps.submitDisabled").to_owned(),
         Lost::Reset => strings.text("pageOps.resetDisabled").to_owned(),
         Lost::Button => strings.text("pageOps.buttonDisabled").to_owned(),
+        Lost::Signature => strings.text("pageOps.signatureRemoved").to_owned(),
+        Lost::Xfa => strings.text("pageOps.xfaRemoved").to_owned(),
     };
     // One file can lose several actions. Keep the limit on named files so
     // a separate reset or submission warning doesn't disappear at line five.

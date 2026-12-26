@@ -2203,6 +2203,8 @@ export default {
         submitDisabled: 'Alcune azioni di invio del modulo sono state disattivate.',
         resetDisabled: 'Alcune azioni di ripristino del modulo sono state disattivate.',
         buttonDisabled: 'Alcune azioni dei pulsanti del modulo sono state disattivate.',
+        signatureRemoved: 'Le firme digitali sono state rimosse. Verifica gli originali.',
+        xfaRemoved: 'XFA è stato rimosso. Verifica i campi rimanenti del modulo.',
         deletePages: 'Elimina pagine',
         extractPages: 'Estrai in un nuovo PDF',
         rotateCw: 'Ruota in senso orario',

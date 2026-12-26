@@ -2212,6 +2212,8 @@ export default {
         submitDisabled: 'Certaines actions d’envoi du formulaire ont été désactivées.',
         resetDisabled: 'Certaines actions de réinitialisation du formulaire ont été désactivées.',
         buttonDisabled: 'Certaines actions des boutons du formulaire ont été désactivées.',
+        signatureRemoved: 'Les signatures numériques ont été supprimées. Vérifiez les originaux.',
+        xfaRemoved: 'XFA a été retiré. Vérifiez les champs restants du formulaire.',
         deletePages: 'Supprimer les pages',
         extractPages: 'Extraire vers un nouveau PDF',
         rotateCw: 'Pivoter dans le sens horaire',

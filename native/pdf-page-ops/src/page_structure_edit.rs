@@ -509,6 +509,8 @@ pub enum FormAction {
     Submit,
     Reset,
     Button,
+    Signature,
+    Xfa,
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
@@ -876,6 +878,18 @@ fn page_subset<S: ByteSource>(
         catalog.set("Outlines", Object::Reference(root_id));
     }
 
+    if matches!(
+        edit,
+        PageStructureEdit::Merge | PageStructureEdit::Insert { .. }
+    ) {
+        detach_document_forms(
+            &mut clone_context,
+            &mut catalog,
+            &contributing_indices,
+            &mut disabled_actions,
+        )?;
+    }
+
     // Merge optional-content properties across contributing sources before final prune.
     let mut oc_sources = Vec::with_capacity(contributing_indices.len());
     for &source_index in &contributing_indices {
@@ -1098,6 +1112,83 @@ pub(crate) fn preserve_single_source_document_metadata(
         None => {}
     }
 
+    Ok(())
+}
+
+/// A signature covers the exact original bytes. An XFA template describes one
+/// document. Keep the ordinary AcroForm fallback, never the old attestations.
+fn detach_document_forms(
+    context: &mut PageCloneContext,
+    catalog: &mut Dictionary,
+    inputs: &[usize],
+    disabled: &mut Vec<DisabledAction>,
+) -> Result<()> {
+    use crate::conformance::{catalog_xfa_form, dictionary_is_signature, document_is_signed};
+    let mut signed = HashSet::new();
+    for &input in inputs {
+        let source = context.sources[input];
+        if let Some(kind) = catalog_xfa_form(source) {
+            let fallback = kind == "hybrid"
+                && context.retained_pages[input].keys().any(|&id| {
+                    crate::split_navigation::source_annotation_entries(source, id)
+                        .iter()
+                        .any(|item| {
+                            deref_local(source, item)
+                                .and_then(|obj| obj.as_dict().ok())
+                                .and_then(|dict| dict.get(b"Subtype").ok()?.as_name().ok())
+                                == Some(b"Widget")
+                        })
+                });
+            if !fallback {
+                return Err(format!(
+                    "PDF input {} requires XFA rendering and has no reliable AcroForm fallback",
+                    input + 1
+                )
+                .into());
+            }
+            disabled.push(DisabledAction {
+                input,
+                action: FormAction::Xfa,
+            });
+            if input == 0 {
+                catalog.remove(b"NeedsRendering");
+                if let Some(mut form) =
+                    action_dictionary(&context.target, catalog, b"AcroForm").cloned()
+                {
+                    form.remove(b"XFA");
+                    catalog.set("AcroForm", form);
+                }
+            }
+        }
+        if document_is_signed(source) {
+            signed.insert(input);
+            disabled.push(DisabledAction {
+                input,
+                action: FormAction::Signature,
+            });
+            if input == 0 {
+                catalog.remove(b"Perms");
+            }
+        }
+    }
+    if !signed.is_empty() {
+        for (&(input, original), &copy) in &context.object_map {
+            if !signed.contains(&input) {
+                continue;
+            }
+            let source = context.sources[input];
+            if source
+                .get_dictionary(original)
+                .ok()
+                .and_then(|field| action_dictionary(source, field, b"V"))
+                .is_some_and(|value| dictionary_is_signature(source, value))
+            {
+                context.target.get_dictionary_mut(copy)?.remove(b"V");
+            }
+        }
+    }
+    disabled.sort_unstable();
+    disabled.dedup();
     Ok(())
 }
 
@@ -1442,17 +1533,17 @@ fn add_imported_fields(
 
     let mut imported_order = Vec::new();
     let mut disabled = Vec::new();
+    let shares_fields = carried != 0 || imported_fields.len() > 1;
     for (source_index, fields) in imported_fields {
         let source = clone_context.sources[source_index];
         let catalog = source.catalog()?;
         let renames = renames_by_source.entry(source_index).or_default();
         let renamed = renames.iter().any(|(old, new)| old != new);
-        let check = renamed || has_document_scripts(source, catalog);
+        let check = shares_fields || renamed || has_document_scripts(source, catalog);
         let mut imported = ImportedForm {
             source,
             input: source_index,
             renames,
-            renamed,
             disabled: &mut disabled,
         };
         // A reader can invoke /AA /C even outside /CO. Check each retained field
@@ -1514,7 +1605,6 @@ struct ImportedForm<'a> {
     source: &'a Document,
     input: usize,
     renames: &'a HashMap<String, String>,
-    renamed: bool,
     disabled: &'a mut Vec<DisabledAction>,
 }
 
@@ -1538,9 +1628,6 @@ impl ImportedForm<'_> {
             (b"F", FormAction::Formatting),
             (b"V", FormAction::Validation),
         ] {
-            if !self.renamed && kind != FormAction::Calculation {
-                continue;
-            }
             let Some(action) = action_dictionary(self.source, original, key) else {
                 continue;
             };

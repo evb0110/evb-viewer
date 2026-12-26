@@ -2177,6 +2177,8 @@ export default {
         submitDisabled: 'Some form submission actions were disabled.',
         resetDisabled: 'Some form reset actions were disabled.',
         buttonDisabled: 'Some form button actions were disabled.',
+        signatureRemoved: 'Digital signatures were removed. Verify the originals.',
+        xfaRemoved: 'XFA was removed. Check the remaining form fields.',
         deletePages: 'Delete Pages',
         extractPages: 'Extract to New PDF',
         rotateCw: 'Rotate Clockwise',

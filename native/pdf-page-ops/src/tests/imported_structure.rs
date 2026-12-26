@@ -767,3 +767,135 @@ fn missing_form_fonts_do_not_bind_to_another_inputs_font() {
         }
     }
 }
+
+#[test]
+fn disjoint_forms_never_borrow_validation_or_format_helpers() {
+    let input = |suffix: &str| {
+        let init = format!(r#"function valid(v){{return v>=getField("A{suffix}").value;}}"#);
+        let bytes = scripted_invoice(["10", "20", "30"], suffix, &init, SUM);
+        let mut doc = Document::load_mem(&bytes).unwrap();
+        let page = doc.get_dictionary(doc.get_pages()[&1]).unwrap();
+        let id = page.get(b"Annots").unwrap().as_array().unwrap()[1]
+            .as_reference()
+            .unwrap();
+        let js = |s: &str| dictionary! {"S" => "JavaScript", "JS" => Object::string_literal(s)};
+        doc.get_dictionary_mut(id).unwrap().set("AA", dictionary! {
+            "V" => js("event.rc=valid(event.value);"), "F" => js("event.value=valid(event.value);")
+        });
+        saved(doc)
+    };
+    let first = input("");
+    let second = input("X");
+    let mut merged = Vec::new();
+    let report = merge_sources(
+        &[
+            (&first[..], first.len() as u64),
+            (&second[..], second.len() as u64),
+        ],
+        &mut merged,
+    )
+    .unwrap();
+    for kind in [FormAction::Validation, FormAction::Formatting] {
+        assert!(report.disabled_actions.contains(&DisabledAction {
+            input: 1,
+            action: kind
+        }));
+    }
+    let inserted = insert_browser_pdf_pages(&first, &second, 0).unwrap().data;
+    for (bytes, page) in [(merged, 2), (inserted, 1)] {
+        let out = Document::load_mem(&bytes).unwrap();
+        let page = out.get_dictionary(out.get_pages()[&page]).unwrap();
+        let id = page.get(b"Annots").unwrap().as_array().unwrap()[1]
+            .as_reference()
+            .unwrap();
+        let field = out.get_dictionary(id).unwrap();
+        assert!(!field.has(b"AA"));
+        assert_eq!(field.get(b"V").unwrap().as_str().unwrap(), b"20");
+    }
+}
+
+fn form_with_signature_or_xfa(signed: bool, xfa: bool, pure: bool) -> Vec<u8> {
+    let (mut doc, page) = create_test_document();
+    let mut sig = dictionary! {
+        "Type" => "Annot", "Subtype" => "Widget", "P" => page, "FT" => "Sig",
+        "T" => Object::string_literal("Approval"), "Rect" => vec![0.into(),0.into(),100.into(),30.into()]
+    };
+    if signed {
+        let value = doc.add_object(dictionary! {
+            "Type" => "Sig", "ByteRange" => vec![0.into(), 12.into(), 42.into(), 24.into()],
+            "Contents" => Object::string_literal("test")
+        });
+        sig.set("V", value);
+        doc.catalog_mut()
+            .unwrap()
+            .set("Perms", dictionary! {"DocMDP" => value});
+    }
+    let mut fields = Vec::new();
+    if !pure {
+        fields.push(Object::Reference(doc.add_object(sig)));
+    }
+    doc.get_dictionary_mut(page)
+        .unwrap()
+        .set("Annots", fields.clone());
+    let mut form = dictionary! {"Fields" => fields, "SigFlags" => 1};
+    if xfa {
+        form.set(
+            "XFA",
+            doc.add_object(Stream::new(Dictionary::new(), b"<xdp/>".to_vec())),
+        );
+    }
+    doc.catalog_mut().unwrap().set("AcroForm", form);
+    saved(doc)
+}
+
+#[test]
+fn signed_and_hybrid_inputs_are_reported_and_empty_signatures_are_kept() {
+    let signed = form_with_signature_or_xfa(true, true, false);
+    let blank = form_with_signature_or_xfa(false, false, false);
+    for (first, second, input) in [(&signed, &blank, 0), (&blank, &signed, 1)] {
+        let mut merged = Vec::new();
+        let report = merge_sources(
+            &[
+                (&first[..], first.len() as u64),
+                (&second[..], second.len() as u64),
+            ],
+            &mut merged,
+        )
+        .unwrap();
+        assert_eq!(report.disabled_actions.len(), 2);
+        assert!(report.disabled_actions.iter().all(|a| a.input == input));
+        let inserted = insert_browser_pdf_pages(first, second, 0).unwrap().data;
+        for bytes in [merged, inserted] {
+            let out = Document::load_mem(&bytes).unwrap();
+            let catalog = out.catalog().unwrap();
+            assert!(!catalog.has(b"Perms"));
+            let form = catalog
+                .get_deref(b"AcroForm", &out)
+                .unwrap()
+                .as_dict()
+                .unwrap();
+            assert!(!form.has(b"XFA"));
+            let fields = form.get_deref(b"Fields", &out).unwrap().as_array().unwrap();
+            assert_eq!(fields.len(), 2);
+            for field in fields {
+                let d = out.get_dictionary(field.as_reference().unwrap()).unwrap();
+                assert!(!d.has(b"V"));
+                assert_eq!(d.get(b"FT").unwrap().as_name().unwrap(), b"Sig");
+            }
+        }
+    }
+}
+
+#[test]
+fn pure_xfa_cannot_silently_turn_into_a_blank_page() {
+    let pure = form_with_signature_or_xfa(false, true, true);
+    let cover = saved(create_test_document().0);
+    for (a, b) in [(&pure, &cover), (&cover, &pure)] {
+        assert!(merge_sources(
+            &[(&a[..], a.len() as u64), (&b[..], b.len() as u64)],
+            Vec::new()
+        )
+        .is_err());
+        assert!(insert_browser_pdf_pages(a, b, 0).is_err());
+    }
+}
