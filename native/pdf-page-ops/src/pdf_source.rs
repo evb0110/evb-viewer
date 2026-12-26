@@ -228,9 +228,9 @@ fn failed_annotation_objects<S: ByteSource + ?Sized>(
         if !loaded.insert(id) {
             continue;
         }
-        // A free xref slot can be materialized as null without an I/O
-        // error. Distinguish it from an actual indirect null object.
-        if !index_has_object(target.index, id) || target.ensure_object(id).is_err() {
+        // Load first so dangling optional fields become null in the note's
+        // undo snapshot too. Still flag every owner of a missing xref entry.
+        if target.ensure_object(id).is_err() || !index_has_object(target.index, id) {
             failures.push(id);
             continue;
         }
