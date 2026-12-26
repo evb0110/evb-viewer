@@ -22,6 +22,7 @@ import tempfile
 from pathlib import Path
 
 from fontTools import merge, subset
+from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
 
@@ -82,6 +83,19 @@ def build(name, style, weight, sources):
             part.save(files[-1])
         merged = merger.merge([str(file) for file in files])
     merged.recalcTimestamp = False
+    ensure_notdef_outline(merged)
+    # Some shapers pass these controls and fillers through to .notdef.
+    # Keep tab expansion and existing whitespace mappings intact.
+    invisible = [
+        *range(9), *range(10, 32), *range(0x7F, 0xA0),
+        0x115F, 0x1160, 0x180F, 0x3164, 0xFFA0, *range(0x1BCA0, 0x1BCA4),
+    ]
+    empty = merged.getBestCmap()[0]
+    for table in merged["cmap"].tables:
+        if table.isUnicode():
+            for point in invisible:
+                if point <= 0xFFFF or table.format == 12:
+                    table.cmap.setdefault(point, empty)
     head = parts[0]["head"]
     merged["head"].created, merged["head"].modified = head.created, head.modified
     italic = style == "italic"
@@ -112,6 +126,27 @@ def build(name, style, weight, sources):
     merged["head"].macStyle = (2 if italic else 0) | (1 if name == "Bold" else 0)
     merged["post"].italicAngle = parts[0]["post"].italicAngle
     return merged
+
+
+def ensure_notdef_outline(font):
+    """Restores Noto Sans's .notdef box when the source WOFF2 subsets omit it."""
+    glyf = font["glyf"]
+    if ".notdef" not in glyf or glyf[".notdef"].numberOfContours != 0:
+        return
+    pen = TTGlyphPen(None)
+    # Outer clockwise rectangle, inner counter-clockwise cutout (adv=600, lsb=94, cap=714).
+    pen.moveTo((94, 714))
+    pen.lineTo((505, 714))
+    pen.lineTo((505, 0))
+    pen.lineTo((94, 0))
+    pen.closePath()
+    pen.moveTo((454, 51))
+    pen.lineTo((454, 663))
+    pen.lineTo((145, 663))
+    pen.lineTo((145, 51))
+    pen.closePath()
+    glyf[".notdef"] = pen.glyph()
+    font["hmtx"][".notdef"] = (600, 94)
 
 
 def main():
