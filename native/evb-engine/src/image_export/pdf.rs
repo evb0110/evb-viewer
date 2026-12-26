@@ -1,19 +1,19 @@
 use super::{
-    ExportDpiLimit, ExportFormat, ExportOptions, ExportPageSize, ExportReport, RasterSize, Result,
-    export_encoded, tiff,
+    export_encoded, tiff, ExportDpiLimit, ExportFormat, ExportOptions, ExportPageSize,
+    ExportReport, RasterSize, Result,
 };
-use evb_native_support::{NativeError, NativeErrorCode, job::Host};
+use evb_native_support::{job::Host, NativeError, NativeErrorCode};
 use evb_pdf_page_ops::{
-    ExportPageCoverage, ExportPageDpi, export_page_is_mixed, job_source, page_export_dpi,
-    page_slice,
+    export_page_is_mixed, job_source, page_export_dpi, page_slice, ExportPageCoverage,
+    ExportPageDpi,
 };
 use evb_pdf_reader::{
     page_geometry::{resolve_page_rotation, resolve_page_user_unit, resolve_page_view},
-    pdf_source::viewer::{PageRead, ViewerSourceSession, appearances::Intent},
+    pdf_source::viewer::{appearances::Intent, PageRead, ViewerSourceSession},
     types::{PageTreeResolver, PdfRect},
 };
 use evb_pdf_tile::{
-    ImageBudget, MAX_TILE_HEIGHT, MAX_TILE_PIXELS, MAX_TILE_WIDTH, SinglePageSlice, TileBackground,
+    ImageBudget, SinglePageSlice, TileBackground, MAX_TILE_HEIGHT, MAX_TILE_PIXELS, MAX_TILE_WIDTH,
 };
 use jpeg_encoder::{ColorType, Encoder, PixelDensity, PixelDensityUnit};
 use std::io::Write;
@@ -540,11 +540,11 @@ fn recorded_resolution() {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod print_tests {
     use super::{
-        EXPORT_STRIP_MAX_PIXELS, ExportDpiLimit, ExportPageCoverage, ExportPageDpi, MAX_EDGE,
-        PRINT_MAX_PIXELS, keep_scan_pixels, picture_resolution, resolution_for_pages,
+        keep_scan_pixels, picture_resolution, resolution_for_pages, ExportDpiLimit,
+        ExportPageCoverage, ExportPageDpi, EXPORT_STRIP_MAX_PIXELS, MAX_EDGE, PRINT_MAX_PIXELS,
     };
-    use evb_raster_io::{DecodeLimits, decode_png};
-    use serde_json::{Value, json};
+    use evb_raster_io::{decode_png, DecodeLimits};
+    use serde_json::{json, Value};
     use std::fs;
 
     fn build_raw_pdf(pages_extra: &str, page_defs: &[(&str, &str)]) -> Vec<u8> {
@@ -860,10 +860,7 @@ mod print_tests {
     #[test]
     fn clipped_external_thumbnail_does_not_set_page_resolution() {
         let sample = "A".repeat(365 * 473);
-        let image = format!(
-            "<< /Type /XObject /Subtype /Image /Width 365 /Height 473 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n{sample}\nendstream",
-            sample.len()
-        );
+        let image = format!("<< /Type /XObject /Subtype /Image /Width 365 /Height 473 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n{sample}\nendstream", sample.len());
         let pdf = build_raw_pdf_with_extras(
             "",
             &[(

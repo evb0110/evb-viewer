@@ -1,13 +1,13 @@
-use crate::{Result, policy::*};
+use crate::{policy::*, Result};
 use evb_native_support::{NativeError, NativeErrorEnvelope};
 use evb_pdf_page_ops::ScanSource;
-use evb_pdf_tile::{ImageBudget, MAX_PDF_BYTES, SinglePageSlice, TileBackground};
+use evb_pdf_tile::{ImageBudget, SinglePageSlice, TileBackground, MAX_PDF_BYTES};
 use evb_scan_cleanup::{
     engine::{document_analysis::AlternateView, lossless_placement::PdfPageGeometry},
     job::Page,
     protocol::manifest_v3::DocumentCanvas,
 };
-use serde_json::{Value as V, json};
+use serde_json::{json, Value as V};
 
 pub struct Sheet {
     pub view: V,

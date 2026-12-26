@@ -2,11 +2,11 @@
 //! rows that are there. No job may write such a picture as if it were whole.
 #![cfg(not(any(target_family = "wasm", target_os = "android")))]
 
-use evb_engine::{Control, run};
+use evb_engine::{run, Control};
 use evb_native_support::job::Host;
 use evb_pdf_page_ops::ocr_job::OcrPdfSession;
-use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
-use serde_json::{Value, json};
+use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
+use serde_json::{json, Value};
 use std::{
     fs,
     io::{self, Read, Write},
