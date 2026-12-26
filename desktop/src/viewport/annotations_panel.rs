@@ -701,6 +701,7 @@ impl Viewer {
                 }
                 None => div()
                     .id("style-color-custom")
+                    .debug_selector(|| "style-color-custom".into())
                     .flex_none()
                     .size(px(swatch_size))
                     .border_1()
@@ -711,12 +712,13 @@ impl Viewer {
                     .justify_center()
                     .text_xs()
                     .text_color(theme.muted)
-                    .hover(|s| s.bg(theme.bar.pressed))
+                    .control_states(theme.bar, false)
                     .child("…"),
             };
+            let color_trigger_focus = self.ensure_style_trigger_focus(Property::Color, cx);
             let custom_el = custom_el
                 .role(Role::Button)
-                .keyboard_swatch(theme)
+                .keyboard_swatch(&color_trigger_focus, theme)
                 .aria_label(custom_label.clone())
                 .aria_toggled(gpui::Toggled::from(custom_rgb.is_some()))
                 .app_tooltip(custom_label, "")
@@ -739,7 +741,8 @@ impl Viewer {
                     }
                 }));
             let color_popover = self.ensure_style_popover(Property::Color, cx);
-            let color_popover_content = self.style_color_popover_content(Property::Color, cx);
+            let color_popover_content =
+                self.style_color_popover_content(Property::Color, window, cx);
             let custom_trigger = ui::popover(
                 &color_popover,
                 "style-color-popover",
@@ -940,10 +943,15 @@ impl Viewer {
                 if current.mixed {
                     num_el = num_el.placeholder(mixed_label.clone());
                 }
+                let commit_number = number_entity.clone();
+                let cancel_number = number_entity.clone();
                 let field_slot = div()
                     .debug_selector(move || debug_id.into())
                     .capture_action(cx.listener(
-                        |viewer, _: &crate::field::CommitSearch, window, cx| {
+                        move |viewer, _: &crate::field::CommitSearch, window, cx| {
+                            if commit_number.read(cx).field().read(cx).is_composing() {
+                                return;
+                            }
                             let target = viewer.focus_handle(cx);
                             cx.defer_in(window, move |_, window, cx| {
                                 window.focus(&target, cx);
@@ -951,7 +959,10 @@ impl Viewer {
                         },
                     ))
                     .capture_action(cx.listener(
-                        |viewer, _: &crate::field::CancelSearch, window, cx| {
+                        move |viewer, _: &crate::field::CancelSearch, window, cx| {
+                            if cancel_number.read(cx).field().read(cx).is_composing() {
+                                return;
+                            }
                             let target = viewer.focus_handle(cx);
                             cx.defer_in(window, move |_, window, cx| {
                                 window.focus(&target, cx);
@@ -1015,11 +1026,12 @@ impl Viewer {
             let rgb = selected.and_then(crate::shell::settings::parse_hex_rrggbb);
             let bg_muted: Hsla = rgba(palette.bg_muted).into();
             let bg_accented: Hsla = rgba(palette.bg_accented).into();
+            let fill_trigger_focus = self.ensure_style_trigger_focus(Property::Fill, cx);
             let fill_well = div()
                 .id("annotation-fill-well")
                 .debug_selector(|| "annotation-fill-well".into())
                 .role(Role::Button)
-                .keyboard_swatch(theme)
+                .keyboard_swatch(&fill_trigger_focus, theme)
                 .aria_label(fill_label.clone())
                 .app_tooltip(
                     if well_tip.is_empty() {
@@ -1077,7 +1089,7 @@ impl Viewer {
                     }
                 }));
             let fill_popover = self.ensure_style_popover(Property::Fill, cx);
-            let fill_popover_content = self.style_color_popover_content(Property::Fill, cx);
+            let fill_popover_content = self.style_color_popover_content(Property::Fill, window, cx);
             let fill_trigger = ui::popover(
                 &fill_popover,
                 "style-fill-popover",
@@ -1108,7 +1120,9 @@ impl Viewer {
                 .text_size(meta_size)
                 .child(no_fill_label)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| viewer.pick_fill(None, cx)));
+                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                    viewer.pick_fill(None, cx);
+                }));
 
             let fill_bounds_entity = cx.entity();
             let mut fill_controls = div()
@@ -1806,6 +1820,18 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    fn focus_style_number_input(selector: &'static str, cx: &mut gpui::VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let pt = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} must be visible in the inspector"))
+            .center();
+        cx.simulate_mouse_down(pt, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_up(pt, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
     #[gpui::test]
     fn inspector_covers_selection_kinds_single_undo_and_escape_restore(
         cx: &mut gpui::TestAppContext,
@@ -1968,15 +1994,13 @@ mod tests {
         );
 
         // Numeric StyleEntry Escape restores original width; Enter commits as one undo step.
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.editor.select(Some(rect_id.clone()));
-                let controls = viewer.style_controls(cx).expect("rect controls");
-                let (stepper, current, _) = controls.steppers[0];
-                viewer.edit_style_number(stepper, current, window, cx);
+                cx.notify();
             });
         });
-        cx.run_until_parked();
+        focus_style_number_input("panel-selected-width-input", cx);
         cx.simulate_input("9");
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
@@ -1988,14 +2012,7 @@ mod tests {
                 "Escape on numeric style input must keep original strokeWidth"
             );
         });
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                let controls = viewer.style_controls(cx).expect("rect controls");
-                let (stepper, current, _) = controls.steppers[0];
-                viewer.edit_style_number(stepper, current, window, cx);
-            });
-        });
-        cx.run_until_parked();
+        focus_style_number_input("panel-selected-width-input", cx);
         cx.simulate_input("7.5");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
@@ -2056,14 +2073,7 @@ mod tests {
             .debug_bounds("annotation-fill-well")
             .expect("fill well visible");
 
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                let controls = viewer.style_controls(cx).expect("rect controls");
-                let (stepper, current, _) = controls.steppers[0];
-                viewer.edit_style_number(stepper, current, window, cx);
-            });
-        });
-        cx.run_until_parked();
+        focus_style_number_input("panel-selected-width-input", cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(
             cx.debug_bounds("panel-swatch-first"),
@@ -2461,19 +2471,7 @@ mod tests {
         let on_rect_b = page_pt(0.55, 0.16, cx);
 
         // 1. Type opacity 50 on rect_a, then click empty paper -> commits 0.5 and closes entry.
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                let controls = viewer.style_controls(cx).unwrap();
-                let (stepper, current, _) = controls
-                    .steppers
-                    .iter()
-                    .copied()
-                    .find(|(s, _, _)| s.field == "opacity")
-                    .unwrap();
-                viewer.edit_style_number(stepper, current, window, cx);
-            });
-        });
-        cx.run_until_parked();
+        focus_style_number_input("panel-selected-opacity-input", cx);
         cx.simulate_input("50");
         cx.simulate_mouse_down(empty_paper, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(empty_paper, MouseButton::Left, Modifiers::none());
@@ -2502,20 +2500,13 @@ mod tests {
         });
 
         // 2. Type strokeWidth 6.5 on rect_a, then click directly on rect_b -> commits ONLY to rect_a!
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.editor.select(Some(rect_a.clone()));
-                let controls = viewer.style_controls(cx).unwrap();
-                let (stepper, current, _) = controls
-                    .steppers
-                    .iter()
-                    .copied()
-                    .find(|(s, _, _)| s.field == "strokeWidth")
-                    .unwrap();
-                viewer.edit_style_number(stepper, current, window, cx);
+                cx.notify();
             });
         });
-        cx.run_until_parked();
+        focus_style_number_input("panel-selected-width-input", cx);
         cx.simulate_input("6.5");
         cx.simulate_mouse_down(on_rect_b, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(on_rect_b, MouseButton::Left, Modifiers::none());
@@ -2535,15 +2526,13 @@ mod tests {
 
         // 3. Type fontSize 22 on selected label, then switch directly to another entry or blur -> commits 22.
         //    Escape still cancels, and invalid text on blur closes without changing the value.
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.editor.select(Some(label_id.clone()));
-                let controls = viewer.style_controls(cx).unwrap();
-                let (stepper, current, _) = controls.steppers[0];
-                viewer.edit_style_number(stepper, current, window, cx);
+                cx.notify();
             });
         });
-        cx.run_until_parked();
+        focus_style_number_input("panel-selected-width-input", cx);
         cx.simulate_input("22");
         cx.simulate_mouse_down(empty_paper, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(empty_paper, MouseButton::Left, Modifiers::none());
@@ -2554,15 +2543,13 @@ mod tests {
         });
 
         // Escape still cancels.
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.editor.select(Some(label_id.clone()));
-                let controls = viewer.style_controls(cx).unwrap();
-                let (stepper, current, _) = controls.steppers[0];
-                viewer.edit_style_number(stepper, current, window, cx);
+                cx.notify();
             });
         });
-        cx.run_until_parked();
+        focus_style_number_input("panel-selected-width-input", cx);
         cx.simulate_input("40");
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
@@ -2572,15 +2559,13 @@ mod tests {
         });
 
         // Invalid text on blur closes cleanly without corrupting the value.
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.editor.select(Some(label_id.clone()));
-                let controls = viewer.style_controls(cx).unwrap();
-                let (stepper, current, _) = controls.steppers[0];
-                viewer.edit_style_number(stepper, current, window, cx);
+                cx.notify();
             });
         });
-        cx.run_until_parked();
+        focus_style_number_input("panel-selected-width-input", cx);
         cx.simulate_input("not-a-number");
         cx.simulate_mouse_down(empty_paper, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(empty_paper, MouseButton::Left, Modifiers::none());
@@ -2630,20 +2615,13 @@ mod tests {
         });
         cx.run_until_parked();
         let type_width = |text: &str, cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, cx| {
+            cx.update(|_, cx| {
                 view.update(cx, |viewer, cx| {
                     viewer.editor.select(Some(rect.clone()));
-                    let controls = viewer.style_controls(cx).unwrap();
-                    let (stepper, current, _) = controls
-                        .steppers
-                        .iter()
-                        .copied()
-                        .find(|(s, _, _)| s.field == "strokeWidth")
-                        .unwrap();
-                    viewer.edit_style_number(stepper, current, window, cx);
+                    cx.notify();
                 });
             });
-            cx.run_until_parked();
+            focus_style_number_input("panel-selected-width-input", cx);
             cx.simulate_input(text);
         };
         let type_color = |text: &str, cx: &mut gpui::VisualTestContext| {

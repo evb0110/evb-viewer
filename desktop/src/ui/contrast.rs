@@ -86,7 +86,7 @@ fn channels(color: u32) -> [f32; 3] {
     [r, g, b].map(f32::from)
 }
 
-fn luminance(color: u32) -> f32 {
+pub(crate) fn luminance(color: u32) -> f32 {
     let [r, g, b] = channels(color).map(|channel| {
         let c = channel / 255.;
         if c <= 0.04045 {
@@ -99,7 +99,7 @@ fn luminance(color: u32) -> f32 {
 }
 
 /// WCAG's contrast ratio of two opaque colours.
-pub(super) fn ratio(a: u32, b: u32) -> f32 {
+pub(crate) fn ratio(a: u32, b: u32) -> f32 {
     let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
     a.max(b) / a.min(b)
 }
@@ -366,7 +366,76 @@ pub(crate) mod tests {
                     assert_eq!(hex(theme.border), colors.text);
                     assert_eq!(hex(theme.page), 0xffffffff, "a page keeps its paper");
                     let note = Theme::note(dark, Some([0xf5, 0x9e, 0x0b]));
-                    assert_eq!((hex(note.bg), hex(note.text)), (colors.window, colors.text));
+                    let blue_note = Theme::note(dark, Some([0x25, 0x63, 0xeb]));
+                    assert_eq!(
+                        note, blue_note,
+                        "contrast themes keep system note colours regardless of accent"
+                    );
+                    assert_eq!(
+                        (
+                            hex(note.bg),
+                            hex(note.title_bg),
+                            hex(note.border),
+                            hex(note.pin_bg),
+                            hex(note.text),
+                            hex(note.pin_fg),
+                        ),
+                        (
+                            colors.window,
+                            colors.window,
+                            colors.text,
+                            colors.window,
+                            colors.text,
+                            colors.text,
+                        )
+                    );
+                    assert!(ratio(hex(note.text), hex(note.bg)) >= 4.5);
+                    assert!(ratio(hex(note.pin_fg), hex(note.pin_selected_bg)) >= 4.5);
+                    // Header button hover/pressed states stay >= 4.5 in every contrast theme.
+                    for (state, fill) in [
+                        ("hover", note.button_states.hover),
+                        ("pressed", note.button_states.pressed),
+                    ] {
+                        for (kind, fg) in [("button", note.button_fg), ("delete", note.delete_fg)] {
+                            let c = ratio(hex(fg), hex(fill));
+                            assert!(
+                                c >= 4.5,
+                                "{kind} {state} contrast {c:.2} < 4.5 in {colors:x?}"
+                            );
+                        }
+                    }
+                    // Pin edges, dashed connectors, and card outer edge stay >= 3.0 on white/cream paper.
+                    let blend = |fg: Hsla, bg: u32| {
+                        let fg = Rgba::from(fg);
+                        let a = fg.a.clamp(0.0, 1.0);
+                        let [br, bg_c, bb, _] = bg.to_be_bytes();
+                        let mix = |f: f32, b: u8| {
+                            ((f * a + (b as f32 / 255.0) * (1.0 - a)).clamp(0.0, 1.0) * 255.0)
+                                .round() as u8
+                        };
+                        u32::from_be_bytes([mix(fg.r, br), mix(fg.g, bg_c), mix(fg.b, bb), 0xff])
+                    };
+                    let card_paper_edge = note.card_outer_border.unwrap_or(note.border);
+                    for (paper_name, paper) in [
+                        ("white", 0xffffffff),
+                        ("cream", 0xf4ecd8ff),
+                        ("aged-cream", 0xefe6d0ff),
+                    ] {
+                        for (edge_name, edge) in [
+                            ("pin_border", note.pin_border),
+                            (
+                                "pin_selected_border",
+                                note.pin_selected_border.opacity(0.92),
+                            ),
+                            ("card_paper_edge", card_paper_edge),
+                        ] {
+                            let c = ratio(blend(edge, paper), paper);
+                            assert!(
+                                c >= 3.0,
+                                "{edge_name} on {paper_name} contrast {c:.2} < 3.0 in {colors:x?}"
+                            );
+                        }
+                    }
                 }
                 let library = gpui_component::Theme::global(cx);
                 assert_eq!(hex(library.background), colors.window);

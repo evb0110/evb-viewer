@@ -814,7 +814,7 @@ fn coarse_norm_and_coherent_residual(gray: &GrayImage) -> (GrayImage, f64) {
     let small = gray.downscale_to_dimensions(small_w, small_h);
     // In scan_primitives, `erode_gray` computes local maximum (bright dilation).
     let closed_bg = erode_gray(&small, 3, 3);
-    let smooth_bg = box_mean_gray(&closed_bg, 5);
+    let smooth_bg = crate::mrc::box_mean_gray(&closed_bg, 5);
     let bg = upscale_bilinear_gray(&smooth_bg, width, height);
 
     let mut norm = GrayImage::new(width, height, 255);
@@ -896,37 +896,6 @@ fn coarse_norm_and_coherent_residual(gray: &GrayImage) -> (GrayImage, f64) {
         }
     }
     (norm, coherent as f64 / total as f64)
-}
-
-fn box_mean_gray(image: &GrayImage, radius: usize) -> GrayImage {
-    let width = image.width();
-    let height = image.height();
-    if width == 0 || height == 0 || radius == 0 {
-        return image.clone();
-    }
-    let mut integral = vec![0u64; (width + 1) * (height + 1)];
-    for y in 0..height {
-        let mut row_sum = 0u64;
-        for x in 0..width {
-            row_sum += u64::from(image.get(x, y));
-            integral[(y + 1) * (width + 1) + x + 1] = integral[y * (width + 1) + x + 1] + row_sum;
-        }
-    }
-    let mut output = GrayImage::new(width, height, 0);
-    for y in 0..height {
-        let y0 = y.saturating_sub(radius);
-        let y1 = (y + radius + 1).min(height);
-        for x in 0..width {
-            let x0 = x.saturating_sub(radius);
-            let x1 = (x + radius + 1).min(width);
-            let sum = integral[y1 * (width + 1) + x1] + integral[y0 * (width + 1) + x0]
-                - integral[y0 * (width + 1) + x1]
-                - integral[y1 * (width + 1) + x0];
-            let count = ((x1 - x0) * (y1 - y0)).max(1) as u64;
-            output.set(x, y, (sum / count) as u8);
-        }
-    }
-    output
 }
 
 fn upscale_bilinear_gray(source: &GrayImage, target_w: usize, target_h: usize) -> GrayImage {

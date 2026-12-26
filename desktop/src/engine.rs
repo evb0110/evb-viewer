@@ -57,6 +57,7 @@ pub enum UserReason {
     AnnotationGone,
     ReadOnlyLabel,
     LockedNote,
+    LockedReply,
     IncompleteThread,
     FreeTextEmpty,
     TextBoxMoved,
@@ -464,11 +465,31 @@ pub enum RunEvent<R = Value> {
     Finished(Result<JobResult<R>, Error>),
 }
 
+/// Ceiling on the CPU threads one `evb-engine` process runs at once, matching
+/// `evb_native_support::MAX_WORKER_THREADS` and `evb_native_support::batch`.
+#[cfg(any(windows, test))]
+const ENGINE_MAX_WORKERS: u64 = 16;
+#[cfg(any(windows, test))]
+const ENGINE_MEMORY_RESERVE_MB: u64 = 256;
+#[cfg(any(windows, test))]
+const ENGINE_MEMORY_PER_WORKER_MB: u64 = 384;
+
 /// Per-job resource budget passed on `evb-engine run` requests (PR-P08).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JobBudget {
     pub cores: usize,
     pub memory_mb: u64,
+}
+
+impl JobBudget {
+    /// Worker threads `evb-engine` derives from this budget. Single desktop
+    /// owner of the engine's worker count formula.
+    #[cfg(any(windows, test))]
+    pub(crate) fn workers(self) -> usize {
+        (self.memory_mb.saturating_sub(ENGINE_MEMORY_RESERVE_MB) / ENGINE_MEMORY_PER_WORKER_MB)
+            .min(self.cores as u64)
+            .clamp(1, ENGINE_MAX_WORKERS) as usize
+    }
 }
 
 /// Computes a per-job `cores` and `memoryMb` budget from live host availability
@@ -1976,6 +1997,25 @@ mod tests {
         .unwrap();
         assert_eq!(payload["cores"], 4);
         assert_eq!(payload["memoryMb"], 4096);
+    }
+
+    #[test]
+    fn job_budget_workers_matches_engine_formula() {
+        for (cores, memory_mb, expected) in [
+            (1, 4096, 1),
+            (4, 4096, 4),
+            (8, 1024, 2),
+            (8, 512, 1),
+            (64, 16384, 16),
+            (0, 4096, 1),
+            (8, 128, 1),
+        ] {
+            assert_eq!(
+                JobBudget { cores, memory_mb }.workers(),
+                expected,
+                "cores={cores} memory_mb={memory_mb}"
+            );
+        }
     }
 }
 

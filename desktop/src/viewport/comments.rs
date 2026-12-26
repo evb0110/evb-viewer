@@ -4076,7 +4076,7 @@ mod tests {
         ));
         std::fs::write(&path, pdf.as_bytes()).unwrap();
 
-        let (entities, inventory, _metadata) = crate::pilot_edit::kinds::read_inventory(
+        let (entities, _, inventory, _metadata) = crate::pilot_edit::kinds::read_inventory(
             &path,
             2,
             1,
@@ -4301,7 +4301,7 @@ mod tests {
         ));
         std::fs::write(&path, pdf.as_bytes()).unwrap();
 
-        let (entities, inventory, _metadata) = crate::pilot_edit::kinds::read_inventory(
+        let (entities, _, inventory, _metadata) = crate::pilot_edit::kinds::read_inventory(
             &path,
             2,
             1,

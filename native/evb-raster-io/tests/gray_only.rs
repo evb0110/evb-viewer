@@ -1,7 +1,8 @@
 //! The gray-only decoders must be a drop-in replacement for the gray plane of
 //! the full decoders, and must not allocate the colour plane they replace.
 use evb_raster_io::{
-    decode_png, decode_png_gray, decode_ppm, decode_ppm_gray, encode_png, DecodeLimits, PixelBuffer,
+    decode_png, decode_png_gray, decode_ppm, decode_ppm_gray, decode_ppm_gray_slice, encode_png,
+    DecodeLimits, PixelBuffer,
 };
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -103,6 +104,10 @@ fn ppm_gray_only_decoding_matches_the_full_decoder_including_scaled_max_values()
             decode_ppm(bytes.as_slice(), DECODE).unwrap().gray,
             "gray plane diverged for {header:?}"
         );
+        assert_eq!(
+            decode_ppm_gray_slice(&bytes, DECODE).unwrap(),
+            decode_ppm_gray(bytes.as_slice(), DECODE).unwrap()
+        );
     }
 }
 
@@ -130,6 +135,66 @@ fn ppm_gray_only_decoding_rejects_exactly_what_the_full_decoder_rejects() {
                 .to_string(),
             full,
             "error diverged for {header:?}"
+        );
+        assert_eq!(
+            decode_ppm_gray_slice(&bytes, DECODE)
+                .unwrap_err()
+                .to_string(),
+            full
+        );
+    }
+    let comment_after_maxval = p6("P6\n1 1\n255#c\n", &[255, 0, 0]);
+    assert!(decode_ppm_gray_slice(&comment_after_maxval, DECODE).is_err());
+    assert!(decode_ppm_gray(comment_after_maxval.as_slice(), DECODE).is_err());
+}
+
+#[test]
+fn ppm_gray_slice_preserves_legacy_header_forms_while_streaming_stays_strict() {
+    let slice_only_cases: &[(&str, &[u8], u8)] = &[
+        ("P6\n0000000001 1\n255\n", &[255, 0, 0], 77),
+        ("P6\n1 0000000001\n000000000255\n", &[0, 255, 0], 149),
+        ("P6\n1#w\n1#h\n255\n", &[0, 0, 255], 29),
+        (
+            "P6\n0000000001#c1\n0000000001#c2\n000000000255\r",
+            &[b'\n', 255, 0],
+            152,
+        ),
+    ];
+    for (header, payload, expected) in slice_only_cases {
+        let bytes = p6(header, payload);
+        let gray = decode_ppm_gray_slice(&bytes, DECODE).unwrap();
+        assert_eq!((gray.width(), gray.height()), (1, 1), "{header:?}");
+        assert_eq!(gray.data(), &[*expected], "{header:?}");
+        assert!(
+            decode_ppm_gray(bytes.as_slice(), DECODE).is_err(),
+            "streaming decoder should keep rejecting {header:?}"
+        );
+    }
+
+    let shared_cases: &[(&str, &[u8], u8)] = &[
+        ("P6#magic\n1 1\n255\n", &[255, 0, 0], 77),
+        ("P6\t1\r1\x0c255 ", &[255, 255, 255], 255),
+        ("P6\n1 1\n255\t", &[0, 0, 255], 29),
+        ("P6\n1 1\n255\x0c", &[255, 0, 0], 77),
+        ("P6\n1 1\n255\r", &[b'\n', 0, 0], 3),
+        (
+            "P6\n# leading\n1 # mid\n1\n# pre-max\n255\n",
+            &[100, 150, 200],
+            141,
+        ),
+        ("P6\n# crlf comment\r\n1 1\n255\n", &[255, 0, 0], 77),
+        ("P6\n1 1\n15\n", &[15, 0, 0], 77),
+        ("P6\n1 1\n15\n", &[8, 4, 2], 85),
+    ];
+    for (header, payload, expected) in shared_cases {
+        let bytes = p6(header, payload);
+        let gray = decode_ppm_gray_slice(&bytes, DECODE).unwrap();
+        assert_eq!((gray.width(), gray.height()), (1, 1), "{header:?}");
+        assert_eq!(gray.data(), &[*expected], "{header:?}");
+        assert_eq!(
+            decode_ppm_gray(bytes.as_slice(), DECODE).unwrap(),
+            gray,
+            "{header:?}"
         );
     }
 }

@@ -40,6 +40,7 @@ mod results;
 mod review;
 mod scan;
 mod scrollbar;
+mod search_all;
 mod stretched;
 mod styles;
 pub(crate) use chrome::SharedChrome;
@@ -475,7 +476,7 @@ impl Opened {
         lease: Option<Arc<crate::store::lease::ReadLease>>,
     ) -> Result<Self, Error> {
         let path = grant.path.clone();
-        if grant.is_empty() && !djvu::is_djvu(&path) {
+        if grant.is_empty() && !grant.is_djvu() {
             return Err(Error::new("empty-pdf", "PDF is empty"));
         }
         // Pin the session to the length and modification time at open.
@@ -483,7 +484,7 @@ impl Opened {
         let revision = engine::file_revision(&path)?;
         let slice = match edits {
             None => json!({"intent": "display"}),
-            Some(_) if djvu::is_djvu(&path) => {
+            Some(_) if grant.is_djvu() => {
                 return Err(Error::new("edits", "Edits require a PDF"));
             }
             Some(file) => {
@@ -494,7 +495,7 @@ impl Opened {
         let reader = if let Some(reader) = readers.find(&grant, &revision) {
             reader
         } else {
-            let (djvu, pages, viewport_pages, catalog, session) = if djvu::is_djvu(&path) {
+            let (djvu, pages, viewport_pages, catalog, session) = if grant.is_djvu() {
                 let opened = djvu::open(path.clone(), revision.clone(), Duration::from_secs(60))?;
                 let (mut view, pages) = Djvu::new(opened.document)?;
                 view.components = opened
@@ -1101,7 +1102,6 @@ impl Viewer {
         cx.observe_window_activation(window, |viewer, window, cx| {
             if !window.is_window_active() {
                 viewer.cancel_pointer(cx);
-                viewer.scan_release_compare_original(cx);
             }
         })
         .detach();
@@ -1134,32 +1134,13 @@ impl Viewer {
             "thumbnailOverscan": [viewer.ledger.policy().thumbnail_virtual_overscan_px, viewer.ledger.policy().thumbnail_render_overscan_px],
             "windows": viewer.ledger.pool().windows(), "share": viewer.ledger.share()}}),
         );
-        // G08: a view that does not come to rest is recovered once, then
-        // shows why (`health.rs`). Lanes also log the state that holds it.
-        let lanes = viewer.log.is_some();
-        cx.spawn(async move |this, cx| {
-            let mut logged = None;
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let alive = this.update(cx, |viewer, cx| {
-                    let stalled = viewer.should_log_stall(Instant::now());
-                    if lanes && stalled && logged != Some(viewer.last_input) {
-                        logged = Some(viewer.last_input);
-                        let line = viewer.stall_json();
-                        viewer.record(line);
-                        cx.notify();
-                    }
-                    if viewer.check_health(cx) {
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
         viewer
+    }
+
+    pub(crate) fn reconcile_search_visibility(&self, shown: bool, cx: &mut gpui::App) {
+        if self.pane_visible != shown && self.in_all_search() {
+            search_all::AllSearch::reconcile_consumers(cx);
+        }
     }
 
     pub(crate) fn set_pane_visible(&mut self, visible: bool) {
@@ -1168,6 +1149,7 @@ impl Viewer {
         }
         self.pane_visible = visible;
         if !visible {
+            self.health.clear_rest_watch();
             self.pause_task_manager_sampling();
             self.scan_clear_compare_original();
             let _ = self.scan.clear_caches();
@@ -1176,6 +1158,7 @@ impl Viewer {
             // Reset the stall clock when a hidden tab returns to screen so time
             // spent unrendered in the background does not count as a render stall.
             self.last_input = Instant::now();
+            self.health.reset_unrested_since(self.last_input);
         }
         if visible {
             // The wait for the loading mark starts when the tab is seen, not when it opened behind.
@@ -1577,7 +1560,9 @@ impl Viewer {
         self.rested = false;
         self.last_input = Instant::now();
         self.attach(cx);
+        crate::assistant::runtime::schedule_retire_documents(cx);
         self.commit_open_if_ready(cx);
+        self.sync_rest_watch(cx);
         cx.notify();
     }
 
@@ -1866,6 +1851,7 @@ impl Viewer {
                     self.record(json!({"event": "engine-error", "error": error.to_string()}));
                     if delay {
                         self.note_tile_error(error.to_string());
+                        self.sync_rest_watch(cx);
                     }
                 }
                 if delay {
@@ -1961,6 +1947,10 @@ impl Viewer {
     }
 
     fn close_document(&mut self, discarded: bool, cx: &mut Context<Self>) {
+        let closed_key = self.doc_key(cx);
+        let closed_shared = self.owner().cloned();
+        let closed_viewer = cx.entity_id();
+        self.tab.pending_all_jump = None;
         // Document closed: clear per-document annotation/bookmark loading state.
         self.notes_import.forget();
         self.bookmarks_load.forget();
@@ -1969,10 +1959,17 @@ impl Viewer {
         self.reset_editor(cx);
         self.detach(discarded, cx);
         self.close_session(cx);
+        if let Some(closed_key) = closed_key {
+            let last_view = closed_shared
+                .as_ref()
+                .is_none_or(|shared| shared.read(cx).views() == 0);
+            search_all::AllSearch::on_viewer_closed(closed_key, closed_viewer, last_view, cx);
+        }
     }
 
     /// A reopen after Save keeps the shared document and retires this subscription.
     fn close_session(&mut self, cx: &mut Context<Self>) {
+        self.health.clear_rest_watch();
         self.capture = Default::default();
         let Some(mut document) = self.document.take() else {
             if matches!(self.status, Status::Opening) {
@@ -2007,12 +2004,14 @@ impl Viewer {
         self.clear_quiet();
         self.rail.clear();
         self.drag = None;
+        crate::assistant::runtime::schedule_retire_documents(cx);
         cx.notify();
     }
 
     /// Closes the active session for a `reopen` while returning its `Tiles` so
     /// painted tiles can be adopted as cross-revision stand-ins (V-R07 / D33).
     fn close_session_for_reopen(&mut self) -> Option<Tiles<Arc<RenderImage>>> {
+        self.health.clear_rest_watch();
         self.capture = Default::default();
         let document = self.document.take()?;
         let Document {
@@ -2049,6 +2048,7 @@ impl Viewer {
     /// Releases a background tab's engine session and all tiles immediately
     /// without waiting for a paint frame (W22 cold eviction).
     fn close_session_cold(&mut self, cx: &mut Context<Self>) {
+        self.health.clear_rest_watch();
         self.clear_page_turn_hold();
         self.capture = Default::default();
         let Some(mut document) = self.document.take() else {
@@ -3339,11 +3339,11 @@ impl Viewer {
         // A match on the held page is sought where the page now lies, so the picture
         // waits once, for the final place.
         if let Some(held) = &held_places
-            && let Some(page) = self.page_to_reveal()
+            && let Some(page) = self.page_to_reveal_in_scope(cx)
             && held.iter().any(|place| place.number == page)
         {
             self.place_text(seen, bounds, read_notes);
-            if self.reveal_match() {
+            if self.reveal_match_in_scope(cx) {
                 return self.prepare(bounds, scale_factor, read_notes, cx);
             }
         }
@@ -3351,7 +3351,7 @@ impl Viewer {
         // A search match on a page whose text just arrived comes into view:
         // lay out and plan this frame again from there (once, as the reveal
         // is then done).
-        if !holding && self.reveal_match() {
+        if !holding && self.reveal_match_in_scope(cx) {
             return self.prepare(bounds, scale_factor, read_notes, cx);
         }
         let settling = self.zoom_settles.is_some_and(|until| now < until);
@@ -3372,7 +3372,7 @@ impl Viewer {
         self.fade_stretched(&placed, &mut frame, cx);
         if holding && self.page_turn_hold.is_none() {
             self.place_text(&places, bounds, read_notes);
-            if self.reveal_match() {
+            if self.reveal_match_in_scope(cx) {
                 return self.prepare(bounds, scale_factor, read_notes, cx);
             }
         }
@@ -4707,6 +4707,7 @@ impl Viewer {
             }
             self.rested_unavailable = true;
             self.rested = true;
+            self.health.clear_rest_watch();
             // The engine answered and its card is painted, so this app works.
             crate::application::update::page_ready(cx);
             self.record(json!({"event": "unavailable", "page": self.page}));
@@ -5119,7 +5120,7 @@ impl Viewer {
         self.busy_loading.active(busy_active, cx);
         let tab_busy = self.tab_busy_active(cx);
         self.tab_busy_loading.active(tab_busy, cx);
-        let searching = self.found().is_some_and(|found| found.searching);
+        let searching = self.search_is_running(cx);
         self.search_loading.active(searching, cx);
         let review_held = self.review_held(cx);
         self.review_loading.active(review_held, cx);
@@ -5264,6 +5265,9 @@ impl Render for Viewer {
         // Only shown tabs render (`health.rs`); a view shown again takes
         // its share back, and the others shed to the new split.
         self.health.last_render = Some(Instant::now());
+        if !self.rested {
+            self.sync_rest_watch(cx);
+        }
         if self.ledger.set_hidden(false) {
             cx.refresh_windows();
         }
@@ -5504,17 +5508,22 @@ impl Render for Viewer {
                             );
                         }
                         #[cfg(test)]
-                        entity.update(cx, |viewer, _| {
-                            let marks = viewer.search_marks();
+                        entity.update(cx, |viewer, cx| {
                             viewer.painted_marks = match &viewer.page_turn_hold {
                                 Some(hold) if frame.held && !viewer.quiet.on => {
-                                    viewer.found().map_or(0, |_| hold.marks.len())
+                                    if viewer.has_active_search_marks(cx) {
+                                        hold.marks.len()
+                                    } else {
+                                        0
+                                    }
                                 }
                                 _ if frame.held => 0,
-                                _ => viewer.document.as_ref().map_or(0, |document| {
-                                    (marks.iter())
-                                        .filter(|mark| document.text.mark_quads(mark).is_some())
-                                        .count()
+                                _ => viewer.with_search_marks(cx, |marks| {
+                                    viewer.document.as_ref().map_or(0, |document| {
+                                        (marks.iter())
+                                            .filter(|mark| document.text.mark_quads(mark).is_some())
+                                            .count()
+                                    })
                                 }),
                             };
                         });
@@ -5534,7 +5543,7 @@ impl Render for Viewer {
                                             cx,
                                         );
                                         // A search closed meanwhile takes its marks along.
-                                        if viewer.found().is_some() {
+                                        if viewer.has_active_search_marks(cx) {
                                             for (place, quads, current) in &hold.marks {
                                                 paint_mark(window, *place, quads, *current);
                                             }
@@ -5546,7 +5555,9 @@ impl Render for Viewer {
                                 } else {
                                     let painted = viewer.paint_annotations(window, cx);
                                     viewer.paint_review_highlight(window, theme, cx);
-                                    document.text.paint(window, &viewer.search_marks());
+                                    viewer.with_search_marks(cx, |marks| {
+                                        document.text.paint(window, marks);
+                                    });
                                     viewer.text_pointer(window, &entity, cx);
                                     painted
                                 }

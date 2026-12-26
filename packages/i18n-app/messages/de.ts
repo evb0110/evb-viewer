@@ -728,6 +728,9 @@ export default {
         dismissStatus: 'Diesen Status ausblenden',
         documentPending: 'Dokument wird vorbereitet…',
         checkingInstance: '{label} wird geprüft…',
+        checking: 'Wird geprüft…',
+        tryAgain: 'Erneut versuchen',
+        openSettings: 'Assistent-Einstellungen',
         instanceDisabled: 'Diese Instanz ist in den Einstellungen deaktiviert.',
         instanceMissing: 'Wählen oder konfigurieren Sie eine Anbieterinstanz in den Einstellungen.',
         signInRequired: 'Melden Sie sich bei dieser Instanz an, um eine Nachricht zu senden.',
@@ -931,6 +934,8 @@ export default {
         presetAddBookmarks: 'Lesezeichen hinzufügen',
         presetNumberPages: 'Seiten nummerieren',
         presetCheckOcr: 'OCR-Status prüfen',
+        presetDoBoth: 'Beides',
+        presetDoBothDescription: 'Seiten nummerieren und Lesezeichen hinzufügen',
     },
     seo: {
         title: 'EVB Viewer Web',
@@ -1233,6 +1238,68 @@ export default {
         color: 'Farbe',
         fill: 'Füllung',
         opacity: 'Deckkraft',
+        picker: {
+            noteColorTitle: 'Notizfarbe',
+            highlightColorTitle: 'Hervorhebungsfarbe',
+            underlineColorTitle: 'Unterstreichungsfarbe',
+            strikethroughColorTitle: 'Durchstreichungsfarbe',
+            squigglyColorTitle: 'Farbe der Wellenlinie',
+            textColorTitle: 'Textfarbe',
+            drawingColorTitle: 'Zeichenfarbe',
+            shapeColorTitle: 'Formfarbe',
+            appliesToThisNote: 'Gilt für diese Notiz',
+            appliesToSelectedOne: 'Gilt für die ausgewählte Anmerkung',
+            appliesToSelectedMany: plural({
+                one: 'Gilt für {count} ausgewählte Anmerkung',
+                other: 'Gilt für {count} ausgewählte Anmerkungen',
+            }),
+            appliesToNewNotes: 'Gilt für neue Notizen',
+            appliesToNewHighlights: 'Gilt für neue Hervorhebungen',
+            appliesToNewUnderlines: 'Gilt für neue Unterstreichungen',
+            appliesToNewStrikethroughs: 'Gilt für neue Durchstreichungen',
+            appliesToNewSquigglies: 'Gilt für neue Wellenlinien',
+            appliesToNewTextBoxes: 'Gilt für neue Textfelder',
+            appliesToNewDrawings: 'Gilt für neue Zeichnungen',
+            appliesToNewShapes: 'Gilt für neue Formen',
+            appliesToNewAnnotations: 'Gilt für neue Anmerkungen',
+            usedLately: 'Zuletzt verwendet',
+            fineTuning: 'Feineinstellung',
+            hue: 'Farbton',
+            saturation: 'Sättigung',
+            lightness: 'Helligkeit',
+            colors: {
+                black: 'Schwarz',
+                white: 'Weiß',
+                gray: 'Grau',
+                mediumGray: 'Mittelgrau',
+                red: 'Rot',
+                orange: 'Orange',
+                yellow: 'Gelb',
+                green: 'Grün',
+                cyan: 'Cyan',
+                blue: 'Blau',
+                purple: 'Violett',
+                pink: 'Rosa',
+            },
+            shadeColors: {
+                gray: 'Grau',
+                red: 'Rot',
+                orange: 'Orange',
+                yellow: 'Gelb',
+                green: 'Grün',
+                cyan: 'Cyan',
+                blue: 'Blau',
+                purple: 'Violett',
+                pink: 'Rosa',
+            },
+            shades: {
+                veryDark: 'Sehr dunkles {color}',
+                dark: 'Dunkles {color}',
+                bright: 'Kräftiges {color}',
+                light: 'Helles {color}',
+                pale: 'Blasses {color}',
+            },
+        },
     },
     ocr: {
         recognitionOptions: 'Erkennungsoptionen',
@@ -2049,6 +2116,9 @@ export default {
         regex: 'Regulären Ausdruck verwenden',
         runSearch: 'Suchen',
         runSearchHint: 'Suchen (Enter)',
+        scopeLabel: 'Suchen in',
+        scopeCurrent: 'Dieses Dokument',
+        scopeAll: 'Alle offenen',
     },
     searchResults: {
         searching: 'Suche läuft…',
@@ -2056,6 +2126,13 @@ export default {
         enterSearchTerm: 'Suchbegriff eingeben',
         enterSearchHint:
             'Die Suche erfolgt seitenweise; Phrasen können daher keine Seitenumbrüche übergreifen. Verwenden Sie doppelte Anführungszeichen ("..."), um Leerzeichen am Anfang oder Ende beizubehalten.',
+        enterSearchAllHint: 'Durchsucht alle geöffneten Dokumente gleichzeitig.',
+        documentsProgress: '{processed} von {total} Dokumenten',
+        inDocuments: plural({
+            one: 'in {count} Dokument',
+            other: 'in {count} Dokumenten',
+        }),
+        documentTruncatedNotice: 'Es werden bis zu {limit} Treffer pro Dokument angezeigt.',
         typeMinChars: plural({
             one: 'Mindestens {count} Zeichen eingeben',
             other: 'Mindestens {count} Zeichen eingeben',
@@ -2885,6 +2962,8 @@ export default {
                 '{file} wurde während des Exports geändert und deshalb beibehalten. Die frühere Version liegt daneben als {kept}.',
             restoredOnNextStart:
                 'EVB Viewer konnte die Dateien eines nicht abgeschlossenen Exports nicht zu Ende prüfen. Stellen Sie sicher, dass ihr Ordner erreichbar ist, und starten Sie EVB Viewer dann neu. Behalten Sie bis dahin alle Kopien, die neben Ihren Dateien liegen.',
+            unfinishedFile:
+                'Nach einem unterbrochenen Export ist eine versteckte Datei unter {path} geblieben. Sie ist möglicherweise unvollständig. Prüfen Sie sie, bevor Sie sie löschen.',
             nameTaken:
                 'Eine Datei mit diesem Namen ist bereits vorhanden und wurde nicht ersetzt. Wählen Sie einen anderen Namen oder wählen Sie diese Datei aus, um sie zu ersetzen.',
             stillHidden:
@@ -2972,6 +3051,7 @@ export default {
         annotation: {
             gone: 'Diese Anmerkung ist nicht mehr vorhanden.',
             lockedNote: 'Dieser Kommentar ist in der Datei gesperrt. Er kann hier gelesen, aber nicht geändert werden.',
+            lockedReply: 'Dieser Kommentar hat eine gesperrte Antwort in der Datei und kann daher nicht gelöscht werden.',
             readOnlyLabel:
                 'Der Rahmenstil dieses Textfelds kann hier nicht bearbeitet werden. Sein ursprüngliches Aussehen bleibt erhalten.',
             enterText: 'Geben Sie Text für dieses Textfeld ein.',
@@ -3048,6 +3128,8 @@ export default {
             earlierDraftMissing: 'Der frühere Entwurf fehlt unter {path}. Nur lesbare Änderungen konnten wiederhergestellt werden.',
             changesLeftOut:
                 'Einige nicht gespeicherte Änderungen konnten nicht gelesen werden. Die übrigen sind geöffnet, eine vollständige Kopie liegt in {path}.',
+            changesLeftOutUnchecked:
+                'Eine Kopie nicht gespeicherter Änderungen liegt in {path}, konnte aber gerade nicht geprüft werden. Ihr Inhalt ist möglicherweise nicht lesbar oder unvollständig. Die App prüft sie erneut.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
             storeLeftOut:
                 'Ein Teil der Arbeit aus einer früheren Sitzung liegt in einem anderen Ordner. Die App hat ihn nicht geöffnet. Er bleibt erhalten in {path}.',

@@ -1004,14 +1004,75 @@ fn luma_rgb_slice_wasm_simd(dst: &mut [u8], rgb: &[u8]) -> usize {
     simd_blocks * 16
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+/// # Safety
+/// Caller must verify AVX2 support at runtime.
+unsafe fn luma_rgb_slice_avx2(dst: &mut [u8], rgb: &[u8]) -> usize {
+    use core::arch::x86_64::*;
+    let blocks = dst.len().min(rgb.len() / 3) / 16;
+    if blocks == 0 {
+        return 0;
+    }
+    let mut m = [_mm_setzero_si128(); 9];
+    for (i, slot) in m.iter_mut().enumerate() {
+        let (c, lo) = (i / 3, (i % 3) * 16);
+        let row = std::array::from_fn::<i8, 16, _>(|j| {
+            (3 * j + c)
+                .checked_sub(lo)
+                .filter(|&d| d < 16)
+                .map_or(-1, |d| d as i8)
+        });
+        *slot = _mm_loadu_si128(row.as_ptr().cast());
+    }
+    let w = [
+        _mm256_set1_epi16(77),
+        _mm256_set1_epi16(150),
+        _mm256_set1_epi16(29),
+    ];
+    let (w128, mut src, mut out) = (_mm256_set1_epi16(128), rgb.as_ptr(), dst.as_mut_ptr());
+    for _ in 0..blocks {
+        let (a, b, c) = (
+            _mm_loadu_si128(src.cast()),
+            _mm_loadu_si128(src.add(16).cast()),
+            _mm_loadu_si128(src.add(32).cast()),
+        );
+        let mut sum = w128;
+        for (k, &wk) in w.iter().enumerate() {
+            let v = _mm_or_si128(
+                _mm_or_si128(
+                    _mm_shuffle_epi8(a, m[k * 3]),
+                    _mm_shuffle_epi8(b, m[k * 3 + 1]),
+                ),
+                _mm_shuffle_epi8(c, m[k * 3 + 2]),
+            );
+            sum = _mm256_add_epi16(sum, _mm256_mullo_epi16(_mm256_cvtepu8_epi16(v), wk));
+        }
+        let s = _mm256_srli_epi16::<8>(sum);
+        let p = _mm_packus_epi16(_mm256_castsi256_si128(s), _mm256_extracti128_si256::<1>(s));
+        _mm_storeu_si128(out.cast(), p);
+        src = src.add(48);
+        out = out.add(16);
+    }
+    blocks * 16
+}
+
 #[inline]
 fn luma_rgb_slice(dst: &mut [u8], rgb: &[u8]) {
     #[cfg(target_arch = "aarch64")]
     let done = luma_rgb_slice_neon(dst, rgb);
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     let done = luma_rgb_slice_wasm_simd(dst, rgb);
+    #[cfg(target_arch = "x86_64")]
+    let done = if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: `is_x86_feature_detected!("avx2")` verified AVX2 support.
+        unsafe { luma_rgb_slice_avx2(dst, rgb) }
+    } else {
+        0usize
+    };
     #[cfg(not(any(
         target_arch = "aarch64",
+        target_arch = "x86_64",
         all(target_arch = "wasm32", target_feature = "simd128")
     )))]
     let done = 0usize;
@@ -1032,18 +1093,7 @@ fn luma_rgb_slice(dst: &mut [u8], rgb: &[u8]) {
     }
 }
 pub fn write_png<W: Write>(writer: W, pixels: PixelBuffer<'_>) -> Result<W, RasterError> {
-    write_png_impl(writer, pixels, Compression::default(), false, None)
-}
-
-pub fn write_png_with_dpi<W: Write>(
-    writer: W,
-    pixels: PixelBuffer<'_>,
-    dpi: u32,
-) -> Result<W, RasterError> {
-    if dpi == 0 {
-        return Err(RasterError::invalid("PNG DPI must be non-zero"));
-    }
-    write_png_impl(writer, pixels, Compression::default(), false, Some(dpi))
+    write_png_impl(writer, pixels, Compression::default(), false)
 }
 
 /// Encodes a lossless PNG for a managed intermediate raster.
@@ -1053,7 +1103,7 @@ pub fn write_png_with_dpi<W: Write>(
 /// search. The Up filter keeps scan rows compact while fast DEFLATE preserves
 /// every sample exactly.
 pub fn write_png_fast<W: Write>(writer: W, pixels: PixelBuffer<'_>) -> Result<W, RasterError> {
-    write_png_impl(writer, pixels, Compression::fast(), true, None)
+    write_png_impl(writer, pixels, Compression::fast(), true)
 }
 
 fn write_png_impl<W: Write>(
@@ -1061,7 +1111,6 @@ fn write_png_impl<W: Write>(
     pixels: PixelBuffer<'_>,
     compression: Compression,
     filter_up: bool,
-    dpi: Option<u32>,
 ) -> Result<W, RasterError> {
     let (width, height, stride, data, color_type) = match pixels {
         PixelBuffer::Gray {
@@ -1133,14 +1182,6 @@ fn write_png_impl<W: Write>(
     ihdr.extend_from_slice(&height_u32.to_be_bytes());
     ihdr.extend_from_slice(&[8, color_type as u8, 0, 0, 0]);
     write_chunk(&mut writer, b"IHDR", &ihdr)?;
-    if let Some(dpi) = dpi {
-        let pixels_per_meter = ((f64::from(dpi) / METERS_PER_INCH).round() as u32).max(1);
-        let mut phys = [0u8; 9];
-        phys[..4].copy_from_slice(&pixels_per_meter.to_be_bytes());
-        phys[4..8].copy_from_slice(&pixels_per_meter.to_be_bytes());
-        phys[8] = 1;
-        write_chunk(&mut writer, b"pHYs", &phys)?;
-    }
     write_chunk(&mut writer, b"IDAT", &compressed)?;
     write_chunk(&mut writer, b"IEND", &[])?;
     Ok(writer)
@@ -1150,16 +1191,6 @@ pub fn encode_png(pixels: PixelBuffer<'_>) -> Result<Vec<u8>, RasterError> {
 }
 pub fn encode_png_fast(pixels: PixelBuffer<'_>) -> Result<Vec<u8>, RasterError> {
     write_png_fast(Vec::new(), pixels)
-}
-
-/// Compresses one RGBA8 TIFF strip using TIFF horizontal differencing
-/// (Predictor 2) and Adobe Deflate (`zlib-rs` fast level, Compression 8).
-pub fn encode_tiff_rgba_strip_deflate(
-    width: usize,
-    height: usize,
-    rgba: &[u8],
-) -> Result<Vec<u8>, RasterError> {
-    encode_tiff_strip_deflate(width, height, 4, false, rgba)
 }
 
 /// Deflates packed TIFF rows. Byte-aligned samples use horizontal differencing;
@@ -1341,156 +1372,6 @@ const UNPACK_LUT: [[u8; 8]; 256] = {
     table
 };
 
-pub fn encode_p4(image: &GrayImage) -> Result<Vec<u8>, RasterError> {
-    let (mut bytes, row_stride) = start_p4(image.width(), image.height())?;
-    let full_bytes = image.width() / 8;
-    for y in 0..image.height() {
-        let row_start = bytes.len();
-        bytes.resize(row_start + row_stride, 0);
-        let dst_row = &mut bytes[row_start..row_start + row_stride];
-        let src_row = image.row(y);
-        #[cfg_attr(
-            not(any(target_arch = "aarch64", target_arch = "x86_64")),
-            allow(unused_mut)
-        )]
-        let mut byte_idx = 0usize;
-
-        #[cfg(target_arch = "aarch64")]
-        {
-            use core::arch::aarch64::*;
-            const BIT_WEIGHTS: [u8; 16] =
-                [128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1];
-            let simd_pairs = full_bytes / 2;
-            if simd_pairs > 0 {
-                // SAFETY: NEON is baseline on aarch64 and `simd_pairs * 16 <= src_row.len()`,
-                // `simd_pairs * 2 <= dst_row.len()`.
-                unsafe {
-                    let ones = vdupq_n_u8(1);
-                    let mask_fe = vdupq_n_u8(0xFE);
-                    let weights = vld1q_u8(BIT_WEIGHTS.as_ptr());
-                    let src_ptr = src_row.as_ptr();
-                    let dst_ptr = dst_row.as_mut_ptr();
-                    for pair in 0..simd_pairs {
-                        let x = pair * 16;
-                        let v = vld1q_u8(src_ptr.add(x));
-                        let bad = vandq_u8(vaddq_u8(v, ones), mask_fe);
-                        if vmaxvq_u8(bad) != 0 {
-                            for bit in 0..16 {
-                                let value = src_row[x + bit];
-                                if value != 0 && value != 255 {
-                                    return Err(RasterError::invalid(format!(
-                                        "PBM P4 source contains non-binary sample {value} at ({}, {y})",
-                                        x + bit
-                                    )));
-                                }
-                            }
-                        }
-                        let w = vandq_u8(vmvnq_u8(v), weights);
-                        let s1 = vpaddq_u8(w, w);
-                        let s2 = vpaddq_u8(s1, s1);
-                        let s3 = vpaddq_u8(s2, s2);
-                        *dst_ptr.add(pair * 2) = vgetq_lane_u8::<0>(s3);
-                        *dst_ptr.add(pair * 2 + 1) = vgetq_lane_u8::<1>(s3);
-                    }
-                }
-                byte_idx = simd_pairs * 2;
-            }
-        }
-
-        #[cfg(target_arch = "x86_64")]
-        {
-            use core::arch::x86_64::*;
-            let simd_pairs = full_bytes / 2;
-            if simd_pairs > 0 {
-                // SAFETY: SSE2 is baseline on x86_64 and `simd_pairs * 16 <= src_row.len()`,
-                // `simd_pairs * 2 <= dst_row.len()`.
-                unsafe {
-                    let ones = _mm_set1_epi8(1);
-                    let mask_fe = _mm_set1_epi8(0xFEu8 as i8);
-                    let zero = _mm_setzero_si128();
-                    let src_ptr = src_row.as_ptr();
-                    let dst_ptr = dst_row.as_mut_ptr();
-                    for pair in 0..simd_pairs {
-                        let x = pair * 16;
-                        let v = _mm_loadu_si128(src_ptr.add(x).cast());
-                        let bad = _mm_and_si128(_mm_add_epi8(v, ones), mask_fe);
-                        if _mm_movemask_epi8(_mm_cmpeq_epi8(bad, zero)) != 0xFFFF {
-                            for bit in 0..16 {
-                                let value = src_row[x + bit];
-                                if value != 0 && value != 255 {
-                                    return Err(RasterError::invalid(format!(
-                                        "PBM P4 source contains non-binary sample {value} at ({}, {y})",
-                                        x + bit
-                                    )));
-                                }
-                            }
-                        }
-                        let inv = !(_mm_movemask_epi8(v) as u16);
-                        *dst_ptr.add(pair * 2) = (inv as u8).reverse_bits();
-                        *dst_ptr.add(pair * 2 + 1) = ((inv >> 8) as u8).reverse_bits();
-                    }
-                }
-                byte_idx = simd_pairs * 2;
-            }
-        }
-
-        let mut chunks = src_row[byte_idx * 8..].chunks_exact(8);
-        for (offset, (chunk, dst_byte)) in chunks
-            .by_ref()
-            .zip(&mut dst_row[byte_idx..full_bytes])
-            .enumerate()
-        {
-            let chunk_idx = byte_idx + offset;
-            // A u8 sample is 0 or 255 iff (sample.wrapping_add(1) & 0xFE) == 0.
-            let invalid = (chunk[0].wrapping_add(1)
-                | chunk[1].wrapping_add(1)
-                | chunk[2].wrapping_add(1)
-                | chunk[3].wrapping_add(1)
-                | chunk[4].wrapping_add(1)
-                | chunk[5].wrapping_add(1)
-                | chunk[6].wrapping_add(1)
-                | chunk[7].wrapping_add(1))
-                & 0xFE;
-            if invalid != 0 {
-                for (bit, &value) in chunk.iter().enumerate() {
-                    if value != 0 && value != 255 {
-                        let x = chunk_idx * 8 + bit;
-                        return Err(RasterError::invalid(format!(
-                            "PBM P4 source contains non-binary sample {value} at ({x}, {y})"
-                        )));
-                    }
-                }
-            }
-            *dst_byte = ((!chunk[0]) & 0x80)
-                | ((!chunk[1]) & 0x40)
-                | ((!chunk[2]) & 0x20)
-                | ((!chunk[3]) & 0x10)
-                | ((!chunk[4]) & 0x08)
-                | ((!chunk[5]) & 0x04)
-                | ((!chunk[6]) & 0x02)
-                | ((!chunk[7]) & 0x01);
-        }
-        let remainder = chunks.remainder();
-        if !remainder.is_empty() {
-            let mut tail_byte = 0u8;
-            let base_x = full_bytes * 8;
-            for (bit, &pixel) in remainder.iter().enumerate() {
-                match pixel {
-                    0 => tail_byte |= 0x80 >> bit,
-                    255 => {}
-                    value => {
-                        return Err(RasterError::invalid(format!(
-                            "PBM P4 source contains non-binary sample {value} at ({}, {y})",
-                            base_x + bit
-                        )));
-                    }
-                }
-            }
-            dst_row[full_bytes] = tail_byte;
-        }
-    }
-    Ok(bytes)
-}
 fn start_p4(width: usize, height: usize) -> Result<(Vec<u8>, usize), RasterError> {
     if width == 0 || height == 0 {
         return Err(RasterError::invalid("PBM P4 dimensions must be positive"));
@@ -1594,6 +1475,69 @@ pub fn decode_ppm_gray<R: Read>(
         return Err(RasterError::invalid("PPM P6 payload has trailing bytes"));
     }
     Ok(gray)
+}
+/// Decodes an in-memory PPM P6 slice directly to gray without per-row reader copies.
+pub fn decode_ppm_gray_slice(bytes: &[u8], limits: DecodeLimits) -> Result<GrayImage, RasterError> {
+    let Some((width, height, rgb)) = parse_ppm_p6_255_slice(bytes, limits) else {
+        return decode_ppm_gray(bytes, limits);
+    };
+    let mut gray = Vec::new();
+    let pixels = width * height;
+    gray.try_reserve_exact(pixels)
+        .map_err(|_| RasterError::invalid("Unable to reserve PPM P6 gray buffer"))?;
+    gray.resize(pixels, 0);
+    luma_rgb_slice(&mut gray, rgb);
+    Ok(GrayImage::from_vec(width, height, width, gray)
+        .expect("validated PPM P6 payload matches gray dimensions"))
+}
+
+fn parse_ppm_p6_255_slice(bytes: &[u8], limits: DecodeLimits) -> Option<(usize, usize, &[u8])> {
+    if bytes.len() < 9 || !bytes.starts_with(PPM_SIGNATURE) || !bytes[2].is_ascii_whitespace() {
+        return None;
+    }
+    let mut pos = 2usize;
+    let skip_ws_and_comments = |pos: &mut usize| {
+        while *pos < bytes.len() {
+            match bytes[*pos] {
+                b if b.is_ascii_whitespace() => *pos += 1,
+                b'#' => {
+                    while *pos < bytes.len() && bytes[*pos] != b'\n' {
+                        *pos += 1;
+                    }
+                }
+                _ => break,
+            }
+        }
+    };
+    let read_u32 = |pos: &mut usize| -> Option<u32> {
+        skip_ws_and_comments(pos);
+        let start = *pos;
+        while *pos < bytes.len() && bytes[*pos].is_ascii_digit() {
+            *pos += 1;
+        }
+        if *pos == start {
+            return None;
+        }
+        std::str::from_utf8(&bytes[start..*pos]).ok()?.parse().ok()
+    };
+    let width = read_u32(&mut pos)?;
+    let height = read_u32(&mut pos)?;
+    let max_value = read_u32(&mut pos)?;
+    if width == 0
+        || height == 0
+        || max_value != 255
+        || width > limits.max_dimension
+        || height > limits.max_dimension
+        || u64::from(width).checked_mul(u64::from(height))? > limits.max_pixels
+        || !bytes.get(pos).is_some_and(u8::is_ascii_whitespace)
+    {
+        return None;
+    }
+    pos += 1;
+    let (w, h) = (usize::try_from(width).ok()?, usize::try_from(height).ok()?);
+    let expected = w.checked_mul(h)?.checked_mul(3)?;
+    let rgb = &bytes[pos..];
+    (rgb.len() == expected).then_some((w, h, rgb))
 }
 /// The validated PPM P6 payload for full RGB+gray decode.
 struct PpmPixels {
@@ -2508,6 +2452,32 @@ mod tests {
     }
 
     #[test]
+    fn luma_rgb_slice_matches_scalar_formula_across_simd_and_tail() {
+        let pixels = 71usize;
+        let mut rgb = vec![0u8; pixels * 3];
+        for i in 0..pixels {
+            rgb[i * 3] = ((i * 37 + 13) % 256) as u8;
+            rgb[i * 3 + 1] = ((i * 73 + 191) % 256) as u8;
+            rgb[i * 3 + 2] = ((i * 113 + 7) % 256) as u8;
+        }
+        rgb[0..3].copy_from_slice(&[0, 0, 0]);
+        rgb[3..6].copy_from_slice(&[255, 255, 255]);
+        rgb[6..9].copy_from_slice(&[255, 0, 0]);
+        rgb[9..12].copy_from_slice(&[0, 255, 0]);
+        rgb[12..15].copy_from_slice(&[0, 0, 255]);
+        let mut actual = vec![0u8; pixels];
+        luma_rgb_slice(&mut actual, &rgb);
+        let expected: Vec<u8> = rgb
+            .chunks_exact(3)
+            .map(|p| {
+                ((u32::from(p[0]) * 77 + u32::from(p[1]) * 150 + u32::from(p[2]) * 29 + 128) >> 8)
+                    as u8
+            })
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
     fn decode_ppm_and_decode_ppm_gray_match_across_max_values_and_errors() {
         let limits = DecodeLimits {
             max_pixels: 100_000,
@@ -2576,33 +2546,6 @@ mod tests {
     }
 
     #[test]
-    fn p4_encode_decode_round_trips_and_reports_exact_non_binary_coordinates() {
-        let mut image = GrayImage::new(19, 5, 255);
-        for y in 0..5 {
-            for x in 0..19 {
-                if (x * 3 + y * 5) % 4 == 0 {
-                    image.set(x, y, 0);
-                }
-            }
-        }
-        let encoded = encode_p4(&image).unwrap();
-        let decoded = decode_p4(&encoded, 1024, 1024).unwrap();
-        assert_eq!(decoded, image);
-
-        // Non-binary pixel inside an 8-pixel chunk reports exact (x, y).
-        let mut bad_chunk = image.clone();
-        bad_chunk.set(11, 2, 128);
-        let err = encode_p4(&bad_chunk).unwrap_err().to_string();
-        assert!(err.contains("128 at (11, 2)"), "unexpected error: {err}");
-
-        // Non-binary pixel in the tail remainder reports exact (x, y).
-        let mut bad_tail = image;
-        bad_tail.set(18, 4, 1);
-        let err = encode_p4(&bad_tail).unwrap_err().to_string();
-        assert!(err.contains("1 at (18, 4)"), "unexpected error: {err}");
-    }
-
-    #[test]
     fn staged_png_and_tiff_deflate_round_trip_beyond_64k_staging_buffer() {
         let width = 128usize;
         let height = 200usize;
@@ -2632,7 +2575,7 @@ mod tests {
         for (i, byte) in rgba.iter_mut().enumerate() {
             *byte = ((i * 29 + i / 13) & 0xFF) as u8;
         }
-        let strip = encode_tiff_rgba_strip_deflate(width, height, &rgba).unwrap();
+        let strip = encode_tiff_strip_deflate(width, height, 4, false, &rgba).unwrap();
         let mut inflated = Vec::new();
         ZlibDecoder::new(strip.as_slice())
             .read_to_end(&mut inflated)
@@ -2689,28 +2632,6 @@ mod tests {
             luma_and_strip_rgba_slice(&mut gray_only, None, &rgba);
             assert_eq!(gray_only, expected_gray, "rgba gray-only pixels={pixels}");
         }
-    }
-
-    #[test]
-    fn encode_p4_simd_matches_reference_across_widths_and_errors() {
-        for width in [1usize, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 49, 65] {
-            let mut image = GrayImage::new(width, 3, 255);
-            for y in 0..3 {
-                for x in 0..width {
-                    if (x * 5 + y * 7 + (x ^ y)) % 3 == 0 {
-                        image.set(x, y, 0);
-                    }
-                }
-            }
-            let encoded = encode_p4(&image).unwrap();
-            let decoded = decode_p4(&encoded, 10_000, 1024).unwrap();
-            assert_eq!(decoded, image, "width={width}");
-        }
-        // Non-binary pixel inside a 16-pixel SIMD block reports exact (x, y).
-        let mut bad = GrayImage::new(40, 2, 255);
-        bad.set(23, 1, 77);
-        let err = encode_p4(&bad).unwrap_err().to_string();
-        assert!(err.contains("77 at (23, 1)"), "unexpected error: {err}");
     }
 
     #[test]

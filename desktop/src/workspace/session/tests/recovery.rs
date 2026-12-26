@@ -738,9 +738,28 @@ fn a_review_edit_while_the_saved_pdf_reopens_holds_update_restart(cx: &mut TestA
 
 #[gpui::test]
 fn linked_review_paragraphs_reopen_with_both_corrections(cx: &mut TestAppContext) {
-    use gpui::EntityInputHandler;
     let root = crate::store::testing::scratch("linked-review-restart");
-    let disk = Disk::open(&root, cx);
+    let root = std::fs::canonicalize(root).unwrap();
+    correct_in_both_panes(&root, cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The first draft names the file by its resolved path. The next word is still accepted, and print and
+/// export still work.
+#[cfg(unix)]
+#[gpui::test]
+fn linked_review_paragraphs_in_a_linked_folder_take_both_corrections(cx: &mut TestAppContext) {
+    let base = crate::store::testing::scratch("linked-review-link");
+    let (folder, link) = (base.join("folder"), base.join("link"));
+    std::fs::create_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    correct_in_both_panes(&link, cx);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+fn correct_in_both_panes(root: &Path, cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let disk = Disk::open(root, cx);
     let page = crate::ocr::review::Page {
         number: 1,
         text: "Helo Wold".into(),
@@ -790,6 +809,12 @@ fn linked_review_paragraphs_reopen_with_both_corrections(cx: &mut TestAppContext
         for field in &fields {
             assert_eq!(field.read(cx).text(), "Help Word");
         }
+        for tab in workspaces(cx)[0].read(cx).unwrap().agent_tabs().1 {
+            assert!(
+                tab.3.read(cx).has_output_source_for_test(cx),
+                "print and export still find the bytes on screen"
+            );
+        }
     });
     drop(fields);
     end(cx);
@@ -804,7 +829,6 @@ fn linked_review_paragraphs_reopen_with_both_corrections(cx: &mut TestAppContext
         }
     });
     end(cx);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// #3235: the reader emptied a restyled label. The style is kept through two crashes, and the label

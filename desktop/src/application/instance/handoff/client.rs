@@ -5,10 +5,11 @@ fn request(id: &str, message: &Message, wait: Duration) -> io::Result<UnixStream
         return Err(fsio::invalid("invalid instance identity"));
     }
     let mut stream = connect(&activation_path(id), TIMEOUT)?;
-    deadline(&stream, TIMEOUT)?;
+    // Both limits before the request: macOS refuses them on a socket whose peer has answered and closed.
+    stream.set_write_timeout(Some(TIMEOUT))?;
+    stream.set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
     stream.write_all(b"EVB1")?;
     write(&mut stream, message)?;
-    deadline(&stream, wait.max(Duration::from_millis(1)))?;
     Ok(stream)
 }
 

@@ -684,19 +684,36 @@ impl Viewer {
             cx.emit(super::TabEvent::DropNotice(text));
             return;
         }
-        let (sources, left_out): (Vec<_>, Vec<_>) = files
-            .into_iter()
-            .partition(|path| crate::pilot_edit::combine::combinable(path));
-        if !left_out.is_empty() {
-            let text = not_inserted(&left_out, &cx.global::<Settings>().active.strings);
-            self.record(json!({"event": "page-drop-left-out", "files": left_out.len()}));
-            cx.emit(super::TabEvent::DropNotice(text));
-        }
-        if !sources.is_empty() {
-            self.after_note(window, cx, move |viewer, _, cx| {
-                viewer.run_page_op(PageOp::Insert { after, sources }, generation, cx);
+        let id = self.document.as_ref().map(|doc| doc.id);
+        let work = cx.background_executor().spawn(async move {
+            files
+                .into_iter()
+                .partition::<Vec<_>, _>(|path| crate::pilot_edit::combine::combinable(path))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (sources, left_out) = work.await;
+            let _ = this.update_in(cx, |viewer, window, cx| {
+                if viewer.document.as_ref().map(|doc| doc.id) != id {
+                    return;
+                }
+                if !left_out.is_empty() {
+                    let text = not_inserted(&left_out, &cx.global::<Settings>().active.strings);
+                    viewer.record(json!({"event": "page-drop-left-out", "files": left_out.len()}));
+                    cx.emit(super::TabEvent::DropNotice(text));
+                }
+                if !sources.is_empty() {
+                    if let Some(key) = viewer.insert_refusal(cx) {
+                        let text = cx.global::<Settings>().active.strings.text(key).to_owned();
+                        cx.emit(super::TabEvent::DropNotice(text));
+                        return;
+                    }
+                    viewer.after_note(window, cx, move |viewer, _, cx| {
+                        viewer.run_page_op(PageOp::Insert { after, sources }, generation, cx);
+                    });
+                }
             });
-        }
+        })
+        .detach();
     }
 
     /// Why no pages can go into this document now, as a catalog key.
@@ -925,12 +942,7 @@ impl Viewer {
                     return;
                 }
                 match outcome {
-                    Ok(Ok(Some(sources)))
-                        if !sources.is_empty()
-                            && sources
-                                .iter()
-                                .all(|path| crate::pilot_edit::combine::combinable(path)) =>
-                    {
+                    Ok(Ok(Some(sources))) if !sources.is_empty() => {
                         let op = PageOp::Insert { after, sources };
                         viewer.run_page_op_for(op, generation, agent, cx);
                     }
@@ -1105,6 +1117,7 @@ mod tests {
         paths.0.extend(names.iter().map(|name| dir.join(name)));
         cx.simulate_event(gpui::FileDropEvent::Entered { position, paths });
         cx.simulate_event(gpui::FileDropEvent::Submit { position });
+        cx.run_until_parked();
         drop(watch);
         let opened = cx.update(|_, cx| crate::application::queued_for_test(cx));
         let notices = notices.borrow().clone();
@@ -1145,7 +1158,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) = list_shown("list-drop-mixed", cx);
-        let names = ["b.pdf", "notes.docx", "a.PNG", "table.xlsx"];
+        std::fs::write(dir.join("attachment"), b"%PDF-1.7").unwrap();
+        let names = ["b.pdf", "notes.docx", "a.PNG", "table.xlsx", "attachment"];
         let (opened, notices) = drop_on_list(&dir, &view, &names, cx);
         assert!(opened.is_empty(), "opened as tabs instead: {opened:?}");
         assert_eq!(
@@ -1154,7 +1168,7 @@ mod tests {
                 "Not inserted, unsupported file type: \u{2068}notes.docx\u{2069}, \u{2068}table.xlsx\u{2069}"
             ]
         );
-        assert_eq!(inserted(&dir), [2]);
+        assert_eq!(inserted(&dir), [3]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

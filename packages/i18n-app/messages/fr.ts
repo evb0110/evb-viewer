@@ -721,6 +721,9 @@ export default {
         dismissStatus: 'Masquer cet état',
         documentPending: 'Préparation du document…',
         checkingInstance: 'Vérification de {label}…',
+        checking: 'Vérification…',
+        tryAgain: 'Réessayer',
+        openSettings: 'Paramètres de l’assistant',
         instanceDisabled: 'Cette instance est désactivée dans les paramètres.',
         instanceMissing: 'Sélectionnez ou configurez une instance de fournisseur dans les paramètres.',
         signInRequired: 'Connectez-vous à cette instance pour envoyer un message.',
@@ -926,6 +929,8 @@ export default {
         presetAddBookmarks: 'Ajouter des signets',
         presetNumberPages: 'Numéroter les pages',
         presetCheckOcr: 'Vérifier l’état de l’OCR',
+        presetDoBoth: 'Faire les deux',
+        presetDoBothDescription: 'Numéroter les pages et ajouter des signets',
     },
     seo: {
         title: 'EVB Viewer Web',
@@ -1230,6 +1235,68 @@ export default {
         color: 'Couleur',
         fill: 'Remplissage',
         opacity: 'Opacité',
+        picker: {
+            noteColorTitle: 'Couleur de la note',
+            highlightColorTitle: 'Couleur du surlignage',
+            underlineColorTitle: 'Couleur du soulignement',
+            strikethroughColorTitle: 'Couleur du barré',
+            squigglyColorTitle: 'Couleur de l’ondulation',
+            textColorTitle: 'Couleur du texte',
+            drawingColorTitle: 'Couleur du dessin',
+            shapeColorTitle: 'Couleur de la forme',
+            appliesToThisNote: 'S’applique à cette note',
+            appliesToSelectedOne: 'S’applique à l’annotation sélectionnée',
+            appliesToSelectedMany: plural({
+                one: 'S’applique à {count} annotation sélectionnée',
+                other: 'S’applique aux {count} annotations sélectionnées',
+            }),
+            appliesToNewNotes: 'S’applique aux nouvelles notes',
+            appliesToNewHighlights: 'S’applique aux nouveaux surlignages',
+            appliesToNewUnderlines: 'S’applique aux nouveaux soulignements',
+            appliesToNewStrikethroughs: 'S’applique aux nouveaux textes barrés',
+            appliesToNewSquigglies: 'S’applique aux nouvelles lignes ondulées',
+            appliesToNewTextBoxes: 'S’applique aux nouvelles zones de texte',
+            appliesToNewDrawings: 'S’applique aux nouveaux dessins',
+            appliesToNewShapes: 'S’applique aux nouvelles formes',
+            appliesToNewAnnotations: 'S’applique aux nouvelles annotations',
+            usedLately: 'Utilisées récemment',
+            fineTuning: 'Réglage fin',
+            hue: 'Teinte',
+            saturation: 'Saturation',
+            lightness: 'Luminosité',
+            colors: {
+                black: 'Noir',
+                white: 'Blanc',
+                gray: 'Gris',
+                mediumGray: 'Gris moyen',
+                red: 'Rouge',
+                orange: 'Orange',
+                yellow: 'Jaune',
+                green: 'Vert',
+                cyan: 'Cyan',
+                blue: 'Bleu',
+                purple: 'Violet',
+                pink: 'Rose',
+            },
+            shadeColors: {
+                gray: 'Gris',
+                red: 'Rouge',
+                orange: 'Orange',
+                yellow: 'Jaune',
+                green: 'Vert',
+                cyan: 'Cyan',
+                blue: 'Bleu',
+                purple: 'Violet',
+                pink: 'Rose',
+            },
+            shades: {
+                veryDark: '{color} très foncé',
+                dark: '{color} foncé',
+                bright: '{color} vif',
+                light: '{color} clair',
+                pale: '{color} pâle',
+            },
+        },
     },
     ocr: {
         recognitionOptions: 'Options de reconnaissance',
@@ -2042,6 +2109,9 @@ export default {
         regex: 'Utiliser une expression régulière',
         runSearch: 'Rechercher',
         runSearchHint: 'Rechercher (Enter)',
+        scopeLabel: 'Rechercher dans',
+        scopeCurrent: 'Ce document',
+        scopeAll: 'Tous ouverts',
     },
     searchResults: {
         searching: 'Recherche…',
@@ -2049,6 +2119,13 @@ export default {
         enterSearchTerm: 'Saisissez un terme de recherche',
         enterSearchHint:
             'La recherche s’effectue page par page : les expressions ne peuvent donc pas s’étendre sur plusieurs pages. Utilisez des guillemets doubles ("...") pour conserver les espaces au début ou à la fin.',
+        enterSearchAllHint: 'Recherche dans tous les documents ouverts à la fois.',
+        documentsProgress: '{processed} sur {total} documents',
+        inDocuments: plural({
+            one: 'dans {count} document',
+            other: 'dans {count} documents',
+        }),
+        documentTruncatedNotice: 'Jusqu’à {limit} correspondances affichées par document.',
         typeMinChars: plural({
             one: 'Saisissez au moins {count} caractère',
             other: 'Saisissez au moins {count} caractères',
@@ -2865,6 +2942,8 @@ export default {
                 '{file} a été modifié pendant l’export, il a donc été conservé. Sa version précédente se trouve à côté sous le nom {kept}.',
             restoredOnNextStart:
                 'EVB Viewer n’a pas pu finir de vérifier les fichiers d’un export inachevé. Assurez-vous que leur dossier est accessible, puis redémarrez EVB Viewer. D’ici là, conservez les copies laissées à côté de vos fichiers.',
+            unfinishedFile:
+                'Un export interrompu a laissé un fichier masqué à cet emplacement : {path}. Il est peut-être incomplet. Vérifiez-le avant de le supprimer.',
             nameTaken:
                 'Un fichier portant ce nom existe déjà et n’a pas été remplacé. Choisissez un autre nom ou sélectionnez ce fichier pour le remplacer.',
             stillHidden:
@@ -2948,6 +3027,7 @@ export default {
         annotation: {
             gone: 'Cette annotation n’est plus disponible.',
             lockedNote: 'Ce commentaire est verrouillé dans le fichier. Il peut être lu ici, mais pas modifié.',
+            lockedReply: 'Ce commentaire a une réponse verrouillée dans le fichier et ne peut donc pas être supprimé.',
             readOnlyLabel:
                 'Le style de bordure de cette zone de texte ne peut pas être modifié ici. Son apparence d’origine est conservée.',
             enterText: 'Saisissez du texte dans cette zone de texte.',
@@ -3022,6 +3102,8 @@ export default {
                 'Le brouillon précédent est introuvable dans {path}. Seules les modifications lisibles ont pu être récupérées.',
             changesLeftOut:
                 'Certaines modifications non enregistrées n’ont pas pu être lues. Les autres sont ouvertes et une copie complète est conservée dans {path}.',
+            changesLeftOutUnchecked:
+                'Une copie de modifications non enregistrées se trouve dans {path}, mais n’a pas pu être vérifiée pour le moment. Son contenu peut être illisible ou incomplet. L’application la vérifiera de nouveau.',
             windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',
             storeLeftOut:
                 'Une partie du travail d’une session précédente se trouve dans un autre dossier. L’application ne l’a pas ouverte. Elle est conservée dans {path}.',

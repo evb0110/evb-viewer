@@ -32,9 +32,9 @@ const HIT_ROW: f32 = 100.;
 /// The icon beside the text of an empty panel.
 const EMPTY_ICON: f32 = 18.;
 /// The list's inset on each side (`app-scroll-region--balanced`).
-const GUTTER: f32 = 15.;
+pub(super) const GUTTER: f32 = 15.;
 /// Rows built beyond each edge of the list.
-const OVERSCAN: f32 = 400.;
+pub(super) const OVERSCAN: f32 = 400.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Row {
@@ -257,7 +257,7 @@ fn cut_probe(
 }
 
 /// `DocumentPanelEmptyState.vue`.
-fn empty_state(
+pub(super) fn empty_state(
     icon: &'static str,
     title: &str,
     description: String,
@@ -868,6 +868,7 @@ impl Viewer {
                     .flex_none()
                     .text_size(px(tokens::TEXT_SIZE_META * scale))
                     .line_height(px(16. * scale))
+                    .font_weight(hit_title_weight(current))
                     .text_color(if current { theme.primary } else { theme.muted })
                     .child(title),
             )
@@ -949,9 +950,17 @@ impl Viewer {
     }
 }
 
+fn hit_title_weight(current: bool) -> FontWeight {
+    if current {
+        FontWeight::SEMIBOLD
+    } else {
+        FontWeight::NORMAL
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Hit, Row, Theme, incomplete_text, preview, rows};
+    use super::{FontWeight, Hit, Row, Theme, hit_title_weight, incomplete_text, preview, rows};
     use crate::{search::Excerpt, shell::settings::Settings, viewport::Viewer};
     use gpui::{Entity, VisualTestContext, px};
     use std::collections::BTreeSet;
@@ -1281,6 +1290,25 @@ mod tests {
         let cut = cx.update(|_, cx| view.read(cx).found().unwrap().cut.clone());
         assert!(cut.contains("hit-1"), "{cut:?}");
         assert!(!cut.contains("hit-0") && !cut.contains("page-1"), "{cut:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn current_search_hit_header_uses_semibold_without_row_shift(cx: &mut gpui::TestAppContext) {
+        assert_eq!(hit_title_weight(true), FontWeight::SEMIBOLD);
+        assert_eq!(hit_title_weight(false), FontWeight::NORMAL);
+
+        cx.executor().allow_parking();
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-weight", cx);
+        panel(&view, cx);
+        let before_0 = cx.debug_bounds("search-hit-0").unwrap();
+        let before_1 = cx.debug_bounds("search-hit-1").unwrap();
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.select_match(1, cx)));
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("search-hit-0").unwrap(), before_0);
+        assert_eq!(cx.debug_bounds("search-hit-1").unwrap(), before_1);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

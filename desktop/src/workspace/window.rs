@@ -380,6 +380,22 @@ pub(super) struct MenuSnapshot {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum CopyNotice {
+    /// Verified on disk; dismissing marks it as told.
+    Checked(PathBuf),
+    /// Exists on disk, but could not be checked yet; dismissing does not mark it as told.
+    Unchecked(PathBuf),
+}
+
+impl CopyNotice {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Checked(path) | Self::Unchecked(path) => path,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct WindowNotice {
     pub id: u64,
     pub text: String,
@@ -387,8 +403,8 @@ pub(super) struct WindowNotice {
     pub persistent: bool,
     /// If set, dismissing this notice forgets this persisted kept-original notice (ED-24).
     pub kept_original: Option<KeptOriginal>,
-    /// A copy of unsaved changes. Its notice counts as told once dismissed.
-    pub copy: Option<PathBuf>,
+    /// A copy of unsaved changes. A checked copy's notice counts as told once dismissed.
+    pub copy: Option<CopyNotice>,
     /// The folder of a document that cannot open yet. Its notice comes at every start until the reader
     /// wants to hear no more of it.
     pub unproved: Option<PathBuf>,
@@ -739,7 +755,11 @@ impl WorkspaceWindow {
                 .unwrap_or(true)
         });
         let activation = cx.observe_window_activation(window, |workspace, window, cx| {
-            if window.is_window_active() {
+            let active = window.is_window_active();
+            workspace
+                .toasts
+                .update(cx, |host, cx| host.set_window_active(active, cx));
+            if active {
                 workspace.record_placement(window, cx);
                 ui::motion::follow_system(cx);
                 ui::contrast::follow_system(cx);
@@ -777,6 +797,9 @@ impl WorkspaceWindow {
             },
         );
         let toasts = ui::ToastHost::new(toast_labels(cx), cx);
+        toasts.update(cx, |host, cx| {
+            host.set_window_active(window.is_window_active(), cx)
+        });
         let chrome = SharedChrome::new(cx);
         let mut workspace = Self {
             id: id.unwrap_or_else(|| new_id("window")),
@@ -925,7 +948,7 @@ impl WorkspaceWindow {
         let active = self.model.active_tab().cloned();
         let open = active.iter().chain(&tabs).find(|tab| {
             let viewer = self.tabs[*tab].read(cx);
-            viewer.is_combine_page() && !(idle && viewer.combine_busy())
+            viewer.is_combine_page() && !(idle && viewer.combine_running())
         });
         if let Some(tab) = open {
             self.activate(tab, window, cx);
@@ -949,7 +972,7 @@ impl WorkspaceWindow {
     pub(super) fn combine_list(&self, tab: &str, cx: &App) -> Option<&Entity<Viewer>> {
         self.tabs.get(tab).filter(|viewer| {
             let viewer = viewer.read(cx);
-            viewer.is_combine_page() && !viewer.combine_busy()
+            viewer.is_combine_page() && !viewer.combine_running()
         })
     }
 
@@ -1052,7 +1075,9 @@ impl WorkspaceWindow {
             .collect();
         for (viewer, shown) in visibility_updates {
             viewer.update(cx, |v, cx| {
+                v.reconcile_search_visibility(shown, cx);
                 v.set_pane_visible(shown);
+                v.sync_rest_watch(cx);
                 v.commit_open_if_ready(cx);
             });
         }
@@ -1833,6 +1858,28 @@ impl WorkspaceWindow {
         }
     }
 
+    pub(crate) fn show_assistant_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(
+            Action::Reader(crate::shell::catalog::Command::Settings),
+            window,
+            cx,
+        );
+        if let Some(viewer) = self.active_viewer().cloned() {
+            viewer.update(cx, |viewer, cx| viewer.show_assistant_settings(window, cx));
+        }
+    }
+
+    fn assistant_open(&self, cx: &App) -> bool {
+        self.model
+            .active_tab()
+            .zip(self.active_viewer())
+            .is_some_and(|(tab, viewer)| crate::assistant::panel::is_open(tab, viewer.read(cx), cx))
+    }
+
+    fn carry_assistant_open(&self, was_open: bool, tab: &str, cx: &mut App) {
+        crate::assistant::panel::inherit_open(was_open, Some(tab), self.tabs.get(tab), cx);
+    }
+
     fn run_guarded(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .active_viewer()
@@ -1853,6 +1900,20 @@ impl WorkspaceWindow {
         detail: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.add_error_notice_with(text, detail, false, cx);
+    }
+
+    pub(super) fn add_external_notice(&mut self, text: String, cx: &mut Context<Self>) {
+        self.add_error_notice_with(text, None, true, cx);
+    }
+
+    fn add_error_notice_with(
+        &mut self,
+        text: String,
+        detail: Option<String>,
+        wait_for_active_window: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !self.notices.iter().any(|existing| existing.text == text) {
             let id = self.next_notice_id;
             self.next_notice_id += 1;
@@ -1865,7 +1926,7 @@ impl WorkspaceWindow {
                 copy: None,
                 unproved: None,
             };
-            self.push_window_notice_toast(&notice, cx);
+            self.push_window_notice_toast(&notice, wait_for_active_window, cx);
             self.notices.push(notice);
         }
         cx.notify();
@@ -1889,7 +1950,7 @@ impl WorkspaceWindow {
                     copy: None,
                     unproved: None,
                 };
-                self.push_window_notice_toast(&notice, cx);
+                self.push_window_notice_toast(&notice, false, cx);
                 self.notices.push(notice);
             }
         }
@@ -1926,7 +1987,7 @@ impl WorkspaceWindow {
             existing.persistent = true;
             existing.kept_original = Some(kept);
             let updated = existing.clone();
-            self.push_window_notice_toast(&updated, cx);
+            self.push_window_notice_toast(&updated, false, cx);
         } else {
             let id = self.next_notice_id;
             self.next_notice_id += 1;
@@ -1939,7 +2000,7 @@ impl WorkspaceWindow {
                 copy: None,
                 unproved: None,
             };
-            self.push_window_notice_toast(&notice, cx);
+            self.push_window_notice_toast(&notice, false, cx);
             self.notices.push(notice);
         }
         session::log(json!({"event": "kept-original-notice-shown"}), cx);
@@ -1950,14 +2011,14 @@ impl WorkspaceWindow {
     pub(super) fn add_copy_notice(
         &mut self,
         key: &'static str,
-        copy: PathBuf,
+        copy: CopyNotice,
         cx: &mut Context<Self>,
     ) {
-        let text = left_out::notice(&cx.global::<Settings>().active.strings, key, &copy);
+        let text = left_out::notice(&cx.global::<Settings>().active.strings, key, copy.path());
         let shown = self
             .notices
             .iter()
-            .position(|notice| notice.copy.as_ref() == Some(&copy));
+            .position(|notice| notice.copy.as_ref().map(CopyNotice::path) == Some(copy.path()));
         let notice = WindowNotice {
             id: shown.map_or(self.next_notice_id, |index| self.notices[index].id),
             text,
@@ -1967,7 +2028,7 @@ impl WorkspaceWindow {
             copy: Some(copy),
             unproved: None,
         };
-        self.push_window_notice_toast(&notice, cx);
+        self.push_window_notice_toast(&notice, false, cx);
         match shown {
             Some(index) => self.notices[index] = notice,
             None => {
@@ -1977,6 +2038,28 @@ impl WorkspaceWindow {
         }
         session::log(json!({"event": "unsaved-copy-notice-shown"}), cx);
         cx.notify();
+    }
+
+    /// Whether this window is currently displaying a copy notice for `copy`.
+    pub(super) fn has_copy_notice(&self, copy: &Path) -> bool {
+        self.notices
+            .iter()
+            .any(|notice| notice.copy.as_ref().map(CopyNotice::path) == Some(copy))
+    }
+
+    /// Replaces an unchecked copy notice once its file can be verified, without clobbering
+    /// an already-checked notice (for example one shown after Save).
+    pub(super) fn promote_unchecked_copy_notice(&mut self, copy: PathBuf, cx: &mut Context<Self>) {
+        if self.notices.iter().any(
+            |notice| matches!(&notice.copy, Some(CopyNotice::Checked(shown)) if shown == &copy),
+        ) {
+            return;
+        }
+        self.add_copy_notice(
+            "errors.workspace.changesLeftOut",
+            CopyNotice::Checked(copy),
+            cx,
+        );
     }
 
     /// Names the `folder` of a document that cannot open yet.
@@ -1992,12 +2075,17 @@ impl WorkspaceWindow {
             unproved: Some(folder),
         };
         self.next_notice_id += 1;
-        self.push_window_notice_toast(&notice, cx);
+        self.push_window_notice_toast(&notice, false, cx);
         self.notices.push(notice);
         cx.notify();
     }
 
-    fn push_window_notice_toast(&self, notice: &WindowNotice, cx: &mut Context<Self>) {
+    fn push_window_notice_toast(
+        &self,
+        notice: &WindowNotice,
+        wait_for_active_window: bool,
+        cx: &mut Context<Self>,
+    ) {
         let toast_id = format!("window-notice-{}", notice.id);
         let notice_id = notice.id;
         let weak = cx.weak_entity();
@@ -2018,6 +2106,7 @@ impl WorkspaceWindow {
                 notice.detail.clone(),
             )
             .lifetime(ui::ToastLifetime::Failure)
+            .wait_for_active_window(wait_for_active_window)
         }
         .on_dismiss(move |_, cx| {
             let _ = weak.update(cx, |workspace, cx| {
@@ -2488,7 +2577,7 @@ impl WorkspaceWindow {
     fn dismiss_notice_by_id(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(index) = self.notices.iter().position(|notice| notice.id == id) {
             let removed = self.notices.remove(index);
-            if let Some(copy) = &removed.copy
+            if let Some(CopyNotice::Checked(copy)) = &removed.copy
                 && let Err(error) = left_out::seen(copy)
             {
                 stderr_line!("evb-viewer-next: a copy of unsaved changes is named again: {error}");
@@ -2552,7 +2641,7 @@ impl WorkspaceWindow {
         pane: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        self.open_error_with_reason(key, path, None, pane, cx);
+        self.open_error_with_reason(key, path, None, pane, false, cx);
     }
 
     pub fn open_error_with_reason(
@@ -2561,11 +2650,12 @@ impl WorkspaceWindow {
         path: Option<PathBuf>,
         reason: Option<String>,
         pane: Option<&str>,
+        wait_for_active_window: bool,
         cx: &mut Context<Self>,
     ) {
         match path {
             Some(path) if !key.starts_with("errors.recent.") => {
-                self.report_open_failure(key, path, reason, cx);
+                self.report_open_failure(key, path, reason, wait_for_active_window, cx);
             }
             path => {
                 if let Some((_, viewer)) = self.pane_viewer(pane) {
@@ -2582,6 +2672,7 @@ impl WorkspaceWindow {
         key: &'static str,
         path: PathBuf,
         technical: Option<String>,
+        wait_for_active_window: bool,
         cx: &mut Context<Self>,
     ) {
         crate::application::update::file_card_shown(key, cx);
@@ -2626,7 +2717,8 @@ impl WorkspaceWindow {
             Some(description),
             Some(details),
         )
-        .lifetime(ui::ToastLifetime::QueuedFailure);
+        .lifetime(ui::ToastLifetime::QueuedFailure)
+        .wait_for_active_window(wait_for_active_window);
         if path.is_absolute() && !too_large {
             let workspace = cx.weak_entity();
             item = item.action(
@@ -2891,7 +2983,7 @@ impl WorkspaceWindow {
                 self.reconcile_tab_lifecycle(cx);
             }
             TabEvent::FileOpenFailed { key, path } => {
-                self.report_open_failure(key, path.clone(), None, cx);
+                self.report_open_failure(key, path.clone(), None, false, cx);
                 if !self.restoring.contains(tab)
                     && !self.moving(tab)
                     && self.tabs.get(tab).is_some_and(|viewer| {
@@ -3207,8 +3299,10 @@ impl WorkspaceWindow {
                         ..TabSeed::default()
                     }),
                 };
+                let was_open = workspace.assistant_open(cx);
                 seed.pane = workspace.model.split_pane(&target, direction);
                 let id = workspace.add(seed, false, window, cx);
+                workspace.carry_assistant_open(was_open, &id, cx);
                 workspace.activate(&id, window, cx);
             });
         })
@@ -3391,10 +3485,12 @@ impl WorkspaceWindow {
                 if !self.tabs.contains_key(&tab_id) || self.moving(&tab_id) {
                     return;
                 }
+                let was_open = self.assistant_open(cx);
                 let Some(new_pane) = self.model.split_pane(&pane_id, NEW_PANE_SIDE) else {
                     return;
                 };
                 if self.model.move_to(&tab_id, &new_pane, None) {
+                    self.carry_assistant_open(was_open, &tab_id, cx);
                     self.record_activation(&tab_id);
                     self.focus_active(window, cx);
                     self.sync_chrome(window, cx);
@@ -3502,6 +3598,7 @@ impl WorkspaceWindow {
         let Some(selected) = self.model.pane(target).and_then(|pane| pane.active.clone()) else {
             return;
         };
+        let was_open = self.assistant_open(cx);
         let mut seen = BTreeSet::new();
         let all_tabs = self.model.tabs();
         let ordered = std::iter::once(selected.clone())
@@ -3541,6 +3638,7 @@ impl WorkspaceWindow {
         }
         self.maximized_pane = None;
         if self.tabs.contains_key(&selected) {
+            self.carry_assistant_open(was_open, &selected, cx);
             self.activate(&selected, window, cx);
         } else {
             self.focus_active(window, cx);
@@ -3620,6 +3718,7 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
+        let was_open = self.assistant_open(cx);
         let seed = if linked {
             self.model
                 .pane(target)
@@ -3639,6 +3738,7 @@ impl WorkspaceWindow {
             window,
             cx,
         );
+        self.carry_assistant_open(was_open, &id, cx);
         self.activate(&id, window, cx);
         session::log(json!({"event": "split", "linked": linked, "tab": id}), cx);
         Some(pane)
@@ -3872,6 +3972,7 @@ impl WorkspaceWindow {
         self.sync_menus(window, cx);
         self.reconcile_tab_lifecycle(cx);
         self.settle_restore(tab, false, cx);
+        crate::assistant::runtime::schedule_retire_documents(cx);
         self.schedule_checkpoint(cx);
         cx.notify();
     }
@@ -4357,6 +4458,7 @@ impl WorkspaceWindow {
             self.checked_kept_notices.remove(tab);
             viewer.update(cx, |viewer, cx| viewer.release(cx));
             self.model.remove(tab);
+            crate::assistant::runtime::schedule_retire_documents(cx);
         }
         if last {
             session::retire_checkpoint_tagged(&self.id, heir, "transfer-source-written", cx);
@@ -4388,6 +4490,7 @@ impl WorkspaceWindow {
             self.checked_kept_notices.remove(tab);
             viewer.update(cx, |viewer, cx| viewer.release(cx));
             self.model.remove(tab);
+            crate::assistant::runtime::schedule_retire_documents(cx);
         }
         if self.tabs.is_empty() {
             if incoming.created_for_transfer {
@@ -5020,7 +5123,18 @@ impl WorkspaceWindow {
                     .on_drag(dragged, move |dragged, _, window, cx| {
                         let _ = workspace
                             .update(cx, |workspace, cx| workspace.activate(&lifted, window, cx));
-                        cx.new(|_| dragged.clone())
+                        cx.new(|cx| {
+                            // Only the lifted tab's view owns this subscription.
+                            // An external file drag has no such view.
+                            let activation =
+                                cx.observe_window_activation(window, |_, window, cx| {
+                                    if !window.is_window_active() {
+                                        cx.stop_active_drag(window);
+                                    }
+                                });
+                            cx.on_release(move |_, _| drop(activation)).detach();
+                            dragged.clone()
+                        })
                     })
                     .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.strip.on))
                     .on_drop(cx.listener({
@@ -5577,10 +5691,12 @@ impl WorkspaceWindow {
             self.split_pane(pane, direction, linked, window, cx);
             return;
         }
+        let was_open = self.assistant_open(cx);
         let Some(target) = self.model.split_pane(pane, direction) else {
             return;
         };
         self.model.move_to(&dragged.tab, &target, None);
+        self.carry_assistant_open(was_open, &dragged.tab, cx);
         self.moved(&dragged.tab, window, cx);
     }
 
@@ -6095,6 +6211,16 @@ impl Render for WorkspaceWindow {
         .on_action(cx.listener(|w, _: &field::Paste, window, cx| {
             if let Some(viewer) = w.active_viewer().cloned() {
                 viewer.update(cx, |viewer, cx| viewer.handle_paste(window, cx));
+            }
+        }))
+        .on_action(cx.listener(|w, _: &field::NextMatch, _, cx| {
+            if let Some(viewer) = w.active_viewer().cloned() {
+                viewer.update(cx, |viewer, cx| viewer.step_match(true, cx));
+            }
+        }))
+        .on_action(cx.listener(|w, _: &field::PreviousMatch, _, cx| {
+            if let Some(viewer) = w.active_viewer().cloned() {
+                viewer.update(cx, |viewer, cx| viewer.step_match(false, cx));
             }
         }))
         .on_action(

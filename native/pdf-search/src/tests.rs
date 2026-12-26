@@ -262,6 +262,23 @@ fn rejects_impossible_record_counts_before_reading_past_the_fixed_header() {
 }
 
 #[test]
+fn reads_the_table_of_a_long_book_at_once() {
+    let pages: Vec<_> = (1..=1000).map(|page| (page, "text")).collect();
+    let bytes = serialize_index(&build_index(1000, &pages), REVISION).unwrap();
+    let len = bytes.len();
+    let mut reader = SpyReader {
+        inner: Cursor::new(bytes),
+        bytes_read: 0,
+        read_calls: 0,
+    };
+    assert!(parse_index(&mut reader, len, REVISION).unwrap().is_some());
+    assert_eq!(
+        reader.read_calls, 3,
+        "the header, the revision and the table"
+    );
+}
+
+#[test]
 fn one_byte_cache_is_current_but_unknown_flags_are_stale() {
     let mut bytes = serialize_index(&build_index(1, &[(1, "x")]), REVISION).unwrap();
     let mut index = load_index_bytes(&bytes, REVISION)
