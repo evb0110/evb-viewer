@@ -26,6 +26,7 @@ use crate::{
     },
     store::lease::ReadLease,
 };
+use futures::StreamExt as _;
 use gpui::{App, AppContext, Context, Entity};
 use std::path::{Path, PathBuf};
 
@@ -87,6 +88,8 @@ pub struct SharedDocument {
     /// How many Saves ended so. A caller that started one knows by it that the Save was written, though
     /// the document still counts as unsaved.
     partial_saves: u64,
+    /// Counts the Saves that were written, whatever was edited since they began.
+    saves: u64,
     /// Set while the most recent save attempt on this document failed (C5).
     pub failed_save: Option<FailedSave>,
     pub requires_save_as: bool,
@@ -163,6 +166,10 @@ struct Drafts {
     retry: Option<gpui::Task<()>>,
     /// What the directory holds.
     stored: Option<Drafting>,
+    /// The number and the content of the latest state on its way to the disk while a Save runs.
+    queued: Option<(u64, Drafting)>,
+    /// Takes the answers to those writes, until the Save is over.
+    receipts: Option<gpui::Task<()>>,
     /// The next write must read the unsaved work back, even if `stored` is the latest.
     prove: bool,
     /// The last write read `stored` back from the disk.
@@ -246,6 +253,7 @@ impl SharedDocument {
             during_save: None,
             saved_without_waiting: false,
             partial_saves: 0,
+            saves: 0,
             failed_save: None,
             views: 0,
             notes: NoteDrafts::new(),
@@ -656,6 +664,10 @@ impl SharedDocument {
 
     pub fn partial_saves(&self) -> u64 {
         self.partial_saves
+    }
+
+    pub fn saves(&self) -> u64 {
+        self.saves
     }
 
     /// Whether all that is unsaved is recovered metadata the last Save could not write. A close asks
@@ -1098,19 +1110,67 @@ impl SharedDocument {
             return;
         };
         let wanted = self.drafting(edits);
-        if self.drafts.stored.as_ref() == Some(&wanted) {
+        let is_queued = self.drafts.failure.is_none()
+            && matches!(&self.drafts.queued, Some((_, queued)) if *queued == wanted);
+        if is_queued || self.drafts.stored.as_ref() == Some(&wanted) {
             return;
         }
-        let needs_writer = during.update(
+        let (state, needs_writer) = during.update(
             with_pictures(edits, &wanted.pictures, cx).0,
             wanted.notes.clone(),
         );
-        self.drafts.stored = Some(wanted);
+        self.drafts.stored = None;
+        self.drafts.queued = Some((state, wanted));
         if needs_writer {
             cx.background_executor()
                 .spawn(async move { during.write() })
                 .detach();
         }
+    }
+
+    /// The answer to a write while the Save runs: only then does the document count as protected, or not.
+    fn settle_side_receipt(
+        &mut self,
+        (state, result): crate::pilot_edit::Receipt,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Err(error) => {
+                self.drafts.queued = None;
+                self.draft_refused(error, cx);
+            }
+            Ok(()) => {
+                let Some((_, stored)) = self.drafts.queued.take_if(|(last, _)| *last <= state)
+                else {
+                    return;
+                };
+                self.drafts.stored = Some(stored);
+                self.drafts.failure = None;
+                self.drafts.retry = None;
+            }
+        }
+        cx.notify();
+    }
+
+    /// The disk does not have the newest unsaved work. The reader is told, and it is tried again.
+    fn draft_refused(&mut self, error: Error, cx: &mut Context<Self>) {
+        // Not once more for each try of the same failure.
+        if self.drafts.failure.as_ref().map(|last| &last.code) != Some(&error.code) {
+            session::log(
+                serde_json::json!({"event": "drafts-refused", "code": error.code}),
+                cx,
+            );
+        }
+        self.drafts.stored = None;
+        self.drafts.failure = Some(error);
+        self.drafts.retry = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DRAFTS_RETRY).await;
+            let _ = this.update(cx, |document, cx| {
+                if document.drafts.failure.is_some() {
+                    document.persist_drafts(cx);
+                }
+            });
+        }));
     }
 
     /// A worker result belongs to one permit and byte generation. A newer
@@ -1144,25 +1204,7 @@ impl SharedDocument {
                         .detach();
                 }
             }
-            Err(error) => {
-                // Not once more for each try of the same failure.
-                if self.drafts.failure.as_ref().map(|last| &last.code) != Some(&error.code) {
-                    session::log(
-                        serde_json::json!({"event": "drafts-refused", "code": error.code}),
-                        cx,
-                    );
-                }
-                self.drafts.stored = None;
-                self.drafts.failure = Some(error);
-                self.drafts.retry = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(DRAFTS_RETRY).await;
-                    let _ = this.update(cx, |document, cx| {
-                        if document.drafts.failure.is_some() {
-                            document.persist_drafts(cx);
-                        }
-                    });
-                }));
-            }
+            Err(error) => self.draft_refused(error, cx),
         }
         if std::mem::take(&mut self.drafts.again) {
             self.write_drafts(cx);
@@ -1265,14 +1307,26 @@ impl SharedDocument {
                 let wanted = self.drafting(edits);
                 let during = ticket.during();
                 // The Save's worker writes it as soon as it has the directory.
-                let _ = during.update(
+                let (state, _) = during.update(
                     with_pictures(edits, &wanted.pictures, cx).0,
                     wanted.notes.clone(),
                 );
                 if stored.as_ref() == Some(&wanted) {
                     during.mark_stored();
+                    self.drafts.stored = stored;
+                } else {
+                    self.drafts.queued = Some((state, wanted));
                 }
-                self.drafts.stored = Some(wanted);
+                let mut receipts = during.receipts();
+                self.drafts.receipts = Some(cx.spawn(async move |this, cx| {
+                    while let Some(receipt) = receipts.next().await {
+                        let settled = this
+                            .update(cx, |document, cx| document.settle_side_receipt(receipt, cx));
+                        if settled.is_err() {
+                            break;
+                        }
+                    }
+                }));
                 self.during_save = Some(during);
             }
         }
@@ -1299,6 +1353,7 @@ impl SharedDocument {
         let result = edits.finish_save(done);
         self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
         self.partial_saves += u64::from(self.saved_without_waiting);
+        self.saves += u64::from(result.is_ok());
         self.failed_save = if result.is_err() {
             intent.or(Some(FailedSave::Save))
         } else {
@@ -1334,6 +1389,8 @@ impl SharedDocument {
             self.scan_file_saved(receipt.unwrap_or_default(), cx);
         }
         self.drafts.stored = None;
+        self.drafts.queued = None;
+        self.drafts.receipts = None;
         self.persist_drafts(cx);
         if !changed_bytes {
             self.refresh_previews(cx);

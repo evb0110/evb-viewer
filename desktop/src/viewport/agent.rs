@@ -29,6 +29,7 @@ pub struct AgentTab {
     pub saving: bool,
     /// Counts the Saves that left out recovered metadata: the document stays `dirty` after those.
     pub partial_saves: u64,
+    pub saves: u64,
     pub current_page: Option<u64>,
     pub page_count: Option<u64>,
     pub page_labels: Option<crate::page_labels::PageLabels>,
@@ -59,6 +60,13 @@ pub fn saved_in_part(mut answer: Value) -> Value {
     answer["pendingChangesAfterSave"] = true.into();
     answer["recoveredChangesNotWritten"] = true.into();
     answer["message"] = "The Save was written, except for recovered changes to bookmarks, page labels or the opening page: this PDF could not be read fully. EVB Viewer keeps these changes and tries them again on the next start. Do not repeat the Save.".into();
+    answer
+}
+
+/// `answer` of a Save that was written while the document was edited on.
+pub fn saved_with_later_changes(mut answer: Value) -> Value {
+    answer["pendingChangesAfterSave"] = true.into();
+    answer["message"] = "The Save was written. The document was changed after the Save began, and these later changes are not in the file yet.".into();
     answer
 }
 
@@ -203,6 +211,7 @@ impl Viewer {
             dirty: self.unsaved(cx),
             saving: shared.is_some_and(|s| s.saving),
             partial_saves: shared.map_or(0, |s| s.partial_saves()),
+            saves: shared.map_or(0, |s| s.saves()),
             current_page: document.map(|_| self.page as u64),
             page_count: document.map(|_| self.pages().len() as u64),
             page_labels: document.map(|d| {

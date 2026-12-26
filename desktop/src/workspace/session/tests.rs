@@ -11919,7 +11919,7 @@ fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
         } else {
             typed
         };
-        files.write(1, &drafts).unwrap();
+        files.write(&[(1, drafts)]).unwrap();
         let folder = document.path("");
         assert!(!document.state().dirty);
         drop(document);
@@ -11953,7 +11953,7 @@ fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
                 names.sort();
                 assert_eq!(
                     names,
-                    ["drafts-meanwhile-1-r1.json", "manifest.json"],
+                    ["drafts-meanwhile-1.json", "manifest.json"],
                     "{case}"
                 );
             }
