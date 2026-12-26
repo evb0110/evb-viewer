@@ -1273,6 +1273,25 @@ pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
     });
 }
 
+/// Unlike an ordinary activation, the final Next needs a decision now.
+/// A tab in transit has no single list that can accept this batch yet.
+pub(crate) fn admit_combine(files: Vec<(PathBuf, u64)>, cx: &mut App) -> bool {
+    front(cx).is_some_and(|handle| {
+        handle
+            .update(cx, |workspace, window, cx| {
+                activate_if_inactive(window);
+                let tab = workspace.show_combine_page(true, window, cx)?;
+                if workspace.moving(&tab) {
+                    return None;
+                }
+                let list = workspace.combine_list(&tab, cx)?;
+                list.update(cx, |viewer, cx| viewer.combine_admit(files, cx));
+                Some(())
+            })
+            .is_ok_and(|added| added.is_some())
+    })
+}
+
 /// The window that has `tab` now, and its view. A window that is being drawn or changed is left out.
 pub(crate) fn find_tab(
     tab: &str,

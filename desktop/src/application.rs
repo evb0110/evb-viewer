@@ -77,6 +77,8 @@ enum Activation {
     },
     #[serde(skip)]
     Reopen,
+    #[serde(skip)]
+    Handoff(instance::handoff::Request),
 }
 
 fn file_url(value: &str) -> Option<PathBuf> {
@@ -274,6 +276,7 @@ impl<G, T> Queue<G, T> {
 }
 
 struct Workspace {
+    admitted: VecDeque<String>,
     queue: Queue<Result<Grant, Error>, Result<Opened, Error>>,
     initial_frame: Option<oneshot::Sender<()>>,
     presenting: bool,
@@ -363,6 +366,7 @@ pub(crate) fn present_for_test(cx: &mut App) {
 #[cfg(test)]
 pub(crate) fn install_test_workspace(cx: &mut App) {
     cx.set_global(Workspace {
+        admitted: VecDeque::new(),
         // These tests inspect submitted paths. Occupy the probe slots so a
         // filesystem thread cannot wake GPUI's single-threaded test scheduler.
         queue: Queue {
@@ -482,10 +486,10 @@ fn submit_with(
     new_tab: bool,
     written: Option<String>,
     cx: &mut App,
-) {
+) -> bool {
     if paths.is_empty() {
         session::reopen(cx);
-        return;
+        return true;
     }
     // An activation which arrives during revalidation wins over an update.
     // Do not acknowledge a forwarded open only to quit before presenting it.
@@ -500,7 +504,7 @@ fn submit_with(
         Ok(last) => last,
         Err(attempted) => {
             cx.defer(move |cx| report_limit(attempted, cx));
-            return;
+            return false;
         }
     };
     let deadline = cx.background_executor().timer(FIRST_BATCH_BUDGET);
@@ -516,6 +520,7 @@ fn submit_with(
     })
     .detach();
     pump(cx);
+    true
 }
 
 /// Only the format check ignores trailing quotes and whitespace. The path used for
@@ -891,6 +896,10 @@ pub fn run(
         // Without a store the start ends below, and says why.
         _ => Default::default(),
     };
+    let startup = owner
+        .as_ref()
+        .and_then(|owner| owner.startup(next_import.ready));
+    let next_import = next_import.notice;
     let stable_import = profile
         .as_deref()
         .map(crate::stable_import::run_sync_default);
@@ -1032,6 +1041,7 @@ pub fn run(
         };
         let wait = !diagnostic && !paths.is_empty() && paths.len() <= MAX_FILES;
         cx.set_global(Workspace {
+            admitted: VecDeque::new(),
             queue: Queue::default(),
             initial_frame: wait.then_some(ready),
             presenting: true,
@@ -1119,6 +1129,7 @@ pub fn run(
                         return true;
                     }
                     Activation::Reopen => Vec::new(),
+                    Activation::Handoff(request) => return request.admit(cx).is_ok(),
                 };
                 let requested = !paths.is_empty();
                 submit(paths, cx);
@@ -1129,6 +1140,9 @@ pub fn run(
             cx.update(|cx| {
                 while let Ok(event) = rx.try_recv() {
                     empty_start &= !handle_activation(event, cx);
+                }
+                if let Some(startup) = startup {
+                    update::activation_ready(startup, cx);
                 }
                 if empty_start {
                     update::set_empty_start(true, cx);
