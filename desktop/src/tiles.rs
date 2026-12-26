@@ -201,7 +201,7 @@ pub fn leading_edge_grid(
 
 /// Whether the union of axis-aligned tile rectangles `[x, y, w, h]` covers every
 /// pixel of `target` `[x0, y0, x1, y1]`.
-fn rects_cover_box(rects: &[[u32; 4]], target: [u64; 4]) -> bool {
+pub(crate) fn rects_cover_box(rects: &[[u32; 4]], target: [u64; 4]) -> bool {
     let [tx0, ty0, tx1, ty1] = target;
     if tx0 >= tx1 || ty0 >= ty1 {
         return true;
@@ -399,6 +399,15 @@ pub struct Tiles<I> {
     /// Paged mode reserves up to two complete adjacent rows (`2x` viewport, 64 MiB cap)
     /// atomically; continuous mode keeps leading-edge read-ahead within `48 MiB`.
     two_neighbour_ahead: bool,
+    /// The planned view was whole in the last painted frame.
+    shown: bool,
+    /// When the view on screen was replaced by one not drawn yet.
+    asked: Option<Instant>,
+    /// How long the last such view took to come. Not known before the second one.
+    took: Duration,
+    /// Show a picture only once the GPU has all of it. Set while a zoom goes on, when
+    /// another picture is on screen and a late frame would be seen.
+    pub warm_first: bool,
     frame: u64,
     pub counts: Counts,
 }
@@ -422,6 +431,10 @@ impl<I> Default for Tiles<I> {
             base_plan: Vec::new(),
             base_failures: Default::default(),
             two_neighbour_ahead: false,
+            shown: false,
+            asked: None,
+            took: Duration::ZERO,
+            warm_first: false,
             frame: 1,
             counts: Counts::default(),
         }
@@ -547,6 +560,15 @@ impl<I> Tiles<I> {
                 entry.ahead = false;
                 entry.thumbnail = false;
                 entry.base = false;
+                // Back in the view and still unseen: as if it had just come.
+                if entry.painted == 0 && matches!(entry.state, State::Retained(_)) {
+                    let State::Retained(image) =
+                        std::mem::replace(&mut entry.state, State::Reserved)
+                    else {
+                        unreachable!()
+                    };
+                    entry.state = State::UploadPending(image);
+                }
             }
         }
         for key in &self.base_plan {
@@ -787,6 +809,11 @@ impl<I> Tiles<I> {
             );
         }
         let viewport_plan = wanted.clone();
+        let shown = self.shown && self.plan[..self.viewport_plan_len] == wanted;
+        if self.shown && !shown {
+            self.asked = Some(Instant::now());
+        }
+        self.shown = shown;
         self.viewport_plan_len = wanted.len();
         let mut plan = wanted;
         plan.extend(rail_visible);
@@ -975,12 +1002,12 @@ impl<I> Tiles<I> {
                 continue;
             }
             seen_probes.push(wanted);
-            if let Some(group) = self.best_stand_in_group(wanted) {
+            let page_keys: Vec<&TileKey> = target_plan
+                .iter()
+                .filter(|key| key.same_raster(wanted))
+                .collect();
+            if let Some(group) = self.best_stand_in_group(wanted, &page_keys) {
                 active_stand_in_groups.push((wanted.document, wanted.page, group));
-                let page_keys: Vec<&TileKey> = target_plan
-                    .iter()
-                    .filter(|key| key.same_raster(wanted))
-                    .collect();
                 if !self.all_ready(page_keys.iter().copied())
                     && !self.group_covers_keys(wanted, group, &page_keys)
                     && let Some(base) = self.whole_page_base_group(wanted)
@@ -1908,14 +1935,92 @@ impl<I> Tiles<I> {
 
     /// Whether the whole view can be painted sharp, whatever the page list still lacks.
     pub fn viewport_ready(&self) -> bool {
-        self.all_ready(&self.plan[..self.viewport_plan_len])
+        self.whole(&self.plan[..self.viewport_plan_len])
+    }
+
+    /// `all_ready`, and while `warm_first` also on the GPU.
+    fn whole<'a>(&self, keys: impl IntoIterator<Item = &'a TileKey> + Clone) -> bool {
+        self.all_ready(keys.clone())
+            && !(self.warm_first && keys.into_iter().any(|key| self.cold(key)))
+    }
+
+    /// A planned tile of the view that the GPU has not got yet.
+    fn cold(&self, key: &TileKey) -> bool {
+        self.entries.get(key).is_some_and(|entry| {
+            matches!(entry.state, State::UploadPending(_)) && entry.lease.gpu() == 0
+        }) && self.plan[..self.viewport_plan_len].contains(key)
+    }
+
+    /// The arrived pictures of the planned view that were not painted yet, and whether
+    /// the GPU has them.
+    pub fn unpainted(&self) -> impl Iterator<Item = (&TileKey, &I, bool)> {
+        self.plan[..self.viewport_plan_len]
+            .iter()
+            .filter_map(|key| {
+                let entry = self.entries.get(key)?;
+                let State::UploadPending(image) = &entry.state else {
+                    return None;
+                };
+                Some((key, image, entry.lease.gpu() > 0))
+            })
+    }
+
+    /// The GPU has this picture now, though nobody has seen it.
+    pub fn warmed(&mut self, key: &TileKey, ledger: &mut Ledger) {
+        if let Some(entry) = self.entries.get_mut(key)
+            && matches!(entry.state, State::UploadPending(_))
+            && entry.lease.gpu() == 0
+        {
+            ledger.charge_gpu(&mut entry.lease, key.bytes());
+        }
+    }
+
+    /// How long the engine and the GPU took for the view before.
+    pub fn viewport_took(&self) -> Duration {
+        self.took
+    }
+
+    #[cfg(test)]
+    pub fn set_viewport_took(&mut self, took: Duration) {
+        self.took = took;
+    }
+
+    /// The scale `page` is planned at in the view.
+    pub fn planned_scale(&self, page: u32) -> Option<f64> {
+        self.plan[..self.viewport_plan_len]
+            .iter()
+            .find(|key| key.page == page)
+            .map(|key| f64::from_bits(key.scale))
+    }
+
+    /// Whether the planned view has been on screen whole. A zoom under way asks for its
+    /// newest size only then, so each size asked for is seen.
+    pub fn viewport_shown(&self) -> bool {
+        self.shown
+    }
+
+    /// Whether this frame painted the planned view. A page with nothing painted has left
+    /// the view since it was planned, and is not waited for.
+    fn viewport_painted(&self) -> bool {
+        let painted = |key: &TileKey| {
+            (self.entries.get(key)).is_some_and(|entry| entry.painted == self.frame)
+        };
+        self.plan[..self.viewport_plan_len].iter().all(|planned| {
+            painted(planned)
+                || !(self.entries.iter()).any(|(key, entry)| {
+                    key.document == planned.document
+                        && key.page == planned.page
+                        && !entry.thumbnail
+                        && entry.painted == self.frame
+                })
+        })
     }
 
     /// Whether every wanted tile of `probe`'s exact page raster in the current
     /// plan has an image ready to paint (D33 complete reveal). Returns false
     /// when `plan` has no tiles for `probe` (for example during zoom grace).
     pub fn raster_complete(&self, probe: &TileKey) -> bool {
-        self.all_ready(
+        self.whole(
             self.plan[..self.viewport_plan_len]
                 .iter()
                 .filter(|key| key.same_raster(probe)),
@@ -1976,7 +2081,7 @@ impl<I> Tiles<I> {
         probe: &'a TileKey,
         page_keys: &'a [TileKey],
     ) -> PageReveal<'a, I> {
-        if self.all_ready(page_keys) {
+        if self.whole(page_keys) {
             let sharp = page_keys
                 .iter()
                 .filter_map(|key| self.image(key).map(|image| (key, image)))
@@ -2017,7 +2122,13 @@ impl<I> Tiles<I> {
                 return PageReveal::Complete(ready_sharp);
             }
         }
-        let best = recent.then(|| self.best_stand_in_group(probe)).flatten();
+        let refs: Vec<&TileKey> = page_keys.iter().collect();
+        let best = if recent {
+            self.best_stand_in_group(probe, &refs)
+        } else {
+            self.planned_group(probe)
+                .filter(|group| self.group_covers_keys(probe, *group, &refs))
+        };
         let Some(best) = best else {
             let Some(group) = self.whole_page_base_group(probe) else {
                 return PageReveal::Shell;
@@ -2032,7 +2143,6 @@ impl<I> Tiles<I> {
             }
             return PageReveal::StandIns(images);
         };
-        let refs: Vec<&TileKey> = page_keys.iter().collect();
         let mut stand_ins = Vec::new();
         if !self.group_covers_keys(probe, best, &refs)
             && let Some(base) = self.whole_page_base_group(probe)
@@ -2231,11 +2341,50 @@ impl<I> Tiles<I> {
             .map(|(group, _)| group)
     }
 
+    /// The planned picture of `page`, once whole, while the page is already another size.
+    fn planned_group(&self, page: &TileKey) -> Option<StandInGroup<'_>> {
+        let key = self.plan[..self.viewport_plan_len].iter().find(|key| {
+            key.document == page.document && key.page == page.page && !key.same_raster(page)
+        })?;
+        self.raster_complete(key).then_some((
+            key.revision.as_ref(),
+            key.appearance,
+            key.rotation,
+            key.scale,
+            key.raster,
+        ))
+    }
+
     /// Selects the single winning prior raster group for `page` (highest paint
     /// frame, then matching revision/rotation/appearance, then largest raster
     /// area). Shared by [`Self::stand_ins`] and [`Self::shed_to_target`] so
-    /// eviction protects only the group actually displayed (R05.1).
-    fn best_stand_in_group<'a>(&'a self, page: &TileKey) -> Option<StandInGroup<'a>> {
+    /// eviction protects only the group actually displayed (R05.1). One that would leave
+    /// a gap in `page_keys`, with no whole page to put under it, gives way to the best
+    /// painted one that fills them.
+    fn best_stand_in_group<'a>(
+        &'a self,
+        page: &TileKey,
+        page_keys: &[&TileKey],
+    ) -> Option<StandInGroup<'a>> {
+        let best = self
+            .planned_group(page)
+            .or_else(|| self.newest_group(page, |_, _| true))?;
+        if self.group_covers_keys(page, best, page_keys)
+            || self.whole_page_base_group(page).is_some()
+        {
+            return Some(best);
+        }
+        self.newest_group(page, |group, painted| {
+            painted > 0 && self.group_covers_keys(page, group, page_keys)
+        })
+        .or(Some(best))
+    }
+
+    fn newest_group<'a>(
+        &'a self,
+        page: &TileKey,
+        fits: impl Fn(StandInGroup<'a>, u64) -> bool,
+    ) -> Option<StandInGroup<'a>> {
         type Rank = (u64, bool, bool, bool, u64);
         let mut best_group: Option<(StandInGroup<'a>, Rank)> = None;
         for (key, entry) in &self.entries {
@@ -2269,6 +2418,7 @@ impl<I> Tiles<I> {
             if best_group
                 .as_ref()
                 .is_none_or(|(_, best_rank)| rank > *best_rank)
+                && fits(group, entry.painted)
             {
                 best_group = Some((group, rank));
             }
@@ -2285,7 +2435,7 @@ impl<I> Tiles<I> {
         &'a self,
         page: &'a TileKey,
     ) -> impl Iterator<Item = (&'a TileKey, &'a I)> {
-        let chosen = self.best_stand_in_group(page);
+        let chosen = self.best_stand_in_group(page, &[]);
         let tiles = match chosen {
             Some(group) => self.group_tiles(page.document, page.page, group),
             None => Vec::new(),
@@ -2560,7 +2710,13 @@ impl<I> Tiles<I> {
     /// longer referenced by the renderer: their images drop and their
     /// leases go back. Returns the images to drop from the window.
     pub fn frame_painted(&mut self, ledger: &mut Ledger) -> Vec<I> {
+        self.shown = self.viewport_ready() && (self.shown || self.viewport_painted());
         self.frame += 1;
+        if self.shown
+            && let Some(asked) = self.asked.take()
+        {
+            self.took = asked.elapsed();
+        }
         let frame = self.frame;
         let mut dropped = Vec::new();
         let mut index = 0;
@@ -2574,6 +2730,27 @@ impl<I> Tiles<I> {
             }
         }
         dropped
+    }
+
+    /// `retire_other_scales` for a zoom that goes on: it may turn back, so the older
+    /// pictures stay where nothing whole lies under the planned one.
+    pub fn retire_passed_scales(&mut self, ledger: &mut Ledger) -> usize {
+        let whole = self.plan[..self.viewport_plan_len].iter().all(|key| {
+            let group = (
+                key.revision.as_ref(),
+                key.appearance,
+                key.rotation,
+                key.scale,
+                key.raster,
+            );
+            self.whole_page_base_group(key).is_some()
+                || self.group_covers_whole_page(key.document, key.page, group)
+        });
+        if whole {
+            self.retire_other_scales(ledger)
+        } else {
+            0
+        }
     }
 
     /// Retires retained stand-in tiles once the view is at rest: any retained
@@ -2997,6 +3174,230 @@ mod tests {
         tiles.painted(&base, &mut ledger);
         assert!(ledger.used() <= ledger.share());
         assert!(ledger.pool().total_used() <= ledger.policy().pool_bytes());
+    }
+    #[test]
+    fn a_zoom_under_way_shows_each_size_it_asked_for_once_that_is_whole() {
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        let size = |scale| {
+            vec![0, 512].into_iter().map(move |x| TileKey {
+                raster: ((1000. * scale) as u32, 512),
+                ..key(1, 1, scale, x)
+            })
+        };
+        let shown = |tiles: &Tiles<u32>| {
+            let now: Vec<_> = size(1.6).collect();
+            let PageReveal::StandIns(images) = tiles.reveal_page(&now[0], &now) else {
+                panic!("the page has a picture of another size")
+            };
+            let mut scales: Vec<_> = images
+                .iter()
+                .map(|(k, _)| f64::from_bits(k.scale))
+                .collect();
+            scales.dedup();
+            scales
+        };
+        tiles.plan(size(1.0).collect(), &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        assert!(tiles.viewport_shown());
+
+        tiles.plan(size(1.2).collect(), &mut ledger);
+        assert!(!tiles.viewport_shown());
+        for generation in [2, 3] {
+            assert_eq!(shown(&tiles), [1.0], "half of a size is not shown");
+            let next = tiles.next_visible_request(generation, &ledger).unwrap();
+            tiles.delivered(generation, true, &mut ledger);
+            tiles.uploaded(&next, 7, &mut ledger);
+        }
+        assert_eq!(shown(&tiles), [1.2]);
+        assert!(!tiles.viewport_shown(), "whole, but not painted yet");
+        paint(&mut tiles, &mut ledger);
+        assert!(tiles.viewport_shown());
+        tiles.retire_other_scales(&mut ledger);
+        assert_eq!(shown(&tiles), [1.2]);
+        // Asking for the same size again does not hide it.
+        tiles.plan(size(1.2).collect(), &mut ledger);
+        assert!(tiles.viewport_shown());
+    }
+    #[test]
+    fn a_picture_waits_for_the_gpu_only_while_another_one_moves() {
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        let size = |scale: f64| {
+            let raster = ((1000. * scale) as u32, 512);
+            [0, 512].map(|x| TileKey {
+                raster,
+                ..key(1, 1, scale, x)
+            })
+        };
+        let (old, new) = (size(1.0), size(1.3));
+        tiles.plan(old.to_vec(), &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        tiles.plan(new.to_vec(), &mut ledger);
+        for generation in [2, 3] {
+            let next = tiles.next_visible_request(generation, &ledger).unwrap();
+            tiles.delivered(generation, true, &mut ledger);
+            tiles.uploaded(&next, 7, &mut ledger);
+        }
+        let sharp = |tiles: &Tiles<u32>| {
+            matches!(tiles.reveal_page(&new[0], &new), PageReveal::Complete(_))
+        };
+        assert!(sharp(&tiles), "at rest it is shown as soon as it is whole");
+        tiles.warm_first = true;
+        assert!(!sharp(&tiles) && !tiles.viewport_ready());
+        tiles.warmed(&new[0], &mut ledger);
+        assert!(!sharp(&tiles), "half of it");
+        tiles.warmed(&new[1], &mut ledger);
+        assert!(sharp(&tiles) && tiles.viewport_ready());
+        assert!(tiles.unpainted().all(|(_, _, warm)| warm));
+
+        // Never shown, but the renderer holds it: it drains like a painted one.
+        let gpu = ledger.gpu();
+        assert!(tiles.retire(&new[0], &mut ledger).is_none());
+        assert_eq!(ledger.gpu(), gpu);
+        assert!(tiles.frame_painted(&mut ledger).is_empty());
+        assert_eq!(tiles.frame_painted(&mut ledger), [7]);
+        assert_eq!(ledger.gpu(), gpu - new[0].bytes());
+    }
+
+    #[test]
+    fn a_picture_that_comes_back_unseen_waits_for_the_gpu_like_a_new_one() {
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        let size = |scale: f64| {
+            let raster = ((1000. * scale) as u32, 512);
+            [0, 512].map(|x| TileKey {
+                raster,
+                ..key(1, 1, scale, x)
+            })
+        };
+        let deliver = |tiles: &mut Tiles<u32>, ledger: &mut Ledger, generation| {
+            let next = tiles.next_visible_request(generation, ledger).unwrap();
+            tiles.delivered(generation, true, ledger);
+            tiles.uploaded(&next, 7, ledger);
+        };
+        let unseen = size(1.3);
+        tiles.plan(size(1.0).to_vec(), &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        tiles.warm_first = true;
+        tiles.plan(unseen.to_vec(), &mut ledger);
+        deliver(&mut tiles, &mut ledger, 2);
+        deliver(&mut tiles, &mut ledger, 3);
+        // The GPU has one half of it when another size is asked for.
+        tiles.warmed(&unseen[0], &mut ledger);
+        tiles.plan(size(1.6).to_vec(), &mut ledger);
+        assert_eq!(tiles.unpainted().count(), 0);
+
+        tiles.plan(unseen.to_vec(), &mut ledger);
+        assert!(!tiles.viewport_ready(), "the GPU lacks half of it");
+        let left: Vec<_> = tiles
+            .unpainted()
+            .map(|(key, _, warm)| (key, warm))
+            .collect();
+        assert_eq!(left, [(&unseen[0], true), (&unseen[1], false)]);
+        tiles.warmed(&unseen[1], &mut ledger);
+        assert!(tiles.viewport_ready());
+    }
+
+    /// A 600 px wide view of a page that is 2048 px wide at 1x, zoomed 1x, 2x, 1.5x with
+    /// its right edge in place. The 2x tiles end 84 px short of the left edge at 1.5x.
+    fn zoomed_there_and_back() -> (Ledger, Tiles<u32>, [Vec<TileKey>; 3]) {
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        let view = |scale: f64| -> Vec<_> {
+            let raster = ((2048. * scale) as u32, 512);
+            let right = (1112. * scale) as i64;
+            grid(raster.0, raster.1, [right - 600, 0, right, 512], 512)
+                .into_iter()
+                .map(|rect| TileKey {
+                    raster,
+                    rect,
+                    ..key(1, 1, scale, 0)
+                })
+                .collect()
+        };
+        let sizes = [view(1.0), view(2.0), view(1.5)];
+        tiles.plan(sizes[0].clone(), &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        tiles.plan(sizes[1].clone(), &mut ledger);
+        settle(&mut tiles, &mut ledger, 2);
+        (ledger, tiles, sizes)
+    }
+
+    fn covers(tiles: &Tiles<u32>, now: &[TileKey]) -> bool {
+        let PageReveal::StandIns(images) = tiles.reveal_page(&now[0], now) else {
+            panic!("the page has pictures of other sizes")
+        };
+        let rects: Vec<_> = images
+            .iter()
+            .map(|(key, _)| {
+                let at = |x: u32| (f64::from(x) * 3072. / f64::from(key.raster.0)) as u32;
+                [at(key.rect[0]), 0, at(key.rect[2]), 512]
+            })
+            .collect();
+        rects_cover_box(&rects, [1068, 0, 1668, 512])
+    }
+
+    #[test]
+    fn an_older_picture_that_fills_the_view_wins_over_a_newer_one_with_a_gap() {
+        let (_, tiles, [_, _, now]) = zoomed_there_and_back();
+        assert!(covers(&tiles, &now));
+    }
+
+    #[test]
+    fn a_zoom_that_goes_on_keeps_the_picture_it_may_come_back_to() {
+        let (mut ledger, mut tiles, [_, _, now]) = zoomed_there_and_back();
+        tiles.retire_passed_scales(&mut ledger);
+        assert!(covers(&tiles, &now));
+    }
+
+    #[test]
+    fn a_ready_picture_counts_as_shown_only_once_it_was_painted() {
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        let (old, new) = (key(1, 1, 1.0, 0), key(1, 1, 1.3, 0));
+        tiles.plan(vec![old.clone()], &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        tiles.plan(vec![new.clone()], &mut ledger);
+        tiles.next_visible_request(2, &ledger).unwrap();
+        tiles.delivered(2, true, &mut ledger);
+        tiles.uploaded(&new, 7, &mut ledger);
+        // A frame that still shows the old size, as while a wheel zoom holds it.
+        tiles.painted(&old, &mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(tiles.viewport_ready() && !tiles.viewport_shown());
+        tiles.painted(&new, &mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(tiles.viewport_shown());
+        // The next frame has nothing of this page: it left the view.
+        tiles.frame_painted(&mut ledger);
+        assert!(tiles.viewport_shown());
+    }
+
+    #[test]
+    fn a_page_entering_during_a_zoom_is_shown_only_when_its_picture_covers_it() {
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        let row = |scale: f64, count: u32| -> Vec<_> {
+            let raster = ((2048. * scale) as u32, 512);
+            let tile = |x| TileKey {
+                raster,
+                ..key(1, 2, scale, x * 512)
+            };
+            (0..count).map(tile).collect()
+        };
+        tiles.plan(row(1.0, 2), &mut ledger);
+        for generation in [1, 2] {
+            let next = tiles.next_visible_request(generation, &ledger).unwrap();
+            tiles.delivered(generation, true, &mut ledger);
+            tiles.uploaded(&next, 7, &mut ledger);
+        }
+        let covered = row(0.5, 1);
+        assert!(
+            matches!(tiles.reveal_page(&covered[0], &covered), PageReveal::StandIns(images) if images.len() == 2)
+        );
+        let wider = row(0.5, 2);
+        assert_eq!(tiles.reveal_page(&wider[0], &wider), PageReveal::Shell);
     }
     #[test]
     fn stale_exact_scale_neighbour_stays_shell_until_complete() {
