@@ -2655,6 +2655,7 @@ export default {
                 other: 'Vous avez sélectionné {count} fichiers, ce qui dépasse la limite de {limit}. Aucun fichier n’a été ouvert.',
             }),
             openNotFound: '« {name} » n’a pas pu être ouvert. Le fichier a peut-être été déplacé ou supprimé.',
+            openDriveUnresponsive: '« {name} » n’a pas pu être ouvert car le disque n’a pas répondu. Vérifiez la connexion et réessayez.',
             passwordPromptTitle: 'Mot de passe requis',
             passwordPromptDescription: 'Saisissez le mot de passe de « {name} » pour ouvrir ce PDF.',
             passwordPromptLabel: 'Mot de passe',

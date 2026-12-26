@@ -2664,6 +2664,8 @@ export default {
                 other: 'Sie haben {count} Dateien ausgewählt. Das überschreitet das Limit von {limit} Dateien. Es wurde keine Datei geöffnet.',
             }),
             openNotFound: '„{name}“ konnte nicht geöffnet werden. Die Datei wurde möglicherweise verschoben oder gelöscht.',
+            openDriveUnresponsive:
+                '„{name}“ konnte nicht geöffnet werden, da das Laufwerk nicht geantwortet hat. Prüfen Sie die Verbindung und versuchen Sie es erneut.',
             passwordPromptTitle: 'Passwort erforderlich',
             passwordPromptDescription: 'Geben Sie das Passwort für „{name}“ ein, um dieses PDF zu öffnen.',
             passwordPromptLabel: 'Passwort',

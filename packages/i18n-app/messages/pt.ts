@@ -2638,6 +2638,7 @@ export default {
                 other: 'Selecionou {count} ficheiros, o que excede o limite de {limit}. Não foi aberto nenhum ficheiro.',
             }),
             openNotFound: 'Não foi possível abrir «{name}». O ficheiro pode ter sido movido ou eliminado.',
+            openDriveUnresponsive: 'Não foi possível abrir «{name}» porque a unidade não respondeu. Verifique a ligação e tente novamente.',
             passwordPromptTitle: 'Palavra-passe necessária',
             passwordPromptDescription: 'Introduza a palavra-passe de «{name}» para abrir este PDF.',
             passwordPromptLabel: 'Palavra-passe',

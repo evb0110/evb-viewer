@@ -2644,6 +2644,8 @@ export default {
                 other: 'U hebt {count} bestanden geselecteerd. Dat is meer dan de limiet van {limit}. Er zijn geen bestanden geopend.',
             }),
             openNotFound: '‘{name}’ kon niet worden geopend. Het bestand is mogelijk verplaatst of verwijderd.',
+            openDriveUnresponsive:
+                '‘{name}’ kon niet worden geopend omdat het station niet antwoordde. Controleer de verbinding en probeer het opnieuw.',
             passwordPromptTitle: 'Wachtwoord vereist',
             passwordPromptDescription: 'Voer het wachtwoord voor ‘{name}’ in om deze PDF te openen.',
             passwordPromptLabel: 'Wachtwoord',

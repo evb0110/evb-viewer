@@ -2709,6 +2709,7 @@ export default {
                 other: 'Вы выбрали {count} файла. Это больше допустимого количества ({limit}). Ни один файл не открыт.',
             }),
             openNotFound: 'Не удалось открыть «{name}». Возможно, файл перемещён или удалён.',
+            openDriveUnresponsive: 'Не удалось открыть «{name}»: диск не ответил. Проверьте подключение и повторите попытку.',
             passwordPromptTitle: 'Требуется пароль',
             passwordPromptDescription: 'Введите пароль для «{name}», чтобы открыть этот PDF.',
             passwordPromptLabel: 'Пароль',

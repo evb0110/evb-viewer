@@ -26,11 +26,12 @@ use crate::{
 use futures::{
     StreamExt,
     channel::{mpsc, oneshot},
+    future::{self, Either},
 };
 use gpui::{App, Global};
 use grant::Grant;
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     ffi::OsString,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -42,6 +43,8 @@ const MAX_FILES: usize = 256;
 const MAX_PROBES: usize = 16;
 const PARALLEL: usize = 4;
 const FIRST_BATCH_BUDGET: Duration = Duration::from_millis(1500);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Only the process that claimed this Next profile can leave a crash marker.
 /// A panic hook must not borrow GPUI state or copy error details to disk.
@@ -138,10 +141,13 @@ struct Request<G, T> {
 
 struct Queue<G, T> {
     next: u64,
-    // Cancellation retires delivery immediately. Count any still-running
-    // probes and reader jobs until their worker actually returns.
-    probing: usize,
-    active: usize,
+    // Cancellation retires delivery immediately. Track in-flight probe and
+    // reader IDs so timed-out slots return cleanly and late workers cannot
+    // release a slot twice.
+    probing: HashSet<u64>,
+    active: HashSet<u64>,
+    #[cfg(test)]
+    probes_paused: bool,
     items: VecDeque<Request<G, T>>,
 }
 
@@ -149,8 +155,10 @@ impl<G, T> Default for Queue<G, T> {
     fn default() -> Self {
         Self {
             next: 0,
-            probing: 0,
-            active: 0,
+            probing: HashSet::new(),
+            active: HashSet::new(),
+            #[cfg(test)]
+            probes_paused: false,
             items: VecDeque::new(),
         }
     }
@@ -207,13 +215,17 @@ impl<G, T> Queue<G, T> {
     }
 
     fn start_probes(&mut self) -> Vec<(u64, PathBuf)> {
+        #[cfg(test)]
+        if self.probes_paused {
+            return Vec::new();
+        }
         self.items
             .iter_mut()
             .filter(|r| !r.started)
-            .take(MAX_PROBES.saturating_sub(self.probing))
+            .take(MAX_PROBES.saturating_sub(self.probing.len()))
             .map(|request| {
                 request.started = true;
-                self.probing += 1;
+                self.probing.insert(request.id);
                 (request.id, request.path.clone())
             })
             .collect()
@@ -224,7 +236,9 @@ impl<G, T> Queue<G, T> {
     }
 
     fn probed(&mut self, id: u64, grant: G) {
-        self.probing -= 1;
+        if !self.probing.remove(&id) {
+            return;
+        }
         if let Some(request) = self.items.iter_mut().find(|r| r.id == id) {
             request.grant = Some(grant);
         }
@@ -232,14 +246,16 @@ impl<G, T> Queue<G, T> {
 
     fn start(&mut self) -> Vec<(u64, G)> {
         // An opened document awaiting ordered delivery still owns a reader.
-        let occupied = self.active + self.items.iter().filter(|r| r.result.is_some()).count();
+        let occupied = self.active.len() + self.items.iter().filter(|r| r.result.is_some()).count();
         let jobs: Vec<_> = self
             .items
             .iter_mut()
             .filter_map(|item| item.grant.take().map(|grant| (item.id, grant)))
-            .take(PARALLEL - occupied)
+            .take(PARALLEL.saturating_sub(occupied))
             .collect();
-        self.active += jobs.len();
+        for (id, _) in &jobs {
+            self.active.insert(*id);
+        }
         jobs
     }
 
@@ -263,12 +279,23 @@ impl<G, T> Queue<G, T> {
     }
 
     fn complete(&mut self, id: u64, result: T) {
-        self.active -= 1;
+        if !self.active.remove(&id) {
+            return;
+        }
         if let Some(request) = self.items.iter_mut().find(|r| r.id == id) {
             request.result = Some(result);
         }
     }
 }
+
+#[cfg(test)]
+type ProbeHook =
+    std::sync::Arc<dyn Fn(&Path) -> Option<oneshot::Receiver<Result<Grant, Error>>> + Send + Sync>;
+
+#[cfg(test)]
+type OpenHook = std::sync::Arc<
+    dyn Fn(&Grant) -> Option<oneshot::Receiver<Result<Opened, Error>>> + Send + Sync,
+>;
 
 struct Workspace {
     queue: Queue<Result<Grant, Error>, Result<Opened, Error>>,
@@ -277,6 +304,10 @@ struct Workspace {
     ahead: ahead::Ahead,
     #[cfg(test)]
     probe_tracker: std::sync::Arc<(std::sync::Mutex<ProbeState>, std::sync::Condvar)>,
+    #[cfg(test)]
+    probe_override: Option<ProbeHook>,
+    #[cfg(test)]
+    open_override: Option<OpenHook>,
 }
 impl Global for Workspace {}
 
@@ -352,7 +383,7 @@ pub(crate) fn queued_for_test(cx: &App) -> Vec<PathBuf> {
 #[cfg(test)]
 pub(crate) fn present_for_test(cx: &mut App) {
     let workspace = cx.global_mut::<Workspace>();
-    workspace.queue.probing = 0;
+    workspace.queue.probes_paused = false;
     workspace.presenting = false;
     pump(cx);
 }
@@ -360,10 +391,10 @@ pub(crate) fn present_for_test(cx: &mut App) {
 #[cfg(test)]
 pub(crate) fn install_test_workspace(cx: &mut App) {
     cx.set_global(Workspace {
-        // These tests inspect submitted paths. Occupy the probe slots so a
+        // These tests inspect submitted paths. Pause probing so a
         // filesystem thread cannot wake GPUI's single-threaded test scheduler.
         queue: Queue {
-            probing: MAX_PROBES,
+            probes_paused: true,
             ..Queue::default()
         },
         initial_frame: None,
@@ -371,6 +402,10 @@ pub(crate) fn install_test_workspace(cx: &mut App) {
         ahead: Default::default(),
         #[cfg(test)]
         probe_tracker: Default::default(),
+        #[cfg(test)]
+        probe_override: None,
+        #[cfg(test)]
+        open_override: None,
     });
 }
 
@@ -589,11 +624,16 @@ fn open_granted(
     Ok(opened)
 }
 
+fn drive_silent() -> Error {
+    Error::new("drive-silent", "The drive did not respond")
+}
+
 /// The file name and Retry travel with the key. Never translate engine prose.
 pub(crate) fn open_error_key(code: &str, path: Option<&Path>) -> &'static str {
     match code {
         "not-found" => "errors.file.openNotFound",
         "permission-denied" => "errors.file.openPermissionDenied",
+        "drive-silent" => "errors.file.openDriveUnresponsive",
         "file-type" | "invalid-source" => "errors.file.unsupportedFileType",
         "replaced" => "errors.file.replacedAfterExtract",
         "unverified" => "errors.file.extractedUnchecked",
@@ -636,39 +676,104 @@ pub(crate) fn pdf_open_error(path: &Path, error: Error) -> Error {
     error
 }
 
+#[cfg(test)]
+fn track_probe(cx: &App) -> ProbeGuard {
+    let tracker = cx.global::<Workspace>().probe_tracker.clone();
+    tracker
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .in_flight += 1;
+    ProbeGuard(tracker)
+}
+
+fn start_probe_worker(
+    path: PathBuf,
+    written: Option<String>,
+    cx: &App,
+) -> std::io::Result<oneshot::Receiver<Result<Grant, Error>>> {
+    #[cfg(test)]
+    if let Some(rx) = cx
+        .global::<Workspace>()
+        .probe_override
+        .as_ref()
+        .and_then(|hook| hook(&path))
+    {
+        return Ok(rx);
+    }
+    let (tx, rx) = oneshot::channel();
+    #[cfg(test)]
+    let probe_guard = track_probe(cx);
+    #[cfg(not(test))]
+    let _ = cx;
+    std::thread::Builder::new()
+        .name("evb-open-probe".into())
+        .spawn(move || {
+            let _ = tx.send(match written {
+                Some(written) => probe_written(path, &written),
+                None => probe(path),
+            });
+            #[cfg(test)]
+            drop(probe_guard);
+        })
+        .map(|_| rx)
+}
+
+fn start_open_worker(
+    grant: Grant,
+    readers: Readers,
+    recent: Option<std::sync::Arc<[crate::workspace::recent::Entry]>>,
+    cx: &App,
+) -> std::io::Result<oneshot::Receiver<Result<Opened, Error>>> {
+    #[cfg(test)]
+    if let Some(rx) = cx
+        .global::<Workspace>()
+        .open_override
+        .as_ref()
+        .and_then(|hook| hook(&grant))
+    {
+        return Ok(rx);
+    }
+    let (tx, rx) = oneshot::channel();
+    #[cfg(test)]
+    let probe_guard = track_probe(cx);
+    #[cfg(not(test))]
+    let _ = cx;
+    std::thread::Builder::new()
+        .name("evb-open-reader".into())
+        .spawn(move || {
+            let _ = tx.send(open_granted(grant, readers, recent));
+            #[cfg(test)]
+            drop(probe_guard);
+        })
+        .map(|_| rx)
+}
+
+async fn race_worker<T>(
+    rx: std::io::Result<oneshot::Receiver<Result<T, Error>>>,
+    deadline: impl Future<Output = ()>,
+) -> Result<T, Error> {
+    match rx {
+        Ok(rx) => match future::select(Box::pin(rx), Box::pin(deadline)).await {
+            Either::Left((received, _)) => {
+                received.unwrap_or_else(|error| Err(Error::new("io", error)))
+            }
+            Either::Right(((), _)) => Err(drive_silent()),
+        },
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn pump(cx: &mut App) {
     // A filesystem can block opening a handle indefinitely. Keep these
-    // bounded probes off GPUI's executor and out of the four reader slots.
+    // bounded probes off GPUI's executor and release timed-out slots so a
+    // silent network drive cannot block healthy local files.
     for (id, path) in cx.global_mut::<Workspace>().queue.start_probes() {
         let written = cx.global::<Workspace>().queue.written(id);
-        let (tx, rx) = oneshot::channel();
-        #[cfg(test)]
-        let probe_guard = {
-            let tracker = cx.global::<Workspace>().probe_tracker.clone();
-            tracker
-                .0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .in_flight += 1;
-            ProbeGuard(tracker)
-        };
-        let worker = std::thread::Builder::new()
-            .name("evb-open-probe".into())
-            .spawn(move || {
-                let _ = tx.send(match written {
-                    Some(written) => probe_written(path, &written),
-                    None => probe(path),
-                });
-                #[cfg(test)]
-                drop(probe_guard);
-            });
+        let worker = start_probe_worker(path, written, cx);
+        let deadline = cx.background_executor().timer(PROBE_TIMEOUT);
         cx.spawn(async move |cx| {
-            let result = match worker {
-                Ok(_) => rx
-                    .await
-                    .unwrap_or_else(|error| Err(Error::new("io", error))),
-                Err(error) => Err(error.into()),
-            };
+            let result = race_worker(worker, deadline).await;
             cx.update(|cx| {
                 cx.global_mut::<Workspace>().queue.probed(id, result);
                 pump(cx);
@@ -679,12 +784,24 @@ fn pump(cx: &mut App) {
     let tasks = cx.global_mut::<Workspace>().queue.start();
     let readers = cx.global::<session::Session>().readers.clone();
     for (id, grant) in tasks {
+        let grant = match grant {
+            Ok(grant) => grant,
+            Err(error) => {
+                cx.spawn(async move |cx| {
+                    cx.update(|cx| {
+                        cx.global_mut::<Workspace>().queue.complete(id, Err(error));
+                        pump(cx);
+                    });
+                })
+                .detach();
+                continue;
+            }
+        };
         let (readers, recent) = (readers.clone(), session::reading_views(cx));
-        let task = cx
-            .background_executor()
-            .spawn(async move { open_granted(grant?, readers, recent) });
+        let worker = start_open_worker(grant, readers, recent, cx);
+        let deadline = cx.background_executor().timer(OPEN_TIMEOUT);
         cx.spawn(async move |cx| {
-            let result = task.await;
+            let result = race_worker(worker, deadline).await;
             cx.update(|cx| {
                 cx.global_mut::<Workspace>().queue.complete(id, result);
                 pump(cx);
@@ -999,6 +1116,10 @@ pub fn run(
             ahead: Default::default(),
             #[cfg(test)]
             probe_tracker: Default::default(),
+            #[cfg(test)]
+            probe_override: None,
+            #[cfg(test)]
+            open_override: None,
         });
         cx.on_window_closed(move |cx, _| {
             if cx.windows().is_empty() && !session::quit_ended(cx) {
@@ -1326,7 +1447,7 @@ mod tests {
         queue.complete(id, "late");
         assert!(queue.single_file().is_none());
         assert!(queue.ready().is_none());
-        assert_eq!(queue.active, 0);
+        assert!(queue.active.is_empty());
     }
 
     #[test]
@@ -1482,6 +1603,12 @@ mod tests {
                     .contains("{name}"),
                 "{locale}"
             );
+            assert!(
+                strings
+                    .text("errors.file.openDriveUnresponsive")
+                    .contains("{name}"),
+                "{locale}"
+            );
             for count in [0, 1, 2, 15] {
                 let restored = strings.count("errors.workspace.panicRecovery", count);
                 assert!(
@@ -1495,5 +1622,232 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn timed_out_slots_ignore_late_worker_completions() {
+        let mut queue = Queue::default();
+        let id = queue.enqueue(vec!["silent.pdf".into()]).unwrap();
+        assert_eq!(queue.start_probes(), [(id, PathBuf::from("silent.pdf"))]);
+        assert_eq!(queue.probing.len(), 1);
+        queue.probed(id, "timeout");
+        assert!(queue.probing.is_empty());
+        // A late worker returning after timeout cannot underflow or overwrite the result.
+        queue.probed(id, "late");
+        assert!(queue.probing.is_empty());
+        assert_eq!(queue.start(), [(id, "timeout")]);
+        assert_eq!(queue.active.len(), 1);
+        queue.complete(id, "timed-out");
+        assert!(queue.active.is_empty());
+        queue.complete(id, "late-open");
+        assert!(queue.active.is_empty());
+        assert_eq!(
+            queue.ready(),
+            Some((PathBuf::from("silent.pdf"), "timed-out", false, None))
+        );
+    }
+
+    fn setup_open_window(
+        cx: &mut gpui::TestAppContext,
+    ) -> crate::workspace::window::WorkspaceHandle {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            crate::field::install(cx);
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            install_test_workspace(cx);
+            crate::assistant::runtime::install_with(None, true, vec![], cx);
+            let options = Options {
+                pilot: false,
+                file: None,
+                tile: 512,
+                log: None,
+                cycles: None,
+                script: Vec::new(),
+                pause: Duration::ZERO,
+                edits: None,
+                memory: None,
+            };
+            session::install(
+                None,
+                None,
+                crate::workspace::recent::Recent::load(None, false).unwrap(),
+                options.clone(),
+                (900., 672.),
+                cx,
+            );
+            crate::shell::install(cx);
+            crate::workspace::window::open(
+                options,
+                vec![crate::workspace::window::Seed::blank()],
+                None,
+                cx,
+            );
+            present_for_test(cx);
+        });
+        cx.run_until_parked();
+        cx.read(|cx| session::workspaces(cx)[0])
+    }
+
+    fn wait_for_queue(cx: &mut gpui::TestAppContext, seen: &mut u64, done: impl Fn(&App) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            if cx.read(&done) {
+                return;
+            }
+            assert!(
+                cx.read(|cx| wait_probe_for_test(cx, seen, deadline)),
+                "open queue did not reach expected state"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn silent_drive_probes_release_their_slots_for_a_healthy_local_file(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let healthy = dir.path().join("healthy.pdf");
+        std::fs::write(&healthy, b"%PDF-1.4\n").unwrap();
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let handle = setup_open_window(cx);
+        let _reader = cx.update(|cx| {
+            cx.global::<session::Session>()
+                .readers
+                .inert_pdf(healthy.clone(), page)
+        });
+        let held = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let held_hook = held.clone();
+        cx.update(|cx| {
+            cx.global_mut::<Workspace>().probe_override = Some(std::sync::Arc::new(move |path| {
+                if path.file_name() == Some(std::ffi::OsStr::new("healthy.pdf")) {
+                    return None;
+                }
+                let (tx, rx) = oneshot::channel();
+                held_hook.lock().unwrap().push(tx);
+                Some(rx)
+            }));
+        });
+
+        let mut paths: Vec<PathBuf> = (0..MAX_PROBES)
+            .map(|i| dir.path().join(format!("silent-{i}.pdf")))
+            .collect();
+        paths.push(healthy.clone());
+        let mut seen = cx.read(probe_seq_for_test);
+        cx.update(|cx| submit(paths, cx));
+        cx.run_until_parked();
+
+        // All probe slots are filled by the silent files; the healthy local file must wait.
+        cx.read(|cx| {
+            let queue = &cx.global::<Workspace>().queue;
+            assert_eq!(queue.probing.len(), MAX_PROBES);
+            assert!(
+                queue
+                    .items
+                    .iter()
+                    .any(|item| item.path == healthy && !item.started)
+            );
+        });
+
+        // Once the probe timeout elapses, silent slots are freed and the healthy file opens.
+        cx.executor()
+            .advance_clock(PROBE_TIMEOUT + Duration::from_millis(1));
+        wait_for_queue(cx, &mut seen, |cx| pending(cx) == 0);
+
+        cx.read(|cx| {
+            let queue = &cx.global::<Workspace>().queue;
+            assert!(queue.probing.is_empty());
+            assert!(queue.active.is_empty());
+            let tabs = handle.read(cx).unwrap().agent_tabs().1;
+            assert!(
+                tabs.iter().any(|tab| tab.3.read(cx).opened_ok()),
+                "healthy local file should open after silent probes time out"
+            );
+            assert_eq!(
+                open_error_key("drive-silent", Some(&healthy)),
+                "errors.file.openDriveUnresponsive"
+            );
+        });
+
+        // Late answers from hung threads after timeout must not disturb queue state.
+        for tx in held.lock().unwrap().drain(..) {
+            let _ = tx.send(Err(Error::new("io", "late")));
+        }
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let queue = &cx.global::<Workspace>().queue;
+            assert!(queue.probing.is_empty());
+            assert!(queue.active.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn silent_drive_opens_release_their_slots_for_a_healthy_local_file(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut paths = Vec::new();
+        for i in 0..PARALLEL {
+            let path = dir.path().join(format!("slow-{i}.pdf"));
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+            paths.push(path);
+        }
+        let healthy = dir.path().join("healthy.pdf");
+        std::fs::write(&healthy, b"%PDF-1.4\n").unwrap();
+        paths.push(healthy.clone());
+
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let handle = setup_open_window(cx);
+        let _reader = cx.update(|cx| {
+            cx.global::<session::Session>()
+                .readers
+                .inert_pdf(healthy.clone(), page)
+        });
+        let held = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let held_hook = held.clone();
+        cx.update(|cx| {
+            cx.global_mut::<Workspace>().open_override = Some(std::sync::Arc::new(move |grant| {
+                if grant.path.file_name() == Some(std::ffi::OsStr::new("healthy.pdf")) {
+                    return None;
+                }
+                let (tx, rx) = oneshot::channel();
+                held_hook.lock().unwrap().push(tx);
+                Some(rx)
+            }));
+        });
+
+        let mut seen = cx.read(probe_seq_for_test);
+        cx.update(|cx| submit(paths, cx));
+        wait_for_queue(cx, &mut seen, |cx| {
+            let queue = &cx.global::<Workspace>().queue;
+            queue.probing.is_empty() && queue.active.len() == PARALLEL
+        });
+
+        // All reader slots are filled by the silent opens; once OPEN_TIMEOUT passes,
+        // the slots return and the healthy local file opens cleanly.
+        cx.executor()
+            .advance_clock(OPEN_TIMEOUT + Duration::from_millis(1));
+        wait_for_queue(cx, &mut seen, |cx| pending(cx) == 0);
+
+        cx.read(|cx| {
+            let queue = &cx.global::<Workspace>().queue;
+            assert!(queue.probing.is_empty());
+            assert!(queue.active.is_empty());
+            let tabs = handle.read(cx).unwrap().agent_tabs().1;
+            assert!(
+                tabs.iter().any(|tab| tab.3.read(cx).opened_ok()),
+                "healthy local file should open after silent opens time out"
+            );
+        });
+        drop(held);
     }
 }

@@ -2603,6 +2603,7 @@ export default {
                 other: 'You tried to open {count} files, but the limit is {limit}. No files were opened.',
             }),
             openNotFound: '“{name}” could not be opened. It may have been moved or deleted.',
+            openDriveUnresponsive: '“{name}” could not be opened because its drive did not answer. Check the connection and try again.',
             passwordPromptTitle: 'Password required',
             passwordPromptDescription: 'Enter the password for "{name}" to open this PDF.',
             passwordPromptLabel: 'Password',

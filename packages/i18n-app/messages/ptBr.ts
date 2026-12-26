@@ -2632,6 +2632,7 @@ export default {
                 other: 'Você selecionou {count} arquivos, o que excede o limite de {limit}. Nenhum arquivo foi aberto.',
             }),
             openNotFound: 'Não foi possível abrir “{name}”. O arquivo pode ter sido movido ou excluído.',
+            openDriveUnresponsive: 'Não foi possível abrir “{name}” porque a unidade não respondeu. Verifique a conexão e tente novamente.',
             passwordPromptTitle: 'Senha necessária',
             passwordPromptDescription: 'Digite a senha de “{name}” para abrir este PDF.',
             passwordPromptLabel: 'Senha',

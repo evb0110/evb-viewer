@@ -2633,6 +2633,7 @@ export default {
                 other: 'Has seleccionado {count} archivos y has superado el límite de {limit}. No se ha abierto ningún archivo.',
             }),
             openNotFound: 'No se pudo abrir «{name}». Puede que el archivo se haya movido o eliminado.',
+            openDriveUnresponsive: 'No se pudo abrir «{name}» porque la unidad no respondió. Comprueba la conexión e inténtalo de nuevo.',
             passwordPromptTitle: 'Se requiere una contraseña',
             passwordPromptDescription: 'Introduce la contraseña de «{name}» para abrir este PDF.',
             passwordPromptLabel: 'Contraseña',
