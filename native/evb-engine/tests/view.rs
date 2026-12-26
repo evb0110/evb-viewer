@@ -485,15 +485,58 @@ fn the_prepared_page_key_boundary_and_interned_appearances() {
     assert_eq!(replies[9].payload, replies[1].payload);
 }
 
-/// Session input that stays open for a while after its last request.
-struct Pause<'a>(&'a [u8]);
+/// Output sink that runs on `serve`'s thread and reports after the initial
+/// replies (and each idle-eviction probe) whether the oversized picture has
+/// been released from that thread's `PREPARED_PAGES` cache.
+struct EvictionProbeSink {
+    flushes: usize,
+    initial_replies: usize,
+    picture_bytes: usize,
+    evicted_tx: std::sync::mpsc::Sender<bool>,
+}
 
-impl std::io::Read for Pause<'_> {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        if self.0.is_empty() {
-            std::thread::sleep(std::time::Duration::from_secs(1));
+impl std::io::Write for EvictionProbeSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flushes += 1;
+        if self.flushes >= self.initial_replies {
+            let evicted = evb_pdf_page_ops::prepared_tile_page_bytes() < self.picture_bytes;
+            let _ = self.evicted_tx.send(evicted);
         }
-        self.0.read(buffer)
+        Ok(())
+    }
+}
+
+/// Session input that stays open after all initial requests flush until
+/// `serve`'s idle picture eviction releases the oversized decoded picture.
+struct GatedInput<'a> {
+    bytes: &'a [u8],
+    evicted_rx: std::sync::mpsc::Receiver<bool>,
+    deadline: Option<std::time::Instant>,
+}
+
+impl std::io::Read for GatedInput<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if !self.bytes.is_empty() {
+            return self.bytes.read(buffer);
+        }
+        let evicted = self
+            .evicted_rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("view replies must flush before checking idle eviction");
+        let deadline = *self
+            .deadline
+            .get_or_insert_with(|| std::time::Instant::now() + std::time::Duration::from_secs(30));
+        if evicted || std::time::Instant::now() >= deadline {
+            return Ok(0);
+        }
+        // chance-ok: wait past PICTURE_HOLD (250 ms) idle timeout before sending a harmless probe line
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        let mut probe = &b"{}\n"[..];
+        probe.read(buffer)
     }
 }
 
@@ -516,7 +559,21 @@ fn an_oversized_picture_stays_decoded_for_a_run_of_tiles_only() {
     view(&[open(&pdf, "r"), tile(1, 1), tile(2, 2)]);
     assert!((picture..2 * picture).contains(&bytes()));
     let input = first.join("\n") + "\n";
-    serve(std::io::BufReader::new(Pause(input.as_bytes())), Vec::new()).unwrap();
+    let (evicted_tx, evicted_rx) = std::sync::mpsc::channel();
+    serve(
+        std::io::BufReader::new(GatedInput {
+            bytes: input.as_bytes(),
+            evicted_rx,
+            deadline: None,
+        }),
+        EvictionProbeSink {
+            flushes: 0,
+            initial_replies: first.len(),
+            picture_bytes: picture,
+            evicted_tx,
+        },
+    )
+    .unwrap();
     assert!((1..picture).contains(&bytes()), "the page itself stays");
 }
 
