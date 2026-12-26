@@ -775,15 +775,12 @@ pub fn run(
     let crash_reports = profile.as_deref().and_then(crate::crash_report::start);
     crate::ledger::resources::set_start_mode(settings.active.performance_mode);
     let failure = |error| startup::Failure(error, settings.active.strings.clone());
-    let recent = crate::workspace::recent::Recent::load(
-        profile.as_deref(),
-        owner
-            .as_ref()
-            .is_some_and(|owner| owner.installed_profile().is_some()),
-    )
-    .map_err(failure)?;
+    let is_installed = installed_profile.is_some();
+    // Before anything else that can end the start: it keeps unsaved work from an older version.
     let chosen = chosen.transpose().map_err(failure)?;
     let store = crate::store::Store::for_session(owner, chosen).map_err(failure)?;
+    let recent = crate::workspace::recent::Recent::load(profile.as_deref(), is_installed)
+        .map_err(failure)?;
     let store_root = store.as_ref().map(|store| store.root().to_owned());
     let updates = match update::start(profile.clone(), &settings) {
         Some(evb_desktop::updates::Launch::YieldToInstaller) => {

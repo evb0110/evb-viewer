@@ -389,10 +389,12 @@ mod tests {
         fs::write(&source, b"source-bytes").unwrap();
         fs::write(&candidate, b"optimized-bytes").unwrap();
 
-        testing::on("move-hard-link", || {
-            let cross_device = if cfg!(windows) { 17 } else { 18 };
-            Err(io::Error::from_raw_os_error(cross_device))
-        });
+        for step in ["move-write-through", "move-hard-link"] {
+            testing::on(step, || {
+                let cross_device = if cfg!(windows) { 17 } else { 18 };
+                Err(io::Error::from_raw_os_error(cross_device))
+            });
+        }
         testing::on("move-exclusive-rename", || {
             let unsupported = if cfg!(windows) { 50 } else { 22 };
             Err(io::Error::from_raw_os_error(unsupported))

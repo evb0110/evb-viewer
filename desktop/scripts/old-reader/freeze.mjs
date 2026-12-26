@@ -19,6 +19,14 @@ const [ref, name = 'app'] = process.argv.slice(2);
 if (!ref || !['app', 'older', 'notices'].includes(name)) {
     throw new Error('usage: freeze.mjs RELEASE_TAG [app|older|notices]');
 }
+// What `start.mjs` needs beside the store to read a whole profile.
+const PROFILE_READERS = `
+    export { initializeAppTempNamespace } from '@electron/utils/appTempDir';
+    export * as keptOriginals from '@electron/file-access/keptOriginalNotices';
+    export { getAssistantInstanceConfigs } from '@electron/features/agent/assistantInstances';
+    export { ensureSecurePersistentLocalMcpToken } from '@electron/features/agent/localMcpTokenStore';
+    export { createScanCleanupSettingsStore } from '@electron/features/scan-cleanup/createScanCleanupSettingsStore';
+`;
 const NOTICES = `export { findKeptOriginal, forgetKeptOriginal, rememberKeptOriginal } from '@electron/file-access/keptOriginalNotices';`;
 const APP = `
     export * as store from '@electron/file-access/documentStore';
@@ -49,7 +57,7 @@ try {
     execFileSync('tar', ['-x', '-C', source], { input: archive });
     await build({
         stdin: {
-            contents: name === 'notices' ? NOTICES : APP,
+            contents: { notices: NOTICES, older: APP, app: APP + PROFILE_READERS }[name],
             loader: 'ts',
             resolveDir: source,
         },

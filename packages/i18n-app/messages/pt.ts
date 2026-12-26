@@ -1564,12 +1564,12 @@ export default {
         taskManager: 'Gestor de tarefas',
         showLog: 'Mostrar registo',
         saveLog: 'Guardar registo…',
-        logFileName: 'Registo do EVB Viewer Next',
+        logFileName: 'Registo do {app}',
         guide: 'Guia do EVB Viewer',
         reportProblem: 'Comunicar um problema…',
         troubleshooting: 'Resolução de problemas',
         services: 'Serviços',
-        hideApp: 'Ocultar EVB Viewer Next',
+        hideApp: 'Ocultar {app}',
         hideOthers: 'Ocultar outras',
         showAll: 'Mostrar tudo',
         zoomWindow: 'Zoom',
@@ -1597,11 +1597,11 @@ export default {
         defaultViewer: {
             title: 'Visualizador predefinido',
             message: 'Deseja definir o EVB Viewer como aplicação padrão para ficheiros PDF e DjVu?',
-            messageNext: 'Deseja definir o EVB Viewer Next como aplicação predefinida para ficheiros PDF e DjVu?',
+            messageNext: 'Deseja definir o {app} como aplicação predefinida para ficheiros PDF e DjVu?',
             setDefault: 'Predefinir',
             notNow: 'Agora não',
             dontAskAgain: 'Não perguntar novamente',
-            setFailed: 'Não foi possível definir o EVB Viewer Next como aplicação predefinida.',
+            setFailed: 'Não foi possível definir o {app} como aplicação predefinida.',
             instructionsTitle: 'Como definir como padrão',
             instructionsMac:
                 '1. Clique com o botão direito num ficheiro PDF no Finder\n2. Selecione «Obter informações»\n3. Em «Abrir com», selecione EVB Viewer\n4. Clique em «Alterar tudo»\n\nRepita para ficheiros .djvu se necessário.',
@@ -2303,8 +2303,8 @@ export default {
         language: 'Idioma',
         systemTitleBar: 'Usar a barra de título do sistema nas novas janelas',
         defaultViewer: 'Aplicação predefinida',
-        defaultViewerDescription: 'Abrir ficheiros PDF e DjVu no EVB Viewer Next por predefinição.',
-        defaultViewerAlreadyDefault: 'O EVB Viewer Next é a sua aplicação predefinida para PDF e DjVu.',
+        defaultViewerDescription: 'Abrir ficheiros PDF e DjVu no {app} por predefinição.',
+        defaultViewerAlreadyDefault: 'O {app} é a sua aplicação predefinida para PDF e DjVu.',
         uiScale: 'Tamanho da interface',
         uiScaleDescription: 'Auto adapta-se em ecrãs Windows com escala acima de 100%. Escolha uma predefinição para substituir.',
         uiScaleAuto: 'Auto',
@@ -2644,6 +2644,7 @@ export default {
             applyingOperation: 'Uma operação ainda está a aplicar alterações. Tente guardar novamente dentro de instantes.',
             signedOriginal: 'Esse ficheiro é um original assinado. Escolha outro nome.',
             incompleteOriginal: 'Esse ficheiro está danificado e pode ainda conter páginas que faltam aqui. Escolha outro nome.',
+            nameTaken: 'Já existe um ficheiro com esse nome. Escolha outro nome.',
             reservedTarget: 'Não é possível guardar o ficheiro nesse local. Escolha outra pasta.',
             chooseName: 'Escolha um novo nome de ficheiro para guardar uma cópia.',
             noPendingEdits: 'Não há alterações pendentes para guardar.',
@@ -2677,6 +2678,10 @@ export default {
             fileBusy:
                 'O ficheiro está em uso por outro programa, por isso não foi possível escrevê-lo. Feche esse programa e tente novamente, ou escolha «Guardar como» para guardar as alterações noutro local.',
             diskFull: 'O disco está cheio. Liberte espaço ou use «Guardar como» noutro disco.',
+            appDiskFull:
+                'O disco com os dados da aplicação está cheio, por isso não é possível guardar nem proteger as suas alterações. Mantenha o documento aberto, liberte espaço no disco onde está esta pasta e tente novamente: {path}',
+            temporaryDiskFull:
+                'O disco com os ficheiros temporários da aplicação está cheio, por isso não foi possível concluir a gravação. O seu ficheiro não foi alterado e as suas alterações continuam abertas. Liberte espaço no disco onde está esta pasta e guarde novamente: {path}',
             writeFailed:
                 'Não foi possível escrever o ficheiro. Verifique as permissões de escrita e o espaço livre, ou guarde-o noutro local.',
             tooLarge: 'Este PDF é demasiado grande para o EVB Viewer o escrever.',
@@ -2837,6 +2842,11 @@ export default {
             convert: 'Falha na conversão',
         },
         workspace: {
+            openTabsTitle: 'Não foi possível registar os separadores abertos',
+            openTabsDiskFull:
+                'Os seus documentos e as respetivas alterações estão seguros. A aplicação não conseguiu registar os separadores abertos ou as suas definições mais recentes, porque o disco com os dados da aplicação está cheio. Liberte espaço no disco onde está esta pasta e volte a sair. Se sair agora, os separadores podem não reabrir da próxima vez: {path}',
+            openTabsNotWritten:
+                'Os seus documentos e as respetivas alterações estão seguros. A aplicação não conseguiu registar os separadores abertos ou as suas definições mais recentes. Tente sair novamente. Se sair agora, os separadores podem não reabrir da próxima vez.',
             recoveryNoteTooLong: 'A nota aberta é demasiado longa para ser recuperada.',
             recoveryProtectionHint:
                 'Guarde {fileName} para proteger as últimas alterações. Não foi possível criar uma cópia de recuperação.',
@@ -2855,6 +2865,8 @@ export default {
             sessionRestoreDescription: 'Não foi possível reabrir os separadores da última sessão. Os dados de recuperação foram mantidos.',
             hearNoMore: 'Não voltar a avisar',
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os seus ficheiros foram mantidos em {path}.',
+            documentExposed:
+                'Não foi possível recuperar um documento de uma sessão anterior. Os seus ficheiros estão em {path}. Não inicie uma versão anterior do EVB Viewer até que estes ficheiros sejam movidos para outra pasta, porque ela os eliminaria.',
             changesLeftOut:
                 'Não foi possível ler algumas alterações não guardadas. As restantes estão abertas e foi mantida uma cópia completa em {path}.',
             windowLeftOut: 'Não foi possível reabrir os separadores de uma janela anterior. Os respetivos dados foram mantidos em {path}.',

@@ -5226,6 +5226,106 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
     assert!(lost.is_empty(), "{lost:#?}");
 }
 
+/// A note grows past what a draft can hold, and the Save goes on without it. Cut right after its revision, or
+/// not, it leaves the earlier text on the disk, and the reader is told where.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_save_keeps_the_earlier_text_of_a_note_too_long_for_a_draft() {
+    use crate::store::{
+        directory::DocumentDirectory,
+        drill::{Forced, testing},
+        installed::left_out,
+    };
+    /// Where the disk has the earlier text.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Earlier {
+        Drafts,
+        FailedSave,
+        Nowhere,
+    }
+    const EARLIER: &str = "The earlier text";
+    let mut lost = Vec::new();
+    for earlier in [Earlier::Drafts, Earlier::FailedSave, Earlier::Nowhere] {
+        for is_cut in [true, false] {
+            let case = format!("outgrown-{earlier:?}-{is_cut}");
+            let mut check = check_pdf(&case, |path| numbered(path, 2));
+            let pages = boxes(&check);
+            check.edits.highlight(0, pages[0], &[INK_QUAD]).unwrap();
+            let note = super::NoteDraft::sticky(1, pages[1], [80., 600.], "#ffd400").unwrap();
+            let mut notes = super::NoteDrafts::from([("tab".to_owned(), note)]);
+            let mut type_text = |text: &str| {
+                notes.get_mut("tab").unwrap().text = text.to_owned();
+                notes.clone()
+            };
+            let permit = Arc::new(());
+            let store = |edits: &PilotEdit, notes: &super::NoteDrafts| {
+                let permit = Arc::downgrade(&permit);
+                let edits = edits.clone();
+                edits.store_drafts(&check.revision, notes, &permit).unwrap();
+            };
+            let begin = |edits: &mut PilotEdit, notes: &super::NoteDrafts| {
+                let ticket = edits
+                    .begin_save(None, &check.revision, pages.clone(), false)
+                    .unwrap();
+                carry_notes(&ticket.during(), edits, notes);
+                ticket
+            };
+            let folder = check.edits.document.store.clone().unwrap();
+            let is_told = || !left_out::untold(folder.root()).is_empty();
+            let first = match earlier {
+                Earlier::Drafts => type_text(EARLIER),
+                Earlier::FailedSave => type_text("Older still"),
+                Earlier::Nowhere => super::NoteDrafts::new(),
+            };
+            store(&check.edits, &first);
+            if earlier == Earlier::FailedSave {
+                let ticket = begin(&mut check.edits, &type_text(EARLIER));
+                testing::on("commit", || Err(std::io::Error::other(Forced)));
+                let done = ticket.run();
+                testing::clear();
+                check.edits.finish_save(done).unwrap_err();
+            }
+            let long = type_text(&"x".repeat(1_000_001));
+            let ticket = begin(&mut check.edits, &long);
+            if is_cut {
+                testing::on("s2a-committed", || {
+                    std::panic::resume_unwind(Box::new(Forced))
+                });
+            }
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
+            testing::clear();
+            assert_eq!(done.is_err(), is_cut, "{case}");
+            let named = done.ok().and_then(|mut done| {
+                let named = done.left_out.take();
+                check.edits.finish_save(done).unwrap();
+                named
+            });
+
+            let directory = {
+                let slot = check.edits.document.directory.lock();
+                let slot = slot.unwrap_or_else(std::sync::PoisonError::into_inner);
+                slot.as_ref().unwrap().id().to_owned()
+            };
+            drop(check);
+            DocumentDirectory::open(&folder, &directory).unwrap();
+            let kept: Vec<_> = fs::read_dir(folder.root().join("left-out"))
+                .into_iter()
+                .flatten()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| fs::read_to_string(path).unwrap().contains(EARLIER))
+                .collect();
+            let wanted = usize::from(earlier != Earlier::Nowhere);
+            if kept.len() != wanted || is_told() != (wanted == 1) {
+                lost.push(format!("{case}: {kept:?}, told: {}", is_told()));
+            }
+            if !is_cut && named.as_ref() != kept.first() {
+                lost.push(format!("{case}: the Save names {named:?}"));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
 /// The file's own annotations cannot be read, as one page lists more than the reader takes. What the reader
 /// adds is saved all the same, after every byte the file had.
 #[test]

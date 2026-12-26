@@ -1562,12 +1562,12 @@ export default {
         taskManager: 'Taakbeheer',
         showLog: 'Logboek tonen',
         saveLog: 'Logboek opslaan…',
-        logFileName: 'EVB Viewer Next-logboek',
+        logFileName: '{app}-logboek',
         guide: 'Handleiding voor EVB Viewer',
         reportProblem: 'Probleem melden…',
         troubleshooting: 'Probleemoplossing',
         services: 'Voorzieningen',
-        hideApp: 'Verberg EVB Viewer Next',
+        hideApp: 'Verberg {app}',
         hideOthers: 'Verberg andere',
         showAll: 'Toon alles',
         zoomWindow: 'Zoom',
@@ -1595,11 +1595,11 @@ export default {
         defaultViewer: {
             title: 'Standaardviewer',
             message: 'Wilt u EVB Viewer instellen als standaardtoepassing voor PDF- en DjVu-bestanden?',
-            messageNext: 'Wilt u EVB Viewer Next instellen als standaardtoepassing voor PDF- en DjVu-bestanden?',
+            messageNext: 'Wilt u {app} instellen als standaardtoepassing voor PDF- en DjVu-bestanden?',
             setDefault: 'Als standaard instellen',
             notNow: 'Niet nu',
             dontAskAgain: 'Niet meer vragen',
-            setFailed: 'Kan EVB Viewer Next niet instellen als standaardapp.',
+            setFailed: 'Kan {app} niet instellen als standaardapp.',
             instructionsTitle: 'Hoe in te stellen als standaard',
             instructionsMac:
                 '1. Klik met de rechtermuisknop op een PDF-bestand in Finder\n2. Selecteer ‘Toon info’\n3. Onder ‘Open met’ selecteer EVB Viewer\n4. Klik op ‘Wijzig alles’\n\nHerhaal indien nodig voor .djvu-bestanden.',
@@ -2295,8 +2295,8 @@ export default {
         language: 'Taal',
         systemTitleBar: 'Systeemtitelbalk gebruiken voor nieuwe vensters',
         defaultViewer: 'Standaardapp',
-        defaultViewerDescription: 'Open PDF- en DjVu-bestanden standaard in EVB Viewer Next.',
-        defaultViewerAlreadyDefault: 'EVB Viewer Next is uw standaardapp voor PDF en DjVu.',
+        defaultViewerDescription: 'Open PDF- en DjVu-bestanden standaard in {app}.',
+        defaultViewerAlreadyDefault: '{app} is uw standaardapp voor PDF en DjVu.',
         uiScale: 'Interfacegrootte',
         uiScaleDescription:
             'Auto past zich aan op Windows-beeldschermen die boven 100% zijn geschaald. Kies een vooraf ingesteld profiel om te overschrijven.',
@@ -2638,6 +2638,7 @@ export default {
             applyingOperation: 'Er worden nog wijzigingen toegepast. Probeer over een ogenblik opnieuw op te slaan.',
             signedOriginal: 'Dit bestand is een ondertekend origineel. Kies een andere naam.',
             incompleteOriginal: 'Dit bestand is beschadigd en bevat misschien nog pagina’s die hier ontbreken. Kies een andere naam.',
+            nameTaken: 'Er staat al een bestand met deze naam. Kies een andere naam.',
             reservedTarget: 'Het bestand kan daar niet worden opgeslagen. Kies een andere map.',
             chooseName: 'Kies een nieuwe bestandsnaam om een kopie op te slaan.',
             noPendingEdits: 'Er zijn geen wijzigingen die nog moeten worden opgeslagen.',
@@ -2672,6 +2673,10 @@ export default {
             fileBusy:
                 'Het bestand wordt gebruikt door een ander programma, daarom kon het niet worden geschreven. Sluit dat programma en probeer het opnieuw, of kies ‘Opslaan als’ om uw wijzigingen elders op te slaan.',
             diskFull: 'De schijf is vol. Maak ruimte vrij of gebruik ‘Opslaan als’ op een andere schijf.',
+            appDiskFull:
+                'De schijf met de eigen gegevens van de app is vol. De app kan uw wijzigingen daarom niet opslaan of beschermen. Houd het document open, maak ruimte vrij op de schijf met deze map en probeer het opnieuw: {path}',
+            temporaryDiskFull:
+                'De schijf met de tijdelijke bestanden van de app is vol, dus het opslaan kon niet worden voltooid. Uw bestand is ongewijzigd en uw wijzigingen staan nog open. Maak ruimte vrij op de schijf met deze map en sla opnieuw op: {path}',
             writeFailed:
                 'Het bestand kon niet worden geschreven. Controleer de schrijfrechten en vrije schijfruimte, of sla het elders op.',
             tooLarge: 'Deze PDF is te groot om door EVB Viewer te worden weggeschreven.',
@@ -2834,6 +2839,11 @@ export default {
             convert: 'Conversie mislukt',
         },
         workspace: {
+            openTabsTitle: 'De geopende tabbladen konden niet worden vastgelegd',
+            openTabsDiskFull:
+                'Uw documenten en de wijzigingen daarin zijn veilig. De app kon de geopende tabbladen of uw laatste instellingen niet vastleggen, omdat de schijf met de eigen gegevens van de app vol is. Maak ruimte vrij op de schijf met deze map en sluit de app opnieuw af. Als u nu afsluit, worden uw tabbladen de volgende keer misschien niet geopend: {path}',
+            openTabsNotWritten:
+                'Uw documenten en de wijzigingen daarin zijn veilig. De app kon de geopende tabbladen of uw laatste instellingen niet vastleggen. Probeer opnieuw af te sluiten. Als u nu afsluit, worden uw tabbladen de volgende keer misschien niet geopend.',
             recoveryNoteTooLong: 'De open notitie is te lang om te herstellen.',
             recoveryProtectionHint: 'Sla {fileName} op om de laatste wijzigingen te beschermen. Er kon geen herstelkopie worden gemaakt.',
             revealInFolderFailed: 'Het bestand kon niet in de bijbehorende map worden getoond.',
@@ -2852,6 +2862,8 @@ export default {
                 'De tabbladen van uw vorige sessie konden niet opnieuw worden geopend. De herstelgegevens zijn bewaard.',
             hearNoMore: 'Niet meer melden',
             documentLeftOut: 'Eén document uit een eerdere sessie kon niet worden overgenomen. De bestanden staan nog in {path}.',
+            documentExposed:
+                'Eén document uit een eerdere sessie kon niet worden overgenomen. De bestanden staan in {path}. Start geen oudere versie van EVB Viewer totdat deze bestanden naar een andere map zijn verplaatst, want die zou ze verwijderen.',
             changesLeftOut:
                 'Sommige niet-opgeslagen wijzigingen konden niet worden gelezen. De andere zijn geopend en een volledige kopie is bewaard in {path}.',
             windowLeftOut: 'De tabbladen van een eerder venster konden niet opnieuw worden geopend. De gegevens zijn bewaard in {path}.',

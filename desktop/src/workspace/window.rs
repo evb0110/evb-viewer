@@ -1909,7 +1909,7 @@ impl WorkspaceWindow {
         let strings = &cx.global::<Settings>().active.strings;
         let notice = WindowNotice {
             id: self.next_notice_id,
-            text: left_out::notice(strings, "errors.workspace.documentLeftOut", &folder),
+            text: left_out::unproved_notice(strings, &folder),
             detail: None,
             persistent: true,
             kept_original: None,

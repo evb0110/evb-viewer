@@ -1546,12 +1546,12 @@ export default {
         taskManager: 'Task Manager',
         showLog: 'Show Log',
         saveLog: 'Save Log…',
-        logFileName: 'EVB Viewer Next log',
+        logFileName: '{app} log',
         guide: 'EVB Viewer Guide',
         reportProblem: 'Report a Problem…',
         troubleshooting: 'Troubleshooting',
         services: 'Services',
-        hideApp: 'Hide EVB Viewer Next',
+        hideApp: 'Hide {app}',
         hideOthers: 'Hide Others',
         showAll: 'Show All',
         zoomWindow: 'Zoom',
@@ -1579,11 +1579,11 @@ export default {
         defaultViewer: {
             title: 'Default Viewer',
             message: 'Would you like to set EVB Viewer as the default application for PDF and DjVu files?',
-            messageNext: 'Would you like to set EVB Viewer Next as the default application for PDF and DjVu files?',
+            messageNext: 'Would you like to set {app} as the default application for PDF and DjVu files?',
             setDefault: 'Set as Default',
             notNow: 'Not Now',
             dontAskAgain: "Don't Ask Again",
-            setFailed: 'Could not set EVB Viewer Next as the default app.',
+            setFailed: 'Could not set {app} as the default app.',
             instructionsTitle: 'How to Set as Default',
             instructionsMac:
                 '1. Right-click any PDF file in Finder\n2. Select "Get Info"\n3. Under "Open with", select EVB Viewer\n4. Click "Change All"\n\nRepeat for .djvu files if needed.',
@@ -2267,8 +2267,8 @@ export default {
         language: 'Language',
         systemTitleBar: 'Use the system title bar for new windows',
         defaultViewer: 'Default App',
-        defaultViewerDescription: 'Open PDF and DjVu files in EVB Viewer Next by default.',
-        defaultViewerAlreadyDefault: 'EVB Viewer Next is your default app for PDF and DjVu.',
+        defaultViewerDescription: 'Open PDF and DjVu files in {app} by default.',
+        defaultViewerAlreadyDefault: '{app} is your default app for PDF and DjVu.',
         uiScale: 'Interface Size',
         uiScaleDescription: 'Auto adjusts on Windows displays scaled above 100%. Pick a preset to override.',
         uiScaleAuto: 'Auto',
@@ -2598,6 +2598,7 @@ export default {
             applyingOperation: 'An operation is still applying changes. Save again in a moment.',
             signedOriginal: 'That file is a signed original. Choose another name.',
             incompleteOriginal: 'That file is damaged and may still hold pages that are missing here. Choose another name.',
+            nameTaken: 'A file with this name is already there. Choose another name.',
             reservedTarget: 'The file cannot be saved there. Choose another folder.',
             chooseName: 'Choose a new file name to save a copy.',
             noPendingEdits: 'There are no pending edits to save.',
@@ -2626,6 +2627,10 @@ export default {
             fileBusy:
                 'The file is in use by another program, so it could not be written. Close that program and try again, or choose Save As to save your changes elsewhere.',
             diskFull: 'The disk is full. Free up space or use Save As on another disk.',
+            appDiskFull:
+                'The disk with the app’s own data is full, so the app cannot save or protect your edits. Keep the document open, free up space on the disk with this folder, then try again: {path}',
+            temporaryDiskFull:
+                'The disk with the app’s temporary files is full, so this Save could not be finished. Your file is unchanged and your edits are still open. Free up space on the disk with this folder, then save again: {path}',
             writeFailed: 'The file could not be written. Check write permissions and free disk space, or use Save As elsewhere.',
             tooLarge: 'This PDF is too large for EVB Viewer to write.',
             fileChanged: 'The file changed on disk since you opened it. Use Save As to keep both versions.',
@@ -2781,6 +2786,11 @@ export default {
             convert: 'Conversion failed',
         },
         workspace: {
+            openTabsTitle: 'The open tabs could not be recorded',
+            openTabsDiskFull:
+                'Your documents and their edits are safe. The app could not write down which tabs are open or your latest settings, because the disk with its own data is full. Free up space on the disk with this folder and quit again. If you quit now, your tabs may not reopen next time: {path}',
+            openTabsNotWritten:
+                'Your documents and their edits are safe. The app could not write down which tabs are open or your latest settings. Try to quit again. If you quit now, your tabs may not reopen next time.',
             recoveryNoteTooLong: 'The open note is too long to recover.',
             recoveryProtectionHint: 'Save {fileName} to protect its latest edits. A recovery copy could not be made.',
             revealInFolderFailed: 'Could not show the file in its folder.',
@@ -2797,6 +2807,8 @@ export default {
             sessionRestoreDescription: 'The tabs from your last session could not be reopened. Their recovery data was kept.',
             hearNoMore: 'Do not tell me again',
             documentLeftOut: 'One document from an earlier session could not be brought over. Its files are kept in {path}.',
+            documentExposed:
+                'One document from an earlier session could not be brought over. Its files are in {path}. Do not start an older version of EVB Viewer until these files are moved to another folder, because it would delete them.',
             changesLeftOut: 'Some unsaved changes could not be read. The others are open, and a full copy is kept in {path}.',
             windowLeftOut: 'The tabs of one earlier window could not be reopened. Their record is kept in {path}.',
             storeLeftOut: 'Some work from an earlier session is in another folder. The app did not open it. It is kept in {path}.',

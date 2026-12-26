@@ -94,6 +94,12 @@ fn check_target(path: &Path, store: &Path) -> io::Result<()> {
     }
 }
 
+/// Whether an export would overwrite `input` by replacing the file at `path`. In doubt it would.
+fn is_source(input: &Path, path: &Path) -> bool {
+    let read = fs::canonicalize(input).unwrap_or_else(|_| input.to_owned());
+    fsio::leads_to_one_file(input, path) || fsio::is_proved_same_file(&read, path).unwrap_or(true)
+}
+
 impl Destination {
     pub(super) fn existed(&self) -> bool {
         self.before.is_some()
@@ -104,12 +110,16 @@ impl Destination {
     pub(super) fn select(path: &Path, inputs: &[&Path], store: &Path) -> io::Result<Self> {
         let path = fsio::resolve_destination(path)?;
         check_target(&path, store)?;
-        if inputs.iter().any(|input| {
-            lease::lookup_key(input) == lease::lookup_key(&path) || fsio::same_file(input, &path)
-        }) {
+        // A file that appears after this look is not approved, so nobody checks it.
+        let before = witness::choice(&path)?;
+        drill::point("export-chosen")?;
+        let would_replace = |input: &&Path| {
+            lease::lookup_key(input) == lease::lookup_key(&path)
+                || (before.is_some() && is_source(input, &path))
+        };
+        if inputs.iter().any(would_replace) {
             return Err(fsio::invalid("The output cannot replace its source"));
         }
-        let before = witness::choice(&path)?;
         Ok(Self { path, before })
     }
 
@@ -515,6 +525,8 @@ impl Entry {
         for path in [&self.temp, &self.target, &self.backup] {
             fsio::assert_no_symlink(path)?;
         }
+        // A file with the same bytes at the target is then another program's.
+        let mut never_left = false;
         // A crash during exchange can leave the displaced original at the staging name.
         if let Some(stat) = witness::path_stat(&self.temp)? {
             let is_staged = if self.staged.is_some() {
@@ -522,7 +534,8 @@ impl Entry {
             } else {
                 self.owns(&stat)
             };
-            if is_staged || fsio::same_file(&self.temp, &self.backup) {
+            never_left = is_staged && stat.nlink == 1;
+            if is_staged || fsio::is_proved_same_file(&self.temp, &self.backup)? {
                 fs::remove_file(&self.temp)?;
             } else if self.staged.is_none() {
                 // Nothing was replaced yet. The file is not proven to be the export's, so it stays.
@@ -541,7 +554,7 @@ impl Entry {
         if self.staged.is_none() {
             return Ok(false);
         }
-        let installed = self.is_export_after(looks, &self.target)?;
+        let installed = !never_left && self.is_export_after(looks, &self.target)?;
         // Without the replaced file there is nothing to go back to: the export stays. So does one whose bytes
         // nothing proves, and the replaced file comes back beside it.
         let can_undo =
@@ -570,7 +583,7 @@ impl Entry {
 }
 
 fn restore(path: &Path, target: &Path, exported: bool, kept: &mut Vec<Kept>) -> io::Result<()> {
-    if fsio::same_file(path, target) {
+    if fsio::is_proved_same_file(path, target).unwrap_or(false) {
         fs::remove_file(path)?;
     } else if let Err(error) = fsio::move_to_missing(path, target, false) {
         if error.kind() != io::ErrorKind::AlreadyExists {

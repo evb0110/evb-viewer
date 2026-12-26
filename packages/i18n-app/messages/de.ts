@@ -1570,12 +1570,12 @@ export default {
         taskManager: 'Task-Manager',
         showLog: 'Protokoll anzeigen',
         saveLog: 'Protokoll speichern…',
-        logFileName: 'EVB Viewer Next Protokoll',
+        logFileName: '{app} Protokoll',
         guide: 'EVB Viewer-Handbuch',
         reportProblem: 'Problem melden…',
         troubleshooting: 'Fehlerbehebung',
         services: 'Dienste',
-        hideApp: 'EVB Viewer Next ausblenden',
+        hideApp: '{app} ausblenden',
         hideOthers: 'Andere ausblenden',
         showAll: 'Alle einblenden',
         zoomWindow: 'Zoomen',
@@ -1603,11 +1603,11 @@ export default {
         defaultViewer: {
             title: 'Standard-Viewer',
             message: 'Möchten Sie EVB Viewer als Standardanwendung für PDF- und DjVu-Dateien festlegen?',
-            messageNext: 'Möchten Sie EVB Viewer Next als Standardanwendung für PDF- und DjVu-Dateien festlegen?',
+            messageNext: 'Möchten Sie {app} als Standardanwendung für PDF- und DjVu-Dateien festlegen?',
             setDefault: 'Als Standard festlegen',
             notNow: 'Nicht jetzt',
             dontAskAgain: 'Nicht mehr fragen',
-            setFailed: 'EVB Viewer Next konnte nicht als Standardanwendung festgelegt werden.',
+            setFailed: '{app} konnte nicht als Standardanwendung festgelegt werden.',
             instructionsTitle: 'Als Standard festlegen',
             instructionsMac:
                 '1. Rechtsklick auf eine PDF-Datei im Finder\n2. Wählen Sie „Informationen“\n3. Unter „Öffnen mit“ wählen Sie EVB Viewer\n4. Klicken Sie auf „Alle ändern“\n\nWiederholen Sie dies bei Bedarf für .djvu-Dateien.',
@@ -2310,8 +2310,8 @@ export default {
         language: 'Sprache',
         systemTitleBar: 'Systemtitelleiste für neue Fenster verwenden',
         defaultViewer: 'Standardanwendung',
-        defaultViewerDescription: 'PDF- und DjVu-Dateien standardmäßig in EVB Viewer Next öffnen.',
-        defaultViewerAlreadyDefault: 'EVB Viewer Next ist Ihre Standardanwendung für PDF und DjVu.',
+        defaultViewerDescription: 'PDF- und DjVu-Dateien standardmäßig in {app} öffnen.',
+        defaultViewerAlreadyDefault: '{app} ist Ihre Standardanwendung für PDF und DjVu.',
         uiScale: 'Oberflächengröße',
         uiScaleDescription:
             'Auto passt sich auf Windows-Displays mit Skalierung über 100 % an. Wählen Sie eine Voreinstellung zum Überschreiben.',
@@ -2662,6 +2662,7 @@ export default {
             signedOriginal: 'Diese Datei ist ein signiertes Original. Wählen Sie einen anderen Dateinamen.',
             incompleteOriginal:
                 'Diese Datei ist beschädigt und enthält möglicherweise noch Seiten, die hier fehlen. Wählen Sie einen anderen Dateinamen.',
+            nameTaken: 'Eine Datei mit diesem Namen ist dort schon vorhanden. Wählen Sie einen anderen Dateinamen.',
             reservedTarget: 'Die Datei kann dort nicht gespeichert werden. Wählen Sie einen anderen Ordner.',
             chooseName: 'Wählen Sie einen neuen Dateinamen, um eine Kopie zu speichern.',
             noPendingEdits: 'Es gibt keine ausstehenden Änderungen zu speichern.',
@@ -2698,6 +2699,10 @@ export default {
                 'Die Datei wird gerade von einem anderen Programm verwendet, daher konnte sie nicht geschrieben werden. Schließen Sie das Programm und versuchen Sie es erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen an einem anderen Ort zu speichern.',
             diskFull:
                 'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
+            appDiskFull:
+                'Der Datenträger mit den eigenen Daten der App ist voll. Die App kann Ihre Änderungen daher weder speichern noch schützen. Lassen Sie das Dokument geöffnet, geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und versuchen Sie es erneut: {path}',
+            temporaryDiskFull:
+                'Der Datenträger mit den temporären Dateien der App ist voll, daher konnte das Speichern nicht abgeschlossen werden. Ihre Datei ist unverändert und Ihre Änderungen sind weiterhin geöffnet. Geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und speichern Sie erneut: {path}',
             writeFailed:
                 'Die Datei konnte nicht geschrieben werden. Prüfen Sie Schreibberechtigungen und freien Speicherplatz oder speichern Sie die Datei an einem anderen Ort.',
             tooLarge: 'Dieses PDF ist zu groß, als dass EVB Viewer es schreiben könnte.',
@@ -2870,6 +2875,11 @@ export default {
             convert: 'Konvertierung fehlgeschlagen',
         },
         workspace: {
+            openTabsTitle: 'Die geöffneten Tabs konnten nicht festgehalten werden',
+            openTabsDiskFull:
+                'Ihre Dokumente und deren Änderungen sind sicher. Die App konnte die geöffneten Tabs oder Ihre letzten Einstellungen nicht festhalten, weil der Datenträger mit ihren eigenen Daten voll ist. Geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und beenden Sie die App erneut. Wenn Sie jetzt beenden, werden Ihre Tabs beim nächsten Start möglicherweise nicht wieder geöffnet: {path}',
+            openTabsNotWritten:
+                'Ihre Dokumente und deren Änderungen sind sicher. Die App konnte die geöffneten Tabs oder Ihre letzten Einstellungen nicht festhalten. Versuchen Sie erneut, die App zu beenden. Wenn Sie jetzt beenden, werden Ihre Tabs beim nächsten Start möglicherweise nicht wieder geöffnet.',
             recoveryNoteTooLong: 'Die offene Notiz ist zu lang für die Wiederherstellung.',
             recoveryProtectionHint:
                 'Speichern Sie {fileName}, um die letzten Änderungen zu sichern. Eine Wiederherstellungskopie konnte nicht angelegt werden.',
@@ -2890,6 +2900,8 @@ export default {
             hearNoMore: 'Nicht mehr darauf hinweisen',
             documentLeftOut:
                 'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen weiterhin in {path}.',
+            documentExposed:
+                'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen in {path}. Starten Sie keine ältere Version von EVB Viewer, bis diese Dateien in einen anderen Ordner verschoben sind, denn sie würde sie löschen.',
             changesLeftOut:
                 'Einige nicht gespeicherte Änderungen konnten nicht gelesen werden. Die übrigen sind geöffnet, eine vollständige Kopie liegt in {path}.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',

@@ -34,7 +34,7 @@ use crate::{
         installed::next,
         kept_notices::KeptOriginal,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
-        meanwhile,
+        meanwhile, signed,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -293,6 +293,7 @@ impl Checkpoints {
 
     pub fn write(&self, window: &str, stored: &Stored) -> io::Result<()> {
         fsio::write_atomic(&self.path(window)?, &stored.encode())
+            .map_err(|error| fsio::name_full_disk(self.store.root(), error))
     }
 
     /// The user closed this window.
@@ -464,11 +465,7 @@ impl Checkpoints {
                     continue;
                 };
                 if let Some(id) = own.filter(|id| !waiting.broken.contains(*id))
-                    && root
-                        .join(DOCUMENTS_DIR)
-                        .join(id)
-                        .join(MANIFEST_NAME)
-                        .exists()
+                    && manifest::is_in(&root.join(DOCUMENTS_DIR).join(id)).unwrap_or(true)
                 {
                     continue;
                 }
@@ -613,12 +610,11 @@ impl Checkpoints {
             {
                 continue;
             }
-            let protected = self
-                .store
-                .root()
-                .join("signed-originals")
-                .join(format!("{id}.json"))
-                .exists();
+            let root = self.store.root();
+            let record = root.join(signed::DIR).join(format!("{id}.json"));
+            let protected = record.exists()
+                && !signed::read(root, &id)
+                    .is_some_and(|record| manifest.has_ended_protection(&record));
             found.push(Recovered {
                 file_name: recovered_name(&manifest, None),
                 requires_save_as: manifest.destination.is_none() || protected || waits,
@@ -1528,6 +1524,10 @@ mod tests {
         assert!(!holds_unsaved_work(&root, "doc-missing"));
         let doc = root.join(DOCUMENTS_DIR).join("doc-u");
         fs::create_dir_all(&doc).unwrap();
+        // `left_out` keeps such a directory, and tells of it. A window that names it just opens its file.
+        fs::write(doc.join(MANIFEST_NAME), b"").unwrap();
+        assert!(!holds_unsaved_work(&root, "doc-u"));
+        assert_eq!(checkpoints.unshown(&BTreeSet::new()), []);
         fs::write(doc.join(MANIFEST_NAME), b"not json").unwrap();
         assert!(holds_unsaved_work(&root, "doc-u"));
         // #1609: a corrupt manifest no checkpoint names is offered, so its loss is reported.
