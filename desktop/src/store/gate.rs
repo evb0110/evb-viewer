@@ -37,9 +37,14 @@ pub(crate) fn is_closed() -> bool {
     GATE.lock().is_closed
 }
 
-/// No change begins from here on. Whether those under way have ended too, within `limit`.
-pub(crate) fn close(limit: Duration) -> bool {
-    GATE.close(limit)
+/// No change begins from here on.
+pub(crate) fn close() {
+    GATE.close();
+}
+
+/// Whether the changes that were under way at `close` have ended, within `limit`.
+pub(crate) fn has_drained(limit: Duration) -> bool {
+    GATE.has_drained(limit)
 }
 
 pub(crate) fn refusal() -> io::Error {
@@ -70,12 +75,14 @@ impl Gate {
         Ok(Write(self))
     }
 
-    fn close(&self, limit: Duration) -> bool {
-        let mut state = self.lock();
-        state.is_closed = true;
+    fn close(&self) {
+        self.lock().is_closed = true;
+    }
+
+    fn has_drained(&self, limit: Duration) -> bool {
         let waited = self
             .ended
-            .wait_timeout_while(state, limit, |state| state.writes > 0);
+            .wait_timeout_while(self.lock(), limit, |state| state.writes > 0);
         waited.unwrap_or_else(PoisonError::into_inner).0.writes == 0
     }
 }
@@ -105,7 +112,8 @@ mod tests {
                 drop(write);
             });
             let limit = Duration::from_millis(if is_slow { 100 } else { 30_000 });
-            assert_eq!(gate.close(limit), !is_slow);
+            gate.close();
+            assert_eq!(gate.has_drained(limit), !is_slow);
             writer.join().unwrap();
             assert!(gate.write().is_err());
         }

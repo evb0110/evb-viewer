@@ -161,8 +161,18 @@ pub fn write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
     replace_with(target, bytes, private_file(&mut OpenOptions::new()))
 }
 
+/// As `write_atomic`, in a folder of the user, which can be on a drive that never answers.
+pub fn write_atomic_on_drive(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    super::reach::still_wanted()?;
+    replace_file(target, bytes, &mut OpenOptions::new())
+}
+
 fn replace_with(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::Result<()> {
     let _write = super::gate::write()?;
+    replace_file(target, bytes, options)
+}
+
+fn replace_file(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::Result<()> {
     let parent = target.parent().ok_or_else(|| invalid("no parent"))?;
     ensure_dir(parent)?;
     let mut name = target.file_name().unwrap_or_default().to_os_string();

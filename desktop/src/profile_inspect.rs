@@ -602,6 +602,7 @@ fn namespace_entry(name: &str, path: &Path, meta: &Metadata) -> Found {
             read_json(path, meta).and_then(|value| namespace_owner(&value, path)),
         ),
         "native-store.lock" if !dir => known("evb", "lock of the running native app"),
+        crate::store::claims::FOLDER if dir => known("evb", "files that a Save can still change"),
         "document-store" if dir => within("document store (documentStore.ts)", Scope::Store),
         "pinned-revisions" if dir => known("evb", "pinned document revisions"),
         ".evb-scan-cleanup-sidecars" if dir => known("evb", "managed native process registry"),

@@ -445,9 +445,6 @@ pub(crate) enum Exchange {
 
 /// Swaps two names in one step.
 pub(crate) fn exchange(temp: &Path, destination: &Path) -> Exchange {
-    if super::reach::still_wanted().is_err() {
-        return Exchange::Refused;
-    }
     let staged = witness::path_fact(temp).ok().flatten();
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     {
@@ -459,6 +456,14 @@ pub(crate) fn exchange(temp: &Path, destination: &Path) -> Exchange {
         ) else {
             return Exchange::Refused;
         };
+        #[cfg(target_vendor = "apple")]
+        if !evb_updater::macos::can_swap(destination) {
+            return Exchange::Refused;
+        }
+        // The looks above can have waited for the drive.
+        if super::reach::still_wanted().is_err() {
+            return Exchange::Refused;
+        }
         let _ = drill::point("s4-swap");
         #[cfg(target_os = "linux")]
         // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.
@@ -471,10 +476,6 @@ pub(crate) fn exchange(temp: &Path, destination: &Path) -> Exchange {
                 libc::RENAME_EXCHANGE,
             )
         };
-        #[cfg(target_vendor = "apple")]
-        if !evb_updater::macos::can_swap(destination) {
-            return Exchange::Refused;
-        }
         #[cfg(target_vendor = "apple")]
         // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.
         let _ = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) };
@@ -696,7 +697,7 @@ fn journaled_replace(
     if let Err(promotion) = promoted {
         match (inspect(&backup), inspect(destination)) {
             (PathState::Missing, PathState::File) => {
-                let _ = fs::remove_file(journal_path(destination));
+                let _ = fsio::remove_on_drive(&journal_path(destination));
             }
             (PathState::Unsafe, _) | (_, PathState::Unsafe) => {}
             _ => {
@@ -720,7 +721,7 @@ fn journaled_replace(
     }
     fsio::sync_parent(destination);
     if fsio::remove_on_drive(&backup).is_ok() {
-        let _ = fs::remove_file(journal_path(destination));
+        let _ = fsio::remove_on_drive(&journal_path(destination));
     }
     Ok(())
 }

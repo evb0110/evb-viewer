@@ -225,14 +225,12 @@ impl Destination {
 }
 
 // Lock in lookup-key order across windows, including case-insensitive volumes.
-fn targets_in_order(targets: &[Destination]) -> io::Result<Vec<lease::DestinationLock>> {
-    targets
+fn targets_in_order(targets: &[Destination]) -> io::Result<lease::DestinationLock> {
+    let targets = targets
         .iter()
         .map(|target| (lease::lookup_key(&target.path), &target.path))
-        .collect::<BTreeMap<_, _>>()
-        .values()
-        .map(|path| lease::lock_destination(path))
-        .collect()
+        .collect::<BTreeMap<_, _>>();
+    lease::lock_destinations(targets.values().map(|path| path.as_path()))
 }
 
 #[derive(Debug, Deserialize, Serialize)]

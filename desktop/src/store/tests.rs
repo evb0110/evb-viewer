@@ -2725,3 +2725,118 @@ fn a_save_that_outlives_the_release_changes_nothing_of_the_next_owner() {
         fs::remove_dir_all(base).unwrap();
     }
 }
+
+/// The old process is past its last question and the system has its swap of the two files, but the drive has not
+/// done it yet. Nobody can take that back. So the next owner leaves the file and the record of the Save alone
+/// until it is done, and then settles the Save as it went.
+#[cfg(unix)]
+#[test]
+fn a_swap_still_under_way_after_the_release_keeps_its_record_and_its_file() {
+    use super::claims;
+    const CHILD: &str = "EVB_TEST_SWAP_AFTER_RELEASE";
+    let wait_for = |file: &Path| {
+        let since = Instant::now();
+        while !file.exists() {
+            assert!(since.elapsed() < Duration::from_secs(60), "{file:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let save = |doc: &mut DocumentDirectory| {
+        let state = doc.state();
+        doc.save(SaveOptions {
+            expected: state.current.map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            ..SaveOptions::default()
+        })
+    };
+    if let Some(base) = std::env::var_os(CHILD).map(PathBuf::from) {
+        let fixture = Fixture::at(base.clone());
+        let profile = base.join("profile-copy");
+        fs::create_dir_all(&profile).unwrap();
+        let owned = super::Ownership {
+            store: Some(super::installed::lock::StoreLock::new(&profile).unwrap()),
+            instance: crate::application::Instance::claim_for_test(&profile)
+                .unwrap()
+                .unwrap(),
+            activation: None,
+        };
+        let _owned = owned.until_exit();
+        let mut doc = fixture.open_from(&fixture.file("Book.pdf", ORIGINAL));
+        append(&mut doc, EDIT_A);
+        let (waits, waiting) = std::sync::mpsc::channel();
+        let late = std::thread::spawn(move || {
+            claims::begin(&profile).unwrap();
+            hooks::on("s4-swap", move || {
+                waits.send(()).unwrap();
+                wait_for(&base.join("opened"));
+                Ok(())
+            });
+            assert!(save(&mut doc).is_err());
+        });
+        waiting.recv().unwrap();
+        super::release_owned();
+        fs::write(fixture.base.join("released"), b"").unwrap();
+        late.join().unwrap();
+        return;
+    }
+    if !exchange_supported() {
+        return;
+    }
+    for tries_to_save in [false, true] {
+        let base = testing::scratch(&format!("swap-after-release-{tries_to_save}"));
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "store::tests::a_swap_still_under_way_after_the_release_keeps_its_record_and_its_file",
+            ])
+            .env(CHILD, &base)
+            .spawn()
+            .unwrap();
+        wait_for(&base.join("released"));
+        let profile = base.join("profile-copy");
+        let next = crate::application::Instance::claim_for_test(&profile);
+        assert!(next.unwrap().is_some());
+        super::installed::lock::StoreLock::new(&profile).unwrap();
+        claims::begin(&profile).unwrap();
+        let fixture = Fixture::at(base.clone());
+        let book = base.join("files/Book.pdf");
+        let edited = concat(&[ORIGINAL, EDIT_A]);
+
+        let beside = fixture.beside();
+        let mut doc = fixture.reopen();
+        assert_eq!(current_bytes(&doc), edited);
+        assert!(doc.snapshot().pending_publish.is_some());
+        assert!(super::lease::is_left_locked(&book));
+        assert!(!super::lease::is_left_locked(&base.join("files/Other.pdf")));
+        if tries_to_save {
+            assert!(save(&mut doc).is_err());
+        }
+        assert_eq!(fixture.beside(), beside);
+        assert!(doc.take_kept_originals().is_empty());
+        drop(doc);
+
+        fs::write(base.join("opened"), b"").unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(!super::lease::is_left_locked(&book));
+        assert_eq!(fs::read(&book).unwrap(), edited);
+        let mut doc = fixture.reopen();
+        let told = doc.take_kept_originals();
+        assert_eq!(told.len(), 1);
+        assert_eq!(fs::read(&told[0].kept).unwrap(), ORIGINAL);
+        assert!(doc.snapshot().pending_publish.is_none());
+        assert_eq!(current_bytes(&doc), edited);
+        if !tries_to_save {
+            assert!(!doc.state().dirty);
+            append(&mut doc, EDIT_B);
+            assert_saved(&save(&mut doc).unwrap());
+            assert_eq!(
+                fs::read(&book).unwrap(),
+                concat(&[ORIGINAL, EDIT_A, EDIT_B])
+            );
+        }
+        // Neither process leaves a claim.
+        let left = super::fsio::list(&profile.join(claims::FOLDER)).unwrap();
+        assert!(left.is_empty(), "{left:?}");
+        fs::remove_dir_all(base).unwrap();
+    }
+}

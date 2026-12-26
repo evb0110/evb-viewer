@@ -7,6 +7,7 @@
 //! - `directory`: one document directory, its recovery and its Save transaction (section 10.2, S0 to S6).
 //! - `publication` and `replace`: publication to a user's file, kept originals, the replacement journal.
 //! - `lease`: destination locks and read leases on revision files.
+//! - `claims`: the destination locks that the next start sees.
 //! - `reach`: whether the drives of the user's files answer, asked before a start reads them.
 //! - `signed`: protected signed originals.
 //! - `guard`: no write to a live profile.
@@ -15,6 +16,7 @@
 
 mod access;
 mod attributes;
+pub(crate) mod claims;
 pub mod directory;
 pub mod drill;
 pub mod fsio;
@@ -163,7 +165,8 @@ pub(crate) fn release_owned() {
     let Some(owned) = owned.upgrade() else {
         return;
     };
-    if !gate::close(std::time::Duration::from_secs(1)) {
+    gate::close();
+    if !gate::has_drained(std::time::Duration::from_secs(1)) {
         return;
     }
     let (done, released) = std::sync::mpsc::channel();
@@ -244,6 +247,7 @@ impl Store {
         };
         let (mut store, activation, lock) =
             if let Some((profile, chosen)) = owner.installed_profile().zip(chosen) {
+                claims::begin(chosen.namespace())?;
                 let prepared = installed::prepare(profile, chosen)?;
                 let store = Self {
                     root: prepared.root,
@@ -256,7 +260,9 @@ impl Store {
                     Some(root) => root,
                     None => crate::application::profile_root()?.join("document-store"),
                 };
-                (Self::open(&root).map_err(io::Error::other)?, None, None)
+                let store = Self::open(&root).map_err(io::Error::other)?;
+                claims::begin(&crate::application::profile_root()?)?;
+                (store, None, None)
             } else {
                 return Ok(None);
             };

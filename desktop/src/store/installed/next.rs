@@ -55,8 +55,9 @@ const DISPLACED: &str = ".evb-replaced";
 const PREVIEWS: &str = "preview-cache";
 /// What Next keeps for itself: locks, marks of one run and caches. Whatever is at the top of its
 /// profile and neither here nor carried over may be the user's, so it is left and named.
-pub(super) const OWN: [&str; 17] = [
+pub(super) const OWN: [&str; 18] = [
     LOCK,
+    crate::store::claims::FOLDER,
     "native-instance",
     HANDOVER_FILE,
     TOKEN,

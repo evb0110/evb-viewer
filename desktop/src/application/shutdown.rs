@@ -591,9 +591,11 @@ fn process_exit(exit: Exit, finish_quit: Option<bool>, until: Instant) -> ! {
     std::process::exit(code)
 }
 
-/// What Unix does in `atexit`, and the requests to a drive that would hold the process.
+/// What Unix does in `atexit`, and the requests to a drive that would hold the process. Nothing new begins
+/// before these are given up, else it would hold the process in their place.
 #[cfg(windows)]
 fn give_up_files() {
+    crate::store::gate::close();
     crate::jobs::files::let_go();
     crate::store::release_owned();
 }

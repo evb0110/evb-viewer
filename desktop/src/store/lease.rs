@@ -2,11 +2,12 @@
 //!
 //! A destination lock serializes check-and-replace sequences on one file across documents and windows, as
 //! `withOriginalPathMutationLock` does. When its holder waits for a drive that stopped to answer, and the app
-//! has gone on without it, the lock is refused: what that holder asked of the drive can still happen. A read lease pins a revision file for a reader outside the store (a
+//! has gone on without it, the lock is refused: what that holder asked of the drive can still happen. The same
+//! holds for a process that has ended for its user, but not for the system (`claims`). A read lease pins a revision file for a reader outside the store (a
 //! view session, a print job, a transfer) until it is released: a change that stops naming the file retires
 //! it only once no lease holds it.
 
-use super::reach;
+use super::{claims, reach};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -61,10 +62,12 @@ fn names(destination: &Path) -> BTreeSet<String> {
 
 pub struct DestinationLock {
     holder: Arc<reach::Waiter>,
+    claim: Option<claims::Claim>,
 }
 
 impl Drop for DestinationLock {
     fn drop(&mut self) {
+        self.claim = None;
         held().retain(|held| !Arc::ptr_eq(&held.holder, &self.holder));
         locks().released.notify_all();
     }
@@ -77,15 +80,45 @@ fn held() -> MutexGuard<'static, Vec<Held>> {
 /// Waits until no other publish holds `destination`, then holds it until the guard drops. Fails while one
 /// that stayed behind holds it.
 pub fn lock_destination(destination: &Path) -> io::Result<DestinationLock> {
+    lock_destinations([destination])
+}
+
+/// `lock_destination` of all of `destinations`, in their order.
+pub fn lock_destinations<'a>(
+    destinations: impl IntoIterator<Item = &'a Path>,
+) -> io::Result<DestinationLock> {
     reach::still_wanted()?;
-    let names = names(destination);
+    let mut lock = DestinationLock {
+        holder: Arc::new(reach::waiter()),
+        claim: None,
+    };
+    let mut all = BTreeSet::new();
+    for destination in destinations {
+        let names = names(destination);
+        hold(&names, &lock.holder)?;
+        all.extend(names);
+    }
+    if claims::is_left(&all) {
+        return Err(still_waits());
+    }
+    lock.claim = claims::take(&all)?;
+    Ok(lock)
+}
+
+fn still_waits() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "an earlier step on this file still waits for its drive",
+    )
+}
+
+fn hold(names: &BTreeSet<String>, holder: &Arc<reach::Waiter>) -> io::Result<()> {
     let mut held = held();
-    while let Some(other) = held.iter().find(|held| !held.names.is_disjoint(&names)) {
+    while let Some(other) = (held.iter())
+        .find(|held| !Arc::ptr_eq(&held.holder, holder) && !held.names.is_disjoint(names))
+    {
         if other.holder.is_left() {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "an earlier step on this file still waits for its drive",
-            ));
+            return Err(still_waits());
         }
         // Nothing tells when a holder is left behind.
         held = locks()
@@ -94,20 +127,20 @@ pub fn lock_destination(destination: &Path) -> io::Result<DestinationLock> {
             .unwrap_or_else(PoisonError::into_inner)
             .0;
     }
-    let holder = Arc::new(reach::waiter());
     held.push(Held {
-        names,
+        names: names.clone(),
         holder: holder.clone(),
     });
-    Ok(DestinationLock { holder })
+    Ok(())
 }
 
-/// Whether a step that stayed behind can still change the file at `destination`.
+/// Whether a step that stayed behind, here or in the process before, can still change the file at `destination`.
 pub fn is_left_locked(destination: &Path) -> bool {
     let names = names(destination);
     held()
         .iter()
         .any(|held| held.holder.is_left() && !held.names.is_disjoint(&names))
+        || claims::is_left(&names)
 }
 
 #[derive(Default)]

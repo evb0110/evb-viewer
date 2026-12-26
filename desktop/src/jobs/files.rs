@@ -6,6 +6,7 @@
 //! have all of them, and work that takes long gives its place up while it goes on.
 mod volume;
 
+use crate::store::gate;
 use futures::{FutureExt as _, channel::oneshot};
 use gpui::BackgroundExecutor;
 use std::{
@@ -27,13 +28,24 @@ const MOST: usize = 64;
 /// Those of them that only files on a disk of this computer get (`volume::is_local`). Silent drives never
 /// have them all, however many folders they show.
 const RESERVE: usize = 16;
-/// How many files at once are asked where they are. An answer that does not come takes a thread for good.
+/// How many files at once are asked where they are.
 const ASKED: usize = 4;
+/// An answer that does not come takes a thread for good, but its place only for as long as `LONG`. These are all
+/// such threads.
+const MOST_ASKED: usize = 32;
 
 type Work = Box<dyn FnOnce() + Send>;
 
 struct Running {
     id: u64,
+    folder: PathBuf,
+    since: Instant,
+    #[cfg(windows)]
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+/// A folder with a file that is asked now where it is.
+struct Asked {
     folder: PathBuf,
     since: Instant,
     #[cfg(windows)]
@@ -64,8 +76,7 @@ struct Lanes {
     long: Duration,
     waiting: VecDeque<Waiting>,
     running: Vec<Running>,
-    /// The folders of the files that are asked now where they are.
-    asked: Vec<PathBuf>,
+    asked: Vec<Asked>,
     /// A thread looks again when the next one of `running` has taken long.
     is_watched: bool,
 }
@@ -131,21 +142,33 @@ impl Lanes {
 
     /// What has to be asked where it is, as only the last places are left.
     fn ask(&mut self) -> Option<(u64, PathBuf, PathBuf)> {
-        if self.running.len() < MOST - RESERVE || self.asked.len() >= ASKED {
+        let asked = &self.asked;
+        let fresh = (asked.iter())
+            .filter(|asked| asked.since.elapsed() < self.long)
+            .count();
+        if self.running.len() < MOST - RESERVE || fresh >= ASKED || asked.len() >= MOST_ASKED {
             return None;
         }
-        let asked = &self.asked;
+        let is_asked = |folder: &Path| asked.iter().any(|asked| asked.folder == folder);
         let next = (self.waiting.iter())
-            .find(|next| next.place == Place::Unknown && !asked.contains(&next.folder))?;
+            .find(|next| next.place == Place::Unknown && !is_asked(&next.folder))?;
         let next = (next.id, next.file.clone(), next.folder.clone());
-        self.asked.push(next.2.clone());
+        self.asked.push(Asked {
+            folder: next.2.clone(),
+            since: Instant::now(),
+            #[cfg(windows)]
+            thread: None,
+        });
         Some(next)
     }
 
-    /// When the next of `running` gives its place up.
+    /// When the next of `running` or `asked` gives its place up.
     fn next_free(&self) -> Option<Duration> {
-        let left = |run: &Running| self.long.checked_sub(run.since.elapsed());
-        self.running.iter().filter_map(left).min()
+        let running = self.running.iter().map(|run| run.since);
+        let since = running.chain(self.asked.iter().map(|asked| asked.since));
+        since
+            .filter_map(|since| self.long.checked_sub(since.elapsed()))
+            .min()
     }
 }
 
@@ -168,6 +191,10 @@ fn submit(lanes: &'static Mutex<Lanes>, file: PathBuf, work: Work) {
 /// Starts what has a place.
 fn start(lanes: &'static Mutex<Lanes>) {
     let mut held = lock(lanes);
+    // The app ends, and `let_go` gives up what runs by now.
+    if gate::is_closed() {
+        return;
+    }
     if held.places == 0 {
         // As many as the shared executor would run, and enough that three silent places leave one.
         held.places = thread::available_parallelism().map_or(4, |cores| cores.get().clamp(4, 16));
@@ -216,7 +243,7 @@ fn start(lanes: &'static Mutex<Lanes>) {
             .spawn(move || {
                 let is_local = is_local(&file);
                 let mut held = lock(lanes);
-                held.asked.retain(|folder| *folder != asked);
+                held.asked.retain(|it| it.folder != asked);
                 if let Some(next) = held.waiting.iter_mut().find(|next| next.id == id) {
                     next.place = if is_local {
                         Place::Local
@@ -227,9 +254,19 @@ fn start(lanes: &'static Mutex<Lanes>) {
                 drop(held);
                 start(lanes);
             });
-        if asker.is_err() {
-            held.asked.retain(|asked| *asked != folder);
-            break;
+        match asker {
+            #[cfg(windows)]
+            Ok(thread) => {
+                if let Some(asked) = held.asked.iter_mut().find(|it| it.folder == folder) {
+                    asked.thread = Some(thread);
+                }
+            }
+            #[cfg(not(windows))]
+            Ok(_) => {}
+            Err(_) => {
+                held.asked.retain(|it| it.folder != folder);
+                break;
+            }
         }
     }
     if held.waiting.is_empty() || held.is_watched {
@@ -310,6 +347,12 @@ pub(crate) fn run_apart<T: Send + 'static>(
     if cfg!(test) {
         return Answer(Box::pin(executor.spawn(async move { work() })));
     }
+    #[cfg(windows)]
+    let mut apart = APART.lock().unwrap_or_else(PoisonError::into_inner);
+    // The app ends, and `let_go` gives up what runs by now. Nobody waits for an answer any more.
+    if gate::is_closed() {
+        return Answer(Box::pin(std::future::pending()));
+    }
     let (tx, rx) = oneshot::channel();
     let work = move || {
         let _ = tx.send(panic::catch_unwind(AssertUnwindSafe(work)));
@@ -327,7 +370,6 @@ pub(crate) fn run_apart<T: Send + 'static>(
     match thread {
         #[cfg(windows)]
         Ok(thread) => {
-            let mut apart = APART.lock().unwrap_or_else(PoisonError::into_inner);
             apart.retain(|thread| !thread.is_finished());
             apart.push(thread);
         }
@@ -370,14 +412,17 @@ pub(crate) async fn answers(file: &Path, limit: Duration, executor: &BackgroundE
 }
 
 /// Windows ends a process only when its last request to a dead share has ended. The app ends now, so these
-/// requests are given up.
+/// requests are given up. The gate is closed before, so that no thread begins after this.
 #[cfg(windows)]
 pub(crate) fn let_go() {
-    for run in &lock(&LANES).running {
-        if let Some(thread) = &run.thread {
+    let lanes = lock(&LANES);
+    let running = lanes.running.iter().map(|run| &run.thread);
+    for thread in running.chain(lanes.asked.iter().map(|asked| &asked.thread)) {
+        if let Some(thread) = thread {
             crate::store::reach::let_go(thread);
         }
     }
+    drop(lanes);
     for thread in APART.lock().unwrap_or_else(PoisonError::into_inner).iter() {
         crate::store::reach::let_go(thread);
     }
@@ -483,16 +528,15 @@ mod tests {
         for _ in 0..MOST - RESERVE {
             begins.recv_timeout(SOON).unwrap();
         }
-        for n in 0..ASKED * 2 {
-            held.push(hang(
-                lanes,
-                &format!("/hangs/{}/a.pdf", n % (ASKED - 1)),
-                &begun,
-            ));
+        // Twice as many folders as are asked at once, each with two files.
+        for n in 0..ASKED * 4 {
+            let file = format!("/hangs/{}/{n}.pdf", n % (ASKED * 2));
+            held.push(hang(lanes, &file, &begun));
         }
         let near = hang(lanes, "/near/a.pdf", &begun);
         begins.recv_timeout(SOON).unwrap();
         assert_eq!(lock(lanes).running.len(), MOST - RESERVE + 1);
+        assert_eq!(lock(lanes).asked.len(), ASKED * 2);
         // A file that waits is still taken back, and a place that is free again still goes to the next one.
         drop(held.drain(..2));
         begins.recv_timeout(SOON).unwrap();
