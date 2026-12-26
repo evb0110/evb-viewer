@@ -944,7 +944,7 @@ impl Viewer {
             can_step_match: self.can_step_match(cx),
             has_path: !kept && self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),
-            tool: self.editor.tool.map(super::editor::Tool::action),
+            tool: self.tool_in_hand(cx).map(super::editor::Tool::action),
             dirty: self.unsaved(cx),
             // Undo applies a picture being placed, then takes it back.
             undo: self.editor.image.is_some() || edits.is_some_and(PilotEdit::can_undo),
@@ -2632,15 +2632,7 @@ impl Viewer {
                 );
             }
             Reader(DragMode | TextSelect) => {
-                self.hand = action == Reader(DragMode);
-                self.drag = None;
-                self.area_armed = false;
-                self.editor.disarm();
-                if self.hand
-                    && let Some(doc) = &mut self.document
-                {
-                    doc.text.clear();
-                }
+                self.choose_pointer(action == Reader(DragMode), cx);
             }
             SelectAll => {
                 // In the query field, Select All is the field's own.
@@ -2667,7 +2659,7 @@ impl Viewer {
             }
             Find if source == Origin::Agent => self.focus_search(window, cx),
             Find => self.find(window, cx),
-            ZoomToArea => self.area_armed = !self.area_armed,
+            ZoomToArea => self.toggle_area(cx),
             Reader(Zoom) | ZoomOut => {
                 let delta = if action == ZoomOut { -1 } else { 1 };
                 self.command_zoom(
@@ -2803,6 +2795,7 @@ impl Viewer {
             }
             Reader(OptimizePdfForInteraction) => self.optimize_open(window, cx),
             Reader(Crop) => {
+                self.end_tool();
                 let targets = pages.unwrap_or_else(|| self.page_targets());
                 let dialog = crop::CropDialog::new(targets, self.page, self.pages());
                 self.show_panel(Panel::Crop(dialog), window, cx);
@@ -3679,7 +3672,14 @@ fn annotation_parity_tooltip_description_and_one_active_button_after_a_click(
                 .expect("named toolbar button")
         };
         let note = control("annotations.createNotes");
-        assert_eq!(note["description"], text(cx, "annotations.placeHint"));
+        assert_eq!(
+            note["description"],
+            format!(
+                "{}\n{}",
+                text(cx, "annotations.placeHint"),
+                text(cx, "annotations.pressAgainToStop")
+            )
+        );
         assert_eq!(note["toggled"], "True");
         assert!(note["selected"].is_null());
         for button in ["zoom.handTool", "zoom.textSelect"] {

@@ -1096,6 +1096,8 @@ export default {
         penTabletMode: 'Modo tableta digitalizadora',
         penTabletModeDescription:
             'Las herramientas siguen activas tras cada trazo. El lápiz usa la herramienta elegida, el ratón selecciona y mueve anotaciones, y el botón lateral o el borrador del lápiz elimina trazos.',
+        penTabletModeHelp:
+            'Las herramientas siguen activas tras cada marca. En cuanto usas un lápiz, este dibuja y el ratón selecciona y mueve. Elige una herramienta con el ratón para usarla con el ratón. El botón lateral o el borrador del lápiz elimina trazos.',
         draw: 'Dibujar',
         text: 'Texto',
         highlight: 'Resaltado',
@@ -1123,8 +1125,9 @@ export default {
         pencil: 'Lápiz',
         marker: 'Marcador',
         createNotes: 'Añadir nota',
-        stickyDescription: 'Coloque una nota adhesiva en la página.',
-        placeHint: 'Haga clic en el documento para colocar una nota adhesiva.',
+        stickyDescription: 'Coloca una nota adhesiva en la página.',
+        placeHint: 'Haz clic en el documento para colocar una nota adhesiva.',
+        pressAgainToStop: 'Pulsa de nuevo para terminar.',
         page: 'Pág.',
         annotations: 'Anotaciones',
         select: 'Seleccionar',

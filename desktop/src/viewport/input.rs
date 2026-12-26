@@ -184,31 +184,45 @@ impl Viewer {
                 {
                     return;
                 }
+                let sample = evb_pointer::current();
+                let source = sample.source;
+                // A pen can supersede a tentative finger mark. Every other
+                // press waits for the current annotation to end.
+                if viewer.editor.annotation_button().is_some() {
+                    if viewer.editor.pointer == Pointer::Touch
+                        && source == Pointer::Pen
+                        && event.button == MouseButton::Left
+                    {
+                        viewer.cancel_annotation();
+                    } else {
+                        return;
+                    }
+                }
                 if viewer.deciding_close().is_none() {
                     crate::workspace::session::call_off_close(window, cx);
                 }
                 // This press can change the selection a typed value belongs to.
                 viewer.commit_inline_editors(window, cx);
-                let sample = evb_pointer::current();
-                let source = sample.source;
-                if viewer.editor.eraser.is_some()
-                    || (viewer.editor.pen_down() && source != viewer.editor.pointer)
-                {
-                    return;
-                }
                 if let Some(Drag::HeldPage(button)) = viewer.drag {
                     if event.button != button {
                         return;
                     }
                     viewer.drag = None;
                 }
+                viewer.take_in_hand(source, cx);
+                if matches!(source, Pointer::Pen | Pointer::Eraser)
+                    && viewer
+                        .document
+                        .as_ref()
+                        .is_some_and(|doc| doc.text.pdf_point(event.position).is_some())
+                {
+                    viewer.pen_touched(cx);
+                }
+                let tool = viewer.tool_for(source, cx);
                 let tablet = cx.global::<Settings>().active.pen_tablet_mode;
                 let draw = tablet
                     && source == Pointer::Pen
-                    && matches!(
-                        viewer.editor.tool,
-                        Some(editor::Tool::Draw | editor::Tool::Shape(_))
-                    );
+                    && matches!(tool, Some(editor::Tool::Draw | editor::Tool::Shape(_)));
                 // Xwayland can report the pen barrel as a middle click.
                 if (tablet && source == Pointer::Eraser)
                     || (draw && matches!(event.button, MouseButton::Right | MouseButton::Middle))
@@ -220,6 +234,9 @@ impl Viewer {
                     window.focus(&viewer.focus, cx);
                     if viewer.finish_image(true, cx) {
                         viewer.begin_eraser(event.position, event.button, &sample);
+                        if viewer.editor.eraser.is_some() {
+                            viewer.wheel.fence();
+                        }
                     }
                     cx.notify();
                     return;
@@ -234,7 +251,7 @@ impl Viewer {
                         && modifier
                         && !event.modifiers.shift
                         && !viewer.hand
-                        && viewer.editor.tool.is_none());
+                        && tool.is_none());
                 viewer.link_tab_press = viewer
                     .document
                     .as_ref()
@@ -267,9 +284,6 @@ impl Viewer {
                     }
                     return;
                 }
-                if source == Pointer::Pen && viewer.editor.pointer == Pointer::Touch {
-                    viewer.cancel_annotation();
-                }
                 viewer.editor.pointer = source;
                 if let Some(doc) = &mut viewer.document
                     && doc.text.leave_link().is_some()
@@ -297,8 +311,8 @@ impl Viewer {
                     cx.notify();
                     return;
                 }
-                let select = tablet && source == Pointer::Mouse && !viewer.editor.composing();
-                if !select && viewer.note_pointer(event.position, event.modifiers.shift, window, cx)
+                if (tool.is_some() || viewer.editor.composing())
+                    && viewer.note_pointer(event.position, event.modifiers.shift, window, cx)
                 {
                     // The reader's focusable ancestor receives this mouse-down
                     // next. Let the newly opened field keep keyboard focus.
@@ -306,7 +320,7 @@ impl Viewer {
                     return;
                 }
                 window.focus(&viewer.focus, cx);
-                let on_note_marker = !viewer.editor.tool.is_some_and(editor::Tool::markup)
+                let on_note_marker = !tool.is_some_and(editor::Tool::markup)
                     && viewer
                         .document
                         .as_ref()
@@ -343,16 +357,19 @@ impl Viewer {
                     viewer.input("pan-start", json!({}));
                     viewer.drag =
                         Some(Drag::Pan(event.position, MouseButton::Left, event.position));
-                } else if !select && viewer.sketch_from(event.position) {
+                } else if tool.is_some() && viewer.sketch_from(event.position) {
                     viewer.input("sketch-start", json!({}));
-                } else if !select && viewer.stroke_from(event.position) {
+                } else if tool.is_some() && viewer.stroke_from(event.position) {
                     viewer.input("stroke-start", json!({}));
-                } else if !viewer.editor.tool.is_some_and(editor::Tool::markup)
+                } else if !tool.is_some_and(editor::Tool::markup)
                     && viewer.annotation_pointer(event.position, event.click_count, window, cx)
                 {
                     viewer.input("annotation-carry", json!({}));
                 } else {
                     viewer.press_text(event, cx);
+                }
+                if viewer.editor.drawing() {
+                    viewer.wheel.fence();
                 }
                 cx.notify();
             }))
@@ -364,7 +381,10 @@ impl Viewer {
                     return;
                 }
                 let sample = evb_pointer::current();
-                if viewer.editor.pen_down() && sample.source != viewer.editor.pointer {
+                if viewer
+                    .editor
+                    .foreign_annotation_event(sample.source, event.pressed_button)
+                {
                     return;
                 }
                 if viewer.editor.eraser.is_some() {
@@ -513,6 +533,9 @@ impl Viewer {
     }
 
     pub(super) fn release_text(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let marks = self
+            .tool_for(self.editor.pointer, cx)
+            .is_some_and(editor::Tool::markup);
         let Some(doc) = &mut self.document else {
             return;
         };
@@ -520,7 +543,7 @@ impl Viewer {
             return;
         }
         let link = doc.text.release(position);
-        if self.editor.tool.is_some_and(editor::Tool::markup) {
+        if marks {
             self.apply_armed_markup(cx);
         } else if let Some(key) = link
             && let Some(target) = doc.text.link_target(key)
@@ -530,7 +553,11 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn page_cursor_at(&self, position: Point<Pixels>) -> gpui::CursorStyle {
+    pub(super) fn page_cursor_at(
+        &self,
+        position: Point<Pixels>,
+        cx: &gpui::App,
+    ) -> gpui::CursorStyle {
         if let Some(cursor) = self.gesture_cursor() {
             return cursor;
         }
@@ -544,28 +571,27 @@ impl Viewer {
         if self.scrollbar_at(position).is_some() {
             return gpui::CursorStyle::Arrow;
         }
+        let tool = self.tool_in_hand(cx);
         // The same order as a press: the frame first, then a note's marker.
         // A hovering pen draws over a frame.
         let inks = self.editor.pen_hover.is_some()
-            && matches!(
-                self.editor.tool,
-                Some(editor::Tool::Draw | editor::Tool::Shape(_))
-            );
+            && matches!(tool, Some(editor::Tool::Draw | editor::Tool::Shape(_)));
         if (self.editor.image.is_some() || (!self.hand && !inks))
             && let Some(cursor) = self.frame_cursor(position)
         {
             return cursor;
         }
-        if !self.editor.tool.is_some_and(editor::Tool::markup)
-            && doc.note_entity_at(position).is_some()
-        {
+        if !tool.is_some_and(editor::Tool::markup) && doc.note_entity_at(position).is_some() {
             return gpui::CursorStyle::PointingHand;
         }
         if self.hand {
             return gpui::CursorStyle::OpenHand;
         }
-        if let Some(tool) = self.editor.tool {
-            return if doc.text.pdf_point(position).is_some() {
+        if let Some(tool) = tool {
+            // A press beside an open note or text box ends or keeps that one and places nothing.
+            return if self.editor.composing() || self.editor.busy() {
+                gpui::CursorStyle::Arrow
+            } else if doc.text.pdf_point(position).is_some() {
                 tool.cursor()
             } else {
                 doc.text.cursor(position)
@@ -587,7 +613,12 @@ impl Viewer {
 
     /// Page elements only get moves inside their bounds. Watch the window
     /// for text drags, note-marker hover tooltips, cursor changes and pen hover crossing the edge.
-    pub(super) fn text_pointer(&self, window: &mut Window, entity: &gpui::Entity<Self>) {
+    pub(super) fn text_pointer(
+        &self,
+        window: &mut Window,
+        entity: &gpui::Entity<Self>,
+        cx: &gpui::App,
+    ) {
         let Some(area) = &self.page_hitbox else {
             return;
         };
@@ -601,7 +632,7 @@ impl Viewer {
         {
             return;
         }
-        let cursor = self.page_cursor_at(window.mouse_position());
+        let cursor = self.page_cursor_at(window.mouse_position(), cx);
         window.set_cursor_style(cursor, area);
         let bounds = area.bounds;
         let viewer = entity.clone();
@@ -610,6 +641,7 @@ impl Viewer {
                 return;
             }
             viewer.update(cx, |viewer, cx| {
+                viewer.take_in_hand(evb_pointer::current().source, cx);
                 let inside = bounds.contains(&event.position);
                 if !inside {
                     viewer.note_tooltip_leave(cx);
@@ -634,7 +666,7 @@ impl Viewer {
                         }
                     }
                     cx.notify();
-                } else if inside && viewer.page_cursor_at(event.position) != cursor {
+                } else if inside && viewer.page_cursor_at(event.position, cx) != cursor {
                     cx.notify();
                 }
             });

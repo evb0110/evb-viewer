@@ -484,7 +484,10 @@ impl Viewer {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.can_annotate() || self.editor.busy() || self.editor.tool.is_some() {
+        if !self.can_annotate()
+            || self.editor.busy()
+            || self.tool_for(self.editor.pointer, cx).is_some()
+        {
             return false;
         }
         let hit = {

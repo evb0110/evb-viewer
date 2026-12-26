@@ -23,10 +23,10 @@ impl LinkTip {
 
 impl Viewer {
     /// The link a click at `position` would follow.
-    fn link_under(&self, position: Point<Pixels>) -> Option<LinkKey> {
+    fn link_under(&self, position: Point<Pixels>, cx: &gpui::App) -> Option<LinkKey> {
         let doc = self.document.as_ref()?;
         let key = doc.text.link_key(position)?;
-        if self.page_cursor_at(position) != CursorStyle::PointingHand {
+        if self.page_cursor_at(position, cx) != CursorStyle::PointingHand {
             return None;
         }
         let covered = doc.note_entity_at(position).is_some()
@@ -45,7 +45,7 @@ impl Viewer {
         let key = if pressed {
             None
         } else {
-            self.link_under(position)
+            self.link_under(position, cx)
         };
         if self.link_tip.hovered == key {
             return;

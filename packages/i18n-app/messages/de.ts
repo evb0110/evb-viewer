@@ -1107,6 +1107,8 @@ export default {
         penTabletMode: 'Grafiktablett-Modus',
         penTabletModeDescription:
             'Werkzeuge bleiben nach jeder Markierung aktiv. Der Stift nutzt das gewählte Werkzeug, die Maus wählt und verschiebt Anmerkungen, und die Seitentaste oder der Radierer des Stifts entfernt Striche.',
+        penTabletModeHelp:
+            'Werkzeuge bleiben nach jeder Markierung aktiv. Sobald Sie einen Stift benutzen, zeichnet er, und die Maus wählt und verschiebt. Wählen Sie ein Werkzeug mit der Maus, um es mit der Maus zu benutzen. Die Seitentaste oder der Radierer des Stifts entfernt Striche.',
         draw: 'Zeichnen',
         text: 'Text',
         highlight: 'Hervorheben',
@@ -1137,6 +1139,7 @@ export default {
         createNotes: 'Notiz hinzufügen',
         stickyDescription: 'Platzieren Sie eine Haftnotiz auf der Seite.',
         placeHint: 'Klicken Sie in das Dokument, um eine Haftnotiz zu platzieren.',
+        pressAgainToStop: 'Zum Beenden erneut drücken.',
         page: 'Seite',
         annotations: 'Anmerkungen',
         select: 'Zeichnung auswählen',

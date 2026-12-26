@@ -61,6 +61,7 @@ pub struct IconButton {
     hover_fg: Option<Hsla>,
     border_color: Option<Hsla>,
     focus: Option<FocusHandle>,
+    hover_group: Option<SharedString>,
     on_click: Option<ClickHandler>,
 }
 
@@ -123,6 +124,7 @@ impl IconButton {
             hover_fg: None,
             border_color: None,
             focus: None,
+            hover_group: None,
             on_click: None,
         }
     }
@@ -269,6 +271,12 @@ impl IconButton {
         self
     }
 
+    /// Also draws the button as hovered while the pointer is anywhere in the element group `name`.
+    pub fn hover_group(mut self, name: impl Into<SharedString>) -> Self {
+        self.hover_group = Some(name.into());
+        self
+    }
+
     /// Tracks `focus` so keyboard focus shows the tooltip and Escape hides it.
     #[allow(dead_code)]
     pub fn focus_handle(mut self, focus: FocusHandle) -> Self {
@@ -409,7 +417,7 @@ impl RenderOnce for IconButton {
         } else {
             button = button
                 .keyboard_control(theme)
-                .control_states(states.lifting(hover_fg), held)
+                .control_states_in_group(states.lifting(hover_fg), held, self.hover_group)
                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                     window.prevent_default();
                 });

@@ -588,7 +588,6 @@ impl Viewer {
                     self.editor.select(None);
                 } else {
                     self.editor.tool = None;
-                    self.editor.annotation_select = true;
                     self.editor.select(Some(id));
                 }
                 self.record(json!({"event":"shape-added","tool":sketch.figure.tool(),
@@ -725,10 +724,9 @@ impl Viewer {
         if let Some(doc) = &mut self.document {
             doc.text.clear();
         }
-        self.editor.tool = None;
-        self.editor.annotation_select = false;
         self.editor.select(None);
         self.editor.image = Some(image);
+        self.end_tool();
         self.sync_picture(cx);
         self.sync_loading_delays(cx);
         self.record(json!({"event":"image-draft","page":request.page_index+1}));

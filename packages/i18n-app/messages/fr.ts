@@ -1105,6 +1105,8 @@ export default {
         penTabletMode: 'Mode tablette graphique',
         penTabletModeDescription:
             'Les outils restent actifs après chaque tracé. Le stylet utilise l’outil choisi, la souris sélectionne et déplace les annotations, et le bouton latéral ou la gomme du stylet efface les traits.',
+        penTabletModeHelp:
+            'Les outils restent actifs après chaque marque. Dès que vous utilisez un stylet, il dessine et la souris sélectionne et déplace. Choisissez un outil avec la souris pour l’utiliser avec la souris. Le bouton latéral ou la gomme du stylet efface les traits.',
         draw: 'Dessin',
         text: 'Texte',
         highlight: 'Surlignage',
@@ -1134,6 +1136,7 @@ export default {
         createNotes: 'Ajouter une note',
         stickyDescription: 'Placez une note sur la page.',
         placeHint: 'Cliquez dans le document pour placer une note.',
+        pressAgainToStop: 'Cliquez de nouveau pour arrêter.',
         page: 'Page',
         annotations: 'Annotations',
         select: 'Sélectionner',
