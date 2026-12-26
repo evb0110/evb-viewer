@@ -5517,6 +5517,432 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[gpui::test]
+    fn scan_progress_throttles_repaints_skips_shared_reprojection_and_cancels_immediately(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct ResetSoftware;
+        impl Drop for ResetSoftware {
+            fn drop(&mut self) {
+                crate::ui::motion::set_software_for_test(None);
+            }
+        }
+        let _reset = ResetSoftware;
+
+        let (dir, scan_view, hidden_scan_view, reader_view, shared, mut visual) = {
+            let dir = crate::store::testing::scratch("scan-progress-repaints");
+            let path = dir.join("sample.pdf");
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+            let grant = crate::application::grant::Grant::acquire(path.clone()).unwrap();
+            let mut edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+            edits.import(vec![], "rev-1").unwrap();
+            crate::viewport::tab::tests::install(cx, None, None);
+            cx.update(crate::field::install);
+            let shared = cx.new(|cx| {
+                crate::workspace::document::SharedDocument::new(
+                    path,
+                    "rev-1".into(),
+                    Some(edits),
+                    cx,
+                )
+            });
+            let scan_handle = cx.open_window(size(px(1440.), px(900.)), {
+                let shared = shared.clone();
+                let grant = grant.clone();
+                move |window, cx| {
+                    let viewer = cx.new(|cx| {
+                        crate::viewport::tab::tests::test_tab(
+                            "scan-tab", shared, &grant, window, cx,
+                        )
+                    });
+                    crate::viewport::chrome::ChromeViewerHost::new(viewer, window, cx)
+                }
+            });
+            let scan_view = scan_handle
+                .entity(cx)
+                .unwrap()
+                .read_with(cx, |host, _| host.viewer());
+            let hidden_scan_handle = cx.open_window(size(px(1440.), px(900.)), {
+                let shared = shared.clone();
+                let grant = grant.clone();
+                move |window, cx| {
+                    let mut viewer = crate::viewport::tab::tests::test_tab(
+                        "hidden-scan",
+                        shared,
+                        &grant,
+                        window,
+                        cx,
+                    );
+                    viewer.toggle_scan(window, cx);
+                    viewer.set_pane_visible(false);
+                    viewer
+                }
+            });
+            let hidden_scan_view = hidden_scan_handle.entity(cx).unwrap();
+            let reader_handle = cx.open_window(size(px(1440.), px(900.)), {
+                let shared = shared.clone();
+                move |window, cx| {
+                    crate::viewport::tab::tests::test_tab("reader-tab", shared, &grant, window, cx)
+                }
+            });
+            let reader_view = reader_handle.entity(cx).unwrap();
+            let mut visual = gpui::VisualTestContext::from_window(scan_handle.into(), cx);
+            visual.refresh().unwrap();
+            visual.run_until_parked();
+            (
+                dir,
+                scan_view,
+                hidden_scan_view,
+                reader_view,
+                shared,
+                visual,
+            )
+        };
+
+        // Prepare the visible Scan Cleanup workspace with a cached preview so renders exercise the
+        // full scan workspace (page list, preview, settings rail, and footer progress bar).
+        visual.update(|window, cx| {
+            scan_view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let generation = viewer.shared().unwrap().read(cx).generation;
+                let settings = viewer.scan_options(cx).engine_settings().to_string();
+                let img = preview::image_of(image::RgbaImage::new(300, 200), 0);
+                let shown = Arc::new(Rendered {
+                    key: Key {
+                        page: 1,
+                        settings,
+                        records: 0,
+                        generation,
+                    },
+                    original: img.clone(),
+                    turned: (300, 200),
+                    rotation: 0,
+                    outputs: vec![Shown {
+                        half: Half::Full,
+                        image: img,
+                        canvas_size: (300.0, 200.0),
+                        mode: OutputMode::Bw,
+                        region: Area::PAGE,
+                        content: Some(Area::PAGE),
+                        canvas_content: Area::PAGE,
+                        fold_clip: (0.0, 0.0),
+                        margin_geometry: None,
+                    }],
+                    detected: true,
+                    layout_known: true,
+                    layout: Default::default(),
+                });
+                viewer.scan.set_shown_rendered(shown);
+                cx.notify();
+            });
+        });
+        visual.run_until_parked();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        // Let one-shot startup timers (preview settle / 300 ms loading delay) finish before
+        // counting renders caused by the progress stream.
+        visual
+            .background_executor
+            .advance_clock(std::time::Duration::from_millis(500));
+        visual.run_until_parked();
+
+        // 1. Functional correctness: 100 progress ticks over 2 s (measuring -> converting),
+        //    verifying exact state, 0 shared_changed re-projections, 0 hidden/reader renders,
+        //    bounded scan renders, immediate first/phase/end updates, and immediate cancel.
+        crate::ui::motion::set_software_for_test(Some(true));
+        let pages: Vec<u32> = (1..=100).collect();
+        let serial = visual.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                let serial = doc.scan.begin_run(pages.clone(), Options::default()).serial;
+                cx.notify();
+                serial
+            })
+        });
+        visual.run_until_parked();
+        // Let one-shot `tab_busy_loading` 300 ms reveal timers fire before measuring progress ticks.
+        visual
+            .background_executor
+            .advance_clock(std::time::Duration::from_millis(350));
+        visual.run_until_parked();
+
+        let before_scan_renders = visual.read(|cx| scan_view.read(cx).render_count());
+        let before_scan_shared = visual.read(|cx| scan_view.read(cx).shared_changed_count());
+        let before_hidden_renders = visual.read(|cx| hidden_scan_view.read(cx).render_count());
+        let before_hidden_notifies =
+            visual.read(|cx| hidden_scan_view.read(cx).scan_progress_notify_count());
+        let before_reader_renders = visual.read(|cx| reader_view.read(cx).render_count());
+        let before_reader_shared = visual.read(|cx| reader_view.read(cx).shared_changed_count());
+        let before_reader_notifies =
+            visual.read(|cx| reader_view.read(cx).scan_progress_notify_count());
+
+        let mut had_progress = false;
+        let mut spring_frames = 0usize;
+        for step in 1..=100u32 {
+            let phase = if step < 50 { "measuring" } else { "converting" };
+            let progress = crate::engine::Progress {
+                completed: step,
+                total: 100,
+                phase: Some(phase.to_owned()),
+                page: (step >= 50).then_some(step),
+                input: None,
+                pages: None,
+            };
+            visual.update(|_, cx| {
+                shared.update(cx, |doc, cx| {
+                    let (changed, urgent) =
+                        doc.apply_scan_run_progress(serial, &progress, &mut had_progress);
+                    if changed {
+                        doc.notify_scan_progress_for_test(urgent, cx);
+                    }
+                });
+            });
+            visual.run_until_parked();
+
+            // Page 1, the phase transition at page 50, and page 100 must notify immediately.
+            if step == 1 {
+                assert_eq!(
+                    visual.read(|cx| scan_view.read(cx).render_count()) - before_scan_renders,
+                    1,
+                    "first progress tick must paint immediately"
+                );
+            }
+
+            visual
+                .background_executor
+                .advance_clock(std::time::Duration::from_millis(20));
+            if visual.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
+                spring_frames += 1;
+            }
+            visual.run_until_parked();
+        }
+
+        let scan_renders =
+            visual.read(|cx| scan_view.read(cx).render_count()) - before_scan_renders;
+        let scan_shared =
+            visual.read(|cx| scan_view.read(cx).shared_changed_count()) - before_scan_shared;
+        let hidden_renders =
+            visual.read(|cx| hidden_scan_view.read(cx).render_count()) - before_hidden_renders;
+        let hidden_notifies = visual
+            .read(|cx| hidden_scan_view.read(cx).scan_progress_notify_count())
+            - before_hidden_notifies;
+        let reader_renders =
+            visual.read(|cx| reader_view.read(cx).render_count()) - before_reader_renders;
+        let reader_shared =
+            visual.read(|cx| reader_view.read(cx).shared_changed_count()) - before_reader_shared;
+        let reader_notifies = visual.read(|cx| reader_view.read(cx).scan_progress_notify_count())
+            - before_reader_notifies;
+
+        assert_eq!(scan_shared, 0, "progress ticks must not run shared_changed");
+        assert_eq!(reader_shared, 0, "other tabs must not run shared_changed");
+        assert_eq!(hidden_notifies, 0, "hidden scan tab must ignore progress");
+        assert_eq!(
+            reader_notifies, 0,
+            "non-scan reader tab must ignore progress"
+        );
+        assert_eq!(hidden_renders, 0, "hidden scan tab must not repaint");
+        assert!(
+            reader_renders <= 1,
+            "non-scan reader tab must not repaint for progress ticks, got {reader_renders}"
+        );
+        assert_eq!(
+            spring_frames, 0,
+            "software mode must schedule 0 glide frames"
+        );
+        assert!(
+            (9..=15).contains(&scan_renders),
+            "2 s of 50 Hz progress must coalesce to ~10-12 repaints, got {scan_renders}"
+        );
+        visual.read(|cx| {
+            let doc = shared.read(cx);
+            let run = doc.scan.run.as_ref().expect("run still active");
+            assert_eq!((run.done, run.total, run.converts()), (100, 100, true));
+            for p in 50..=100 {
+                assert!(
+                    doc.scan.processed_pages.contains(&p),
+                    "missing receipt for page {p}"
+                );
+            }
+        });
+
+        // Cancel must take effect immediately (0 ms delay) and cancel any pending flush timer.
+        let before_stop_renders = visual.read(|cx| scan_view.read(cx).render_count());
+        visual.update(|_, cx| {
+            shared.update(cx, |doc, cx| doc.stop_scan_run(cx));
+        });
+        visual.run_until_parked();
+        assert!(
+            visual.read(|cx| scan_view.read(cx).render_count()) > before_stop_renders,
+            "stop_scan_run must notify immediately"
+        );
+        let after_stop_renders = visual.read(|cx| scan_view.read(cx).render_count());
+        visual
+            .background_executor
+            .advance_clock(std::time::Duration::from_millis(250));
+        visual.run_until_parked();
+        assert_eq!(
+            visual.read(|cx| scan_view.read(cx).render_count()),
+            after_stop_renders,
+            "no stale progress timer may fire after cancel"
+        );
+        visual.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.scan
+                    .end_run(serial, crate::scan::review::RunEnd::Stopped);
+                doc.clear_scan_progress_for_test();
+                cx.notify();
+            });
+        });
+        visual.run_until_parked();
+
+        // 2. Alternating benchmark (7 pairs): before-style (unthrottled SharedDocument::cx.notify
+        //    + hardware glide) vs after (throttled ScanProgressChanged + software no-glide) across
+        //    a 100-page / 2-second cleanup stream.
+        let mut measure = |optimized: bool| -> (usize, usize, usize, usize, f64) {
+            crate::ui::motion::set_software_for_test(Some(optimized));
+            let serial = visual.update(|_, cx| {
+                shared.update(cx, |doc, cx| {
+                    let serial = doc.scan.begin_run(pages.clone(), Options::default()).serial;
+                    cx.notify();
+                    serial
+                })
+            });
+            visual.run_until_parked();
+            visual
+                .background_executor
+                .advance_clock(std::time::Duration::from_millis(350));
+            visual.run_until_parked();
+
+            let s0 = visual.read(|cx| scan_view.read(cx).render_count());
+            let sc0 = visual.read(|cx| scan_view.read(cx).shared_changed_count());
+            let r0 = visual.read(|cx| reader_view.read(cx).render_count());
+            let mut anim_frames = 0usize;
+            let mut had = false;
+            let start = std::time::Instant::now();
+            for step in 1..=100u32 {
+                let progress = crate::engine::Progress {
+                    completed: step,
+                    total: 100,
+                    phase: Some("converting".to_owned()),
+                    page: Some(step),
+                    input: None,
+                    pages: None,
+                };
+                visual.update(|_, cx| {
+                    shared.update(cx, |doc, cx| {
+                        if optimized {
+                            let (changed, urgent) =
+                                doc.apply_scan_run_progress(serial, &progress, &mut had);
+                            if changed {
+                                doc.notify_scan_progress_for_test(urgent, cx);
+                            }
+                        } else if doc.scan.run_progress(serial, &progress) {
+                            cx.notify();
+                        }
+                    });
+                });
+                visual.run_until_parked();
+                visual
+                    .background_executor
+                    .advance_clock(std::time::Duration::from_millis(20));
+                if visual.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
+                    anim_frames += 1;
+                }
+                visual.run_until_parked();
+            }
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            let result = (
+                visual.read(|cx| scan_view.read(cx).render_count()) - s0,
+                visual.read(|cx| scan_view.read(cx).shared_changed_count()) - sc0,
+                visual.read(|cx| reader_view.read(cx).render_count()) - r0,
+                anim_frames,
+                elapsed_ms,
+            );
+            visual.update(|_, cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.scan
+                        .end_run(serial, crate::scan::review::RunEnd::Stopped);
+                    doc.clear_scan_progress_for_test();
+                    cx.notify();
+                });
+            });
+            visual.run_until_parked();
+            // Drain any pending next-frame callback queued by the previous hardware glide run
+            // before the next alternating sample starts on the same window.
+            while visual.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
+                visual.run_until_parked();
+            }
+            result
+        };
+
+        let mut before_samples = Vec::new();
+        let mut after_samples = Vec::new();
+        for pair in 0..7 {
+            let order = if pair % 2 == 0 {
+                [false, true]
+            } else {
+                [true, false]
+            };
+            for optimized in order {
+                let sample = measure(optimized);
+                if optimized {
+                    after_samples.push(sample);
+                } else {
+                    before_samples.push(sample);
+                }
+            }
+        }
+
+        let summary = |samples: &[(usize, usize, usize, usize, f64)]| {
+            let mut ms: Vec<f64> = samples.iter().map(|s| s.4).collect();
+            ms.sort_by(f64::total_cmp);
+            let median_ms = ms[ms.len() / 2];
+            let min_ms = ms[0];
+            let max_ms = *ms.last().unwrap();
+            let mut renders: Vec<usize> = samples.iter().map(|s| s.0).collect();
+            renders.sort_unstable();
+            let mut shared_calls: Vec<usize> = samples.iter().map(|s| s.1).collect();
+            shared_calls.sort_unstable();
+            let mut other_renders: Vec<usize> = samples.iter().map(|s| s.2).collect();
+            other_renders.sort_unstable();
+            let mut anim: Vec<usize> = samples.iter().map(|s| s.3).collect();
+            anim.sort_unstable();
+            (
+                renders[renders.len() / 2],
+                shared_calls[shared_calls.len() / 2],
+                other_renders[other_renders.len() / 2],
+                anim[anim.len() / 2],
+                median_ms,
+                min_ms,
+                max_ms,
+            )
+        };
+        let b = summary(&before_samples);
+        let a = summary(&after_samples);
+        eprintln!(
+            "PERF_SCAN_PROGRESS_BEFORE scan_renders={} shared_changed={} reader_renders={} glide_frames={} median_ms={:.2} spread_ms={:.2}..{:.2}",
+            b.0, b.1, b.2, b.3, b.4, b.5, b.6
+        );
+        eprintln!(
+            "PERF_SCAN_PROGRESS_AFTER  scan_renders={} shared_changed={} reader_renders={} glide_frames={} median_ms={:.2} spread_ms={:.2}..{:.2}",
+            a.0, a.1, a.2, a.3, a.4, a.5, a.6
+        );
+        assert!(
+            a.0 * 5 < b.0,
+            "expected >=5x reduction in scan renders (before={}, after={})",
+            b.0,
+            a.0
+        );
+        assert_eq!(a.1, 0);
+        assert!(
+            a.2 <= 1 && b.2 >= 50,
+            "expected non-scan reader renders to drop from ~100 to 0..1 (before={}, after={})",
+            b.2,
+            a.2
+        );
+        assert_eq!(a.3, 0);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn rotated_previews_share_one_turned_original_across_settings_variants_and_stay_pixel_equal() {
         let mut page = image::RgbaImage::new(15, 10);
