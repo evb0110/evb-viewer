@@ -13,7 +13,7 @@ pub(crate) mod tests;
 pub(crate) use history::{
     begin_reopen_last_session, cancel_reopen_last_session, dismiss_last_session,
     finish_reopen_last_session_probe, last_session_path_opened, on_remember_view_disabled,
-    prune_last_session_paths, retain_failed_last_tab, save_last_session,
+    save_last_session, save_quit_windows,
 };
 pub use history::{
     clear_recent, has_gone_recent, has_last_session, last_session, open_recent,
@@ -28,7 +28,6 @@ use super::{
     checkpoint::{self, Checkpoints, Claim, Stored, TabState},
     close::{self, Changes, Confirmations, Decision, Scope},
     document::{self, SharedDocument},
-    last_session::LastSession,
     recent::{ReadingView, Recent},
     window::{self, Seed, WorkspaceHandle},
 };
@@ -1909,7 +1908,7 @@ fn continue_quit(cx: &mut App) {
         quitting.windowless = false;
         quitting.ended = true;
         cx.global_mut::<Session>().quitting = Some(quitting);
-        save_last_session(None, cx);
+        save_quit_windows(Vec::new(), cx);
         crate::application::shutdown::quit(cx);
         return;
     }
@@ -2115,7 +2114,7 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
             .into_iter()
             .filter_map(|handle| handle.read(cx).ok()?.capture_last_window(cx))
             .collect();
-        save_last_session(LastSession::from_windows(captured), cx);
+        save_quit_windows(captured, cx);
     } else {
         // Quit Anyway or rememberDocumentView=false must not leave stale paths in last-session.json.
         save_last_session(None, cx);

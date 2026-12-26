@@ -84,6 +84,8 @@ pub struct TabSeed {
     pub tab_id: Option<String>,
     /// A document an activation already opened.
     pub initial: Option<Result<Opened, Error>>,
+    /// An active document already opening while other drives are probed.
+    pub opening: Option<Task<Result<Opened, Error>>>,
     /// A file to open.
     pub path: Option<PathBuf>,
     /// Open the on-disk bytes independently of any pending edits.
@@ -481,8 +483,6 @@ struct ColdTab {
     zoom_scale: f64,
     /// Expected source identity carried for Last-Session verification and re-capture.
     identity: Option<LastTabIdentity>,
-    /// Original `LastTab` re-offered in `last-session.json` if waking this tab fails to open it.
-    last_tab_recovery: Option<LastTab>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -520,7 +520,6 @@ pub(super) struct Tab {
     pending_view: Option<ViewState>,
     last_tab_identity: Option<LastTabIdentity>,
     last_session_path: Option<PathBuf>,
-    last_tab_recovery: Option<LastTab>,
     pub(super) whiteboard_append: Option<(u64, u32)>,
     pending_note: Option<NoteDraft>,
     /// The anchor the first layout of an opened document scrolls to.
@@ -610,6 +609,7 @@ impl Viewer {
         let TabSeed {
             tab_id,
             initial,
+            opening,
             path,
             from_disk,
             shared,
@@ -641,8 +641,9 @@ impl Viewer {
             let zoom_scale = last_tab.zoom;
             let title = last_tab.display_name();
             let identity = LastTabIdentity::from_last_tab(&last_tab);
+            viewer.tab.last_session_path = Some(last_tab.path.clone());
             viewer.tab.cold = Some(ColdTab {
-                path: last_tab.path.clone(),
+                path: last_tab.path,
                 revision: None,
                 view,
                 selection: Default::default(),
@@ -650,7 +651,6 @@ impl Viewer {
                 is_djvu,
                 zoom_scale,
                 identity: Some(identity),
-                last_tab_recovery: Some(last_tab),
             });
             viewer.tab.from_disk = from_disk;
             viewer.tab.settled = true;
@@ -672,7 +672,6 @@ impl Viewer {
                 is_djvu: checkpoint.is_djvu,
                 zoom_scale: checkpoint.zoom.unwrap_or(1.0),
                 identity: None,
-                last_tab_recovery: None,
             });
             viewer.tab.restoring = Some(checkpoint);
             viewer.tab.from_disk = from_disk;
@@ -749,7 +748,7 @@ impl Viewer {
             {
                 viewer.bind_owner(shared, cx);
             }
-            viewer.start_open(path, cx);
+            viewer.start_open(path, opening, cx);
         } else {
             if let Some(tool) = tool {
                 viewer.open_tool_page(tool, window, cx);
@@ -842,7 +841,6 @@ impl Viewer {
             is_djvu,
             zoom_scale,
             identity,
-            last_tab_recovery: None,
         });
         let page = self.page;
         self.close_session_cold(cx);
@@ -860,7 +858,6 @@ impl Viewer {
         self.tab.history = cold.view.history.clone();
         self.tab.pending_view = Some(cold.view);
         self.tab.last_tab_identity = cold.identity;
-        self.tab.last_tab_recovery = cold.last_tab_recovery;
         if self.tab.restoring.is_some() {
             self.tab.settled = false;
         }
@@ -868,7 +865,7 @@ impl Viewer {
         self.rail.selection = cold.selection;
         self.ledger.set_hidden(false);
         self.record(json!({"event": "tab-resumed-cold", "page": page, "zoom": zoom}));
-        self.start_open(cold.path, cx);
+        self.start_open(cold.path, None, cx);
         true
     }
 
@@ -1730,7 +1727,6 @@ impl Viewer {
         self.tab.restoring = None;
         let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
         self.tab.opened_ok = true;
-        self.tab.last_tab_recovery = None;
         if let Some(path) = self.tab.last_session_path.take() {
             session::last_session_path_opened(&path, cx);
         }
@@ -1762,9 +1758,6 @@ impl Viewer {
         self.tab.pending_view = None;
         self.tab.last_tab_identity = None;
         self.tab.last_session_path = None;
-        if let Some(last_tab) = self.tab.last_tab_recovery.take() {
-            session::retain_failed_last_tab(last_tab, cx);
-        }
         self.dismiss_reopened_page_notice();
         let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
         if !self.tab.settled {
@@ -1860,7 +1853,7 @@ impl Viewer {
             } else if self.retained_output() {
                 self.tab.generation = generation;
                 self.tab.reopening = true;
-                self.start_open(path, cx);
+                self.start_open(path, None, cx);
             } else {
                 self.reopen(path, generation, moved, cx);
             }

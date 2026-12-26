@@ -2494,16 +2494,12 @@ fn a_new_name_counts_on_from_the_old_number() {
 }
 
 #[test]
-fn last_session_file_is_owned_by_next_and_not_flagged_moved() {
+fn last_session_file_is_owned_by_next_and_not_listed_as_unknown() {
     let pair = Pair::filled();
     write(
         &pair.next.join(crate::workspace::last_session::FILE),
         br#"{"version":1,"windows":[]}"#,
     );
-    let notice = pair.run_with(plenty).unwrap();
-    assert_eq!(
-        notice, None,
-        "last-session.json is a Next-owned file and must not trigger Notice::Moved"
-    );
-    assert!(pair.asides().is_empty());
+    assert_eq!(pair.run_with(plenty).unwrap(), Some(Notice::Moved(vec![])));
+    assert_eq!(pair.records()[0]["left"], json!([]));
 }

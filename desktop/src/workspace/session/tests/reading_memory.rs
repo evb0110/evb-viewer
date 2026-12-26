@@ -415,6 +415,11 @@ fn reopen_last_session_skips_missing_files_and_names_them(cx: &mut TestAppContex
         "expected tabs.reopenMissingFile notice, got: {notices:?}"
     );
 
+    assert_eq!(
+        cx.read(last_session).unwrap().document_paths(),
+        vec![gone_one.clone()]
+    );
+
     // Two missing files use the plural closed-tab missing message and leave Start open.
     let two_missing = LastSession::from_windows(vec![LastWindow {
         layout: LayoutNode::leaf("pane-1"),
@@ -516,6 +521,16 @@ fn reopen_last_session_does_not_wait_for_hung_or_unmounted_drive_and_keeps_unope
         .recv_timeout(Duration::from_secs(5))
         .expect("hung probe started");
 
+    // The reader must start before the layout deadline, even with the share blocked.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while readers.holders(&local) < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "local file waited for another drive"
+        );
+        cx.run_until_parked();
+        std::thread::yield_now();
+    }
     // Advance only to the short probe cap while the hung network drive is STILL blocked.
     cx.executor().advance_clock(window::REOPEN_PROBE_LIMIT);
     cx.run_until_parked();
@@ -565,6 +580,14 @@ fn reopen_last_session_does_not_wait_for_hung_or_unmounted_drive_and_keeps_unope
     let remaining_disk = LastSession::load(Some(&profile)).expect("last-session.json kept on disk");
     let disk_paths: HashSet<PathBuf> = remaining_disk.document_paths().into_iter().collect();
     assert_eq!(disk_paths, remaining_paths);
+
+    // A second clean quit must not lose the unresolved drives.
+    clean_quit(cx);
+    let saved = LastSession::load(Some(&profile)).unwrap().document_paths();
+    assert!(saved.contains(&away) && saved.contains(&hung));
+    let options = cx.update(|cx| setup_profile(Some(profile.clone()), cx));
+    let readers = cx.read(|cx| cx.global::<Session>().readers.clone());
+    let _keep_local = readers.inert_pdf_pages(local.clone(), vec![PAGE; 8]);
 
     // Unblock hung probe thread and clear test hook cleanly.
     let _ = release_hung_tx.send(());
@@ -1166,15 +1189,16 @@ fn privacy_remove_single_file_setting_off_quit_anyway_split_whiteboard_and_clear
         "Quit Anyway must clear stale last-session.json"
     );
 
-    // 4. Split-pane New Whiteboard dismisses any active last-session offer.
+    // Use a new session: a process committed to Quit Anyway refuses new windows.
+    let options = cx.update(|cx| setup_profile(Some(profile.clone()), cx));
+    let readers = cx.read(|cx| cx.global::<Session>().readers.clone());
+    let _keep = readers.inert_pdf_pages(doc_a.clone(), vec![PAGE; 6]);
     cx.update(|cx| {
-        for h in workspaces(cx) {
-            let _ = h.update(cx, |_, window, _| window.remove_window());
-        }
         let opened = Opened::open(doc_a.clone(), None, readers.clone(), None).unwrap();
-        window::open(options.clone(), vec![Seed::opened(Ok(opened))], None, cx);
-        save_last_session(Some(two_docs.clone()), cx);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
+    cx.run_until_parked();
+    cx.update(|cx| save_last_session(Some(two_docs.clone()), cx));
     cx.run_until_parked();
     sync_history(cx);
     assert!(cx.read(has_last_session));
@@ -1428,4 +1452,56 @@ fn startup_with_file_arg_skips_loading_last_session(cx: &mut TestAppContext) {
         !cx.read(has_last_session),
         "launch with file argument must skip loading last-session.json"
     );
+}
+
+#[gpui::test]
+fn crash_checkpoint_takes_precedence_over_the_clean_quit_offer(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    let recovered = write_pdf(root.path(), "recovered.pdf");
+    let previous = write_pdf(root.path(), "previous.pdf");
+    let options = cx.update(|cx| setup_profile(Some(profile.clone()), cx));
+    cx.update(|cx| {
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(recovered.clone(), PAGE);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+    cx.update(write_checkpoints);
+    assert!(futures::executor::block_on(cx.read(checkpoints_written)).unwrap());
+    sync_history(cx);
+    let saved = LastSession::from_windows(vec![LastWindow {
+        layout: LayoutNode::leaf("pane"),
+        panes: vec![LastPane {
+            pane_id: "pane".into(),
+            tab_ids: vec!["tab".into()],
+            active_tab_id: Some("tab".into()),
+        }],
+        active_pane_id: Some("pane".into()),
+        tabs: vec![last_tab_for("tab", "pane", previous, 1, 1.0, Some(1))],
+    }])
+    .unwrap();
+    LastSession::save(&profile, Some(&saved)).unwrap();
+
+    let mut restarted = cx.new_app();
+    let options = restarted.update(|cx| setup_profile(Some(profile.clone()), cx));
+    let _reader = restarted.read(|cx| cx.global::<Session>().readers.inert_pdf(recovered, PAGE));
+    restarted
+        .spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    restarted.run_until_parked();
+    sync_history(&mut restarted);
+    restarted.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 1);
+        let tabs = windows[0].read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].3.read(cx).title(cx), "recovered.pdf");
+        assert!(!has_last_session(cx));
+    });
+    assert!(!profile.join(LAST_SESSION_FILE).exists());
 }

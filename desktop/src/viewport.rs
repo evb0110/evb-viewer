@@ -1274,11 +1274,16 @@ impl Viewer {
 
     fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.close(cx);
-        self.start_open(path, cx);
+        self.start_open(path, None, cx);
     }
 
     /// Read the bytes without giving up this tab's owner (initial open or Retry).
-    fn start_open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn start_open(
+        &mut self,
+        path: PathBuf,
+        opening: Option<gpui::Task<Result<Opened, Error>>>,
+        cx: &mut Context<Self>,
+    ) {
         self.options.file = Some(path.clone());
         self.status = Status::Opening;
         self.tab.record_recent = false;
@@ -1290,15 +1295,16 @@ impl Viewer {
             cx.notify();
             return;
         }
-        let edits = self.options.edits.clone();
-        let readers = cx
-            .global::<crate::workspace::session::Session>()
-            .readers
-            .clone();
-        let lease = self.owner().and_then(|owner| owner.read(cx).lease());
-        let task = cx
-            .background_executor()
-            .spawn(async move { Opened::open(path, edits, readers, lease) });
+        let task = opening.unwrap_or_else(|| {
+            let edits = self.options.edits.clone();
+            let readers = cx
+                .global::<crate::workspace::session::Session>()
+                .readers
+                .clone();
+            let lease = self.owner().and_then(|owner| owner.read(cx).lease());
+            cx.background_executor()
+                .spawn(async move { Opened::open(path, edits, readers, lease) })
+        });
         cx.spawn(async move |this, cx| {
             let opened = task.await;
             let _ = this.update(cx, |viewer, cx| viewer.opened(id, opened, cx));

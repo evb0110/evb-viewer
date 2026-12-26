@@ -107,7 +107,7 @@ impl LastTabIdentity {
         opened_pages: usize,
         saved_page: usize,
     ) -> bool {
-        if opened_pages == 0 || !(1..=opened_pages).contains(&saved_page) {
+        if self.source_witness.is_none() || !(1..=opened_pages).contains(&saved_page) {
             return false;
         }
         if let Some(expected_pages) = self.page_count
@@ -237,37 +237,6 @@ impl LastSession {
                 filtered.normalize()
             })
             .collect()
-    }
-
-    /// Keeps `tab` in the offer when a cold last-session tab later fails to open.
-    pub fn with_retained_tab(existing: Option<&Self>, mut tab: LastTab) -> Option<Self> {
-        if let Some(current) = existing
-            && current
-                .windows
-                .iter()
-                .any(|window| window.tabs.iter().any(|entry| entry.path == tab.path))
-        {
-            return Some(current.clone());
-        }
-        let pane_id = new_id("pane");
-        let tab_id = new_id("tab");
-        tab.pane_id = pane_id.clone();
-        tab.tab_id = tab_id.clone();
-        let single = LastWindow {
-            layout: LayoutNode::leaf(&pane_id),
-            panes: vec![LastPane {
-                pane_id,
-                tab_ids: vec![tab_id.clone()],
-                active_tab_id: Some(tab_id),
-            }],
-            active_pane_id: None,
-            tabs: vec![tab],
-        };
-        let mut windows = existing
-            .map(|session| session.windows.clone())
-            .unwrap_or_default();
-        windows.push(single);
-        Self::from_windows(windows)
     }
 
     fn normalize(self) -> Option<Self> {
@@ -688,6 +657,22 @@ mod tests {
         // Shorter file or different page count: must reject.
         assert!(!id.matches(&pdf, &fact_v1, 4, 4));
         assert!(!id.matches(&pdf, &fact_v1, 12, 7));
+        // Same size and timestamp, but a different file at that path.
+        let replacement = dir.path().join("replacement.pdf");
+        fs::write(&replacement, b"original-bytes-v2").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(fs::metadata(&pdf).unwrap().modified().unwrap())
+            .unwrap();
+        fs::rename(&replacement, &pdf).unwrap();
+        let same_size = crate::store::witness::path_fact(&pdf).unwrap().unwrap();
+        assert_eq!(
+            crate::workspace::recent::version_of(&same_size),
+            crate::workspace::recent::version_of(&fact_v1)
+        );
+        assert!(!id.matches(&pdf, &same_size, 10, 7));
         // Replaced file bytes/identity: must reject.
         fs::write(&pdf, b"replaced").unwrap();
         let fact_v2 = crate::store::witness::path_fact(&pdf).unwrap().unwrap();

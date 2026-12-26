@@ -87,7 +87,7 @@ const TRANSFER_TIMEOUT: Duration = Duration::from_secs(12);
 /// `MAX_WINDOW_TITLE_FILE_NAME_LENGTH` in `appWindowTitle.ts`, in UTF-16 units as JavaScript counts.
 const TITLE_LIMIT: usize = 60;
 const CHECKPOINT_DELAY: Duration = Duration::from_millis(400);
-/// Maximum wait for last-session file probes before opening reachable local files.
+/// Maximum wait to assemble the window layout. Visible files start opening independently.
 pub(super) const REOPEN_PROBE_LIMIT: Duration = Duration::from_millis(150);
 
 #[cfg(test)]
@@ -651,12 +651,19 @@ pub fn open(
     .detach();
 }
 
+type OpeningTabs = HashMap<PathBuf, gpui::Task<Result<Opened, Error>>>;
+
 /// Opens a workspace window populated from a clean-quit `LastWindow` snapshot.
-pub fn open_last_window(options: Options, last: super::last_session::LastWindow, cx: &mut App) {
-    let task = open_window(None, cx, |initial, window, cx| {
+fn open_last_window(
+    options: Options,
+    last: super::last_session::LastWindow,
+    mut opening: OpeningTabs,
+    cx: &mut App,
+) {
+    let task = open_window(None, cx, move |initial, window, cx| {
         let mut workspace =
             WorkspaceWindow::new(options, Model::new(), Vec::new(), initial, None, window, cx);
-        workspace.apply_last_window(last, window, cx);
+        workspace.apply_last_window(last, &mut opening, window, cx);
         workspace
     });
     cx.spawn(async move |_| {
@@ -3634,6 +3641,7 @@ impl WorkspaceWindow {
     fn apply_last_window(
         &mut self,
         last: super::last_session::LastWindow,
+        opening: &mut OpeningTabs,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3654,6 +3662,7 @@ impl WorkspaceWindow {
                         pane: Some(tab.pane_id),
                         ..Seed::of(TabSeed {
                             tab_id: Some(tab.tab_id),
+                            opening: opening.remove(&tab.path),
                             path: Some(tab.path),
                             view: Some(view),
                             last_tab_identity: Some(identity),
@@ -3737,16 +3746,40 @@ impl WorkspaceWindow {
                 });
         }
         drop(tx);
+        // Start reading each visible tab as soon as its own drive answers. Only the
+        // layout needs to wait for the other paths, and only up to the probe limit.
+        let readers = cx.global::<session::Session>().readers.clone();
+        let edits = self.options.edits.clone();
+        let active: HashSet<_> = last
+            .windows
+            .iter()
+            .flat_map(|win| {
+                win.tabs
+                    .iter()
+                    .filter(move |tab| {
+                        win.panes
+                            .iter()
+                            .any(|pane| pane.active_tab_id.as_ref() == Some(&tab.tab_id))
+                    })
+                    .map(|tab| tab.path.clone())
+            })
+            .collect();
+        let mut opening = OpeningTabs::new();
         let mut limit = cx.background_executor().timer(REOPEN_PROBE_LIMIT).fuse();
         cx.spawn_in(window, async move |this, cx| {
-            let mut results: HashMap<PathBuf, Availability> = probes
-                .iter()
-                .map(|(path, _)| (path.clone(), Availability::Unreachable))
-                .collect();
+            let mut results = HashMap::new();
             loop {
                 futures::select_biased! {
                     answer = answers.next() => match answer {
                         Some((path, found)) => {
+                            if found == Availability::Present && active.contains(&path) {
+                                let readers = readers.clone();
+                                let edits = edits.clone();
+                                let file = path.clone();
+                                opening.insert(path.clone(), cx.background_executor().spawn(async move {
+                                    Opened::open(file, edits, readers, None)
+                                }));
+                            }
                             results.insert(path, found);
                         }
                         None => break,
@@ -3754,8 +3787,7 @@ impl WorkspaceWindow {
                     () = limit => break,
                 }
             }
-            let mut present_paths = std::collections::HashSet::new();
-            let mut gone_paths = std::collections::HashSet::new();
+            let mut present_paths = HashSet::new();
             let mut gone_names = Vec::new();
             for (path, name) in probes {
                 match results
@@ -3767,7 +3799,6 @@ impl WorkspaceWindow {
                         present_paths.insert(path);
                     }
                     Availability::Gone => {
-                        gone_paths.insert(path);
                         gone_names.push(name);
                     }
                     Availability::Unreachable => {}
@@ -3777,6 +3808,10 @@ impl WorkspaceWindow {
                 if !session::finish_reopen_last_session_probe(cx) {
                     return;
                 }
+                // A file forgotten during the probe must stay out of the restored layout.
+                let Some(last) = session::last_session(cx) else {
+                    return;
+                };
                 if !gone_names.is_empty() {
                     let strings = &cx.global::<Settings>().active.strings;
                     let notice = if gone_names.len() == 1 {
@@ -3789,33 +3824,10 @@ impl WorkspaceWindow {
                             .replace("{names}", &gone_names.join(", "))
                     };
                     workspace.add_notices(vec![notice], cx);
-                    session::prune_last_session_paths(&gone_paths, cx);
                 }
                 let mut surviving = last.only_paths(&present_paths);
                 if surviving.is_empty() {
                     return;
-                }
-                let mut hot_paths = std::collections::HashSet::new();
-                let mut all_surviving_paths = std::collections::HashSet::new();
-                for win in &surviving {
-                    let active_ids: std::collections::HashSet<&str> = win
-                        .panes
-                        .iter()
-                        .filter_map(|pane| pane.active_tab_id.as_deref())
-                        .collect();
-                    for tab in &win.tabs {
-                        all_surviving_paths.insert(tab.path.clone());
-                        if active_ids.contains(tab.tab_id.as_str()) {
-                            hot_paths.insert(tab.path.clone());
-                        }
-                    }
-                }
-                let cold_only_paths: std::collections::HashSet<PathBuf> = all_surviving_paths
-                    .difference(&hot_paths)
-                    .cloned()
-                    .collect();
-                if !cold_only_paths.is_empty() {
-                    session::prune_last_session_paths(&cold_only_paths, cx);
                 }
                 let reuse_here = !workspace.tabs.is_empty()
                     && workspace
@@ -3824,11 +3836,14 @@ impl WorkspaceWindow {
                         .all(|viewer| viewer.read(cx).vacant());
                 if reuse_here {
                     let first = surviving.remove(0);
-                    workspace.apply_last_window(first, window, cx);
+                    workspace.apply_last_window(first, &mut opening, window, cx);
                 }
                 let options = workspace.options.clone();
                 for extra in surviving {
-                    open_last_window(options.clone(), extra, cx);
+                    let tasks = extra.tabs.iter().filter_map(|tab| {
+                        opening.remove(&tab.path).map(|task| (tab.path.clone(), task))
+                    }).collect();
+                    open_last_window(options.clone(), extra, tasks, cx);
                 }
             });
             if shown.is_err() {
@@ -4139,16 +4154,8 @@ impl WorkspaceWindow {
         match self.prepare_close(Scope::Window, &answers, window, cx) {
             Decision::Ready => {
                 if session::ends_app(Scope::Window, cx) {
-                    let next = cx
-                        .global::<Settings>()
-                        .active
-                        .remember_view
-                        .then(|| {
-                            let captured = self.capture_last_window(cx).into_iter().collect();
-                            super::last_session::LastSession::from_windows(captured)
-                        })
-                        .flatten();
-                    session::save_last_session(next, cx);
+                    let captured = self.capture_last_window(cx).into_iter().collect();
+                    session::save_quit_windows(captured, cx);
                 }
                 self.finish_close(cx);
                 true

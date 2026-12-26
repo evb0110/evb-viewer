@@ -3,7 +3,7 @@
 //! publish a read-only view to the UI.
 use super::{App, Path, PathBuf, ReadingView, Recent, Session, oneshot};
 use crate::workspace::{
-    last_session::{LastSession, LastTab},
+    last_session::{LastSession, LastWindow},
     recent::{Availability, Entry, LIMIT, availability as look_up, is_missing},
 };
 use futures::{FutureExt, StreamExt, channel::mpsc, future::Fuse};
@@ -30,7 +30,8 @@ enum Request {
     Reload,
     SaveLastSession(Option<LastSession>),
     PruneLastSessionPaths(HashSet<PathBuf>),
-    RetainLastTab(LastTab),
+    BeginReopen,
+    Quit(Vec<LastWindow>),
     ClearLastSession,
     Clear,
     #[cfg(test)]
@@ -148,6 +149,8 @@ impl History {
                         })
                         .fuse()
                 };
+                let mut preserve_unopened = false;
+                let mut forgotten = HashSet::new();
                 let mut pending = HashSet::new();
                 let mut availability = scan(&recent, &mut pending);
                 loop {
@@ -168,17 +171,20 @@ impl History {
                     };
                     let Some(job) = job else { break };
                     match job {
-                        Request::Opened(path) => match recent.opened(&path) {
-                            Ok(true) => {
-                                // This open is newer evidence than the in-flight scan.
-                                pending.remove(path.to_string_lossy().as_ref());
+                        Request::Opened(path) => {
+                            forgotten.remove(&path);
+                            match recent.opened(&path) {
+                                Ok(true) => {
+                                    // This open is newer evidence than the in-flight scan.
+                                    pending.remove(path.to_string_lossy().as_ref());
+                                }
+                                Ok(false) => continue,
+                                Err(error) => {
+                                    stderr_line!("Cannot update recent files: {error}");
+                                    continue;
+                                }
                             }
-                            Ok(false) => continue,
-                            Err(error) => {
-                                stderr_line!("Cannot update recent files: {error}");
-                                continue;
-                            }
-                        },
+                        }
                         Request::Position(path, left, view) => {
                             match recent.remember(&path, &left, view) {
                                 Ok(false) => continue,
@@ -219,6 +225,7 @@ impl History {
                             continue;
                         }
                         Request::Remove(path) => {
+                            forgotten.insert(path.clone());
                             let recent_err = recent.remove(&path).err();
                             if let Some(error) = &recent_err {
                                 stderr_line!(
@@ -262,6 +269,7 @@ impl History {
                             Ok(true) => {
                                 let removed: HashSet<PathBuf> =
                                     recent.removed_paths().into_iter().collect();
+                                forgotten.extend(removed.iter().cloned());
                                 match prune_last_session(
                                     &mut last_session_disk,
                                     &mut last_session_disk_checked,
@@ -333,22 +341,27 @@ impl History {
                             }
                             continue;
                         }
-                        Request::RetainLastTab(tab) => {
-                            let next =
-                                LastSession::with_retained_tab(last_session_disk.as_ref(), tab);
-                            if let Some(dir) = profile.as_deref() {
-                                match LastSession::save(dir, next.as_ref()) {
-                                    Ok(()) => {
-                                        last_session_disk = next;
-                                        last_session_disk_checked = true;
-                                    }
-                                    Err(error) => {
-                                        stderr_line!("Cannot retain last session tab: {error}");
-                                    }
-                                }
-                            } else {
-                                last_session_disk = next;
-                                last_session_disk_checked = true;
+                        Request::BeginReopen => {
+                            preserve_unopened = true;
+                            continue;
+                        }
+                        Request::Quit(mut windows) => {
+                            // The writer has already applied all forget/clear and successful open
+                            // requests, even when their UI updates have not yet arrived.
+                            if preserve_unopened && let Some(previous) = &last_session_disk {
+                                let captured = windows
+                                    .iter()
+                                    .flat_map(|window| &window.tabs)
+                                    .map(|tab| tab.path.clone())
+                                    .collect();
+                                windows.extend(previous.without_missing(&captured));
+                            }
+                            let next = LastSession::from_windows(windows)
+                                .and_then(|session| session.without_paths(&forgotten));
+                            if let Some(dir) = profile.as_deref()
+                                && let Err(error) = LastSession::save(dir, next.as_ref())
+                            {
+                                stderr_line!("Cannot save last session: {error}");
                             }
                             continue;
                         }
@@ -369,6 +382,16 @@ impl History {
                             continue;
                         }
                         Request::Clear => {
+                            preserve_unopened = false;
+                            forgotten.extend(
+                                recent
+                                    .entries()
+                                    .iter()
+                                    .map(|entry| PathBuf::from(&entry.original_path)),
+                            );
+                            if let Some(previous) = &last_session_disk {
+                                forgotten.extend(previous.document_paths());
+                            }
                             let last_error = profile
                                 .as_deref()
                                 .and_then(|dir| LastSession::clear(dir).err());
@@ -663,6 +686,7 @@ pub(crate) fn begin_reopen_last_session(cx: &mut App) -> Option<Arc<LastSession>
         history.reopening_last_session = true;
         last
     };
+    enqueue(Request::BeginReopen, cx);
     cx.refresh_windows();
     Some(last)
 }
@@ -686,7 +710,7 @@ pub(crate) fn finish_reopen_last_session_probe(cx: &mut App) -> bool {
 
 /// Removes `paths` from the active last-session offer and `last-session.json`, leaving any other
 /// files (such as files on unmounted/hung drives or files that failed to open) intact.
-pub(crate) fn prune_last_session_paths(paths: &HashSet<PathBuf>, cx: &mut App) {
+fn prune_last_session_paths(paths: &HashSet<PathBuf>, cx: &mut App) {
     if paths.is_empty() || !cx.has_global::<Session>() {
         return;
     }
@@ -716,25 +740,19 @@ pub(crate) fn last_session_path_opened(path: &Path, cx: &mut App) {
     prune_last_session_paths(&paths, cx);
 }
 
-/// Puts a cold background last-session tab back into the offer if it fails to open when chosen.
-pub(crate) fn retain_failed_last_tab(tab: LastTab, cx: &mut App) {
-    if !cx.has_global::<Session>()
-        || cx.global::<Session>().profile.is_none()
-        || !cx
-            .try_global::<crate::shell::settings::Settings>()
-            .is_some_and(|settings| settings.active.remember_view)
-    {
+pub(crate) fn save_quit_windows(windows: Vec<LastWindow>, cx: &mut App) {
+    if cx.global::<Session>().profile.is_none() {
         return;
     }
+    if cx
+        .global::<crate::shell::settings::Settings>()
+        .active
+        .remember_view
     {
-        let history = &mut cx.global_mut::<Session>().recent;
-        history.last_session_mutated = true;
-        history.last_session =
-            LastSession::with_retained_tab(history.last_session.as_deref(), tab.clone())
-                .map(Arc::new);
+        enqueue(Request::Quit(windows), cx);
+    } else {
+        save_last_session(None, cx);
     }
-    enqueue(Request::RetainLastTab(tab), cx);
-    cx.refresh_windows();
 }
 
 pub(crate) fn cancel_reopen_last_session(cx: &mut App) {

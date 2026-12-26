@@ -177,7 +177,9 @@ impl Entry {
             return None;
         }
         let stored = self.reading_view.as_ref()?;
-        if !stored.matches_entry(self.file_size, self.modified_at) {
+        if stored.source_witness.is_none()
+            || !stored.matches_entry(self.file_size, self.modified_at)
+        {
             return None;
         }
         let view = &stored.view;
@@ -845,19 +847,11 @@ pub(super) fn availability(path: &Path) -> Availability {
     }
 }
 
-/// Checks whether `path` can be opened for Last-Session reopen:
-/// - `Present`: opened for reading and confirmed a regular file
-/// - `Gone`: missing on a mounted volume (confirmed deleted)
-/// - `Unreachable`: unmounted volume, permission/I/O error, or non-file (kept in offer)
+/// Probe metadata only. A background tab must not open the document until selected.
 pub(crate) fn reopen_availability(path: &Path) -> Availability {
-    match fs::File::open(path) {
-        Ok(file) => {
-            if file.metadata().is_ok_and(|meta| meta.is_file()) {
-                Availability::Present
-            } else {
-                Availability::Unreachable
-            }
-        }
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_file() => Availability::Present,
+        Ok(_) => Availability::Unreachable,
         Err(error)
             if fsio::is_missing(&error)
                 && volume_mounted(path)
@@ -1114,6 +1108,12 @@ pub(super) mod tests {
         assert_eq!(
             Recent::view(recent.entries(), &file).unwrap().current_page,
             3
+        );
+        recent.opened(&file).unwrap();
+        assert_eq!(
+            recent.entries()[0].reading_progress(),
+            None,
+            "legacy size and time alone do not verify progress"
         );
         // Told of another file there, it is dropped, as it may be about either.
         let (rest, _) = opened.rsplit_once(':').unwrap();

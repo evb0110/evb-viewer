@@ -2382,7 +2382,7 @@ impl Viewer {
                                 {
                                     let path = shared.read(cx).view_path();
                                     viewer.editor.reset_tools();
-                                    viewer.start_open(path, cx);
+                                    viewer.start_open(path, None, cx);
                                 }
                                 return;
                             }
