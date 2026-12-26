@@ -1276,6 +1276,11 @@ impl Viewer {
             });
             let explicit = !self.tab.attached && self.tab.pending_view.is_none();
             if !self.tab.attached {
+                // Another pane can take or commit a recovered draft while this tab opens.
+                // Read it at attachment. A moved tab already carries its own editor.
+                if self.tab.pending_note.is_none() {
+                    self.tab.pending_note = shared.read(cx).note(&self.tab.id).cloned();
+                }
                 self.bind_owner(shared, cx);
             }
             // A recovered, transferred or linked view continues an existing tab.
@@ -3224,6 +3229,170 @@ pub(super) mod tests {
         cx.update(|_, cx| left.update(cx, |view, cx| view.history(false, cx)));
         cx.run_until_parked();
         cx.read(|cx| check("initial", false, cx));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn waking_tab_with_stale_recovered_note_cannot_split_ownership_or_lose_text(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::store::{Store, directory::DocumentDirectory};
+        let dir = crate::store::testing::scratch("stale-recovered-note-owner");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        let store = Store::open(&dir.join("store")).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
+        edits.import(vec![], &revision).unwrap();
+        let mut saved = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+        saved.text = "initial".into();
+        let note_id = saved.id().to_owned();
+        edits.accept_sticky(saved).unwrap();
+        let mut recovered_draft = NoteDraft::editing(edits.get(&note_id).unwrap()).unwrap();
+        recovered_draft.text = "recovered in alpha".into();
+        let permit = Arc::new(());
+        edits
+            .clone()
+            .store_drafts(
+                &revision,
+                &[("alpha".into(), recovered_draft)].into(),
+                &Arc::downgrade(&permit),
+            )
+            .unwrap();
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let (mut edits, notes) =
+            PilotEdit::recover(path.clone(), &store, directory, "alpha", |_| Some(PAGE)).unwrap();
+        edits.import(vec![], &revision).unwrap();
+        install(cx, Some(dir.clone()), Some(store.clone()));
+        cx.update(crate::field::install);
+        let shared = cx.update(|cx| document::recovered(path.clone(), edits, notes, cx));
+        // Prepare the same restore twice, before the other pane can take the note.
+        // One open finishes during the edit and one after it is committed.
+        let [early, late] = cx.update(|cx| {
+            use crate::workspace::{checkpoint, window};
+            let stored = checkpoint::Stored {
+                directories: [("alpha".into(), id.clone())].into(),
+                workspace: checkpoint::Workspace {
+                    native_placement: None,
+                    version: 1,
+                    captured_at: 0,
+                    active_pane_id: None,
+                    active_tab_id: None,
+                    layout: None,
+                    panes: vec![],
+                    tabs: vec![TabState {
+                        tab_id: "alpha".into(),
+                        source_ref: Some(path.to_string_lossy().into_owned()),
+                        ..Default::default()
+                    }],
+                    not_reopened: None,
+                    restoring: true,
+                },
+            };
+            let documents = [(id.clone(), shared.clone())].into();
+            std::array::from_fn(|_| {
+                window::seeds(&stored, &documents, &Default::default(), &dir, cx)
+                    .pop()
+                    .unwrap()
+                    .tab
+            })
+        });
+        let (zeta, cx) =
+            cx.add_window_view(|window, cx| test_tab("zeta", shared.clone(), &grant, window, cx));
+        // Tab "zeta" takes ownership of the annotation and types newer text.
+        cx.update(|window, cx| {
+            zeta.update(cx, |view, cx| {
+                view.focus_note(&note_id, window, cx);
+                assert!(view.edit_selected(window, cx));
+                assert_eq!(
+                    view.note_draft(cx).as_ref().map(|d| d.text.as_str()),
+                    Some("recovered in alpha")
+                );
+            });
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.simulate_input(" -> edited in zeta");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(
+                zeta.read(cx)
+                    .note_draft(cx)
+                    .as_ref()
+                    .map(|d| d.text.as_str()),
+                Some("recovered in alpha -> edited in zeta")
+            );
+        });
+        let open_late = |mut seed: TabSeed, window: &mut Window, cx: &mut gpui::App| {
+            let opened = cx
+                .global::<session::Session>()
+                .readers
+                .inert_pdf_pages(path.clone(), vec![PAGE; 4]);
+            seed.initial = Some(Ok(opened));
+            cx.new(|cx| Viewer::tab(test_options(), seed, window, cx))
+        };
+        let alpha = cx.update(|window, cx| open_late(early, window, cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(
+                zeta.read(cx)
+                    .note_draft(cx)
+                    .as_ref()
+                    .map(|d| d.text.as_str()),
+                Some("recovered in alpha -> edited in zeta"),
+                "waking tab must not wipe the live editor in zeta"
+            );
+            assert!(
+                alpha.read(cx).note_draft(cx).is_none(),
+                "waking tab must drop its stale recovered draft"
+            );
+            assert!(shared.read(cx).note("alpha").is_none());
+            assert_eq!(
+                shared.read(cx).note("zeta").map(|d| d.text.as_str()),
+                Some("recovered in alpha -> edited in zeta")
+            );
+        });
+        // Even when the other pane deletes the annotation, recovery keeps zeta's text.
+        cx.update(|_, cx| {
+            alpha.update(cx, |view, cx| {
+                let (_, mut edits) = view.edit_snapshot().unwrap();
+                edits.remove(&note_id).unwrap();
+                view.commit_edits(edits, cx);
+            });
+        });
+        cx.run_until_parked();
+        let check_recovery = || {
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            let (_, recovered_notes) =
+                PilotEdit::recover(path.clone(), &store, directory, "zeta", |_| Some(PAGE))
+                    .unwrap();
+            assert_eq!(recovered_notes.len(), 1);
+            assert_eq!(
+                recovered_notes["zeta"].text,
+                "recovered in alpha -> edited in zeta"
+            );
+        };
+        check_recovery();
+        // Undo the deletion and commit the newer text. A late opener must not revive
+        // the earlier draft even when there is no longer a live editor.
+        cx.update(|_, cx| alpha.update(cx, |view, cx| view.history(false, cx)));
+        cx.run_until_parked();
+        check_recovery();
+        cx.update(|window, cx| zeta.update(cx, |view, cx| view.commit_note(window, cx)));
+        cx.run_until_parked();
+        drop(alpha);
+        let late = cx.update(|window, cx| open_late(late, window, cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(
+                late.read(cx).note_draft(cx).is_none(),
+                "stale recovered draft must not resurrect after another tab committed it"
+            );
+            assert!(shared.read(cx).note("alpha").is_none());
+        });
         fs::remove_dir_all(dir).unwrap();
     }
 
