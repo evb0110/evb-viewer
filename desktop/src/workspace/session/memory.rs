@@ -43,13 +43,19 @@ pub(crate) const LOW_MEMORY_RECOVERY_RESET: Duration = Duration::from_secs(180);
 const LOW_MEMORY_RECOVERY_HYSTERESIS: u64 = 128 * MIB;
 
 #[derive(Default)]
+struct PendingGpuDrops {
+    queue: Vec<Arc<RenderImage>>,
+    task: Option<gpui::Task<()>>,
+}
+
+#[derive(Default)]
 pub(crate) struct MemoryReleaser {
     pending_hidden: HashMap<WindowId, gpui::Task<()>>,
     /// One deferred low-memory re-check surviving the active cooldown so a
     /// lasting pressure episode is not missed while the OS waits for recovery.
     pending_deferred: Option<gpui::Task<()>>,
     /// Per-window overflow GPU images awaiting bounded-batch `window.drop_image`.
-    pending_gpu_drops: HashMap<WindowId, (Vec<Arc<RenderImage>>, Option<gpui::Task<()>>)>,
+    pending_gpu_drops: HashMap<WindowId, PendingGpuDrops>,
     last_low_memory: Option<Instant>,
     consecutive_low_memory: u32,
     quit_registered: bool,
@@ -371,6 +377,7 @@ pub(crate) fn remaining_low_memory_cooldown(
     cooldown.checked_sub(elapsed).filter(|wait| !wait.is_zero())
 }
 
+#[cfg(test)]
 pub(crate) fn should_trigger_low_memory_with_backoff(
     last: Option<Instant>,
     consecutive: u32,
@@ -423,9 +430,9 @@ fn retire_window_images(
             .memory
             .pending_gpu_drops
             .entry(window_id)
-            .or_insert_with(|| (Vec::new(), None));
-        entry.0.extend(unique);
-        entry.1.is_none()
+            .or_default();
+        entry.queue.extend(unique);
+        entry.task.is_none()
     };
     if !needs_spawn {
         return;
@@ -438,7 +445,7 @@ fn retire_window_images(
                     return false;
                 }
                 let batch = {
-                    let Some((queue, _)) = cx
+                    let Some(pending) = cx
                         .global_mut::<Session>()
                         .memory
                         .pending_gpu_drops
@@ -446,8 +453,8 @@ fn retire_window_images(
                     else {
                         return false;
                     };
-                    let take = queue.len().min(GPU_DROP_BATCH_SIZE);
-                    queue.drain(..take).collect::<Vec<_>>()
+                    let take = pending.queue.len().min(GPU_DROP_BATCH_SIZE);
+                    pending.queue.drain(..take).collect::<Vec<_>>()
                 };
                 if batch.is_empty() {
                     cx.global_mut::<Session>()
@@ -473,7 +480,7 @@ fn retire_window_images(
                     .memory
                     .pending_gpu_drops
                     .get(&window_id)
-                    .is_some_and(|(queue, _)| !queue.is_empty());
+                    .is_some_and(|pending| !pending.queue.is_empty());
                 if !remaining {
                     cx.global_mut::<Session>()
                         .memory
@@ -487,13 +494,13 @@ fn retire_window_images(
             }
         }
     });
-    if let Some((_, slot)) = cx
+    if let Some(pending) = cx
         .global_mut::<Session>()
         .memory
         .pending_gpu_drops
         .get_mut(&window_id)
     {
-        *slot = Some(task);
+        pending.task = Some(task);
     }
 }
 
@@ -1458,7 +1465,7 @@ mod tests {
                 .memory
                 .pending_gpu_drops
                 .get(&handle.window_id())
-                .map_or(0, |(q, _)| q.len())
+                .map_or(0, |pending| pending.queue.len())
         });
         assert!(
             queued_immediately >= offscreen_pages.len() - GPU_DROP_BATCH_SIZE,
