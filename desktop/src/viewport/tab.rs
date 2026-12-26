@@ -980,26 +980,43 @@ impl Viewer {
         }
     }
 
-    fn movable(&self) -> bool {
-        // The view owns a running export or combine, which ends when this window lets the view go.
-        self.accepts_input()
-            && !self.exporting()
-            && !self.combine_busy()
-            && !matches!(self.status, Status::Opening)
-            && !self.tab.reopening
-    }
-
-    /// What a move to another window carries, or `None` while the view is busy.
-    pub fn snapshot(&self, cx: &gpui::App) -> Option<TabSeed> {
-        if !self.movable() {
-            return None;
+    /// A move carries the view or tells its window why it must stay here.
+    pub fn snapshot(&self, cx: &gpui::App) -> Result<TabSeed, String> {
+        let strings = &cx.global::<Settings>().active.strings;
+        let blocker = if self.controls.picking() || self.editor.picking() {
+            Some("tabs.transferErrors.busyFilePicker")
+        } else if let Some(message) = self.transfer_dialog_notice(cx) {
+            return Err(message);
+        } else if self.shared().is_some_and(|shared| shared.read(cx).saving)
+            || (self.editor.busy() && !self.editor.busy_non_save())
+        {
+            Some("tabs.transferErrors.busySaving")
+        } else if self.printing() {
+            Some("tabs.transferErrors.busyPrinting")
+        } else if self.converting() {
+            Some("tabs.transferErrors.busyConverting")
+        } else if self.exporting() {
+            Some("tabs.transferErrors.busyExporting")
+        } else if self.combine_busy() {
+            Some("tabs.transferErrors.busyCombining")
+        } else if matches!(self.status, Status::Opening) || self.tab.reopening {
+            Some("tabs.transferErrors.busyOpening")
+        } else if self.editor.busy() {
+            Some("tabs.transferErrors.busyEditing")
+        } else {
+            None
+        };
+        if let Some(key) = blocker {
+            return Err(strings.text(key).to_owned());
         }
         if self.document.is_some() {
-            let mut seed = self.document_seed(true, cx)?;
+            let mut seed = self
+                .document_seed(true, cx)
+                .ok_or_else(|| strings.text("tabs.transferErrors.rolledBack").to_owned())?;
             seed.tab_id = Some(self.tab.id.clone());
             seed.export_outcome = self.export.outcome.clone();
             seed.holders = self.tab.holders;
-            return Some(seed);
+            return Ok(seed);
         }
         let shared = self.shared().cloned();
         let (path, view) = if let Some(cold) = &self.tab.cold {
@@ -1010,7 +1027,7 @@ impl Viewer {
         } else {
             (None, None)
         };
-        Some(TabSeed {
+        Ok(TabSeed {
             tab_id: Some(self.tab.id.clone()),
             path,
             shared,
@@ -5778,5 +5795,38 @@ pub(super) mod tests {
         final_edits.save(None, &new_revision, &[PAGE]).unwrap();
         assert_eq!(render(&path), expected);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn tab_move_names_the_dialog_or_the_linked_save(cx: &mut TestAppContext) {
+        use crate::shell::catalog::Command;
+        let (dir, view, cx) = editable_tab("move-dialog", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let shared = viewer.shared().unwrap().clone();
+                shared.update(cx, |s, _| s.saving = true);
+                assert_eq!(
+                    viewer.snapshot(cx).err().unwrap(),
+                    cx.global::<Settings>()
+                        .active
+                        .strings
+                        .text("tabs.transferErrors.busySaving")
+                );
+                shared.update(cx, |s, _| s.saving = false);
+                assert!(viewer.snapshot(cx).is_ok());
+                for (action, title) in [
+                    (Action::Reader(Command::Print), "print.title"),
+                    (Action::ExportImages, "dialogs.exportImages"),
+                    (Action::ConvertDjvu, "djvu.convertDialog.title"),
+                ] {
+                    viewer.open_output(action, window, cx);
+                    let strings = &cx.global::<Settings>().active.strings;
+                    let notice = viewer.snapshot(cx).err().unwrap();
+                    assert!(notice.contains(strings.text(title)), "{notice}");
+                    assert!(!notice.contains("{dialog}"));
+                }
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

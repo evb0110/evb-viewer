@@ -859,6 +859,18 @@ impl Viewer {
         cx.notify();
     }
 
+    pub(super) fn transfer_dialog_notice(&self, cx: &App) -> Option<String> {
+        let title = match &self.controls.dialog.as_ref()?.panel {
+            Panel::Equalize(_) => "equalizeSizes.dialogTitle",
+            Panel::Optimize(_) => "optimizePdf.title",
+            Panel::PrintConfirm { .. } => "print.title",
+            Panel::Output(output) => output.title(),
+            Panel::Ocr(_) | Panel::StopOcr(_) => "ocr.runTitle",
+            _ => return Some(text(cx, "tabs.transferErrors.busyDialog")),
+        };
+        Some(text(cx, "tabs.transferErrors.finishDialog").replace("{dialog}", &text(cx, title)))
+    }
+
     pub(crate) fn accepts_input(&self) -> bool {
         !self.editor.busy()
             && !self.controls.picker

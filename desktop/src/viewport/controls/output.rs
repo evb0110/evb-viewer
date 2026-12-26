@@ -218,7 +218,7 @@ impl OutputDialog {
         self.rows().into_iter().map(|r| format!("{r:?}")).collect()
     }
 
-    fn title(&self) -> &'static str {
+    pub(super) fn title(&self) -> &'static str {
         match self.target {
             Target::Docx => "toolbar.exportDocx",
             Target::File(Format::Pdf) => "djvu.convertDialog.title",

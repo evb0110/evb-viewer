@@ -134,6 +134,13 @@ async fn report_progress(
 }
 
 impl Viewer {
+    pub(super) fn printing(&self) -> bool {
+        matches!(
+            self.export.running,
+            Some((Running::PreparingPrint(_) | Running::SystemPrint(_), ..))
+        )
+    }
+
     pub(super) fn exporting(&self) -> bool {
         self.export.running.is_some()
     }

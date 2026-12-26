@@ -968,7 +968,7 @@ mod tests {
             });
             assert!(!shared.read(cx).paging, "a linked deletion cannot be admitted while the picture target is outstanding");
             assert_eq!(b.read(cx).editor.feedback_state().map(|n|n.key()), Some("errors.annotation.finishPicture"));
-            assert!(a.read(cx).snapshot(cx).is_none(), "transfer cannot discard the pending picture");
+            assert!(a.read(cx).snapshot(cx).is_err(), "transfer cannot discard the pending picture");
             assert_eq!(a.update(cx, |viewer, cx| viewer.may_close(Scope::Tab, true, &Confirmations::default(), window, cx)), Decision::Blocked);
             let refused = shared.update(cx, |doc,cx| doc.begin_save(crate::workspace::document::FailedSave::Save, "unused", Arc::from([crate::viewport::tab::tests::PAGE;4]), cx));
             assert!(matches!(refused, Some(Err(error)) if error.code=="busy" && error.message=="Finish or cancel the picture being placed first."));

@@ -3917,10 +3917,16 @@ impl WorkspaceWindow {
         };
         // The document carries the picture to the other window.
         let applied = viewer.update(cx, |viewer, cx| viewer.finish_image(true, cx));
-        let snapshot = viewer.read(cx).snapshot(cx).filter(|_| applied);
-        let Some(snapshot) = snapshot else {
-            self.notice("tabs.transferErrors.rolledBack", "", cx);
+        if !applied {
+            self.notice("tabs.transferErrors.busyEditing", "", cx);
             return;
+        }
+        let snapshot = match viewer.read(cx).snapshot(cx) {
+            Ok(seed) => seed,
+            Err(message) => {
+                self.add_notices(vec![message], cx);
+                return;
+            }
         };
         let Some(source) = WorkspaceHandle::of(window.window_handle()) else {
             return;
