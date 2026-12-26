@@ -248,7 +248,8 @@ mod tests {
 
     #[test]
     fn a_service_that_never_answers_ends_the_call() {
-        let dir = tempfile::tempdir().unwrap();
+        // A socket path has room for some 100 bytes, which a long TMPDIR can use up.
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
         let socket = dir.path().join("bus");
         // Takes the connection and says nothing.
         let _bus = std::os::unix::net::UnixListener::bind(&socket).unwrap();

@@ -198,6 +198,8 @@ try {
                     'xdg-desktop-portal-backend',
                     // Without it the app sends the user to the download page.
                     ...(policy ? ['pkexec'] : []),
+                    // Its notify-send says that an installation hangs.
+                    ...(policy ? ['libnotify-bin'] : []),
                 ],
             };
         }

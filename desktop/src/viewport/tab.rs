@@ -8,6 +8,7 @@
 //! holds its anchor through that as through any resize.
 use super::{Document, Error, Opened, PilotEdit, Status, Viewer, Zoom};
 use crate::{
+    bounded_json::shown,
     field::{self, Field},
     layout::{Anchor, ViewMode},
     ledger::Tier,
@@ -313,6 +314,10 @@ pub enum TabEvent {
     Chosen(usize),
     /// The protected PDF at this path needs the window for its password question (M18).
     Unlock(PathBuf),
+    /// Files dropped on this view's page open in its pane, whichever window was in front.
+    Dropped(Vec<PathBuf>),
+    /// This view's password question waits for the reader, or a typed password is being tried.
+    PasswordQuestion,
     /// A page change needs the window for the question whether to stop OCR.
     StopOcr,
     /// An explicit command such as Combine opens its result in front.
@@ -561,10 +566,8 @@ impl Viewer {
                 view: view.clone(),
                 selection: Default::default(),
                 title: checkpoint.file_name.clone().unwrap_or_else(|| {
-                    path.file_name()
-                        .unwrap_or(path.as_os_str())
-                        .to_string_lossy()
-                        .into_owned()
+                    let name = path.file_name().unwrap_or(path.as_os_str());
+                    shown(&name.to_string_lossy()).into_owned()
                 }),
                 is_djvu: checkpoint.is_djvu,
                 zoom_scale: checkpoint.zoom.unwrap_or(1.0),
@@ -598,7 +601,7 @@ impl Viewer {
                     .map(|path| path.to_string_lossy().into_owned()),
                 file_name: source
                     .file_name()
-                    .map(|name| name.to_string_lossy().into_owned()),
+                    .map(|name| shown(&name.to_string_lossy()).into_owned()),
                 requires_save_as_on_first_save: shared
                     .as_ref()
                     .filter(|s| s.read(cx).requires_save_as)
@@ -880,6 +883,16 @@ impl Viewer {
             || self.has_unsaved_note(cx)
             || self.has_typed_value(cx)
             || self.shared().is_some_and(|shared| shared.read(cx).dirty())
+    }
+
+    /// Whether the tab and the status bar mark the document as unsaved: also after a change the disk did not
+    /// confirm, which Close and Save do not ask about.
+    pub fn shows_unsaved(&self, cx: &gpui::App) -> bool {
+        self.unsaved(cx)
+            || self.shared().is_some_and(|shared| {
+                let edits = shared.read(cx).edits.as_ref();
+                edits.is_some_and(crate::pilot_edit::PilotEdit::uncertain)
+            })
     }
 
     #[cfg(test)]
@@ -1288,19 +1301,17 @@ impl Viewer {
             }
             if let Some((open, text, selected, panel)) = view.sidebar {
                 match &mut self.tab.sidebar {
-                    // A reopen keeps the sidebar and its focus handles, so the page list or the
-                    // results list keeps the keyboard (M18). Results named the old bytes; a search
-                    // a page operation moved runs again. A tab that wakes up asks for its own again.
+                    // A reopen keeps the sidebar as it is now, with its focus handles, so the page
+                    // list or the results list keeps the keyboard (M18). Results named the old
+                    // bytes; the search runs again.
+                    Some(sidebar) if self.tab.reopening => sidebar.found = None,
+                    // A tab that wakes up asks for its own again.
                     Some(sidebar) => {
                         sidebar.open = open;
                         sidebar.text = text;
                         sidebar.selected = selected;
                         sidebar.panel = panel;
-                        if self.tab.reopening {
-                            sidebar.found = None;
-                        } else {
-                            self.resume_search(cx);
-                        }
+                        self.resume_search(cx);
                     }
                     None => {
                         let mut sidebar = Sidebar::new(open, text, selected, cx);
@@ -1510,12 +1521,6 @@ impl Viewer {
         if !matches!(moved, Ok(None)) && self.scan_open() {
             self.scan_drop_gestures();
         }
-        let rerun = self
-            .found()
-            .filter(|found| {
-                !found.cancelled && found.error.is_none() && !found.query.text.is_empty()
-            })
-            .map(|found| found.rerun());
         let readers = cx.global::<session::Session>().readers.clone();
         let lease = self.owner().and_then(|owner| owner.read(cx).lease());
         #[cfg(test)]
@@ -1562,6 +1567,8 @@ impl Viewer {
                     let old_tiles = viewer.close_session_for_reopen();
                     viewer.next_document += 1;
                     viewer.tab.pending_view = Some(view);
+                    // What the reader searched or cleared while the new bytes opened counts.
+                    let repeat = viewer.search_to_repeat();
                     viewer.opened(viewer.next_document, Ok(opened), cx);
                     if let (Some(mut pictures), Some(doc)) = (pictures, viewer.document.as_mut()) {
                         pictures.reset_reads();
@@ -1617,8 +1624,8 @@ impl Viewer {
                     viewer.refresh_review(cx);
                     viewer.record(json!({"event": "reopened", "page": viewer.page,
                         "pageSelection": viewer.rail.selection.pages.iter().collect::<Vec<_>>()}));
-                    if let Some((query, ordinal)) = rerun {
-                        viewer.search_from(query, ordinal, cx);
+                    if let Some(repeat) = repeat {
+                        viewer.repeat_search(repeat, cx);
                     }
                     // A change made while this one was read: read it too.
                     if viewer
@@ -1631,10 +1638,7 @@ impl Viewer {
                 Err(error) => {
                     let was_reopening = std::mem::replace(&mut viewer.tab.reopening, false);
                     if matches!(moved, Ok(None)) {
-                        viewer.editor.feedback_key_with_detail(
-                            "errors.save.reopenFailed",
-                            error.to_string(),
-                        );
+                        viewer.reopen_failed(error.to_string(), cx);
                     } else {
                         viewer.editor.disarm();
                         viewer.editor.feedback_key("errors.pageOps.changed");
@@ -3775,7 +3779,7 @@ pub(super) mod tests {
         cx.update(|_, cx| {
             a.update(cx, |viewer, cx| {
                 let targets = viewer.page_targets();
-                viewer.delete_pages(targets, cx);
+                viewer.delete_pages(targets, None, cx);
             })
         });
         assert_eq!(
@@ -4117,7 +4121,7 @@ pub(super) mod tests {
             b.update(cx, |viewer, cx| {
                 let targets = viewer.page_targets();
                 assert_eq!(targets.pages, [1]);
-                viewer.delete_pages(targets, cx);
+                viewer.delete_pages(targets, None, cx);
             })
         });
         assert!(
@@ -4679,7 +4683,7 @@ pub(super) mod tests {
             b.update(cx, |viewer, cx| {
                 let targets = viewer.page_targets();
                 assert_eq!(targets.pages, [0]);
-                viewer.delete_pages(targets, cx);
+                viewer.delete_pages(targets, None, cx);
             })
         });
         assert!(!cx.update(|_, cx| shared.read(cx).paging), "nothing starts");

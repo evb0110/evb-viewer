@@ -125,6 +125,26 @@ fn cancelled() -> Error {
     Error::new("cancelled", "Annotation read cancelled")
 }
 
+/// What the read of a whole document gives its history: the annotations, how complete the read is
+/// and the labels, bookmarks and opening page.
+pub(crate) type Inventoried = (Vec<Entity>, AnnotationInventory, Metadata);
+
+/// What `read_inventory` finds in a blank document of `pages` pages.
+pub(crate) fn blank_inventory(pages: usize) -> Inventoried {
+    let catalog = json!({"pageLabels": [], "bookmarks": []});
+    (
+        Vec::new(),
+        AnnotationInventory {
+            complete: true,
+            omissions: Vec::new(),
+            scanned_page_count: pages,
+            total_page_count: pages,
+            total_records: 0,
+        },
+        Metadata::from_catalog(&catalog, pages as u32),
+    )
+}
+
 /// Read the catalog and one complete annotation stream in the same cancellable task. The parser resolves duplicate names and
 /// replies across all pages.
 pub(crate) fn read_inventory(
@@ -133,7 +153,19 @@ pub(crate) fn read_inventory(
     owner: jobs::OwnerId,
     stop: &Stop,
     max_records: usize,
-) -> Result<(Vec<Entity>, AnnotationInventory, Metadata), Error> {
+) -> Result<Inventoried, Error> {
+    read_inventory_in(&jobs::app()?, path, total_pages, owner, stop, max_records)
+}
+
+/// A Save waits for this read, so it does not wait for long jobs.
+pub(crate) fn read_inventory_in(
+    supervisor: &jobs::Supervisor,
+    path: &Path,
+    total_pages: usize,
+    owner: jobs::OwnerId,
+    stop: &Stop,
+    max_records: usize,
+) -> Result<Inventoried, Error> {
     let run = |job| {
         if stop.stopped() {
             return Err(cancelled());
@@ -144,8 +176,8 @@ pub(crate) fn read_inventory(
             inputs: vec![path.to_owned()],
             resumable: false,
         };
-        jobs::app()?
-            .run(spec, stop, &mut |_, _| {})
+        supervisor
+            .run_short(spec, stop)
             .map_err(|error| error.unwrap_or_else(cancelled))
     };
     let catalog = || {
@@ -236,8 +268,11 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
     let mut put = |key: &str, value: Value| {
         fields.insert(key.to_owned(), value);
     };
-    put("createdAt", take("createdAt"));
-    put("modifiedAt", take("modifiedAt"));
+    // The writers know no date before 1970. Without one they leave the date in the file as it is.
+    for key in ["createdAt", "modifiedAt"] {
+        let date = entry.get(key).filter(|date| date.as_u64().is_some());
+        put(key, date.cloned().unwrap_or(Value::Null));
+    }
     if let Some(replies) = entry.get("replies").filter(|r| r.is_array()) {
         put("replies", replies.clone());
     }
@@ -1242,6 +1277,19 @@ mod tests {
     /// Entries the engine's parse wrote for one page of each kind (`exp1` of the M17 notes).
     fn parsed() -> Vec<Value> {
         serde_json::from_str(include_str!("kinds.parse.json")).unwrap()
+    }
+
+    #[test]
+    fn a_date_before_1970_is_no_date_and_stops_no_save() {
+        for entry in parsed() {
+            for key in ["createdAt", "modifiedAt"] {
+                let mut old = entry.clone();
+                old[key] = json!(-86_400_000_i64);
+                assert_eq!(field(&from_parse(&old).unwrap(), key), Value::Null);
+                old[key] = json!(86_400_000);
+                assert_eq!(field(&from_parse(&old).unwrap(), key), 86_400_000);
+            }
+        }
     }
 
     #[test]

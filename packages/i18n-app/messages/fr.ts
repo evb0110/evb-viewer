@@ -17,9 +17,9 @@ export default {
                 layoutMode: 'Mise en page : {value}',
                 binarization: 'Binarisation : {value}',
                 normalizeIllumination: 'Éclairage : {value}',
-                readingOrder: 'Sens de lecture : {value}',
+                readingOrder: 'Ordre de lecture : {value}',
                 thickness: 'Seuil N&B : {value}',
-                crop: 'Rognage : {value}',
+                crop: 'Recadrage : {value}',
                 matchPageSize: 'Taille de page : {value}',
                 pageAlignment: 'Alignement : {value}',
                 marginsMm: 'Marges : G {left} / H {top} / D {right} / B {bottom} mm',
@@ -57,7 +57,7 @@ export default {
             contentPlacement: 'Placement de contenu',
             contentPlacementFixedHint: 'Ou choisissez une position fixe',
             inkNeedsContentBoxes:
-                'Le redressement automatique remplace le contenu détecté : le placement selon l’encre bascule sur « en haut, centré ».',
+                'Le redressement automatique remplace le contenu détecté : le placement selon l’encre bascule sur « En haut au centre ».',
             resetDocument: {
                 confirm: 'Tout rétablir aux valeurs par défaut ?',
                 body: 'Tous les réglages, y compris ceux propres à chaque page, seront rétablis à leurs valeurs par défaut. Cette action est irréversible.',
@@ -229,7 +229,7 @@ export default {
                 fittedBoth: 'Cette page a été réduite pour tenir dans le format de page commun.',
             },
             findingSummary: {
-                checkLayout: 'Mise en page',
+                checkLayout: 'Mise en page à revoir',
                 checkRotation: 'Vérifier la rotation',
                 checkCrop: 'Recadrage à revoir',
                 pageReduced: 'Page réduite',
@@ -336,7 +336,7 @@ export default {
         preview: {
             cleanedImageDecodeFailed: 'L’image nettoyée de l’aperçu n’a pas pu être décodée.',
             title: 'Aperçu du nettoyage en direct',
-            page: 'Page {page} de {total}',
+            page: 'Page {page} sur {total}',
             comparison: 'Comparaison de l’aperçu',
             comparisonHint: 'Comparer la page originale et la page nettoyée (maintenez C enfoncée)',
             original: 'Original',
@@ -1090,13 +1090,13 @@ export default {
         drawThickness: 'Épaisseur du trait',
         stroke: 'Contour',
         textSize: 'Taille du texte',
-        moveTextBox: 'Faire glisser pour déplacer le bloc de texte',
+        moveTextBox: 'Faire glisser pour déplacer la zone de texte',
         moveImage: "Déplacer l'image",
         resizeImageHandle: "Redimensionner l'image depuis {direction}",
         rotateImage: "Faire pivoter l'image",
         readOnlyBorderStyle: "Le style de bordure de cette étiquette ne peut pas être modifié ici ; elle garde son aspect d'origine.",
         textResizeHint:
-            'Faites glisser la poignée pour déplacer le bloc. Double-cliquez sur le texte pour le modifier. Les coins redimensionnent le texte et les côtés ajustent les retours à la ligne.',
+            'Faites glisser la poignée pour déplacer la zone. Double-cliquez sur le texte pour le modifier. Les coins redimensionnent le texte et les côtés ajustent les retours à la ligne.',
         penType: 'Type de stylo',
         pen: 'Stylo',
         pencil: 'Crayon',
@@ -1261,7 +1261,7 @@ export default {
                 one: '{count} pack de langue',
                 other: '{count} packs de langue',
             }),
-            primaryBadge: 'Principal',
+            primaryBadge: 'Principale',
             makePrimary: 'Définir comme principale',
             makePrimaryAria: 'Définir comme principale : {language}',
             multiLanguageNote:
@@ -1528,6 +1528,8 @@ export default {
         redo: 'Rétablir',
         selectAll: 'Tout sélectionner',
         find: 'Rechercher...',
+        findNext: 'Rechercher le suivant',
+        findPrevious: 'Rechercher le précédent',
         copy: 'Copier',
         cut: 'Couper',
         paste: 'Coller',
@@ -1566,6 +1568,14 @@ export default {
         showLog: 'Afficher le journal',
         saveLog: 'Enregistrer le journal…',
         logFileName: 'Journal EVB Viewer Next',
+        guide: 'Guide d’EVB Viewer',
+        reportProblem: 'Signaler un problème…',
+        troubleshooting: 'Dépannage',
+        services: 'Services',
+        hideApp: 'Masquer EVB Viewer Next',
+        hideOthers: 'Masquer les autres',
+        showAll: 'Tout afficher',
+        zoomWindow: 'Réduire/agrandir',
         export: 'Exporter',
     },
     dialogs: {
@@ -2107,12 +2117,12 @@ export default {
         lettersUpper: 'Lettres (A, B)',
         prefixOnly: 'Préfixe uniquement',
         rangeError: 'Saisissez une page (7) ou une plage (7-14).',
-        targetUnavailableRange: 'Cible non disponible : saisissez une page (7) ou une plage (7-14).',
+        targetUnavailableRange: 'Saisissez une page (7) ou une plage (7-14).',
         targetPages: 'Cible : pages {range}.',
         targetSelectedPages: 'Cible : pages sélectionnées {range}.',
         targetAllPages: 'Cible : toutes les pages ({count}).',
-        targetUnavailableNonContiguous: 'Cible non disponible : la sélection n’est pas contiguë.',
-        targetNone: 'Cible : aucune. Saisissez une plage ou sélectionnez des miniatures contiguës.',
+        targetUnavailableNonContiguous: 'Sélectionnez des pages qui se suivent, sans interruption.',
+        targetNone: 'Cible : aucune. Saisissez une plage ou sélectionnez des vignettes contiguës.',
         pageWord: plural({
             one: 'page',
             other: 'pages',
@@ -2279,6 +2289,9 @@ export default {
         authorDescription: 'Affiché comme auteur des notes et commentaires.',
         suppressUnencryptedSaveNotice: 'Ne pas avertir avant de supprimer la protection par mot de passe du PDF',
         suppressUnencryptedSaveNoticeDescription: 'Le PDF enregistré ne nécessitera pas le mot de passe d’origine.',
+        warnBeforeUnprotectedSave: 'Avertir avant d’enregistrer un PDF sans son mot de passe',
+        warnBeforeUnprotectedSaveDescription:
+            'L’application ne peut pas conserver la protection par mot de passe lors de l’enregistrement.',
         penTablet: 'Tablette graphique',
         penPressure: 'Pression du stylet',
         penPressureOff: 'Désactivée',
@@ -2303,17 +2316,17 @@ export default {
         viewerDefaults: 'Paramètres par défaut du lecteur',
         rememberDocumentView: 'Rouvrir les documents là où je me suis arrêté',
         defaultZoom: 'Zoom par défaut',
-        defaultViewMode: 'Mode d’affichage par défaut',
+        defaultViewMode: 'Disposition des pages par défaut',
         defaultScrollMode: 'Mode de défilement par défaut',
         scrollContinuous: 'Défilement continu',
         scrollPageByPage: 'Page par page',
-        tabMemoryPolicy: 'Économie de mémoire des onglets',
-        tabMemoryConservative: 'Modérée',
-        tabMemoryAggressive: 'Agressive',
-        pdfSaveAs: 'Enregistrer le PDF sous',
-        optimizePdfOnSaveAs: 'Optimiser les PDF enregistrés',
-        optimizePdfOnSaveAsDescription:
-            'Lance une réécriture sans perte avec Enregistrer sous et la conserve uniquement si le PDF reste valide et devient plus léger.',
+        tabMemoryPolicy: 'Onglets en arrière-plan',
+        tabMemoryPolicyDescription: 'Les onglets libérés mettent un instant à se réafficher.',
+        tabMemoryConservative: 'Garder prêts (recommandé)',
+        tabMemoryAggressive: 'Libérer aussitôt leur mémoire',
+        pdfSaveAs: 'Enregistrement',
+        optimizePdfOnSaveAs: 'Réduire les fichiers avec Enregistrer sous',
+        optimizePdfOnSaveAsDescription: 'Les images gardent leur qualité. L’enregistrement prend plus de temps.',
         defaultAnnotationColor: 'Couleur d’annotation par défaut',
         annotationColorLabel: 'Définir la couleur d’annotation par défaut sur {color}',
         shortcuts: 'Raccourcis clavier',
@@ -2324,11 +2337,12 @@ export default {
         updates: 'Mises à jour',
         checkForUpdates: 'Rechercher des mises à jour',
         assistantPanel: 'EVB Assistant',
-        assistantPanelDescription: 'Activez le panneau latéral d’assistant intégré pour poser des questions sur les documents.',
-        assistantPanelToggle: 'Activer l’assistant',
+        assistantPanelDescription:
+            'Posez des questions sur le document ouvert. Nécessite Codex, Claude ou Pi sur cet ordinateur et votre propre compte, qui paie l’utilisation. Les pages nécessaires à une réponse sont envoyées à ce fournisseur. Tout le reste d’EVB Viewer fonctionne sans lui.',
+        assistantPanelToggle: 'Afficher l’assistant',
         assistantPanelStatusEnabled: 'Le panneau de l’assistant est disponible',
         assistantPanelStatusDisabled: 'Le panneau de l’assistant est masqué',
-        agentMcp: 'Serveur MCP externe',
+        agentMcp: 'Autoriser d’autres applications d’IA à utiliser EVB Viewer (MCP)',
         agentMcpDescription:
             'Permet aux agents externes de cet ordinateur, comme Codex, Claude Code ou Cursor, d’utiliser les outils d’EVB Viewer.',
         agentMcpEnable: 'Activer',
@@ -2414,7 +2428,7 @@ export default {
         noNewerVersionDescription: 'Aucune version plus récente n’est disponible.',
         noNewerVersionWithLatestDescription: 'Aucune version plus récente n’est disponible. Dernière version publiée : {version}.',
         errorTitle: 'Échec de la mise à jour',
-        errorDescription: 'Impossible de vérifier les mises à jour : {message}',
+        errorDescription: 'Impossible de terminer la mise à jour : {message}',
         checkFailed:
             'La recherche de mises à jour a échoué, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes.',
         checkTimedOut: 'Le délai de recherche des mises à jour est dépassé. Réessayez plus tard.',
@@ -2425,7 +2439,8 @@ export default {
             'La mise à jour n’a pas pu être téléchargée, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes.',
         downloadStorageFailed:
             'La mise à jour n’a pas pu être enregistrée, mais votre version actuelle continue de fonctionner : libérez de l’espace disque et réessayez.',
-        installFailed: 'La mise à jour n’a pas pu être installée. Téléchargez la version manuellement.',
+        installFailed:
+            'La mise à jour n’a pas pu être installée, mais votre version actuelle continue de fonctionner. Recherchez les mises à jour et réessayez. En cas de nouvel échec, installez vous-même la version depuis le site web.',
         installNotConfirmed:
             'Une autre version a démarré après la demande de mise à jour. L’installation n’a pas été confirmée. Réessayez la mise à jour ou téléchargez la version manuellement.',
         installPermissionDenied:
@@ -2435,6 +2450,10 @@ export default {
             'La mise à jour n’a pas été installée, car le mot de passe n’a pas été accepté ou sa fenêtre a été fermée. Votre version actuelle continue de fonctionner : réessayez, ou téléchargez la version et installez-la vous-même.',
         noPasswordDialog:
             'Ce système n’a aucune fenêtre pour demander le mot de passe administrateur, mais votre version actuelle continue de fonctionner : téléchargez la nouvelle version et installez-la vous-même.',
+        stillInstalling:
+            'La dernière mise à jour n’est pas terminée : votre système est encore en train de l’installer. Attendez quelques minutes, puis rouvrez l’application. Si cela ne se termine pas, redémarrez l’ordinateur.',
+        installIncomplete:
+            'La mise à jour s’est arrêtée en cours de route et l’application ne s’ouvrira peut-être plus. Si le disque est plein, libérez de l’espace. Ouvrez ensuite un terminal et exécutez « sudo dpkg --configure -a ». Si l’application ne s’ouvre toujours pas, réinstallez-la depuis le site web.',
         packagesBusy:
             'Un autre programme installe des logiciels en ce moment, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes, ou téléchargez la version et installez-la vous-même.',
         dependenciesMissing:
@@ -2524,20 +2543,20 @@ export default {
             failed: 'Le texte n’a pas pu être copié. Réessayez.',
         },
         recent: {
-            load: 'Échec du chargement des fichiers récents',
-            remove: 'Échec de la suppression du fichier',
-            clear: 'Échec de l’effacement des fichiers récents',
+            load: 'Impossible de charger les fichiers récents',
+            remove: 'Impossible de retirer le fichier de la liste',
+            clear: 'Impossible d’effacer les fichiers récents',
             notFoundTitle: 'Le fichier récent n’est plus disponible',
             notFoundDescription: '« {name} » est introuvable et a été retiré des fichiers récents',
             restore: 'Impossible de restaurer les fichiers récents',
         },
         file: {
             renderFailedDescription: 'La page n’a pas pu être affichée. Réessayez.',
-            renderMemoryTiles: 'La limite de mémoire a empêché le traitement de certaines tuiles d’image ({count}).',
-            renderUndrawnTiles: 'Certaines tuiles d’image n’ont pas pu être affichées ({count}).',
-            renderEngineSilent: 'Le moteur de document n’a pas répondu.',
-            renderIncomplete: 'L’affichage de la page n’a pas pu être terminé.',
-            open: 'Échec de l’ouverture du fichier',
+            renderMemoryTiles: 'Mémoire insuffisante pour afficher cette page. Fermez d’autres onglets et réessayez.',
+            renderUndrawnTiles: 'Certaines parties de cette page n’ont pas pu être affichées. Réessayez.',
+            renderEngineSilent: 'Cette page met très longtemps à s’afficher. Patientez un instant, puis réessayez.',
+            renderIncomplete: 'Cette page n’est pas entièrement affichée. Réessayez.',
+            open: 'Impossible d’ouvrir le fichier',
             openDescription: 'Le fichier n’a pas pu être ouvert. « Copier les détails » inclut la raison technique.',
             unsupportedFileType: 'Type de fichier non pris en charge. EVB Viewer ouvre les fichiers PDF, DjVu et image.',
 
@@ -2575,7 +2594,7 @@ export default {
             invalid: 'Le fichier est endommagé ou n’est pas un document pris en charge.',
             emptyPdf: 'Le fichier PDF est vide (0 octet)',
             noPages: 'Ce PDF ne contient aucune page.',
-            save: 'Échec de l’enregistrement du fichier',
+            save: 'Impossible d’enregistrer le fichier',
             originalSavedOtherKept:
                 'Le PDF a été modifié ailleurs pendant l’enregistrement. La version qui se trouvait sur le disque juste avant votre enregistrement a été conservée à côté sous le nom {path}. Vos modifications sont toujours ouvertes ici ; utilisez « Enregistrer sous » pour les conserver.',
             recoveryKeptOriginalTitle: 'Une version a été conservée à côté de ce PDF',
@@ -2583,6 +2602,10 @@ export default {
                 'Un autre programme a modifié ce PDF après qu’EVB Viewer a commencé à l’enregistrer, pendant l’enregistrement ou plus tard ; la version d’avant cet enregistrement a donc été conservée à côté sous le nom {path}. Comparez les deux fichiers et gardez celui que vous voulez : si ce PDF est le bon, supprimez {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
             failedSaveKeptOriginal:
                 'L’enregistrement de ce PDF a échoué alors que le fichier avait déjà été remplacé ; la version d’avant cet enregistrement a donc été conservée à côté sous le nom {path}. Comparez les deux fichiers et gardez celui que vous voulez : si ce PDF est le bon, supprimez {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
+            earlierVersionKept:
+                'Une version antérieure de ce PDF a été conservée à côté sous le nom {path}. Si ce PDF est le bon, vous pouvez supprimer {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
+            unclearVersionKept:
+                'Une version antérieure de ce PDF, ou d’un autre dont le nom ne diffère que par les majuscules, a été conservée sous le nom {path}. Comparez les fichiers avant de supprimer {path}. Cet avis revient à chaque ouverture de l’un des deux PDF jusqu’à ce que vous le fermiez.',
             browserStorageTitle: 'Le stockage du navegador est indisponible',
             browserStorageDescription: '« {name} » est ouvert en mémoire, mais ne réapparaîtra pas après rechargement.',
             xfaFormUnsupportedTitle: 'Formulaire XFA non pris en charge',
@@ -2592,20 +2615,17 @@ export default {
                 'Ce PDF inclut des fonctionnalités de formulaire XFA dynamique qu’EVB Viewer ne peut pas afficher. Les champs de formulaire standard restent visibles, mais le comportement XFA dynamique est indisponible.',
         },
         save: {
-            publicationUncertain:
-                'L’enregistrement n’a peut-être pas abouti. Vos modifications restent disponibles dans l’éditeur. Vérifiez le fichier avant de réessayer.',
-            publicationNotWritten: 'Rien n’a été écrit. Vos modifications restent disponibles dans l’éditeur.',
+            editsOpen: 'Vos modifications restent disponibles dans l’éditeur.',
+            publicationUncertain: 'L’enregistrement n’a peut-être pas abouti. Vérifiez le fichier avant de réessayer.',
+            publicationNotWritten: 'Rien n’a été écrit.',
             readingAnnotations: 'Attendez la fin de la lecture des annotations avant d’enregistrer.',
             applyingOperation: 'Une opération applique encore des modifications. Réessayez d’enregistrer dans un instant.',
-            signedOriginal:
-                'Ce fichier est un original signé. Choisissez un autre nom. Vos modifications restent disponibles dans l’éditeur.',
-            incompleteOriginal:
-                'Ce fichier est endommagé et contient peut-être encore des pages absentes ici. Choisissez un autre nom. Vos modifications restent disponibles dans l’éditeur.',
-            reservedTarget:
-                'Le fichier ne peut pas être enregistré à cet emplacement. Choisissez un autre dossier. Vos modifications restent disponibles dans l’éditeur.',
+            signedOriginal: 'Ce fichier est un original signé. Choisissez un autre nom.',
+            incompleteOriginal: 'Ce fichier est endommagé et contient peut-être encore des pages absentes ici. Choisissez un autre nom.',
+            reservedTarget: 'Le fichier ne peut pas être enregistré à cet emplacement. Choisissez un autre dossier.',
             chooseName: 'Choisissez un nouveau nom de fichier pour enregistrer une copie.',
             noPendingEdits: 'Aucune modification en attente d’enregistrement.',
-            reopenFailed: 'Le fichier a été enregistré mais n’a pas pu être rouvert. Vos modifications restent disponibles dans l’éditeur.',
+            reopenFailed: 'Le fichier a été enregistré mais n’a pas pu être rouvert.',
             savedWithoutRecovered:
                 'Enregistré, sauf les modifications récupérées des signets, des libellés de page ou de la page d’ouverture. Ce PDF n’a pas pu être lu entièrement. Ces modifications sont conservées et une nouvelle tentative aura lieu au prochain démarrage.',
             savedWithoutLeftOut:
@@ -2638,21 +2658,32 @@ export default {
             diskFull: 'Le disque est plein. Libérez de l’espace ou utilisez « Enregistrer sous » sur un autre disque.',
             writeFailed:
                 'Le fichier n’a pas pu être écrit. Vérifiez les autorisations d’écriture et l’espace libre, ou enregistrez-le ailleurs.',
+            tooLarge: 'Ce PDF est trop volumineux pour qu’EVB Viewer puisse l’écrire.',
+            fileChanged:
+                'Le fichier sur le disque a changé depuis son ouverture. Utilisez « Enregistrer sous » pour conserver les deux versions.',
+            workingCopyGone: 'La copie temporaire du document a été supprimée, il ne peut donc pas être enregistré. Rouvrez le fichier.',
+            otherFailure: 'Impossible d’enregistrer. Essayez Enregistrer sous dans un autre dossier.',
             annotationIdentityTooLong:
                 'L’identifiant d’une annotation importée dépasse la limite de {limit} octets UTF-8. Supprimez ou recréez cette annotation dans un autre éditeur PDF, puis rouvrez le PDF. Vos modifications restent ouvertes ici.',
             nativeFailure: 'Vos modifications n’ont pas pu être écrites dans le PDF. Elles restent ouvertes ici.',
             tooLargeForEdit:
                 'Ce PDF est trop volumineux pour qu’EVB Viewer y ajoute cette modification. Vos modifications restent ouvertes ici, mais « Enregistrer sous » et « Réparer le PDF et enregistrer » atteignent la même limite : aucun enregistrement ne peut les écrire dans ce fichier.',
-            unencryptedTitle: 'Enregistrer sans protection par mot de passe ?',
+            unencryptedTitle: 'Enregistrer sans le mot de passe ?',
             unencryptedDescription:
-                'Ce PDF a été ouvert avec un mot de passe ou des restrictions de document. Son enregistrement créera une copie non chiffrée sans protection par mot de passe, et les restrictions d’impression, de copie et de modification du document ne seront pas conservées.',
-            unencryptedDontShowAgain: 'Ne plus afficher cet avertissement',
-            unencryptedContinue: 'Continuer',
+                'Ce PDF est protégé. L’application ne peut pas conserver cette protection. Tout le monde pourra ouvrir, imprimer et copier le fichier enregistré.',
+            unencryptedDontShowAgain: 'Ne plus demander',
+            unencryptedContinue: 'Enregistrer sans mot de passe',
+            unencryptedSaveCopy: 'Enregistrer une copie…',
+            assistantRemovedTitle: 'Enregistrer sans les pages supprimées ?',
+            assistantRemovedDescription: plural({
+                one: 'L’assistant a supprimé {count} page de ce document depuis le dernier enregistrement. Si vous enregistrez maintenant, cette page disparaîtra aussi du fichier. Si vous annulez, le fichier et vos modifications non enregistrées restent tels quels.',
+                other: 'L’assistant a supprimé {count} pages de ce document depuis le dernier enregistrement. Si vous enregistrez maintenant, ces pages disparaîtront aussi du fichier. Si vous annulez, le fichier et vos modifications non enregistrées restent tels quels.',
+            }),
         },
         export: {
             documentChanged: 'Le document a changé avant l’exportation. Rien n’a été écrit. Rouvrez-le et réessayez.',
-            images: 'Échec de l’export des images',
-            multiPageTiff: 'Échec de l’export TIFF',
+            images: 'Impossible d’exporter les images',
+            multiPageTiff: 'Impossible d’exporter le TIFF',
             alreadyRunning: 'Un export est déjà en cours',
             permissionDenied:
                 'EVB Viewer n’a pas l’autorisation d’écrire dans ce dossier. Choisissez un autre dossier ou vérifiez ses autorisations.',
@@ -2691,16 +2722,16 @@ export default {
             unavailable: 'La recherche est actuellement indisponible pour ce document.',
         },
         ocr: {
-            loadLanguages: 'Échec du chargement des langues',
+            loadLanguages: 'Impossible de charger les langues',
             noLanguages: 'Sélectionnez une langue OCR',
             noValidPages: 'Aucune page valide sélectionnée',
             timeout: 'L’opération OCR a expiré après 30 minutes',
-            start: 'Échec du démarrage de l’OCR',
+            start: 'Impossible de démarrer l’OCR',
             noPdfData: 'Aucune donnée PDF ou chemin dans la réponse',
-            createSearchablePdf: 'Échec de la création du PDF interrogeable',
+            createSearchablePdf: 'Impossible de créer le PDF interrogeable',
             changedReload: 'Les résultats OCR n’ont pas été appliqués, car le document a changé. Rechargez le fichier et relancez l’OCR.',
             noText: 'Aucun texte OCR trouvé. Lancez d’abord l’OCR.',
-            exportDocx: 'Échec de l’exportation DOCX',
+            exportDocx: 'Impossible d’exporter le DOCX',
             cancel: 'Impossible d’annuler l’OCR',
             alreadyRunning: 'L’OCR est déjà en cours',
             disabled: 'L’OCR est indisponible pour le moment',
@@ -2709,7 +2740,7 @@ export default {
             errorCode: {
                 invalidPayload: 'La requête OCR n’est pas valide',
                 internal: 'L’OCR a échoué de manière inattendue',
-                queueBackpressure: 'La file d’attente OCR est pleine',
+                queueBackpressure: 'Une autre reconnaissance de texte est en attente. Lancez celle-ci quand elle sera terminée.',
                 workerUnavailable: 'Le processus OCR n’est pas disponible',
                 workerMessageError: 'Le processus OCR n’a pas pu transmettre le résultat',
                 toolsValidationFailed: 'Les outils OCR ne sont pas prêts',
@@ -2722,19 +2753,22 @@ export default {
             },
         },
         pageOps: {
+            unchanged: 'Le document n’a pas été modifié.',
+            uncertain:
+                'EVB Viewer ne peut pas savoir si la dernière modification des pages a été enregistrée. Pour conserver ce que vous voyez, sélectionnez toutes les pages et choisissez « Extraire vers un nouveau PDF ». Quittez ensuite EVB Viewer, relancez-le et vérifiez les pages : si la modification a été conservée, elle réapparaît comme travail non enregistré.',
             prepare: 'Le document n’a pas pu être préparé en toute sécurité pour cette opération. Vos modifications restent ouvertes ici.',
             deleteAll: 'Le document doit garder au moins une page',
             changed: 'Les pages ont changé depuis leur sélection. Rien n’a été fait ; sélectionnez de nouveau les pages.',
-            delete: 'Échec de la suppression des pages',
-            extract: 'Échec de l’extraction des pages',
-            rotate: 'Échec de la rotation des pages',
-            insert: 'Échec de l’insertion des pages',
-            insertFile: 'Échec de l’insertion des pages depuis le fichier',
+            delete: 'Impossible de supprimer les pages',
+            extract: 'Impossible d’extraire les pages',
+            rotate: 'Impossible de faire pivoter les pages',
+            insert: 'Impossible d’insérer les pages',
+            insertFile: 'Impossible d’insérer les pages du fichier',
             dropCancelled: 'Le dépôt a été annulé car les pages ont changé. Vous pouvez déposer les fichiers à nouveau.',
-            reorder: 'Échec de la réorganisation des pages',
-            crop: 'Échec du recadrage des pages',
-            removeCrop: 'Échec de la suppression du recadrage',
-            equalizeSizes: 'Échec du redimensionnement des pages',
+            reorder: 'Impossible de déplacer les pages',
+            crop: 'Impossible de recadrer les pages',
+            removeCrop: 'Impossible de supprimer le recadrage',
+            equalizeSizes: 'Impossible de redimensionner les pages',
         },
         annotation: {
             gone: 'Cette annotation n’est plus disponible.',
@@ -2799,6 +2833,7 @@ export default {
             }),
             sessionRestoreDescription:
                 'Les onglets de votre dernière session n’ont pas pu être rouverts. Leurs données de récupération ont été conservées.',
+            hearNoMore: 'Ne plus me le signaler',
             documentLeftOut: 'Un document d’une session précédente n’a pas pu être repris. Ses fichiers sont conservés dans {path}.',
             changesLeftOut:
                 'Certaines modifications non enregistrées n’ont pas pu être lues. Les autres sont ouvertes et une copie complète est conservée dans {path}.',
@@ -2807,6 +2842,10 @@ export default {
                 'Une partie du travail d’une session précédente se trouve dans un autre dossier. L’application ne l’a pas ouverte. Elle est conservée dans {path}.',
             folderLeftOut:
                 'Certaines données de récupération de sessions précédentes n’ont pas pu être lues. Elles sont conservées dans {path}.',
+            keptOriginalsLeftOut:
+                'La liste des versions précédentes de PDF conservées à côté de vos fichiers était endommagée. Les versions qu’elle mentionnait peuvent toujours s’y trouver. La liste endommagée est conservée dans {path}.',
+            versionLeftBehind:
+                'Un enregistrement a été interrompu lors d’une session précédente. La version du fichier d’avant cet enregistrement peut encore se trouver dans le dossier {path}, dans un fichier masqué dont le nom contient .evb-replaced, .bak ou .tmp. L’application n’a pas pu déterminer à quel fichier elle appartient.',
             protectionLeftOut:
                 'L’enregistrement qui protège un fichier signé était endommagé. À l’enregistrement de ce document, EVB Viewer demandera un nouveau fichier. L’enregistrement endommagé est conservé dans {path}.',
             secretsNotCarried:
@@ -2834,6 +2873,10 @@ export default {
         settings: {
             load: 'Impossible de charger les paramètres',
             save: 'Les paramètres n’ont pas pu être enregistrés. Réessayez.',
+            refusalNotKeptTitle: 'Un choix de confidentialité n’est pas enregistré',
+            refusalNotKept:
+                'Vous avez désactivé les rapports d’erreur ou le comptage d’utilisation, mais ce choix n’a pas pu être enregistré. Il pourrait être annulé au prochain démarrage. Vérifiez les droits d’écriture et l’espace disque disponible, puis réessayez.',
+            quitAnyway: 'Quitter quand même',
             storageFull: 'Le stockage est plein. Libérez de l’espace et réessayez.',
             storageUnavailable: 'L’accès au stockage est bloqué. Autorisez l’accès et réessayez.',
             recovered:

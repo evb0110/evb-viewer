@@ -4,6 +4,7 @@
 //! removes exactly the scratch whose owner is gone, whatever its age, and
 //! never one a live process (this one or another instance) still holds.
 use std::{
+    ffi::OsStr,
     fs::{self, File, OpenOptions, TryLockError},
     io,
     path::{Path, PathBuf},
@@ -147,17 +148,44 @@ impl OwnedScratch {
 
 impl Drop for OwnedScratch {
     fn drop(&mut self) {
-        // Windows cannot remove a directory while a handle in it is open.
+        // What another program holds now, the next sweep removes.
         if let Some(owner) = self.owner.take() {
-            release(owner);
-            let _ = fs::remove_dir_all(&self.path);
+            let _ = remove(&self.path, owner);
         }
     }
 }
 
-/// Removes every job scratch under `root` whose owner has ended, and
-/// returns how many it removed. A directory without an owner file is left
-/// alone: it is not job scratch, or its owner is still creating it.
+/// Removes everything in `dir` except its owner file.
+pub fn clear(dir: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() == OWNER_FILE {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes scratch its caller owns. The owner file goes last: while another
+/// program, such as a virus scanner, holds a file, it marks the rest for the
+/// next sweep. Windows cannot remove a directory with an open handle in it,
+/// so the lock ends before that.
+fn remove(dir: &Path, owner: File) -> io::Result<()> {
+    let cleared = clear(dir);
+    release(owner);
+    cleared?;
+    fs::remove_dir_all(dir)
+}
+
+/// Removes every job scratch under `root` whose owner has ended or let go of
+/// it, and returns how many it removed. A directory without an owner file
+/// goes only when the process in its name has ended: its owner can still be
+/// creating it.
 pub fn sweep(root: &Path) -> usize {
     let Ok(entries) = fs::read_dir(root) else {
         return 0;
@@ -170,18 +198,30 @@ pub fn sweep(root: &Path) -> usize {
             .to_str()
             .is_some_and(|name| name.starts_with(PREFIX));
         let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-        if !named || !is_dir || !path.join(OWNER_FILE).is_file() {
+        if !named || !is_dir {
             continue;
         }
-        let Ok(Some(owner)) = lock_owner(&path) else {
+        let gone = if path.join(OWNER_FILE).is_file() {
+            let Ok(Some(owner)) = lock_owner(&path) else {
+                continue;
+            };
+            remove(&path, owner)
+        } else if creator(&entry.file_name()).is_some_and(has_ended) {
+            fs::remove_dir_all(&path)
+        } else {
             continue;
         };
-        release(owner);
-        if fs::remove_dir_all(&path).is_ok() {
+        if gone.is_ok() {
             removed += 1;
         }
     }
     removed
+}
+
+/// The process in the name of job scratch.
+fn creator(name: &OsStr) -> Option<u32> {
+    let rest = name.to_str()?.strip_prefix(PREFIX)?;
+    rest.split('-').next()?.parse().ok()
 }
 
 /// Removes the unlocked scratch in the temp folder `temp` whose process has ended. A process id
@@ -313,17 +353,98 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Another program holds a file: nothing can be removed from its folder.
+    #[cfg(unix)]
     #[test]
-    fn unlocked_scratch_goes_only_when_its_process_has_ended() {
-        let temp = root("unlocked");
+    fn scratch_that_could_not_be_removed_goes_with_a_later_sweep() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = root("held");
+        let scratch = OwnedScratch::create(&root).unwrap();
+        let path = scratch.path().to_owned();
+        let held = path.join("held");
+        fs::create_dir(&held).unwrap();
+        fs::write(held.join("export.pdf"), b"pages").unwrap();
+        let hold = |mode| fs::set_permissions(&held, fs::Permissions::from_mode(mode)).unwrap();
+        hold(0o500);
+        if fs::write(held.join("probe"), b"").is_ok() {
+            // The super user is not stopped by rights.
+            fs::remove_dir_all(&root).unwrap();
+            return;
+        }
+        let retained = OwnedScratch::create(&root).unwrap();
+        let child_may_live = retained.path().to_owned();
+        retained.retain();
+
+        drop(scratch);
+        let is_known = path.join(OWNER_FILE).is_file();
+        let swept = sweep(&root);
+        // Before any check: a failure must leave nothing that cannot be removed.
+        hold(0o700);
+        assert!(is_known);
+        assert_eq!(swept, 0);
+        assert_eq!(sweep(&root), 1);
+        assert!(!path.exists() && child_may_live.is_dir());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scratch_that_could_not_be_removed_goes_with_a_later_sweep() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = root("held");
+        let scratch = OwnedScratch::create(&root).unwrap();
+        let path = scratch.path().to_owned();
+        let export = path.join("export.pdf");
+        fs::write(&export, b"pages").unwrap();
+        // As a virus scanner that shares only reading.
+        let holder = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&export)
+            .unwrap();
+        let retained = OwnedScratch::create(&root).unwrap();
+        let child_may_live = retained.path().to_owned();
+        retained.retain();
+
+        drop(scratch);
+        assert!(export.exists() && path.join(OWNER_FILE).is_file());
+        assert_eq!(sweep(&root), 0);
+        drop(holder);
+        assert_eq!(sweep(&root), 1);
+        assert!(!path.exists() && child_may_live.is_dir());
+    }
+
+    #[test]
+    fn scratch_without_an_owner_file_goes_when_its_process_has_ended() {
+        let root = root("ownerless");
+        let folder = |pid: u32| {
+            let path = root.join(format!("{PREFIX}{pid}-0-1766650000000000000"));
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("export.pdf"), b"pages").unwrap();
+            path
+        };
+        let (left, being_made) = (folder(ended_process()), folder(process::id()));
+        assert_eq!(sweep(&root), 1);
+        assert!(!left.exists() && being_made.is_dir());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn ended_process() -> u32 {
         let mut child = process::Command::new(std::env::current_exe().unwrap())
             .arg("--list")
             .stdout(process::Stdio::null())
             .spawn()
             .unwrap();
-        let ended = child.id();
         child.wait().unwrap();
-        drop(child);
+        child.id()
+    }
+
+    #[test]
+    fn unlocked_scratch_goes_only_when_its_process_has_ended() {
+        let temp = root("unlocked");
+        let ended = ended_process();
         let folder = |name: String| {
             let path = temp.join(name);
             fs::create_dir_all(&path).unwrap();
@@ -356,8 +477,8 @@ mod tests {
         fs::create_dir(&dead).unwrap();
         fs::write(dead.join(OWNER_FILE), b"").unwrap();
         fs::write(dead.join("partial.pdf"), b"x").unwrap();
-        // Not job scratch: no owner file, or another name.
-        let unowned = root.join(format!("{PREFIX}2-0-0"));
+        // Still being created by a live process, or not job scratch.
+        let unowned = root.join(format!("{PREFIX}{}-0-0", process::id()));
         fs::create_dir(&unowned).unwrap();
         let foreign = root.join("user-notes");
         fs::create_dir(&foreign).unwrap();
