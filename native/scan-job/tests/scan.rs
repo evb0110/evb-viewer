@@ -3516,10 +3516,18 @@ fn genuine_72_dpi_posters_keep_true_72_dpi_margins_in_detect_and_convert(
             },
         )?;
         let unmatched_meta = &unmatched_preview.preview.unwrap()["outputs"][0]["metadata"];
-        let unmatched_offset_y = unmatched_meta["placementOffsetYPx"].as_u64().unwrap();
+        let unmatched_render_dpi = unmatched_meta["renderDpi"].as_f64().unwrap();
+        let applied_top_px = unmatched_meta["appliedMargins"]["topPx"].as_f64().unwrap();
+        let expected_top_px = 10.0 * unmatched_render_dpi / 25.4;
         assert!(
-            (25..=32).contains(&unmatched_offset_y),
-            "{label}: expected ~28 px unmatched top margin at 72 DPI, got {unmatched_offset_y}"
+            (applied_top_px - expected_top_px).abs() <= 2.0,
+            "{label}: expected ~{expected_top_px:.1} px unmatched top margin at 72 DPI (render_dpi={unmatched_render_dpi}), got {applied_top_px}"
+        );
+        let unmatched_canvas_h = unmatched_meta["canvasHeightPx"].as_f64().unwrap();
+        let expected_unmatched_h = expected_h * (unmatched_render_dpi / 72.0);
+        assert!(
+            (unmatched_canvas_h - expected_unmatched_h).abs() <= 3.0,
+            "{label}: expected ~{expected_unmatched_h:.1} px unmatched canvas height at 72 DPI, got {unmatched_canvas_h}"
         );
         fs::remove_dir_all(dir)?;
     }
