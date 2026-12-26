@@ -729,7 +729,7 @@ impl Updates {
     /// The engine that offers and installs `tag`. Both share one cohort.
     fn engine_for(&self, tag: &ReleaseTag) -> Option<Engine> {
         let own = self.engine.as_ref()?;
-        let engine = if tag.channel() == own.channel {
+        let engine = if own.request().accepts(tag) {
             own.clone()
         } else {
             self.successor()
@@ -962,12 +962,9 @@ impl Updates {
             State::Ready(tag) => tag,
             _ => return None,
         };
-        let prefix = match tag.channel() {
-            Channel::Stable => "",
-            Channel::Nightly => "next-",
-        };
+        let github_tag = tag.github_tag(self.engine.as_ref()?.channel);
         Some(format!(
-            "https://github.com/evb0110/evb-viewer/releases/tag/{prefix}{tag}"
+            "https://github.com/evb0110/evb-viewer/releases/tag/{github_tag}"
         ))
     }
 
@@ -1402,7 +1399,7 @@ impl Updates {
                 // The health record is about versions of this app. Its successor
                 // has a profile and a record of its own, and nothing says
                 // whether a person really installs what is opened for them.
-                if tag.channel() != engine.channel || self.way == Way::Administrator {
+                if !engine.request().accepts(&tag) || self.way == Way::Administrator {
                     if let Err(blocked) = release() {
                         return Ok(not_installed(blocked));
                     }
@@ -1488,7 +1485,7 @@ impl Updates {
         }
         let tag = tag.clone();
         let own = self.engine.clone();
-        let own = own.filter(|own| tag.channel() != own.channel);
+        let own = own.filter(|own| !own.request().accepts(&tag));
         let passed_over = self.passed_over();
         let silent = (self.health.as_ref()).is_some_and(|health| health.store.feed_is_silent());
         if let Err(reason) = result {

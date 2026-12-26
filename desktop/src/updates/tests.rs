@@ -92,7 +92,7 @@ fn publish_as(
         asset(name, if image { BYTES } else { b"{}" })
     }));
     let record = serde_json::json!({
-        "tag_name": tag, "draft": false, "prerelease": landing == LATEST, "assets": assets,
+        "tag_name": tag, "draft": false, "prerelease": version.contains("-nightly."), "assets": assets,
     });
     server.set(
         &format!("/api/repos/evb0110/evb-viewer/releases/tags/{tag}"),
@@ -415,6 +415,68 @@ fn preserved(app: &mut Updates, ticket: PreservationTicket) -> Job {
     };
     assert!(!app.accepts_mutations());
     job
+}
+
+#[test]
+fn native_nightly_installs_in_place_and_has_its_own_release_page() {
+    let probe = Probe::new();
+    let server = Server::new();
+    server.set(
+        "/landing/api/releases/latest",
+        Response::ok(r#"{"release":{"tag":"v0.1.630"}}"#).header(
+            "Set-Cookie",
+            &format!("evb_release_cohort={COHORT}; Secure"),
+        ),
+    );
+    publish_as(
+        &server,
+        VERSION,
+        &format!("native-v{VERSION}"),
+        "/landing/api/releases/native-nightly?platform=all",
+        [
+            "native-nightly-win-x64.yml",
+            &format!("EVB-Viewer-{VERSION}-x64-setup.exe"),
+        ],
+        &[],
+    );
+    let channel = Channel::Stable;
+    let Launch::Run(mut app) = Updates::assemble(
+        admit(
+            Some("stable"),
+            ReleaseTag::parse_version("0.1.631-nightly.20261220.1"),
+        ),
+        Settings {
+            channel,
+            ..probe.settings()
+        },
+        || {
+            Updater::fixture(FixtureConfig {
+                origin: server.origin.clone(),
+                ca_der: server.ca.clone(),
+                target: Target {
+                    os: Os::Windows,
+                    arch: Arch::X64,
+                },
+                policy: PublisherPolicy::WindowsUnenrolled,
+                channel,
+                native_only: false,
+            })
+        },
+        || Ok(probe.clone()),
+    ) else {
+        panic!("unexpected yield")
+    };
+    ready(&mut app);
+    assert_eq!(
+        app.release_page(),
+        Some(format!(
+            "https://github.com/evb0110/evb-viewer/releases/tag/native-v{VERSION}"
+        ))
+    );
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert_eq!(app.finish(job.run()), Event::Exit);
+    assert_eq!(probe.releases.load(Ordering::SeqCst), 1);
 }
 
 #[test]
