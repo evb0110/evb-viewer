@@ -690,16 +690,53 @@ mod tests {
         assert!(found.is_empty(), "buttons with a selected state: {found:?}");
     }
 
+    fn ui_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
+        #[cfg(target_os = "macos")]
+        {
+            std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new())
+        }
+        #[cfg(target_os = "windows")]
+        {
+            gpui_platform::current_platform(false).text_system()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            gpui_platform::current_platform(true).text_system()
+        }
+    }
+
+    fn glyph_has_ink(
+        platform: &dyn gpui::PlatformTextSystem,
+        font_id: gpui::FontId,
+        glyph_id: gpui::GlyphId,
+        is_emoji: bool,
+    ) -> bool {
+        let params = gpui::RenderGlyphParams {
+            font_id,
+            glyph_id,
+            font_size: px(16.),
+            subpixel_variant: gpui::point(0, 0),
+            scale_factor: 1.0,
+            is_emoji,
+            subpixel_rendering: false,
+            dilation: 0,
+        };
+        let Ok(bounds) = platform.glyph_raster_bounds(&params) else {
+            return false;
+        };
+        if bounds.size.width.0 <= 0 || bounds.size.height.0 <= 0 {
+            return false;
+        }
+        platform
+            .rasterize_glyph(&params, bounds)
+            .is_ok_and(|(_, bitmap)| bitmap.iter().any(|&pixel| pixel > 0))
+    }
+
     /// Stable's family resolves to its own face in each weight Next uses, on
     /// each platform's text system (CI runs every desktop target).
     #[test]
     fn the_ui_font_is_stables_family_in_every_weight() {
-        #[cfg(target_os = "macos")]
-        let platform = std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new());
-        #[cfg(target_os = "windows")]
-        let platform = gpui_platform::current_platform(false).text_system();
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let platform = gpui_platform::current_platform(true).text_system();
+        let platform = ui_text_system();
         let text = gpui::TextSystem::new(platform);
         text.add_fonts(fonts()).expect("the UI faces load");
         let face = |weight, style| {
@@ -730,6 +767,92 @@ mod tests {
         }
         let italic = face(gpui::FontWeight::NORMAL, gpui::FontStyle::Italic);
         assert_ne!(italic.0, faces[0].0);
+    }
+
+    /// Every embedded UI face draws a visible `.notdef` box instead of a blank gap
+    /// when a character is absent from both embedded and installed system fonts.
+    #[test]
+    fn the_ui_font_draws_a_visible_notdef_box_in_every_face() {
+        let platform = ui_text_system();
+        platform.add_fonts(fonts()).expect("the UI faces load");
+        for (weight, style) in [
+            (gpui::FontWeight::NORMAL, gpui::FontStyle::Normal),
+            (gpui::FontWeight::MEDIUM, gpui::FontStyle::Normal),
+            (gpui::FontWeight::SEMIBOLD, gpui::FontStyle::Normal),
+            (gpui::FontWeight::BOLD, gpui::FontStyle::Normal),
+            (gpui::FontWeight::NORMAL, gpui::FontStyle::Italic),
+        ] {
+            let font = gpui::Font {
+                weight,
+                style,
+                ..gpui::font(FONT)
+            };
+            let font_id = platform.font_id(&font).expect("UI face resolves");
+            // Ask for glyph zero directly. CoreText can otherwise draw LastResort.
+            assert!(
+                glyph_has_ink(&*platform, font_id, gpui::GlyphId(0), false),
+                "blank .notdef in {weight:?} {style:?}"
+            );
+        }
+
+        // End-to-end on Linux (where CoreText's LastResort does not exist): an unfonted
+        // Plane 16 Private Use codepoint shapes to EVB Noto Sans's .notdef and paints ink.
+        #[cfg(target_os = "linux")]
+        {
+            let regular = platform.font_id(&gpui::font(FONT)).unwrap();
+            let line = platform.layout_line(
+                "\u{10FFFD}",
+                px(16.),
+                &[gpui::FontRun {
+                    len: "\u{10FFFD}".len(),
+                    font_id: regular,
+                }],
+            );
+            let run = line.runs.first().expect("shaped run");
+            let glyph = run.glyphs.first().expect("shaped glyph");
+            assert_eq!(run.font_id, regular, "expected fallback to EVB Noto Sans");
+            assert_eq!(glyph.id, gpui::GlyphId(0), "expected .notdef glyph");
+            assert!(
+                glyph_has_ink(&*platform, run.font_id, glyph.id, glyph.is_emoji),
+                "unfonted codepoint drew no ink"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_ui_font_keeps_controls_and_fillers_invisible() {
+        let platform = ui_text_system();
+        platform.add_fonts(fonts()).unwrap();
+        let sample = "\u{0001}\t\n\u{000B}\u{000C}\r\u{001C}\u{001F}\u{007F}\u{0080}\u{0085}\u{009F}\
+            \u{00AD}\u{034F}\u{061C}\u{115F}\u{1160}\u{180B}\u{180E}\u{180F}\
+            \u{200B}\u{200C}\u{200D}\u{200E}\u{200F}\u{202A}\u{2060}\u{3164}\
+            \u{FE00}\u{FE0F}\u{FEFF}\u{FFA0}\u{1BCA0}\u{1BCA3}\u{E0001}\u{E0100}";
+        let regular = platform.font_id(&gpui::font(FONT)).unwrap();
+        let line = platform.layout_line(
+            sample,
+            px(16.),
+            &[gpui::FontRun {
+                len: sample.len(),
+                font_id: regular,
+            }],
+        );
+        for run in &line.runs {
+            for glyph in &run.glyphs {
+                assert_ne!(
+                    glyph.id,
+                    gpui::GlyphId(0),
+                    "invisible sample shaped to .notdef at byte {}",
+                    glyph.index
+                );
+                assert!(
+                    !glyph_has_ink(&*platform, run.font_id, glyph.id, glyph.is_emoji),
+                    "invisible sample drew ink at byte {} (glyph {:?})",
+                    glyph.index,
+                    glyph.id
+                );
+            }
+        }
     }
 
     #[gpui::test]

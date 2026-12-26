@@ -1,13 +1,14 @@
 //! Crash reports with consent, as `electron/features/diagnostics/sentry.ts`
 //! sends them: to the same project, only when `clientDiagnosticsPreference`
-//! is `granted`. A panic, or an engine process that crashed, leaves a report
+//! is `granted`. A startup failure, panic or engine crash leaves a report
 //! in the profile. With consent it is sent. Without an answer the user is
 //! asked, and nothing leaves before the answer. A refusal deletes it.
 //!
 //! A report is built only from what this program knows at compile time or the
 //! system says about a process: the source line, the kind of engine work and
-//! how the process ended. A panic's message can quote a document or a path,
-//! so it stays in the local log. A report is checked again when it is read.
+//! how the process ended, or a startup error category and viewer offsets.
+//! Panic messages can quote a document or a path and stay in the local log.
+//! A report is checked again when it is read.
 use crate::{engine::Error, shell::settings::Settings, store::fsio, ui};
 use futures::{
     StreamExt as _,
@@ -114,6 +115,8 @@ struct Report {
     work: Option<String>,
     /// How its process ended.
     exit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    startup: Option<Startup>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -127,6 +130,150 @@ struct Source {
 const PANIC: &str = "NATIVE_PANIC";
 const ENGINE_PANIC: &str = "NATIVE_ENGINE_PANIC";
 const ENGINE_CRASH: &str = "NATIVE_ENGINE_CRASH";
+
+const STARTUP: &str = "NATIVE_STARTUP_ERROR";
+const MAX_FRAMES: usize = 32;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Stage {
+    Store,
+    Window,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Startup {
+    stage: Stage,
+    reason: Reason,
+    // Innermost first. None is one outside frame. Never persist a module name or address.
+    frames: Vec<Option<u32>>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+enum Reason {
+    DiskFull,
+    NoAccess,
+    NotFound,
+    InvalidData,
+    TimedOut,
+    Other,
+}
+
+impl Startup {
+    fn capture(stage: Stage, kind: io::ErrorKind) -> Option<Self> {
+        use io::ErrorKind::*;
+        let reason = match kind {
+            WouldBlock => return None,
+            StorageFull | QuotaExceeded => Reason::DiskFull,
+            PermissionDenied | ReadOnlyFilesystem => Reason::NoAccess,
+            NotFound => Reason::NotFound,
+            InvalidData => Reason::InvalidData,
+            TimedOut => Reason::TimedOut,
+            _ => Reason::Other,
+        };
+        Some(Self {
+            stage,
+            reason,
+            frames: callers(),
+        })
+    }
+}
+
+// Only on ordinary error returns. Walking a stack or querying the loader from
+// the panic hook can block the local log and exit. Never walk a handler stack.
+#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+#[inline(never)]
+fn callers() -> Vec<Option<u32>> {
+    fn image(address: usize) -> Option<usize> {
+        let mut info = std::mem::MaybeUninit::<libc::Dl_info>::uninit();
+        // SAFETY: dladdr looks up the address without dereferencing it. On
+        // success it initializes info. No symbol or file name is read.
+        unsafe {
+            if libc::dladdr(address as *const _, info.as_mut_ptr()) == 0 {
+                return None;
+            }
+            let base = info.assume_init().dli_fbase as usize;
+            (base != 0).then_some(base)
+        }
+    }
+    let Some(base) = image(callers as *const () as usize) else {
+        return Vec::new();
+    };
+    let mut raw = [std::ptr::null_mut(); MAX_FRAMES + 1];
+    // SAFETY: backtrace can write at most raw.len() pointers.
+    let count = unsafe { libc::backtrace(raw.as_mut_ptr(), raw.len() as _) };
+    raw.into_iter()
+        .take(count.max(0) as usize)
+        .skip(1)
+        .map(|address| {
+            let pc = (address as usize).checked_sub(1)?;
+            if image(pc) != Some(base) {
+                return None;
+            }
+            u32::try_from(pc.checked_sub(base)?).ok()
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+#[inline(never)]
+fn callers() -> Vec<Option<u32>> {
+    use std::ptr;
+    use windows_sys::Win32::System::{
+        Diagnostics::Debug::RtlCaptureStackBackTrace,
+        LibraryLoader::GetModuleHandleW,
+        ProcessStatus::{K32GetModuleInformation, MODULEINFO},
+        Threading::GetCurrentProcess,
+    };
+    let mut image = MODULEINFO::default();
+    let mut raw = [ptr::null_mut(); MAX_FRAMES];
+    // SAFETY: null selects the executable. Both buffers have the supplied sizes.
+    let count = unsafe {
+        let module = GetModuleHandleW(ptr::null());
+        if module.is_null()
+            || K32GetModuleInformation(
+                GetCurrentProcess(),
+                module,
+                &mut image,
+                size_of::<MODULEINFO>() as u32,
+            ) == 0
+        {
+            return Vec::new();
+        }
+        RtlCaptureStackBackTrace(1, raw.len() as u32, raw.as_mut_ptr(), ptr::null_mut())
+    };
+    raw.into_iter()
+        .take(usize::from(count))
+        .map(|address| {
+            let pc = (address as usize).checked_sub(1)?;
+            let offset = u32::try_from(pc.checked_sub(image.lpBaseOfDll as usize)?).ok()?;
+            (offset < image.SizeOfImage).then_some(offset)
+        })
+        .collect()
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", target_env = "gnu")
+)))]
+fn callers() -> Vec<Option<u32>> {
+    Vec::new()
+}
+
+pub(crate) fn record_startup(stage: Stage, kind: io::ErrorKind) {
+    if OUTBOX.get().is_none() || consents(Consent::Denied) {
+        return;
+    }
+    if let Some(startup) = Startup::capture(stage, kind) {
+        record(&Report {
+            startup: Some(startup),
+            ..Report::new(STARTUP)
+        });
+    }
+}
 
 /// Every job an engine is given. One that is missing here is reported without its name.
 const JOBS: [&str; 10] = [
@@ -267,6 +414,7 @@ impl Report {
             source: None,
             work: None,
             exit: None,
+            startup: None,
         }
     }
 
@@ -275,7 +423,16 @@ impl Report {
     fn valid(&self) -> bool {
         (self.version == crate::version::APP_VERSION
             || evb_updater::ReleaseTag::parse_version(&self.version).is_some())
-            && [PANIC, ENGINE_PANIC, ENGINE_CRASH].contains(&self.code.as_str())
+            && match (&self.startup, self.code.as_str()) {
+                (Some(start), STARTUP) => {
+                    start.frames.len() <= MAX_FRAMES
+                        && self.source.is_none()
+                        && self.work.is_none()
+                        && self.exit.is_none()
+                }
+                (None, PANIC | ENGINE_PANIC | ENGINE_CRASH) => true,
+                _ => false,
+            }
             && self
                 .source
                 .as_ref()
@@ -288,6 +445,7 @@ impl Report {
         let mut exception = json!({
             "type": match self.code.as_str() {
                 PANIC => "Panic",
+                STARTUP => "StartupError",
                 ENGINE_PANIC => "EnginePanic",
                 _ => "EngineCrash",
             },
@@ -308,6 +466,17 @@ impl Report {
             "app_shell": "native",
             "arch": std::env::consts::ARCH,
         });
+        if let Some(start) = &self.startup {
+            tags["startup_stage"] = json!(start.stage);
+            tags["startup_reason"] = json!(start.reason);
+            if !start.frames.is_empty() {
+                let frames: Vec<_> = start.frames.iter().rev().map(|offset| match offset {
+                    Some(offset) => json!({"module":"evb-viewer","function":format!("evb-viewer+0x{offset:x}"),"in_app":true}),
+                    None => json!({"function":"other","in_app":false}),
+                }).collect();
+                exception["stacktrace"] = json!({"frames":frames});
+            }
+        }
         let mut fingerprint = vec!["{{ default }}", self.code.as_str()];
         for (tag, value) in [("engine_work", &self.work), ("engine_exit", &self.exit)] {
             if let Some(value) = value {
@@ -740,6 +909,58 @@ pub(crate) mod tests {
             }),
             ..Report::new(PANIC)
         }
+    }
+
+    #[test]
+    fn startup_reports_show_only_viewer_offsets_in_call_order() {
+        let mut data = serde_json::to_value(Report::new("NATIVE_STARTUP_ERROR")).unwrap();
+        data["startup"] = json!({"stage":"store","reason":"no-access","frames":[32,null,17]});
+        let report: Report = serde_json::from_value(data.clone()).unwrap();
+        assert!(report.valid());
+        let event = report.event();
+        assert_eq!(event["tags"]["startup_stage"], "store");
+        assert_eq!(event["tags"]["startup_reason"], "no-access");
+        assert_eq!(
+            event["exception"]["values"][0]["stacktrace"]["frames"],
+            json!([
+                {"module":"evb-viewer","function":"evb-viewer+0x11","in_app":true},
+                {"function":"other","in_app":false},
+                {"module":"evb-viewer","function":"evb-viewer+0x20","in_app":true}
+            ])
+        );
+        for (field, value) in [
+            ("stage", json!("instance")),
+            ("reason", json!("/private/file.pdf")),
+            ("frames", json!([{"module":"driver","offset":12}])),
+            ("frames", json!([4294967296_u64])),
+            ("frames", json!(vec![0; 33])),
+        ] {
+            let mut bad = data.clone();
+            bad["startup"][field] = value;
+            assert!(!serde_json::from_value::<Report>(bad).is_ok_and(|r| r.valid()));
+        }
+        data["code"] = json!("NATIVE_PANIC");
+        assert!(!serde_json::from_value::<Report>(data).is_ok_and(|r| r.valid()));
+    }
+
+    #[test]
+    fn startup_excludes_contention_and_keeps_only_the_error_category() {
+        assert!(Startup::capture(Stage::Store, io::ErrorKind::WouldBlock).is_none());
+        let startup = Startup::capture(Stage::Window, io::ErrorKind::PermissionDenied).unwrap();
+        assert_eq!(startup.reason, Reason::NoAccess);
+        #[cfg(any(
+            windows,
+            target_os = "macos",
+            all(target_os = "linux", target_env = "gnu")
+        ))]
+        assert!(startup.frames.iter().any(Option::is_some));
+        let report = Report {
+            startup: Some(startup),
+            ..Report::new(STARTUP)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        keep(dir.path(), &report).unwrap();
+        assert_eq!(waiting(dir.path())[0].1, report);
     }
 
     #[test]

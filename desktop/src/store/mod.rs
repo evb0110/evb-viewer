@@ -143,7 +143,7 @@ pub struct Store {
 struct Ownership {
     // Released before the profile, so the next start finds both free.
     _store: Option<installed::lock::StoreLock>,
-    _instance: crate::application::Instance,
+    _instance: std::sync::Arc<crate::application::Instance>,
     activation: Option<installed::Activation>,
     unrecorded: installed::left_out::Untold,
 }
@@ -179,7 +179,7 @@ impl Store {
     /// the folder that `EVB_NEXT_STORE_DIR` names in a development build, or one of their own.
     /// `chosen` is the store of the owner's installed profile.
     pub fn for_session(
-        owner: Option<crate::application::Instance>,
+        owner: Option<std::sync::Arc<crate::application::Instance>>,
         chosen: Option<installed::Chosen>,
     ) -> io::Result<Option<Self>> {
         let named = || {
