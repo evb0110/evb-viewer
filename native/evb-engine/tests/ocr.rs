@@ -567,6 +567,12 @@ fn ocr_checkpoint_of_another_reader_is_not_reused() {
         saved["recognizer"] = (evb_ocr::REVISION - 1).into();
     };
     assert_eq!(run_with(older), OcrOutcome::Failed);
+    // Saved checkpoints from revision 8 (already shipped on main before the
+    // Arabic row-drop fix) must never be reused by this reader.
+    let pre_arabic_row_fix = |saved: &mut serde_json::Value| {
+        saved["recognizer"] = 8.into();
+    };
+    assert_eq!(run_with(pre_arabic_row_fix), OcrOutcome::Failed);
     let first = |saved: &mut serde_json::Value| {
         saved.as_object_mut().unwrap().remove("recognizer");
     };

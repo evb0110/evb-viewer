@@ -5,6 +5,11 @@ use std::{
     process::ExitCode,
 };
 
+#[cfg(target_os = "macos")]
+#[global_allocator]
+static ALLOCATOR: evb_native_support::allocator::EngineAllocator =
+    evb_native_support::allocator::EngineAllocator;
+
 fn emit(event: &Event) -> io::Result<()> {
     let mut out = io::stdout().lock();
     serde_json::to_writer(&mut out, event)?;
