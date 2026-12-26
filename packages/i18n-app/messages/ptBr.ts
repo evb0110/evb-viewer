@@ -2192,14 +2192,12 @@ export default {
         }),
         delete: 'Excluir',
         deleteSelectedBookmarks: plural({
-            zero: 'Excluir {count} marcadores selecionados',
             one: 'Excluir {count} marcador selecionado',
             other: 'Excluir {count} marcadores selecionados',
         }),
         defaultPageTitle: 'Página {page}',
         removed: 'Marcador removido',
         removedMany: plural({
-            zero: '{count} marcadores removidos',
             one: '{count} marcador removido',
             other: '{count} marcadores removidos',
         }),
