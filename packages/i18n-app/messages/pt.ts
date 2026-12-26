@@ -2197,6 +2197,8 @@ export default {
         calculationDisabled: 'Alguns cálculos do formulário foram desativados. Verifique os valores guardados.',
         formattingDisabled: 'A formatação de alguns campos foi desativada.',
         validationDisabled: 'A validação de alguns campos foi desativada. Verifique os dados introduzidos.',
+        signatureRemoved: 'As assinaturas digitais foram removidas. Verifique os originais.',
+        xfaRemoved: 'O XFA foi removido. Verifique os campos restantes do formulário.',
         deletePages: 'Eliminar páginas',
         extractPages: 'Extrair para um novo PDF',
         rotateCw: 'Rodar no sentido horário',

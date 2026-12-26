@@ -2202,6 +2202,8 @@ export default {
         calculationDisabled: 'Sommige formulierberekeningen zijn uitgeschakeld. Controleer de opgeslagen waarden.',
         formattingDisabled: 'De opmaak van sommige velden is uitgeschakeld.',
         validationDisabled: 'De validatie van sommige velden is uitgeschakeld. Controleer de invoer.',
+        signatureRemoved: 'Digitale handtekeningen zijn verwijderd. Controleer de originelen.',
+        xfaRemoved: 'XFA is verwijderd. Controleer de resterende formuliervelden.',
         deletePages: 'Pagina’s verwijderen',
         extractPages: 'Naar nieuwe PDF extraheren',
         rotateCw: 'Rechtsom draaien',

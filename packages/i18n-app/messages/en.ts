@@ -2174,6 +2174,8 @@ export default {
         calculationDisabled: 'Some form calculations were disabled. Check the saved values.',
         formattingDisabled: 'Some field formatting was disabled.',
         validationDisabled: 'Some field validation was disabled. Check the entries.',
+        signatureRemoved: 'Digital signatures were removed. Verify the originals.',
+        xfaRemoved: 'XFA was removed. Check the remaining form fields.',
         deletePages: 'Delete Pages',
         extractPages: 'Extract to New PDF',
         rotateCw: 'Rotate Clockwise',

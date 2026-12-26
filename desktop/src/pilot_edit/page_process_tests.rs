@@ -149,6 +149,41 @@ fn current(check: &Check) -> PathBuf {
 
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn combine_and_insert_name_the_signed_hybrid_input() {
+    use super::combine::{FileLoss, Lost, one_pdf};
+    let mut doc = check("cover", 1);
+    let contract = doc.source.with_file_name("contract.pdf");
+    write_pdf(&contract, vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /XFA 6 0 R /SigFlags 1 >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /P 3 0 R /Rect [20 20 80 40] /T (Approval) /V 5 0 R >>".into(),
+        "<< /Type /Sig /ByteRange [0 5 10 5] /Contents (sample) >>".into(),
+        "<< /Length 6 >>\nstream\n<xdp/>\nendstream".into(),
+    ]);
+    let expected = [Lost::Signature, Lost::Xfa].map(|lost| FileLoss {
+        file: "contract.pdf".into(),
+        lost,
+    });
+    assert_eq!(
+        one_pdf(&[doc.source.clone(), contract.clone()]).unwrap().2,
+        expected
+    );
+    let op = PageOp::Insert {
+        after: 0,
+        sources: vec![contract],
+    };
+    let ticket = doc
+        .edits
+        .begin_pages(op, &doc.revision, boxes(&doc))
+        .unwrap();
+    let done = doc.edits.finish_pages(ticket.run()).unwrap();
+    assert!(matches!(done, Paged::Done {losses, ..} if losses == expected));
+    doc.edits.retire(true).unwrap();
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn disabled_form_actions_name_the_input_in_combine_and_insert() {
     use super::combine::{FileLoss, Lost, one_pdf};
     let mut doc = check_pdf("form", |path| {

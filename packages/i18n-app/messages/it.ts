@@ -2200,6 +2200,8 @@ export default {
         calculationDisabled: 'Alcuni calcoli del modulo sono stati disattivati. Verifica i valori salvati.',
         formattingDisabled: 'La formattazione di alcuni campi è stata disattivata.',
         validationDisabled: 'La convalida di alcuni campi è stata disattivata. Verifica i dati inseriti.',
+        signatureRemoved: 'Le firme digitali sono state rimosse. Verifica gli originali.',
+        xfaRemoved: 'XFA è stato rimosso. Verifica i campi rimanenti del modulo.',
         deletePages: 'Elimina pagine',
         extractPages: 'Estrai in un nuovo PDF',
         rotateCw: 'Ruota in senso orario',

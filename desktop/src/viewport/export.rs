@@ -716,6 +716,8 @@ pub(crate) fn losses_in_files(losses: &[FileLoss], strings: &Strings) -> String 
                 Lost::Calculation => strings.text("pageOps.calculationDisabled").to_owned(),
                 Lost::Formatting => strings.text("pageOps.formattingDisabled").to_owned(),
                 Lost::Validation => strings.text("pageOps.validationDisabled").to_owned(),
+                Lost::Signature => strings.text("pageOps.signatureRemoved").to_owned(),
+                Lost::Xfa => strings.text("pageOps.xfaRemoved").to_owned(),
             };
             if loss.file.is_empty() {
                 message
