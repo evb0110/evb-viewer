@@ -2935,6 +2935,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_open_review_checks_the_reopened_bytes_once_across_views(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("source.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let pages: Arc<[_]> = [crate::layout::PageBox {
+            view_box: [0.0, 0.0, 595.0, 842.0],
+            rotation: 0,
+            user_unit: 1.0,
+        }]
+        .into();
+        cx.update(|cx| {
+            install_test_session(dir.path().to_owned(), cx);
+            let document = opened(&pdf, cx);
+            document.update(cx, |doc, cx| {
+                doc.edits = Some(PilotEdit::new(pdf, None));
+                doc.scan.load_state = LoadState::Loaded;
+                let (basis, _) = doc.scan_basis().unwrap();
+                let serial = doc.scan.begin(basis.clone(), 1).serial;
+                let records = job::Records::for_test(
+                    dir.path(),
+                    basis,
+                    doc.scan.options.detection_signature(),
+                    vec![],
+                );
+                assert!(doc.scan.settle(serial, Ok(records)));
+                let view = gpui::WeakEntity::new_invalid();
+                doc.enter_scan(view.clone(), 1, cx);
+                let old = doc.generation;
+                assert!(doc.scan.current(old).is_some());
+                doc.advance_generation(None);
+                doc.reopened_pages(old, pages.clone(), cx);
+                assert!(doc.scan.detecting.is_none());
+                doc.reopened_pages(doc.generation, pages.clone(), cx);
+                let checking = doc.scan.detecting.as_ref().unwrap();
+                assert_eq!(checking.basis.generation, doc.generation);
+                let serial = checking.serial;
+                doc.reopened_pages(doc.generation, pages.clone(), cx);
+                assert_eq!(doc.scan.detecting.as_ref().unwrap().serial, serial);
+                doc.leave_scan(&view, cx);
+                doc.advance_generation(None);
+                doc.reopened_pages(doc.generation, pages, cx);
+                assert!(doc.scan.detecting.is_none());
+            });
+        });
+    }
+
+    #[gpui::test]
     fn queued_run_releases_lease_on_stop_or_generation_change_and_refuses_replaced_source(
         cx: &mut gpui::TestAppContext,
     ) {

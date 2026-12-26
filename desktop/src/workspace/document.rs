@@ -307,6 +307,11 @@ impl SharedDocument {
             return;
         }
         self.set_pages(pages);
+        // Saving in a linked view replaces the bytes without reopening the scan workspace.
+        // A pending settings read will start its own check when it finishes.
+        if !self.scan_views.is_empty() && !self.scan.loading() {
+            self.ensure_scan_detection(self.total_pages as u32, cx);
+        }
         self.import(cx);
     }
 
