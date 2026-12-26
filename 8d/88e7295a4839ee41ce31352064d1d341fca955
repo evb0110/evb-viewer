@@ -1,0 +1,9 @@
+desktop/src/store/installed/next_tests.rs
+  ai_agent 648
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "8d88e7295a4839ee41ce31352064d1d341fca955",
+  "prompts": {}
+}
