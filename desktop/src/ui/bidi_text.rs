@@ -13,9 +13,9 @@ use crate::text_layout::{self, BaseDirection, Layout, Shaped};
 use gpui::{
     App, AvailableSpace, Bounds, CursorStyle, DispatchPhase, Element, ElementId, FontStyle,
     FontWeight, GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
-    IntoElement, LayoutId, MouseButton, MouseDownEvent, Pixels, ShapedLine, SharedString,
-    StrikethroughStyle, Style, TextAlign, TextRun, TextStyle, UnderlineStyle, Window,
-    WindowTextSystem, fill, point, px, size,
+    LayoutId, MouseButton, MouseDownEvent, Pixels, ShapedLine, SharedString, StrikethroughStyle,
+    Style, TextAlign, TextRun, TextStyle, UnderlineStyle, Window, WindowTextSystem, fill, point,
+    px, size,
 };
 use gpui_base::{TextSelectionCoverage, TextSelectionHandle, TextSelectionRegistration};
 use std::{cell::RefCell, ops::Range, rc::Rc};
@@ -118,26 +118,26 @@ fn fg_at(
     };
     // Markdown spans and search results are both in logical order.
     let first = highlights.partition_point(|(range, _)| range.end <= byte_index);
-    if let Some((range, hl)) = highlights.get(first) {
-        if range.contains(&byte_index) {
-            if let Some(color) = hl.color {
-                style.color = color;
-            }
-            if let Some(weight) = hl.font_weight {
-                style.font_weight = weight;
-            }
-            if let Some(font_style) = hl.font_style {
-                style.font_style = font_style;
-            }
-            if let Some(underline) = hl.underline {
-                style.underline = Some(underline);
-            }
-            if let Some(strikethrough) = hl.strikethrough {
-                style.strikethrough = Some(strikethrough);
-            }
-            if let Some(fade) = hl.fade_out {
-                style.color.fade_out(fade);
-            }
+    if let Some((range, hl)) = highlights.get(first)
+        && range.contains(&byte_index)
+    {
+        if let Some(color) = hl.color {
+            style.color = color;
+        }
+        if let Some(weight) = hl.font_weight {
+            style.font_weight = weight;
+        }
+        if let Some(font_style) = hl.font_style {
+            style.font_style = font_style;
+        }
+        if let Some(underline) = hl.underline {
+            style.underline = Some(underline);
+        }
+        if let Some(strikethrough) = hl.strikethrough {
+            style.strikethrough = Some(strikethrough);
+        }
+        if let Some(fade) = hl.fade_out {
+            style.color.fade_out(fade);
         }
     }
     style
@@ -715,7 +715,7 @@ pub(crate) fn capture_painted_lines<R>(f: impl FnOnce() -> R) -> (R, Vec<Painted
 mod tests {
     use super::*;
     use crate::shell::settings::Settings;
-    use gpui::{AppContext as _, Context, Render, div, prelude::*};
+    use gpui::{AppContext as _, Context, IntoElement, Render, div, prelude::*};
 
     #[test]
     fn wrapped_link_search_highlights_a_mark_in_a_grapheme() {
@@ -806,8 +806,8 @@ mod tests {
             })
             .unwrap()
         };
-        for row in 0..2 {
-            let p = at(lines[row].glyphs[1].1 + 1., row);
+        for (row, line) in lines.iter().take(2).enumerate() {
+            let p = at(line.glyphs[1].1 + 1., row);
             send(down(p));
             assert_eq!(count.get(), row);
             send(up(p));

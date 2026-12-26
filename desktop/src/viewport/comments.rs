@@ -263,20 +263,46 @@ pub(crate) fn match_byte_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     ranges
 }
 
-fn highlighted_text(text: String, query: &str, highlight_bg: u32) -> AnyElement {
-    let ranges = match_byte_ranges(&text, query);
-    if ranges.is_empty() {
-        return text.into_any_element();
-    }
+fn search_highlights(
+    text: &str,
+    query: &str,
+    highlight_bg: u32,
+) -> Vec<(Range<usize>, HighlightStyle)> {
     let style = HighlightStyle {
         background_color: Some(rgba(highlight_bg).into()),
         ..Default::default()
     };
-    let runs: Vec<(Range<usize>, HighlightStyle)> =
-        ranges.into_iter().map(|r| (r, style)).collect();
+    match_byte_ranges(text, query)
+        .into_iter()
+        .map(|range| (range, style))
+        .collect()
+}
+
+fn highlighted_text(text: String, query: &str, highlight_bg: u32) -> AnyElement {
+    let runs = search_highlights(&text, query, highlight_bg);
+    if runs.is_empty() {
+        return text.into_any_element();
+    }
     StyledText::new(text)
         .with_highlights(runs)
         .into_any_element()
+}
+
+fn highlighted_wrapped_text(
+    text: String,
+    query: &str,
+    highlight_bg: u32,
+    max_lines: Option<usize>,
+) -> AnyElement {
+    if !crate::ui::bidi_text::has_rtl(&text) {
+        return highlighted_text(text, query, highlight_bg);
+    }
+    let runs = search_highlights(&text, query, highlight_bg);
+    let mut bidi = crate::ui::bidi_text::BidiText::new(text).with_highlights(runs);
+    if let Some(lines) = max_lines {
+        bidi = bidi.max_lines(lines);
+    }
+    bidi.into_any_element()
 }
 
 /// The catalogue key of an annotation's kind, as `annotationKindLabelFromSubtype`.
@@ -1309,10 +1335,11 @@ impl Viewer {
                 if marked {
                     row.decorate_preview(preview.text_style(), theme.text);
                 }
-                body = body.child(preview.child(highlighted_text(
+                body = body.child(preview.child(highlighted_wrapped_text(
                     text.clone(),
                     &query_for_rows,
                     highlight_bg,
+                    Some(lines),
                 )));
             }
             let time_label = time_label(row.display_ms, &strings).unwrap_or_default();
@@ -1364,10 +1391,11 @@ impl Viewer {
                                 )),
                         )
                         // An answer opens nowhere else, so all of it is here.
-                        .child(highlighted_text(
+                        .child(highlighted_wrapped_text(
                             text.clone(),
                             &query_for_rows,
                             highlight_bg,
+                            None,
                         )),
                 );
             }
@@ -2923,6 +2951,7 @@ mod tests {
                 "expected both the Hebrew comment preview and Hebrew reply to paint via BidiText",
             );
         let (preview_lines, reply_lines) = lines.split_at(split);
+        assert_eq!(preview_lines.len(), 3, "comment preview must stay clamped");
         for (label, group, expect_last) in [
             ("comment preview", preview_lines, false),
             ("reply", reply_lines, true),
