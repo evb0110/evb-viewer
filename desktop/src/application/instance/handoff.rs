@@ -242,7 +242,7 @@ enum Action {
     },
 }
 
-pub(in crate::application) struct Request {
+pub(crate) struct Request {
     action: Action,
     until: Instant,
     reply: mpsc::Sender<Answer>,
@@ -278,7 +278,7 @@ impl Action {
             return Ok(());
         };
         match inputs? {
-            Inputs::Open(paths) => submit_with(paths, None, false, None, cx)
+            Inputs::Open(paths) => submit_with(paths, None, false, None, true, cx)
                 .then_some(())
                 .ok_or(Refusal::Limit)?,
             Inputs::Combine(files) => {
