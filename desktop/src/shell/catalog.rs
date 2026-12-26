@@ -43,7 +43,6 @@ pub(crate) fn disk_full_key(error: &crate::engine::Error) -> Option<&'static str
             Some("errors.disk.temporaryFull")
         }
         (_, "disk-full") => Some("errors.disk.full"),
-        _ if crate::pilot_edit::is_full_disk(&error.message) => Some("errors.disk.full"),
         _ => None,
     }
 }

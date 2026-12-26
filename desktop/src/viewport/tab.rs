@@ -361,6 +361,8 @@ pub enum TabEvent {
         document: Entity<SharedDocument>,
         losses: Vec<FileLoss>,
     },
+    /// A kept Combine result saved directly via Save As lost content from its inputs.
+    CombineLost(Vec<FileLoss>),
     /// A committed Insert converted a DjVu whose text was not kept in full.
     InsertLost(Vec<FileLoss>),
     /// Another view of this tab's document opens beside it, at `view`'s place.

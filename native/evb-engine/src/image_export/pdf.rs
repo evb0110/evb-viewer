@@ -673,15 +673,16 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         ExactScan(ExactScanRaster),
         Slice { slice: Vec<u8>, size: ScanGrid },
     }
+    let workers = host.workers();
     let page_dpi = |page: u32| resolutions.get(&page).copied().unwrap_or(dpi);
     let mut report = export_encoded_batched(
         host,
         options,
         &pages,
-        host.workers(),
+        workers,
         |page| {
             if let Some(&plan) = exact_scans.get(&page) {
-                let lanes = (host.workers(), exact_budget);
+                let lanes = (workers, exact_budget);
                 if plan.by_rows() {
                     let bytes =
                         stream_exact_scan(&mut session, page, plan, max_pixels, |scan, rows| {
@@ -700,7 +701,7 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
                 let scan = read_exact_scan(&mut session, page, plan, max_pixels, &check_cancel)
                     .map_err(|e| page_error(page, e))?;
                 session.finish_request();
-                // TIFF exact encoding parallelizes strips internally across `host.workers()`
+                // TIFF exact encoding parallelizes strips internally across `workers`
                 // up to `exact_budget`; PNG encodes on one worker so independent scans can run concurrently.
                 let weight = match options.format {
                     ExportFormat::Png => (scan.data.len() as u64).saturating_mul(2),
@@ -708,8 +709,7 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
                 };
                 return Ok((PreparedPage::ExactScan(scan), weight));
             }
-            let slice =
-                page_slice(&mut session, page, intent).map_err(|e| page_error(page, e))?;
+            let slice = page_slice(&mut session, page, intent).map_err(|e| page_error(page, e))?;
             let pictures = page_picture_bytes(&mut session, page).ok().flatten();
             session.finish_request();
             let size = match grids.get(&page) {
@@ -724,18 +724,12 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
             let encoded = match prepared {
                 PreparedPage::Encoded(bytes) => Ok(bytes),
                 PreparedPage::ExactScan(scan) => {
-                    let lanes = (host.workers(), exact_budget);
+                    let lanes = (workers, exact_budget);
                     super::encode_exact_scan(options, &scan, None, lanes, &check_cancel)
                 }
                 PreparedPage::Slice { slice, size } => {
-                    let encoded = geometry[&page].encode_page(
-                        options,
-                        size,
-                        max_edge,
-                        max_pixels,
-                        slice,
-                        cancel_ref,
-                    );
+                    let encoded = geometry[&page]
+                        .encode_page(options, size, max_edge, max_pixels, slice, cancel_ref);
                     match large_scans.get(&page) {
                         // The renderer has its own limits and names neither the page nor its size.
                         Some(message)
@@ -2228,8 +2222,7 @@ mod print_tests {
                     Ok(())
                 },
             )
-            .err()
-            .expect("expected interrupted error");
+            .expect_err("expected interrupted error");
         assert_eq!(
             err.downcast_ref::<std::io::Error>()
                 .map(std::io::Error::kind),

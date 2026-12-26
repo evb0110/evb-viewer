@@ -71,6 +71,24 @@ fn check_cancel(token: &Option<Arc<AtomicBool>>) -> Result<()> {
     Ok(())
 }
 
+fn is_unattributed_io(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = Some(error);
+    while let Some(err) = current {
+        if err.downcast_ref::<io::Error>().is_some_and(|io_err| {
+            matches!(
+                io_err.kind(),
+                io::ErrorKind::Interrupted
+                    | io::ErrorKind::StorageFull
+                    | io::ErrorKind::QuotaExceeded
+            )
+        }) {
+            return true;
+        }
+        current = err.source();
+    }
+    false
+}
+
 /// Source attribution travels in the existing error envelope, independently of progress units.
 pub fn input_error(
     index: usize,
@@ -79,10 +97,7 @@ pub fn input_error(
     error: Box<dyn std::error::Error>,
 ) -> NativeError {
     let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
-    if error
-        .downcast_ref::<io::Error>()
-        .is_some_and(|err| err.kind() == io::ErrorKind::Interrupted)
-    {
+    if is_unattributed_io(error.as_ref()) {
         return NativeError::new(code, message);
     }
     let detail = serde_json::json!({"input": index, "name": name, "page": page, "detail": message});
@@ -636,10 +651,7 @@ pub fn write_images_planned(
                         let data = (|| -> Result<_> {
                         let len=host.input_len(slot.index)?;
                         if len > plan.max_input_bytes {
-                            return Err(too_large_error(format!(
-                                "Image is too large to combine: {}",
-                                slot.name
-                            )));
+                            return Err(too_large_error("Image is too large to combine".to_owned()));
                         }
                         // Header is a scheduling hint, not trust authority. The
                         // same raster owner verifies the complete metadata/CRC
@@ -944,4 +956,27 @@ fn desktop_combine_admits_96mp_image_within_memory_budget() {
     let pages = write_images(&desktop_host, &mut out, &["big.jpg".into()], 0, 1, None).unwrap();
     assert_eq!(pages, 1);
     assert!(out.starts_with(b"%PDF-"));
+}
+
+#[test]
+fn input_error_keeps_storage_full_and_quota_exceeded_unattributed() {
+    for kind in [
+        io::ErrorKind::StorageFull,
+        io::ErrorKind::QuotaExceeded,
+        io::ErrorKind::Interrupted,
+    ] {
+        let error = input_error(2, "scan.tif", Some(4), Box::new(io::Error::from(kind)));
+        assert!(
+            !error.to_string().starts_with("EVB_COMBINE_INPUT\n"),
+            "unexpected input wrapper for {kind:?}: {error}"
+        );
+    }
+
+    let wrapped = input_error(
+        2,
+        "scan (os error 28).png",
+        None,
+        too_large_error("Image is too large to combine"),
+    );
+    assert!(wrapped.to_string().starts_with("EVB_COMBINE_INPUT\n"));
 }

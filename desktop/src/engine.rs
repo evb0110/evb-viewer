@@ -131,7 +131,15 @@ impl fmt::Display for Error {
 
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
-        Self::new("io", error)
+        let code = if matches!(
+            error.kind(),
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+        ) {
+            "disk-full"
+        } else {
+            "io"
+        };
+        Self::new(code, error)
     }
 }
 

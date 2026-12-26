@@ -2989,6 +2989,9 @@ impl WorkspaceWindow {
                 self.open_shared(document.clone(), None, window, cx);
                 self.push_losses("combine-losses", losses, cx);
             }
+            TabEvent::CombineLost(lost) => {
+                self.push_losses("combine-losses", lost, cx);
+            }
             TabEvent::InsertLost(lost) => {
                 self.push_losses("insert-losses", lost, cx);
             }
@@ -6471,5 +6474,81 @@ mod tests {
     fn minimum_window_width_accommodates_collapsed_toolbar() {
         assert!(MIN_WINDOW_SIZE.0 >= 480.);
         assert!(MIN_WINDOW_SIZE.1 >= 280.);
+    }
+
+    #[gpui::test]
+    fn combine_lost_tab_event_shows_combine_losses_warning_toast(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let saved = dir.path().join("Saved.pdf");
+        let options = crate::viewport::Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: Vec::new(),
+            pause: Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::field::install(cx);
+            crate::application::install_test_workspace(cx);
+            crate::assistant::runtime::install_with(None, true, vec![], cx);
+            session::install(
+                Some(dir.path().to_owned()),
+                Some(crate::store::Store::open(dir.path()).unwrap()),
+                super::super::recent::Recent::load(None, false).unwrap(),
+                options.clone(),
+                (900., 672.),
+                cx,
+            );
+        });
+        cx.add_window_view(|window, cx| {
+            let mut model = Model::new();
+            model.insert("tab-1".into(), None, true);
+            let seed = Seed::of(TabSeed {
+                tab_id: Some("tab-1".into()),
+                ..TabSeed::default()
+            });
+            let mut workspace = WorkspaceWindow::new(
+                options,
+                model,
+                vec![seed],
+                Placement::initial(window.window_bounds(), None, cx),
+                Some(new_id("window")),
+                window,
+                cx,
+            );
+            let losses = vec![
+                crate::pilot_edit::combine::FileLoss {
+                    file: "scan.djvu".into(),
+                    lost: crate::pilot_edit::combine::Lost::Text(vec![2]),
+                },
+                crate::pilot_edit::combine::FileLoss {
+                    file: "form.pdf".into(),
+                    lost: crate::pilot_edit::combine::Lost::Submit,
+                },
+                crate::pilot_edit::combine::FileLoss {
+                    file: "bundle.pdf".into(),
+                    lost: crate::pilot_edit::combine::Lost::Attachments,
+                },
+            ];
+            let expected = losses_in_files(&losses, &cx.global::<Settings>().active.strings);
+            workspace.on_tab_event("tab-1", &TabEvent::CombineLost(losses), window, cx);
+            workspace.on_tab_event("tab-1", &TabEvent::FileOpened(saved.clone()), window, cx);
+            workspace.on_tab_event("tab-1", &TabEvent::Ready { ok: true }, window, cx);
+            let toast = workspace
+                .toasts
+                .read(cx)
+                .item_for_test("combine-losses")
+                .expect("CombineLost must push combine-losses warning toast");
+            assert_eq!(toast.tone, ui::ToastTone::Warning);
+            assert_eq!(toast.title.as_ref(), expected);
+            workspace
+        });
     }
 }

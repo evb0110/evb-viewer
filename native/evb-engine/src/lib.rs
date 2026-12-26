@@ -21,14 +21,17 @@ use files::Files;
 #[cfg(target_family = "wasm")]
 use wasm::Files;
 
-use evb_native_support::{job::Host, NativeErrorEnvelope};
+use evb_native_support::{job::Host, NativeErrorCode, NativeErrorEnvelope};
 pub use protocol::Event;
 use protocol::{Job, JobResult, Outcome, Request};
 use sha2::{Digest, Sha256};
 use std::{
     error::Error,
     io::{self, Write},
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    },
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -218,12 +221,17 @@ fn hex(hash: Sha256) -> Result<String> {
     Ok(hex)
 }
 
-fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Result<JobResult> {
+fn execute(
+    request: &Request,
+    control: &Control,
+    disk_full: &Arc<AtomicBool>,
+    notify: &dyn Fn(Event),
+) -> Result<JobResult> {
     if control.cancelled.load(Ordering::Relaxed) {
         return Err(io::Error::from(io::ErrorKind::Interrupted).into());
     }
     let mut host = Context {
-        files: Files::new(&request.inputs, &request.scratch),
+        files: Files::with_disk_full(&request.inputs, &request.scratch, Arc::clone(disk_full)),
         control,
         notify,
         workers: worker_count(request),
@@ -366,6 +374,36 @@ pub fn run(json: &[u8], control: &Control, notify: &dyn Fn(u32, u32)) -> Event {
     })
 }
 
+pub(crate) fn is_disk_full_error(error: &(dyn Error + 'static)) -> bool {
+    let mut current = Some(error);
+    while let Some(err) = current {
+        if err.downcast_ref::<io::Error>().is_some_and(|io_err| {
+            matches!(
+                io_err.kind(),
+                io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+            )
+        }) {
+            return true;
+        }
+        current = err.source();
+    }
+    false
+}
+
+fn error_event(error: &(dyn Error + 'static), cancelled: bool, disk_full: bool) -> Event {
+    let envelope = NativeErrorEnvelope::from_error(error);
+    Event::Error {
+        code: if cancelled {
+            "cancelled".into()
+        } else if is_disk_full_error(error) || (envelope.code == NativeErrorCode::Io && disk_full) {
+            "disk-full".into()
+        } else {
+            envelope.code.to_string()
+        },
+        message: envelope.message,
+    }
+}
+
 pub fn run_with_progress(json: &[u8], control: &Control, notify: &dyn Fn(Event)) -> Event {
     let request = match serde_json::from_slice(json) {
         Ok(value) => value,
@@ -376,21 +414,16 @@ pub fn run_with_progress(json: &[u8], control: &Control, notify: &dyn Fn(Event))
             }
         }
     };
-    match execute(&request, control, notify) {
+    let disk_full = Arc::new(AtomicBool::new(false));
+    match execute(&request, control, &disk_full, notify) {
         Ok(result) => Event::Result {
             result: Box::new(result),
         },
-        Err(error) => {
-            let error = NativeErrorEnvelope::from_error(error.as_ref());
-            Event::Error {
-                code: if control.cancelled.load(Ordering::Relaxed) {
-                    "cancelled".into()
-                } else {
-                    error.code.to_string()
-                },
-                message: error.message,
-            }
-        }
+        Err(error) => error_event(
+            error.as_ref(),
+            control.cancelled.load(Ordering::Relaxed),
+            disk_full.load(Ordering::Acquire),
+        ),
     }
 }
 
@@ -555,4 +588,49 @@ fn combine_plan_rejects_replaced_native_tiff_at_same_length() {
         .unwrap()
         .contains("changed after metadata preflight"));
     assert!(output.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn disk_full_io_errors_emit_structured_code_without_misclassifying_filenames() {
+    use evb_native_support::NativeError;
+
+    let storage_full = io::Error::from(io::ErrorKind::StorageFull);
+    assert!(matches!(
+        error_event(&storage_full, false, false),
+        Event::Error { ref code, .. } if code == "disk-full"
+    ));
+
+    let quota = io::Error::from(io::ErrorKind::QuotaExceeded);
+    assert!(matches!(
+        error_event(&quota, false, false),
+        Event::Error { ref code, .. } if code == "disk-full"
+    ));
+
+    // Wrapped NativeErrorCode::Io preserves disk-full when Host observed StorageFull/QuotaExceeded.
+    let wrapped_io = NativeError::new(NativeErrorCode::Io, "write failed");
+    assert!(matches!(
+        error_event(&wrapped_io, false, true),
+        Event::Error { ref code, .. } if code == "disk-full"
+    ));
+
+    // A filename containing "(os error 28)" or "(os error 112)" never becomes disk-full.
+    for os_err in [28, 112] {
+        let too_large = NativeError::new(
+            NativeErrorCode::TooLarge,
+            format!("Image is too large to combine: scan (os error {os_err}).png"),
+        );
+        assert!(matches!(
+            error_event(&too_large, false, true),
+            Event::Error { ref code, .. } if code == "too-large"
+        ));
+        let plain_io = NativeError::new(
+            NativeErrorCode::Io,
+            format!("cannot read scan (os error {os_err}).png"),
+        );
+        assert!(matches!(
+            error_event(&plain_io, false, false),
+            Event::Error { ref code, .. } if code == "io"
+        ));
+    }
 }

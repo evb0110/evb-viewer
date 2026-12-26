@@ -572,6 +572,7 @@ struct Host<'a> {
     pages_bytes: usize,
     expanded: Cell<bool>,
     partial: Cell<bool>,
+    disk_full: Cell<bool>,
 }
 
 impl<'a> Host<'a> {
@@ -590,6 +591,7 @@ impl<'a> Host<'a> {
             pages_bytes: 0,
             expanded: Cell::new(false),
             partial: Cell::new(false),
+            disk_full: Cell::new(false),
         }
     }
 
@@ -599,13 +601,26 @@ impl<'a> Host<'a> {
         pages: &[u32],
         payload: &[u8],
     ) -> Result<FileReport> {
-        FileRequestRunner::new(self).execute(FileRequest {
+        let result = FileRequestRunner::new(self).execute(FileRequest {
             operation,
             source_count: 1,
             after_page: 0,
             pages,
             payload,
-        })
+        });
+        match result {
+            Ok(report) => Ok(report),
+            Err(error) => {
+                if self.disk_full.get()
+                    && NativeErrorEnvelope::from_error(error.as_ref()).code == NativeErrorCode::Io
+                {
+                    return Err(
+                        io::Error::new(io::ErrorKind::StorageFull, error.to_string()).into(),
+                    );
+                }
+                Err(error)
+            }
+        }
     }
 }
 
@@ -656,8 +671,18 @@ impl FileRequestIo for &Host<'_> {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         let mut file = &self.document.file;
-        file.seek(SeekFrom::Start(offset))?;
-        file.read_exact(buffer)
+        let result = file
+            .seek(SeekFrom::Start(offset))
+            .and_then(|_| file.read_exact(buffer));
+        if let Err(ref error) = result {
+            if matches!(
+                error.kind(),
+                io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+            ) {
+                self.disk_full.set(true);
+            }
+        }
+        result
     }
 
     fn sink_write(&self, offset: u64, bytes: &[u8]) -> io::Result<()> {
@@ -792,6 +817,8 @@ pub fn serve_with_idle_hook(
                 Some(Err(error)) if !cancelled() => {
                     let code = if error.is::<Stale>() {
                         "stale-revision".to_string()
+                    } else if crate::is_disk_full_error(error.as_ref()) {
+                        "disk-full".to_string()
                     } else {
                         NativeErrorEnvelope::from_error(error.as_ref())
                             .code

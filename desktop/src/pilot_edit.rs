@@ -4012,9 +4012,9 @@ fn write(
 /// Only the system's own refusal proves a full disk. Less room than the `needed` bytes is a hint beside
 /// the real error.
 fn name_full_disk(mut error: Error, folder: &Path, needed: u64) -> Error {
-    if is_full_disk(&error.message) {
+    if crate::shell::catalog::disk_full_key(&error).is_some() {
         // The child process did not say which file failed.
-        return Error::new("disk-full", error.message);
+        return error;
     }
     if store::installed::available_space(folder).is_ok_and(|free| free < needed) {
         error.message = format!(
@@ -4039,21 +4039,6 @@ pub(crate) fn scratch_error(error: std::io::Error) -> Error {
     } else {
         error.into()
     }
-}
-
-/// The engine is another process: of its I/O error only the text comes back, which ends with the number
-/// the system gave.
-pub(crate) fn is_full_disk(message: &str) -> bool {
-    use std::io::{Error, ErrorKind::*};
-    message
-        .rsplit_once("(os error ")
-        .and_then(|(_, number)| number.split_once(')')?.0.parse().ok())
-        .is_some_and(|number| {
-            matches!(
-                Error::from_raw_os_error(number).kind(),
-                StorageFull | QuotaExceeded
-            )
-        })
 }
 
 /// Whether Undo brought this picture back after a Save had deleted it.

@@ -40,9 +40,42 @@ fn extension(path: &Path) -> String {
     crate::application::extension(path).to_ascii_lowercase()
 }
 
+/// Result of checking one queued Combine row's size and presence without reading pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputAdmission {
+    /// Regular, non-empty supported file with its current byte size.
+    Admitted(u64),
+    /// Proven unsupported extension, empty (0 bytes), non-file, or missing.
+    Refused,
+    /// Metadata could not be checked right now (transient I/O, permission error, etc.).
+    Unknown,
+}
+
+/// Checks whether one Combine row is a non-empty regular supported file without counting pages.
+pub fn admit_input(path: &Path) -> InputAdmission {
+    if !combinable(path) {
+        return InputAdmission::Refused;
+    }
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() > 0 => InputAdmission::Admitted(meta.len()),
+        Ok(_) => InputAdmission::Refused,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            InputAdmission::Refused
+        }
+        Err(_) => InputAdmission::Unknown,
+    }
+}
+
 /// Informational inspection result for one queued Combine input.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProbeStatus {
+    /// Size and presence succeeded; optional page counting is still queued.
+    Admitted,
     /// The size check found no readable file. Reject the row just like an empty file.
     Unavailable,
     /// Page count is known for this file revision.
@@ -121,10 +154,27 @@ fn probe_file_with(
     }
     let meta = match std::fs::metadata(path) {
         Ok(meta) if meta.is_file() => meta,
-        Ok(_) | Err(_) => {
+        Ok(_) => {
             return Some(ProbeOutcome {
                 size: None,
                 status: ProbeStatus::Unavailable,
+            });
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Some(ProbeOutcome {
+                size: None,
+                status: ProbeStatus::Unavailable,
+            });
+        }
+        Err(_) => {
+            return Some(ProbeOutcome {
+                size: None,
+                status: ProbeStatus::Unknown,
             });
         }
     };
@@ -796,12 +846,14 @@ struct ProbeRequest {
 
 #[derive(Default)]
 struct ProbeLaneState {
+    admit_queue: VecDeque<ProbeRequest>,
     queue: VecDeque<ProbeRequest>,
     current: Option<(u64, u64, Stop, Stop)>,
     reads: usize,
     worker_started: bool,
 }
 
+type AdmitRunner = dyn Fn(&Path) -> InputAdmission + Send + Sync;
 type ProbeRunner = dyn Fn(&Path, &Stop) -> Option<ProbeOutcome> + Send + Sync;
 
 /// One extra reader can replace a timed-out OS call. Further rows stay unknown
@@ -811,13 +863,15 @@ const READ_TIMEOUT: Duration = Duration::from_secs(3);
 /// The one serial queue shared by all Combine pages.
 pub struct ProbeLane {
     state: Mutex<ProbeLaneState>,
+    admitter: Option<Arc<AdmitRunner>>,
     runner: Arc<ProbeRunner>,
 }
 
 impl ProbeLane {
-    fn new(runner: Arc<ProbeRunner>) -> Arc<Self> {
+    fn new(admitter: Option<Arc<AdmitRunner>>, runner: Arc<ProbeRunner>) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(ProbeLaneState::default()),
+            admitter,
             runner,
         })
     }
@@ -826,10 +880,19 @@ impl ProbeLane {
     pub(crate) fn new_for_test(
         runner: impl Fn(&Path, &Stop) -> Option<ProbeOutcome> + Send + Sync + 'static,
     ) -> Arc<Self> {
-        Self::new(Arc::new(runner))
+        Self::new(None, Arc::new(runner))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_for_test_with_admitter(
+        admitter: impl Fn(&Path) -> InputAdmission + Send + Sync + 'static,
+        runner: impl Fn(&Path, &Stop) -> Option<ProbeOutcome> + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Self::new(Some(Arc::new(admitter)), Arc::new(runner))
     }
 
     /// Queues one row for inspection on the shared background worker and returns its `Stop` handle.
+    #[cfg(test)]
     pub fn enqueue(
         self: &Arc<Self>,
         generation: u64,
@@ -837,17 +900,41 @@ impl ProbeLane {
         path: PathBuf,
         reply: futures::channel::mpsc::UnboundedSender<ProbeDelivery>,
     ) -> Stop {
-        let stop = Stop::default();
+        self.enqueue_batch(generation, [(row_id, path)], reply)
+            .into_iter()
+            .next()
+            .expect("one row queued")
+            .1
+    }
+
+    /// Queues a batch of rows atomically before starting the background worker so every row's
+    /// admission runs before any optional page count begins.
+    pub fn enqueue_batch(
+        self: &Arc<Self>,
+        generation: u64,
+        items: impl IntoIterator<Item = (u64, PathBuf)>,
+        reply: futures::channel::mpsc::UnboundedSender<ProbeDelivery>,
+    ) -> Vec<(u64, Stop)> {
+        let mut stops = Vec::new();
         let spawn_worker = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.queue.push_back(ProbeRequest {
-                generation,
-                row_id,
-                path,
-                stop: stop.clone(),
-                reply,
-            });
-            if state.worker_started {
+            for (row_id, path) in items {
+                let stop = Stop::default();
+                let request = ProbeRequest {
+                    generation,
+                    row_id,
+                    path,
+                    stop: stop.clone(),
+                    reply: reply.clone(),
+                };
+                if self.admitter.is_some() {
+                    state.admit_queue.push_back(request);
+                } else {
+                    state.queue.push_back(request);
+                }
+                stops.push((row_id, stop));
+            }
+            if stops.is_empty() || state.worker_started {
                 false
             } else {
                 state.worker_started = true;
@@ -861,9 +948,14 @@ impl ProbeLane {
                 .spawn(move || lane.run_loop());
             if spawned.is_err() {
                 let pending: Vec<ProbeRequest> = {
-                    let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let state = &mut *guard;
                     state.worker_started = false;
-                    state.queue.drain(..).collect()
+                    state
+                        .admit_queue
+                        .drain(..)
+                        .chain(state.queue.drain(..))
+                        .collect()
                 };
                 for req in pending {
                     if !req.stop.stopped() {
@@ -878,10 +970,10 @@ impl ProbeLane {
                         });
                     }
                 }
-                return stop;
+                return stops;
             }
         }
-        stop
+        stops
     }
 
     /// Discard queued work and signal the active reader outside the queue lock.
@@ -889,6 +981,9 @@ impl ProbeLane {
         let matches = |page, id| page == generation && row.is_none_or(|wanted| id == wanted);
         let active = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state
+                .admit_queue
+                .retain(|req| !matches(req.generation, req.row_id));
             state
                 .queue
                 .retain(|req| !matches(req.generation, req.row_id));
@@ -902,6 +997,47 @@ impl ProbeLane {
         if let Some((row_stop, read_stop)) = active {
             row_stop.stop();
             read_stop.stop();
+        }
+    }
+
+    fn read_admit(
+        self: &Arc<Self>,
+        admitter: &Arc<AdmitRunner>,
+        path: PathBuf,
+        stop: &Stop,
+    ) -> Option<InputAdmission> {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.reads >= READ_LIMIT {
+                return None;
+            }
+            state.reads += 1;
+        }
+        struct Permit(Arc<ProbeLane>);
+        impl Drop for Permit {
+            fn drop(&mut self) {
+                self.0.state.lock().unwrap_or_else(|e| e.into_inner()).reads -= 1;
+            }
+        }
+        let permit = Permit(self.clone());
+        let admitter = Arc::clone(admitter);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("evb-combine-admit".into())
+            .spawn(move || {
+                let admission = admitter(&path);
+                drop(permit);
+                let _ = tx.send(admission);
+            });
+        if worker.is_err() {
+            return None;
+        }
+        match rx.recv_timeout(READ_TIMEOUT) {
+            Ok(admission) => Some(admission),
+            Err(_) => {
+                stop.stop();
+                None
+            }
         }
     }
 
@@ -948,13 +1084,24 @@ impl ProbeLane {
     }
 
     fn run_loop(self: Arc<Self>) {
+        enum NextProbe {
+            Admit(ProbeRequest),
+            Count(ProbeRequest),
+        }
         loop {
             let read_stop = Stop::default();
-            let req = {
+            let next = {
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(req) = state.queue.pop_front() else {
+                let next = if let Some(req) = state.admit_queue.pop_front() {
+                    NextProbe::Admit(req)
+                } else if let Some(req) = state.queue.pop_front() {
+                    NextProbe::Count(req)
+                } else {
                     state.worker_started = false;
                     return;
+                };
+                let req = match &next {
+                    NextProbe::Admit(req) | NextProbe::Count(req) => req,
                 };
                 state.current = Some((
                     req.generation,
@@ -962,19 +1109,83 @@ impl ProbeLane {
                     req.stop.clone(),
                     read_stop.clone(),
                 ));
-                req
+                next
             };
-            let outcome = self.read(req.path, &read_stop);
-            self.state.lock().unwrap_or_else(|e| e.into_inner()).current = None;
-            if req.stop.stopped() {
-                continue;
+            match next {
+                NextProbe::Admit(req) => {
+                    let admitted = self.admitter.as_ref().and_then(|admitter| {
+                        self.read_admit(admitter, req.path.clone(), &read_stop)
+                    });
+                    let delivery = {
+                        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        state.current = None;
+                        if req.stop.stopped() {
+                            None
+                        } else {
+                            match admitted {
+                                Some(InputAdmission::Refused) => Some((
+                                    req.reply,
+                                    ProbeDelivery {
+                                        generation: req.generation,
+                                        row_id: req.row_id,
+                                        stop: req.stop,
+                                        outcome: ProbeOutcome {
+                                            size: None,
+                                            status: ProbeStatus::Unavailable,
+                                        },
+                                    },
+                                )),
+                                Some(InputAdmission::Admitted(size)) => {
+                                    let reply = req.reply.clone();
+                                    let delivery = ProbeDelivery {
+                                        generation: req.generation,
+                                        row_id: req.row_id,
+                                        stop: req.stop.clone(),
+                                        outcome: ProbeOutcome {
+                                            size: Some(size),
+                                            status: ProbeStatus::Admitted,
+                                        },
+                                    };
+                                    state.queue.push_back(req);
+                                    Some((reply, delivery))
+                                }
+                                Some(InputAdmission::Unknown) => {
+                                    state.queue.push_back(req);
+                                    None
+                                }
+                                None => Some((
+                                    req.reply,
+                                    ProbeDelivery {
+                                        generation: req.generation,
+                                        row_id: req.row_id,
+                                        stop: req.stop,
+                                        outcome: ProbeOutcome {
+                                            size: None,
+                                            status: ProbeStatus::Unknown,
+                                        },
+                                    },
+                                )),
+                            }
+                        }
+                    };
+                    if let Some((reply, delivery)) = delivery {
+                        let _ = reply.unbounded_send(delivery);
+                    }
+                }
+                NextProbe::Count(req) => {
+                    let outcome = self.read(req.path, &read_stop);
+                    self.state.lock().unwrap_or_else(|e| e.into_inner()).current = None;
+                    if req.stop.stopped() {
+                        continue;
+                    }
+                    let _ = req.reply.unbounded_send(ProbeDelivery {
+                        generation: req.generation,
+                        row_id: req.row_id,
+                        stop: req.stop,
+                        outcome,
+                    });
+                }
             }
-            let _ = req.reply.unbounded_send(ProbeDelivery {
-                generation: req.generation,
-                row_id: req.row_id,
-                stop: req.stop,
-                outcome,
-            });
         }
     }
 }
@@ -982,7 +1193,7 @@ impl ProbeLane {
 /// One serial queue across every tab and window.
 pub fn probe_lane() -> &'static Arc<ProbeLane> {
     static LANE: OnceLock<Arc<ProbeLane>> = OnceLock::new();
-    LANE.get_or_init(|| ProbeLane::new(Arc::new(probe_file)))
+    LANE.get_or_init(|| ProbeLane::new(Some(Arc::new(admit_input)), Arc::new(probe_file)))
 }
 
 /// A file Combine takes.
@@ -1110,26 +1321,13 @@ pub(crate) fn input_failure(error: &Error) -> Option<InputFailure> {
     (!found.name.is_empty() && found.page != Some(0)).then_some(found)
 }
 
-fn classify_engine_disk_full(error: Error) -> Error {
-    if matches!(
-        error.code.as_str(),
-        "temporary-disk-full" | "app-disk-full" | "disk-full"
-    ) {
-        return error;
-    }
-    if super::is_full_disk(&error.message) {
-        return Error::new("disk-full", error.message);
-    }
-    error
-}
-
 pub(super) fn classify_input_error(mut error: Error, inputs: &[PathBuf]) -> Error {
     // Already classified by conversion. The message can now be a filename.
     if matches!(error.code.as_str(), "online-only" | "online-only-part") {
         return error;
     }
     // Progress describes completed work. Only the engine's source index
-    // identifies a failed input. Never scan its name for OS error numbers.
+    // identifies a failed input. Never scan its name or detail for OS error numbers.
     let mut failure = input_failure(&error);
     let inputs = if let Some(found) = &mut failure {
         let Some(source) = inputs.get(found.input) else {
@@ -1145,7 +1343,6 @@ pub(super) fn classify_input_error(mut error: Error, inputs: &[PathBuf]) -> Erro
     } else {
         inputs
     };
-    let mut error = classify_engine_disk_full(error);
     // A full disk can be the output or scratch volume even during a read.
     if matches!(
         error.code.as_str(),
@@ -1343,7 +1540,7 @@ pub fn combine(
     let output = output.ok_or_else(no_pdf)?;
     progress(place.opening());
     let pages = checked(&output.path, &report, &|| stop.stopped())
-        .map_err(|error| (!stop.stopped()).then(|| classify_engine_disk_full(error)))?;
+        .map_err(|error| (!stop.stopped()).then_some(error))?;
     Ok(Combined {
         output,
         pages,
@@ -1366,7 +1563,7 @@ pub fn one_pdf_reporting(
     progress: &mut dyn FnMut(Progress),
 ) -> Result<(Option<Scratch>, PathBuf, Vec<FileLoss>), Option<Error>> {
     let stopped = || stop.stopped();
-    let ended = |error: Error| (!stop.stopped()).then(|| classify_engine_disk_full(error));
+    let ended = |error: Error| (!stop.stopped()).then_some(error);
     match sources {
         [] => Err(Some(Error::new("invalid-request", "Nothing to insert"))),
         [only] if extension(only) == "pdf" => Ok((None, only.clone(), Vec::new())),
@@ -1801,6 +1998,99 @@ mod tests {
     }
 
     #[test]
+    fn admit_input_separates_nonempty_files_from_empty_missing_and_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let valid_pdf = dir.path().join("valid.pdf");
+        let empty_tif = dir.path().join("empty.tif");
+        let missing_png = dir.path().join("missing.png");
+        let dir_as_pdf = dir.path().join("folder.pdf");
+        let unsupported = dir.path().join("notes.txt");
+        std::fs::write(&valid_pdf, b"%PDF-1.7\n").unwrap();
+        std::fs::write(&empty_tif, b"").unwrap();
+        std::fs::create_dir(&dir_as_pdf).unwrap();
+        std::fs::write(&unsupported, b"plain text").unwrap();
+
+        assert_eq!(admit_input(&valid_pdf), InputAdmission::Admitted(9));
+        assert_eq!(admit_input(&empty_tif), InputAdmission::Refused);
+        assert_eq!(admit_input(&missing_png), InputAdmission::Refused);
+        assert_eq!(admit_input(&dir_as_pdf), InputAdmission::Refused);
+        assert_eq!(admit_input(&unsupported), InputAdmission::Refused);
+    }
+
+    #[test]
+    fn probe_lane_admits_and_rejects_empty_rows_before_slow_page_counts() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        };
+
+        let counted_rows = Arc::new(Mutex::new(Vec::<String>::new()));
+        let counted_c = Arc::clone(&counted_rows);
+        let (allow_admit_tx, allow_admit_rx) = mpsc::channel::<()>();
+        let allow_admit_rx = Mutex::new(allow_admit_rx);
+        let (allow_count_tx, allow_count_rx) = mpsc::channel::<()>();
+        let allow_count_rx = Mutex::new(allow_count_rx);
+        let count_calls = Arc::new(AtomicUsize::new(0));
+        let count_calls_c = Arc::clone(&count_calls);
+
+        let lane = ProbeLane::new_for_test_with_admitter(
+            move |path| {
+                if path.ends_with("large.pdf") {
+                    let _ = allow_admit_rx.lock().unwrap().recv();
+                    InputAdmission::Admitted(50_000_000)
+                } else {
+                    InputAdmission::Refused
+                }
+            },
+            move |path, _| {
+                count_calls_c.fetch_add(1, Ordering::SeqCst);
+                counted_c
+                    .lock()
+                    .unwrap()
+                    .push(path.file_name().unwrap().to_string_lossy().into_owned());
+                let _ = allow_count_rx.lock().unwrap().recv();
+                Some(ProbeOutcome {
+                    size: Some(50_000_000),
+                    status: ProbeStatus::Pages(120),
+                })
+            },
+        );
+
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        lane.enqueue_batch(
+            1,
+            [
+                (1, PathBuf::from("large.pdf")),
+                (2, PathBuf::from("empty.tif")),
+            ],
+            tx,
+        );
+        allow_admit_tx.send(()).unwrap();
+
+        use futures::StreamExt;
+        // Admission for BOTH rows finishes before the slow page count is released.
+        let first = futures::executor::block_on(rx.next()).unwrap();
+        assert_eq!(first.row_id, 1);
+        assert_eq!(first.outcome.size, Some(50_000_000));
+        assert_eq!(first.outcome.status, ProbeStatus::Admitted);
+
+        let second = futures::executor::block_on(rx.next()).unwrap();
+        assert_eq!(second.row_id, 2);
+        assert_eq!(second.outcome.size, None);
+        assert_eq!(second.outcome.status, ProbeStatus::Unavailable);
+
+        // Now allow the optional page count for large.pdf to finish.
+        allow_count_tx.send(()).unwrap();
+        let third = futures::executor::block_on(rx.next()).unwrap();
+        assert_eq!(third.row_id, 1);
+        assert_eq!(third.outcome.size, Some(50_000_000));
+        assert_eq!(third.outcome.status, ProbeStatus::Pages(120));
+
+        assert_eq!(count_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(*counted_rows.lock().unwrap(), vec!["large.pdf"]);
+    }
+
+    #[test]
     fn temp_disk_full_and_engine_failures_do_not_blame_an_innocent_combine_input() {
         let inputs = [
             PathBuf::from("a/first.pdf"),
@@ -1810,7 +2100,8 @@ mod tests {
         let enospc = std::io::Error::from_raw_os_error(28);
         #[cfg(windows)]
         let enospc = std::io::Error::from_raw_os_error(112);
-        let full = Error::new("io", format!("write failed: {enospc}"));
+        let enospc_text = enospc.to_string();
+        let full = Error::from(enospc);
         let mapped = classify_input_error(full, &inputs);
         assert_eq!(mapped.code, "disk-full");
         assert!(
@@ -1832,7 +2123,7 @@ mod tests {
         assert_eq!(crash.code, "exited");
 
         let attributed = |code: &str, detail: &str| {
-            let source = json!({"input": 1, "name": format!("scratch ({enospc}).pdf"), "page": 7, "detail": detail});
+            let source = json!({"input": 1, "name": format!("scratch ({enospc_text}).pdf"), "page": 7, "detail": detail});
             Error::new(code, format!("{INPUT_FAILURE_PREFIX}{source}"))
         };
         let damaged = classify_input_error(attributed("corrupt-xref", "bad xref"), &inputs);
@@ -1844,12 +2135,39 @@ mod tests {
         assert_eq!(unknown.code, "protocol");
         assert!(input_failure(&unknown).is_none());
         let full = classify_input_error(
-            attributed("io", &format!("write failed: {enospc}")),
+            attributed("disk-full", &format!("write failed: {enospc_text}")),
             &inputs,
         );
         assert_eq!(full.code, "disk-full");
         assert!(!full.message.contains("innocent.pdf"));
         assert!(!full.message.contains(INPUT_FAILURE_PREFIX));
+
+        // An oversized image whose literal name includes "(os error 28)" / "(os error 112)"
+        // must stay `too-large` with its input attribution instead of becoming `disk-full`.
+        for os_err in [28, 112] {
+            let literal = format!("scan (os error {os_err}).png");
+            let oversized_inputs = [PathBuf::from("a/first.pdf"), PathBuf::from(&literal)];
+            let oversized = Error::new(
+                "too-large",
+                format!(
+                    "{INPUT_FAILURE_PREFIX}{}",
+                    json!({
+                        "input": 1,
+                        "name": literal,
+                        "page": null,
+                        "detail": format!("Image is too large to combine: {literal}"),
+                    })
+                ),
+            );
+            let mapped = classify_input_error(oversized, &oversized_inputs);
+            assert_eq!(
+                mapped.code, "too-large",
+                "filename containing os error {os_err} must not be classified as disk-full"
+            );
+            let found = input_failure(&mapped).expect("oversized input attribution preserved");
+            assert_eq!(found.name, literal);
+            assert!(crate::shell::catalog::disk_full_key(&mapped).is_none());
+        }
 
         // Online-only input reports online-only on positive recall failure, without
         // overriding unrelated scratch or format failures.
@@ -1966,8 +2284,10 @@ mod tests {
         let enospc = std::io::Error::from_raw_os_error(28);
         #[cfg(windows)]
         let enospc = std::io::Error::from_raw_os_error(112);
-        let mapped =
-            classify_input_error(Error::new("io", format!("write failed: {enospc}")), &inputs);
+        let mapped = classify_input_error(
+            Error::new("disk-full", format!("write failed: {enospc}")),
+            &inputs,
+        );
         assert_eq!(mapped.code, "disk-full");
         assert!(
             mapped.user_reason.is_none(),

@@ -691,7 +691,7 @@ mod failure_tests {
         let enospc = io::Error::from_raw_os_error(112);
         let source = Path::new("scan.pdf");
         let notice = export.failed(
-            Error::new("io", format!("write failed: {enospc}")),
+            Error::new("disk-full", format!("write failed: {enospc}")),
             &strings,
             source,
         );

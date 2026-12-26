@@ -5144,7 +5144,7 @@ fn optimize_failure_uses_the_active_language(cx: &mut gpui::TestAppContext) {
         let enospc = std::io::Error::from_raw_os_error(112);
         viewer.optimize_ran(
             Err(Some(crate::engine::Error::new(
-                "io",
+                "disk-full",
                 format!("write failed: {enospc}"),
             ))),
             Choice::Preset(0),

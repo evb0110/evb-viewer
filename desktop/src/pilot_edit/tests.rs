@@ -122,7 +122,7 @@ fn unlocated_engine_disk_full_does_not_name_a_volume() {
     #[cfg(windows)]
     let full = [112, 1295];
     for number in full {
-        let refused = Error::new("io", std::io::Error::from_raw_os_error(number));
+        let refused = Error::from(std::io::Error::from_raw_os_error(number));
         let error = name_full_disk(refused, &folder, 0);
         assert_eq!(error.code, "disk-full");
         assert_eq!(error.user_reason, None);

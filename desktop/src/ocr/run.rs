@@ -343,8 +343,9 @@ fn recognize(
     let report = match preflight {
         Ok((_, report)) => report,
         Err(_) if handle.cancelled() => return Finish::Cancelled,
-        Err(Some(error)) if crate::pilot_edit::is_full_disk(&error.message) => {
-            return failed("disk-full", engine_outline(Some(error)));
+        Err(Some(error)) if matches!(error.code.as_str(), "disk-full" | "temporary-disk-full") => {
+            let code = error.code.clone();
+            return failed(&code, engine_outline(Some(error)));
         }
         Err(error) => return failed("start", engine_outline(error)),
     };
@@ -442,8 +443,9 @@ fn recognize(
     let (output, report) = match run {
         Ok(result) => result,
         Err(_) if handle.cancelled() => return Finish::Cancelled,
-        Err(Some(error)) if crate::pilot_edit::is_full_disk(&error.message) => {
-            return failed("disk-full", engine_outline(Some(error)));
+        Err(Some(error)) if matches!(error.code.as_str(), "disk-full" | "temporary-disk-full") => {
+            let code = error.code.clone();
+            return failed(&code, engine_outline(Some(error)));
         }
         Err(error) => return failed("engine", engine_outline(error)),
     };
