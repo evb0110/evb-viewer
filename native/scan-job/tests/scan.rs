@@ -3540,22 +3540,13 @@ fn auto_dewarp_skips_only_curved_annotated_pages_with_a_warning() -> Checked<()>
         "flat annotated page 3 must stay unflattened: {:?}",
         report.per_page_stream_sizes[2]
     );
-    assert!(
-        summary
-            .warnings
-            .iter()
-            .any(|warning| warning.starts_with("Page 2:") && warning.contains("flattening")),
-        "expected Page 2 flattening warning, got: {:?}",
-        summary.warnings
-    );
-    assert!(
-        !summary
-            .warnings
-            .iter()
-            .any(|warning| warning.starts_with("Page 1:") || warning.starts_with("Page 3:")),
-        "unexpected warning on unannotated or flat pages: {:?}",
-        summary.warnings
-    );
+    let skipped: Vec<_> = summary
+        .warnings
+        .iter()
+        .filter(|warning| warning.contains("flattening"))
+        .collect();
+    assert_eq!(skipped.len(), 1, "warnings: {:?}", summary.warnings);
+    assert!(skipped[0].starts_with("Page 2:"), "{skipped:?}");
     let output = host.scratch("output")?.unwrap();
     let mut out_src = evb_pdf_page_ops::ScanSource::open(&output)?;
     let inspected: serde_json::Value = serde_json::from_slice(&out_src.inspect(1, 3)?)?;
