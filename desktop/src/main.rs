@@ -81,6 +81,8 @@ mod stable_import;
 mod store;
 mod svg;
 mod task_manager;
+#[cfg(all(test, unix))]
+mod test_exec;
 mod text_layout;
 mod tiles;
 mod ui;
