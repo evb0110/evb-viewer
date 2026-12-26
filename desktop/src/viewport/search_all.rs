@@ -4699,11 +4699,11 @@ mod tests {
                 viewer_a.focus.is_focused(window),
                 "Escape in All open Search must return keyboard focus to the invoking pane"
             );
-            assert!(
-                !viewer_a.has_active_search_marks(cx),
+            assert_eq!(
+                viewer_a.with_search_marks(cx, |m| m.len()),
+                0,
                 "Escape in All open Search must clear highlights in the invoking pane"
             );
-            assert_eq!(viewer_a.with_search_marks(cx, |m| m.len()), 0);
         })
         .unwrap();
 
