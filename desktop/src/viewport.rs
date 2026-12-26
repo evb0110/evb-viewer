@@ -16,6 +16,7 @@ mod annotations;
 mod annotations_panel;
 mod bookmarks;
 mod capture;
+mod changed;
 pub(crate) mod chrome;
 mod comments;
 mod context_menu;
@@ -29,6 +30,7 @@ mod find;
 mod health;
 mod input;
 mod marked_words;
+mod page_entry;
 mod page_raster;
 mod pages;
 mod quiet;
@@ -773,7 +775,7 @@ pub struct Viewer {
     zoom_timer: Option<Task<()>>,
     /// The page area in the frame on screen, which a pinch must be over.
     page_hitbox: Option<Hitbox>,
-    entry: String,
+    entry: page_entry::PageEntry,
     log: Option<Rc<crate::workspace::session::Trace>>,
     last_input: Instant,
     rested: bool,
@@ -842,6 +844,7 @@ pub struct Viewer {
     tab_busy_loading: DelayedLoading,
     review_loading: DelayedLoading,
     search_loading: DelayedLoading,
+    scan_choices_loading: DelayedLoading,
     notes_import: crate::ui::Kept<(u64, u64, bool), ()>,
     bookmarks_load: crate::ui::Kept<(u64, u64, bool), ()>,
     /// The complete frame on screen, kept for the next page turn or zoom.
@@ -970,7 +973,7 @@ impl Viewer {
             zoom_settles: None,
             zoom_timer: None,
             page_hitbox: None,
-            entry: String::new(),
+            entry: Default::default(),
             log,
             last_input: Instant::now(),
             rested: false,
@@ -1012,6 +1015,7 @@ impl Viewer {
             tab_busy_loading: DelayedLoading::default(),
             review_loading: DelayedLoading::default(),
             search_loading: DelayedLoading::default(),
+            scan_choices_loading: DelayedLoading::default(),
             notes_import: crate::ui::Kept::new(),
             bookmarks_load: crate::ui::Kept::new(),
             last_complete_frame: None,
@@ -1027,6 +1031,7 @@ impl Viewer {
         cx.on_focus(&viewer.focus, window, |_, _, cx| cx.notify())
             .detach();
         cx.on_blur(&viewer.focus, window, |viewer, _, cx| {
+            viewer.entry.clear();
             viewer.cancel_capture(cx);
             viewer.scan_release_compare_original(cx);
             if let Some(doc) = &mut viewer.document {
@@ -2410,6 +2415,48 @@ impl Viewer {
         self.rested = false;
     }
 
+    /// An explicit jump to `fraction` down `page`, placed at the top edge of the view without
+    /// changing zoom; Back returns from it.
+    fn jump_to_page_fraction(&mut self, page: usize, fraction: f64, cx: &gpui::App) {
+        self.wheel.fence();
+        let count = self.pages().len();
+        if count == 0 {
+            return;
+        }
+        if let Some(key) = self.history_key(cx) {
+            let live = self.live_anchor();
+            self.tab
+                .history
+                .explicit_jump(key, live, self.navigation_rows());
+        }
+        let target = page.clamp(1, count);
+        if let Some(sidebar) = &mut self.tab.sidebar {
+            sidebar.selected = target;
+        }
+        self.hold_for_jump(target);
+        self.page = target;
+        let fraction = fraction.clamp(0., 1.);
+        let anchor = if fraction > 0.0 {
+            Anchor {
+                page: self.geometry_page(self.page),
+                page_x_fraction: 0.5,
+                page_y_fraction: fraction,
+                viewport_x_fraction: 0.5,
+                viewport_y_fraction: 0.0,
+                affinity: layout::Affinity::Center,
+                row_gap_fraction: None,
+                pointer_y: None,
+            }
+        } else {
+            Anchor::page_start(self.geometry_page(self.page))
+        };
+        let geometry = self.layout(self.viewport, self.scale_factor);
+        self.scroll = geometry.scroll_for_anchor(&anchor, None);
+        self.geometry = Some(geometry);
+        self.resize_anchor = None;
+        self.rested = false;
+    }
+
     fn rotate(&mut self, quarter_turns: u16) {
         let centre = self.centre();
         self.relayout_around(centre, |viewer| {
@@ -2949,6 +2996,10 @@ impl Viewer {
                 return;
             }
         }
+        if self.page_entry_key(key, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if key == "escape" && self.cancel_annotation() {
             cx.notify();
             return;
@@ -2957,14 +3008,6 @@ impl Viewer {
             return;
         }
         match key {
-            digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
-                if self.entry.len() < 6 {
-                    self.entry.push_str(digit);
-                }
-            }
-            "backspace" => {
-                self.entry.pop();
-            }
             "escape" => {
                 if self.search_visible() && self.cancel_search_run(cx) {
                     cx.stop_propagation();
@@ -2974,15 +3017,12 @@ impl Viewer {
                 self.dismiss_note_tooltip(cx);
                 self.area_armed = false;
                 self.drag = None;
-                self.entry.clear();
                 if let Some(document) = &mut self.document {
                     document.text.clear();
                 }
             }
             "enter" => {
-                if let Ok(page) = self.entry.parse::<usize>() {
-                    self.jump(page);
-                } else if matches!(
+                if matches!(
                     self.editor.tool,
                     Some(editor::Tool::Note | editor::Tool::Text)
                 ) {
@@ -2995,7 +3035,6 @@ impl Viewer {
                     self.note_pointer(centre, false, window, cx);
                     self.finish_label(centre, window, cx);
                 }
-                self.entry.clear();
             }
             "pagedown" if !modifiers.shift => self.turn(true),
             "pageup" => self.turn(false),
@@ -3024,7 +3063,7 @@ impl Viewer {
     }
 
     /// Fits the pages to `viewport`. The top edge keeps what it shows.
-    fn fit(&mut self, viewport: (f64, f64), scale_factor: f32) -> Arc<Geometry> {
+    fn fit(&mut self, viewport: (f64, f64), scale_factor: f32, cx: &gpui::App) -> Arc<Geometry> {
         let first_layout = self.geometry.is_none();
         if first_layout {
             let same_area = viewport == self.viewport;
@@ -3061,6 +3100,7 @@ impl Viewer {
                 self.rested = false;
             }
         }
+        self.show_changed_places(cx);
         let geometry = self.layout(viewport, scale_factor);
         self.scroll = geometry.settled(self.scroll);
         if first_layout {
@@ -3095,8 +3135,10 @@ impl Viewer {
         // The sums are of 32-bit floats: less than a hundredth of a pixel is the same size.
         let near = |a: f64, b: f64| (a - b).abs() < 0.01;
         let same = near(area.0, self.viewport.0) && near(area.1, self.viewport.1);
-        if area.0 > 0.0 && area.1 > 0.0 && !same {
-            self.geometry = Some(self.fit(area, window.scale_factor()));
+        // Pages read again after an Undo can lie elsewhere, and the toolbar names the page gone to.
+        let moves = self.changed_places_ready();
+        if area.0 > 0.0 && area.1 > 0.0 && (!same || moves) {
+            self.geometry = Some(self.fit(area, window.scale_factor(), cx));
         } else if self.continuous
             && let Some(geometry) = &self.geometry
         {
@@ -3137,7 +3179,7 @@ impl Viewer {
             return Frame::default();
         }
         self.sync_whiteboard_flow(cx);
-        let geometry = self.fit(viewport, scale_factor);
+        let geometry = self.fit(viewport, scale_factor, cx);
         let now = cx.background_executor().now();
         let driven = self.dragging_pages() || self.wheel.motion(now).moving;
         let (top, height) = if self.continuous {
@@ -4936,6 +4978,8 @@ impl Viewer {
         self.search_loading.active(searching, cx);
         let review_held = self.review_held(cx);
         self.review_loading.active(review_held, cx);
+        let choices_due = self.scan_open() && self.scan_loading(cx);
+        self.scan_choices_loading.active(choices_due, cx);
         crate::assistant::runtime::sync_checking_delay(cx);
     }
 
@@ -4984,6 +5028,20 @@ fn page_picture(buffer: image::RgbaImage) -> Option<Arc<RenderImage>> {
     let (w, h, bytes) = page_raster::pad_bgra(width, height, buffer.into_raw())?;
     let image = image::RgbaImage::from_raw(w, h, bytes)?;
     Some(Arc::new(RenderImage::new([image::Frame::new(image)])))
+}
+
+/// The white paper of a page on the canvas, with the shadow of the Electron reader: its offset
+/// and blur scale with the page (#2516). The reader and Scan Cleanup both draw their sheets here.
+fn paint_paper(window: &mut Window, page: Bounds<Pixels>, zoom: f32) {
+    let shadow = [BoxShadow {
+        color: hsla(0.0, 0.0, 0.0, 0.18),
+        offset: point(px(0.0), px(zoom)),
+        blur_radius: px(4.0 * zoom),
+        spread_radius: px(0.0),
+        inset: false,
+    }];
+    window.paint_drop_shadows(page, Corners::default(), &shadow);
+    window.paint_quad(fill(page, rgb(0xffffff)));
 }
 
 fn paint_page_picture(
@@ -5254,18 +5312,8 @@ impl Render for Viewer {
                         }
                     },
                     move |_area, (frame, mut fading, notices, strip), window, cx| {
-                        // The paper shadow of the Electron reader, offset and
-                        // blur scaled with the page (#2516).
-                        let shadow = [BoxShadow {
-                            color: hsla(0.0, 0.0, 0.0, 0.18),
-                            offset: point(px(0.0), px(frame.zoom)),
-                            blur_radius: px(4.0 * frame.zoom),
-                            spread_radius: px(0.0),
-                            inset: false,
-                        }];
                         for page in &frame.pages {
-                            window.paint_drop_shadows(*page, Corners::default(), &shadow);
-                            window.paint_quad(fill(*page, rgb(0xffffff)));
+                            paint_paper(window, *page, frame.zoom);
                         }
                         for (page, label) in &frame.shell_labels {
                             paint_shell_page_label(*page, _area, label, window, cx);
@@ -5434,6 +5482,7 @@ impl Render for Viewer {
             .children(self.note_window(cx))
             .children(self.note_marker_tooltip(window, cx))
             .children(self.fullscreen_page_editor(window, cx))
+            .children(self.page_entry_mark(cx))
             .children(self.capture_controls(theme, cx))
             .children(self.capture_flash(theme));
         div()
@@ -5844,7 +5893,6 @@ impl Viewer {
         if let Some(scan) = self.scan_toast(tab_id, viewer, cx) {
             items.push(scan);
         }
-        items.extend(self.scan_choices_toast(cx));
         if let Some(export) = self.export_toast(tab_id, viewer, cx) {
             items.push(export);
         }
@@ -5858,6 +5906,9 @@ impl Viewer {
         }
         if let Some(review) = self.review_toast(tab_id, viewer, cx) {
             items.push(review);
+        }
+        if let Some(bookmark) = self.bookmark_toast(tab_id, viewer, cx) {
+            items.push(bookmark);
         }
         items
     }

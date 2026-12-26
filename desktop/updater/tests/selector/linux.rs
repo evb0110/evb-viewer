@@ -223,6 +223,22 @@ fn bytes_other_than_the_published_ones_never_reach_dpkg() {
 }
 
 #[test]
+fn a_native_nightly_updates_the_installed_viewer_package() {
+    let release = Release::for_product(LINUX, "v0.2.1-nightly.20261226.10", true);
+    let mut dpkg = Dpkg::new();
+    dpkg.installed
+        .replace(Some(complete("0.2.1~nightly.20261226.9")));
+    dpkg.fields.package = "evb-viewer".into();
+    dpkg.fields.version = "0.2.1~nightly.20261226.10".into();
+    let input = sent("v0.2.1-nightly.20261226.10", BYTES, COMMIT);
+    assert_eq!(
+        serve_with(&release, &dpkg, &input),
+        [Reply::Ready, Reply::Committed, Reply::Installed]
+    );
+    assert_eq!(dpkg.installs.get(), 1);
+}
+
+#[test]
 fn only_the_selected_release_is_accepted() {
     let release = Release::new(LINUX, TAG);
     for (wanted, problem) in [
