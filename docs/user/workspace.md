@@ -101,9 +101,10 @@ the shortcuts available on your device.
 
 **Updates** (on direct-download desktop builds) checks for and installs new
 releases. Stable and Nightly are separate installers on native desktop (there is
-no in-app channel switch). Nightly builds show a **Nightly** badge beside the
-version in **About** and also receive newer Stable releases when Stable
-overtakes Nightly. Microsoft Store builds update through Microsoft Store.
+no in-app channel switch), and Nightly builds are currently available only for
+Apple silicon Macs. Nightly builds show a **Nightly** badge beside the version
+in **About** and also receive newer Stable releases when Stable overtakes
+Nightly. Microsoft Store builds update through Microsoft Store.
 
 ## Screen readers and keyboard access
 
