@@ -61,7 +61,7 @@ pub(crate) fn take_panic(profile: &Path) -> bool {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
-enum Activation {
+pub(crate) enum Activation {
     Urls(Vec<String>),
     /// Files for the Combine list.
     Combine {
@@ -378,6 +378,7 @@ fn submit_to_combine(paths: Vec<PathBuf>, cx: &mut App) {
     update::interrupt_install(cx);
     let paths = distinct(paths);
     if paths.len() > MAX_FILES {
+        session::come_forward(cx);
         report_limit(paths.len(), cx);
         return;
     }
@@ -676,6 +677,36 @@ pub(crate) fn stay_awake_for_jobs(
     .detach();
 }
 
+/// Handles an external activation (double-click, Combine, Dock reopen). Brings the front window
+/// forward before opening or reporting a limit so errors and notices are visible for their full time.
+pub(crate) fn handle_activation(event: Activation, cx: &mut App) -> bool {
+    let files = |urls: Vec<String>| -> Vec<PathBuf> {
+        urls.iter()
+            .map(|item| file_url(item).unwrap_or_default())
+            .collect()
+    };
+    let paths = match event {
+        Activation::Urls(urls) => files(urls),
+        Activation::Combine { combine } => {
+            submit_to_combine(files(combine), cx);
+            return true;
+        }
+        Activation::OverLimit { attempted } => {
+            update::set_empty_start(false, cx);
+            session::come_forward(cx);
+            report_limit(attempted as usize, cx);
+            return true;
+        }
+        Activation::Reopen => Vec::new(),
+    };
+    let requested = !paths.is_empty();
+    if requested {
+        session::come_forward(cx);
+    }
+    submit(paths, cx);
+    requested
+}
+
 pub fn run(
     mut options: Options,
     window_size: Option<(f32, f32)>,
@@ -921,29 +952,6 @@ pub fn run(
             if !to_combine.is_empty() {
                 cx.update(|cx| submit_to_combine(to_combine, cx));
             }
-            let handle_activation = |event, cx: &mut App| {
-                let files = |urls: Vec<String>| -> Vec<PathBuf> {
-                    urls.iter()
-                        .map(|item| file_url(item).unwrap_or_default())
-                        .collect()
-                };
-                let paths = match event {
-                    Activation::Urls(urls) => files(urls),
-                    Activation::Combine { combine } => {
-                        submit_to_combine(files(combine), cx);
-                        return true;
-                    }
-                    Activation::OverLimit { attempted } => {
-                        update::set_empty_start(false, cx);
-                        report_limit(attempted as usize, cx);
-                        return true;
-                    }
-                    Activation::Reopen => Vec::new(),
-                };
-                let requested = !paths.is_empty();
-                submit(paths, cx);
-                requested
-            };
             // File associations can arrive before the startup window exists.
             let mut empty_start = no_file_argument && empty_start;
             cx.update(|cx| {

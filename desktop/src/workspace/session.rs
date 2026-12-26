@@ -929,10 +929,31 @@ pub fn front(cx: &App) -> Option<WorkspaceHandle> {
         .or_else(|| windows.last().copied())
 }
 
+/// Brings the front workspace window forward for an external activation before any file opens or
+/// fails. Returns true when a workspace window existed to activate; otherwise the open or notice
+/// path opens one itself.
+pub(crate) fn come_forward(cx: &mut App) -> bool {
+    if !cx.has_global::<Session>() {
+        return false;
+    }
+    let Some(handle) = front(cx) else {
+        return false;
+    };
+    let _ = handle.update(cx, |_, window, _| activate_if_inactive(window));
+    true
+}
+
 /// Activates the front window, or opens a fresh empty workspace window when none
 /// remain (macOS W21 Dock reopen and windowless File > New Tab).
 pub fn reopen(cx: &mut App) {
-    if let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) {
+    if let Some(window) = cx.active_window() {
+        let _ = window.update(cx, |_, window, _| activate_if_inactive(window));
+        return;
+    }
+    if come_forward(cx) {
+        return;
+    }
+    if let Some(window) = cx.windows().first().copied() {
         let _ = window.update(cx, |_, window, _| activate_if_inactive(window));
         return;
     }
