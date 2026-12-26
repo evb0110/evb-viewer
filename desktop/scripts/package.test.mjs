@@ -887,9 +887,12 @@ test('where the first repair command has room, the second has too', () => {
 
 // At a sign-in Windows uses up an entry with such a path and starts nothing.
 test('setup takes the prefix of the launcher off its own path before it does anything else', () => {
-    for (const { evbArm, evbPlainPath, preInit } of setupMacros()) {
+    for (const macros of setupMacros()) {
+        const { evbArm, evbPlainPath, preInit } = macros;
         assert.match(preInit, /^\s*!ifndef BUILD_UNINSTALLER\n\s*!insertmacro evbPlainPath\n/u);
         inOrder(evbPlainPath, [
+            // NSIS does not let a script change $EXEPATH.
+            'StrCpy $evbSetup $EXEPATH\n',
             '${if} $R0 == "\\\\?\\"',
             '${if} $R0 >= 264\n      GetFullPathName /SHORT $R1 $R1',
             '${if} $R0 == "\\\\?\\UNC\\"',
@@ -898,15 +901,21 @@ test('setup takes the prefix of the launcher off its own path before it does any
             // Only a drive: a volume without a letter has no plain name.
             '${elseif} $R2 == ":\\"',
             'StrCpy $R1 $R1 "" 4',
-            'Push $EXEPATH\n    Call evbRealPath',
+            'Push $evbSetup\n    Call evbRealPath',
             'Push $R1\n    Call evbRealPath',
             '${if} $R0 != ""\n    ${andIf} $R0 == $R2',
-            'StrCpy $EXEPATH $R1',
+            'StrCpy $evbSetup $R1',
         ]);
-        assert.equal(evbPlainPath.match(/StrCpy \$EXEPATH/gu).length, 1);
+        // Everything else uses the plain path.
+        assert.equal(
+            Object.values(macros)
+                .join('\n')
+                .match(/\$EXEPATH/gu).length,
+            1,
+        );
         // Setup then says that it could not prepare a repair, and changes nothing.
         inOrder(evbArm, [
-            'StrCpy $R4 $EXEPATH 4',
+            'StrCpy $R4 $evbSetup 4',
             '${andIf} $R4 != "\\\\?\\"\n    WriteRegStr',
             '${orIf} $R4 == "\\\\?\\"\n    StrCpy $evbFlushed "false"',
         ]);
@@ -1056,12 +1065,12 @@ test('a repair without a next one says so in a window, in every setup language',
         assert.ok(texts.every(([, , text]) => text.includes('${PRODUCT_NAME}')));
         // With /SD a silent setup would not show it. Whoever waits for a setup that is not
         // a repair gets its answer at once: the notice has its own process.
-        inOrder(macros.evbShowUnfinished, ['MessageBox', '$(evbUnfinished)', '$EXEPATH']);
+        inOrder(macros.evbShowUnfinished, ['MessageBox', '$(evbUnfinished)', '$evbSetup']);
         assert.doesNotMatch(macros.evbShowUnfinished, /\/SD/u);
         inOrder(macros.evbGiveUp, [
             '${if} $evbLast == "true"\n      !insertmacro evbShowUnfinished',
             '${elseif} $evbRepair == "false"\n    ${andIf} $evbProven == "false"\n    ${andIf} ${Silent}',
-            'ExecShellAsUser} $R0 "$EXEPATH" "open" "--evb-unfinished"',
+            'ExecShellAsUser} $R0 "$evbSetup" "open" "--evb-unfinished"',
         ]);
         inOrder(macros.preInit, ['"--evb-unfinished"', 'evbShowUnfinished', 'quitSuccess', '"--evb-user"']);
         // Every end that keeps the record.

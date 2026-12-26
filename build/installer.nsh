@@ -953,6 +953,7 @@
     Var evbHidden
     Var evbUnproven
     Var evbAnswered
+    Var evbSetup
     Var evbWhole
     Var evbWholeAt
     Var evbGone
@@ -1871,13 +1872,13 @@
     ${andIf} ${Silent}
       ; No version is proven in its place, and the user has seen nothing. The app that
       ; started setup waits for its end, so Windows Explorer starts the notice.
-      ${StdUtils.ExecShellAsUser} $R0 "$EXEPATH" "open" "--evb-unfinished"
+      ${StdUtils.ExecShellAsUser} $R0 "$evbSetup" "open" "--evb-unfinished"
     ${endIf}
   !endif
 !macroend
 
 !macro evbShowUnfinished
-  MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST|MB_SETFOREGROUND "$(evbUnfinished)$\r$\n$\r$\n$EXEPATH"
+  MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST|MB_SETFOREGROUND "$(evbUnfinished)$\r$\n$\r$\n$evbSetup"
 !macroend
 
 ; In every language electron-builder gives the setup. The path of the setup follows.
@@ -2189,14 +2190,14 @@
 ; Windows ignores an entry of 260 characters or more.
 ; Nor does it start a path that has no plain form: see evbPlainPath.
 !macro evbArm ENTRY ARGUMENTS
-  StrCpy $R2 '"$EXEPATH" ${ARGUMENTS} /currentuser'
+  StrCpy $R2 '"$evbSetup" ${ARGUMENTS} /currentuser'
   StrLen $R3 $R2
   ${if} $R3 >= 260
-    GetFullPathName /SHORT $R2 "$EXEPATH"
+    GetFullPathName /SHORT $R2 "$evbSetup"
     StrCpy $R2 '"$R2" ${ARGUMENTS} /currentuser'
     StrLen $R3 $R2
   ${endIf}
-  StrCpy $R4 $EXEPATH 4
+  StrCpy $R4 $evbSetup 4
   ${if} $R3 < 260
   ${andIf} $R4 != "\\?\"
     WriteRegStr SHELL_CONTEXT "${EVB_RUN_ONCE}" "${ENTRY}" "$R2"
@@ -2768,12 +2769,12 @@
   ${andIf} $evbProven == "true"
     !insertmacro evbForgetOtherScope
     ${if} $evbUser != ""
-    ${andIf} ${FileExists} "$EXEPATH"
+    ${andIf} ${FileExists} "$evbSetup"
       ; Explorer starts it with the rights of the person at the computer. Before
       ; the desktop is there it runs with those of setup, and does nothing.
       ; The person has just started it, so Windows need not ask about it again.
-      System::Call 'kernel32::DeleteFile(t "$EXEPATH:Zone.Identifier")'
-      ${StdUtils.ExecShellAsUser} $R0 "$EXEPATH" "open" "--evb-user --updated /S"
+      System::Call 'kernel32::DeleteFile(t "$evbSetup:Zone.Identifier")'
+      ${StdUtils.ExecShellAsUser} $R0 "$evbSetup" "open" "--evb-user --updated /S"
       ; It takes a moment to start and must end before the app does.
       StrCpy $R1 0
       StrCpy $R2 "false"
@@ -2849,14 +2850,15 @@
 !macroend
 
 ; The launcher starts setup as \\?\C:\... or \\?\UNC\server\... At sign-in Windows
-; uses up an entry with such a path and starts nothing. From here on the path is the
-; plain one, which holds fewer than 260 characters. Where the plain name leads to
-; another file or to none, as for a volume without a letter or a folder that ends in a
-; dot, the path stays, and evbArm writes no entry.
+; uses up an entry with such a path and starts nothing. $evbSetup is the plain path, with
+; fewer than 260 characters. Where the plain name leads to another file or to none, as
+; for a volume without a letter or a folder that ends in a dot, the path stays, and
+; evbArm writes no entry.
 !macro evbPlainPath
-  StrCpy $R0 $EXEPATH 4
+  StrCpy $evbSetup $EXEPATH
+  StrCpy $R0 $evbSetup 4
   ${if} $R0 == "\\?\"
-    StrCpy $R1 $EXEPATH
+    StrCpy $R1 $evbSetup
     StrLen $R0 $R1
     ${if} $R0 >= 264
       GetFullPathName /SHORT $R1 $R1
@@ -2872,7 +2874,7 @@
         StrCpy $R1 $R1 "" 4
       ${endIf}
     ${endIf}
-    Push $EXEPATH
+    Push $evbSetup
     Call evbRealPath
     Pop $R0
     Push $R1
@@ -2880,7 +2882,7 @@
     Pop $R2
     ${if} $R0 != ""
     ${andIf} $R0 == $R2
-      StrCpy $EXEPATH $R1
+      StrCpy $evbSetup $R1
     ${endIf}
   ${endIf}
 !macroend
