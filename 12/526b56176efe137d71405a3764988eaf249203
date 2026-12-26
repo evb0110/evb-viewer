@@ -1,0 +1,118 @@
+CONTRIBUTING.md
+  s_90bbe477b3f723::t_070e52a3dd89c5 27-29
+desktop/src/viewport/controls/status_bar.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 397
+  s_90bbe477b3f723::t_ccf3dcc4b2ee8e 120-124,626
+packages/i18n-app/messages/en.ts
+  s_90bbe477b3f723::t_070e52a3dd89c5 2194-2195
+docs/visual-review.md
+  s_90bbe477b3f723::t_070e52a3dd89c5 115-118
+docs/user/assistant.md
+  s_90bbe477b3f723::t_070e52a3dd89c5 17
+desktop/src/viewport/controls/stop_ocr.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 123-127,761
+desktop/src/viewport/editor/save_tests.rs
+  ai_agent 665-668,1341-1347,1381-1387,3451,3558,3586-3856
+docs/user/workspace.md
+  s_90bbe477b3f723::t_070e52a3dd89c5 12-25,102-107
+native/evb-ocr/src/arabic_numbers/tests/table.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 1-382
+native/evb-engine/tests/ocr.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 452,530-575,583,624
+desktop/src/viewport/controls.rs
+  s_90bbe477b3f723::t_642a5d914289f4 2724,2955,2957
+  s_90bbe477b3f723::t_070e52a3dd89c5 52,137-154,163,1132-1136,1155-1161,2498-2501,2720-2723,2725-2735,2945,2948-2954,2958,2963,3017
+  s_90bbe477b3f723::t_ccf3dcc4b2ee8e 2956
+native/evb-ocr/src/arabic_numbers/rules.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 1-233
+desktop/src/pilot_edit/combine.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 157-160
+native/evb-ml/src/arabic_digits.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 1-108
+native/evb-ocr/src/arabic_numbers/numbers.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 1-495
+native/evb-ocr/src/lib.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 4,18-41,167-186,223-226,237-240,260-270,296,345-360,362,369-372,378-392
+native/evb-ml/models/arabic_digits_v1.data.json
+  s_90bbe477b3f723::t_070e52a3dd89c5 1-447
+native/evb-ocr/src/arabic_numbers/edit.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 1-376
+packages/i18n-app/messages/ptBr.ts
+  s_90bbe477b3f723::t_070e52a3dd89c5 2214-2215
+packages/i18n-app/messages/ru.ts
+  s_90bbe477b3f723::t_070e52a3dd89c5 2286-2287
+desktop/src/workspace/document.rs
+  s_90bbe477b3f723::t_642a5d914289f4 395
+  s_90bbe477b3f723::t_070e52a3dd89c5 141-142,320,380-394,396-405,1512-1516
+desktop/src/shell/commands.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 228
+packages/i18n-app/messages/it.ts
+  s_90bbe477b3f723::t_070e52a3dd89c5 2221-2222
+native/evb-ocr/src/arabic_numbers/shapes.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 1-399
+native/evb-ml/src/lib.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 10,140-175,177,179-185,189,193,197-206
+desktop/src/viewport/editor.rs
+  ai_agent 1389,1393,1395-1398,1403,1834-1835,1838-1855,1883-1898,1916,1921-1927,1933-1942,1955-1977,2006,2020,2028-2030,2032-2033,2037-2046,2051,2070-2074,2076,2079,2081,2104-2113,2117,2129,2133-2135,2137-2142,2144-2149,2179,2264-2308,2326-2327,2331-2332,2386-2393
+native/evb-ocr/src/arabic_numbers/mod.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 1-894
+native/evb-engine/src/ocr/recognize.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 24-27,47,57-60,62,167,175-176,184-188,624-626,674,696
+packages/i18n-app/messages/nl.ts
+  s_90bbe477b3f723::t_070e52a3dd89c5 2223-2224
+native/Cargo.lock
+  ai_agent 510
+desktop/src/pilot_edit/pages.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 1002-1006
+native/evb-ocr/Cargo.toml
+  s_90bbe477b3f723::t_070e52a3dd89c5 16
+packages/i18n-app/messages/es.ts
+  s_90bbe477b3f723::t_070e52a3dd89c5 2213-2214
+packages/i18n-app/messages/pt.ts
+  s_90bbe477b3f723::t_070e52a3dd89c5 2219-2220
+desktop/src/pilot_edit.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 4192,4205-4206
+packages/i18n-app/messages/fr.ts
+  s_90bbe477b3f723::t_070e52a3dd89c5 2229-2230
+native/evb-engine/src/lib.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 71-74
+native/evb-engine/src/ocr/mod.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 309-311,1274,1345-1348
+docs/release-channels.md
+  s_90bbe477b3f723::t_070e52a3dd89c5 3-9
+README.md
+  s_90bbe477b3f723::t_070e52a3dd89c5 49-80
+desktop/src/viewport/controls/view.rs
+  s_90bbe477b3f723::t_642a5d914289f4 2658
+  s_90bbe477b3f723::t_ccf3dcc4b2ee8e 2659
+  s_90bbe477b3f723::t_070e52a3dd89c5 3842-3847,3850-3870,3934,3940,3946,5346
+desktop/src/workspace/session/tests.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 5764-5774,14105-14170
+native/evb-native-support/src/job.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 3-6,52-56
+desktop/src/viewport/controls/protected.rs
+  s_90bbe477b3f723::t_642a5d914289f4 89-90,100-107,705,720,763,769,857
+  s_90bbe477b3f723::t_070e52a3dd89c5 19,92-94,99,108-127,677,693-695,706,721,753-762,764-766,846,852-856,858
+native/evb-ml/models/arabic_digits_v1.md
+  s_90bbe477b3f723::t_070e52a3dd89c5 1-108
+packages/i18n-app/messages/de.ts
+  s_90bbe477b3f723::t_070e52a3dd89c5 2236-2237
+desktop/src/pilot_edit/tests.rs
+  s_90bbe477b3f723::t_070e52a3dd89c5 118,126-128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "12526b56176efe137d71405a3764988eaf249203",
+  "prompts": {},
+  "sessions": {
+    "s_90bbe477b3f723": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bc573630-bd02-4374-ab23-f2c1275d5af4",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
