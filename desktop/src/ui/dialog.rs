@@ -121,6 +121,7 @@ pub struct Dialog {
     title: SharedString,
     description: Option<SharedString>,
     body_description: bool,
+    accessible_description: Option<SharedString>,
     body: Vec<AnyElement>,
     footer_leading: Option<AnyElement>,
     buttons: Vec<DialogButton>,
@@ -153,6 +154,7 @@ impl Dialog {
             title: title.into(),
             description: None,
             body_description: false,
+            accessible_description: None,
             body: Vec::new(),
             footer_leading: None,
             buttons: Vec::new(),
@@ -175,6 +177,12 @@ impl Dialog {
             on_select: None,
             on_bounds: None,
         }
+    }
+
+    /// Describe custom body content without repeating it visually.
+    pub fn accessible_description(mut self, text: impl Into<SharedString>) -> Self {
+        self.accessible_description = Some(text.into());
+        self
     }
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
@@ -769,9 +777,10 @@ impl RenderOnce for Dialog {
             .role(Role::Dialog)
             .aria_label(self.title.clone())
             .a11y_synthetic_children(|tree| tree.parent_node().set_modal())
-            .when_some(self.description, |s, description| {
-                s.aria_description(description)
-            })
+            .when_some(
+                self.accessible_description.or(self.description),
+                |s, description| s.aria_description(description),
+            )
             .flex()
             .flex_col()
             .overflow_hidden()

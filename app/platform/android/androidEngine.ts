@@ -1,7 +1,10 @@
 import type { TOcrModelCode } from '@contracts/ocrLanguages';
-import type { IEngineOptions } from '@contracts/engine';
+import type { IEngineHold, IEngineOptions, TEngineRelease } from '@contracts/engine';
+import * as v from 'valibot';
 import { assertNever } from '@contracts/assertNever';
 import { BrowserLogger } from '@app/utils/browserLogger';
+import { safeGetLocalStorageItem, safeRemoveLocalStorageItem, safeSetLocalStorageItem } from '@app/utils/localStorage';
+import { reportDocumentNotice } from '@app/utils/managedDocuments';
 import { evbShell } from './bridge';
 import { blobChunks, sendDocument } from './androidDocumentTransport';
 
@@ -14,6 +17,8 @@ declare global {
 export interface IAndroidEngineOptions extends IEngineOptions {
     /** Consumes the native output before the foreground service releases it. */
     accept?: (output: Blob) => Promise<void>;
+    /** Leaves the output with the foreground service until the caller releases the returned `hold`. */
+    hold?: boolean | undefined;
 }
 
 const PDF_OUTPUT_KINDS: ReadonlySet<string> = new Set(['images-to-pdf', 'optimize', 'scan-convert', 'djvu-to-pdf', 'ocr']);
@@ -21,6 +26,7 @@ const PDF_OUTPUT_KINDS: ReadonlySet<string> = new Set(['images-to-pdf', 'optimiz
 interface IEngineResult {
     output: Blob | null;
     report: unknown;
+    hold?: IEngineHold;
 }
 
 type TStatus = Awaited<ReturnType<typeof evbShell.engineStatus>>;
@@ -35,7 +41,97 @@ let active:
           reject: (error: unknown) => void;
       }
     | undefined;
-let recover: ((output: Blob) => Promise<void>) | undefined;
+/** Imports a finished PDF whose caller is gone. May run again for the same job, and must not import it twice. */
+type TRecover = (output: Blob, jobId: string, stored?: string) => Promise<void>;
+let recover: TRecover | undefined;
+/** The finished job whose caller is still storing the output. */
+let held: string | undefined;
+/** The recovery now importing an output. It never rejects. */
+let delivering: Promise<void> | undefined;
+/** The job whose failed recovery was reported, so that each return to the foreground does not report it again. */
+let reported: string | undefined;
+
+// A previous client wrote only the job ID. That cannot distinguish adoption from discard.
+const OUTCOME_KEY = 'evb-viewer:android:engine-outcome';
+const OUTCOME_SCHEMA = v.pipe(
+    v.string(),
+    v.parseJson(),
+    v.object({ id: v.string(), outcome: v.union([v.literal('discard'), v.object({ stored: v.string() })]) }),
+);
+
+function previousOutcome(id: string) {
+    const parsed = v.safeParse(OUTCOME_SCHEMA, safeGetLocalStorageItem(OUTCOME_KEY));
+    return parsed.success && parsed.output.id === id ? parsed.output.outcome : undefined;
+}
+
+async function settle(id: string, outcome?: TEngineRelease) {
+    // A stored ref is a hint for the next read. Only an explicit discard authorizes deletion on its own.
+    if (outcome) {
+        safeSetLocalStorageItem(OUTCOME_KEY, JSON.stringify({ id, outcome }));
+    }
+    try {
+        await evbShell.acknowledgeEngine(id);
+        // The hint may contain a private filename. Keep it only while this acknowledgement is outstanding.
+        if (previousOutcome(id)) {
+            safeRemoveLocalStorageItem(OUTCOME_KEY);
+        }
+    } catch (error) {
+        BrowserLogger.warn('documents', 'Cannot acknowledge finished Android document processing', { error });
+    }
+}
+
+function holdOutput(id: string, signal?: AbortSignal): IEngineHold {
+    held = id;
+    const end = () => {
+        held = undefined;
+        wake();
+    };
+    let released: Promise<void> | undefined;
+    const release = async (outcome?: TEngineRelease) => {
+        if (held === id) {
+            released ??= settle(id, outcome).then(end);
+            await released;
+        }
+    };
+    // A cancelled caller may never see its result, and must not leave the service occupied.
+    if (signal?.aborted) {
+        void release('discard');
+    } else {
+        signal?.addEventListener('abort', () => void release('discard'), { once: true });
+    }
+    return {
+        release,
+        keep() {
+            if (held === id) {
+                end();
+            }
+        },
+    };
+}
+
+async function deliver(job: TJob, open: TRecover, stored?: string) {
+    const { id } = job;
+    try {
+        const output = await readOutput(job);
+        if (output) {
+            await open(output, id, stored);
+        }
+        await settle(id);
+    } catch (error) {
+        BrowserLogger.warn('documents', 'Cannot store recovered Android document processing', { error });
+        if (reported !== id) {
+            reported = id;
+            reportDocumentNotice({
+                kind: 'result-unsaved',
+                retry: () => {
+                    reported = undefined;
+                    wake();
+                },
+                discard: () => settle(id, 'discard'),
+            });
+        }
+    }
+}
 
 function cancelled() {
     return new DOMException('Document processing cancelled', 'AbortError');
@@ -77,9 +173,17 @@ async function refresh() {
         return;
     }
     const { id, phase } = job;
+    if (!caller && id === held) {
+        return;
+    }
+    const outcome = !caller ? previousOutcome(id) : undefined;
+    if (outcome === 'discard') {
+        await settle(id);
+        return;
+    }
     if (caller?.options.signal?.aborted) {
         if (phase === 'complete' || phase === 'failed') {
-            await evbShell.acknowledgeEngine(id);
+            await settle(id, 'discard');
         } else {
             await evbShell.cancelEngine(id);
         }
@@ -117,11 +221,11 @@ async function refresh() {
                 // tab. Only PDF-producing jobs can be imported as a new
                 // document; scan-detect produces internal page records, not a PDF.
                 if (PDF_OUTPUT_KINDS.has(job.kind) && job.size && recover) {
-                    const output = await readOutput(job);
-                    if (output) {
-                        await recover(output);
-                    }
-                } else if ((await evbShell.promptEngine(job.kind === 'scan-detect' ? 'review' : 'complete')).action === 'later') {
+                    delivering = deliver(job, recover, outcome?.stored);
+                    await delivering;
+                    return;
+                }
+                if ((await evbShell.promptEngine(job.kind === 'scan-detect' ? 'review' : 'complete')).action === 'later') {
                     return;
                 }
                 await evbShell.acknowledgeEngine(id);
@@ -129,7 +233,7 @@ async function refresh() {
             }
             const output = await readOutput(job, caller.options.signal).catch(async (error: unknown) => {
                 if (caller.options.signal?.aborted) {
-                    await evbShell.acknowledgeEngine(id);
+                    await settle(id, 'discard');
                 }
                 throw error;
             });
@@ -138,12 +242,16 @@ async function refresh() {
                     await caller.options.accept(output);
                 } catch (error) {
                     if (caller.options.signal?.aborted) {
-                        await evbShell.acknowledgeEngine(id);
+                        await settle(id, 'discard');
                     }
                     throw error;
                 }
             }
-            await evbShell.acknowledgeEngine(id);
+            if (output && caller.options.hold) {
+                caller.resolve({ output, report, hold: holdOutput(id, caller.options.signal) });
+                return;
+            }
+            await settle(id);
             caller.resolve({ output: output && caller.options.accept ? null : output, report });
             return;
         }
@@ -200,7 +308,7 @@ function detachIfIdle() {
     }
 }
 
-export function observeAndroidEngine(open: (output: Blob) => Promise<void>) {
+export function observeAndroidEngine(open: TRecover) {
     recover = open;
     void listen().then(wake);
     return () => {
@@ -220,7 +328,7 @@ export async function runAndroidEngine(
     inputs: readonly Blob[],
     options: IAndroidEngineOptions = {},
 ): Promise<IEngineResult> {
-    if (submitting || active) {
+    if (submitting || active || held) {
         throw new Error('Document processing is busy');
     }
     submitting = true;
@@ -228,6 +336,9 @@ export async function runAndroidEngine(
     const { signal } = options;
     try {
         await listen();
+        // The service has one slot; a result being recovered is about to free it.
+        await delivering;
+        signal?.throwIfAborted();
         for (const input of inputs) {
             snapshots.push(await sendDocument('engine', 'input', 'application/octet-stream', input.size, blobChunks(input), signal));
         }
@@ -244,6 +355,8 @@ export async function runAndroidEngine(
         } finally {
             signal?.removeEventListener('abort', wake);
             active = undefined;
+            // Whatever this run left in the service, such as an output it could not store, now belongs to recovery.
+            wake();
         }
     } finally {
         submitting = false;

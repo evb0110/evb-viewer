@@ -64,7 +64,7 @@ pub(in crate::viewport) struct CombinedResult {
     edits: PilotEdit,
     name: PathBuf,
     pages: u64,
-    text_lost: Vec<combine::LostText>,
+    losses: Vec<combine::FileLoss>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -778,7 +778,7 @@ impl Viewer {
                         edits,
                         name,
                         pages: combined.pages,
-                        text_lost: combined.text_lost,
+                        losses: combined.losses,
                     })
                 });
             reporter.done(Box::new(result));
@@ -854,7 +854,7 @@ impl Viewer {
         }
         cx.emit(super::super::TabEvent::OpenDocument {
             document: made,
-            text_lost: pending.text_lost,
+            losses: pending.losses,
         });
         cx.notify();
     }
@@ -2283,7 +2283,7 @@ mod tests {
             edits,
             name,
             pages: 1,
-            text_lost: Vec::new(),
+            losses: Vec::new(),
         })));
         cx.run_until_parked();
 
