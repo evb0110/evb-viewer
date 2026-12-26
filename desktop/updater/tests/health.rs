@@ -178,10 +178,13 @@ fn preserves_failure_history_when_the_same_downloaded_version_is_retried() {
     let _ = store.commit_install("2.0.0").unwrap();
     attempts(&store, "1.0.0");
     attempts(&store, "1.0.0");
-    let original = profile.marker_json();
-    profile.set_now(1_700_000_005_000);
+    let later = 1_700_000_000_000 + INSTALL_HANDOFF_GRACE_MS + 5_000;
+    profile.set_now(later);
     let _ = store.commit_install("2.0.0").unwrap();
-    assert_eq!(profile.marker_json(), original);
+    assert_eq!(profile.marker_json()["startupAttempts"], 2);
+    // Someone opens the app while this second installation runs.
+    let handoff = store.pending_install_handoff("1.0.0", INSTALL_HANDOFF_GRACE_MS, || true);
+    assert_eq!(handoff.unwrap().elapsed_ms, 0.0);
     assert_eq!(attempts(&store, "1.0.0"), Some(3.0));
     assert_eq!(
         store.suppressed_version("1.0.0").unwrap().as_deref(),
@@ -192,10 +195,7 @@ fn preserves_failure_history_when_the_same_downloaded_version_is_retried() {
     // versions as equivalent after dropping the tag and build suffix.
     let _ = store.commit_install("v2.0.0+build").unwrap();
     assert_eq!(profile.marker_json()["startupAttempts"], 0);
-    assert_eq!(
-        profile.marker_json()["installRequestedAt"],
-        1_700_000_005_000_u64
-    );
+    assert_eq!(profile.marker_json()["installRequestedAt"], later);
     let _ = store.commit_install("3.0.0").unwrap();
     let restarted = store.record_startup("1.0.0").unwrap().legacy.unwrap();
     assert_eq!(restarted.marker.pending_version, "3.0.0");
@@ -368,12 +368,6 @@ fn suppression_expires_after_seven_days_and_removes_the_marker() {
         store.suppressed_version("1.0.0").unwrap(),
         Some("2.0.0".into())
     );
-    profile.set_now(start - 60_000);
-    assert_eq!(
-        store.suppressed_version("1.0.0").unwrap(),
-        Some("2.0.0".into()),
-        "a clock behind the request keeps it"
-    );
     profile.set_now(start + SUPPRESSION_TTL_MS - 1);
     assert_eq!(
         store.suppressed_version("1.0.0").unwrap(),
@@ -384,6 +378,45 @@ fn suppression_expires_after_seven_days_and_removes_the_marker() {
     assert_eq!(store.legacy_marker().unwrap().startup_attempts, 3.0);
     assert_eq!(store.suppressed_version("1.0.0").unwrap(), None);
     assert!(!profile.file(LEGACY_MARKER_FILE).exists());
+}
+
+const THREE_YEARS_MS: i64 = 3 * 365 * 24 * 60 * 60 * 1000;
+
+#[test]
+fn a_request_from_a_clock_that_was_ahead_is_held_back_for_seven_days_only() {
+    let profile = Profile::new();
+    let now = 1_700_000_000_000;
+    profile.set_now(now + THREE_YEARS_MS);
+    let store = profile.store();
+    let _ = store.commit_install("2.0.0").unwrap();
+    for _ in 0..3 {
+        attempts(&store, "1.0.0");
+    }
+    profile.set_now(now);
+    let held = || store.suppressed_version("1.0.0").unwrap();
+    assert_eq!(held(), Some("2.0.0".into()));
+    profile.set_now(now + SUPPRESSION_TTL_MS - 1);
+    assert_eq!(held(), Some("2.0.0".into()));
+    assert_eq!(store.legacy_marker().unwrap().startup_attempts, 3.0);
+    profile.set_now(now + SUPPRESSION_TTL_MS);
+    assert_eq!(held(), None);
+}
+
+#[test]
+fn an_installer_asked_for_while_the_clock_was_ahead_is_respected_while_it_runs() {
+    let profile = Profile::new();
+    let now = 1_700_000_000_000;
+    profile.set_now(now + THREE_YEARS_MS);
+    let store = profile.store();
+    let _ = store.commit_install("2.0.0").unwrap();
+    profile.set_now(now);
+    let handoff = |runs| store.pending_install_handoff("1.0.0", INSTALL_HANDOFF_GRACE_MS, || runs);
+    assert_eq!(handoff(false), None);
+    assert_eq!(handoff(true).unwrap().elapsed_ms, 0.0);
+    profile.set_now(now + INSTALL_HANDOFF_GRACE_MS - 1);
+    assert!(handoff(true).is_some());
+    profile.set_now(now + INSTALL_HANDOFF_GRACE_MS);
+    assert_eq!(handoff(true), None);
 }
 
 #[test]
@@ -425,7 +458,7 @@ fn yields_to_a_running_installer_without_charging_the_start() {
 }
 
 #[test]
-fn does_not_probe_when_upgraded_expired_early_or_without_a_marker() {
+fn does_not_probe_when_upgraded_expired_or_without_a_marker() {
     let profile = Profile::new();
     let store = profile.store();
     let probes = Cell::new(0);
@@ -457,11 +490,6 @@ fn does_not_probe_when_upgraded_expired_early_or_without_a_marker() {
         None
     );
     profile.set_now(1_000_000 + INSTALL_HANDOFF_GRACE_MS);
-    assert_eq!(
-        store.pending_install_handoff("0.1.619", INSTALL_HANDOFF_GRACE_MS, probe),
-        None
-    );
-    profile.set_now(999_000);
     assert_eq!(
         store.pending_install_handoff("0.1.619", INSTALL_HANDOFF_GRACE_MS, probe),
         None

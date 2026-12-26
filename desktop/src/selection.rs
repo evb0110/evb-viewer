@@ -465,6 +465,26 @@ impl Inventory {
         &self.text
     }
 
+    /// The words inside PDF rectangles, in the order of the text.
+    fn words_in(&self, rects: &[[f64; 4]]) -> String {
+        let mut covered: Vec<_> = self
+            .runs
+            .iter()
+            .flat_map(|run| run.bytes_in(rects))
+            .collect();
+        covered.sort_by_key(|bytes| bytes.start);
+        let mut words = String::new();
+        let mut end = None;
+        for bytes in covered {
+            if end.is_some_and(|end| end != bytes.start) {
+                words.push(' ');
+            }
+            end = Some(bytes.end);
+            words.push_str(&self.text[bytes]);
+        }
+        words.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
     pub fn incomplete(&self) -> bool {
         self.incomplete
     }
@@ -513,6 +533,27 @@ impl Inventory {
     /// Page-local input in the same units and transform used by project().
     pub fn hit_projected(&self, matrix: [f64; 6], point: [f64; 2]) -> Option<usize> {
         self.hit(geometry::inverse(matrix, point))
+    }
+
+    /// The quads that mark a search match. Unlike a selection, a match may begin or end inside a
+    /// glyph that stands for several letters ("fi" in "office"): the mark covers the whole glyph.
+    pub fn mark_quads(&self, start: usize, end: usize) -> Option<Vec<[f64; 8]>> {
+        let byte = |offset| {
+            let stop = self.stops.binary_search_by_key(&offset, |s| s.utf16).ok()?;
+            Some(self.stops[stop].byte)
+        };
+        let bytes = byte(start)?..byte(end)?;
+        let first = self
+            .runs
+            .partition_point(|run| run.bytes.end <= bytes.start);
+        let mut quads = Vec::new();
+        for run in &self.runs[first..] {
+            if run.bytes.start >= bytes.end {
+                break;
+            }
+            run.append_quads(&run.whole(&bytes), &mut quads).ok()?;
+        }
+        Some(quads)
     }
 
     /// Exact half-open UTF-16 boundaries only, in either drag direction.

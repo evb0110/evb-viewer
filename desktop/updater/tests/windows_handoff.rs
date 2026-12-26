@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use evb_updater::windows::{
     APP_EXECUTABLE, AppExit, AuthenticodeVerifier, HANDOFF_FILE, Handoff, HandoffChannel,
-    InstallerExit, LAUNCHER_EXECUTABLE, LOCK_FILE, Outcome, Platform, RESULT_FILE, Recheck,
-    StagedInstaller, Timeouts, installation_image, installer_directory, nsis_arguments,
-    run_handoff,
+    InstallerExit, LAUNCHER_EXECUTABLE, LOCK_FILE, Outcome, Platform, RESULT_FILE, Recheck, Scope,
+    StagedInstaller, Timeouts, installation_image, installed_scope, installer_directory,
+    nsis_arguments, plain_form, plain_path, run_handoff,
 };
-use evb_updater::{PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
+use evb_updater::{Blocked, Problem, PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
 
 const VERSION: &str = "0.1.700-nightly.20261220.1";
 const PUBLISHER: &str = "Example Publisher";
@@ -65,6 +65,7 @@ impl Fixture {
             "schema": 1,
             "app_pid": 4242,
             "install_dir": self.install,
+            "version": VERSION,
             "channel": "nightly",
             "cohort": "07070707-0707-4707-8707-070707070707",
         });
@@ -120,7 +121,12 @@ struct FakePlatform {
     app: AppExit,
     /// Processes reported inside the installation, one list per poll.
     residual: RefCell<Vec<Vec<PathBuf>>>,
+    /// MCP proxies of the app, and how many more a client starts after that.
+    proxies: Cell<(usize, usize)>,
+    /// How long the launcher last gave them to end.
+    proxy_time: Cell<Duration>,
     locked: Cell<Option<&'static str>>,
+    scope: Result<Scope, Blocked>,
     installer_exit: InstallerExit,
     signer: &'static str,
     app_signer: &'static str,
@@ -130,8 +136,12 @@ struct FakePlatform {
     /// The new version has no update launcher, as in the Electron edition.
     drops_launcher: bool,
     events: RefCell<Vec<String>>,
-    installer_args: RefCell<Vec<[String; 3]>>,
+    installer_args: RefCell<Vec<[String; 4]>>,
+    installers: RefCell<Vec<PathBuf>>,
     launches: RefCell<Vec<PathBuf>>,
+    notices: RefCell<Vec<String>>,
+    /// A file that a failed setup takes away.
+    loses: Option<&'static str>,
     verified: RefCell<Vec<PathBuf>>,
 }
 
@@ -141,7 +151,10 @@ impl FakePlatform {
             attempts: RefCell::new(Vec::new()),
             app: AppExit::Exited,
             residual: RefCell::new(Vec::new()),
+            proxies: Cell::new((0, 0)),
+            proxy_time: Cell::new(Duration::MAX),
             locked: Cell::new(None),
+            scope: Ok(Scope::ThisUser),
             installer_exit: InstallerExit::Code(0),
             signer: PUBLISHER,
             app_signer: PUBLISHER,
@@ -151,7 +164,10 @@ impl FakePlatform {
             drops_launcher: false,
             events: RefCell::new(Vec::new()),
             installer_args: RefCell::new(Vec::new()),
+            installers: RefCell::new(Vec::new()),
             launches: RefCell::new(Vec::new()),
+            notices: RefCell::new(Vec::new()),
+            loses: None,
             verified: RefCell::new(Vec::new()),
         }
     }
@@ -178,13 +194,37 @@ impl Platform for FakePlatform {
         Ok(self.app)
     }
 
-    fn processes_inside(&self, _dir: &Path) -> io::Result<Vec<PathBuf>> {
+    fn processes_inside(&self, dir: &Path) -> io::Result<Vec<PathBuf>> {
+        if self.proxies.get().0 > 0 {
+            return Ok(vec![dir.join(APP_EXECUTABLE)]);
+        }
         let mut residual = self.residual.borrow_mut();
         Ok(if residual.is_empty() {
             Vec::new()
         } else {
             residual.remove(0)
         })
+    }
+
+    fn app_runs(&self, app_exe: &Path) -> io::Result<bool> {
+        if self.proxies.get().0 > 0 {
+            return Ok(false);
+        }
+        let mut residual = self.residual.borrow_mut();
+        Ok(!residual.is_empty()
+            && residual
+                .remove(0)
+                .iter()
+                .any(|image| image.file_name() == app_exe.file_name()))
+    }
+
+    fn end_proxies(&self, app_exe: &Path, timeout: Duration) {
+        // What is left of the one wait, not a limit of its own.
+        let last = self.proxy_time.replace(timeout);
+        assert!(timeout < last, "{timeout:?} after {last:?}");
+        assert!(app_exe.ends_with(APP_EXECUTABLE));
+        let (_, more) = self.proxies.get();
+        self.proxies.set((more.min(1), more.saturating_sub(1)));
     }
 
     fn is_locked(&self, path: &Path) -> io::Result<bool> {
@@ -205,10 +245,14 @@ impl Platform for FakePlatform {
         }
     }
 
+    fn scope(&self, _install_dir: &Path) -> Result<Scope, Blocked> {
+        self.scope.clone()
+    }
+
     fn run_installer(
         &self,
         installer: &Path,
-        args: &[String; 3],
+        args: &[String; 4],
         _install_dir: &Path,
         _timeouts: Timeouts,
     ) -> io::Result<InstallerExit> {
@@ -225,9 +269,10 @@ impl Platform for FakePlatform {
         }
         self.event("run-installer");
         self.installer_args.borrow_mut().push(args.clone());
+        self.installers.borrow_mut().push(installer.to_owned());
         if !self.attempts.borrow().is_empty() {
             let attempt = self.attempts.borrow_mut().remove(0);
-            let dir = Path::new(args[2].strip_prefix("/D=").unwrap());
+            let dir = Path::new(args[3].strip_prefix("/D=").unwrap());
             let app = dir.join(APP_EXECUTABLE);
             if let Some(bytes) = attempt.app {
                 fs::write(&app, bytes).unwrap();
@@ -246,11 +291,15 @@ impl Platform for FakePlatform {
             .replace_app
             .unwrap_or(self.installer_exit == InstallerExit::Code(0))
         {
-            let dir = Path::new(args[2].strip_prefix("/D=").unwrap());
+            let dir = Path::new(args[3].strip_prefix("/D=").unwrap());
             fs::write(dir.join(APP_EXECUTABLE), b"new app").unwrap();
             if self.drops_launcher {
                 fs::remove_file(dir.join(LAUNCHER_EXECUTABLE)).unwrap();
             }
+        }
+        if let Some(name) = self.loses {
+            let dir = Path::new(args[3].strip_prefix("/D=").unwrap());
+            fs::remove_file(dir.join(name)).unwrap();
         }
         Ok(self.installer_exit)
     }
@@ -273,6 +322,10 @@ impl Platform for FakePlatform {
         self.event("launch");
         self.launches.borrow_mut().push(app_exe.to_owned());
         Ok(())
+    }
+
+    fn notify(&self, text: &str) {
+        self.notices.borrow_mut().push(text.to_owned());
     }
 
     fn sleep(&self, duration: Duration) {
@@ -395,12 +448,7 @@ fn installs_silently_into_the_existing_directory_and_relaunches() {
 
     let outcome = fixture.run(&platform, &selector);
 
-    assert_eq!(
-        outcome,
-        Outcome::Installed {
-            version: VERSION.to_owned()
-        }
-    );
+    assert_eq!(outcome, Outcome::Installed);
     let staging = fs::canonicalize(&fixture.staging).unwrap();
     assert_eq!(
         *selector.requests.borrow(),
@@ -416,6 +464,7 @@ fn installs_silently_into_the_existing_directory_and_relaunches() {
         *platform.installer_args.borrow(),
         [[
             "--updated".to_owned(),
+            "/currentuser".to_owned(),
             "/S".to_owned(),
             format!("/D={expected}")
         ]]
@@ -424,7 +473,13 @@ fn installs_silently_into_the_existing_directory_and_relaunches() {
         *platform.events.borrow(),
         ["wait-app", "run-installer", "launch"]
     );
-    assert_eq!(*platform.launches.borrow(), [install.join(APP_EXECUTABLE)]);
+    let app = plain_path(&install.join(APP_EXECUTABLE)).unwrap();
+    assert_eq!(*platform.launches.borrow(), [app]);
+    // Setup writes how it was started into RunOnce, and Windows never starts a
+    // program from there whose path has this form.
+    let command = platform.installers.borrow()[0].display().to_string()
+        + &platform.installer_args.borrow()[0].join(" ");
+    assert!(!command.contains(r"\\?\"), "{command}");
     assert!(
         !selector.stage_alive.get(),
         "the stage is released after the installer exits"
@@ -448,12 +503,7 @@ fn a_new_version_without_an_update_launcher_is_installed_and_started() {
 
     let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
 
-    assert_eq!(
-        outcome,
-        Outcome::Installed {
-            version: VERSION.to_owned()
-        }
-    );
+    assert_eq!(outcome, Outcome::Installed);
     assert!(!fixture.install.join(LAUNCHER_EXECUTABLE).exists());
     assert_eq!(
         *platform.events.borrow(),
@@ -468,12 +518,7 @@ fn enrolled_build_checks_the_pin_on_installer_and_installed_app() {
 
     let outcome = fixture.run(&platform, &FakeSelector::new(ENROLLED));
 
-    assert_eq!(
-        outcome,
-        Outcome::Installed {
-            version: VERSION.to_owned()
-        }
-    );
+    assert_eq!(outcome, Outcome::Installed);
     let verified = platform.verified.borrow();
     assert_eq!(verified.len(), 2);
     assert!(verified[0].ends_with(installer_name()));
@@ -561,15 +606,13 @@ fn failed_or_noop_install_never_starts_the_wrong_binary() {
                 "{outcome:?}"
             );
         } else {
-            assert_eq!(
-                outcome,
-                Outcome::InstallerFailed {
-                    code,
-                    relaunched: false
-                }
+            assert!(
+                matches!(outcome, Outcome::RecoveryRequired { .. }),
+                "{outcome:?}"
             );
         }
         assert!(platform.launches.borrow().is_empty());
+        assert_eq!(platform.notices.borrow().len(), 1);
     }
 }
 
@@ -761,6 +804,80 @@ fn selector_busy_writes_no_result() {
 }
 
 #[test]
+fn the_setup_is_told_which_installation_to_replace() {
+    let fixture = Fixture::new();
+    let mut platform = FakePlatform::new();
+    platform.scope = Ok(Scope::AllUsers);
+    fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+    assert_eq!(platform.installer_args.borrow()[0][1], "/allusers");
+
+    let fixture = Fixture::new();
+    let mut platform = FakePlatform::new();
+    platform.scope = Err(Blocked::new(Problem::ByHand, "not recorded"));
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+    assert_eq!(
+        outcome,
+        Outcome::Deferred {
+            reason: "not recorded".to_owned(),
+            problem: Problem::ByHand,
+            relaunched: true,
+        }
+    );
+    assert!(!platform.ran_installer());
+    assert_eq!(platform.launches.borrow().len(), 1);
+}
+
+#[test]
+fn an_installation_is_only_known_by_one_record_of_its_own_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = |name: &str| {
+        let dir = root.path().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        dir.to_str().unwrap().to_owned()
+    };
+    let (own, shared) = (dir("own"), dir("shared"));
+    let gone = root.path().join("gone").to_str().unwrap().to_owned();
+    let some = |dir: &String| Ok(Some(dir.clone()));
+    let scope = |ours: &str, this_user, all_users| {
+        installed_scope(Path::new(ours), this_user, all_users).map_err(|blocked| blocked.problem)
+    };
+    // Both copies are installed: each is known as what it is.
+    assert_eq!(scope(&own, some(&own), some(&shared)), Ok(Scope::ThisUser));
+    assert_eq!(
+        scope(&shared, some(&own), some(&shared)),
+        Ok(Scope::AllUsers)
+    );
+    assert_eq!(scope(&own, some(&own), Ok(None)), Ok(Scope::ThisUser));
+    assert_eq!(scope(&shared, Ok(None), some(&shared)), Ok(Scope::AllUsers));
+    assert_eq!(scope(&own, some(&own), some(&gone)), Ok(Scope::ThisUser));
+    // Anything else stops before the download.
+    for (this_user, all_users) in [
+        (Ok(None), Ok(None)),
+        (Ok(None), some(&shared)),
+        (some(&own), some(&own)),
+        (some(&own), Err(io::ErrorKind::PermissionDenied.into())),
+        (Err(io::ErrorKind::PermissionDenied.into()), some(&own)),
+    ] {
+        assert_eq!(scope(&own, this_user, all_users), Err(Problem::ByHand));
+    }
+}
+
+/// The case that happens is a folder on a network drive, which no test computer
+/// has. A name that ends with a dot is refused by the same check.
+#[test]
+fn a_folder_that_the_setup_cannot_take_is_known_before_the_app_closes() {
+    let root = tempfile::tempdir().unwrap();
+    let ours = fs::canonicalize(root.path()).unwrap().join("EVB Viewer.");
+    fs::create_dir(&ours).unwrap();
+    assert!(installer_directory(&ours).is_err());
+    let recorded = ours.to_str().unwrap().to_owned();
+    assert_eq!(
+        installed_scope(&ours, Ok(Some(recorded)), Ok(None)).map_err(|blocked| blocked.problem),
+        Err(Problem::ByHand)
+    );
+}
+
+#[test]
 fn installer_outside_the_staging_directory_is_not_run() {
     let fixture = Fixture::new();
     let platform = FakePlatform::new();
@@ -856,6 +973,7 @@ fn app_that_does_not_exit_defers_and_nothing_else_happens() {
         outcome,
         Outcome::Deferred {
             reason: "the app did not exit".to_owned(),
+            problem: Problem::StillRunning,
             relaunched: false
         }
     );
@@ -873,12 +991,7 @@ fn reused_process_id_counts_as_exited() {
 
     let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
 
-    assert_eq!(
-        outcome,
-        Outcome::Installed {
-            version: VERSION.to_owned()
-        }
-    );
+    assert_eq!(outcome, Outcome::Installed);
 }
 
 #[test]
@@ -895,6 +1008,7 @@ fn lingering_worker_defers_and_restarts_the_working_version() {
         outcome,
         Outcome::Deferred {
             reason: "evb-engine.exe is still running from the installation".to_owned(),
+            problem: Problem::StillRunning,
             relaunched: true
         }
     );
@@ -912,12 +1026,22 @@ fn worker_that_exits_within_the_wait_lets_the_install_proceed() {
 
     let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
 
-    assert_eq!(
-        outcome,
-        Outcome::Installed {
-            version: VERSION.to_owned()
-        }
-    );
+    assert_eq!(outcome, Outcome::Installed);
+}
+
+#[test]
+fn an_update_ends_the_mcp_proxies_that_hold_the_folder() {
+    // Also when a client starts its proxy anew each time: setup ends that one.
+    for more in [0, 1, 1000] {
+        let fixture = Fixture::new();
+        let platform = FakePlatform::new();
+        platform.proxies.set((2, more));
+
+        let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+        assert_eq!(outcome, Outcome::Installed, "{more}");
+        assert!(platform.ran_installer());
+    }
 }
 
 #[test]
@@ -932,6 +1056,7 @@ fn locked_executable_defers_installation() {
         outcome,
         Outcome::Deferred {
             reason: format!("{APP_EXECUTABLE} is still in use"),
+            problem: Problem::StillRunning,
             relaunched: true
         }
     );
@@ -961,6 +1086,302 @@ fn failed_installer_starts_the_working_version_again() {
     );
 }
 
+/// The app is closed by then, so a window of the launcher is all the user can see.
+#[test]
+fn an_update_that_leaves_the_app_closed_says_so() {
+    let with_exit = |installer_exit| FakePlatform {
+        installer_exit,
+        ..FakePlatform::new()
+    };
+    for (platform, notice) in [
+        (FakePlatform::new(), None),
+        // The old version is back and shows its own notice.
+        (with_exit(InstallerExit::Code(32)), None),
+        (
+            FakePlatform {
+                loses: Some("worker.dll"),
+                ..with_exit(InstallerExit::Code(2))
+            },
+            Some("The update was interrupted."),
+        ),
+        // Setup may still replace files.
+        (
+            with_exit(InstallerExit::TreeUnconfirmed(2)),
+            Some("The setup of the update has not finished yet."),
+        ),
+        (
+            with_exit(InstallerExit::TimedOut),
+            Some("The setup of the update has not finished yet."),
+        ),
+        // Nothing is known of what it started, so the old app must not open.
+        (
+            with_exit(InstallerExit::UntrackedCode(2)),
+            Some("The setup of the update has not finished yet."),
+        ),
+        (
+            with_exit(InstallerExit::UntrackedCode(32)),
+            Some("The setup of the update has not finished yet."),
+        ),
+        // Setup refused before it could start changing the installation.
+        (with_exit(InstallerExit::UntrackedCode(1223)), None),
+        (with_exit(InstallerExit::UntrackedCode(1245)), None),
+        (with_exit(InstallerExit::UntrackedCode(1260)), None),
+        (
+            with_exit(InstallerExit::TreeUnconfirmed(1245)),
+            Some("The setup of the update has not finished yet."),
+        ),
+        (
+            FakePlatform {
+                fail_launch: true,
+                ..with_exit(InstallerExit::Code(1245))
+            },
+            Some(
+                "Windows could not identify or open your signed-in account. Sign out and sign in again. If this persists, contact your administrator.",
+            ),
+        ),
+        (
+            with_exit(InstallerExit::Code(3010)),
+            Some("The update is only complete after a restart."),
+        ),
+        (
+            FakePlatform {
+                fail_launch: true,
+                ..FakePlatform::new()
+            },
+            Some("The update was installed, but the new version did not start."),
+        ),
+        (
+            FakePlatform {
+                fail_launch: true,
+                ..with_exit(InstallerExit::Code(32))
+            },
+            Some("The update was not installed."),
+        ),
+    ] {
+        let fixture = Fixture::new();
+        fs::write(fixture.install.join("worker.dll"), b"worker").unwrap();
+
+        let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+        let notices = platform.notices.borrow();
+        assert_eq!(notices.is_empty(), notice.is_none(), "{outcome:?}");
+        assert_eq!(
+            platform.launches.borrow().len(),
+            usize::from(notice.is_none())
+        );
+        if let Some(notice) = notice {
+            assert!(notices[0].starts_with(notice), "{notices:?}");
+        }
+    }
+}
+
+/// The app has closed, and nothing says which one it was.
+#[test]
+fn an_update_that_cannot_begin_says_so_and_starts_nothing() {
+    for (case, spoil) in [
+        (
+            "no handoff",
+            (|staging| fs::remove_file(staging.join(HANDOFF_FILE)).unwrap()) as fn(&Path),
+        ),
+        ("no JSON", |staging| {
+            fs::write(staging.join(HANDOFF_FILE), "{").unwrap()
+        }),
+        ("no lock", |staging| {
+            fs::create_dir(staging.join(LOCK_FILE)).unwrap()
+        }),
+        ("no folder", |staging| fs::remove_dir_all(staging).unwrap()),
+    ] {
+        let fixture = Fixture::new();
+        spoil(&fixture.staging);
+        let platform = FakePlatform::new();
+
+        let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+        assert!(
+            matches!(outcome, Outcome::Rejected { .. }),
+            "{case}: {outcome:?}"
+        );
+        let notices = platform.notices.borrow();
+        assert_eq!(notices.len(), 1, "{case}");
+        assert!(
+            notices[0].starts_with("The update did not start."),
+            "{notices:?}"
+        );
+        assert!(platform.launches.borrow().is_empty() && !platform.ran_installer());
+    }
+}
+
+#[test]
+fn a_path_leaves_the_launcher_without_the_verbatim_prefix() {
+    let long = |prefix: &str, length| format!("{prefix}{}", "a".repeat(length - prefix.len()));
+    for (path, plain) in [
+        (
+            r"C:\Users\Тест\setup.exe".to_owned(),
+            Some(r"C:\Users\Тест\setup.exe".to_owned()),
+        ),
+        (
+            r"\\?\C:\Users\Тест\setup.exe".into(),
+            Some(r"C:\Users\Тест\setup.exe".into()),
+        ),
+        (
+            r"\\?\UNC\server\share\setup.exe".into(),
+            Some(r"\\server\share\setup.exe".into()),
+        ),
+        (
+            r"\\server\share\setup.exe".into(),
+            Some(r"\\server\share\setup.exe".into()),
+        ),
+        (r"\\?\Volume{0}\setup.exe".into(), None),
+        // Windows takes 259 characters without the prefix.
+        (long(r"\\?\C:\", 263), Some(long(r"C:\", 259))),
+        (long(r"\\?\C:\", 264), None),
+    ] {
+        let found = plain_form(Path::new(&path)).ok();
+        assert_eq!(found, plain.map(PathBuf::from), "{path}");
+    }
+    // It has to lead to the same file: Windows drops a dot at the end of a name.
+    #[cfg(windows)]
+    {
+        let root = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(root.path()).unwrap();
+        let (plain, dotted) = (root.join("setup"), root.join("setup."));
+        fs::write(&plain, "one").unwrap();
+        assert!(plain_path(&dotted).is_err());
+        fs::write(&dotted, "another").unwrap();
+        assert!(plain_path(&dotted).is_err());
+        let found = plain_path(&plain).unwrap();
+        assert!(!found.to_str().unwrap().starts_with(r"\\"));
+        assert_eq!(fs::canonicalize(found).unwrap(), plain);
+    }
+    // Setup works from a network folder, but the app cannot be in one.
+    assert!(installer_directory(Path::new(r"\\?\UNC\server\share\app")).is_err());
+}
+
+/// The old app opens again and offers the download by hand.
+#[test]
+fn a_setup_whose_path_windows_cannot_start_is_not_run() {
+    let mut fixture = Fixture::new();
+    let deep = fixture.staging.join("a".repeat(150)).join("b".repeat(150));
+    let deep = fs::canonicalize(&fixture.staging)
+        .unwrap()
+        .join(deep.strip_prefix(&fixture.staging).unwrap());
+    fs::create_dir_all(&deep).unwrap();
+    for name in [LAUNCHER_EXECUTABLE.to_owned(), installer_name()] {
+        fs::copy(fixture.staging.join(&name), deep.join(&name)).unwrap();
+    }
+    fixture.staging = deep;
+    fixture.write_handoff(serde_json::json!({}));
+    let platform = FakePlatform::new();
+
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+    assert!(!platform.ran_installer());
+    assert_eq!(outcome.problem(), Some(Problem::ByHand), "{outcome:?}");
+    assert_eq!(platform.launches.borrow().len(), 1);
+    assert!(platform.notices.borrow().is_empty());
+}
+
+#[test]
+fn the_result_names_what_was_in_the_way() {
+    for (code, problem) in [
+        (32, "still-running"),
+        (112, "no-space"),
+        (1223, "not-authorized"),
+        (1245, "needs-sign-in"),
+        (1260, "needs-administrator"),
+        (2, "other"),
+    ] {
+        let fixture = Fixture::new();
+        let platform = FakePlatform {
+            installer_exit: InstallerExit::Code(code),
+            ..FakePlatform::new()
+        };
+
+        fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+        let result = fixture.result();
+        assert_eq!(result["outcome"], "installer-failed");
+        assert_eq!(result["relaunched"], true);
+        assert_eq!(result["problem"], problem, "{code}");
+    }
+}
+
+/// The app finds out from it whether a newer version came another way since.
+#[test]
+fn every_result_names_the_version_that_was_to_be_installed() {
+    let with_exit = |installer_exit| FakePlatform {
+        installer_exit,
+        ..FakePlatform::new()
+    };
+    let missing_app = FakePlatform::new();
+    *missing_app.attempts.borrow_mut() = vec![Attempt::new(InstallerExit::Code(0), None)];
+    let ready = || FakeSelector::new(UNENROLLED);
+    let refusing = |refusal| FakeSelector::refusing(refusal);
+    for (platform, selector, expected) in [
+        (FakePlatform::new(), ready(), "installed"),
+        (
+            FakePlatform {
+                app: AppExit::StillRunning,
+                ..FakePlatform::new()
+            },
+            ready(),
+            "deferred",
+        ),
+        (
+            FakePlatform::new(),
+            refusing(Refusal::Unavailable("offline".to_owned())),
+            "deferred",
+        ),
+        (
+            FakePlatform::new(),
+            refusing(Refusal::Integrity("other bytes".to_owned())),
+            "rejected",
+        ),
+        (
+            with_exit(InstallerExit::Code(2)),
+            ready(),
+            "installer-failed",
+        ),
+        (
+            with_exit(InstallerExit::Code(3010)),
+            ready(),
+            "reboot-required",
+        ),
+        (
+            with_exit(InstallerExit::TimedOut),
+            ready(),
+            "installer-still-running",
+        ),
+        (missing_app, ready(), "recovery-required"),
+        (
+            FakePlatform {
+                fail_launch: true,
+                ..FakePlatform::new()
+            },
+            ready(),
+            "installed-unverified",
+        ),
+    ] {
+        let fixture = Fixture::new();
+        fixture.run(&platform, &selector);
+        let result = fixture.result();
+        assert_eq!(result["outcome"], expected);
+        assert_eq!(result["version"], VERSION, "{expected}");
+    }
+}
+
+#[test]
+fn another_version_than_the_one_asked_for_is_not_installed() {
+    let fixture = Fixture::new();
+    fixture.write_handoff(serde_json::json!({ "version": "0.1.1" }));
+    let platform = FakePlatform::new();
+
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+    assert!(matches!(outcome, Outcome::Rejected { .. }), "{outcome:?}");
+    assert!(!platform.ran_installer());
+}
+
 #[test]
 fn reboot_request_leaves_the_app_closed() {
     for code in [3010, 1641] {
@@ -972,13 +1393,7 @@ fn reboot_request_leaves_the_app_closed() {
 
         let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
 
-        assert_eq!(
-            outcome,
-            Outcome::RebootRequired {
-                version: VERSION.to_owned(),
-                code
-            }
-        );
+        assert_eq!(outcome, Outcome::RebootRequired { code });
         assert!(platform.launches.borrow().is_empty());
     }
 }
@@ -1013,20 +1428,19 @@ fn second_launcher_on_the_same_staging_directory_is_busy() {
 
     // Once released, a retry runs normally.
     let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
-    assert_eq!(
-        outcome,
-        Outcome::Installed {
-            version: VERSION.to_owned()
-        }
-    );
+    assert_eq!(outcome, Outcome::Installed);
 }
 
 #[test]
 fn nsis_directory_argument_is_last_unquoted_and_local() {
     assert_eq!(
-        nsis_arguments(r"C:\Users\Тест User\AppData\Local\Programs\evb-viewer"),
+        nsis_arguments(
+            r"C:\Users\Тест User\AppData\Local\Programs\evb-viewer",
+            Scope::ThisUser
+        ),
         [
             "--updated".to_owned(),
+            "/currentuser".to_owned(),
             "/S".to_owned(),
             r"/D=C:\Users\Тест User\AppData\Local\Programs\evb-viewer".to_owned()
         ]
@@ -1128,6 +1542,7 @@ fn a_locked_worker_resource_or_another_app_instance_prevents_install() {
     ));
     assert!(!platform.ran_installer());
     assert!(platform.launches.borrow().is_empty());
+    assert!(platform.notices.borrow().is_empty(), "the app is open");
 }
 
 #[cfg(feature = "fixture")]
@@ -1161,6 +1576,7 @@ fn real_selector_rechecks_the_build_version_and_independent_rest_digest() {
         },
         policy: UNENROLLED,
         channel: evb_updater::Channel::Nightly,
+        native_only: false,
     })
     .unwrap();
     let tag = format!("next-v{VERSION}");
@@ -1227,12 +1643,7 @@ fn real_selector_rechecks_the_build_version_and_independent_rest_digest() {
                 assert!(server.requests().is_empty());
             }
             Some(_) if valid => {
-                assert_eq!(
-                    outcome,
-                    Outcome::Installed {
-                        version: VERSION.into()
-                    }
-                );
+                assert_eq!(outcome, Outcome::Installed);
                 assert!(platform.ran_installer());
                 assert!(server.requests().iter().any(|(path, headers)| {
                     path == "/landing/api/releases/next"
@@ -1277,12 +1688,7 @@ fn failed_install_with_missing_app_rechecks_and_retries_once() {
         Attempt::new(InstallerExit::Code(0), Some(b"new app")),
     ];
     let selector = FakeSelector::new(ENROLLED);
-    assert_eq!(
-        fixture.run(&platform, &selector),
-        Outcome::Installed {
-            version: VERSION.to_owned()
-        }
-    );
+    assert_eq!(fixture.run(&platform, &selector), Outcome::Installed);
     assert_eq!(platform.installer_args.borrow().len(), 2);
     assert_eq!(selector.requests.borrow().len(), 2);
     assert_eq!(
@@ -1476,10 +1882,7 @@ fn successful_setup_with_missing_executable_notifies_without_retry() {
             .push(Attempt::new(InstallerExit::Code(code), None));
         assert_eq!(
             fixture.run(&platform, &FakeSelector::new(UNENROLLED)),
-            Outcome::RebootRequired {
-                version: VERSION.to_owned(),
-                code
-            }
+            Outcome::RebootRequired { code }
         );
         assert_eq!(platform.installer_args.borrow().len(), 1);
         assert!(platform.launches.borrow().is_empty());

@@ -7,8 +7,8 @@
 //! for the row chosen and [`MenuClosed`] for every close. A row's value is
 //! whatever it acts on, captured when the menu opened.
 
-use super::swatch;
 use super::tooltip::TooltipExt as _;
+use super::{Heading as _, swatch};
 use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::{CancelSearch, CommitSearch, Down, Up},
@@ -806,23 +806,6 @@ struct OpenSubmenu<T: 'static> {
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
-fn parse_hex_rgb(hex: &str) -> Option<u32> {
-    let trimmed = hex.trim().strip_prefix('#')?;
-    match trimmed.len() {
-        3 => {
-            let mut value = 0_u32;
-            for ch in trimmed.chars() {
-                let nibble = ch.to_digit(16)?;
-                value = (value << 8) | (nibble << 4) | nibble;
-            }
-            Some(value)
-        }
-        6 => crate::shell::settings::normalize_hex_color_opt(hex)
-            .and_then(|color| u32::from_str_radix(&color[1..], 16).ok()),
-        _ => None,
-    }
-}
-
 fn focus_ring_shadow(primary: gpui::Hsla, scale: f32) -> BoxShadow {
     BoxShadow {
         color: primary,
@@ -1290,7 +1273,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                 (settings.active.dark, settings.active.scale())
             });
         let colors = Colors::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
         let owner_dismiss = self.owner.clone();
         let dot_border: gpui::Hsla = rgba(palette.pdf_context_menu_swatch_border).into();
@@ -1389,14 +1372,14 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             // Keep joined and bidirectional scripts in a single shaped run.
             if pdf_context && label.is_ascii() {
                 heading
-                    .role(Role::Heading)
+                    .heading(2)
                     .aria_label(label.clone())
                     .flex()
                     .gap(s(font_size * 0.08))
                     .children(label.chars().map(|ch| div().child(ch.to_string())))
             } else {
                 heading
-                    .role(Role::Heading)
+                    .heading(2)
                     .aria_label(label.clone())
                     .child(label.clone())
             }
@@ -1423,16 +1406,19 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     );
                 }
                 MenuEntry::LabelWithDot { label, color } => {
-                    let dot = color.as_deref().and_then(parse_hex_rgb).map(|rgb| {
-                        div()
-                            .debug_selector(|| "menu-heading-color-dot".into())
-                            .flex_none()
-                            .size(s(SPACE_4XL))
-                            .rounded(s(SPACE_3XS))
-                            .border_1()
-                            .border_color(dot_border)
-                            .bg(gpui::rgb(rgb))
-                    });
+                    let dot = color
+                        .as_deref()
+                        .and_then(crate::shell::settings::parse_hex_rgb)
+                        .map(|rgb| {
+                            div()
+                                .debug_selector(|| "menu-heading-color-dot".into())
+                                .flex_none()
+                                .size(s(SPACE_4XL))
+                                .rounded(s(SPACE_3XS))
+                                .border_1()
+                                .border_color(dot_border)
+                                .bg(gpui::rgb(rgb))
+                        });
                     body = body.child(
                         div()
                             .id(("menu-heading-dot-row", ix))
@@ -1463,7 +1449,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         let sw_label = swatch.label.clone();
                         let selected = swatch.selected;
                         let disabled = swatch.disabled;
-                        let fill = swatch.color.and_then(parse_hex_rgb);
+                        let fill = swatch.color.and_then(crate::shell::settings::parse_hex_rgb);
                         let fill = fill.map(|rgb| gpui::rgb(rgb).into());
                         let target = RichFocus::ColorSwatch {
                             entry: ix,
@@ -1647,7 +1633,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         let sw_label = swatch.label.clone();
                         let selected = swatch.selected;
                         let disabled = swatch.disabled;
-                        let fill = swatch.color.and_then(parse_hex_rgb);
+                        let fill = swatch.color.and_then(crate::shell::settings::parse_hex_rgb);
                         let fill = fill.map(|rgb| gpui::rgb(rgb).into());
                         let target = RichFocus::BookmarkSwatch {
                             entry: ix,
@@ -2606,10 +2592,16 @@ mod tests {
 
     #[test]
     fn menu_rgb_is_strict_with_supported_shorthand() {
-        assert_eq!(parse_hex_rgb("#+12345"), None);
-        assert_eq!(parse_hex_rgb(" #aBc "), Some(0xaabbcc));
-        assert_eq!(parse_hex_rgb("#0123Ab"), Some(0x0123ab));
-        assert_eq!(parse_hex_rgb("#fffffff"), None);
+        assert_eq!(crate::shell::settings::parse_hex_rgb("#+12345"), None);
+        assert_eq!(
+            crate::shell::settings::parse_hex_rgb(" #aBc "),
+            Some(0xaabbcc)
+        );
+        assert_eq!(
+            crate::shell::settings::parse_hex_rgb("#0123Ab"),
+            Some(0x0123ab)
+        );
+        assert_eq!(crate::shell::settings::parse_hex_rgb("#fffffff"), None);
     }
 
     struct Host {

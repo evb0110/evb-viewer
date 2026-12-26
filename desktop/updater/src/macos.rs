@@ -23,32 +23,52 @@
 //!   version. That bundle has no helper and never acknowledges. The helper
 //!   counts it as started once one main process has kept running from it for
 //!   [`Timeouts::stays_up`], and keeps the previous bundle until then.
+//! - The move: EVB Viewer Next installs EVB Viewer with its own helper, in the
+//!   staging directory of EVB Viewer and by the same steps ([`MOVE_FLAG`]). So
+//!   the new EVB Viewer confirms its start like after any update, and the app
+//!   it replaced comes back if it does not get that far.
+//! - Without the rights for the app of all users, the user can have a copy in the
+//!   Applications folder of the home folder ([`place_copy`]). The update then
+//!   replaces that copy by the same steps, and the app of all users stays as it
+//!   is. If the new version does not stay, the app that asked opens again.
 //!
 //! Nothing here asks for elevation, strips quarantine, terminates a process
 //! or bypasses LaunchServices. A bundle the user cannot replace is left in place.
 
 mod bundle;
 mod handoff;
+mod image;
 mod install;
 mod journal;
+mod opening;
+mod own_copy;
 mod process;
 mod signature;
+pub(crate) mod successor;
 mod swap;
 
 use serde::{Deserialize, Serialize};
-use std::fmt;
+use std::{fmt, io};
+
+use crate::{Blocked, Problem};
 
 pub use handoff::{
-    HandoffChannel, HandoffManifest, HelperConfig, HelperHandle, prepare_helper, run_handoff,
-    spawn_helper, staging_dir,
+    HandoffChannel, HandoffManifest, HelperConfig, HelperHandle, MOVE_FLAG, prepare_helper,
+    run_handoff, spawn_helper, staging_dir,
 };
+pub use image::{image_place, is_administrator, recover_image};
 pub use install::{
     LaunchServices, Launcher, Outcome, Recheck, Rechecked, Recovery, Timeouts, acknowledge_launch,
-    recover,
+    forget, obstacle, recover, report_launch,
 };
 pub use journal::{Journal, Phase};
+pub use own_copy::{
+    Placed, copy_not_opened, newer_copy, open_copy, own_copy, place_copy, report_copy_started,
+    start_is_awaited,
+};
 pub use process::shipit_install_running;
 pub use signature::MacVerifier;
+pub use swap::can_swap;
 
 #[cfg(feature = "fixture")]
 pub use install::fixture;
@@ -84,6 +104,8 @@ pub enum Reason {
     NeedsAuthorization,
     /// The staged copy and the installed bundle are on different volumes.
     CrossVolume,
+    /// The user may not write to the staging directory.
+    Staging,
     /// The volume cannot exchange two directories atomically.
     SwapUnsupported,
     /// The app or another process from the bundle did not exit in time.
@@ -100,7 +122,28 @@ pub enum Reason {
     LaunchFailed,
     /// The helper stopped before finishing; resolved on recovery.
     Interrupted,
+    /// The volume is full.
+    NoSpace,
     Io,
+}
+
+impl From<Reason> for Problem {
+    fn from(reason: Reason) -> Self {
+        match reason {
+            Reason::Invalid | Reason::Untrusted => Self::Unverified,
+            Reason::Version => Self::Changed,
+            Reason::ReadOnly | Reason::CrossVolume | Reason::SwapUnsupported => Self::Misplaced,
+            Reason::NeedsAuthorization => Self::NeedsAdministrator,
+            Reason::Staging => Self::UpdateFolder,
+            Reason::AppStillRunning => Self::StillRunning,
+            Reason::ShipItActive | Reason::Busy => Self::Busy,
+            Reason::Unavailable => Self::Network,
+            Reason::LaunchFailed => Self::DidNotStart,
+            Reason::Interrupted => Self::Interrupted,
+            Reason::NoSpace => Self::NoSpace,
+            Reason::Cancelled | Reason::Io => Self::Other,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,8 +160,12 @@ impl Error {
         }
     }
 
-    pub(crate) fn io(context: &str, error: std::io::Error) -> Self {
-        Self::new(Reason::Io, format!("{context}: {error}"))
+    pub(crate) fn io(context: &str, error: io::Error) -> Self {
+        let reason = match error.kind() {
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Reason::NoSpace,
+            _ => Reason::Io,
+        };
+        Self::new(reason, format!("{context}: {error}"))
     }
 }
 
@@ -129,3 +176,9 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl From<Error> for Blocked {
+    fn from(error: Error) -> Self {
+        Self::new(error.reason.into(), error.to_string())
+    }
+}

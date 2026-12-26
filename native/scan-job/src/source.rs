@@ -1,4 +1,5 @@
 use crate::{policy::*, Result};
+use evb_native_support::{NativeError, NativeErrorEnvelope};
 use evb_pdf_page_ops::ScanSource;
 use evb_pdf_tile::{ImageBudget, SinglePageSlice, TileBackground, MAX_PDF_BYTES};
 use evb_scan_cleanup::{
@@ -607,6 +608,8 @@ impl ReviewRole {
 
 #[derive(Clone, Copy, Debug)]
 struct CroppedOutput {
+    // A tied maximum keeps its first label but loses its scale on disagreement.
+    margin_scale: Option<f64>,
     page_number: u32,
     half: CanvasHalf,
     width_points: f64,
@@ -685,21 +688,20 @@ impl ReviewTracker {
         let (axes, role) = if let Some(axes) = fitted {
             (axes, ReviewRole::FittedToCanvas)
         } else {
-            // Track the first page/half reaching the largest width and height
-            // in the sizing cohort so the UI can always explain the matched
-            // page dimensions, even when no page crosses the 1.2x outlier gate.
-            if self
-                .width_driver
-                .is_none_or(|best| size.0 > best.width_points)
-            {
-                self.width_driver = Some(output);
-            }
-            if self
-                .height_driver
-                .is_none_or(|best| size.1 > best.height_points)
-            {
-                self.height_driver = Some(output);
-            }
+            let consider =
+                |driver: &mut Option<CroppedOutput>, extent: fn(CroppedOutput) -> f64| match driver
+                {
+                    Some(best) if extent(*best) >= extent(output) => {
+                        if extent(*best) == extent(output)
+                            && best.margin_scale != output.margin_scale
+                        {
+                            best.margin_scale = None;
+                        }
+                    }
+                    _ => *driver = Some(output),
+                };
+            consider(&mut self.width_driver, |crop| crop.width_points);
+            consider(&mut self.height_driver, |crop| crop.height_points);
             // A moderately larger minority crop can enlarge the canvas, but
             // the threshold for fitting its peers stays fixed for the book.
             if size.0 > self.canvas.0 {
@@ -975,6 +977,7 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
                 let ch = y * bh + dy * scale;
                 if cw.is_finite() && ch.is_finite() && cw > 0. && ch > 0. {
                     outputs.push(CroppedOutput {
+                        margin_scale: Some(scale),
                         page_number: (p.index + 1) as u32,
                         half,
                         width_points: cw,
@@ -994,6 +997,13 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
         crop_vote_weight,
         outputs,
     })
+}
+
+/// The matched document canvas and any shared cropped-paper margin scale.
+#[derive(Clone, Copy, Debug)]
+pub struct MatchedCanvas {
+    pub canvas: DocumentCanvas,
+    pub cropped_margin_scale: Option<f64>,
 }
 
 pub struct CanvasAccumulator {
@@ -1099,7 +1109,7 @@ impl CanvasAccumulator {
         Some(tracker)
     }
     /// Finalizes the matched canvas and its review.
-    pub fn finish_with_review(mut self, settled: bool) -> (Option<DocumentCanvas>, Option<V>) {
+    pub fn finish_with_review(mut self, settled: bool) -> (Option<MatchedCanvas>, Option<V>) {
         if self.votes.total == 0 {
             return (None, None);
         }
@@ -1125,6 +1135,11 @@ impl CanvasAccumulator {
         if self.w <= 0. || self.h <= 0. {
             return (None, None);
         }
+        // A cropped canvas can be much smaller than the source paper. Preserve
+        // the margin units used to size it only if both maxima and all ties agree.
+        let cropped_margin_scale = width_driver
+            .and_then(|d| d.margin_scale)
+            .filter(|&scale| height_driver.and_then(|d| d.margin_scale) == Some(scale));
         let dpi = bounded((self.w, self.h), self.dpi, 80_000_000);
         let (width, height) = dimensions((self.w, self.h), dpi);
         let canvas = DocumentCanvas {
@@ -1162,13 +1177,22 @@ impl CanvasAccumulator {
         if let Some(driver) = height_driver {
             review["heightDriver"] = driver_json(driver);
         }
+        if let Some(scale) = cropped_margin_scale {
+            review["croppedMarginScale"] = json!(scale);
+        }
         if let Some((rw, rh)) = reference {
             if rw > 0. && rh > 0. {
                 review["referenceWidthPoints"] = json!(rw);
                 review["referenceHeightPoints"] = json!(rh);
             }
         }
-        (Some(canvas), Some(review))
+        (
+            Some(MatchedCanvas {
+                canvas,
+                cropped_margin_scale,
+            }),
+            Some(review),
+        )
     }
 }
 
@@ -1203,18 +1227,26 @@ pub fn raster(
     if w == 0 || h == 0 || w > EDGE || h > EDGE || w * h > max_pixels {
         return Err("Scan raster exceeds admission limits".into());
     }
+    // Name the page, so that a book with one unusable page tells which one it is.
+    let named = |error: Box<dyn std::error::Error>| {
+        let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
+        NativeError::new(code, format!("Page {number}: {message}"))
+    };
     // Analysis of a reduced tonal page uses the desktop renderer's sampling
     // kernel. Native sample extraction remains valuable on the source grid
     // and for aligned bilevel layers.
     if s.binary || dpi as f64 >= s.dpi {
-        if let Some(bytes) = source.raster(number, dpi as f64, media, max_pixels)? {
+        if let Some(bytes) = source
+            .raster(number, dpi as f64, media, max_pixels)
+            .map_err(named)?
+        {
             return Ok(bytes);
         }
     }
     let scale = dpi as f64 / 72.;
     let width = (size.0 * scale).round().max(1.) as u64;
     let height = (size.1 * scale).round().max(1.) as u64;
-    region(
+    Ok(region(
         source,
         number,
         v,
@@ -1222,6 +1254,7 @@ pub fn raster(
         (0, 0, width, height),
         uncrop,
     )
+    .map_err(named)?)
 }
 
 /// Render only the requested source rectangle, preserving the page transform.
@@ -1254,7 +1287,7 @@ pub fn region(
             for px in rows.chunks_exact(4) {
                 data.extend_from_slice(&px[..3]);
             }
-            Ok::<_, evb_native_support::NativeError>(())
+            Ok::<_, NativeError>(())
         },
     )?;
     Ok(data)
@@ -1267,6 +1300,7 @@ mod tests {
     #[test]
     fn review_emits_width_and_height_drivers_without_outliers() {
         let output = |page_number, half, width_points, height_points| CroppedOutput {
+            margin_scale: Some(1.),
             page_number,
             half,
             width_points,
