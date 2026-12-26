@@ -45,7 +45,7 @@ mod output;
 mod protected;
 mod settings_page;
 pub(crate) use settings_page::AboutFrom;
-mod status_bar;
+pub(super) mod status_bar;
 mod stop_ocr;
 mod task_manager_page;
 mod view;
@@ -296,10 +296,22 @@ pub(super) struct Controls {
     /// Persistent focus handle for the status-bar update control so keyboard
     /// focus is preserved across idle/checking/available/ready swaps.
     update_status_focus: FocusHandle,
+    /// Cached shaped widths for the two toolbar task triggers ("Annotate", "Scan & OCR").
+    /// Owner: `Controls`; limit: 1 entry (24 bytes), keyed by `(language, scale, display_scale)`
+    /// and cleared by `Controls::clear_caches` on Free Memory.
+    pub(super) task_label_widths: std::cell::Cell<Option<TaskLabelWidths>>,
     /// The document whose XFA notice the reader closed: it is told once per open.
     pub(super) xfa_dismissed: Option<PathBuf>,
     #[cfg(test)]
     pub(super) submitted_print_queue: Option<Option<String>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TaskLabelWidths {
+    pub(super) language: usize,
+    pub(super) scale_bits: u32,
+    pub(super) scale_factor_bits: u32,
+    pub(super) widths: [f32; 2],
 }
 
 impl Controls {
@@ -350,6 +362,7 @@ impl Controls {
             start_page_shown: false,
             recent_click: None,
             update_status_focus: cx.focus_handle(),
+            task_label_widths: std::cell::Cell::new(None),
             xfa_dismissed: None,
             #[cfg(test)]
             submitted_print_queue: None,
@@ -362,6 +375,15 @@ impl Controls {
 
     pub(super) fn zoom_popover_field(&self) -> Option<&Entity<Field>> {
         self.zoom_popover.as_ref().map(|popover| &popover.field)
+    }
+
+    pub(super) fn menu_stale(&self) -> bool {
+        self.menu_stale
+    }
+
+    /// Clears rebuildable toolbar layout caches (called on Free Memory).
+    pub(super) fn clear_caches(&mut self) {
+        self.task_label_widths.set(None);
     }
     /// A file picker of this view is open (M18's insert and extract pickers).
     pub(super) fn set_picker(&mut self, open: bool) {

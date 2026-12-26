@@ -98,6 +98,7 @@ pub(super) struct NoteList {
     /// The marked words the rows were prepared with.
     words: Option<super::marked_words::Key>,
     rows: Rc<Vec<Row>>,
+    has_take_out: bool,
     focuses: RowFocusMap,
     state: ListState,
 }
@@ -614,7 +615,7 @@ impl Viewer {
         &mut self,
         query: &str,
         cx: &gpui::App,
-    ) -> Option<(Rc<Vec<Row>>, RowFocusMap, ListState)> {
+    ) -> Option<(Rc<Vec<Row>>, RowFocusMap, ListState, bool)> {
         let document = self.shared()?.entity_id();
         let edits = self.document.as_ref()?.edits.as_ref()?;
         let generation = edits.generation();
@@ -652,7 +653,12 @@ impl Viewer {
             && list.draft_key == draft_key
             && list.words.as_ref() == sidebar.marked_words.shown_key()
         {
-            return Some((list.rows.clone(), list.focuses.clone(), list.state.clone()));
+            return Some((
+                list.rows.clone(),
+                list.focuses.clone(),
+                list.state.clone(),
+                list.has_take_out,
+            ));
         }
         let words = sidebar.marked_words.shown();
         let mut rows: Vec<Row> = edits
@@ -689,6 +695,7 @@ impl Viewer {
             }
             None => Rc::new(RefCell::new(HashMap::new())),
         };
+        let has_take_out = rows.iter().any(Row::can_be_taken_out);
         let rows = Rc::new(rows);
         sidebar.notes = Some(NoteList {
             document,
@@ -698,11 +705,12 @@ impl Viewer {
             draft_key,
             words: sidebar.marked_words.shown_key().copied(),
             rows: rows.clone(),
+            has_take_out,
             focuses: focuses.clone(),
             state: state.clone(),
         });
         self.clear_note_bounds();
-        Some((rows, focuses, state))
+        Some((rows, focuses, state, has_take_out))
     }
 
     /// The annotations the list shows that say something outside the document.
@@ -712,7 +720,7 @@ impl Viewer {
         };
         let query = sidebar.notes_filter(cx).read(cx).text(cx);
         let query = query.trim().to_lowercase();
-        let Some((rows, _, _)) = self.note_rows(&query, cx) else {
+        let Some((rows, _, _, _)) = self.note_rows(&query, cx) else {
             return Vec::new();
         };
         let Some(document) = self.document.as_ref() else {
@@ -934,7 +942,7 @@ impl Viewer {
         let normalized_query = field.read(cx).text(cx).trim().to_lowercase();
         self.read_marked_words(cx);
         let rows = self.note_rows(&normalized_query, cx);
-        let count = rows.as_ref().map_or(0, |(rows, _, _)| rows.len());
+        let count = rows.as_ref().map_or(0, |(rows, _, _, _)| rows.len());
         let filtered = !normalized_query.is_empty();
         let nothing_to_take = self.exporting()
             || self.reopening()
@@ -943,7 +951,7 @@ impl Viewer {
                 .is_none_or(|shared| shared.read(cx).importing_annotations())
             || rows
                 .as_ref()
-                .is_none_or(|(rows, _, _)| !rows.iter().any(Row::can_be_taken_out));
+                .is_none_or(|(_, _, _, has_take_out)| !has_take_out);
         let take_out_bounds = Rc::new(Cell::new(Bounds::default()));
         let measured = take_out_bounds.clone();
         let header = div()
@@ -1144,7 +1152,7 @@ impl Viewer {
                     }),
             );
         }
-        let Some((rows, focuses, state)) = rows else {
+        let Some((rows, focuses, state, _)) = rows else {
             self.clear_note_bounds();
             return panel.into_any_element();
         };
@@ -2153,10 +2161,10 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                let (first, _, _) = viewer.note_rows("", cx).unwrap();
+                let (first, _, _, _) = viewer.note_rows("", cx).unwrap();
                 assert_eq!(first.len(), 1);
                 viewer.focus_note("a", window, cx);
-                let (selected, _, _) = viewer.note_rows("", cx).unwrap();
+                let (selected, _, _, _) = viewer.note_rows("", cx).unwrap();
                 assert!(Rc::ptr_eq(&first, &selected), "selection rebuilt every row");
                 assert!(viewer.note_rows("absent", cx).unwrap().0.is_empty());
                 let (_, mut edits) = viewer.edit_snapshot().unwrap();
@@ -2207,7 +2215,7 @@ mod tests {
                 viewer.show_sidebar_panel(Panel::Annotations, window, cx);
                 viewer.read_marked_words(cx);
                 let words = |viewer: &mut Viewer, query: &str, cx: &gpui::App| {
-                    let (rows, _, _) = viewer.note_rows(query, cx).unwrap();
+                    let (rows, _, _, _) = viewer.note_rows(query, cx).unwrap();
                     let words = |row: &Row| (row.id.clone(), row.text.clone(), row.words.clone());
                     let mut words: Vec<_> = rows.iter().map(words).collect();
                     words.sort();
@@ -2849,7 +2857,7 @@ mod tests {
                 viewer.toggle_sidebar(window, cx);
                 viewer.show_sidebar_panel(Panel::Annotations, window, cx);
                 // Rebuilding rows does not allocate handles eagerly before rows are drawn.
-                let (_, focuses, _) = viewer.note_rows("", cx).unwrap();
+                let (_, focuses, _, _) = viewer.note_rows("", cx).unwrap();
                 assert!(
                     focuses.borrow().is_empty(),
                     "handles must be allocated lazily on draw"

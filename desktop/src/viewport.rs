@@ -1201,6 +1201,7 @@ impl Viewer {
             self.rested = false;
         }
         self.scan.clear_caches();
+        self.controls.clear_caches();
         cx.notify();
         freed
     }

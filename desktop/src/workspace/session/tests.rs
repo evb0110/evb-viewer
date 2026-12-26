@@ -9876,7 +9876,8 @@ fn r17_1_shared_chrome_isolates_renders_and_binds_directly_to_active_pane(
         (wn, a, b, tb, sb)
     };
 
-    // 1. Scroll active Pane A: WorkspaceWindow gets 0 notifies, inactive Pane B gets 0 renders.
+    // 1. Scroll within page 1 of active Pane A: WorkspaceWindow gets 0 notifies,
+    //    inactive Pane B gets 0 renders, and unchanged shared chrome stays cached.
     let (wn0, a0, b0, tb0, sb0) = snap(&mut view);
     view.update(|_, cx| {
         viewer_a.update(cx, |v, cx| v.scroll_for_test(120., cx));
@@ -9889,8 +9890,44 @@ fn r17_1_shared_chrome_isolates_renders_and_binds_directly_to_active_pane(
         b1, b0,
         "scrolling Pane A must not re-render inactive Pane B"
     );
-    assert!(tb1 > tb0, "shared toolbar observes active Pane A");
-    assert!(sb1 > sb0, "shared status bar observes active Pane A");
+    assert_eq!(
+        tb1, tb0,
+        "within-page scroll must keep shared toolbar cached"
+    );
+    assert_eq!(
+        sb1, sb0,
+        "within-page scroll must keep shared status bar cached"
+    );
+
+    // 1b. Turn to page 2 in active Pane A: shared toolbar updates its page indicator while
+    //     shared status bar (unchanged zoom and file metrics) stays cached.
+    view.update(|window, cx| {
+        viewer_a.update(cx, |v, cx| {
+            v.run_action(
+                crate::shell::commands::Action::NextPage,
+                crate::shell::commands::Origin::Toolbar,
+                window,
+                cx,
+            );
+        });
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (wn1b, a1b, b1b, tb1b, sb1b) = snap(&mut view);
+    assert_eq!(
+        wn1b, wn1,
+        "turning page in Pane A must not notify WorkspaceWindow"
+    );
+    assert!(a1b > a1, "active Pane A must render on page turn");
+    assert_eq!(
+        b1b, b1,
+        "turning page in Pane A must not re-render inactive Pane B"
+    );
+    assert!(tb1b > tb1, "shared toolbar must update on page turn");
+    assert_eq!(
+        sb1b, sb1,
+        "uniform-page turn must keep shared status bar cached"
+    );
+    assert_eq!(view.read(|cx| viewer_a.read(cx).page_for_test()), 2);
 
     // 2. Change tool / zoom in active Pane A: acts only on Pane A, 0 notifies on WorkspaceWindow,
     //    0 renders on inactive Pane B.
@@ -9909,16 +9946,16 @@ fn r17_1_shared_chrome_isolates_renders_and_binds_directly_to_active_pane(
     view.update(|window, cx| window.draw(cx).clear(cx));
     let (wn2, a2, b2, tb2, sb2) = snap(&mut view);
     assert_eq!(
-        wn2, wn1,
+        wn2, wn1b,
         "tool/zoom change in Pane A must not notify WorkspaceWindow"
     );
-    assert!(a2 > a1, "active Pane A must render on zoom change");
+    assert!(a2 > a1b, "active Pane A must render on zoom change");
     assert_eq!(
-        b2, b1,
+        b2, b1b,
         "tool/zoom change in Pane A must not re-render inactive Pane B"
     );
-    assert!(tb2 > tb1);
-    assert!(sb2 > sb1);
+    assert!(tb2 > tb1b);
+    assert!(sb2 > sb1b);
     assert!(view.read(|cx| viewer_a.read(cx).zoom_scale_for_test()) > zoom_a_before);
     assert_eq!(
         view.read(|cx| viewer_b.read(cx).zoom_scale_for_test()),
@@ -9979,6 +10016,174 @@ fn r17_1_shared_chrome_isolates_renders_and_binds_directly_to_active_pane(
     assert_eq!(sb5, sb4, "shared status bar must unbind Pane A on switch");
 
     let _ = tab_a;
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Shared toolbar and status bar skip unchanged scroll frames, still update on page turns,
+/// mixed-size FitHeight zoom changes, tool changes, dirty edits, sidebar toggles, and survive
+/// `free_rebuildable_caches` cleanly.
+#[gpui::test]
+fn shared_chrome_skips_unchanged_scroll_and_updates_on_visible_state_changes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("shared-chrome-dirty-filter");
+    let path = root.join("mixed-heights.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n%mixed\n").unwrap();
+    let standard = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let tall = crate::layout::PageBox {
+        view_box: [0., 0., 612., 1584.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![standard, standard, tall]);
+        let rev = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), None);
+        edits.import(vec![], &rev).unwrap();
+        let shared = cx.new(|cx| SharedDocument::new(path.clone(), rev, Some(edits), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared);
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+    view.run_until_parked();
+
+    let viewer = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+    for _ in 0..3 {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let chrome = |view: &mut gpui::VisualTestContext| {
+        handle
+            .update(view, |w, _, cx| {
+                (
+                    w.chrome().toolbar_renders(cx),
+                    w.chrome().status_bar_renders(cx),
+                )
+            })
+            .unwrap()
+    };
+
+    // 1. Multiple within-page scrolls keep both toolbar and status bar cached.
+    let (tb0, sb0) = chrome(&mut view);
+    for _ in 0..10 {
+        view.update(|_, cx| {
+            viewer.update(cx, |v, cx| v.scroll_for_test(15., cx));
+        });
+        view.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let (tb1, sb1) = chrome(&mut view);
+    assert_eq!(tb1, tb0, "within-page scrolls must not repaint toolbar");
+    assert_eq!(sb1, sb0, "within-page scrolls must not repaint status bar");
+
+    // 2. Switch to FitHeight, then move to the double-height page 3: both toolbar and status bar
+    //    must repaint because the FitHeight zoom percentage drops on page 3.
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.run_action(
+                crate::shell::commands::Action::Reader(crate::shell::catalog::Command::FitHeight),
+                crate::shell::commands::Origin::Toolbar,
+                window,
+                cx,
+            );
+        });
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let zoom_p1 = view.read(|cx| viewer.read(cx).zoom_scale_for_test());
+    let (tb2, sb2) = chrome(&mut view);
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.run_action(
+                crate::shell::commands::Action::NextPage,
+                crate::shell::commands::Origin::Toolbar,
+                window,
+                cx,
+            );
+            v.run_action(
+                crate::shell::commands::Action::NextPage,
+                crate::shell::commands::Origin::Toolbar,
+                window,
+                cx,
+            );
+        });
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb3, sb3) = chrome(&mut view);
+    assert_eq!(view.read(|cx| viewer.read(cx).page_for_test()), 3);
+    assert!(view.read(|cx| viewer.read(cx).zoom_scale_for_test()) < zoom_p1 * 0.75);
+    assert!(tb3 > tb2, "page 3 FitHeight turn must repaint toolbar");
+    assert!(
+        sb3 > sb2,
+        "mixed-height FitHeight zoom change must repaint status bar"
+    );
+
+    // 3. Tool toggle repaints toolbar without needing status bar repaint.
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.run_action(
+                crate::shell::commands::Action::Reader(crate::shell::catalog::Command::DragMode),
+                crate::shell::commands::Origin::Toolbar,
+                window,
+                cx,
+            );
+        });
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb4, sb4) = chrome(&mut view);
+    assert!(tb4 > tb3, "toggling DragMode must repaint toolbar");
+    assert_eq!(sb4, sb3, "toggling DragMode must keep status bar cached");
+
+    // 4. Sidebar open repaints toolbar (toggle button + reading width change).
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| v.toggle_sidebar(window, cx));
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb5, _) = chrome(&mut view);
+    assert!(tb5 > tb4, "opening sidebar must repaint toolbar");
+
+    // 5. Free Memory clears rebuildable caches (including toolbar label widths) cleanly,
+    //    and a subsequent mode change repaints the toolbar without needing a status bar repaint.
+    view.update(|_, cx| {
+        viewer.update(cx, |v, cx| {
+            let _ = v.free_rebuildable_caches(cx);
+        });
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb6, sb6) = chrome(&mut view);
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.run_action(
+                crate::shell::commands::Action::Reader(crate::shell::catalog::Command::TextSelect),
+                crate::shell::commands::Origin::Toolbar,
+                window,
+                cx,
+            );
+        });
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb7, sb7) = chrome(&mut view);
+    assert!(
+        tb7 > tb6,
+        "toolbar must repaint cleanly after free_rebuildable_caches"
+    );
+    assert_eq!(
+        sb7, sb6,
+        "switching to TextSelect must keep status bar cached"
+    );
+
     std::fs::remove_dir_all(root).unwrap();
 }
 
