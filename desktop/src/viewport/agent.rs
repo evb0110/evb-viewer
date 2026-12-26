@@ -508,8 +508,10 @@ impl Viewer {
                 }
                 // The step changes the bytes: a worker does it, and the document records whose it is
                 // where it lands.
-                let commit = Commit::default();
-                shared.update(cx, |document, _| document.step_by_agent(commit.clone()));
+                let commit = shared
+                    .read(cx)
+                    .agent_step()
+                    .ok_or_else(|| format!("{name} did not start a history step."))?;
                 let viewer = cx.entity();
                 Ok(Run::Change(
                     Wait {

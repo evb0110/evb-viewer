@@ -22,7 +22,7 @@ use crate::{
         status::{Message as _, Voice},
         theme::Theme,
     },
-    ui::{self, SegmentOption, SegmentedControl, tokens, tooltip::TooltipExt as _},
+    ui::{self, ControlStates as _, SegmentOption, SegmentedControl, tokens, tooltip::TooltipExt as _},
     workspace::{document::SharedDocument, navigation::History, session},
 };
 use futures::StreamExt;
@@ -2831,12 +2831,10 @@ impl Viewer {
             .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
             .border_2()
             .border_color(gpui::transparent_black())
-            .when(cursor && ring, |row| {
-                row.border_color(results::focus_ring(cx))
-            })
+            .when(cursor && ring, |row| row.border_color(theme.primary))
             .rounded(px(tokens::CONTROL_RADIUS))
             .bg(muted)
-            .hover(move |row| row.bg(theme.hover))
+            .control_states(theme.bar, false)
             .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.text)
@@ -2963,21 +2961,8 @@ impl Viewer {
             .rounded(px(tokens::CONTROL_RADIUS))
             .border_1()
             .border_color(gpui::transparent_black())
-            .when(current, |row| {
-                row.bg(theme.selected).child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left_0()
-                        .w(px(3. * scale))
-                        .bg(theme.primary),
-                )
-            })
-            .when(!current, |row| row.hover(move |row| row.bg(theme.hover)))
-            .when(cursor && ring, |row| {
-                row.border_color(results::focus_ring(cx))
-            })
+            .control_states(theme.bar, current)
+            .when(cursor && ring, |row| row.border_color(theme.primary))
             .map(ui::navigation_cursor)
             .child(
                 div()

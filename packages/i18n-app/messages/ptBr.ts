@@ -2043,7 +2043,11 @@ export default {
             other: '{count} resultados',
         }),
         forQuery: 'para “{query}”',
-        showingRange: 'Correspondências {start}–{end}. Continue com Próximo ou Anterior.',
+        showingRange: 'Correspondências {start}–{end}. Continue com “Próxima correspondência” ou “Correspondência anterior”.',
+        position: '{current} de {total}',
+        positionPartial: '{current} de {total}+',
+        wrappedToFirst: 'Continuando do primeiro resultado',
+        wrappedToLast: 'Continuando do último resultado',
         page: 'Página {page}',
         pageWithCount: plural({
             one: 'Página {page} ({count} correspondência)',
@@ -2101,6 +2105,7 @@ export default {
         citedPage: '(p. {page})',
         citedPages: '(p. {first}–{last})',
         copySelectionToClipboard: 'Copiar Seleção para a Área de Transferência',
+        searchInDocument: 'Localizar no Documento',
         markupSelection: 'Anotar Seleção',
         highlight: 'Destaque',
         underline: 'Sublinhado',
@@ -2225,6 +2230,8 @@ export default {
         unsavedChanges: 'Alterações não salvas: clique para salvar',
         allSaved: 'Todas as alterações salvas',
         saveFailed: 'O último salvamento falhou',
+        retryCopy: 'Tentar salvar uma cópia de novo…',
+        saveOriginal: 'Salvar em {name}',
         saveChanges: 'Salvar alterações',
         savingChanges: 'Salvando alterações',
         fileSizeUnknown: 'Tamanho: -',
@@ -2611,6 +2618,11 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull: 'O disco onde o EVB Viewer armazena seus dados está cheio. Libere espaço e tente novamente.',
+            full: 'Não há espaço livre em disco nem cota suficiente para concluir esta operação. Libere espaço e tente novamente.',
+            temporaryFull: 'O disco para arquivos temporários está cheio. Libere espaço e tente novamente.',
+        },
         capture: {
             smallerPixels: 'Selecione uma área menor (no máximo {limit} pixels de cada lado).',
             smallerFile: 'Selecione uma área menor (no máximo {limit} MiB em PNG).',
@@ -2658,6 +2670,8 @@ export default {
                 other: 'Você selecionou {count} arquivos, o que excede o limite de {limit}. Nenhum arquivo foi aberto.',
             }),
             openNotFound: 'Não foi possível abrir “{name}”. O arquivo pode ter sido movido ou excluído.',
+            onlineOnly: 'Este arquivo está armazenado apenas online e não pôde ser baixado. Verifique sua conexão e tente novamente.',
+            partDownloadFailed: 'Não foi possível baixar uma parte deste documento. Verifique sua conexão e tente novamente.',
             passwordPromptTitle: 'Senha necessária',
             passwordPromptDescription: 'Digite a senha de “{name}” para abrir este PDF.',
             passwordPromptLabel: 'Senha',
@@ -2928,6 +2942,7 @@ export default {
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os arquivos dele foram mantidos em {path}.',
             documentExposed:
                 'Não foi possível recuperar um documento de uma sessão anterior. Os arquivos dele estão em {path}. Não inicie uma versão anterior do EVB Viewer até que esses arquivos sejam movidos para outra pasta, porque ela os excluiria.',
+            earlierDraftMissing: 'O rascunho anterior não foi encontrado em {path}. Só foi possível recuperar as alterações legíveis.',
             changesLeftOut:
                 'Não foi possível ler algumas alterações não salvas. As demais estão abertas e uma cópia completa foi mantida em {path}.',
             windowLeftOut: 'Não foi possível reabrir as abas de uma janela anterior. Os dados delas foram mantidos em {path}.',

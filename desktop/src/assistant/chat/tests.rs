@@ -114,6 +114,25 @@ impl Rig {
         self.pump(move |c| c.get(&key).is_some_and(|c| !c.busy()));
     }
 
+    /// Drains late events from a discarded conversation until its process reports
+    /// `Event::Exited`, asserting none are accepted by `self.chats`.
+    fn drain_until_exited(&mut self, key: &Key) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            match self.events.try_recv() {
+                Ok(event) => {
+                    let exited = event.key == *key && matches!(event.event, Ok(Event::Exited(_)));
+                    assert!(!self.chats.apply(event));
+                    if exited {
+                        return;
+                    }
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        panic!("timed out waiting for Exited event on {key:?}");
+    }
+
     /// The only conversation's process, once it answers.
     fn pid_once_running(&mut self) -> u32 {
         let answering = |c: &Conversation| c.messages.iter().any(|m| m.role == Role::Assistant);
@@ -401,10 +420,7 @@ fn a_late_reply_after_the_document_is_replaced_reaches_no_conversation() {
     assert!(rig.chats.get(&key).is_none());
     assert!(gone(pid));
     // Whatever the old process managed to send is dropped.
-    std::thread::sleep(Duration::from_millis(100));
-    while let Ok(event) = rig.events.try_recv() {
-        assert!(!rig.chats.apply(event));
-    }
+    rig.drain_until_exited(&key);
     assert!(rig.chats.conversations.is_empty());
 }
 
@@ -1420,11 +1436,10 @@ fn stop_with_a_waiting_steer_shows_it_unsent_and_new_chat_discards_it() {
             say("lost with the chat", None),
         )
         .unwrap();
+    let pid = rig.chats.get(&key).unwrap().process_id().unwrap();
     rig.chats.discard(&key);
-    std::thread::sleep(Duration::from_millis(500));
-    while let Ok(event) = rig.events.try_recv() {
-        rig.chats.apply(event);
-    }
+    assert!(gone(pid));
+    rig.drain_until_exited(&key);
     assert!(rig.chats.get(&key).is_none());
 }
 
@@ -1841,6 +1856,30 @@ fn identified_tool_results_settle_only_the_matching_call() {
         ]
     );
     assert_eq!(conversation.tool, None);
+}
+
+#[test]
+fn refused_thread_fails_the_turn_and_still_stops_the_provider() {
+    use crate::worker::refusal;
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let instance = instance("codex", Driver::Codex);
+    let guard = rig.guard("tab-a");
+    refusal::during(|| rig.chats.send(&key, &instance, 1, guard, say("one", None))).unwrap();
+    rig.settle(&key);
+    let error = rig.chats.get(&key).unwrap().messages.last().unwrap();
+    assert_ne!(error.role, Role::Assistant, "{}", error.text);
+
+    // The next turn gets its thread, and the conversation works.
+    let guard = rig.guard("tab-a");
+    rig.chats
+        .send(&key, &instance, 1, guard, say("two", None))
+        .unwrap();
+    rig.settle(&key);
+    assert!(rig.last(&key).ends_with("you said: two"));
+    let pid = rig.chats.get(&key).unwrap().process_id().unwrap();
+    refusal::during(|| rig.chats.discard(&key));
+    assert!(gone(pid), "the discarded chat's provider survived");
 }
 
 #[test]

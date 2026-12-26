@@ -93,7 +93,8 @@ impl Start {
 
     /// Files are opened on a thread of their own.
     fn until(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
-        for _ in 0..500 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             self.view.run_until_parked();
             if done(self) {
                 return;

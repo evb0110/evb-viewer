@@ -225,6 +225,7 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Origin {
     Toolbar,
+    StatusBar,
     Menu,
     Keyboard,
     Platform,
@@ -2502,6 +2503,27 @@ mod tests {
                     "reader toolbar commands `{previous}` and `{command}` must not share icon `{icon}`"
                 );
             }
+        }
+    }
+
+    /// On is not told by colour alone: the icon gets filled or heavier too.
+    #[test]
+    fn every_command_that_stays_on_has_an_icon_for_it() {
+        use crate::shell::icons;
+        let open = Focus {
+            document: Some(1),
+            pdf: true,
+            ..Focus::default()
+        };
+        let toggles: Vec<_> = all_actions()
+            .into_iter()
+            .filter(|action| action.state(open).toggles)
+            .collect();
+        assert!(toggles.len() > 10);
+        for action in toggles {
+            let (id, _, icon) = action.descriptor();
+            assert_ne!(icons::on(icon), icon, "{id}");
+            assert!(icons::svg(icons::on(icon)).is_some(), "{id}");
         }
     }
 }
