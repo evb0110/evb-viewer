@@ -2405,6 +2405,80 @@ mod tests {
     }
 
     #[gpui::test]
+    fn facing_page_jumps_use_physical_edges_in_toolbar_and_search(cx: &mut gpui::TestAppContext) {
+        use crate::layout::ViewMode::{Facing, FacingFirstSingle};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("facing-jumps", cx);
+        cx.update(|window, _| window.activate_window());
+        // The cover stands alone in FacingFirstSingle. Exercise its first pair,
+        // a paired final spread, and an unpaired final page as well.
+        for (mode, total, first_end, last_start, pages) in [
+            (Facing, 8, 2, 7, &[1, 2, 7, 8][..]),
+            (FacingFirstSingle, 7, 1, 6, &[1, 2, 3, 6, 7][..]),
+            (FacingFirstSingle, 8, 1, 8, &[7, 8][..]),
+        ] {
+            for &page in pages {
+                for search in [false, true] {
+                    cx.simulate_resize(gpui::size(px(if search { 960. } else { 1440. }), px(820.)));
+                    cx.update(|window, cx| {
+                        view.update(cx, |viewer, cx| {
+                            let doc = viewer.document.as_mut().unwrap();
+                            doc.pages.resize(total, doc.pages[0]);
+                            viewer.set_view_mode(mode);
+                            viewer.jump(page);
+                            cx.notify();
+                        });
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    });
+                    cx.run_until_parked();
+                    let case = format!("{mode:?} page {page}/{total}, search={search}");
+                    cx.update(|window, cx| {
+                        let viewer = view.read(cx);
+                        assert_eq!(viewer.page, page, "{case}");
+                        let focus = viewer.focus_state(window, cx);
+                        assert_eq!(
+                            Action::PreviousPage.state(focus).enabled,
+                            page > first_end,
+                            "{case}"
+                        );
+                        assert_eq!(
+                            Action::NextPage.state(focus).enabled,
+                            page < last_start,
+                            "{case}"
+                        );
+                    });
+                    let to_first = page <= total / 2;
+                    let target = if to_first { 1 } else { total };
+                    let id = if to_first { "first-page" } else { "last-page" };
+                    if search {
+                        cx.update(|window, cx| {
+                            view.update(cx, |viewer, cx| viewer.open_more_tools(window, cx));
+                        });
+                        cx.run_until_parked();
+                        cx.read(|cx| {
+                            let choices = view.read(cx).controls.choices(cx);
+                            assert_eq!(choices.contains(&"first-page"), page != 1, "{case}");
+                            assert_eq!(choices.contains(&"last-page"), page != total, "{case}");
+                        });
+                        if page == target {
+                            cx.simulate_keystrokes("escape");
+                        } else {
+                            cx.simulate_input(if to_first { "First Page" } else { "Last Page" });
+                            cx.simulate_keystrokes("enter");
+                        }
+                    } else {
+                        let button = cx.debug_bounds(id).expect("page edge button");
+                        cx.simulate_click(button.center(), gpui::Modifiers::none());
+                    }
+                    cx.run_until_parked();
+                    assert_eq!(cx.read(|cx| view.read(cx).page), target, "{case}: {id}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn folded_first_and_last_page_appear_in_more_tools_and_command_search(
         cx: &mut gpui::TestAppContext,
     ) {

@@ -793,8 +793,14 @@ impl Action {
             // As in Stable, only a document enters it, and anything leaves it.
             Reader(Fullscreen) => (true, open || focus.fullscreen),
             Close | CloseWindow | ClearRecent => (true, true),
-            FirstPage | PreviousPage => (open, focus.has_previous_page && !composing),
-            LastPage | NextPage => (open, focus.has_next_page && !composing),
+            // First and Last target physical pages, even within the current spread.
+            FirstPage => (open, focus.here > 0 && !composing),
+            LastPage => (
+                open,
+                (focus.here as usize) < focus.total_pages.saturating_sub(1) && !composing,
+            ),
+            PreviousPage => (open, focus.has_previous_page && !composing),
+            NextPage => (open, focus.has_next_page && !composing),
             // Zoom changes the view without ending the note or editing its text.
             Reader(Zoom | ActualSize | FitWidth | FitHeight) | ZoomOut | EqualizePageWidths => {
                 (open, true)
@@ -1659,6 +1665,8 @@ mod tests {
             redo: true,
             back: true,
             forward: true,
+            here: 1,
+            total_pages: 3,
             has_previous_page: true,
             has_next_page: true,
             has_selection: true,
