@@ -453,7 +453,7 @@ fn combine_polls_live_workers_in_admission_loop_and_drains_in_order() {
             let img = self
                 .images
                 .get(index)
-                .ok_or_else(|| io::ErrorKind::NotFound.into())?;
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
             let start = offset as usize;
             let end = start
                 .checked_add(buffer.len())
