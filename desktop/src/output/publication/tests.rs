@@ -1886,7 +1886,11 @@ fn a_staged_export_written_during_its_check_is_not_removed() {
     let (_journal, files) = b.prepare();
     let temp = files[0].temp.clone();
     testing::on("content-read", move || fs::write(&temp, b"another length"));
-    assert!(files[0].settle(&Looks::default(), false).is_err());
+    assert!(
+        files[0]
+            .settle(&Looks::default(), false, &mut Vec::new())
+            .is_err()
+    );
     testing::clear();
     assert_eq!(fs::read(&files[0].temp).unwrap(), b"another length");
     assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
@@ -1969,7 +1973,11 @@ fn a_staged_export_changed_without_a_trace_is_not_removed() {
     let b = Batch::new();
     let (_journal, files) = b.prepare();
     change_unseen(&files[0].temp, b"other").unwrap();
-    assert!(files[0].settle(&Looks::default(), false).is_err());
+    assert!(
+        files[0]
+            .settle(&Looks::default(), false, &mut Vec::new())
+            .is_err()
+    );
     assert_eq!(fs::read(&files[0].temp).unwrap(), b"other");
     assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
 }

@@ -991,7 +991,6 @@ pub(crate) fn save_log(cx: &mut App) {
         app_log,
         output::log_file::LogFile,
         shell::{catalog, settings::Settings},
-        ui,
     };
     if !cx.has_global::<Session>() {
         return;
