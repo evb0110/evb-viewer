@@ -392,6 +392,20 @@ impl SharedDocument {
         let Ok(supervisor) = jobs::app() else {
             return;
         };
+        let source = self.scan.on_disk.as_ref().and_then(|disk| {
+            if self.protected
+                || disk.generation != basis.generation
+                || basis.file_revision.is_none()
+            {
+                return None;
+            }
+            Some(job::DetectionSource {
+                profile: session::profile(cx)?,
+                count: pages,
+                file: disk.file.clone(),
+                sha256: disk.sha256.clone(),
+            })
+        });
         let options = self.scan.detection_options(self.generation).clone();
         let detecting = self.scan.begin(basis.clone(), pages);
         let (serial, stop) = (detecting.serial, detecting.stop.clone());
@@ -403,10 +417,17 @@ impl SharedDocument {
                 // A drill holds detection here so a lane can stop it before the engine starts.
                 crate::store::drill::delay_at("scan-detection");
                 let progress = tx.clone();
-                let result =
-                    job::detect(&supervisor, owner, basis, &options, &stop, &mut |d, t| {
+                let result = job::detect(
+                    &supervisor,
+                    owner,
+                    basis,
+                    &options,
+                    &stop,
+                    source,
+                    &mut |d, t| {
                         let _ = progress.unbounded_send(Event::Progress(d, t));
-                    });
+                    },
+                );
                 // The lease keeps the bytes until the engine is done with them.
                 drop(lease);
                 let result = match result {
@@ -2759,13 +2780,23 @@ mod tests {
             rotation: 0,
             user_unit: 1.,
         };
-        for case in ["never opened", "closed at once", "pages moved", "loading"] {
+        for case in [
+            "never opened",
+            "closed at once",
+            "pages moved",
+            "loading",
+            "damaged",
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let profile = dir.path().join("profile");
             fs::create_dir_all(&profile).unwrap();
             let pdf = dir.path().join("scan.pdf");
             fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-            write_old_choices(&profile, &pdf);
+            if case == "damaged" {
+                fs::write(preferences::path(&profile), b"{ damaged").unwrap();
+            } else {
+                write_old_choices(&profile, &pdf);
+            }
             let revision = crate::engine::file_revision(&pdf).unwrap();
             let document = cx.update(|cx| {
                 install_test_session(profile.clone(), cx);
@@ -2804,6 +2835,18 @@ mod tests {
                 });
             });
             let left_out = if case == "pages moved" { 3 } else { 2 };
+            if case == "damaged" {
+                cx.run_until_parked();
+                assert!(
+                    !preferences::path(&profile).exists(),
+                    "Save read the bad file"
+                );
+                cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+                cx.run_until_parked();
+                assert!(preferences::take_reset(&profile));
+                assert!(!preferences::take_reset(&profile));
+                continue;
+            }
             if case == "closed at once" {
                 drop(document);
                 cx.run_until_parked();
@@ -3961,6 +4004,7 @@ mod tests {
                 basis.clone(),
                 &options,
                 &jobs::Stop::default(),
+                None,
                 &mut |_, _| {},
             )
             .expect("detect records");

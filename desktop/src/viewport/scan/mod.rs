@@ -362,6 +362,7 @@ pub(super) struct Workspace {
     margin_boundary_visible: bool,
     /// Active Settings panel tab (`Document` vs `Page`).
     settings_tab: SettingsTab,
+    settings_reset_shown: bool,
     /// Whether all four document/page margin inputs stay linked.
     margins_linked: bool,
     /// Whether the `Advanced` disclosure on the Document tab is expanded.
@@ -439,6 +440,7 @@ impl Default for Workspace {
             zone_editing: false,
             margin_boundary_visible: false,
             settings_tab: SettingsTab::Document,
+            settings_reset_shown: false,
             margins_linked: true,
             advanced_open: false,
             technical_details_open: false,
@@ -3490,6 +3492,12 @@ mod tests {
                 viewer.scan_set_zoom(PREVIEW_ZOOM_FIT, cx);
                 assert_eq!(viewer.scan.pan, (0.0, 0.0));
                 assert_eq!(sheet(viewer), fitted);
+
+                // Unlike a double-click, zooming out with the wheel cannot add new slack.
+                spin(viewer, -40., true, cx);
+                assert!(viewer.scan.zoom < PREVIEW_ZOOM_FIT);
+                let offset = sheet(viewer).center() - fitted.center();
+                assert!(f32::from(offset.x).abs() < 0.01 && f32::from(offset.y).abs() < 0.01);
             });
         });
         let _ = std::fs::remove_dir_all(dir);

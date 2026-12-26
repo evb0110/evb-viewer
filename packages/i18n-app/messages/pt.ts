@@ -498,6 +498,7 @@ export default {
         },
         completedTitle: 'Limpeza de digitalizações concluída',
         completedPartialTitle: 'Páginas selecionadas limpas',
+        settingsReset: 'Não foi possível ler as definições de limpeza guardadas. Foram usadas as predefinições.',
         choicesNotStored: {
             close: 'Ao fechar «{name}», perderá as definições de limpeza não guardadas.',
             title: 'Estas definições de limpeza não são guardadas',

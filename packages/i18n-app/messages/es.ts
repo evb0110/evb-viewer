@@ -496,6 +496,7 @@ export default {
         },
         completedTitle: 'Limpieza del escaneo completada',
         completedPartialTitle: 'Páginas seleccionadas limpiadas',
+        settingsReset: 'No se pudieron leer los ajustes de limpieza guardados. Se usaron los valores predeterminados.',
         choicesNotStored: {
             close: 'Al cerrar «{name}» se perderán los ajustes de limpieza sin guardar.',
             title: 'Estos ajustes de limpieza no se guardan',
