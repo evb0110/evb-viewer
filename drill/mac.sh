@@ -10,6 +10,7 @@ ctl() { echo "$1" > "$CTL"; }
 version() { defaults read "$APP/Contents/Info" CFBundleShortVersionString 2>/dev/null || echo none; }
 pid_of() { pgrep -f "^$APP/Contents/MacOS/" | head -1; }
 stop() { pkill -9 -f "^$APP/" ; pkill -9 -x ShipIt; launchctl remove com.evb.viewer.ShipIt 2>/dev/null; sleep 1; } 2>/dev/null
+install_dmg() { hdiutil attach -nobrowse -readonly -mountpoint /tmp/dmg "$1" >/dev/null && rm -rf "$APP" && ditto "/tmp/dmg/EVB Viewer.app" "$APP"; hdiutil detach /tmp/dmg >/dev/null; }
 install_old() { # a person drags the app from the disk image to Applications and replaces what is there
   hdiutil attach -nobrowse -readonly -mountpoint /tmp/old-dmg "$OLD_DMG" >/dev/null && rm -rf "$APP" && ditto "/tmp/old-dmg/EVB Viewer.app" "$APP"; hdiutil detach /tmp/old-dmg >/dev/null; }
 start_old() {
@@ -36,6 +37,7 @@ docs_same() { (cd "$SNAP/docs" && find . -type f -exec shasum -a 256 {} + | sort
 left() { if [ "${LEFT:-}" = none ]; then python3 -I drill/drafts.py left "$SUPPORT/evb-viewer-state"; else python3 -I drill/drafts.py left "$SUPPORT/evb-viewer-state" '(new document)'; fi | tee -a "$OUT/summary.txt"; }
 reached() { say "MAIN $*"; }
 
+SAVED=
 for what in "$@"; do case $what in
 build) scenario build; stop; rm -rf "$SUPPORT/EVB Viewer" "$SUPPORT/evb-viewer-state"; node --import tsx drill/fixtures.ts "$DOCS"; install_old; health
   start_old && { old build && say "profile built" || say "FAIL profile build"; }
@@ -49,11 +51,23 @@ update) scenario update; # in place: the profile exactly as the killed 0.1.637 l
   codesign -d -r- "$APP" 2>&1 | tail -1 | tee -a "$S/identity.txt"; "$OUT/../assoc" "$DOCS/reading.pdf" | tee -a "$OUT/summary.txt"
   sips -s format png "$APP/Contents/Resources/$(defaults read "$APP/Contents/Info" CFBundleIconFile | sed 's/\.icns$//').icns" --out "$S/icon.png" >/dev/null 2>&1
   ui tree "$S/tree.txt" tabs tour "$S/tour" | tee -a "$OUT/summary.txt"; docs_same; python3 -I drill/kept.py "$SNAP/profile" "$SUPPORT/EVB Viewer" 2>&1 | tee -a "$OUT/summary.txt"; logs; grep -q "MAIN update" "$OUT/summary.txt" || { say "FAIL stopped here: without the plain update the other cases prove nothing"; exit 1; };;
+feed-native) scenario feed-native; [ "$(version)" = "$NEW_VERSION" ] || { say "FAIL native $NEW_VERSION is not installed"; continue; } # the installed native app asks the real feed and is the newest
+  [ -n "$(pid_of)" ] || open -a "$APP"; sleep 7; ui tabs menu 'Nach Updates suchen' until 'neuesten Stand|neueste Version' 60 shot "$S/newest.png" | tee -a "$OUT/summary.txt"
+  grep -q "^seen: .*neueste Version ($NEW_VERSION)" "$S/ui.txt" && say "ok native $NEW_VERSION says that it is the newest" || say "FAIL native $NEW_VERSION does not say that it is the newest"; quit_app; logs;;
+from) scenario from; install_dmg "$FROM_DMG"; [ "$(version)" = "$FROM_VERSION" ] || say "FAIL $FROM_VERSION is not installed"; health; works; reached "from"; quit_app; logs;; # the native version the update starts from, over the profile of 0.1.637
+native-update) scenario native-update; [ "$(version)" = "$FROM_VERSION" ] || { say "FAIL $FROM_VERSION is not installed"; continue; }
+  quit_app; rm -rf "$S/was"; mkdir -p "$S/was"; cp -cRp "$DOCS" "$S/was/docs"; cp -cRp "$SUPPORT/evb-viewer-state" "$S/was/store"; cp -cRp "$SUPPORT/EVB Viewer" "$S/was/profile"; open -a "$APP"; sleep 7
+  ui tabs menu 'Nach Updates suchen' until "Version ${NEW_VERSION//./[.]} ist verfügbar" 60 shot "$S/offer.png" press Herunterladen until 'Installieren und neu starten' 240 shot "$S/ready.png" press 'Installieren und neu starten' | tee -a "$OUT/summary.txt"
+  if wait_native 240; then reached "native-update"; say "native $NEW_VERSION started by itself"; else say "FAIL $NEW_VERSION did not start by itself; installed $(version), running '$(pid_of)'"; screencapture -x "$S/no-update.png"; fi
+  sleep 8; screencapture -x "$S/first-start.png"; health; say "apps: $(ls -d /Applications/EVB* "$HOME"/Applications/EVB* 2>/dev/null | tr '\n' ';')"; ui tree "$S/tree.txt" tabs | tee -a "$OUT/summary.txt"; quit_app
+  diff -r "$S/was/docs" "$DOCS" >/dev/null && say "ok PDFs unchanged by the update" || say "FAIL PDFs changed by the update"
+  [ "$SAVED" ] && left || python3 -I drill/drafts.py "$SNAP/store" "$SUPPORT/evb-viewer-state" 2>&1 | tee -a "$OUT/summary.txt"
+  python3 -I drill/kept.py "$S/was/profile" "$SUPPORT/EVB Viewer" 2>&1 | tee -a "$OUT/summary.txt"; rm -rf "$S/was"; logs;;
 feed-check) scenario feed-check; restore; start_old; old update-none && say "ok 0.1.637 reaches the feed, nothing newer" || say "FAIL see feed-check/old.txt"; grep update: "$S/old.txt" | tail -2 | tee -a "$OUT/summary.txt"; works; docs_same; python3 -I drill/kept.py "$SNAP/profile" "$SUPPORT/EVB Viewer" 2>&1 | tee -a "$OUT/summary.txt"; logs;;
 save) scenario save; [ "$(version)" = "$NEW_VERSION" ] || { say "FAIL native is not installed, nothing to save in"; continue; }; [ -n "$(pid_of)" ] || { open -a "$APP"; sleep 7; }; for t in edited comments open-comment Whiteboard labels opening bookmarks structured; do ui tab $t key cmd+s wait 1 shot "$S/saved-$t.png"; done; ui tabs | tee -a "$OUT/summary.txt"
   cp "$DOCS/recent-one.pdf" "$DOCS/from finder.pdf"; open -a "$APP" "$DOCS/from finder.pdf"; sleep 3; ui tabs shot "$S/from-finder.png" | tee -a "$OUT/summary.txt"; say "processes: $(pgrep -f "^$APP/Contents/MacOS/" | wc -l)"
   ui key cmd+q; sleep 4; screencapture -x "$S/quit.png"; say "still running after quit: '$(pid_of)'"; stop; open -a "$APP"; sleep 7; ui tabs shot "$S/second-start.png" | tee -a "$OUT/summary.txt"; quit_app
-  left; bash drill/content.sh "$DOCS" | tee -a "$OUT/summary.txt"; bash drill/evidence.sh saved "$S" "$DOCS"; reached "save"; logs;;
+  left; bash drill/content.sh "$DOCS" | tee -a "$OUT/summary.txt"; bash drill/evidence.sh saved "$S" "$DOCS"; reached "save"; SAVED=1; logs;;
 new|new-documents) scenario "$what"; [ "$(version)" = "$NEW_VERSION" ] || { say "FAIL native is not installed, nothing to save in"; continue; }; open -a "$APP"; sleep 7; touch /tmp/new.mark; sleep 1 # the document that was never saved, under the name the dialog suggests
   ui tab new-document key cmd+s wait 3 shot "$S/dialog.png"; printf %s "$DOCS" | pbcopy # the dialog opens at / (fault 20) up to run 51902627494, so "new" goes to the folder; "new-documents" takes the folder the dialog proposes
   if [ "$what" = new ]; then ui key cmd+shift+g wait 2 key cmd+v wait 1 shot "$S/folder.png" key return wait 2 shot "$S/chosen.png" key return wait 4 shot "$S/after.png"; else ui key return wait 4 shot "$S/after.png"; fi; ui tabs | tee -a "$OUT/summary.txt"; quit_app
@@ -77,5 +91,5 @@ disk-small) scenario disk-small; restore; C="$HOME/Library/Caches/evb-viewer-upd
   start_old; old update-check; old update-download-fails && say "0.1.637 says: $(grep "update:" "$S/driver.log" | tail -1 | cut -c1-600)" || say "FAIL no word about the failed download"; find "$C" -type f -exec ls -la {} + | tee -a "$OUT/summary.txt"; screencapture -x "$S/full.png"; health; works; docs_same
   hdiutil detach -force "$C" >/dev/null; start_old; old update-check && old update-download && old update-install; wait_native 180 && say "the update after making space works" || say "FAIL no update after making space; installed $(version)"; works; docs_same; logs;;
 *) say "unknown scenario $what";; esac; done
-for main in update save back; do [[ " $* " != *" $main "* ]] || grep -q "MAIN $main" "$OUT/summary.txt" || say "FAIL the main case $main was not reached"; done
+for main in update save back from native-update; do [[ " $* " != *" $main "* ]] || grep -q "MAIN $main" "$OUT/summary.txt" || say "FAIL the main case $main was not reached"; done
 ! grep FAIL "$OUT/summary.txt"

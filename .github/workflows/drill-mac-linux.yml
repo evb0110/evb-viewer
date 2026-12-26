@@ -39,6 +39,7 @@ jobs:
           . drill/run.env
           D=$RUNNER_TEMP/drill; mkdir -p "$D/old" "$D/new" "$D/out"
           gh release download v0.1.637 -R "$GITHUB_REPOSITORY" -D "$D/old" -p 'EVB-Viewer-0.1.637-arm64.dmg'
+          if [ -n "$FROM_RUN" ]; then gh run download "$FROM_RUN" -R "$GITHUB_REPOSITORY" -n stable-mac-arm64-1 -D "$D/from"; elif [ -n "$FROM_VERSION" ]; then gh release download "v$FROM_VERSION" -R "$GITHUB_REPOSITORY" -D "$D/from" -p "EVB-Viewer-$FROM_VERSION-arm64.dmg"; fi
           [ "$FEED" = public ] || gh run download "$NEW_RUN" -R "$GITHUB_REPOSITORY" -n stable-mac-arm64-1 -D "$D/new"
           curl -sf https://evb-viewer.com/api/releases/latest | sed "s/0\.1\.637/$NEW_VERSION/g" > "$D/latest.json"; grep -q "$NEW_VERSION" "$D/latest.json"
           shasum -a 256 "$D"/old/* $(ls -d "$D"/new/*) | tee "$D/out/packages.sha256"
@@ -62,7 +63,7 @@ jobs:
       - name: Drill
         run: |
           . drill/run.env
-          export D=$RUNNER_TEMP/drill; export OUT=$D/out TLS=$D/tls NEW_DIR=$D/new OLD_DMG=$D/old/EVB-Viewer-0.1.637-arm64.dmg
+          export D=$RUNNER_TEMP/drill; export OUT=$D/out TLS=$D/tls NEW_DIR=$D/new OLD_DMG=$D/old/EVB-Viewer-0.1.637-arm64.dmg FROM_DMG=$D/from/EVB-Viewer-$FROM_VERSION-arm64.dmg
           bash drill/mac.sh $MAC_SCENARIOS
       - name: Remove the redirect
         if: always()

@@ -54,6 +54,15 @@ while i < args.count {
     print("tabs " + tabs().map { $0.name + ($0.selected ? " *" : "") }.joined(separator: "; "))
   case "tab": let w = next(); for _ in 0..<20 where tabs().isEmpty { Thread.sleep(forTimeInterval: 0.5) }; guard let n = tabs().first(where: { $0.name.contains(w) }) else { fail("no tab \(w)") }; click(n)
   case "click": let w = next(); guard let n = tree().first(where: { $0.name.contains(w) && $0.box.width > 0 }) else { fail("no element \(w)") }; click(n)
+  case "press": let w = next(); guard let n = tree().last(where: { $0.role.hasPrefix("AXButton") && $0.name.contains(w) && $0.box.width > 0 }) else { print(dump(tree())); fail("no button \(w)") }; click(n)
+  case "until": // REGEX SECONDS: what the app says
+    let w = next(), end = Date().addingTimeInterval(Double(next()) ?? 60); var seen: [String] = []
+    while seen.isEmpty && Date() < end { seen = tree().flatMap { [$0.name, $0.value] }.filter { $0.range(of: w, options: .regularExpression) != nil }; if seen.isEmpty { Thread.sleep(forTimeInterval: 0.5) } }
+    guard !seen.isEmpty else { print(dump(tree())); fail("not seen: \(w)") }; print("seen: " + Array(Set(seen)).sorted().joined(separator: " | ").replacingOccurrences(of: "\n", with: " / "))
+  case "menu": // an item of the menu bar, as a person chooses it
+    let w = next(); front(); func item(_ e: AXUIElement, _ depth: Int) -> AXUIElement? { if text(attr(e, "AXRole")) == "AXMenuItem" && text(attr(e, "AXTitle")).contains(w) { return e }; if depth > 6 { return nil }; for c in (attr(e, "AXChildren") as? [AXUIElement]) ?? [] { if let f = item(c, depth + 1) { return f } }; return nil }
+    guard let bar = attr(app, "AXMenuBar"), let found = item(bar as! AXUIElement, 0) else { fail("no menu item \(w)") }
+    guard AXUIElementPerformAction(found, kAXPressAction as CFString) == .success else { fail("the menu item \(w) does not react") }; Thread.sleep(forTimeInterval: 0.8)
   case "wait": Thread.sleep(forTimeInterval: Double(next()) ?? 1)
   case "key":
     let parts = next().split(separator: "+").map(String.init); front()
