@@ -263,20 +263,46 @@ pub(crate) fn match_byte_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     ranges
 }
 
-fn highlighted_text(text: String, query: &str, highlight_bg: u32) -> AnyElement {
-    let ranges = match_byte_ranges(&text, query);
-    if ranges.is_empty() {
-        return text.into_any_element();
-    }
+fn search_highlights(
+    text: &str,
+    query: &str,
+    highlight_bg: u32,
+) -> Vec<(Range<usize>, HighlightStyle)> {
     let style = HighlightStyle {
         background_color: Some(rgba(highlight_bg).into()),
         ..Default::default()
     };
-    let runs: Vec<(Range<usize>, HighlightStyle)> =
-        ranges.into_iter().map(|r| (r, style)).collect();
+    match_byte_ranges(text, query)
+        .into_iter()
+        .map(|range| (range, style))
+        .collect()
+}
+
+fn highlighted_text(text: String, query: &str, highlight_bg: u32) -> AnyElement {
+    let runs = search_highlights(&text, query, highlight_bg);
+    if runs.is_empty() {
+        return text.into_any_element();
+    }
     StyledText::new(text)
         .with_highlights(runs)
         .into_any_element()
+}
+
+fn highlighted_wrapped_text(
+    text: String,
+    query: &str,
+    highlight_bg: u32,
+    max_lines: Option<usize>,
+) -> AnyElement {
+    if !crate::ui::bidi_text::has_rtl(&text) {
+        return highlighted_text(text, query, highlight_bg);
+    }
+    let runs = search_highlights(&text, query, highlight_bg);
+    let mut bidi = crate::ui::bidi_text::BidiText::new(text).with_highlights(runs);
+    if let Some(lines) = max_lines {
+        bidi = bidi.max_lines(lines);
+    }
+    bidi.into_any_element()
 }
 
 /// The catalogue key of an annotation's kind, as `annotationKindLabelFromSubtype`.
@@ -1372,10 +1398,11 @@ impl Viewer {
                 if marked {
                     row.decorate_preview(preview.text_style(), theme.text);
                 }
-                body = body.child(preview.child(highlighted_text(
+                body = body.child(preview.child(highlighted_wrapped_text(
                     text.clone(),
                     &query_for_rows,
                     highlight_bg,
+                    Some(lines),
                 )));
             }
             let time_label = time_label(row.display_ms, &strings).unwrap_or_default();
@@ -1427,10 +1454,11 @@ impl Viewer {
                                 )),
                         )
                         // An answer opens nowhere else, so all of it is here.
-                        .child(highlighted_text(
+                        .child(highlighted_wrapped_text(
                             text.clone(),
                             &query_for_rows,
                             highlight_bg,
+                            None,
                         )),
                 );
             }
@@ -2932,6 +2960,107 @@ mod tests {
                 "deleting the last focused row must move focus to the list filter"
             );
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn rtl_comment_in_annotations_panel_renders_wrapped_rows_top_to_bottom(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rtl-comment-order", cx);
+        let words = [
+            "ראשון",
+            "שני",
+            "שלישי",
+            "רביעי",
+            "חמישי",
+            "שישי",
+            "שביעי",
+            "שמיני",
+            "תשיעי",
+            "עשירי",
+            "אחרון",
+        ];
+        let hebrew = words.join(" ");
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let mut note = entity(
+                    "rtl-note",
+                    0,
+                    Kind::Note,
+                    json!({
+                        "contents": hebrew,
+                        "replies": [{"author": "Reviewer", "contents": hebrew}],
+                    }),
+                );
+                note.identity.pdf_ref = Some("5 0 R".into());
+                edits.import(vec![note], "rev-rtl").unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let (_, lines) = crate::ui::bidi_text::capture_painted_lines(|| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        });
+        // Comment preview (clamped to 3 rows) + reply (unclamped).
+        let split = lines
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, line)| line.text.contains(words[0]))
+            .map(|(idx, _)| idx)
+            .expect(
+                "expected both the Hebrew comment preview and Hebrew reply to paint via BidiText",
+            );
+        let (preview_lines, reply_lines) = lines.split_at(split);
+        assert_eq!(preview_lines.len(), 3, "comment preview must stay clamped");
+        for (label, group, expect_last) in [
+            ("comment preview", preview_lines, false),
+            ("reply", reply_lines, true),
+        ] {
+            assert!(
+                group.len() >= 3,
+                "{label}: expected at least 3 wrapped rows, got {group:#?}"
+            );
+            for pair in group.windows(2) {
+                assert!(
+                    pair[0].y < pair[1].y,
+                    "{label}: rows must advance top-to-bottom: {group:#?}"
+                );
+            }
+            assert!(
+                group[0].text.contains(words[0]),
+                "{label}: row 0 (smallest y) must hold the first Hebrew word: {group:#?}"
+            );
+            assert!(
+                !group[0].text.contains(*words.last().unwrap()),
+                "{label}: row 0 must not hold the last Hebrew word: {group:#?}"
+            );
+            let first_positions: Vec<usize> = group
+                .iter()
+                .map(|line| {
+                    words
+                        .iter()
+                        .position(|w| line.text.contains(w))
+                        .unwrap_or_else(|| panic!("{label}: unexpected row text {:?}", line.text))
+                })
+                .collect();
+            for pair in first_positions.windows(2) {
+                assert!(
+                    pair[0] < pair[1],
+                    "{label}: words must progress in reading order across rows: {first_positions:?} ({group:#?})"
+                );
+            }
+            if expect_last {
+                assert!(
+                    group.last().unwrap().text.contains(*words.last().unwrap()),
+                    "{label}: bottom row (largest y) must hold the last Hebrew word: {group:#?}"
+                );
+            }
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
