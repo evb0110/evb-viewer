@@ -313,7 +313,9 @@ pub(crate) fn host_tier_for(
 }
 
 /// Concurrent `evb-engine` process cap combining total physical RAM policy with
-/// live available RAM without double-subtracting the total-RAM reserve.
+/// live available RAM without double-subtracting the total-RAM reserve. Keeps
+/// 1 GiB headroom for the OS and desktop UI before admitting extra background
+/// engines under tight memory.
 pub(crate) fn live_native_process_capacity_for(
     logical_cpus: usize,
     scheduling_total_bytes: Option<u64>,
@@ -323,7 +325,8 @@ pub(crate) fn live_native_process_capacity_for(
     let Some(avail) = available_ram_bytes.filter(|&bytes| bytes > 0) else {
         return base;
     };
-    let avail_bound = (avail / NATIVE_PROCESS_MEMORY_BUDGET_BYTES).max(1) as usize;
+    let avail_bound =
+        (avail.saturating_sub(GIB) / NATIVE_PROCESS_MEMORY_BUDGET_BYTES).max(1) as usize;
     base.min(avail_bound).max(1)
 }
 

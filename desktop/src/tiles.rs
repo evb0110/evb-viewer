@@ -6332,6 +6332,18 @@ mod tests {
             &mut ledger,
         );
         settle(&mut tiles, &mut ledger, 10);
+        // Settle the pending base tile so read-ahead (`ahead3`) is unblocked
+        // and uploaded before testing hidden-window vs low-memory release.
+        let mut base_seq = 1050;
+        while let Some(key) = tiles.next_base_request(base_seq) {
+            assert_eq!(
+                tiles.delivered(base_seq, true, &mut ledger),
+                Delivery::Ready(key.clone())
+            );
+            tiles.uploaded(&key, 0, &mut ledger);
+            base_seq += 1;
+        }
+        settle(&mut tiles, &mut ledger, 11);
         assert!(tiles.insert_cached_thumbnail(disk_thumb.clone(), 50, &mut ledger));
         paint(&mut tiles, &mut ledger);
         assert!(tiles.len() > page1.len());

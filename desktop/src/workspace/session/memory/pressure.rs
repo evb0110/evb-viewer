@@ -9,17 +9,25 @@
 use futures::channel::mpsc;
 
 pub(super) struct Watcher {
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[cfg(all(not(test), any(target_os = "linux", target_os = "macos", windows)))]
     _inner: platform::Inner,
+    #[cfg(test)]
+    _tx: mpsc::Sender<()>,
 }
 
 impl Watcher {
     pub(super) fn start(tx: mpsc::Sender<()>) -> Option<Self> {
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        #[cfg(test)]
+        {
+            // Keep `TestAppContext` deterministic: never spawn real OS watcher
+            // threads whose teardown would wake GPUI's single-threaded TestScheduler.
+            Some(Self { _tx: tx })
+        }
+        #[cfg(all(not(test), any(target_os = "linux", target_os = "macos", windows)))]
         {
             platform::start(tx).map(|_inner| Self { _inner })
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        #[cfg(all(not(test), not(any(target_os = "linux", target_os = "macos", windows))))]
         {
             let _ = tx;
             None
@@ -28,6 +36,7 @@ impl Watcher {
 }
 
 #[cfg(target_os = "linux")]
+#[cfg_attr(test, allow(dead_code))]
 mod platform {
     use futures::channel::mpsc;
     use std::{io, os::fd::RawFd, thread::JoinHandle};
@@ -149,6 +158,7 @@ mod platform {
 }
 
 #[cfg(windows)]
+#[cfg_attr(test, allow(dead_code))]
 mod platform {
     use futures::channel::mpsc;
     use std::{ptr::null, thread::JoinHandle};
@@ -293,6 +303,7 @@ mod platform {
 }
 
 #[cfg(target_os = "macos")]
+#[cfg_attr(test, allow(dead_code))]
 mod platform {
     use futures::channel::mpsc;
     use std::ffi::c_void;

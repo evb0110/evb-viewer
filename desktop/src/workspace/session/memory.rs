@@ -939,6 +939,12 @@ mod tests {
         cx.update(|cx| {
             viewer.update(cx, |v, cx| {
                 v.seed_memory_test_tiles_for_test(&[3, 4], 64 * 1024, cx);
+            });
+        });
+        draw_window(handle.window(), cx);
+        cx.run_until_parked();
+        cx.update(|cx| {
+            viewer.update(cx, |v, _| {
                 v.set_scroll_for_test(2, 12.5, 420.0);
                 v.seed_incomplete_transition_for_test();
             });
@@ -1002,6 +1008,10 @@ mod tests {
                 });
             });
         }
+        for handle in &handles {
+            draw_window(handle.window(), cx);
+        }
+        cx.run_until_parked();
 
         // First pressure signal releases both windows once.
         let freed1 = cx.update(notify_low_memory);
@@ -1053,6 +1063,7 @@ mod tests {
         let viewer = cx.read(|cx| handle.read(cx).unwrap().active_viewer().cloned().unwrap());
 
         assert!(cx.read(|cx| cx.global::<Session>().memory.quit_registered));
+        assert!(cx.read(|cx| cx.global::<Session>().memory._pressure.is_some()));
 
         // Hide window (arms pending_hidden timer), then run quit cleanup before delay elapses.
         cx.simulate_window_visibility_change(handle.window(), WindowVisibility::Hidden);

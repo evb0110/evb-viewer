@@ -1185,7 +1185,12 @@ mod tests {
 
     #[test]
     fn below_normal_priority_enforces_priority_class_on_root_and_grandchild() {
-        use windows_sys::Win32::System::Threading::{GetPriorityClass, NORMAL_PRIORITY_CLASS};
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, GetPriorityClass, NORMAL_PRIORITY_CLASS,
+        };
+
+        let inherited_priority = unsafe { GetPriorityClass(GetCurrentProcess()) };
+        assert_ne!(inherited_priority, 0);
 
         let (mut supervisor, mut pipe, deadline) = launch_job_fixture("priority-tree");
         let root_pid = control_pid(&mut pipe, deadline);
@@ -1223,7 +1228,8 @@ mod tests {
         assert_eq!(supervisor.exit_code(deadline), 1);
 
         // Verify the default launcher contract (without --below-normal-priority)
-        // keeps NORMAL_PRIORITY_CLASS on root and grandchild.
+        // preserves the caller's priority class on root and does not clamp the
+        // grandchild's explicit NORMAL_PRIORITY_CLASS.
         let (mut supervisor, mut pipe, deadline) = launch_job_fixture("normal-tree");
         let root_pid = control_pid(&mut pipe, deadline);
         let stdout = supervisor.0.stdout.take().unwrap();
@@ -1247,11 +1253,13 @@ mod tests {
             open_process_query(grandchild_pid, PROCESS_QUERY_LIMITED_INFORMATION).unwrap();
         assert_eq!(
             unsafe { GetPriorityClass(root.as_raw_handle()) },
-            NORMAL_PRIORITY_CLASS
+            inherited_priority,
+            "default contract must preserve caller priority class on root"
         );
         assert_eq!(
             unsafe { GetPriorityClass(grandchild.as_raw_handle()) },
-            NORMAL_PRIORITY_CLASS
+            NORMAL_PRIORITY_CLASS,
+            "default contract must not install JOB_OBJECT_LIMIT_PRIORITY_CLASS clamp"
         );
         pipe.write_all(b"q").unwrap();
         assert_eq!(control_message(&mut pipe, deadline), "empty\n");
