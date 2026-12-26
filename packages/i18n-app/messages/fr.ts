@@ -2377,6 +2377,7 @@ export default {
         agentMcpStatusServerStopped: 'Le serveur MCP local ne fonctionne pas.',
         agentMcpStatusStarting: 'Vérification de l’état',
         agentMcpStatusError: 'État indisponible',
+        agentMcpEntryLeft: 'Le MCP externe est désactivé, mais son entrée figure toujours dans les réglages de Codex : {error}',
         agentMcpServerName: 'Serveur',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configuration automatique de Codex',
@@ -2462,6 +2463,27 @@ export default {
             'Le système n’a pas pu fournir les paquets nécessaires à cette mise à jour, mais votre version actuelle continue de fonctionner : mettez votre système à jour et réessayez, ou téléchargez la version et installez-la vous-même.',
         installNeedsAdministrator:
             'Seul un administrateur peut modifier l’application dans ce dossier, mais votre version actuelle continue de fonctionner : demandez à un administrateur d’installer la mise à jour, ou téléchargez la nouvelle version et placez-la dans le dossier Applications de votre dossier personnel, où elle peut se mettre à jour elle-même.',
+        installForMeDescription:
+            'Seul un administrateur peut modifier l’application dans ce dossier, mais votre version actuelle continue de fonctionner. Vous pouvez installer la mise à jour seulement pour vous, sans mot de passe : elle va dans le dossier Applications de votre dossier personnel et s’y met à jour elle-même. L’icône du Dock et l’application par défaut pour les fichiers PDF peuvent encore ouvrir l’ancienne copie.',
+        installForEveryoneDescription:
+            'Avec le nom et le mot de passe d’un administrateur, vous pouvez aussi remplacer l’application pour tout le monde.',
+        installInFolderDescription:
+            'Pour mettre à jour l’application pour tout le monde, un administrateur doit placer la nouvelle version dans ce dossier : {folder}',
+        imageNotOpened:
+            'L’image disque de la nouvelle version ne s’est pas ouverte. Rien n’a été installé et votre version actuelle continue de fonctionner : recherchez les mises à jour et réessayez. Si cela ne suffit pas, ouvrez l’image vous-même. Les détails indiquent où elle se trouve.',
+        installForMeAction: 'Installer seulement pour moi',
+        installWithAdministratorAction: 'Installer avec un administrateur',
+        administratorReadyDescription:
+            'L’application se ferme, votre travail est conservé et une fenêtre s’ouvre avec la version {version}. Faites glisser l’application sur le dossier Applications et choisissez « Remplacer ». Votre Mac demande alors le nom et le mot de passe d’un administrateur. Rouvrez ensuite l’application.',
+        quitAndOpenAction: 'Quitter et ouvrir',
+        newerCopyTitle: 'Une version plus récente est installée pour vous',
+        newerCopyDescription:
+            'La version {version} se trouve dans le dossier Applications de votre dossier personnel. Vos documents ouverts et vos modifications non enregistrées suivent.',
+        openNewerCopyAction: 'L’ouvrir',
+        copyNotStartedTitle: 'La version plus récente n’a pas démarré',
+        copyNotStartedDescription:
+            'Votre version plus récente {version} a été ouverte, mais n’a pas pu afficher de page. Votre version actuelle continue de fonctionner : rouvrez la plus récente, ou téléchargez une version et installez-la vous-même. La plus récente se trouve dans ce dossier : {folder}',
+        openAgainAction: 'La rouvrir',
         installNeedsAdministratorWindows:
             'Seul un administrateur peut modifier cette application, mais votre version actuelle continue de fonctionner : demandez à un administrateur d’installer la mise à jour, ou téléchargez la nouvelle version et installez-la uniquement pour vous.',
         installMisplaced:
@@ -2877,7 +2899,7 @@ export default {
             save: 'Les paramètres n’ont pas pu être enregistrés. Réessayez.',
             refusalNotKeptTitle: 'Un choix de confidentialité n’est pas enregistré',
             refusalNotKept:
-                'Vous avez désactivé les rapports d’erreur ou le comptage d’utilisation, mais ce choix n’a pas pu être enregistré. Il pourrait être annulé au prochain démarrage. Vérifiez les droits d’écriture et l’espace disque disponible, puis réessayez.',
+                'Vous avez désactivé les rapports d’erreur, le comptage d’utilisation ou le MCP externe, mais ce choix n’a pas pu être enregistré. Il pourrait être annulé au prochain démarrage. Vérifiez les droits d’écriture et l’espace disque disponible, puis réessayez.',
             quitAnyway: 'Quitter quand même',
             storageFull: 'Le stockage est plein. Libérez de l’espace et réessayez.',
             storageUnavailable: 'L’accès au stockage est bloqué. Autorisez l’accès et réessayez.',

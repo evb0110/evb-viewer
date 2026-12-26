@@ -2334,6 +2334,7 @@ export default {
         agentMcpStatusServerStopped: 'The local MCP server is not running.',
         agentMcpStatusStarting: 'Checking status',
         agentMcpStatusError: 'Status unavailable',
+        agentMcpEntryLeft: 'External MCP is off, but its entry is still in the Codex settings: {error}',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Codex auto setup',
@@ -2414,6 +2415,26 @@ export default {
             'The system could not provide the packages this update needs, but your current version keeps working: update your system and try again, or download the version and install it yourself.',
         installNeedsAdministrator:
             'Only an administrator can change the app in this folder, but your current version keeps working: ask an administrator to install the update, or download the new version and put it in the Applications folder inside your home folder, where it can update itself.',
+        installForMeDescription:
+            'The app in this folder can only be changed by an administrator, but your current version keeps working. You can install the update only for yourself, without a password: it goes to the Applications folder inside your home folder and updates itself there. The Dock icon and the default app for PDF files may still open the old copy.',
+        installForEveryoneDescription: 'With the name and password of an administrator you can replace the app for everyone instead.',
+        installInFolderDescription:
+            'To update the app for everyone, an administrator has to put the new version into this folder: {folder}',
+        imageNotOpened:
+            'The disk image with the new version did not open, so nothing was installed and your current version keeps working: check for updates and try again. If that does not help, open the image yourself. The details say where it is.',
+        installForMeAction: 'Install only for me',
+        installWithAdministratorAction: 'Install with an administrator',
+        administratorReadyDescription:
+            'The app closes, your work is kept, and a window with version {version} opens. Drag the app onto the Applications folder and choose “Replace”. Your Mac then asks for the name and password of an administrator. Open the app again when it is done.',
+        quitAndOpenAction: 'Quit and open',
+        newerCopyTitle: 'A newer version is installed for you',
+        newerCopyDescription:
+            'Version {version} is in the Applications folder inside your home folder. Your open documents and unsaved changes come along.',
+        openNewerCopyAction: 'Open it',
+        copyNotStartedTitle: 'The newer version did not start',
+        copyNotStartedDescription:
+            'Your newer version {version} was opened, but it did not get as far as showing a page. Your current version keeps working: open the newer one again, or download a version and install it yourself. The newer one is in this folder: {folder}',
+        openAgainAction: 'Open it again',
         installNeedsAdministratorWindows:
             'Only an administrator can change this app, but your current version keeps working: ask an administrator to install the update, or download the new version and install it only for yourself.',
         installMisplaced:
@@ -2807,7 +2828,7 @@ export default {
             save: 'Settings could not be written to storage. Try again.',
             refusalNotKeptTitle: 'A privacy choice is not saved',
             refusalNotKept:
-                'You turned off error reports or the usage count, but this could not be saved. At the next start it may be on again. Check write permissions and free disk space, then try again.',
+                'You turned off error reports, the usage count or External MCP, but this could not be saved. At the next start it may be on again. Check write permissions and free disk space, then try again.',
             quitAnyway: 'Quit anyway',
             storageFull: 'Storage is full. Free some space and try again.',
             storageUnavailable: 'Access to storage is blocked. Allow access and try again.',

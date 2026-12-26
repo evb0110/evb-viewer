@@ -2366,6 +2366,7 @@ export default {
         agentMcpStatusServerStopped: 'De lokale MCP-server draait niet.',
         agentMcpStatusStarting: 'Status controleren',
         agentMcpStatusError: 'Status niet beschikbaar',
+        agentMcpEntryLeft: 'Externe MCP is uitgeschakeld, maar de vermelding staat nog in de Codex-instellingen: {error}',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Automatische Codex-configuratie',
@@ -2450,6 +2451,27 @@ export default {
             'Het systeem kon de pakketten voor deze update niet leveren, maar uw huidige versie blijft werken: werk uw systeem bij en probeer het opnieuw, of download de versie en installeer deze zelf.',
         installNeedsAdministrator:
             'Alleen een beheerder kan de app in deze map wijzigen, maar uw huidige versie blijft werken: vraag een beheerder de update te installeren, of download de nieuwe versie en zet deze in de map Apps in uw thuismap, waar de app zichzelf kan bijwerken.',
+        installForMeDescription:
+            'Alleen een beheerder kan de app in deze map wijzigen, maar uw huidige versie blijft werken. U kunt de update zonder wachtwoord alleen voor uzelf installeren: deze komt in de map Apps in uw thuismap en werkt zichzelf daar bij. Het symbool in het Dock en de standaardapp voor pdf-bestanden openen mogelijk nog de oude kopie.',
+        installForEveryoneDescription:
+            'Met de naam en het wachtwoord van een beheerder kunt u in plaats daarvan de app voor iedereen vervangen.',
+        installInFolderDescription:
+            'Om de app voor iedereen bij te werken, moet een beheerder de nieuwe versie in deze map zetten: {folder}',
+        imageNotOpened:
+            'De schijfkopie met de nieuwe versie is niet geopend. Er is niets geïnstalleerd en uw huidige versie blijft werken: zoek naar updates en probeer het opnieuw. Helpt dat niet, open de schijfkopie dan zelf. In de details staat waar die is.',
+        installForMeAction: 'Alleen voor mij installeren',
+        installWithAdministratorAction: 'Installeren met een beheerder',
+        administratorReadyDescription:
+            'De app wordt gesloten, uw werk blijft bewaard en er wordt een venster met versie {version} geopend. Sleep de app naar de map Apps en kies ‘Vervang’. Uw Mac vraagt dan om de naam en het wachtwoord van een beheerder. Open de app daarna opnieuw.',
+        quitAndOpenAction: 'Stoppen en openen',
+        newerCopyTitle: 'Er is een nieuwere versie voor u geïnstalleerd',
+        newerCopyDescription:
+            'Versie {version} staat in de map Apps in uw thuismap. Uw geopende documenten en niet-opgeslagen wijzigingen gaan mee.',
+        openNewerCopyAction: 'Openen',
+        copyNotStartedTitle: 'De nieuwere versie is niet gestart',
+        copyNotStartedDescription:
+            'Uw nieuwere versie {version} is geopend, maar kwam niet zover dat ze een pagina toonde. Uw huidige versie blijft werken: open de nieuwere opnieuw, of download een versie en installeer die zelf. De nieuwere staat in deze map: {folder}',
+        openAgainAction: 'Opnieuw openen',
         installNeedsAdministratorWindows:
             'Alleen een beheerder kan deze app wijzigen, maar uw huidige versie blijft werken: vraag een beheerder de update te installeren, of download de nieuwe versie en installeer deze alleen voor uzelf.',
         installMisplaced:
@@ -2863,7 +2885,7 @@ export default {
             save: 'De instellingen konden niet worden opgeslagen. Probeer het opnieuw.',
             refusalNotKeptTitle: 'Een privacykeuze is niet opgeslagen',
             refusalNotKept:
-                'U hebt foutrapporten of de gebruikstelling uitgeschakeld, maar dit kon niet worden opgeslagen. Bij de volgende start kan het weer ingeschakeld zijn. Controleer de schrijfrechten en de vrije schijfruimte en probeer het opnieuw.',
+                'U hebt foutrapporten, de gebruikstelling of externe MCP uitgeschakeld, maar dit kon niet worden opgeslagen. Bij de volgende start kan het weer ingeschakeld zijn. Controleer de schrijfrechten en de vrije schijfruimte en probeer het opnieuw.',
             quitAnyway: 'Toch afsluiten',
             storageFull: 'De opslag is vol. Maak ruimte vrij en probeer het opnieuw.',
             storageUnavailable: 'Toegang tot de opslag is geblokkeerd. Sta toegang toe en probeer het opnieuw.',

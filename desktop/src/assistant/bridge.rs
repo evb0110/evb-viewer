@@ -88,6 +88,9 @@ impl Started {
     }
 }
 
+/// The request went away: what it asked for may have been done.
+const CLOSED: &str = "Connection closed. Result unknown. Check the document before retrying.";
+
 pub struct Bridge {
     jobs: UnboundedSender<Job>,
 }
@@ -103,9 +106,15 @@ impl Bridge {
         job: impl FnOnce(&mut App) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
         let (send, receive) = mpsc::channel();
+        let ended = cancel.clone();
         self.jobs
             .unbounded_send(Box::new(move |cx| {
-                let _ = send.send(job(cx));
+                // The access can end while the job waits for its turn.
+                let _ = send.send(if ended.is_cancelled() {
+                    Err(CLOSED.into())
+                } else {
+                    job(cx)
+                });
             }))
             .map_err(|_| "EVB Viewer is closing.".to_owned())?;
         let deadline = Instant::now() + JOB_TIMEOUT;
@@ -117,7 +126,7 @@ impl Bridge {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if cancel.is_cancelled() {
-                        return Err("Connection closed. Result unknown. Check the document before retrying.".into());
+                        return Err(CLOSED.into());
                     }
                     if Instant::now() > deadline {
                         return Err("EVB Viewer did not answer in time. Result unknown. Check the document before retrying.".into());
@@ -453,9 +462,7 @@ impl Bridge {
         let deadline = Instant::now() + timeout;
         loop {
             if cancel.is_cancelled() {
-                return Err(
-                    "Connection closed. Result unknown. Check the document before retrying.".into(),
-                );
+                return Err(CLOSED.into());
             }
             if Instant::now() > deadline {
                 return Err(format!(
