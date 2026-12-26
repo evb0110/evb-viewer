@@ -736,6 +736,7 @@ impl Viewer {
         if let Some(document) = &mut self.document {
             document.set_edits(edits);
         }
+        self.refresh_margin_display();
         self.clear_picture(cx);
         self.record(json!({"event":"image-added","page":page,"bytes":bytes}));
         true

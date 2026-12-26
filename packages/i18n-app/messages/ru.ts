@@ -430,6 +430,7 @@ export default {
         fitWidth: 'По ширине',
         fitHeight: 'По высоте',
         equalizePageWidths: 'Выровнять ширину страниц',
+        hideMargins: 'Скрыть поля',
         zoomToArea: 'Увеличить область',
         zoomToAreaHint: 'Выделите область, чтобы увеличить её. Esc — отмена.',
         zoomToAreaTip: 'Выделите область, чтобы она заняла весь вид. {modifier} + перетаскивание по странице работает в любой момент.',

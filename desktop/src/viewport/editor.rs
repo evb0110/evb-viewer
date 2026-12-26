@@ -642,6 +642,7 @@ impl Viewer {
         if let Some(document) = &mut self.document {
             document.set_edits(edits.clone());
         }
+        self.refresh_margin_display();
         if let Some(shared) = self.shared().cloned() {
             shared.update(cx, |shared, cx| shared.set_edits(&self.tab.id, edits, cx));
         }
@@ -801,6 +802,7 @@ impl Viewer {
                             if let Some(document) = &mut viewer.document {
                                 document.set_edits(edits);
                             }
+                            viewer.refresh_margin_display();
                         }
                         viewer.stepped(redo, cx);
                     }

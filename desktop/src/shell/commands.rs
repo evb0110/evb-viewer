@@ -61,6 +61,7 @@ actions!(
         FitWidth,
         FitHeight,
         EqualizePageWidths,
+        HideMargins,
         ZoomToArea,
         ContinuousScroll,
         CycleViewMode,
@@ -142,6 +143,7 @@ pub enum Action {
     ViewModeFacing,
     ViewModeFacingFirstSingle,
     EqualizePageWidths,
+    HideMargins,
     Highlight,
     /// Text markups over the selected text (M17).
     Underline,
@@ -265,6 +267,7 @@ pub struct Focus {
     pub fit_width: bool,
     pub fit_height: bool,
     pub equalize_widths: bool,
+    pub hide_margins: bool,
     pub view_mode: ViewMode,
     /// The hand tool pans instead of selecting text.
     pub hand: bool,
@@ -355,6 +358,7 @@ impl Action {
                 "zoom.equalizePageWidths",
                 "ph:arrows-out-line-horizontal",
             ),
+            Self::HideMargins => ("hide-margins", "zoom.hideMargins", "ph:corners-in"),
             Self::Highlight => ("highlight", "annotations.highlight", "ph:highlighter"),
             Self::DeleteAnnotation => ("delete-annotation", "annotations.delete", "ph:trash"),
             Self::Underline => ("underline", "annotations.underline", "ph:text-underline"),
@@ -745,6 +749,7 @@ impl Action {
                 Some(focus.view_mode == crate::layout::ViewMode::FacingFirstSingle)
             }
             EqualizePageWidths => Some(focus.equalize_widths),
+            HideMargins => Some(focus.hide_margins),
             ZoomToArea => Some(focus.zoom_area),
             Reader(ToggleSidebar) => Some(focus.sidebar),
             Reader(ToggleTextReview) => Some(focus.review),
@@ -765,9 +770,10 @@ impl Action {
             PreviousPage => (open, focus.has_previous_page && !composing),
             NextPage => (open, focus.has_next_page && !composing),
             // Zoom changes the view without ending the note or editing its text.
-            Reader(Zoom | ActualSize | FitWidth | FitHeight) | ZoomOut | EqualizePageWidths => {
-                (open, true)
-            }
+            Reader(Zoom | ActualSize | FitWidth | FitHeight)
+            | ZoomOut
+            | EqualizePageWidths
+            | HideMargins => (open, true),
             Reader(ContinuousScroll | PageNavigation | DragMode | ViewMode | TextSelect)
             | ViewModeSingle
             | ViewModeFacing
@@ -908,6 +914,7 @@ impl Action {
             Self::ViewModeFacing => Box::new(ViewModeFacing),
             Self::ViewModeFacingFirstSingle => Box::new(ViewModeFacingFirstSingle),
             Self::EqualizePageWidths => Box::new(EqualizePageWidths),
+            Self::HideMargins => Box::new(HideMargins),
             Self::Highlight => Box::new(Highlight),
             Self::Underline => Box::new(Underline),
             Self::StrikeOut => Box::new(StrikeOut),
@@ -1052,6 +1059,8 @@ impl Action {
             Some(Self::ViewModeFacingFirstSingle)
         } else if any.is::<EqualizePageWidths>() {
             Some(Self::EqualizePageWidths)
+        } else if any.is::<HideMargins>() {
+            Some(Self::HideMargins)
         } else if any.is::<Highlight>() {
             Some(Self::Highlight)
         } else if any.is::<Underline>() {
@@ -1692,6 +1701,7 @@ mod tests {
             Reader(FitHeight),
             Reader(ContinuousScroll),
             EqualizePageWidths,
+            HideMargins,
             Reader(ViewMode),
             ViewModeSingle,
             ViewModeFacing,
@@ -2032,6 +2042,7 @@ mod tests {
             ViewModeFacing,
             ViewModeFacingFirstSingle,
             EqualizePageWidths,
+            HideMargins,
             Highlight,
             Underline,
             StrikeOut,
@@ -2104,6 +2115,7 @@ mod tests {
                 | ViewModeFacing
                 | ViewModeFacingFirstSingle
                 | EqualizePageWidths
+                | HideMargins
                 | Highlight
                 | Underline
                 | StrikeOut

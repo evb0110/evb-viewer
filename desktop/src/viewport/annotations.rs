@@ -218,10 +218,22 @@ impl Document {
         Some(placed.corners(draft.marker()?))
     }
 
-    /// Four logical pixels at the current zoom, in fractions of the page.
+    /// Four logical pixels at the current zoom, in fractions of the canonical page.
     pub(super) fn annotation_slop(&self, page: usize) -> f64 {
         self.text.placement(page).map_or(0., |placement| {
-            4. / f64::from(f32::from(placement.bounds.size.width)).max(1.)
+            let full_width = self.pages.get(page.saturating_sub(1)).map_or_else(
+                || f64::from(f32::from(placement.bounds.size.width)),
+                |page_box| {
+                    let (w, _) = page_box.turned_size(0);
+                    let scale = placement.matrix[0].hypot(placement.matrix[1]);
+                    if page_box.user_unit > 0. {
+                        (w / page_box.user_unit) * scale
+                    } else {
+                        w * scale
+                    }
+                },
+            );
+            4. / full_width.max(1.)
         })
     }
 

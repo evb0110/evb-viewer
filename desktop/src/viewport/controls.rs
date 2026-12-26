@@ -950,6 +950,7 @@ impl Viewer {
             fit_width: self.zoom == Zoom::FitWidth,
             fit_height: self.zoom == Zoom::FitHeight,
             equalize_widths: self.equalize_widths,
+            hide_margins: self.hide_margins,
             view_mode: self.view_mode,
             hand: self.hand,
             facing: self.view_mode != crate::layout::ViewMode::Single,
@@ -2566,6 +2567,11 @@ impl Viewer {
                     crate::shell::settings::PreferenceEdit::EqualizePageWidths(next),
                     cx,
                 );
+                cx.notify();
+            }
+            HideMargins => {
+                let next = !self.hide_margins;
+                self.set_hide_margins(next, cx);
                 cx.notify();
             }
             PenTabletMode => {

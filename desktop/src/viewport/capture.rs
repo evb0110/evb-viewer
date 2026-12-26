@@ -387,7 +387,7 @@ impl Viewer {
         );
     }
 
-    fn region_plan(&self, area: Rect) -> Result<Option<Plan>, Error> {
+    pub(super) fn region_plan(&self, area: Rect) -> Result<Option<Plan>, Error> {
         let (Some(doc), Some(geometry)) = (&self.document, &self.geometry) else {
             return Ok(None);
         };
@@ -410,7 +410,9 @@ impl Viewer {
         Plan::freeze(
             selected,
             placed.iter().map(|page| {
-                let pdf = doc.pages[page.page - 1];
+                let pdf = self
+                    .display_page_box(page.page)
+                    .unwrap_or(doc.pages[page.page - 1]);
                 let (x, y) = page.origin;
                 Page {
                     number: page.page as u32,

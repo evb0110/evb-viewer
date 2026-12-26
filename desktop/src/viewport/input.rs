@@ -97,8 +97,8 @@ impl Viewer {
         let (number, at) = match target {
             External(_) => return None,
             Page(number, dest) => {
-                let page = self.pages().get(number - 1)?;
-                (number, dest.fraction(*page, self.rotation))
+                let page = self.display_page_box(number)?;
+                (number, dest.fraction(page, self.rotation))
             }
             NextPage => (self.page + 1, None),
             PrevPage => (self.page - 1, None),

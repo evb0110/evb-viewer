@@ -3,10 +3,8 @@
 //! pipe. It never holds the queue lock across IO, pixel copies or a restart.
 use super::{Error, Grant, PageBox, Reply, Session, TileKey, TileRequest};
 use crate::{
-    djvu::recheck as recheck_djvu,
-    pilot_edit::Appearance,
-    store::lease::ReadLease,
-    viewport_djvu::{self, Djvu},
+    djvu::recheck as recheck_djvu, pilot_edit::Appearance, store::lease::ReadLease,
+    viewport_djvu::Djvu,
 };
 use serde_json::Value;
 use std::{
@@ -398,7 +396,7 @@ enum Work {
     Pdf(TileRequest, Vec<Arc<Appearance>>),
     /// A page read ahead of its tiles, with their slice options.
     Prepare(u32, Value),
-    Djvu,
+    Djvu(crate::session::DjvuTileRequest),
     Text(Value),
     /// A `djvu-read` task on the open DjVu document (M16 search zones).
     DjvuText(Value),
@@ -426,7 +424,13 @@ impl Demand {
             && self.key.is_some()
             && self.key == other.key
             && match (&self.work, &other.work) {
-                (Work::Djvu, Work::Djvu) => true,
+                (Work::Djvu(a), Work::Djvu(b)) => {
+                    a.page == b.page
+                        && a.width == b.width
+                        && a.height == b.height
+                        && a.rotation == b.rotation
+                        && a.rect == b.rect
+                }
                 (Work::Pdf(a, left), Work::Pdf(b, right)) => {
                     a.matrix == b.matrix && a.slice == b.slice && left == right
                 }
@@ -724,8 +728,23 @@ impl Client {
         self.submit(Work::Pdf(tile, appearances), Some(key), generation)
     }
 
-    pub fn render_djvu(&self, key: TileKey, generation: u64) -> Result<(), Error> {
-        self.submit(Work::Djvu, Some(key), generation)
+    pub fn render_djvu(
+        &self,
+        key: TileKey,
+        tile: crate::session::DjvuTileRequest,
+    ) -> Result<(), Error> {
+        let generation = tile.generation;
+        self.submit(Work::Djvu(tile), Some(key), generation)
+    }
+
+    pub fn render_pdf_probe(&self, tile: TileRequest) -> Result<(), Error> {
+        let generation = tile.generation;
+        self.submit(Work::Pdf(tile, Vec::new()), None, generation)
+    }
+
+    pub fn render_djvu_probe(&self, tile: crate::session::DjvuTileRequest) -> Result<(), Error> {
+        let generation = tile.generation;
+        self.submit(Work::Djvu(tile), None, generation)
     }
 
     pub fn try_render_base(
@@ -738,8 +757,13 @@ impl Client {
         self.submit_work(Work::Pdf(tile, appearances), Some(key), generation, true)
     }
 
-    pub fn try_render_djvu_base(&self, key: TileKey, generation: u64) -> Result<bool, Error> {
-        self.submit_work(Work::Djvu, Some(key), generation, true)
+    pub fn try_render_djvu_base(
+        &self,
+        key: TileKey,
+        tile: crate::session::DjvuTileRequest,
+    ) -> Result<bool, Error> {
+        let generation = tile.generation;
+        self.submit_work(Work::Djvu(tile), Some(key), generation, true)
     }
 
     pub fn read_viewer_data(&self, generation: u64, query: Value) -> Result<(), Error> {
@@ -917,7 +941,7 @@ struct InFlight {
 
 fn can_pipeline(demand: &Demand, session: &Session) -> bool {
     match &demand.work {
-        Work::Djvu | Work::Prepare(..) => true,
+        Work::Djvu(_) | Work::Prepare(..) => true,
         Work::Pdf(_, appearances) => {
             appearances.is_empty() && session.rejected_appearance().is_none()
         }
@@ -933,8 +957,10 @@ fn send_pipelined_tile(session: &mut Session, demand: &Demand, serial: u64) -> R
             ..*tile
         }),
         Work::Prepare(page, slice) => session.prepare_pipelined(serial, *page, slice.clone()),
-        Work::Djvu => session
-            .render_djvu_pipelined(viewport_djvu::request(demand.key.as_ref().unwrap(), serial)),
+        Work::Djvu(tile) => session.render_djvu_pipelined(crate::session::DjvuTileRequest {
+            generation: serial,
+            ..*tile
+        }),
         _ => Err(Error::new("protocol", "non-pipelined work")),
     }
 }
@@ -949,12 +975,8 @@ fn reply_matches(demand: &Demand, serial: u64, reply: &Reply) -> bool {
             answer.generation == serial
                 && (answer.width, answer.height) == (tile.width, tile.height)
         }
-        (Work::Djvu, Reply::DjvuTile(answer)) => {
-            answer.generation == serial
-                && demand
-                    .key
-                    .as_ref()
-                    .is_some_and(|key| key.rect == answer.rect)
+        (Work::Djvu(tile), Reply::DjvuTile(answer)) => {
+            answer.generation == serial && tile.rect == answer.rect
         }
         _ => false,
     }
@@ -1232,7 +1254,7 @@ fn execute(
     queue: &Mutex<Queue>,
 ) -> Result<Reply, Error> {
     let deadline = Instant::now() + TIMEOUT;
-    let cancellable = matches!(demand.work, Work::Pdf(..) | Work::Djvu);
+    let cancellable = matches!(demand.work, Work::Pdf(..) | Work::Djvu(_));
     let mut cancel_sent: Option<Instant> = None;
     let mut next = |session: &mut Session| loop {
         if let Some(result) = session.next(POLL_STEP) {
@@ -1295,9 +1317,10 @@ fn execute(
                 ..*tile
             })?;
         }
-        Work::Djvu => {
-            session.render_djvu(viewport_djvu::request(demand.key.as_ref().unwrap(), serial))?
-        }
+        Work::Djvu(tile) => session.render_djvu(crate::session::DjvuTileRequest {
+            generation: serial,
+            ..*tile
+        })?,
         Work::Prepare(page, slice) => session.prepare_pipelined(serial, *page, slice.clone())?,
         Work::Text(query) => session.read_viewer_data(serial, query.clone())?,
         Work::DjvuText(task) => session.read_djvu(serial, task.clone())?,
@@ -1330,6 +1353,7 @@ mod tests {
             document,
             revision: "one".into(),
             appearance: 1,
+            crop: 0,
             page: 3,
             rotation: 0,
             scale: 1.0_f64.to_bits(),
