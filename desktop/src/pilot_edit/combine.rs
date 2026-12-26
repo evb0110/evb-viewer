@@ -9,6 +9,7 @@ use super::{
     store_error,
 };
 use crate::{
+    application::{ending, format},
     engine::{self, Scratch},
     jobs::{self, OwnerId, Spec, Stop, Supervisor},
     store::{Store, directory::DocumentDirectory},
@@ -27,18 +28,18 @@ pub const COMBINABLE: [&str; 12] = [
     "pdf", "djvu", "djv", "png", "jpg", "jpeg", "jp2", "tif", "tiff", "bmp", "webp", "gif",
 ];
 
-fn extension(path: &Path) -> String {
-    crate::application::extension(path).to_ascii_lowercase()
-}
-
 /// A file Combine takes.
 pub fn combinable(path: &Path) -> bool {
-    COMBINABLE.contains(&extension(path).as_str())
+    format(path).is_some()
 }
 
 /// An image file, which opens as a new PDF of its pages.
 pub fn is_image(path: &Path) -> bool {
-    combinable(path) && !matches!(extension(path).as_str(), "pdf" | "djvu" | "djv")
+    ending(path).is_some_and(image_format)
+}
+
+pub(crate) fn image_format(format: &str) -> bool {
+    !matches!(format, "pdf" | "djvu" | "djv")
 }
 
 /// `buildCombinedPdfOutputPath`: where Save proposes to write the result. One input keeps its stem;
@@ -49,7 +50,12 @@ pub fn combined_name(inputs: &[PathBuf]) -> PathBuf {
     };
     let dir = first.parent().map(Path::to_owned).unwrap_or_default();
     if inputs.len() == 1 {
-        let stem = first.file_stem().unwrap_or_default().to_string_lossy();
+        // In "Invoice 12.2024" the year is no ending.
+        let stem = match ending(first) {
+            Some(_) => first.file_stem(),
+            None => first.file_name(),
+        };
+        let stem = stem.unwrap_or_default().to_string_lossy();
         return dir.join(format!("{stem}.pdf"));
     }
     let ms = std::time::SystemTime::now()
@@ -58,14 +64,32 @@ pub fn combined_name(inputs: &[PathBuf]) -> PathBuf {
     dir.join(format!("combined-{ms}.pdf"))
 }
 
-fn job(inputs: &[PathBuf], match_widths: bool) -> serde_json::Value {
+/// A conversion makes one decision per input. In particular, an unfamiliar name
+/// must not be reopened just to decide which suffix to send to the engine.
+fn input_formats(inputs: &[PathBuf]) -> Result<Vec<&'static str>, Option<Error>> {
+    inputs
+        .iter()
+        .map(|input| {
+            format(input).ok_or_else(|| Some(Error::new("invalid-request", "Unsupported input")))
+        })
+        .collect()
+}
+
+fn job(inputs: &[PathBuf], formats: &[&str], match_widths: bool) -> serde_json::Value {
     let names: Vec<String> = inputs
         .iter()
-        .map(|path| {
-            path.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
+        .zip(formats)
+        .map(|(path, &format)| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            // The engine goes by the plain ending of a name, so it gets one.
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(format))
+            {
+                name.into_owned()
+            } else {
+                format!("{name}.{format}")
+            }
         })
         .collect();
     let mut options = json!({"names": names, "reportSourceText": true});
@@ -99,13 +123,17 @@ fn checked(
 /// inputs to combine and what keeps the converted ones; `None` once `stopped`.
 fn expand_indirect<T>(
     inputs: &[PathBuf],
+    formats: &mut [&'static str],
     stopped: &dyn Fn() -> bool,
     convert: &mut dyn FnMut(Vec<PathBuf>, serde_json::Value) -> Result<(PathBuf, T), Option<Error>>,
 ) -> Result<(Vec<PathBuf>, Vec<T>), Option<Error>> {
     let mut effective = Vec::with_capacity(inputs.len());
     let mut kept = Vec::new();
-    for input in inputs {
-        let grants = if crate::djvu::is_djvu(input) {
+    for (input, format) in inputs.iter().zip(formats) {
+        if stopped() {
+            return Err(None);
+        }
+        let grants = if matches!(*format, "djvu" | "djv") {
             let revision = engine::file_revision(input)
                 .map_err(|e| classify_input_error(e, std::slice::from_ref(input)))?;
             crate::djvu::components(input, revision, stopped).map_err(|error| {
@@ -130,6 +158,7 @@ fn expand_indirect<T>(
         // The engine tells a PDF input by its name.
         let named = pdf.with_extension("pdf");
         std::fs::rename(&pdf, &named).map_err(|error| Some(super::scratch_error(error)))?;
+        *format = "pdf";
         effective.push(named);
         kept.push(holder);
     }
@@ -338,14 +367,21 @@ pub fn combine(
     stop: &Stop,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Combined, Option<Error>> {
-    if inputs.is_empty() || !inputs.iter().all(|input| combinable(input)) {
+    if stop.stopped() {
+        return Err(None);
+    }
+    if inputs.is_empty() {
         return Err(Some(Error::new("invalid-request", "Unsupported input")));
     }
+    let mut formats = input_formats(inputs)?;
     // Each conversion is a job of its own, which `stop` kills and whose output the next start
     // removes if this process dies.
     let mut converted_lost = Vec::new();
-    let (effective, _converted) =
-        expand_indirect(inputs, &|| stop.stopped(), &mut |files, job| {
+    let (effective, _converted) = expand_indirect(
+        inputs,
+        &mut formats,
+        &|| stop.stopped(),
+        &mut |files, job| {
             let source = files[0].clone();
             let spec = Spec {
                 owner,
@@ -357,11 +393,12 @@ pub fn combine(
             converted_lost.push((source, lost_pages(&report["sourceTextLostPages"])));
             let output = output.ok_or_else(no_pdf)?;
             Ok((output.path.clone(), output))
-        })?;
+        },
+    )?;
     if stop.stopped() {
         return Err(None);
     }
-    let job = job(&effective, match_widths);
+    let job = job(&effective, &formats, match_widths);
     let spec = Spec {
         owner,
         job,
@@ -402,32 +439,35 @@ pub fn one_pdf_reporting(
 ) -> Result<(Option<Scratch>, PathBuf, Vec<FileLoss>), Option<Error>> {
     let stopped = || stop.stopped();
     let ended = |error: Error| (!stop.stopped()).then(|| classify_engine_disk_full(error));
+    if stopped() {
+        return Err(None);
+    }
+    let mut formats = input_formats(sources)?;
     match sources {
         [] => Err(Some(Error::new("invalid-request", "Nothing to insert"))),
-        [only] if extension(only) == "pdf" => Ok((None, only.clone(), Vec::new())),
-        _ if !sources.iter().all(|source| combinable(source)) => {
-            Err(Some(Error::new("invalid-request", "Unsupported input")))
-        }
+        [only] if formats[0] == "pdf" => Ok((None, only.clone(), Vec::new())),
         _ => {
             let mut converted_lost = Vec::new();
-            let (effective, _converted) = expand_indirect(sources, &stopped, &mut |files, job| {
-                let source = files[0].clone();
-                let scratch = Scratch::create().map_err(|e| Some(super::scratch_error(e)))?;
-                let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-                let result = engine::run_cancellable(&files, &scratch, job, &stopped, |_, _| {})
-                    .map_err(ended)?;
-                let pages = lost_pages(&result.report["sourceTextLostPages"]);
-                converted_lost.push((source, pages));
-                let output = result.output.ok_or_else(no_pdf)?;
-                Ok((output, scratch))
-            })?;
+            let (effective, _converted) =
+                expand_indirect(sources, &mut formats, &stopped, &mut |files, job| {
+                    let source = files[0].clone();
+                    let scratch = Scratch::create().map_err(|e| Some(super::scratch_error(e)))?;
+                    let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+                    let result =
+                        engine::run_cancellable(&files, &scratch, job, &stopped, |_, _| {})
+                            .map_err(ended)?;
+                    let pages = lost_pages(&result.report["sourceTextLostPages"]);
+                    converted_lost.push((source, pages));
+                    let output = result.output.ok_or_else(no_pdf)?;
+                    Ok((output, scratch))
+                })?;
             let scratch = Scratch::create().map_err(|e| Some(super::scratch_error(e)))?;
             let mut done = 0;
             let mut place = Counter::new(sources.len());
             let result = engine::run_reporting(
                 &effective.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
                 &scratch,
-                job(&effective, false),
+                job(&effective, &formats, false),
                 &stopped,
                 |event| {
                     done = event.completed;
@@ -474,7 +514,7 @@ mod tests {
 
     #[test]
     fn one_pdf_conversion_requests_source_text_report_and_keeps_pdf_passthrough() {
-        let request = job(&[PathBuf::from("book.djvu")], false);
+        let request = job(&[PathBuf::from("book.djvu")], &["djvu"], false);
         assert_eq!(
             request["options"]["reportSourceText"],
             json!(true),
@@ -485,6 +525,38 @@ mod tests {
         assert!(scratch.is_none());
         assert_eq!(path, single_pdf);
         assert!(lost.is_empty());
+    }
+
+    #[test]
+    fn the_engine_gets_a_name_with_the_ending_the_window_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let unnamed = dir.path().join("Invoice 12.2024");
+        std::fs::write(&unnamed, b"\xff\xd8\xff\xe0").unwrap();
+        let inputs = ["scan.tiff ", "Photo.PNG", "book.djvu\"", "a.pdf"].map(PathBuf::from);
+        let names = |inputs: &[PathBuf]| {
+            job(inputs, &input_formats(inputs).unwrap(), false)["options"]["names"].take()
+        };
+        assert_eq!(
+            names(&inputs),
+            json!(["scan.tiff .tiff", "Photo.PNG", "book.djvu\".djvu", "a.pdf"])
+        );
+        assert_eq!(
+            names(std::slice::from_ref(&unnamed)),
+            json!(["Invoice 12.2024.jpg"])
+        );
+        let paths = std::slice::from_ref(&unnamed);
+        let formats = input_formats(paths).unwrap();
+        std::fs::remove_file(&unnamed).unwrap();
+        assert_eq!(
+            job(paths, &formats, false)["options"]["names"],
+            json!(["Invoice 12.2024.jpg"])
+        );
+        // Save proposes the whole name; only an ending the app knows gives way.
+        assert_eq!(
+            combined_name(std::slice::from_ref(&unnamed)),
+            dir.path().join("Invoice 12.2024.pdf")
+        );
+        assert_eq!(combined_name(&inputs[..1]), PathBuf::from("scan.pdf"));
     }
 
     #[test]

@@ -175,6 +175,8 @@ pub struct ToastItem {
     /// Whether this toast is currently visible on screen (e.g. its tab is active).
     /// Hidden toasts keep their countdown and retired state across tab switches.
     pub visible: bool,
+    /// Pauses this toast's countdown while its window is inactive (external open failures).
+    pub wait_for_active_window: bool,
     /// Optional monotonic revision so a new outcome of the same job with identical
     /// wording always shows as a fresh toast.
     pub revision: Option<u64>,
@@ -208,6 +210,7 @@ impl ToastItem {
             },
             dismissible: true,
             visible: true,
+            wait_for_active_window: false,
             revision: None,
             spinning: false,
             progress_percent: None,
@@ -305,6 +308,11 @@ impl ToastItem {
         self
     }
 
+    pub fn wait_for_active_window(mut self, wait: bool) -> Self {
+        self.wait_for_active_window = wait;
+        self
+    }
+
     pub fn revision(mut self, revision: u64) -> Self {
         self.revision = Some(revision);
         self
@@ -351,6 +359,7 @@ impl ToastItem {
         self.copy_text.hash(&mut hasher);
         self.lifetime.hash(&mut hasher);
         self.dismissible.hash(&mut hasher);
+        self.wait_for_active_window.hash(&mut hasher);
         self.revision.hash(&mut hasher);
         self.spinning.hash(&mut hasher);
         self.progress_percent.hash(&mut hasher);
@@ -383,6 +392,8 @@ struct Entry {
     /// Has been on screen. The countdown starts then and keeps running in a hidden tab,
     /// so a failure in a background tab waits until its tab is looked at.
     seen: bool,
+    /// Waiting for its window to become active before starting its countdown.
+    waiting_for_window: bool,
     expanded: bool,
     copied: bool,
     /// The first text of a running operation. Its later counts are not spoken.
@@ -412,7 +423,7 @@ impl Entry {
     }
 
     fn counts_down(&self) -> bool {
-        self.remaining.is_some() && self.item.progress_percent.is_none()
+        !self.waiting_for_window && self.remaining.is_some() && self.item.progress_percent.is_none()
     }
 
     fn trimmable(&self) -> bool {
@@ -450,6 +461,8 @@ pub struct ToastHost {
     /// Where the focus was before F8.
     previous_focus: Option<WeakFocusHandle>,
     focus_watch: Option<[Subscription; 2]>,
+    /// Whether this host's window is active; defaults to true when tested without a window.
+    window_active: bool,
     last_tick: Option<Instant>,
     clock_running: bool,
 }
@@ -468,6 +481,7 @@ impl ToastHost {
             focused: false,
             previous_focus: None,
             focus_watch: None,
+            window_active: true,
             last_tick: None,
             clock_running: false,
         })
@@ -537,6 +551,23 @@ impl ToastHost {
         }
     }
 
+    /// Tracks whether the owning window is active so notices marked `wait_for_active_window`
+    /// stay paused until the window has been active, then run for their full lifetime.
+    pub fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.window_active == active {
+            return;
+        }
+        self.advance(cx);
+        self.window_active = active;
+        if active {
+            for entry in &mut self.entries {
+                entry.waiting_for_window = false;
+            }
+            self.ensure_clock(cx);
+        }
+        cx.notify();
+    }
+
     /// Push or update an imperative toast by its `id`. Repeat pushes with the
     /// same `id` update the card in place and refresh its lifetime rather than
     /// stacking duplicates.
@@ -544,6 +575,7 @@ impl ToastHost {
         let signature = item.signature();
         let remaining = item.lifetime.duration();
         let visible = item.visible;
+        let waiting_for_window = item.wait_for_active_window && !self.window_active;
         if let Some(existing) = self
             .entries
             .iter_mut()
@@ -555,6 +587,7 @@ impl ToastHost {
             existing.remaining = remaining;
             existing.visible = visible;
             existing.seen = visible;
+            existing.waiting_for_window = waiting_for_window;
             if content_changed {
                 existing.copied = false;
             }
@@ -566,6 +599,7 @@ impl ToastHost {
                 remaining,
                 visible,
                 seen: visible,
+                waiting_for_window,
                 expanded: false,
                 copied: false,
                 announced: None,
@@ -688,6 +722,7 @@ impl ToastHost {
                     remaining,
                     visible,
                     seen: visible,
+                    waiting_for_window: false,
                     expanded: false,
                     copied: false,
                     announced: None,
@@ -904,7 +939,7 @@ impl ToastHost {
     fn needs_clock(&self) -> bool {
         self.entries
             .iter()
-            .any(|entry| entry.seen && entry.remaining.is_some())
+            .any(|entry| entry.seen && !entry.waiting_for_window && entry.remaining.is_some())
     }
 
     fn paused(&self) -> bool {
@@ -958,7 +993,9 @@ impl ToastHost {
         let mut kept = Vec::with_capacity(self.entries.len());
         let mut visible = self.queued_visibility();
         for mut entry in self.entries.drain(..) {
-            let ticks = if entry.visible {
+            let ticks = if entry.waiting_for_window {
+                false
+            } else if entry.visible {
                 !paused && visible(&entry)
             } else {
                 entry.seen && entry.item.lifetime != ToastLifetime::QueuedFailure
@@ -1186,7 +1223,11 @@ impl Render for ToastHost {
                             .remaining
                             .zip(item.lifetime.duration())
                             .map(|(left, total)| {
-                                let left = left.saturating_sub(since_tick);
+                                let left = if entry.waiting_for_window {
+                                    left
+                                } else {
+                                    left.saturating_sub(since_tick)
+                                };
                                 (left.as_secs_f32() / total.as_secs_f32()).clamp(0., 1.)
                             })
                     });
@@ -2508,5 +2549,45 @@ mod tests {
                 "active toast must keep remaining duration in destination window"
             );
         });
+    }
+
+    #[gpui::test]
+    fn wait_for_active_window_pauses_only_that_toast_until_activation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let host = cx.update(|cx| ToastHost::new(test_labels(), cx));
+        host.update(cx, |host, cx| {
+            host.set_window_active(false, cx);
+            host.push(
+                ToastItem::new("external-failure", ToastTone::Error, "Could not open")
+                    .lifetime(ToastLifetime::QueuedFailure)
+                    .wait_for_active_window(true),
+                cx,
+            );
+            host.push(
+                ToastItem::new("regular-failure", ToastTone::Error, "Ordinary error")
+                    .lifetime(ToastLifetime::Failure),
+                cx,
+            );
+        });
+        cx.executor()
+            .advance_clock(FAILURE_LIFETIME + Duration::from_secs(2));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let host = host.read(cx);
+            assert!(!host.contains("regular-failure"));
+            assert!(host.contains("external-failure"));
+            assert_eq!(host.remaining("external-failure"), Some(FAILURE_LIFETIME));
+        });
+
+        host.update(cx, |host, cx| host.set_window_active(true, cx));
+        cx.executor()
+            .advance_clock(FAILURE_LIFETIME - Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(cx.read(|cx| host.read(cx).contains("external-failure")));
+
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| host.read(cx).contains("external-failure")));
     }
 }

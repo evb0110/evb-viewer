@@ -640,7 +640,14 @@ fn a_long_image_opened_at_launch_shows_its_pages_and_cancels(cx: &mut gpui::Test
     let stop = Stop::default();
     cx.update(|cx| {
         test_session(cx);
-        follow_image(PathBuf::from("scan.tif"), None, stop.clone(), events, cx);
+        follow_image(
+            PathBuf::from("scan.tif"),
+            None,
+            false,
+            stop.clone(),
+            events,
+            cx,
+        );
     });
     cx.run_until_parked();
     assert!(
@@ -724,7 +731,14 @@ fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppCo
     let stop = Stop::default();
     let options = cx.update(|cx| {
         let options = test_session(cx);
-        follow_image(PathBuf::from("scan.tif"), None, stop.clone(), events, cx);
+        follow_image(
+            PathBuf::from("scan.tif"),
+            None,
+            false,
+            stop.clone(),
+            events,
+            cx,
+        );
         options
     });
     cx.run_until_parked();
@@ -2784,6 +2798,33 @@ fn tabs_drag_onto_pane_edges_and_across_panes(cx: &mut gpui::TestAppContext) {
             .unwrap()
             .unwrap()
     };
+
+    // A release after switching away cannot accept the split preview.
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    let pane = pane_of(&mut view, gamma);
+    let content = bounds(&mut view, format!("content-{pane}"));
+    let from = bounds(&mut view, format!("tab-{gamma}")).center();
+    let edge = gpui::point(content.right() - gpui::px(10.), content.center().y);
+    view.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    view.simulate_mouse_move(
+        content.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.simulate_mouse_move(edge, gpui::MouseButton::Left, gpui::Modifiers::none());
+    let preview: &'static str = Box::leak(format!("drop-preview-{pane}").into_boxed_str());
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(view.debug_bounds(preview).is_some());
+    view.deactivate_window();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(view.debug_bounds(preview).is_none());
+    assert!(!view.read(|cx| cx.has_active_drag()));
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    view.simulate_mouse_up(edge, gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert_eq!(panes(handle, &mut view), std::slice::from_ref(&tabs));
 
     // Beta is not shown: on its own pane's right edge it moves into a new pane there.
     let first = pane_of(&mut view, beta);
@@ -5616,6 +5657,21 @@ fn a_painted_password_question_is_a_usable_start(cx: &mut gpui::TestAppContext) 
     assert!(cx.read(test_support::launched));
 }
 
+fn wait_for_open(view: &mut gpui::VisualTestContext, seen: &mut u64) {
+    // The probe runs on its own thread.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        view.run_until_parked();
+        if view.update(|_, cx| crate::application::pending(cx)) == 0 {
+            return;
+        }
+        assert!(
+            view.update(|_, cx| { crate::application::wait_probe_for_test(cx, seen, deadline) }),
+            "open results were never presented"
+        );
+    }
+}
+
 #[gpui::test]
 fn open_failure_messages_follow_each_file_across_retry_and_tab_reuse(
     cx: &mut gpui::TestAppContext,
@@ -5637,22 +5693,6 @@ fn open_failure_messages_follow_each_file_across_retry_and_tab_reuse(
             .inert_pdf(path.to_owned(), page)
     };
     let good_reader = view.update(|_, cx| seed_pdf(&good, cx));
-    let wait_for_open = |view: &mut gpui::VisualTestContext, seen: &mut u64| {
-        // The probe runs on its own thread.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        loop {
-            view.run_until_parked();
-            if view.update(|_, cx| crate::application::pending(cx)) == 0 {
-                return;
-            }
-            assert!(
-                view.update(|_, cx| {
-                    crate::application::wait_probe_for_test(cx, seen, deadline)
-                }),
-                "open results were never presented"
-            );
-        }
-    };
     let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
     let mut seen = view.update(|_, cx| crate::application::probe_seq_for_test(cx));
     view.update(|_, cx| {
@@ -9981,6 +10021,31 @@ fn a_crash_is_asked_about_once_and_the_answer_is_kept(cx: &mut gpui::TestAppCont
         assert!(!toasts.read(cx).contains(crash_report::QUESTION));
     });
     assert!(!reports.exists(), "a refusal deletes the report");
+}
+
+#[gpui::test]
+fn explorer_adds_to_the_same_list_while_an_earlier_picture_is_being_identified(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("1");
+    let second = dir.path().join("2.jpg");
+    std::fs::write(&first, b"\x89PNG\r\n\x1a\n").unwrap();
+    std::fs::write(&second, b"picture").unwrap();
+    let options = cx.update(test_session);
+    cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    // Both deferred deliveries run before the foreground task can finish the first probe.
+    cx.update(|cx| {
+        combine(vec![first], cx);
+        combine(vec![second], cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let tabs = workspaces(cx)[0].read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].3.read(cx).combine_names_for_test(), ["1", "2.jpg"]);
+    });
 }
 
 #[gpui::test]
@@ -15516,4 +15581,351 @@ fn save_failure_reaches_window_and_assistant_after_detach(cx: &mut gpui::TestApp
         "{answer}, {notices:?}"
     );
     delete_profile(&root, cx);
+}
+
+fn file_url_for_test(path: &Path) -> String {
+    url::Url::from_file_path(path)
+        .expect("absolute test path")
+        .into()
+}
+
+#[gpui::test]
+fn failed_external_activation_brings_inactive_window_forward(cx: &mut gpui::TestAppContext) {
+    use crate::{application::Activation, ui::toast::FAILURE_LIFETIME};
+
+    let (root, handle, mut view) = window_of("activation-failed-open", &[], cx);
+    cx.executor().allow_parking();
+    view.deactivate_window();
+    view.run_until_parked();
+    assert!(!view.update(|window, _| window.is_window_active()));
+
+    let bad = root.join("unsupported.txt");
+    let mut seen = view.read(crate::application::probe_seq_for_test);
+    gpui::TestAppContext::update(&view, |cx| {
+        crate::application::present_for_test(cx);
+        assert!(crate::application::handle_activation(
+            Activation::Urls(vec![file_url_for_test(&bad)]),
+            cx,
+        ));
+    });
+    wait_for_open(&mut view, &mut seen);
+
+    assert!(
+        view.update(|window, _| window.is_window_active()),
+        "the window showing the open failure must come forward"
+    );
+    let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
+    let toast_id = cx.read(|cx| {
+        let host = toasts.read(cx);
+        assert_eq!(host.dismissible_count(), 1);
+        let id = host.ids()[0].clone();
+        assert_eq!(host.remaining(&id), Some(FAILURE_LIFETIME));
+        id
+    });
+    // The failure notice remains visible for its full lifetime once the window comes forward.
+    view.background_executor
+        .advance_clock(FAILURE_LIFETIME - std::time::Duration::from_secs(1));
+    view.run_until_parked();
+    assert!(cx.read(|cx| toasts.read(cx).contains(&toast_id)));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn oversized_external_activation_brings_inactive_window_forward(cx: &mut gpui::TestAppContext) {
+    use crate::{application::Activation, ui::toast::FAILURE_LIFETIME};
+
+    let (root, handle, mut view) = window_of("activation-over-limit", &[], cx);
+    let expected = |attempted: usize, cx: &App| {
+        cx.global::<Settings>()
+            .active
+            .strings
+            .count("errors.file.openLimit", attempted)
+            .replace("{limit}", "256")
+    };
+
+    // Forwarded second-instance OverLimit activation.
+    view.deactivate_window();
+    view.run_until_parked();
+    assert!(!view.update(|window, _| window.is_window_active()));
+    gpui::TestAppContext::update(&view, |cx| {
+        assert!(crate::application::handle_activation(
+            Activation::OverLimit { attempted: 300 },
+            cx,
+        ));
+    });
+    view.run_until_parked();
+    assert!(
+        view.update(|window, _| window.is_window_active()),
+        "the window showing the over-limit notice must come forward"
+    );
+    let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
+    let toast_id = cx.read(|cx| {
+        assert_eq!(handle.read(cx).unwrap().notice_texts(), [expected(300, cx)]);
+        let host = toasts.read(cx);
+        let id = host.ids()[0].clone();
+        assert_eq!(host.remaining(&id), Some(FAILURE_LIFETIME));
+        id
+    });
+    view.background_executor
+        .advance_clock(FAILURE_LIFETIME - std::time::Duration::from_secs(1));
+    view.run_until_parked();
+    assert!(cx.read(|cx| toasts.read(cx).contains(&toast_id)));
+
+    // Direct URL batch and Combine batch over the 256-file cap also bring the window forward.
+    let urls: Vec<String> = (0..257)
+        .map(|i| file_url_for_test(&root.join(format!("batch-{i}.pdf"))))
+        .collect();
+    for event in [
+        Activation::Urls(urls.clone()),
+        Activation::Combine { combine: urls },
+    ] {
+        handle
+            .update(&mut view, |workspace, _, cx| {
+                workspace.dismiss_notice(0, cx)
+            })
+            .unwrap();
+        view.deactivate_window();
+        view.run_until_parked();
+        assert!(!view.update(|window, _| window.is_window_active()));
+        gpui::TestAppContext::update(&view, |cx| {
+            assert!(crate::application::handle_activation(event, cx));
+        });
+        view.run_until_parked();
+        assert!(view.update(|window, _| window.is_window_active()));
+        cx.read(|cx| {
+            assert_eq!(handle.read(cx).unwrap().notice_texts(), [expected(257, cx)]);
+        });
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn external_activation_of_open_file_raises_only_its_window(cx: &mut gpui::TestAppContext) {
+    use crate::application::Activation;
+    use std::{cell::Cell, rc::Rc};
+
+    let (root, window_a, mut view_a) = window_of("activation-two-windows", &["a.pdf"], cx);
+    cx.executor().allow_parking();
+    let a_pdf = root.join("a.pdf");
+
+    // Open a second window and make it the last front window before switching away from the app.
+    gpui::TestAppContext::update(&view_a, |cx| {
+        let options = cx.global::<Session>().options.clone();
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    view_a.run_until_parked();
+    let window_b = cx.read(|cx| {
+        workspaces(cx)
+            .into_iter()
+            .find(|handle| *handle != window_a)
+            .expect("second window")
+    });
+    let mut view_b = gpui::VisualTestContext::from_window(window_b.window(), cx);
+    view_b.update(|window, _| window.activate_window());
+    view_b.run_until_parked();
+    let b_activations = Rc::new(Cell::new(0usize));
+    window_b
+        .update(&mut view_b, |_, window, cx| {
+            let count = b_activations.clone();
+            cx.observe_window_activation(window, move |_, window, _| {
+                if window.is_window_active() {
+                    count.set(count.get() + 1);
+                }
+            })
+            .detach();
+        })
+        .unwrap();
+
+    // Leave both windows inactive while window B remains the remembered front window.
+    view_b.deactivate_window();
+    view_b.run_until_parked();
+    b_activations.set(0);
+    assert_eq!(cx.read(front), Some(window_b));
+    assert!(!view_a.update(|window, _| window.is_window_active()));
+    assert!(!view_b.update(|window, _| window.is_window_active()));
+
+    let mut seen = view_a.read(crate::application::probe_seq_for_test);
+    gpui::TestAppContext::update(&view_a, |cx| {
+        crate::application::present_for_test(cx);
+        assert!(crate::application::handle_activation(
+            Activation::Urls(vec![file_url_for_test(&a_pdf)]),
+            cx,
+        ));
+    });
+    wait_for_open(&mut view_a, &mut seen);
+
+    assert!(
+        view_a.update(|window, _| window.is_window_active()),
+        "the window that already holds a.pdf must come forward"
+    );
+    assert!(!view_b.update(|window, _| window.is_window_active()));
+    assert_eq!(
+        b_activations.get(),
+        0,
+        "the other front window must never activate when opening a file already in window A"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn external_open_failure_in_inactive_window_waits_for_activation_to_expire(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::ui::toast::FAILURE_LIFETIME;
+
+    let (root, handle, mut view) = window_of("activation-inactive-toast", &[], cx);
+    view.deactivate_window();
+    view.run_until_parked();
+    assert!(!view.update(|window, _| window.is_window_active()));
+
+    // Simulate a compositor refusing focus: the window stays inactive while the external open
+    // failure and an ordinary non-external error notice are posted to it.
+    let bad = root.join("unsupported.txt");
+    handle
+        .update(&mut view, |workspace, _, cx| {
+            workspace.open_error_with_reason(
+                "errors.file.unsupportedFileType",
+                Some(bad.clone()),
+                None,
+                None,
+                true,
+                cx,
+            );
+            workspace.add_error_notice("background notice".into(), None, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+
+    let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
+    let (external_id, regular_id) = cx.read(|cx| {
+        let host = toasts.read(cx);
+        let ids = host.ids();
+        assert_eq!(ids.len(), 2);
+        let external = ids
+            .iter()
+            .find(|id| id.starts_with("open-failure-"))
+            .unwrap()
+            .clone();
+        let regular = ids
+            .iter()
+            .find(|id| id.starts_with("window-notice-"))
+            .unwrap()
+            .clone();
+        (external, regular)
+    });
+
+    // Past the normal failure lifetime in an inactive window: the regular notice expires, while
+    // the external open failure stays paused at its full lifetime.
+    view.background_executor
+        .advance_clock(FAILURE_LIFETIME + std::time::Duration::from_secs(2));
+    view.run_until_parked();
+    cx.read(|cx| {
+        let host = toasts.read(cx);
+        assert!(
+            !host.contains(&regular_id),
+            "ordinary notices must not pause while the window is inactive"
+        );
+        assert!(
+            host.contains(&external_id),
+            "external open failure notice must stay until its window has been active"
+        );
+        assert_eq!(host.remaining(&external_id), Some(FAILURE_LIFETIME));
+    });
+
+    // Once the user activates the window, the external open failure counts down its full time.
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    view.background_executor
+        .advance_clock(FAILURE_LIFETIME - std::time::Duration::from_secs(1));
+    view.run_until_parked();
+    assert!(cx.read(|cx| toasts.read(cx).contains(&external_id)));
+
+    view.background_executor
+        .advance_clock(std::time::Duration::from_secs(2));
+    view.run_until_parked();
+    assert!(
+        !cx.read(|cx| toasts.read(cx).contains(&external_id)),
+        "external open failure notice must expire after its window has been active for its full time"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn mcp_commands_do_not_bring_inactive_window_forward(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::{
+        bridge::{Bridge, Job},
+        http::Cancel,
+        scope::Turn,
+        workspace::{Command, Workspace as _},
+    };
+    use futures::channel::mpsc::unbounded;
+
+    let (root, handle, mut view) = window_of("mcp-stays-background", &["a.pdf", "b.pdf"], cx);
+    cx.executor().allow_parking();
+    let first_tab = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().0.cloned().unwrap());
+    let second_tab = cx.read(|cx| {
+        handle
+            .read(cx)
+            .unwrap()
+            .agent_tabs()
+            .1
+            .into_iter()
+            .find(|(id, ..)| **id != first_tab)
+            .unwrap()
+            .0
+            .clone()
+    });
+    view.deactivate_window();
+    view.run_until_parked();
+    assert!(!view.update(|window, _| window.is_window_active()));
+
+    let run_mcp = |view: &mut gpui::VisualTestContext, command: Command| {
+        let (send, jobs) = unbounded::<Job>();
+        let command = std::thread::spawn(move || {
+            Bridge::new(send).run(None, command, None, &Turn::default(), &Cancel::default())
+        });
+        // The command owns the only sender, so completion closes this stream.
+        for job in futures::executor::block_on_stream(jobs) {
+            gpui::TestAppContext::update(view, job);
+            view.run_until_parked();
+        }
+        command.join().unwrap()
+    };
+
+    run_mcp(
+        &mut view,
+        Command::ActivateTab {
+            tab_id: second_tab.clone(),
+        },
+    )
+    .expect("MCP ActivateTab should succeed");
+    assert!(!view.update(|window, _| window.is_window_active()));
+    assert_eq!(
+        cx.read(|cx| handle.read(cx).unwrap().agent_tabs().0.cloned()),
+        Some(second_tab)
+    );
+
+    // An external MCP UI action targeting the other tab switches tabs and opens its panel
+    // without taking OS focus from an inactive window.
+    run_mcp(
+        &mut view,
+        Command::Action {
+            tab_id: Some(first_tab.clone()),
+            id: "ui.open_sidebar_tab".into(),
+            input: json!({"tab": "bookmarks"}),
+            dry_run: false,
+            scoped: false,
+            edits: false,
+        },
+    )
+    .expect("MCP ui.open_sidebar_tab should succeed");
+    assert_eq!(
+        cx.read(|cx| handle.read(cx).unwrap().agent_tabs().0.cloned()),
+        Some(first_tab)
+    );
+    assert!(
+        !view.update(|window, _| window.is_window_active()),
+        "External MCP must never take focus from an inactive window"
+    );
+    std::fs::remove_dir_all(root).unwrap();
 }

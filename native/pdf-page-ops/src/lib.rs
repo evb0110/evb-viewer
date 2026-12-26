@@ -78,6 +78,7 @@ mod postconditions;
 mod print_layout;
 mod recompress_images;
 mod replace_page_images;
+mod resource_pruning;
 mod rich_text;
 mod shape_index;
 mod shapes;
@@ -204,6 +205,7 @@ mod tests {
     include!("tests/catalog.rs");
     include!("tests/page_tree_ops.rs");
     include!("tests/imported_structure.rs");
+    include!("tests/resource_pruning.rs");
 }
 
 #[cfg(test)]
