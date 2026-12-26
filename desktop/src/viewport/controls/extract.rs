@@ -454,7 +454,9 @@ mod tests {
         let stop = crate::jobs::Stop::default();
 
         let kept_path = dir.join("kept.pdf");
-        let kept_copy = source.choose_copy(kept_path.clone(), &strings).unwrap();
+        let kept_copy = source
+            .choose_copy(std::time::SystemTime::now(), kept_path.clone(), &strings)
+            .unwrap();
         source
             .extract(
                 vec![0],
@@ -477,7 +479,13 @@ mod tests {
         );
 
         let stripped_path = dir.join("stripped.pdf");
-        let stripped_copy = source.choose_copy(stripped_path.clone(), &strings).unwrap();
+        let stripped_copy = source
+            .choose_copy(
+                std::time::SystemTime::now(),
+                stripped_path.clone(),
+                &strings,
+            )
+            .unwrap();
         source
             .extract(
                 vec![0],

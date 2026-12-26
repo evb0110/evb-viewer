@@ -2848,11 +2848,17 @@ export default {
                 'EVB Viewer cannot write in the folder that holds this PDF, so it was not saved. Choose Save As to save your changes in another folder.',
             fileReadOnly:
                 "This PDF is read-only or locked, so EVB Viewer could not save it. Clear the file's read-only or locked setting and save again, or choose Save As to save your changes as a new file.",
+            takesLong:
+                'Saving {fileName} takes long. Its drive may not answer. Until it does, this tab cannot save, not even under another name. To go on, quit and start the app again: your changes are stored on this computer and come back.',
+            driveSilent:
+                'The drive of this file does not answer, so nothing was written. Your edits are still open. Try again when it answers, or use Save As on another disk.',
             fileBusy:
                 'The file is in use by another program, so it could not be written. Close that program and try again, or choose Save As to save your changes elsewhere.',
             diskFull: 'The disk is full. Free up space or use Save As on another disk.',
             appDiskFull:
                 'The disk with the app’s own data is full, so the app cannot save or protect your edits. Keep the document open, free up space on the disk with this folder, then try again: {path}',
+            otherUnknown:
+                'Not saved: the app cannot check whether another Save can still change this file. Your edits are still open. Try again, or save a copy under a new name in a folder you choose. The document may still count as unsaved after that. If this stays, check your access rights to this folder: {path}',
             temporaryDiskFull:
                 'The disk with the app’s temporary files is full, so this Save could not be finished. Your file is unchanged and your edits are still open. Free up space on the disk with this folder, then save again: {path}',
             writeFailed: 'The file could not be written. Check write permissions and free disk space, or use Save As elsewhere.',
@@ -3072,6 +3078,13 @@ export default {
                 '{fileName} changed while the app was closed. Your unsaved changes are shown on the new version. Check that they are in the right place, then use Save As.',
             earlierVersionShownDescription:
                 '{fileName} changed while the app was closed. You see the earlier version with your unsaved changes, not the new file. To keep your changes, use Save As.',
+            driveSilentDescription: '{fileName} is on a drive that does not answer. Your unsaved changes to it are kept.',
+            driveSilentFileDescription: '{fileName} is on a drive that does not answer.',
+            fileArrivesDescription:
+                '{fileName} is still on its way to this computer. It opens here when it has arrived. Your unsaved changes to it are kept.',
+            fileArrivesFileDescription: '{fileName} is still on its way to this computer. It opens here when it has arrived.',
+            driveSilentCopyShownDescription:
+                'The drive of {fileName} does not answer. You see the copy on this computer with your unsaved changes. To save them now, use Save As.',
             changesDoNotFitDescription:
                 '{fileName} changed while the app was closed, and your unsaved changes could not be matched to its pages, so they are not shown. They are kept in {path}. To get them back, put the earlier version of the file in its place and restart the app.',
         },
@@ -3100,7 +3113,7 @@ export default {
             startupFailed:
                 'The app could not start. Start it again. If that does not help, restart the computer. Your documents and your unsaved work stay on this computer.',
             startupInUse:
-                'The app is already open but does not answer. Close it, then start it again. If you cannot see it, restart the computer.',
+                'The app is already open but does not answer. Close it, then start it again. If you cannot see it, it may still wait for the drive of a file that it was saving. Connect that drive again or restart the computer.',
             startupDiskFull:
                 'There is not enough free space on the disk to start the app. Free some space, then start it again. Your unsaved work is kept.',
             startupNoAccess:

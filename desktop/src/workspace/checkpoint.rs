@@ -34,7 +34,7 @@ use crate::{
         installed::next,
         kept_notices::KeptOriginal,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
-        meanwhile, signed,
+        meanwhile, reach, signed,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -172,6 +172,15 @@ impl Stored {
         !self.directories.is_empty() || self.workspace.tabs.iter().any(TabState::has_document)
     }
 
+    /// The files its tabs show.
+    pub fn sources(&self) -> Vec<PathBuf> {
+        let tabs = self.workspace.tabs.iter();
+        tabs.filter_map(|tab| tab.source_ref.as_deref())
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .collect()
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let tabs: serde_json::Map<String, Value> = self
             .directories
@@ -266,9 +275,15 @@ pub fn holds_unsaved_work(root: &Path, directory: &str) -> bool {
 fn same_destination(source: Option<&str>, destination: Option<&str>) -> bool {
     match (source, destination) {
         (Some(source), Some(destination)) => {
-            source == destination
-                || fsio::resolve_destination(Path::new(source))
-                    .is_ok_and(|resolved| resolved == Path::new(destination))
+            // The folder of a file can only be resolved on a drive that answers.
+            source == destination || {
+                let (source, destination) = (PathBuf::from(source), PathBuf::from(destination));
+                let resolved = {
+                    let source = source.clone();
+                    move || fsio::resolve_destination(&source).ok()
+                };
+                reach::work(&[source], resolved).flatten() == Some(destination)
+            }
         }
         (None, None) => true,
         _ => false,
@@ -322,10 +337,7 @@ impl Checkpoints {
 
     fn delete(path: &Path) -> io::Result<()> {
         crate::store::drill::point("workspace-remove")?;
-        match fs::remove_file(path) {
-            Err(error) if !fsio::is_missing(&error) => Err(error),
-            _ => Ok(()),
-        }
+        fsio::remove(path)
     }
 
     pub fn read_all(&self) -> io::Result<Vec<Found>> {
@@ -353,7 +365,10 @@ impl Checkpoints {
                 let Some(id) = stored.directories.get(&tab.tab_id) else {
                     continue;
                 };
-                if uncopied.contains(id) || waiting.copies.contains(id) {
+                if uncopied.contains(id)
+                    || waiting.copies.contains(id)
+                    || self.store.stays_closed(id)
+                {
                     continue;
                 }
                 let path = root.join(DOCUMENTS_DIR).join(id).join(MANIFEST_NAME);
@@ -386,9 +401,14 @@ impl Checkpoints {
             stored.directories.retain(|_, id| !discarded.contains(id));
         }
         for id in &discarded {
-            if let Ok(document) = DocumentDirectory::open(&self.store, id) {
-                kept_originals.extend(document.remove().unwrap_or_default());
-            }
+            let kept = {
+                let id = id.clone();
+                self.store.on_drive(&id.clone(), move |store| {
+                    let document = DocumentDirectory::open(store, &id).ok()?;
+                    document.remove().ok()
+                })
+            };
+            kept_originals.extend(kept.unwrap_or_default());
         }
         let unsaved = |dir: &str| uncopied.contains(dir) || waiting.unsaved(root, dir);
         let mut claim = plan(found, &unsaved, |shown| {
@@ -414,9 +434,14 @@ impl Checkpoints {
             {
                 continue;
             }
-            if let Ok(mut document) = DocumentDirectory::open(&self.store, &id) {
-                kept_originals.extend(document.take_kept_originals());
-            }
+            let kept = {
+                let id = id.clone();
+                self.store.on_drive(&id.clone(), move |store| {
+                    let mut document = DocumentDirectory::open(store, &id).ok()?;
+                    Some(document.take_kept_originals())
+                })
+            };
+            kept_originals.extend(kept.unwrap_or_default());
             discarded.insert(id);
         }
         (discarded, kept_originals)
@@ -520,7 +545,10 @@ impl Checkpoints {
             Some(named)
         });
         for id in fsio::list(&root.join(DOCUMENTS_DIR)).unwrap_or_default() {
-            if !manifest::is_store_id(&id) || waiting.unsaved(root, &id) {
+            if !manifest::is_store_id(&id)
+                || self.store.leaves_alone(&id)
+                || waiting.unsaved(root, &id)
+            {
                 continue;
             }
             let path = root.join(DOCUMENTS_DIR).join(&id).join(MANIFEST_NAME);
@@ -589,21 +617,32 @@ impl Checkpoints {
             // Settle an unshown publish receipt (for example an unadopted Save As whose tab was
             // closed cleanly) before offering recovery: if nothing unsaved remains, clean up the
             // directory without reopening a tab the user closed.
-            let manifest = if manifest.pending_publish.is_some() || manifest.unsettled.is_some() {
-                match DocumentDirectory::open(&self.store, &id) {
-                    Ok(mut document) => {
-                        kept_originals.extend(document.take_kept_originals());
+            let manifest = if !manifest.is_settled() {
+                let settled = {
+                    let id = id.clone();
+                    self.store.on_drive(&id.clone(), move |store| {
+                        let mut document = DocumentDirectory::open(store, &id).ok()?;
+                        let kept = document.take_kept_originals();
                         let state = document.state();
                         if !waits && !state.damaged && !state.dirty {
                             let _ = document.clean_up();
-                            continue;
+                            return Some((kept, None));
                         }
                         // A combined draft still awaits its pages. The on-disk manifest names the previous one.
                         let mut settled = document.snapshot().clone();
                         settled.drafts = document.draft_files().next().map(str::to_owned);
-                        settled
+                        Some((kept, Some(settled)))
+                    })
+                };
+                match settled {
+                    Some((kept, manifest)) => {
+                        kept_originals.extend(kept);
+                        match manifest {
+                            Some(manifest) => manifest,
+                            None => continue,
+                        }
                     }
-                    Err(_) => manifest,
+                    None => manifest,
                 }
             } else {
                 manifest
