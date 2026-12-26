@@ -1,0 +1,29 @@
+# Only on this topic branch: one part with a package that is already built.
+name: Setup records
+on:
+  push:
+    branches: [test/launcher-records]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  part:
+    name: Records
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: desktop/scripts/windows
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: offload-package-win-x64
+          path: ${{ runner.temp }}/offload-packages
+          run-id: 51876643842
+          github-token: ${{ github.token }}
+      - shell: pwsh
+        run: Get-FileHash -Algorithm SHA256 "$env:RUNNER_TEMP/offload-packages/*" | Format-List
+      - shell: pwsh
+        run: ./desktop/scripts/windows/setup-test.ps1 -Setup "$env:RUNNER_TEMP/offload-packages/EVB-Viewer-0.1.638-x64-setup.exe" -Version 0.1.638 -Part records
