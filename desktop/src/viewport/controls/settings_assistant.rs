@@ -345,7 +345,7 @@ fn tone_dot_color(tone: ProviderTone, theme: Theme, dark: bool) -> Hsla {
     let palette = crate::ui::contrast::palette(dark);
     match tone {
         ProviderTone::Ready => theme.success,
-        ProviderTone::Warning => rgba(palette.warning).into(),
+        ProviderTone::Warning => rgba(palette.warning_ink).into(),
         ProviderTone::Error => theme.error,
         ProviderTone::Checking | ProviderTone::Disabled => theme.muted,
     }
@@ -430,7 +430,7 @@ struct McpPresentation {
 fn mcp_presentation(enabled: bool, theme: Theme, dark: bool, cx: &App) -> McpPresentation {
     let strings = &cx.global::<Settings>().active.strings;
     let palette = crate::ui::contrast::palette(dark);
-    let warning_color: Hsla = rgba(palette.warning).into();
+    let warning_color: Hsla = rgba(palette.warning_ink).into();
     let assistant = cx.try_global::<Assistant>();
     let running = assistant.is_some_and(|a| a.external.is_some());
     let guide = assistant.map(|a| &a.guide);
@@ -2363,7 +2363,7 @@ fn render_model_row(
     .pressed(model.is_favorite)
     .bg(gpui::transparent_black())
     .icon_color(if model.is_favorite {
-        rgba(palette.warning).into()
+        rgba(palette.warning_ink).into()
     } else {
         theme.text
     })

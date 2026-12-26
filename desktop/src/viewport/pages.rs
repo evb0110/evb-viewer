@@ -10,8 +10,14 @@ use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
     history::pages::PageMap,
+    jobs::Stop,
     layout::{self, PageBox},
-    pilot_edit::{Margins, PageOp, Paged, extract_name},
+    output::pdf_copy::Written,
+    pilot_edit::{
+        Margins, PageOp, PageProgress, Paged,
+        combine_progress::{self, Progress, Ran},
+        extract_name,
+    },
     shell::{
         commands::{Action, Focus, Origin},
         menu_icons,
@@ -20,12 +26,13 @@ use crate::{
     },
     ui,
 };
+use futures::StreamExt as _;
 use gpui::{
     AnyElement, Bounds, Context, Modifiers, MouseButton, Pixels, Role, Window, div, point,
     prelude::*, px, size, svg,
 };
 use serde_json::json;
-use std::{collections::BTreeSet, path::Path, sync::Arc};
+use std::{collections::BTreeSet, sync::Arc};
 
 /// The page list's selection: one-based pages, the page a Shift range starts from and the page at its
 /// moving end. Its one writer
@@ -146,6 +153,12 @@ impl Selection {
 pub(super) struct Targets {
     pub pages: Vec<u32>,
     pub generation: u64,
+}
+
+/// The insertion that runs from this view.
+pub(super) struct Inserting {
+    stop: Stop,
+    at: Progress,
 }
 
 impl Viewer {
@@ -329,19 +342,33 @@ impl Viewer {
         let id = self.document.as_ref().map(|doc| doc.id);
         let mut event = json!({"event": "page-operation", "operation": name,
             "pages": op.pages().iter().map(|page| page + 1).collect::<Vec<_>>()});
-        if let PageOp::Insert { after, .. } = &op {
+        if let PageOp::Insert { after, sources } = &op {
             event["after"] = json!(after);
+            event["files"] = json!(sources.len());
         }
         self.record(event);
-        let started = shared.update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx));
-        let task = match started {
+        let started = match &op {
+            PageOp::Insert { sources, .. } => {
+                let files = sources.len();
+                self.start_insert(&shared, op, files, pages, generation, cx)
+                    .map(|(task, stop)| (task, Some(stop)))
+            }
+            _ => shared
+                .update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx))
+                .map(|task| (task, None)),
+        };
+        let (task, inserting) = match started {
             Ok(task) => task,
             Err(error) => {
                 self.page_op_failed(name, &error, cx);
                 return;
             }
         };
-        self.editor.feedback_key("pageOps.operationInProgress");
+        // An insertion says more in its own notice.
+        self.editor.feedback_key(match inserting {
+            Some(_) => "",
+            None => "pageOps.operationInProgress",
+        });
         cx.notify();
         let document = shared.clone();
         cx.spawn(async move |this, cx| {
@@ -354,6 +381,10 @@ impl Viewer {
                 receipt.committed(*change);
             }
             let _ = this.update(cx, |viewer, cx| {
+                // The document was free before this view heard of it, so the next insertion may run already.
+                if let Some(ended) = &inserting {
+                    viewer.inserting.take_if(|now| now.stop.same(ended));
+                }
                 if viewer.document.as_ref().map(|doc| doc.id) != id && result.is_err() {
                     return;
                 }
@@ -387,8 +418,91 @@ impl Viewer {
                 self.editor.feedback_key("");
                 self.record(json!({"event": "page-operation-unchanged", "operation": name}));
             }
+            Err(error) if error.code == "cancelled" => {
+                self.editor.feedback_key("pageOps.canceled");
+                self.record(json!({"event": "page-operation-cancelled", "operation": name}));
+            }
             Err(error) => self.page_op_failed(name, &error, cx),
         }
+    }
+
+    /// Starts an insertion of `files` files that the reader can follow and stop.
+    fn start_insert(
+        &mut self,
+        shared: &gpui::Entity<crate::workspace::document::SharedDocument>,
+        op: PageOp,
+        files: usize,
+        pages: Arc<[PageBox]>,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) -> Result<(gpui::Task<Result<Paged, Error>>, Stop), Error> {
+        let stop = Stop::default();
+        let (reporter, mut reports) =
+            combine_progress::reports::<()>(cx.background_executor().clone());
+        let told = move |at| {
+            if let PageProgress::Files(at) = at {
+                reporter.progress(at);
+            }
+        };
+        let task = shared.update(cx, |shared, cx| {
+            shared.run_pages_cancellable(op, pages, generation, stop.clone(), told, cx)
+        })?;
+        self.inserting = Some(Inserting {
+            stop: stop.clone(),
+            at: Progress::new(files),
+        });
+        let started = stop.clone();
+        cx.spawn(async move |this, cx| {
+            while let Some(Ran::Progress(at)) = reports.next().await {
+                let _ = this.update(cx, |viewer, cx| {
+                    if let Some(inserting) = viewer.inserting.as_mut()
+                        && inserting.stop.same(&stop)
+                    {
+                        inserting.at = at;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+        Ok((task, started))
+    }
+
+    /// Where the insertion that runs here is, with Cancel.
+    pub(super) fn insert_toast(
+        &self,
+        tab_id: &str,
+        viewer: &gpui::Entity<Viewer>,
+        cx: &gpui::App,
+    ) -> Option<ui::ToastItem> {
+        let Inserting { stop, at } = self.inserting.as_ref()?;
+        let strings = &cx.global::<Settings>().active.strings;
+        let title = strings.text("pageOps.operationInProgress").to_owned();
+        let mut item = ui::ToastItem::new(format!("insert-{tab_id}"), ui::ToastTone::Info, title)
+            .lifetime(ui::ToastLifetime::Persistent)
+            .dismissible(false);
+        item.spinning = true;
+        if stop.stopped() {
+            return Some(item.description(strings.text("pageOps.canceling").to_owned()));
+        }
+        item.progress_percent = at.fraction().map(|fraction| (fraction * 100.) as u8);
+        item = item.description(at.line(strings));
+        if at.is_finishing() {
+            return Some(item);
+        }
+        let (stop, viewer) = (stop.clone(), viewer.downgrade());
+        let cancel = strings.text("common.cancel").to_owned();
+        Some(item.action(ui::ToastAction::new(
+            "insert-cancel",
+            cancel,
+            move |_, cx| {
+                stop.stop();
+                let _ = viewer.update(cx, |viewer, cx| {
+                    viewer.record(json!({"event": "insert-cancel-requested"}));
+                    cx.notify();
+                });
+            },
+        )))
     }
 
     pub(super) fn page_op_failed(
@@ -419,12 +533,18 @@ impl Viewer {
                 .editor
                 .feedback_error("errors.annotation.finishPicture", error),
             "revision" => self.editor.feedback_error("errors.pageOps.changed", error),
+            _ if error.message.contains("Cannot omit shared PDF data") => {
+                self.editor.feedback_key("pageOps.extractShared")
+            }
             _ if error.message.contains("Cannot delete all pages") => self
                 .editor
                 .feedback_key_with_detail("errors.pageOps.deleteAll", detail),
             _ if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) => self
                 .editor
                 .feedback_error("errors.pageOps.uncertain", error),
+            _ if error.user_reason == Some(crate::engine::UserReason::PublicationUncertain) => self
+                .editor
+                .feedback_error("errors.save.publicationUncertain", error),
             // Every other refusal comes before the store took the new pages.
             _ => self.editor.feedback_unchanged(
                 match name {
@@ -536,28 +656,50 @@ impl Viewer {
         self.insert_pages_at(after, before, generation, None, cx);
     }
 
-    /// Inserts dropped files directly after the first `after` pages of the bytes of
-    /// `generation` (ED-31, SB-T9). Returns `true` when the files were accepted.
+    /// Inserts dropped files after the first `after` pages of the bytes of `generation`, in their
+    /// order (ED-31, SB-T9). Names the files that cannot go in, or says why none can now.
     pub(super) fn insert_files_at(
         &mut self,
         after: u32,
-        sources: Vec<std::path::PathBuf>,
+        files: Vec<std::path::PathBuf>,
         generation: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if self.editor.busy()
-            || sources.is_empty()
-            || !sources
-                .iter()
-                .all(|path| crate::pilot_edit::combine::combinable(path))
-        {
-            return false;
+    ) {
+        if let Some(key) = self.insert_refusal(cx) {
+            let text = cx.global::<Settings>().active.strings.text(key).to_owned();
+            self.record(json!({"event": "page-drop-refused", "reason": key}));
+            cx.emit(super::TabEvent::DropNotice(text));
+            return;
         }
-        self.after_note(window, cx, move |viewer, _, cx| {
-            viewer.run_page_op(PageOp::Insert { after, sources }, generation, cx);
-        });
-        true
+        let (sources, left_out): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .partition(|path| crate::pilot_edit::combine::combinable(path));
+        if !left_out.is_empty() {
+            let text = not_inserted(&left_out, &cx.global::<Settings>().active.strings);
+            self.record(json!({"event": "page-drop-left-out", "files": left_out.len()}));
+            cx.emit(super::TabEvent::DropNotice(text));
+        }
+        if !sources.is_empty() {
+            self.after_note(window, cx, move |viewer, _, cx| {
+                viewer.run_page_op(PageOp::Insert { after, sources }, generation, cx);
+            });
+        }
+    }
+
+    /// Why no pages can go into this document now, as a catalog key.
+    fn insert_refusal(&self, cx: &gpui::App) -> Option<&'static str> {
+        let (Some(shared), Some(_)) = (self.shared(), self.pdf_pages()) else {
+            return Some("errors.annotation.documentNotEditable");
+        };
+        if !self.accepts_input() {
+            return Some("errors.annotation.historyBusy");
+        }
+        match shared.read(cx).pages_blocked() {
+            Some("errors.pageOps.prepare") => Some("errors.pageOps.prepare"),
+            Some(_) => Some("errors.annotation.historyBusy"),
+            None => None,
+        }
     }
 
     pub(super) fn sync_whiteboard_flow(&self, cx: &gpui::App) {
@@ -790,9 +932,10 @@ impl Viewer {
 
     /// Extract to New PDF: the targets, with the unsaved edits, into a file the picker names. The
     /// document is not changed.
-    pub(super) fn extract_pages(
+    pub(super) fn extract_pages_with_options(
         &mut self,
         targets: Targets,
+        options: crate::output::ExtractOptions,
         agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
@@ -803,13 +946,11 @@ impl Viewer {
             self.page_op_failed("extract", &Error::new("busy", "errors.pageOps.prepare"), cx);
             return;
         };
+        if !self.targets_current(targets.generation, cx) {
+            return;
+        }
         let Targets { pages, generation } = targets;
-        let directory = source
-            .destination
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(Path::new("."))
-            .to_owned();
+        let directory = crate::output::folder(&source.destination);
         let name = extract_name(&source.destination, &pages);
         let destination = cx.prompt_for_new_path(&directory, Some(&name));
         self.controls.set_picker(true);
@@ -841,25 +982,18 @@ impl Viewer {
                 crate::store::drill::point("export:chosen").unwrap();
                 let started = copy.and_then(|copy| {
                     shared.update(cx, |shared, cx| {
-                        shared.extract(pages, generation, copy, source, cx)
+                        shared.extract(pages, generation, options, copy, source, cx)
                     })
                 });
                 let task = match started {
                     Ok(task) => task,
                     Err(error) => {
-                        viewer.finish_extract_pages(Err(error), agent, cx);
+                        viewer.finish_extract_pages(Err(error), cx);
                         return;
                     }
                 };
                 viewer.editor.feedback_key("pageOps.operationInProgress");
-                cx.spawn(async move |this, cx| {
-                    let written = task.await;
-                    let _ = this.update(cx, |viewer, cx| {
-                        viewer.finish_extract_pages(written, agent, cx);
-                        cx.notify();
-                    });
-                })
-                .detach();
+                viewer.follow_extraction(task, agent, cx);
                 cx.notify();
             });
         })
@@ -867,18 +1001,36 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn finish_extract_pages(
-        &mut self,
-        written: Result<std::path::PathBuf, Error>,
+    /// Waits for the worker, which goes on without this view.
+    pub(super) fn follow_extraction(
+        &self,
+        task: gpui::Task<Result<Written, Error>>,
         agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
+        cx.spawn(async move |this, cx| {
+            let written = task.await;
+            // The reader may have closed this tab. The agent hears what became of the file all the same.
+            if let Some(receipt) = agent {
+                receipt.extracted(&written);
+            }
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.finish_extract_pages(written, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn finish_extract_pages(
+        &mut self,
+        written: Result<Written, Error>,
+        cx: &mut Context<Self>,
+    ) {
         match written {
-            Ok(path) => {
-                self.extracted_pages_saved(path, cx);
-                if let Some(receipt) = agent {
-                    receipt.written();
-                }
+            Ok(written) => {
+                self.extracted_pages_saved(written.path.clone(), cx);
+                cx.emit(super::TabEvent::PagesExtracted(written));
             }
             Err(error) if error.code == "cancelled" => {
                 self.editor.feedback_key("");
@@ -889,9 +1041,124 @@ impl Viewer {
     }
 }
 
+/// Names the first dropped files that cannot be inserted.
+fn not_inserted(files: &[std::path::PathBuf], strings: &crate::shell::catalog::Strings) -> String {
+    const NAMED: usize = 5;
+    let mut names: Vec<String> = files
+        .iter()
+        .take(NAMED)
+        .map(|path| {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            format!("\u{2068}{}\u{2069}", name.to_string_lossy())
+        })
+        .collect();
+    if files.len() > NAMED {
+        names.push("…".into());
+    }
+    strings
+        .text("pageOps.notInserted")
+        .replace("{names}", &names.join(", "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Drops `names` on the page list with a real file drag. Returns what the window would open as
+    /// tabs, and the notices.
+    fn drop_on_list(
+        dir: &std::path::Path,
+        view: &gpui::Entity<Viewer>,
+        names: &[&str],
+        cx: &mut gpui::VisualTestContext,
+    ) -> (Vec<std::path::PathBuf>, Vec<String>) {
+        use std::{cell::RefCell, rc::Rc};
+        let notices = Rc::new(RefCell::new(Vec::new()));
+        let seen = notices.clone();
+        let watch = cx.update(|_, cx| {
+            cx.subscribe(view, move |_, event, _| {
+                if let super::super::TabEvent::DropNotice(text) = event {
+                    seen.borrow_mut().push(text.clone());
+                }
+            })
+        });
+        let position = view.read_with(cx, |viewer, _| {
+            let [x, y, width, height] =
+                viewer.rail.logged_bounds().expect("the page list is shown");
+            point(px(x + width / 2.), px(y + height / 2.))
+        });
+        let mut paths = gpui::ExternalPaths(Default::default());
+        paths.0.extend(names.iter().map(|name| dir.join(name)));
+        cx.simulate_event(gpui::FileDropEvent::Entered { position, paths });
+        cx.simulate_event(gpui::FileDropEvent::Submit { position });
+        drop(watch);
+        let opened = cx.update(|_, cx| crate::application::queued_for_test(cx));
+        let notices = notices.borrow().clone();
+        (opened, notices)
+    }
+
+    fn list_shown<'a>(
+        name: &str,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        std::path::PathBuf,
+        gpui::Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab(name, cx);
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.log = crate::workspace::session::Trace::open(&dir.join("viewer.jsonl"));
+            viewer.toggle_sidebar(window, cx);
+        });
+        for _ in 0..3 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        (dir, view, cx)
+    }
+
+    /// The number of files of each insertion that began.
+    fn inserted(dir: &std::path::Path) -> Vec<serde_json::Value> {
+        let log = dir.join("viewer.jsonl");
+        crate::viewport::tab::tests::logged(&log, "editing", "page-operation")
+            .into_iter()
+            .map(|line| line["files"].clone())
+            .collect()
+    }
+
+    #[gpui::test]
+    fn a_mixed_drop_on_the_page_list_inserts_the_pages_and_names_the_rest(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = list_shown("list-drop-mixed", cx);
+        let names = ["b.pdf", "notes.docx", "a.PNG", "table.xlsx"];
+        let (opened, notices) = drop_on_list(&dir, &view, &names, cx);
+        assert!(opened.is_empty(), "opened as tabs instead: {opened:?}");
+        assert_eq!(
+            notices,
+            [
+                "Not inserted, unsupported file type: \u{2068}notes.docx\u{2069}, \u{2068}table.xlsx\u{2069}"
+            ]
+        );
+        assert_eq!(inserted(&dir), [2]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_drop_the_page_list_cannot_take_says_so_and_opens_no_tab(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = list_shown("list-drop-refused", cx);
+        let (opened, notices) = drop_on_list(&dir, &view, &["notes.docx"], cx);
+        assert!(opened.is_empty(), "opened as tabs instead: {opened:?}");
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("notes.docx"), "{notices:?}");
+
+        view.update(cx, |viewer, _| viewer.editor.set_busy_for_test(true));
+        let (opened, notices) = drop_on_list(&dir, &view, &["b.pdf", "notes.docx"], cx);
+        assert!(opened.is_empty(), "opened as tabs instead: {opened:?}");
+        assert_eq!(notices, ["The document is busy. Try again in a moment."]);
+        assert!(inserted(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[gpui::test]
     fn only_a_close_that_ends_the_app_asks_about_pages_being_extracted(
@@ -910,7 +1177,14 @@ mod tests {
             shared.update(cx, |shared, cx| {
                 let generation = shared.generation;
                 shared
-                    .extract(vec![0], generation, copy, source, cx)
+                    .extract(
+                        vec![0],
+                        generation,
+                        crate::output::ExtractOptions::default(),
+                        copy,
+                        source,
+                        cx,
+                    )
                     .expect("the extraction starts")
             })
         });
@@ -1084,7 +1358,7 @@ mod tests {
                 Some(crate::store::Store::open(&dir.join("store")).unwrap());
             view.update(cx, |viewer, cx| {
                 let targets = viewer.page_targets();
-                viewer.extract_pages(targets, None, cx);
+                viewer.extract_pages_with_options(targets, Default::default(), None, cx);
             })
         });
         let folder = path.clone();
@@ -1152,8 +1426,11 @@ mod tests {
         use crate::ui::ToastTone;
         crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
             viewer.editor.feedback_key("pageOps.operationInProgress");
-            let saved = std::env::temp_dir().join("extracted-p2.pdf");
-            viewer.finish_extract_pages(Ok(saved), None, cx);
+            let saved = Written {
+                path: std::env::temp_dir().join("extracted-p2.pdf"),
+                content: String::new(),
+            };
+            viewer.finish_extract_pages(Ok(saved), cx);
             let toasts = viewer.collect_toasts("tab-1", &cx.entity(), cx);
             assert!(
                 !toasts.iter().any(|t| t.tone == ToastTone::Error),
@@ -1180,6 +1457,118 @@ mod tests {
                 "success toast must offer Show in folder"
             );
         });
+    }
+
+    #[gpui::test]
+    fn a_running_insertion_counts_and_cancels(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("insert-cancel", cx);
+        let toast = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |viewer, cx| {
+                let mut toasts = viewer.collect_toasts("t", &view, cx);
+                assert_eq!(toasts.len(), 1, "one notice at a time");
+                toasts.remove(0)
+            })
+        };
+        let words = |item: &ui::ToastItem| item.description.clone().unwrap_or_default();
+        let stop = Stop::default();
+        view.update(cx, |viewer, _| {
+            viewer.inserting = Some(Inserting {
+                stop: stop.clone(),
+                at: Progress::new(3),
+            });
+        });
+        assert_eq!(words(&toast(cx)), "Reading pages…");
+        let engine = crate::engine::Progress {
+            completed: 1,
+            total: 3,
+            phase: Some("pages".into()),
+            page: Some(4),
+            input: Some(1),
+            pages: Some(8),
+        };
+        let mut counter = combine_progress::Counter::new(3);
+        let at = counter.engine(&engine, std::time::Instant::now());
+        view.update(cx, |viewer, _| viewer.inserting.as_mut().unwrap().at = at);
+        let shown = toast(cx);
+        assert_eq!(words(&shown), "Page 4 of 8 · File 2 of 3");
+        assert_eq!(shown.progress_percent, Some(50));
+        assert!(!shown.dismissible);
+        assert_eq!(shown.actions.len(), 1);
+
+        // Once the document takes the pages, Cancel would promise too much.
+        let finishing = Progress::finishing(3);
+        view.update(cx, |viewer, _| {
+            viewer.inserting.as_mut().unwrap().at = finishing
+        });
+        assert!(toast(cx).actions.is_empty());
+
+        cx.update(|window, cx| (shown.actions[0].on_click)(window, cx));
+        assert!(stop.stopped());
+        let stopping = toast(cx);
+        assert_eq!(words(&stopping), "Canceling…");
+        assert!(stopping.actions.is_empty());
+
+        view.update(cx, |viewer, cx| {
+            viewer.inserting = None;
+            viewer.finish_page_op("insert", Err(Error::new("cancelled", "Cancelled")), cx);
+        });
+        let ended = toast(cx);
+        assert_eq!(ended.tone, ui::ToastTone::Info);
+        assert_eq!(
+            ended.title.as_ref(),
+            "Page operation canceled. The document is unchanged."
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The document takes the next operation before the view hears that the last one ended.
+    #[gpui::test]
+    fn a_late_end_of_a_cancelled_insertion_leaves_the_next_one_its_notice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("insert-late-end", cx);
+        let first = view.update(cx, |viewer, cx| {
+            let op = PageOp::Insert {
+                after: 0,
+                sources: vec![dir.join("first.pdf")],
+            };
+            viewer.run_page_op(op, viewer.shown_generation(), cx);
+            viewer.inserting.as_ref().expect("it runs").stop.clone()
+        });
+        first.stop();
+        let shared = view.read_with(cx, |viewer, _| viewer.shared().unwrap().clone());
+        let second = Stop::default();
+        // The next insertion begins as soon as the document is free, and still runs at the end of the test.
+        let next = cx.update(|_, cx| {
+            let (view, first, second) = (view.clone(), first.clone(), second.clone());
+            cx.observe(&shared, move |shared, cx| {
+                if shared.read(cx).paging {
+                    return;
+                }
+                view.update(cx, |viewer, _| {
+                    let running = viewer.inserting.replace(Inserting {
+                        stop: second.clone(),
+                        at: Progress::new(1),
+                    });
+                    assert!(
+                        running.is_some_and(|running| running.stop.same(&first)),
+                        "the view had already heard of the end"
+                    );
+                });
+            })
+        });
+        cx.run_until_parked();
+        drop(next);
+        view.read_with(cx, |viewer, _| {
+            let notice = viewer.editor.feedback_state().map(|notice| notice.key());
+            assert_eq!(notice, Some("pageOps.canceled"), "the first one ended");
+            let running = viewer.inserting.as_ref();
+            assert!(
+                running.is_some_and(|running| running.stop.same(&second)),
+                "the end of the first insertion took the notice of the second"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

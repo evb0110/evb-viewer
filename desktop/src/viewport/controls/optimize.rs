@@ -1611,11 +1611,7 @@ impl Viewer {
         }
         dialog.is_saving = true;
         dialog.save_error = None;
-        let directory = source
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
+        let directory = crate::output::folder(&source);
         let name = optimize::copy_name(&source);
         let response = cx.prompt_for_new_path(&directory, Some(&name));
         self.controls.set_picker(true);
@@ -3658,7 +3654,7 @@ fn render_alert(
 
     let accent: Hsla = match tone {
         AlertTone::Info => theme.info,
-        AlertTone::Warning => rgba(palette.warning).into(),
+        AlertTone::Warning => rgba(palette.warning_ink).into(),
         AlertTone::Success => theme.success,
     };
     let voice = match tone {

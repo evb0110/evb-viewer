@@ -21,7 +21,10 @@ use evb_ocr_policy::{
 use evb_pdf_page_ops::ocr_job::{validate_layer_json, PreparedOcrPageRaster};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, RwLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, RwLock,
+    },
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -41,6 +44,7 @@ struct RecognizerKey {
 /// lazily-loaded early-print dictionaries. Raw `.traineddata` buffers are never
 /// retained after parsing.
 pub(crate) struct ModelStore {
+    cancel_flag: Option<Arc<AtomicBool>>,
     available_inputs: HashMap<String, usize>,
     models: RwLock<HashMap<String, Option<Model>>>,
     recognizers: RwLock<HashMap<RecognizerKey, Arc<Recognizer>>>,
@@ -50,8 +54,12 @@ pub(crate) struct ModelStore {
 }
 
 impl ModelStore {
-    pub(crate) fn new(available_inputs: HashMap<String, usize>) -> Self {
+    pub(crate) fn new(
+        available_inputs: HashMap<String, usize>,
+        cancel_flag: Option<Arc<AtomicBool>>,
+    ) -> Self {
         Self {
+            cancel_flag,
             available_inputs,
             models: RwLock::new(HashMap::new()),
             recognizers: RwLock::new(HashMap::new()),
@@ -156,7 +164,7 @@ impl ModelStore {
         for code in ordered_models {
             loaded.push(self.model_clone(code)?);
         }
-        let recognizer = Arc::new(Recognizer::new(
+        let recognizer = Recognizer::new(
             loaded,
             RecognizerOptions {
                 dpi: dpi_i32,
@@ -164,12 +172,18 @@ impl ModelStore {
                 quality: ocr_quality,
                 characters,
             },
-        )?);
+        )?;
+        let recognizer = Arc::new(recognizer.stopped_by(self.cancel_flag.clone()));
         let mut cache = self.recognizers.write().expect("recognizer lock poisoned");
         if cache.len() >= MAX_CACHED_RECOGNIZERS {
             cache.clear();
         }
         Ok(cache.entry(key).or_insert(recognizer).clone())
+    }
+
+    fn is_cancelled(&self) -> bool {
+        let flag = self.cancel_flag.as_ref();
+        flag.is_some_and(|flag| flag.load(Ordering::Relaxed))
     }
 
     fn model_lexicon(&self, code: &str) -> Option<Arc<HashSet<String>>> {
@@ -607,6 +621,9 @@ fn finalize_page_checkpoint(
                         active_raster.width as f64,
                         active_raster.height as f64,
                     );
+                } else if models.is_cancelled() {
+                    // A page without its columns must not be saved as done.
+                    return Err("the job was cancelled".into());
                 }
             }
         }
@@ -654,6 +671,7 @@ fn finalize_page_checkpoint(
         });
         return Ok(PageCpuOutcome::Done(Box::new(OcrCheckpoint {
             version: CHECKPOINT_VERSION,
+            recognizer: evb_ocr::REVISION,
             page_number,
             layer: None,
             text: String::new(),
@@ -675,6 +693,7 @@ fn finalize_page_checkpoint(
 
     Ok(PageCpuOutcome::Done(Box::new(OcrCheckpoint {
         version: CHECKPOINT_VERSION,
+        recognizer: evb_ocr::REVISION,
         page_number,
         layer: Some(final_layer),
         text,

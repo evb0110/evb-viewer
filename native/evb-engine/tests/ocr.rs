@@ -449,6 +449,7 @@ fn ocr_checkpoint_resume_writer_and_supersession_roundtrip() {
 
     let checkpoint = OcrCheckpoint {
         version: 1,
+        recognizer: evb_ocr::REVISION,
         page_number: 1,
         layer: Some(sample_layer("CheckpointTextWitness")),
         text: "CheckpointTextWitness".into(),
@@ -527,12 +528,59 @@ fn ocr_checkpoint_resume_writer_and_supersession_roundtrip() {
 }
 
 #[test]
+fn ocr_checkpoint_of_another_reader_is_not_reused() {
+    let run_with = |edit: fn(&mut serde_json::Value)| {
+        let scan = read_fixture("tests/fixtures/electron/scans/reckendorf-1895-scan-1-page.pdf");
+        let host = MemoryHost::new(vec![scan], 1);
+        let checkpoint = OcrCheckpoint {
+            version: 1,
+            recognizer: evb_ocr::REVISION,
+            page_number: 1,
+            layer: Some(sample_layer("SavedText")),
+            text: "SavedText".into(),
+            words: vec![],
+            mean_confidence: None,
+            diagnostics: vec![],
+        };
+        let mut saved = serde_json::to_value(&checkpoint).unwrap();
+        edit(&mut saved);
+        host.set_scratch("page-1.json", serde_json::to_vec(&saved).unwrap());
+        let options = OcrOptions {
+            pages: OcrPageSelection::All {
+                page_count: Some(1),
+                languages: vec!["eng".into()],
+            },
+            models: vec![],
+            render_dpi: Some(150),
+            quality_profile: None,
+            preprocessing_mode: None,
+            page_segmentation_mode: None,
+            supersession_policy: None,
+            replace_all_acknowledged: None,
+            select_only: None,
+        };
+        run(&host, &options).unwrap().outcome
+    };
+    assert_eq!(run_with(|_| {}), OcrOutcome::Written);
+    // Without models the page can only come from the saved result.
+    let older = |saved: &mut serde_json::Value| {
+        saved["recognizer"] = (evb_ocr::REVISION - 1).into();
+    };
+    assert_eq!(run_with(older), OcrOutcome::Failed);
+    let first = |saved: &mut serde_json::Value| {
+        saved.as_object_mut().unwrap().remove("recognizer");
+    };
+    assert_eq!(run_with(first), OcrOutcome::Failed);
+}
+
+#[test]
 fn ocr_empty_replacement_guard_and_page_failure_isolation() {
     // Empty recognition checkpoint yields NoTextRecognized with no output written.
     let scan_1 = read_fixture("tests/fixtures/electron/scans/reckendorf-1895-scan-1-page.pdf");
     let empty_host = MemoryHost::new(vec![scan_1], 1);
     let empty_cp = OcrCheckpoint {
         version: 1,
+        recognizer: evb_ocr::REVISION,
         page_number: 1,
         layer: None,
         text: String::new(),
@@ -573,6 +621,7 @@ fn ocr_empty_replacement_guard_and_page_failure_isolation() {
     let iso_host = MemoryHost::new(vec![scan_2], 1);
     let p1_cp = OcrCheckpoint {
         version: 1,
+        recognizer: evb_ocr::REVISION,
         page_number: 1,
         layer: Some(sample_layer("IsolatedPageOne")),
         text: "IsolatedPageOne".into(),

@@ -36,7 +36,7 @@ const { values } = parseArgs({
 });
 if (!values.bin || !values.out) {
     throw new Error(
-        'usage: package.mjs --bin DIR --out NEW_DIR [--identity next|rehearsal|nightly|stable|store --version V] [--unsigned [--drill]] [--check-only [--viewer-only] [--allow-debug]]',
+        'usage: package.mjs --bin DIR --out NEW_DIR [--identity next|rehearsal|nightly|native-nightly|stable|store --version V] [--unsigned [--drill]] [--check-only [--viewer-only] [--allow-debug]]',
     );
 }
 const checkOnly = values['check-only'];
@@ -60,7 +60,7 @@ const activePlan = viewerOnly
 const { appId, productName, packageName, version, executable, prefix, identity } = plan;
 const preview = identity === 'next';
 const store = identity === 'store';
-const stable = identity === 'stable';
+const stable = plan.expected.distribution === 'stable';
 const mac = process.platform === 'darwin';
 const windows = process.platform === 'win32';
 const shipping = parseYaml(readFileSync(path.join(root, 'electron-builder.yml'), 'utf8'));
