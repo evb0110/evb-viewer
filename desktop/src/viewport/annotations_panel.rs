@@ -13,6 +13,7 @@ use super::{
     },
     tab::TabEvent,
 };
+use crate::shell::status::{Message as _, Voice};
 use crate::ui::swatch;
 use crate::{
     shell::{
@@ -111,17 +112,14 @@ fn format_stepper_value(
     value: f64,
     mixed: bool,
     mixed_label: &str,
-    decimal_sep: &str,
+    strings: &crate::shell::catalog::Strings,
 ) -> String {
     if mixed {
         mixed_label.to_owned()
     } else if stepper.percent {
-        format!(
-            "{}%",
-            ui::format_localized_number((value * 100.).round(), 0, decimal_sep)
-        )
+        strings.format_percent((value * 100.).round() as i64)
     } else {
-        ui::format_localized_number(value, 1, decimal_sep)
+        ui::format_localized_number(value, 1, strings.decimal_separator())
     }
 }
 
@@ -200,11 +198,7 @@ impl Viewer {
             .unwrap_or_default();
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let palette = if active.dark {
-            &tokens::DARK
-        } else {
-            &tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let scale = active.scale();
         let labels = active.strings.clone();
 
@@ -252,7 +246,7 @@ impl Viewer {
         sidebar_width: f32,
         scale: f32,
         theme: Theme,
-        palette: &'static tokens::Palette,
+        palette: tokens::Palette,
         labels: &crate::shell::catalog::Strings,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -290,7 +284,7 @@ impl Viewer {
                     .height(button_height)
                     .icon_size(icon_size)
                     .radius(button_radius)
-                    .selected(is_active)
+                    .pressed(is_active)
                     .disabled(disabled)
                     .on_click(move |_, window, cx| {
                         entity.update(cx, |viewer, cx| {
@@ -455,7 +449,7 @@ impl Viewer {
         disabled: bool,
         scale: f32,
         theme: Theme,
-        palette: &'static tokens::Palette,
+        palette: tokens::Palette,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
     ) -> AnyElement {
         let box_size = px(tokens::ICON_SIZE_XS * scale);
@@ -515,7 +509,7 @@ impl Viewer {
                             svg()
                                 .path("ph:check")
                                 .size(check_size)
-                                .text_color(theme.page),
+                                .text_color(crate::ui::contrast::on_fill(theme.page)),
                         )
                     }),
             )
@@ -577,7 +571,7 @@ impl Viewer {
         sidebar_width: f32,
         scale: f32,
         theme: Theme,
-        palette: &'static tokens::Palette,
+        palette: tokens::Palette,
         labels: &crate::shell::catalog::Strings,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -626,7 +620,7 @@ impl Viewer {
             };
             div()
                 .id("annotation-inspector-idle")
-                .role(Role::Status)
+                .message(Voice::Quiet, labels.text(idle_key).to_owned())
                 .flex()
                 .items_start()
                 .gap_2()
@@ -699,7 +693,7 @@ impl Viewer {
         sidebar_width: f32,
         scale: f32,
         theme: Theme,
-        palette: &'static tokens::Palette,
+        palette: tokens::Palette,
         labels: &crate::shell::catalog::Strings,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -765,7 +759,7 @@ impl Viewer {
                     .focusable()
                     .tab_stop(true)
                     .aria_label(swatch_label.clone())
-                    .aria_selected(picked)
+                    .aria_toggled(gpui::Toggled::from(picked))
                     .app_tooltip(swatch_label, "")
                     .rounded(px(swatch_radius))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
@@ -781,8 +775,7 @@ impl Viewer {
             let custom_active = current
                 .as_deref()
                 .filter(|c| !SWATCHES.iter().any(|s| s.eq_ignore_ascii_case(c)));
-            let custom_rgb =
-                custom_active.and_then(|c| u32::from_str_radix(c.strip_prefix('#')?, 16).ok());
+            let custom_rgb = custom_active.and_then(crate::shell::settings::parse_hex_rrggbb);
             let initial_custom = current.clone().unwrap_or_default();
             let custom_label = {
                 let custom = labels.text("annotationProperties.customColor");
@@ -814,7 +807,7 @@ impl Viewer {
                 .role(Role::Button)
                 .keyboard_swatch(theme)
                 .aria_label(custom_label.clone())
-                .aria_selected(custom_rgb.is_some())
+                .aria_toggled(gpui::Toggled::from(custom_rgb.is_some()))
                 .app_tooltip(custom_label, "")
                 .rounded(px(swatch_radius))
                 .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
@@ -880,8 +873,7 @@ impl Viewer {
                     let v = f64::from(slider.read(cx).value(cx));
                     if stepper.percent { v / 100. } else { v }
                 };
-                let shown =
-                    format_stepper_value(stepper, live_value, false, &mixed_label, decimal_sep);
+                let shown = format_stepper_value(stepper, live_value, false, &mixed_label, labels);
                 let less_id = stepper.less.0;
                 let more_id = stepper.more.0;
                 let less_entity = entity.clone();
@@ -1080,7 +1072,7 @@ impl Viewer {
                 selected.unwrap_or("").to_owned()
             };
             let initial_fill = selected.unwrap_or("").to_owned();
-            let rgb = selected.and_then(|c| u32::from_str_radix(c.strip_prefix('#')?, 16).ok());
+            let rgb = selected.and_then(crate::shell::settings::parse_hex_rrggbb);
             let bg_muted: Hsla = rgba(palette.bg_muted).into();
             let bg_accented: Hsla = rgba(palette.bg_accented).into();
             let fill_well = div()
@@ -1161,7 +1153,7 @@ impl Viewer {
                 .role(Role::Button)
                 .keyboard_control(theme)
                 .aria_label(no_fill_label.clone())
-                .aria_selected(none)
+                .aria_toggled(gpui::Toggled::from(none))
                 .h(step_size)
                 .px(px(tokens::SPACE_3XL * scale))
                 .rounded(step_radius)
@@ -1575,6 +1567,104 @@ mod tests {
                 );
             }
         }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// The upper one of two panes in a window of normal height.
+    struct ShortPane(gpui::Entity<crate::viewport::Viewer>);
+
+    impl gpui::Render for ShortPane {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            let pane = size(px(455.0), px(150.0));
+            self.0.update(cx, |viewer, _| viewer.set_pane(pane));
+            gpui::div()
+                .flex()
+                .w(pane.width)
+                .h(pane.height)
+                .child(self.0.clone())
+        }
+    }
+
+    /// A 1366x768 screen at 300 %.
+    #[gpui::test]
+    fn a_short_window_scrolls_each_sidebar_panel_to_its_end(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let (dir, view, cx) = editable_tab("sidebar-short-window", cx);
+        cx.simulate_resize(size(px(455.0), px(230.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| viewer.toggle_sidebar(window, cx));
+        });
+        for panel in [
+            Panel::Annotations,
+            Panel::Bookmarks,
+            Panel::Search,
+            Panel::Pages,
+        ] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.show_sidebar_panel(panel, window, cx)
+                });
+            });
+            cx.run_until_parked();
+            let area = cx.debug_bounds("sidebar-scroll").unwrap();
+            let whole = cx.debug_bounds("sidebar-panel").unwrap();
+            assert!(whole.bottom() > area.bottom(), "{panel:?}: {whole:?}");
+            cx.simulate_event(gpui::ScrollEvent {
+                position: area.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-1000.0))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            let whole = cx.debug_bounds("sidebar-panel").unwrap();
+            assert!(
+                whole.bottom() <= area.bottom() + px(1.0),
+                "{panel:?} must scroll to its end: {whole:?} in {area:?}"
+            );
+        }
+        let footer = cx.debug_bounds("sidebar-number-pages").unwrap();
+        let area = cx.debug_bounds("sidebar-scroll").unwrap();
+        assert!(footer.bottom() <= area.bottom() + px(1.0), "{footer:?}");
+
+        // The open Number Pages form is whole, and scrolls with the panel.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let labels = crate::history::metadata::normalize(&[], viewer.pages().len() as u32);
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.import_metadata(crate::history::metadata::Metadata {
+                    labels: Some(labels),
+                    ..Default::default()
+                });
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar_numbering(cx);
+            })
+        });
+        cx.run_until_parked();
+        let fields = cx.debug_bounds("sidebar-number-pages-body").unwrap();
+        let form = cx.debug_bounds("sidebar-number-pages-form").unwrap();
+        assert!(
+            form.size.height > px(200.0) && form.bottom() <= fields.bottom() + px(1.0),
+            "{form:?} in {fields:?}"
+        );
+
+        // A short pane counts, not the height of the window around it.
+        cx.simulate_resize(size(px(455.0), px(480.0)));
+        cx.update(|window, cx| {
+            let viewer = view.clone();
+            window.replace_root(cx, |_, _| ShortPane(viewer));
+        });
+        cx.run_until_parked();
+        let fields = cx.debug_bounds("sidebar-number-pages-body").unwrap();
+        let form = cx.debug_bounds("sidebar-number-pages-form").unwrap();
+        assert!(
+            form.bottom() <= fields.bottom() + px(1.0),
+            "{form:?} in {fields:?}"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -2719,7 +2809,11 @@ mod tests {
         press(gpui::point(px(40.), px(700.)), cx);
         assert_eq!(field("strokeWidth", cx), 6.5);
         type_color("#22c55e", cx);
-        press(gpui::point(px(40.), px(700.)), cx);
+        // Beside the open picker: a press on the picker itself chooses nothing yet.
+        let picker = cx.debug_bounds("style-color-popover-content").unwrap();
+        let beside = gpui::point(px(8.), px(700.));
+        assert!(!picker.contains(&beside));
+        press(beside, cx);
         assert_eq!(field("strokeColor", cx), "#22c55e");
         cx.read(|cx| assert!(view.read(cx).editor.style_entry.is_none()));
 

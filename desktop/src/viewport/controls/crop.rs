@@ -5,6 +5,7 @@ mod selection;
 
 use self::selection::{Geometry, NormalizedRect, Stage};
 use super::{Dialog, Panel, Targets, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::{self, Field},
     layout::PageBox,
@@ -581,7 +582,7 @@ impl Viewer {
             return;
         };
         self.dismiss(window, cx);
-        self.crop_pages(pages, Some(margins), generation, cx);
+        self.crop_pages(pages, Some(margins), generation, None, cx);
     }
 
     fn crop_remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -599,7 +600,7 @@ impl Viewer {
             return;
         }
         self.dismiss(window, cx);
-        self.crop_pages(pages, None, generation, cx);
+        self.crop_pages(pages, None, generation, None, cx);
     }
 
     /// Enter, Space or a programmatic activation on stop `index`.
@@ -836,11 +837,7 @@ impl Viewer {
             return self.crop_selection(dialog, crop, theme, cx);
         }
         let scale = active.scale();
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let strings = active.strings.clone();
         let pad = |value: f32| px(value * scale);
         let view = cx.entity();
@@ -1111,8 +1108,7 @@ impl Viewer {
                 div()
                     .id("crop-range-error")
                     .debug_selector(|| "crop-range-error".into())
-                    .role(Role::Alert)
-                    .aria_label(SharedString::from(msg.clone()))
+                    .message(Voice::Alert, msg.clone())
                     .flex_none()
                     .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
                     .line_height(relative(tokens::LINE_HEIGHT_XS))
@@ -1141,8 +1137,7 @@ impl Viewer {
                 div()
                     .id("crop-margins-error")
                     .debug_selector(|| "crop-margins-error".into())
-                    .role(Role::Alert)
-                    .aria_label(SharedString::from(msg.clone()))
+                    .message(Voice::Alert, msg.clone())
                     .flex_none()
                     .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
                     .line_height(relative(tokens::LINE_HEIGHT_XS))

@@ -1,7 +1,7 @@
 use anyhow::{Context as _, anyhow};
 use x11rb::connection::RequestConnection;
 
-use crate::linux::X11ClientStatePtr;
+use crate::linux::{X11ClientStatePtr, graphics_fallback};
 use gpui::{
     AnyWindowHandle, Bounds, Decorations, DevicePixels, ForegroundExecutor, GpuSpecs, Modifiers,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
@@ -10,7 +10,7 @@ use gpui::{
     WindowDecorations, WindowKind, WindowParams, WindowVisibility, point,
     popup::PopupNotSupportedError, px,
 };
-use gpui_renderer_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig};
+use gpui_renderer_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig, wgpu};
 
 use gpui_util::{ResultExt, collections::FxHashSet, maybe};
 use raw_window_handle as rwh;
@@ -20,6 +20,7 @@ use x11rb::{
     errors::ConnectionError,
     properties::{WmHints, WmSizeHints, WmSizeHintsSpecification},
     protocol::{
+        randr::ConnectionExt as _,
         sync,
         xinput::{self, ConnectionExt as _},
         xproto::{self, ClientMessageEvent, ConnectionExt, TranslateCoordinatesReply},
@@ -86,6 +87,8 @@ x11rb::atom_manager! {
         _GTK_FRAME_EXTENTS,
         _GTK_EDGE_CONSTRAINTS,
         _NET_CLIENT_LIST_STACKING,
+        _NET_WORKAREA,
+        _NET_FRAME_EXTENTS,
     }
 }
 
@@ -229,11 +232,26 @@ fn find_visuals(xcb: &XCBConnection, screen_index: usize) -> VisualSet {
     set
 }
 
-/// The visual for a new window: a transparent (32-bit ARGB) one only while a compositing
-/// manager runs. Without one the X server never blends the alpha channel, and some drivers
-/// present nothing into an ARGB window then (Mesa's lavapipe before 24.0 leaves it black).
-fn pick_visual(set: &VisualSet, compositing: bool) -> Visual {
-    let preferred = if compositing {
+/// Whether a new window can let what is behind it show through. It takes a compositing manager,
+/// and an adapter that draws into an ARGB window: Mesa's software renderer presents nothing there
+/// before 24.0, so with a compositor the window is invisible, and without one it is black.
+fn can_be_transparent(compositing: bool, adapter: Option<&wgpu::AdapterInfo>) -> bool {
+    compositing
+        && adapter.is_none_or(|adapter| {
+            adapter.device_type != wgpu::DeviceType::Cpu
+                || mesa_major(&adapter.driver_info).is_some_and(|major| major >= 24)
+        })
+}
+
+/// 23 for "Mesa 23.2.1-1ubuntu3 (LLVM 15.0.7)", as Vulkan and OpenGL name the driver.
+fn mesa_major(driver_info: &str) -> Option<u32> {
+    let version = driver_info.split_once("Mesa ")?.1;
+    version.split('.').next()?.parse().ok()
+}
+
+/// The visual for a new window: a 32-bit ARGB one only for a window that can be transparent.
+fn pick_visual(set: &VisualSet, transparent: bool) -> Visual {
+    let preferred = if transparent {
         set.transparent.or(set.opaque)
     } else {
         set.opaque.or(set.transparent)
@@ -286,9 +304,14 @@ pub struct X11WindowState {
     pub(crate) last_sync_counter: Option<sync::Int64>,
     bounds: Bounds<Pixels>,
     scale_factor: f32,
+    /// The smallest size the app asked for, in device pixels. `size_hints` holds what the
+    /// monitor leaves of it.
+    min_size: Option<(i32, i32)>,
+    size_hints: WmSizeHints,
     /// Taken when the window is dropped. Its GPU objects use the X connection, so they mustn't
     /// outlive the window, which a display mode switch relies on.
     renderer: Option<WgpuRenderer>,
+    gpu_context: gpui_renderer_wgpu::GpuContext,
     display: Rc<dyn PlatformDisplay>,
     input_handler: Option<PlatformInputHandler>,
     appearance: WindowAppearance,
@@ -513,35 +536,11 @@ impl X11WindowState {
         let visual_set = find_visuals(xcb, x_screen_index);
 
         let compositing = compositing_manager_running(xcb, x_screen_index);
-        let visual = pick_visual(&visual_set, compositing);
-        log::info!("Using {:?}", visual);
-
-        let colormap = if visual.colormap != 0 {
-            visual.colormap
-        } else {
-            let id = xcb.generate_id()?;
-            log::info!("Creating colormap {}", id);
-            check_reply(
-                || format!("X11 CreateColormap failed. id: {}", id),
-                xcb.create_colormap(xproto::ColormapAlloc::NONE, id, visual_set.root, visual.id),
-            )?;
-            id
+        let can_be_transparent = || {
+            let gpu = gpu_context.borrow();
+            let adapter = gpu.as_ref().map(|gpu| gpu.adapter.get_info());
+            can_be_transparent(compositing, adapter.as_ref())
         };
-
-        let win_aux = xproto::CreateWindowAux::new()
-            // https://stackoverflow.com/questions/43218127/x11-xlib-xcb-creating-a-window-requires-border-pixel-if-specifying-colormap-wh
-            .border_pixel(visual_set.black_pixel)
-            .colormap(colormap)
-            .override_redirect((params.kind == WindowKind::PopUp) as u32)
-            .event_mask(
-                xproto::EventMask::EXPOSURE
-                    | xproto::EventMask::STRUCTURE_NOTIFY
-                    | xproto::EventMask::FOCUS_CHANGE
-                    | xproto::EventMask::KEY_PRESS
-                    | xproto::EventMask::KEY_RELEASE
-                    | xproto::EventMask::PROPERTY_CHANGE
-                    | xproto::EventMask::VISIBILITY_CHANGE,
-            );
 
         let mut bounds = params.bounds.to_device_pixels(scale_factor);
         if bounds.size.width.0 == 0 || bounds.size.height.0 == 0 {
@@ -554,33 +553,117 @@ impl X11WindowState {
             bounds.size.height = 600.into();
         }
 
-        check_reply(
-            || {
-                format!(
-                    "X11 CreateWindow failed. depth: {}, x_window: {}, visual_set.root: {}, bounds.origin.x.0: {}, bounds.origin.y.0: {}, bounds.size.width.0: {}, bounds.size.height.0: {}",
+        let destroy = || {
+            check_reply(
+                || "X11 DestroyWindow failed while setting up a window.",
+                xcb.destroy_window(x_window),
+            )
+        };
+        let open = |visual: Visual| -> anyhow::Result<WgpuRenderer> {
+            log::info!("Using {:?}", visual);
+
+            let colormap = if visual.colormap != 0 {
+                visual.colormap
+            } else {
+                let id = xcb.generate_id()?;
+                log::info!("Creating colormap {}", id);
+                check_reply(
+                    || format!("X11 CreateColormap failed. id: {}", id),
+                    xcb.create_colormap(
+                        xproto::ColormapAlloc::NONE,
+                        id,
+                        visual_set.root,
+                        visual.id,
+                    ),
+                )?;
+                id
+            };
+
+            let win_aux = xproto::CreateWindowAux::new()
+                // https://stackoverflow.com/questions/43218127/x11-xlib-xcb-creating-a-window-requires-border-pixel-if-specifying-colormap-wh
+                .border_pixel(visual_set.black_pixel)
+                .colormap(colormap)
+                .override_redirect((params.kind == WindowKind::PopUp) as u32)
+                .event_mask(
+                    xproto::EventMask::EXPOSURE
+                        | xproto::EventMask::STRUCTURE_NOTIFY
+                        | xproto::EventMask::FOCUS_CHANGE
+                        | xproto::EventMask::KEY_PRESS
+                        | xproto::EventMask::KEY_RELEASE
+                        | xproto::EventMask::PROPERTY_CHANGE
+                        | xproto::EventMask::VISIBILITY_CHANGE,
+                );
+
+            check_reply(
+                || {
+                    format!(
+                        "X11 CreateWindow failed. depth: {}, x_window: {}, visual_set.root: {}, bounds.origin.x.0: {}, bounds.origin.y.0: {}, bounds.size.width.0: {}, bounds.size.height.0: {}",
+                        visual.depth,
+                        x_window,
+                        visual_set.root,
+                        bounds.origin.x.0,
+                        bounds.origin.y.0,
+                        bounds.size.width.0,
+                        bounds.size.height.0
+                    )
+                },
+                xcb.create_window(
                     visual.depth,
                     x_window,
                     visual_set.root,
-                    bounds.origin.x.0,
-                    bounds.origin.y.0,
-                    bounds.size.width.0,
-                    bounds.size.height.0
-                )
-            },
-            xcb.create_window(
-                visual.depth,
-                x_window,
-                visual_set.root,
-                bounds.origin.x.0 as i16,
-                bounds.origin.y.0 as i16,
-                bounds.size.width.0 as u16,
-                bounds.size.height.0 as u16,
-                0,
-                xproto::WindowClass::INPUT_OUTPUT,
-                visual.id,
-                &win_aux,
-            ),
-        )?;
+                    bounds.origin.x.0 as i16,
+                    bounds.origin.y.0 as i16,
+                    bounds.size.width.0 as u16,
+                    bounds.size.height.0 as u16,
+                    0,
+                    xproto::WindowClass::INPUT_OUTPUT,
+                    visual.id,
+                    &win_aux,
+                ),
+            )?;
+
+            let renderer = maybe!({
+                let raw_window = RawWindow {
+                    connection: as_raw_xcb_connection::AsRawXcbConnection::as_raw_xcb_connection(
+                        xcb,
+                    ) as *mut _,
+                    screen_id: x_screen_index,
+                    window_id: x_window,
+                    visual_id: visual.id,
+                };
+                let config = WgpuSurfaceConfig {
+                    // Note: this has to be done after the GPU init, or otherwise
+                    // the sizes are immediately invalidated.
+                    size: query_render_extent(xcb, x_window)?,
+                    // We set it to transparent by default, even if we have client-side
+                    // decorations, since those seem to work on X11 even without `true` here.
+                    // If the window appearance changes, then the renderer will get updated
+                    // too
+                    transparent: false,
+                    preferred_present_mode: None,
+                };
+                WgpuRenderer::new(gpu_context.clone(), &raw_window, config, compositor_gpu)
+            });
+            if renderer.is_err() {
+                destroy()?;
+            }
+            renderer
+        };
+
+        let transparent = can_be_transparent();
+        let mut visual = pick_visual(&visual_set, transparent);
+        let mut renderer = open(visual)?;
+        // Only drawing into the first window finds the adapter for all of them. The adapter
+        // stays, so another window of the right kind costs no second search.
+        let transparent = if can_be_transparent() == transparent {
+            transparent
+        } else {
+            drop(renderer);
+            destroy()?;
+            visual = pick_visual(&visual_set, !transparent);
+            renderer = open(visual)?;
+            !transparent
+        };
 
         // Collect errors during setup, so that window can be destroyed on failure.
         let setup_result = maybe!({
@@ -777,38 +860,17 @@ impl X11WindowState {
 
             xcb_flush(xcb);
 
-            let mut renderer = {
-                let raw_window = RawWindow {
-                    connection: as_raw_xcb_connection::AsRawXcbConnection::as_raw_xcb_connection(
-                        xcb,
-                    ) as *mut _,
-                    screen_id: x_screen_index,
-                    window_id: x_window,
-                    visual_id: visual.id,
-                };
-                let config = WgpuSurfaceConfig {
-                    // Note: this has to be done after the GPU init, or otherwise
-                    // the sizes are immediately invalidated.
-                    size: query_render_extent(xcb, x_window)?,
-                    // We set it to transparent by default, even if we have client-side
-                    // decorations, since those seem to work on X11 even without `true` here.
-                    // If the window appearance changes, then the renderer will get updated
-                    // too
-                    transparent: false,
-                    preferred_present_mode: None,
-                };
-                WgpuRenderer::new(gpu_context, &raw_window, config, compositor_gpu)?
-            };
-
             renderer.set_subpixel_layout(is_bgr);
 
             // Set max window size hints based on the GPU's maximum texture dimension.
             // This prevents the window from being resized larger than what the GPU can render.
             let max_texture_size = renderer.max_texture_size();
             let mut size_hints = WmSizeHints::new();
-            if let Some(size) = params.window_min_size {
-                size_hints.min_size = Some(scaled_min_size(size, scale_factor));
-            }
+            let min_size = params
+                .window_min_size
+                .map(|size| scaled_min_size(size, scale_factor));
+            size_hints.min_size =
+                min_size.map(|size| limited_min_size(xcb, atoms, visual_set.root, x_window, size));
             size_hints.max_size = Some((max_texture_size as i32, max_texture_size as i32));
             if params.kind == WindowKind::Normal {
                 // Without this hint the window manager places the window itself.
@@ -864,7 +926,10 @@ impl X11WindowState {
                 visual_id: visual.id,
                 bounds: bounds.to_pixels(scale_factor),
                 scale_factor,
+                min_size,
+                size_hints,
                 renderer: Some(renderer),
+                gpu_context,
                 atoms: *atoms,
                 input_handler: None,
                 active: false,
@@ -879,7 +944,8 @@ impl X11WindowState {
                 appearance,
                 handle,
                 background_appearance: WindowBackgroundAppearance::Opaque,
-                client_side_decorations_supported,
+                // The shadow and the round corners need a window that can be transparent.
+                client_side_decorations_supported: client_side_decorations_supported && transparent,
                 decorations: WindowDecorations::Server,
                 last_insets: [0, 0, 0, 0],
                 mapped: false,
@@ -893,10 +959,7 @@ impl X11WindowState {
         });
 
         if setup_result.is_err() {
-            check_reply(
-                || "X11 DestroyWindow failed while cleaning it up after setup failure.",
-                xcb.destroy_window(x_window),
-            )?;
+            destroy()?;
             xcb_flush(xcb);
         }
 
@@ -905,6 +968,26 @@ impl X11WindowState {
 
     fn content_size(&self) -> Size<Pixels> {
         self.bounds.size
+    }
+
+    /// Follows the window to a monitor with more or less room.
+    fn limit_min_size(
+        &mut self,
+        xcb: &Rc<XCBConnection>,
+        x_window: xproto::Window,
+    ) -> anyhow::Result<()> {
+        let Some(min_size) = self.min_size else {
+            return Ok(());
+        };
+        let limited = limited_min_size(xcb, &self.atoms, self.x_root_window, x_window, min_size);
+        if self.size_hints.min_size == Some(limited) {
+            return Ok(());
+        }
+        self.size_hints.min_size = Some(limited);
+        check_reply(
+            || "X11 change of WM_SIZE_HINTS failed.",
+            self.size_hints.set_normal_hints(xcb, x_window),
+        )
     }
 }
 
@@ -1369,6 +1452,8 @@ impl X11WindowStatePtr {
             } else {
                 state.bounds = bounds;
             }
+
+            state.limit_min_size(&self.xcb, self.x_window)?;
 
             let gpu_size = query_render_extent(&self.xcb, self.x_window)?;
             if let Some(renderer) = &mut state.renderer {
@@ -1912,7 +1997,7 @@ impl PlatformWindow for X11Window {
                 window_id: self.0.x_window,
                 visual_id: inner.visual_id,
             };
-            match renderer.recover(&raw_window) {
+            match graphics_fallback::recover(renderer, &inner.gpu_context, &raw_window) {
                 Ok(()) => {}
                 Err(err) => {
                     log::warn!("GPU recovery failed, will retry on next frame: {err}");
@@ -1990,7 +2075,7 @@ impl PlatformWindow for X11Window {
     fn window_decorations(&self) -> gpui::Decorations {
         let state = self.0.state.borrow();
 
-        // Client window decorations require compositor support
+        // Client window decorations require a window that can be transparent
         if !state.client_side_decorations_supported {
             return Decorations::Server;
         }
@@ -2027,7 +2112,7 @@ impl PlatformWindow for X11Window {
             && !state.client_side_decorations_supported
         {
             log::info!(
-                "x11: no compositor present, falling back to server-side window decorations"
+                "x11: no transparent windows, falling back to server-side window decorations"
             );
             decorations = gpui::WindowDecorations::Server;
         }
@@ -2176,6 +2261,92 @@ fn scaled_min_size(size: Size<Pixels>, scale_factor: f32) -> (i32, i32) {
     (min_size.width.0, min_size.height.0)
 }
 
+/// `min_size`, or the room the window's monitor has when that is less. A larger minimum would keep
+/// a part of the window out of reach.
+fn limited_min_size(
+    xcb: &XCBConnection,
+    atoms: &XcbAtoms,
+    root: xproto::Window,
+    x_window: xproto::Window,
+    min_size: (i32, i32),
+) -> (i32, i32) {
+    match free_area(xcb, atoms, root, x_window) {
+        Ok(Some(area)) => (min_size.0.min(area.0), min_size.1.min(area.1)),
+        Ok(None) => min_size,
+        Err(error) => {
+            log::debug!("the monitor of the window is unknown: {error:#}");
+            min_size
+        }
+    }
+}
+
+/// The size a window can have on its monitor, without panels and the window manager's frame.
+fn free_area(
+    xcb: &XCBConnection,
+    atoms: &XcbAtoms,
+    root: xproto::Window,
+    x_window: xproto::Window,
+) -> anyhow::Result<Option<(i32, i32)>> {
+    let property =
+        |window, atom| xcb.get_property(false, window, atom, xproto::AtomEnum::CARDINAL, 0, 4);
+    // Sent together, so that they cost one wait.
+    let position = xcb.translate_coordinates(x_window, root, 0, 0)?;
+    let geometry = xcb.get_geometry(x_window)?;
+    let monitors = xcb.randr_get_monitors(root, true)?;
+    let work_area = property(root, atoms._NET_WORKAREA)?;
+    let frame = property(x_window, atoms._NET_FRAME_EXTENTS)?;
+
+    let numbers = |reply: xproto::GetPropertyReply| -> Option<[i32; 4]> {
+        let values: Vec<_> = reply.value32()?.map(|value| value as i32).collect();
+        values.try_into().ok()
+    };
+    let (position, geometry) = (position.reply()?, geometry.reply()?);
+    let monitors: Vec<_> = monitors
+        .reply()?
+        .monitors
+        .iter()
+        .map(|m| [m.x.into(), m.y.into(), m.width.into(), m.height.into()])
+        .collect();
+    Ok(room(
+        [
+            position.dst_x.into(),
+            position.dst_y.into(),
+            geometry.width.into(),
+            geometry.height.into(),
+        ],
+        &monitors,
+        numbers(work_area.reply()?),
+        numbers(frame.reply()?).unwrap_or_default(),
+    ))
+}
+
+/// All rectangles are `[x, y, width, height]`, `frame` is `[left, right, top, bottom]`.
+fn room(
+    window: [i32; 4],
+    monitors: &[[i32; 4]],
+    work_area: Option<[i32; 4]>,
+    frame: [i32; 4],
+) -> Option<(i32, i32)> {
+    let shared = |a: [i32; 4], b: [i32; 4]| {
+        let length = |i: usize| (a[i] + a[i + 2]).min(b[i] + b[i + 2]) - a[i].max(b[i]);
+        (length(0).max(0), length(1).max(0))
+    };
+    let monitor = *monitors.iter().max_by_key(|monitor| {
+        let (width, height) = shared(window, **monitor);
+        i64::from(width) * i64::from(height)
+    })?;
+    // One work area spans all monitors, so only its part on this one counts.
+    let (width, height) = work_area
+        .map(|area| shared(monitor, area))
+        .filter(|(width, height)| *width > 0 && *height > 0)
+        .unwrap_or((monitor[2], monitor[3]));
+    let [left, right, top, bottom] = frame;
+    Some((
+        (width - left - right).max(1),
+        (height - top - bottom).max(1),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2189,7 +2360,25 @@ mod tests {
     }
 
     #[test]
-    fn transparent_visual_only_while_compositing() {
+    fn a_window_has_the_room_of_the_monitor_it_is_on() {
+        let small = [0, 0, 1366, 768];
+        let large = [1366, 0, 2560, 1440];
+        let both = [small, large];
+        let work_area = Some([0, 0, 3926, 1400]);
+        let on = |window, work_area| room(window, &both, work_area, [0; 4]);
+        assert_eq!(on([10, 10, 900, 600], work_area), Some((1366, 768)));
+        assert_eq!(on([1300, 0, 900, 600], work_area), Some((2560, 1400)));
+        assert_eq!(on([1300, 0, 900, 600], None), Some((2560, 1440)));
+        // A panel at the bottom and a title bar of the window manager.
+        assert_eq!(
+            room([0; 4], &[small], Some([0, 0, 1366, 728]), [1, 1, 30, 1]),
+            Some((1364, 697))
+        );
+        assert_eq!(room([0; 4], &[], work_area, [0; 4]), None);
+    }
+
+    #[test]
+    fn transparent_visual_only_where_it_is_composited_and_drawn() {
         let visual = |id| Visual {
             id,
             colormap: 0,
@@ -2203,8 +2392,31 @@ mod tests {
             black_pixel: 0,
         };
         let both = set(Some(visual(2)), Some(visual(3)));
-        assert_eq!(pick_visual(&both, true).id, 3);
-        assert_eq!(pick_visual(&both, false).id, 2);
+        let picked = |compositing, adapter: Option<(wgpu::DeviceType, &str)>| {
+            let adapter = adapter.map(|(device_type, driver_info)| wgpu::AdapterInfo {
+                driver_info: driver_info.into(),
+                ..wgpu::AdapterInfo::new(device_type, wgpu::Backend::Vulkan)
+            });
+            pick_visual(&both, can_be_transparent(compositing, adapter.as_ref())).id
+        };
+        let card = wgpu::DeviceType::IntegratedGpu;
+        let software = wgpu::DeviceType::Cpu;
+        // the adapter is unknown until the first window has one
+        for adapter in [
+            None,
+            Some((card, "Mesa 23.2.1-1ubuntu3.1~22.04.4")),
+            Some((software, "Mesa 24.0.5-1ubuntu1 (LLVM 17.0.6)")),
+        ] {
+            assert_eq!(picked(true, adapter), 3);
+            assert_eq!(picked(false, adapter), 2);
+        }
+        for driver in [
+            "Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)",
+            "4.5 (Core Profile) Mesa 22.3.6",
+            "",
+        ] {
+            assert_eq!(picked(true, Some((software, driver))), 2);
+        }
         // whichever there is, else the root window's
         assert_eq!(pick_visual(&set(Some(visual(2)), None), true).id, 2);
         assert_eq!(pick_visual(&set(None, Some(visual(3))), false).id, 3);

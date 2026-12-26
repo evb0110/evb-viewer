@@ -11,7 +11,7 @@ vi.mock('@app/platform/browser-api/createDjvuWorkerFromPath', () => ({
 vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({
     runBrowserEngine: async () => ({
         output: new Blob(['%PDF']),
-        report: { pageCount: 1, strategy: 'compact-djvu-aware', sourceTextNotPreserved: false },
+        report: { pageCount: 1, strategy: 'compact-djvu-aware', sourceTextNotPreserved: false, sourceTextLostPages: [] },
     }),
 }));
 

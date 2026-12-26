@@ -19,7 +19,7 @@ type Outlines = Vec<[f32; 4]>;
 /// What one frame shows: its elements, the zoom and page in the toolbar, and the page area those are
 /// for beside the measured one.
 #[derive(Clone, Default)]
-struct Frame {
+pub(super) struct Frame {
     outlines: Outlines,
     place: String,
     areas: [(f64, f64); 2],
@@ -94,8 +94,15 @@ fn drawn(window: &Window, cx: &App) -> (Outlines, Vec<[[f32; 4]; 2]>) {
             b.size.height.as_f32() / scale,
         ]
     };
-    let mut frame: Vec<_> = window
-        .painted_quads()
+    // A disabled control is faded, and its outline with it; it has its place all the same.
+    let quads = window.painted_quads();
+    let mut outlines: Outlines = quads
+        .iter()
+        .filter(|quad| quad.border_color.alpha(1.) == gpui::red())
+        .map(|quad| sides(quad.bounds))
+        .collect();
+    outlines.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mut frame: Vec<_> = quads
         .iter()
         .filter(|quad| quad.border_color == gpui::red())
         .map(|quad| (sides(quad.bounds), sides(quad.content_mask.bounds)))
@@ -140,10 +147,7 @@ fn drawn(window: &Window, cx: &App) -> (Outlines, Vec<[[f32; 4]; 2]>) {
             controls.push(seen);
         }
     }
-    (
-        frame.into_iter().map(|(bounds, _)| bounds).collect(),
-        crowded,
-    )
+    (outlines, crowded)
 }
 
 /// The smallest box with both `a` and `b` in it.
@@ -200,19 +204,19 @@ fn missing(a: &Frame, b: &Frame) -> Outlines {
         .collect()
 }
 
-struct Rig {
+pub(super) struct Rig {
     handle: WorkspaceHandle,
-    view: VisualTestContext,
+    pub(super) view: VisualTestContext,
     root: PathBuf,
     width: f32,
     wrong: Vec<String>,
     pdf: String,
-    djvu: String,
+    pub(super) djvu: String,
     scan: String,
 }
 
 impl Rig {
-    fn new(root: PathBuf, cx: &mut TestAppContext) -> Self {
+    pub(super) fn new(root: PathBuf, cx: &mut TestAppContext) -> Self {
         // A test reader sends no tiles, and a slow machine takes long for a change.
         crate::viewport::NO_LOADING_INDICATORS.set(true);
         cx.update(|cx| {
@@ -267,7 +271,7 @@ impl Rig {
         }
     }
 
-    fn settle(&mut self) -> Frame {
+    pub(super) fn settle(&mut self) -> Frame {
         self.view.run_until_parked();
         let mut last = Frame::default();
         for _ in 0..6 {
@@ -349,18 +353,18 @@ impl Rig {
         after
     }
 
-    fn with(
+    pub(super) fn with(
         &mut self,
         f: impl FnOnce(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>),
     ) {
         self.handle.update(&mut self.view, f).unwrap();
     }
 
-    fn run(&mut self, action: Action) {
+    pub(super) fn run(&mut self, action: Action) {
         self.with(|w, window, cx| w.run_guarded(action, window, cx));
     }
 
-    fn viewer_action(&mut self, action: Action) {
+    pub(super) fn viewer_action(&mut self, action: Action) {
         self.with(|w, window, cx| w.dispatch_viewer_action(action, Origin::Platform, window, cx));
     }
 
@@ -424,7 +428,7 @@ impl Rig {
             .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
     }
 
-    fn finish(self) {
+    pub(super) fn finish(self) {
         crate::viewport::NO_LOADING_INDICATORS.set(false);
         std::fs::remove_dir_all(&self.root).unwrap();
         assert!(
@@ -436,7 +440,7 @@ impl Rig {
     }
 
     fn whiteboard(&mut self, start: impl FnOnce(&mut Self)) {
-        let folder = std::env::temp_dir().join(crate::whiteboard::WHITEBOARD_DIRECTORY_NAME);
+        let folder = self.root.join(crate::whiteboard::WHITEBOARD_DIRECTORY_NAME);
         let files = || {
             std::fs::read_dir(&folder)
                 .into_iter()
@@ -445,7 +449,13 @@ impl Rig {
                 .collect::<HashSet<_>>()
         };
         let old = files();
+        // Only for this: with a profile, the Start page would show recent files.
+        let root = self.root.clone();
+        self.view
+            .update(|_, cx| session::tests::use_profile(Some(root), cx));
         start(self);
+        self.view
+            .update(|_, cx| session::tests::use_profile(None, cx));
         // Opening it waits for the background executor, so the reader can be put in place now.
         let readers = self.view.read(|cx| cx.global::<Session>().readers.clone());
         let made: Vec<_> = files().difference(&old).cloned().collect();
@@ -455,9 +465,6 @@ impl Rig {
             .collect();
         assert!(!opened.is_empty(), "no whiteboard was made");
         self.view.run_until_parked();
-        for path in made {
-            let _ = std::fs::remove_file(path);
-        }
     }
 }
 
@@ -633,6 +640,107 @@ fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
     rig.finish();
 }
 
+/// Windows enlarges everything by the display scale. The automatic size takes part of that back, by
+/// the numbers of Stable (`useUiScale.ts`), and changes with the display.
+#[gpui::test]
+fn the_automatic_size_follows_the_display_scale(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(crate::store::testing::scratch("display-scale"), cx);
+    rig.view.update(|window, cx| {
+        window.activate_window();
+        cx.global_mut::<Settings>().active.follow_display_for_test();
+    });
+    let size = |rig: &mut Rig, display: f32| {
+        rig.view.simulate_scale_factor_change(display);
+        rig.view.run_until_parked();
+        rig.view.read(|cx| cx.global::<Settings>().active.scale())
+    };
+    for (display, expected) in [
+        (1., 1.),
+        (1.25, 0.92),
+        (1.5, 0.866_67),
+        (1.75, 0.85),
+        (3., 0.85),
+        (1.25, 0.92),
+    ] {
+        let size = size(&mut rig, display);
+        assert!((size - expected).abs() < 1e-4, "{display}: {size}");
+    }
+    // Reading the settings again does not lose the display.
+    rig.view.update(|_, cx| Settings::reload(cx));
+    let kept = rig.view.read(|cx| cx.global::<Settings>().active.scale());
+    assert!((kept - 0.92).abs() < 1e-4, "{kept}");
+    // A size the user chose is that size on every display.
+    rig.view
+        .update(|_, cx| Settings::set_preference(PreferenceEdit::UiScale(2), cx));
+    assert_eq!(size(&mut rig, 1.5), 1.);
+}
+
+/// Two windows on displays of different scales each have the size for their own.
+#[gpui::test]
+fn every_window_has_the_automatic_size_of_its_own_display(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(crate::store::testing::scratch("two-displays"), cx);
+    rig.view.update(|_, cx| {
+        cx.global_mut::<Settings>().active.follow_display_for_test();
+    });
+    let toolbar = |view: &mut VisualTestContext| {
+        view.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        view.debug_bounds("reader-toolbar").unwrap().size.height
+    };
+    let mut on = |scale: f32| {
+        rig.view.simulate_scale_factor_change(scale);
+        rig.view.run_until_parked();
+        toolbar(&mut rig.view)
+    };
+    let (small, full) = (on(1.5), on(1.));
+    assert!(small < full, "{small:?} {full:?}");
+
+    rig.run(Action::MoveTabToNewWindow);
+    rig.view.run_until_parked();
+    let first = rig.handle.window_id();
+    let second = rig
+        .view
+        .read(session::workspaces)
+        .into_iter()
+        .find(|window| window.window_id() != first)
+        .unwrap();
+    let mut other = VisualTestContext::from_window(second.window(), cx);
+    other.simulate_scale_factor_change(1.5);
+    other.run_until_parked();
+    for _ in 0..2 {
+        assert_eq!(toolbar(&mut rig.view), full);
+        assert_eq!(toolbar(&mut other), small);
+    }
+
+    // The second window was drawn last. Input in the first one still reads the first one's size.
+    let size = |view: &VisualTestContext| view.read(|cx| cx.global::<Settings>().active.scale());
+    let at = gpui::point(px(400.), px(400.));
+    let mut first_reads_its_own = |input: &str, act: &dyn Fn(&mut VisualTestContext)| {
+        toolbar(&mut other);
+        assert!(size(&rig.view) < 0.9, "{input}");
+        act(&mut rig.view);
+        assert_eq!(size(&rig.view), 1., "{input}");
+    };
+    first_reads_its_own("move", &|view| {
+        view.simulate_mouse_move(at, None::<MouseButton>, Modifiers::none());
+    });
+    first_reads_its_own("scroll", &|view| {
+        view.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-1.))),
+            ..Default::default()
+        });
+    });
+    first_reads_its_own("mouse up", &|view| {
+        view.simulate_event(gpui::MouseUpEvent {
+            position: at,
+            ..Default::default()
+        });
+    });
+}
+
 /// The toolbar fits the pages to the area it computes before the layout. That area is the measured
 /// one to the pixel, so a change of one pixel counts and the pages are fitted once.
 #[gpui::test]
@@ -714,4 +822,66 @@ fn a_narrow_split_under_a_drawn_frame_keeps_its_strip_controls_apart(cx: &mut Te
         assert!(crowded.is_empty(), "{width}: {crowded:?}");
     }
     rig.finish();
+}
+
+/// Two documents open together. The one behind draws its first view after the one in front has
+/// shown its own, so the first switch to it shows the page at once.
+#[gpui::test]
+fn a_tab_opened_behind_has_its_first_page_ready(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("opened-behind");
+    let (wake, _requests) = std::sync::mpsc::sync_channel(1);
+    cx.update(|cx| {
+        let mut options = session::tests::test_session(cx);
+        // Enough for a tab kept warm and for read-ahead, whatever this machine has.
+        options.memory = Some(16 << 30);
+        let seeds = ["behind.pdf", "front.pdf"].map(|name| {
+            let path = root.join(name);
+            std::fs::write(&path, format!("%PDF-1.4\n%{name}\n")).unwrap();
+            let readers = &cx.global::<Session>().readers;
+            Seed::opened(Ok(readers.unanswered_pdf_pages(
+                path,
+                vec![PAGE; 3],
+                wake.clone(),
+            )))
+        });
+        open(options, seeds.into(), None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| session::workspaces(cx)[0]);
+    let mut view = VisualTestContext::from_window(handle.window(), cx);
+    let (front, behind) = view.read(|cx| {
+        let workspace = handle.read(cx).unwrap();
+        let front = workspace.model.active_tab().unwrap().clone();
+        let behind = (workspace.tabs.keys().find(|id| **id != front)).unwrap();
+        (
+            workspace.tabs[&front].clone(),
+            (behind.clone(), workspace.tabs[behind].clone()),
+        )
+    });
+    let deliver = |viewer: &Entity<Viewer>, view: &mut VisualTestContext| {
+        viewer.update(view, |viewer, cx| viewer.upload_planned_tiles_for_test(cx));
+        view.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        view.run_until_parked();
+    };
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    deliver(&front, &mut view);
+    view.read(|cx| assert!(front.read(cx).painted_a_page_for_test()));
+    deliver(&behind.1, &mut view);
+    view.read(|cx| assert!(behind.1.read(cx).first_view_ready_for_test()));
+
+    handle
+        .update(&mut view, |w, window, cx| w.activate(&behind.0, window, cx))
+        .unwrap();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.read(|cx| {
+        let viewer = behind.1.read(cx);
+        assert!(
+            viewer.painted_a_page_for_test(),
+            "the first frame has the page"
+        );
+    });
+    let _ = std::fs::remove_dir_all(root);
 }
