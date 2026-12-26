@@ -928,22 +928,20 @@ impl Global for Settings {}
 
 fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     use io::Read;
-    let meta = match path.symlink_metadata() {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    if !meta.is_file() || meta.len() > MAX_SETTINGS {
-        return Err(io::Error::other("invalid settings file"));
-    }
-    let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take(MAX_SETTINGS + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_SETTINGS {
-        return Err(io::Error::other("settings file grew"));
-    }
-    Ok(Some(bytes))
+    crate::store::replace::read_recovered(path, || {
+        let meta = path.symlink_metadata()?;
+        if !meta.is_file() || meta.len() > MAX_SETTINGS {
+            return Err(io::Error::other("invalid settings file"));
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(path)?
+            .take(MAX_SETTINGS + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_SETTINGS {
+            return Err(io::Error::other("settings file grew"));
+        }
+        Ok(bytes)
+    })
 }
 
 fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> io::Result<()> {
@@ -2529,5 +2527,80 @@ mod tests {
             // Nothing was sent while the file could not be read. That was not the user's answer.
             assert_eq!(store.active.error_reports, Consent::Unknown);
         });
+    }
+
+    #[test]
+    fn cut_01637_replace_recovers_settings_and_refuses_unsettleable_journal() {
+        // 1. No journal and no file -> defaults, writable, no notice.
+        let empty = tempfile::tempdir().unwrap();
+        let fresh = Settings::load(Some(empty.path()));
+        assert!(fresh.writable);
+        assert!(!fresh.active.dark);
+        assert_eq!(fresh.error, None);
+        assert_eq!(fresh.startup_notice, None);
+
+        // 2. Cut 0.1.637 replace with exact v1 journal and moved backup -> old content restored,
+        // journal and backup gone.
+        let recovered_dir = tempfile::tempdir().unwrap();
+        let file = recovered_dir.path().join("settings.json");
+        let old = br#"{"version":2,"theme":"dark","authorName":"Recovered User","usageCountEnabled":false}"#;
+        let staged = br#"{"version":2,"theme":"light","authorName":"New User"}"#;
+        let (backup, journal) = crate::store::replace::write_cut_01637_replace(&file, old, staged);
+        assert!(!file.exists());
+        let loaded = Settings::load(Some(recovered_dir.path()));
+        assert!(loaded.writable);
+        assert_eq!(loaded.error, None);
+        assert_eq!(loaded.startup_notice, None);
+        assert!(loaded.active.dark);
+        assert_eq!(loaded.active.author_name, "Recovered User");
+        assert!(!loaded.active.usage_count);
+        assert_eq!(fs::read(&file).unwrap(), old);
+        assert!(!journal.exists());
+        assert!(!backup.exists());
+
+        // 3. Unsettleable journals (missing backup, tampered backup, malformed journal) ->
+        // unreadable, nothing written, existing storage notice, journal/backup kept intact.
+        for case in ["missing-backup", "tampered-backup", "malformed-journal"] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("settings.json");
+            let (backup, journal) =
+                crate::store::replace::write_cut_01637_replace(&file, old, staged);
+            match case {
+                "missing-backup" => fs::remove_file(&backup).unwrap(),
+                "tampered-backup" => fs::write(&backup, b"tampered").unwrap(),
+                "malformed-journal" => fs::write(&journal, b"{broken").unwrap(),
+                _ => unreachable!(),
+            }
+            let journal_before = fs::read(&journal).unwrap();
+            let backup_before = fs::read(&backup).ok();
+            let unreadable = Settings::load(Some(dir.path()));
+            assert!(!unreadable.writable, "{case}");
+            assert!(!unreadable.active.usage_count, "{case}");
+            assert_eq!(unreadable.active.error_reports, Consent::Denied, "{case}");
+            assert_eq!(
+                unreadable.error,
+                Some("errors.settings.storageUnavailable"),
+                "{case}"
+            );
+            assert_eq!(
+                unreadable.startup_notice,
+                Some(StartupNotice::StorageUnavailable),
+                "{case}"
+            );
+            assert!(!file.exists(), "{case}");
+            assert_eq!(fs::read(&journal).unwrap(), journal_before, "{case}");
+            assert_eq!(fs::read(&backup).ok(), backup_before, "{case}");
+        }
+
+        // 4. Non-missing settings.json with a stray journal beside it -> file read as-is, journal untouched.
+        let present_dir = tempfile::tempdir().unwrap();
+        let present_file = present_dir.path().join("settings.json");
+        let stray_journal = crate::store::replace::journal_path(&present_file);
+        fs::write(&present_file, old).unwrap();
+        fs::write(&stray_journal, b"{stray").unwrap();
+        let present = Settings::load(Some(present_dir.path()));
+        assert!(present.writable);
+        assert!(present.active.dark);
+        assert_eq!(fs::read(&stray_journal).unwrap(), b"{stray");
     }
 }
