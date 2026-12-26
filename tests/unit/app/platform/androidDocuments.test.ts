@@ -716,6 +716,24 @@ describe('Android document handoffs that cannot finish', () => {
         expect(localStorage.getItem('evb-viewer:android:pending-save-as')).toBeNull();
     });
 
+    it('keeps the first picker source when a second Save As races it', async () => {
+        installAndroidDocuments();
+        channel(() => undefined);
+        const first = createBrowserDocumentRef('book.pdf', 'first');
+        const second = createBrowserDocumentRef('book.pdf', 'second');
+        const picker = Promise.withResolvers<{ id: string }>();
+        shell.beginDocument.mockReturnValueOnce(picker.promise);
+        const save = (source: TDocumentRef) => getExternalDocuments()!.exportPdf!('copy.pdf', new Blob(['%PDF']), undefined, source);
+        const pending = save(first);
+        try {
+            await expect(save(second)).rejects.toThrow();
+            expect(JSON.parse(localStorage.getItem('evb-viewer:android:pending-save-as')!)).toEqual({ name: 'copy.pdf', source: first });
+        } finally {
+            picker.resolve({ id: '' });
+            await expect(pending).rejects.toThrow();
+        }
+    });
+
     it('records the managed PDF source during Save As so process death can offer Retry', async () => {
         installAndroidDocuments();
         channel(() => undefined);

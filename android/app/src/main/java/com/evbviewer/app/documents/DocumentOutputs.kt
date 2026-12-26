@@ -303,7 +303,7 @@ internal class DocumentOutputs(
 
     init {
         worker.execute {
-            val roots = listOf("document-shares", "document-print", "engine-inputs", "camera-captures").map { File(activity.cacheDir, it) }
+            val roots = listOf("document-shares", "document-print", "engine-inputs").map { File(activity.cacheDir, it) }
             for (root in roots + File(activity.filesDir, "engine/staging")) {
                 root.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86400000L }
                     ?.forEach { it.deleteRecursively() }

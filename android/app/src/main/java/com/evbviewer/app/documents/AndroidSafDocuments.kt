@@ -1,14 +1,10 @@
 package com.evbviewer.app.documents
 
-import android.Manifest
 import android.app.Activity
-import android.content.ClipData
 import android.content.ContentResolver
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
-import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -17,20 +13,15 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.core.os.bundleOf
 import com.getcapacitor.JSObject
 import com.getcapacitor.PluginCall
 import org.json.JSONArray
 import java.io.File
-import java.util.UUID
 import java.util.concurrent.Executors
 
 private const val READ = Intent.FLAG_GRANT_READ_URI_PERMISSION
 private const val PENDING_STATE = "evb.documents.pending"
-private const val CAMERA_CAPTURE_DIR = "camera-captures"
-
 private fun Intent.uris(): List<Uri> = buildList {
     data?.let(::add)
     clipData?.let { clip ->
@@ -60,18 +51,6 @@ class AndroidSafDocuments(private val activity: ComponentActivity, private val w
         }
     }
 
-    private fun cameraCaptureDir(): File = File(activity.cacheDir, CAMERA_CAPTURE_DIR)
-
-    private fun cameraCaptureFile(name: String): File? =
-        if (isSafeCaptureName(name)) File(cameraCaptureDir(), name) else null
-
-    private fun cameraCaptureUri(file: File): Uri =
-        FileProvider.getUriForFile(activity, activity.packageName + ".documents", file)
-
-    private fun deleteCameraCapture(name: String) {
-        cameraCaptureFile(name)?.delete()
-    }
-
     private val picker = activity.activityResultRegistry.register(
         "evb.documents",
         ActivityResultContracts.StartActivityForResult(),
@@ -89,18 +68,14 @@ class AndroidSafDocuments(private val activity: ComponentActivity, private val w
                 hasData = data != null,
                 resultUris = resultUris,
                 singleDataUri = singleDataUri,
-                captureReady = { name -> cameraCaptureFile(name)?.let { it.isFile && it.length() > 0L } == true },
-                captureUriFor = { name -> cameraCaptureFile(name)?.let(::cameraCaptureUri)?.toString() },
                 displayNameFor = { raw -> displayName(Uri.parse(raw)) },
             )
         ) {
             HandoffResolution.Ignore -> Unit
             is HandoffResolution.LiveResult -> {
-                resolution.deleteCaptureName?.let(::deleteCameraCapture)
                 callback?.invoke(data, resolution.uris.map(Uri::parse))
             }
             is HandoffResolution.Recovered -> {
-                resolution.deleteCaptureName?.let(::deleteCameraCapture)
                 if (resolution.wake) wakeIfPending()
             }
         }
@@ -112,12 +87,11 @@ class AndroidSafDocuments(private val activity: ComponentActivity, private val w
         intent: Intent,
         kind: String,
         name: String,
-        captureName: String? = null,
         receive: (Intent?, List<Uri>) -> Unit,
     ) {
         check(awaiting == null)
         awaiting = receive
-        handoff.start(kind, name, captureName)
+        handoff.start(kind, name)
         try {
             picker.launch(intent)
         } catch (error: Exception) {
@@ -167,35 +141,6 @@ class AndroidSafDocuments(private val activity: ComponentActivity, private val w
         }
         val accept = params.acceptTypes.joinToString()
         val openIntent = open(params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE, accept)
-        val wantsCamera = params.isCaptureEnabled && (accept.isEmpty() || accept.contains("image/", ignoreCase = true))
-        val hasCameraPermission = ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA) ==
-            PackageManager.PERMISSION_GRANTED
-        if (wantsCamera && hasCameraPermission &&
-            Intent(MediaStore.ACTION_IMAGE_CAPTURE).resolveActivity(activity.packageManager) != null
-        ) {
-            var captureFile: File? = null
-            try {
-                val dir = cameraCaptureDir().apply { mkdirs() }
-                val file = File(dir, "photo-${UUID.randomUUID()}.jpg")
-                captureFile = file
-                val uri = cameraCaptureUri(file)
-                val capture = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
-                    putExtra(MediaStore.EXTRA_OUTPUT, uri)
-                    clipData = ClipData.newRawUri("", uri)
-                    addFlags(READ or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                }
-                val chooser = Intent.createChooser(openIntent, null).apply {
-                    putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(capture))
-                }
-                launch(chooser, "camera", "", file.name) { _, uris ->
-                    callback.onReceiveValue(uris.takeIf { it.size in 1..MAX_HANDOFF_FILES }?.toTypedArray())
-                }
-            } catch (_: Exception) {
-                captureFile?.delete()
-                callback.onReceiveValue(null)
-            }
-            return true
-        }
         try {
             launch(openIntent, "pick", "") { _, uris ->
                 callback.onReceiveValue(uris.takeIf { it.size in 1..MAX_HANDOFF_FILES }?.toTypedArray())

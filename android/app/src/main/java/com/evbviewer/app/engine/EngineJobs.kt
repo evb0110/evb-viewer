@@ -28,6 +28,8 @@ internal fun File.jobDirectory(id: String): File {
     return File(this, id)
 }
 
+private val JOB_KINDS = setOf("images-to-pdf", "optimize", "scan-detect", "scan-convert", "djvu-to-pdf", "ocr")
+
 private fun File.resultFile(relative: String): File {
     val scratch = resolve("scratch")
     require(relative.isNotEmpty() && !File(relative).isAbsolute)
@@ -54,42 +56,52 @@ internal class EngineJobs(
         state = next
     }
 
-    private fun isUsableJob(dir: File, parsed: JSONObject): Boolean {
-        val jobId = parsed.optString("id", "")
-        if (jobId != dir.name || runCatching { root.jobDirectory(jobId) }.isFailure) return false
-        val jobPhase = parsed.optString("phase", "")
-        if (jobPhase !in setOf("queued", "running", "paused", "complete", "failed")) return false
-        if (parsed.optString("kind", "").isEmpty()) return false
-        if (jobPhase == "complete") {
-            val result = runCatching { JSONObject(dir.resolve("result.json").readText()) }.getOrNull() ?: return false
-            if (!result.has("report")) return false
-            val output = result.opt("output")
-            if (output != null && output != JSONObject.NULL) {
-                if (output !is String || runCatching { dir.resultFile(output) }.isFailure) return false
+    private fun readJob(dir: File): JSONObject {
+        val job = JSONObject(dir.resolve("state.json").readText())
+        require(root.jobDirectory(job.getString("id")) == dir)
+        require(job.getString("kind") in JOB_KINDS)
+        when (job.getString("phase")) {
+            "complete" -> {
+                val result = JSONObject(dir.resolve("result.json").readText())
+                require(!result.isNull("report"))
+                val output = result.get("output")
+                val size = job.getLong("size")
+                if (output == JSONObject.NULL) {
+                    require(size == 0L)
+                } else {
+                    require(output is String && dir.resultFile(output).length() == size)
+                }
             }
+            "queued", "running", "paused", "failed" -> Unit
+            else -> error("Unknown job phase")
         }
-        return true
+        return job
     }
 
     @Synchronized fun recover() {
-        state = null
-        val dirs = root.listFiles().orEmpty()
-            .filter { it.isDirectory }
+        if (state != null) return
+        // An unavailable manifest or result may be the last copy after input cleanup.
+        // Order determines which job to offer first, never which directories to delete.
+        val dirs = root.listFiles().orEmpty().filter { it.isDirectory }
             .sortedByDescending { it.resolve("state.json").lastModified() }
         for (dir in dirs) {
-            dir.listFiles().orEmpty().filter { it.extension == "part" }.forEach { it.delete() }
-            val file = dir.resolve("state.json")
-            val parsed = if (file.isFile) runCatching { JSONObject(file.readText()) }.getOrNull() else null
-            if (state != null || parsed == null || !isUsableJob(dir, parsed)) {
-                dir.deleteRecursively()
+            val job = try {
+                readJob(dir)
+            } catch (_: Exception) {
                 continue
             }
-            state = parsed
+            dir.listFiles().orEmpty().filter { it.name.startsWith("staging-") && it.extension == "part" }.forEach { it.delete() }
+            state = job
             if (phase == "running" || phase == "queued") pause(dir.name, "interrupted")
+            return
         }
     }
 
-    @Synchronized fun status() = state?.toString() ?: "{}"
+    @Synchronized fun status(): String {
+        // Foreground refresh retries unreadable jobs and offers the next retained job after acknowledgement.
+        if (state == null) recover()
+        return state?.toString() ?: "{}"
+    }
 
     @Synchronized fun submit(key: String) {
         check(state == null) { "Finish the current job first" }
@@ -97,7 +109,7 @@ internal class EngineJobs(
         val staged = root.parentFile!!.resolve("staging").jobDirectory(key)
         val job = JSONObject(staged.resolve("job.json").readText())
         val kind = job.getString("kind")
-        require(kind in setOf("images-to-pdf", "optimize", "scan-detect", "scan-convert", "djvu-to-pdf", "ocr"))
+        require(kind in JOB_KINDS)
         val count = job.getInt("count")
         require(count > 0 && (0 until count).all { staged.resolve("input-$it").length() > 0 })
         root.mkdirs()

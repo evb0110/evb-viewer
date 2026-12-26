@@ -196,7 +196,7 @@ function openPdf(ref: TDocumentRef) {
 // which document was being saved so that process can explain it and offer Save As again.
 const PENDING_SAVE_KEY = 'evb-viewer:android:pending-save-as';
 const PENDING_SAVE_SCHEMA = v.object({ name: v.pipe(v.string(), v.nonEmpty()), source: v.optional(v.string()) });
-let activeSaveAsCount = 0;
+let savingAs = false;
 
 function consumePendingSave() {
     const stored = readLocalStorageItem(PENDING_SAVE_KEY);
@@ -213,15 +213,17 @@ function consumePendingSave() {
 }
 
 async function withPendingSave<T>(name: string, source: TDocumentRef | undefined, run: () => Promise<T>): Promise<T> {
-    activeSaveAsCount += 1;
+    // Android owns one picker. A second request must not replace the first request's Retry source.
+    if (savingAs) {
+        throw new Error('A document destination picker is already open');
+    }
+    savingAs = true;
     safeSetLocalStorageItem(PENDING_SAVE_KEY, JSON.stringify({ name, ...(source ? { source } : {}) }));
     try {
         return await run();
     } finally {
-        activeSaveAsCount = Math.max(0, activeSaveAsCount - 1);
-        if (activeSaveAsCount === 0) {
-            safeRemoveLocalStorageItem(PENDING_SAVE_KEY);
-        }
+        savingAs = false;
+        safeRemoveLocalStorageItem(PENDING_SAVE_KEY);
     }
 }
 
@@ -265,14 +267,14 @@ async function drainPendingNotices() {
             const response = await evbShell.takeDocumentNotice();
             const notice = response?.notice;
             if (!notice) {
-                if (activeSaveAsCount === 0) {
+                if (!savingAs) {
                     safeRemoveLocalStorageItem(PENDING_SAVE_KEY);
                 }
                 return;
             }
             if (notice.kind === 'save-interrupted') {
                 // Never write to, replace or remove the uncertain destination.
-                const pendingSave = consumePendingSave();
+                const pendingSave = savingAs ? null : consumePendingSave();
                 const source = pendingSave?.source ? parseDocumentRef(pendingSave.source) : null;
                 reportDocumentNotice({
                     kind: 'save-interrupted',

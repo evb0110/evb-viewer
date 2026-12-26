@@ -220,14 +220,14 @@ class EngineJobsTest {
         assertFalse(dir.exists())
     }
 
-    @Test fun recoverCleansCorruptStateAndIncompletePublishedResultWithoutBlockingSlot() {
+    @Test fun unreadableJobsStayOnDiskWithoutBlockingTheSlot() {
         // 1. Corrupt state.json must not crash recovery or block new jobs.
         val corruptId = UUID.randomUUID().toString()
         val corruptDir = root.resolve(corruptId).apply { mkdirs() }
         corruptDir.resolve("state.json").writeText("{not-json")
         val afterCorrupt = service()
         assertEquals("{}", afterCorrupt.status())
-        assertFalse(corruptDir.exists())
+        assertTrue(corruptDir.exists())
 
         // 2. Complete job missing result.json cannot be read by engineStatus and must not deadlock the slot.
         val missingResultId = UUID.randomUUID().toString()
@@ -237,7 +237,7 @@ class EngineJobsTest {
         )
         val afterMissingResult = service()
         assertEquals("{}", afterMissingResult.status())
-        assertFalse(missingResultDir.exists())
+        assertTrue(missingResultDir.exists())
 
         // 3. Complete job whose declared output file is missing must not deadlock the slot.
         val missingOutputId = UUID.randomUUID().toString()
@@ -250,7 +250,7 @@ class EngineJobsTest {
         )
         val afterMissingOutput = service()
         assertEquals("{}", afterMissingOutput.status())
-        assertFalse(missingOutputDir.exists())
+        assertTrue(missingOutputDir.exists())
 
         // Slot is free to accept a new job.
         stage()
@@ -258,7 +258,7 @@ class EngineJobsTest {
         assertEquals("queued", JSONObject(afterMissingOutput.status()).getString("phase"))
     }
 
-    @Test fun recoverRemovesOrphanJobDirectoryWhenMultipleExist() {
+    @Test fun olderJobsRemainAvailableAfterTheNewestIsResolved() {
         val olderId = UUID.randomUUID().toString()
         val newerId = UUID.randomUUID().toString()
         val olderDir = root.resolve(olderId).apply { mkdirs() }
@@ -275,8 +275,56 @@ class EngineJobsTest {
 
         val recovered = service()
         assertEquals(newerId, JSONObject(recovered.status()).getString("id"))
-        assertFalse(olderDir.exists())
+        assertTrue(olderDir.exists())
         assertTrue(newerDir.exists())
+        assertTrue(recovered.cancel(newerId))
+        assertEquals(olderId, JSONObject(recovered.status()).getString("id"))
+    }
+
+    @Test fun retriesUnavailableMetadataWithoutLosingTheOnlyFinishedCopy() {
+        val app = service()
+        stage()
+        app.submit(id)
+        app.execute(id) { _, _ -> }
+        val output = EngineJobs.output(root, id)
+        assertFalse(dir.resolve("input-0").exists())
+        for (name in listOf("state.json", "result.json")) {
+            val file = dir.resolve(name)
+            val saved = tmp.root.resolve(name)
+            assertTrue(file.renameTo(saved))
+            val restarted = service()
+            assertEquals("firstsecond", output.readText())
+            assertTrue(saved.renameTo(file))
+            assertEquals(id, JSONObject(restarted.status()).getString("id"))
+            assertEquals("firstsecond", EngineJobs.output(root, id).readText())
+        }
+        service().acknowledge(id)
+        assertFalse(dir.exists())
+    }
+
+    @Test fun metadataAloneCannotProveACompleteResult() {
+        val app = service()
+        stage()
+        app.submit(id)
+        app.execute(id) { _, _ -> }
+        val output = EngineJobs.output(root, id)
+        val result = dir.resolve("result.json")
+        val valid = result.readText()
+        for (bad in listOf(
+            JSONObject(valid).apply { remove("report") },
+            JSONObject(valid).apply { remove("output") },
+            JSONObject(valid).put("output", JSONObject.NULL),
+        )) {
+            result.writeText(bad.toString())
+            assertEquals("{}", service().status())
+            assertEquals("firstsecond", output.readText())
+        }
+        result.writeText(valid)
+        output.writeText("first")
+        assertEquals("{}", service().status())
+        assertEquals("first", output.readText())
+        output.appendText("second")
+        assertEquals(id, JSONObject(service().status()).getString("id"))
     }
 
     @Test fun modelInstallCleansStalePartFilesLeftByKilledImport() {
