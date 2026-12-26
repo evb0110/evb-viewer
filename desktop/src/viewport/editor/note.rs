@@ -206,21 +206,18 @@ impl Editor {
 }
 
 impl Viewer {
-    /// Recolours the open sticky note draft live (header, pin, and saved entity if existing).
+    /// Recolours a sticky note or the markup that owns an open comment.
     /// Returns whether the colour change was accepted. Each colour change on a saved note is
     /// its own Undo step and does not coalesce with text edits or earlier colour changes.
     pub(super) fn recolor_sticky_draft(&mut self, color: &str, cx: &mut Context<Self>) -> bool {
         if self.editor_busy(cx) || self.note_waits_for_pages(cx) {
             return false;
         }
-        let Some((id, read_only)) = self.editor.sticky_draft().map(|note| {
-            (
-                note.id().to_owned(),
-                crate::pilot_edit::locked(note.annotation()),
-            )
-        }) else {
+        let Some(draft) = &self.editor.draft else {
             return false;
         };
+        let id = draft.note.id().to_owned();
+        let read_only = crate::pilot_edit::locked(draft.note.annotation());
         if read_only {
             return false;
         }
@@ -247,7 +244,9 @@ impl Viewer {
                     false
                 }
             }
-        } else if let Some(draft) = &mut self.editor.draft {
+        } else if let Some(draft) = &mut self.editor.draft
+            && !draft.in_history
+        {
             draft.note.set_color(color);
             self.sync_note(cx);
             cx.notify();

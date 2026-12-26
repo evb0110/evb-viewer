@@ -191,8 +191,12 @@ impl Viewer {
                 turn: None,
             });
         }
-        if let Some(note) = self.editor.sticky_draft() {
-            let read_only = note.annotation().fields.get("readOnly") == Some(&Value::Bool(true));
+        if let Some(note) = self
+            .editor
+            .sticky_draft()
+            .or_else(|| self.editor.markup_comment_draft())
+        {
+            let read_only = crate::pilot_edit::locked(note.annotation());
             return Some(Controls {
                 target: Target::Selected,
                 read_only,
@@ -219,17 +223,12 @@ impl Viewer {
                 }),
             });
         }
-        let target_ids: Vec<&str> = if let Some(note) = self.editor.markup_comment_draft() {
-            vec![note.id()]
-        } else if self.editor.tool.is_none() && !self.editor.selected.is_empty() {
-            self.editor.selected.iter().map(String::as_str).collect()
-        } else {
-            Vec::new()
-        };
-        if !target_ids.is_empty() {
+        if self.editor.tool.is_none() && !self.editor.selected.is_empty() {
             let doc = self.document.as_ref()?;
             let edits = doc.edits.as_ref()?;
-            let entities: Vec<_> = target_ids
+            let entities: Vec<_> = self
+                .editor
+                .selected
                 .iter()
                 .rev()
                 .filter_map(|id| edits.get(id))
@@ -490,11 +489,7 @@ impl Viewer {
         if self.editor.label_draft().is_some() {
             return self.restyle_label(field, value, cx);
         }
-        let ids = if let Some(note) = self.editor.markup_comment_draft() {
-            vec![note.id().to_owned()]
-        } else {
-            self.editor.selected.clone()
-        };
+        let ids = self.editor.selected.clone();
         self.restyle_ids(&ids, field, value, cx)
     }
 

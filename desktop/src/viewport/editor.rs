@@ -561,17 +561,8 @@ impl Viewer {
         if let Some(note) = self.editor.label_draft() {
             return note.label_field("color")?.as_str();
         }
-        if let Some(note) = self.editor.sticky_draft() {
-            return note.annotation().fields.get("color")?.as_str();
-        }
-        if let Some(note) = self.editor.markup_comment_draft() {
-            return self
-                .document
-                .as_ref()
-                .and_then(|doc| doc.edits.as_ref())
-                .and_then(|edits| edits.get(note.id()))
-                .and_then(|entity| entity.fields.get("color")?.as_str())
-                .or_else(|| note.annotation().fields.get("color")?.as_str());
+        if let Some(draft) = &self.editor.draft {
+            return draft.note.annotation().fields.get("color")?.as_str();
         }
         if self.editor.tool.is_some() || self.editor.selected.is_empty() {
             return Some(match self.editor.tool {
@@ -596,7 +587,7 @@ impl Viewer {
     /// Recolour this selection, set the armed tool's colour, or set the default for unarmed markup.
     /// Returns whether the colour change was accepted.
     pub(super) fn pick_color(&mut self, color: &str, cx: &mut Context<Self>) -> bool {
-        if self.editor.sticky_draft().is_some() {
+        if self.editor.composing_sticky_note() {
             return self.recolor_sticky_draft(color, cx);
         }
         if self.editor.label_draft().is_some() {
@@ -604,40 +595,6 @@ impl Viewer {
         }
         if self.editor_busy(cx) {
             return false;
-        }
-        if let Some(id) = self
-            .editor
-            .markup_comment_draft()
-            .map(|note| note.id().to_owned())
-        {
-            if self.note_waits_for_pages(cx) {
-                return false;
-            }
-            let Some((_, mut edits)) = self.edit_snapshot() else {
-                return false;
-            };
-            let applied = match edits.recolor(&id, color) {
-                Ok(true) => {
-                    if let Some(draft) = &mut self.editor.draft
-                        && draft.note.id() == id
-                    {
-                        draft.note.set_color(color);
-                        draft.session_undo_key = None;
-                    }
-                    self.commit_edits(edits, cx);
-                    self.sync_note(cx);
-                    self.record(json!({"event":"annotation-recolored","color":color}));
-                    true
-                }
-                Ok(false) => false,
-                Err(error) => {
-                    self.editor
-                        .feedback_error("errors.annotation.update", &error);
-                    false
-                }
-            };
-            cx.notify();
-            return applied;
         }
         if self.editor.tool.is_none() && self.editor.selected().is_some() {
             let Some((_, mut edits)) = self.edit_snapshot() else {

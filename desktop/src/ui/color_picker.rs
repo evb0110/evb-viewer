@@ -403,6 +403,9 @@ impl ColorPicker {
     /// Validates and commits whatever is currently in the hex input.
     /// Rejects invalid values inline without closing or mutating `value`.
     pub fn commit_hex_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.hex_field.read(cx).is_composing() {
+            return false;
+        }
         let raw = self.hex_field.read(cx).text().to_owned();
         if let Some(hex) = normalize_rrggbb(&raw)
             && let Some(color) = parse_rrggbb(&hex)
@@ -1719,6 +1722,9 @@ mod tests {
             let p = picker.read(cx);
             assert!(p.hex_field.read(cx).is_composing());
             assert_eq!(p.typed(cx), None, "IME composition must not report typed()");
+        });
+        cx.update(|window, cx| {
+            assert!(!picker.update(cx, |p, cx| p.commit_hex_input(window, cx)));
         });
         let chosen = cx.update(|window, cx| picker.update(cx, |p, cx| p.commit_value(window, cx)));
         assert_eq!(
