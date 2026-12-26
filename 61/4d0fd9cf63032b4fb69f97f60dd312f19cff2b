@@ -1,0 +1,9 @@
+desktop/src/workspace/session/tests.rs
+  ai_agent 13536-13539
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "614d0fd9cf63032b4fb69f97f60dd312f19cff2b",
+  "prompts": {}
+}
