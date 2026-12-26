@@ -1,0 +1,9 @@
+native/pdf-page-ops/tests/compat_suite/ws09d_precision.rs
+  ai_agent 1,161-166
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "2204cff954e2a9d928a192297ff73c635fdfce1a",
+  "prompts": {}
+}
