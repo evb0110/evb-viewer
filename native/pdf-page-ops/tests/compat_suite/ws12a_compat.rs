@@ -1113,16 +1113,16 @@ fn l63_shared_popup_ownership_same_page_cross_page_alias_inline_and_shapes() {
 
 #[test]
 fn l62a_inline_annotations_use_inline_key_without_0r0_and_reject_zero_object_mutations() {
-    // 1. inline.pdf
+    // 1. inline.pdf: inline /Text comment is parsed as a read-only note with inlineKey
     let inline_pdf = fixture_path("inline.pdf");
     let entries = parse_annotations(&inline_pdf);
     assert_eq!(entries.len(), 1, "entries: {entries:?}");
     let entry = &entries[0];
-    assert_eq!(entry["kind"], "foreign");
+    assert_eq!(entry["kind"], "note");
+    assert_eq!(entry["readOnly"], true);
     assert_eq!(entry["pageIndex"], 0);
     assert_eq!(entry["inlineKey"], "inline:0:0");
     assert_eq!(entry["name"], "note");
-    assert_eq!(entry["subtype"], "Text");
     assert!(entry.get("objectNumber").is_none());
     assert!(entry.get("generationNumber").is_none());
     let raw_json = serde_json::to_string(&entries).unwrap();
@@ -1135,7 +1135,8 @@ fn l62a_inline_annotations_use_inline_key_without_0r0_and_reject_zero_object_mut
     assert_eq!(entries[0]["kind"], "note");
     assert_eq!(entries[0]["objectNumber"], 8);
     assert_eq!(entries[0]["generationNumber"], 1);
-    assert_eq!(entries[1]["kind"], "foreign");
+    assert_eq!(entries[1]["kind"], "note");
+    assert_eq!(entries[1]["readOnly"], true);
     assert_eq!(entries[1]["inlineKey"], "inline:0:1");
     assert_eq!(entries[1]["name"], "inline-note");
     assert!(entries[1].get("objectNumber").is_none());
@@ -1144,19 +1145,34 @@ fn l62a_inline_annotations_use_inline_key_without_0r0_and_reject_zero_object_mut
     assert_eq!(entries[2]["objectNumber"], 9);
     assert_eq!(entries[2]["generationNumber"], 0);
 
-    // 3. Inline dictionary without /NM falls back to inlineKey as display name
+    // 3. Inline dictionary without /NM falls back to inlineKey as display name;
+    //    non-note inline dictionaries (/Square) stay on the foreign path.
     let nameless_pdf = temp_path("l62a-nameless", "pdf");
     let _c0 = Cleanup(vec![nameless_pdf.clone()]);
-    let (mut doc, _, _) = save_single_page_doc(vec![Object::Dictionary(dictionary! {
-        "Type" => "Annot", "Subtype" => "Text",
-        "Rect" => rect(10.0, 10.0, 30.0, 30.0),
-        "Contents" => Object::string_literal("Nameless inline"),
-    })]);
+    let (mut doc, _, _) = save_single_page_doc(vec![
+        Object::Dictionary(dictionary! {
+            "Type" => "Annot", "Subtype" => "Text",
+            "Rect" => rect(10.0, 10.0, 30.0, 30.0),
+            "Contents" => Object::string_literal("Nameless inline"),
+        }),
+        Object::Dictionary(dictionary! {
+            "Type" => "Annot", "Subtype" => "Square",
+            "Rect" => rect(40.0, 40.0, 80.0, 80.0),
+            "NM" => Object::string_literal("inline-square"),
+        }),
+    ]);
     doc.save(&nameless_pdf).unwrap();
     let nameless_entries = parse_annotations(&nameless_pdf);
-    assert_eq!(nameless_entries.len(), 1);
+    assert_eq!(nameless_entries.len(), 2);
+    assert_eq!(nameless_entries[0]["kind"], "note");
+    assert_eq!(nameless_entries[0]["readOnly"], true);
     assert_eq!(nameless_entries[0]["inlineKey"], "inline:0:0");
     assert_eq!(nameless_entries[0]["name"], "inline:0:0");
+    assert_eq!(nameless_entries[0]["contents"], "Nameless inline");
+    assert_eq!(nameless_entries[1]["kind"], "foreign");
+    assert_eq!(nameless_entries[1]["inlineKey"], "inline:0:1");
+    assert_eq!(nameless_entries[1]["name"], "inline-square");
+    assert_eq!(nameless_entries[1]["subtype"], "Square");
 
     // 4. Forced mutations with objectNumber 0 or inline key fail cleanly without mentioning 0R0
     let out = temp_path("l62a-refuse", "pdf");
@@ -1204,7 +1220,8 @@ fn l62a_inline_annotations_use_inline_key_without_0r0_and_reject_zero_object_mut
     assert!(res.is_ok(), "{}", String::from_utf8_lossy(&res.error));
     let after = parse_annotations(&appended);
     assert_eq!(after.len(), 2, "after: {after:?}");
-    assert_eq!(after[0]["kind"], "foreign");
+    assert_eq!(after[0]["kind"], "note");
+    assert_eq!(after[0]["readOnly"], true);
     assert_eq!(after[0]["inlineKey"], "inline:0:0");
     assert_eq!(after[0]["name"], "note");
     assert_eq!(after[1]["kind"], "note");

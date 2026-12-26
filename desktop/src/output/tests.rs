@@ -361,7 +361,13 @@ fn a_stopped_extraction_writes_nothing() {
         .choose_copy(chosen.clone(), &Default::default())
         .unwrap();
     let error = source
-        .extract(vec![0], copy, &Default::default(), &stop)
+        .extract(
+            vec![0],
+            crate::output::ExtractOptions::default(),
+            copy,
+            &Default::default(),
+            &stop,
+        )
         .unwrap_err();
     assert_eq!(error.code, "cancelled");
     assert_eq!(fs::read(&chosen).unwrap(), b"older copy");

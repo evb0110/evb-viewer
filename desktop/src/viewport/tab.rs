@@ -364,6 +364,12 @@ pub enum TabEvent {
         path: Option<PathBuf>,
         view: Box<ViewState>,
     },
+    /// Back on About and Acknowledgements leads to the tab `to`, in whichever window it is now.
+    /// `opened`: this tab was opened for that page alone.
+    LeaveAbout {
+        to: String,
+        opened: bool,
+    },
     /// The PDF that Extract to New PDF wrote here opens in a new tab beside this one.
     PagesExtracted(crate::output::pdf_copy::Written),
     /// A recent file opens in a new tab and this one stays.
@@ -2296,7 +2302,8 @@ impl Viewer {
                 Axis::Horizontal,
                 width,
                 ui::SashPanel::Before,
-                [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Panel],
+                // No panel has a control in these 8 px; the scrollbar of the page list ends before them.
+                [ui::SashAdjacent::Panel, ui::SashAdjacent::Panel],
                 width,
                 min_px..=max_px,
                 default_px,

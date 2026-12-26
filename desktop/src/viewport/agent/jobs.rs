@@ -314,7 +314,7 @@ impl Viewer {
         payload: Value,
         window: &mut Window,
         cx: &mut Context<Self>,
-        start: impl FnOnce(&mut Self, PageReceipt, &mut Context<Self>) + 'static,
+        start: impl FnOnce(&mut Self, PageReceipt, &mut Window, &mut Context<Self>) + 'static,
     ) -> Result<Run, String> {
         if self.agent_djvu() {
             return Ok(Run::Done(json!({"ok": false, "blocked": true,
@@ -328,9 +328,11 @@ impl Viewer {
         };
         let (receipt, wait, commit) = PageReceipt::new(payload, timeout);
         if self.editor.composing() {
-            self.after_note(window, cx, move |viewer, _, cx| start(viewer, receipt, cx));
+            self.after_note(window, cx, move |viewer, window, cx| {
+                start(viewer, receipt, window, cx)
+            });
         } else {
-            start(self, receipt, cx);
+            start(self, receipt, window, cx);
         }
         Ok(Run::Change(wait, commit))
     }
@@ -699,12 +701,18 @@ impl Viewer {
                     Action::RotatePagesCounterclockwise
                 };
                 let payload = self.agent_selection();
-                self.agent_page_op(action, payload, window, cx, move |viewer, receipt, cx| {
-                    let targets = viewer.selected_page_targets();
-                    if !targets.pages.is_empty() {
-                        viewer.rotate_pages(clockwise, targets, Some(receipt), cx);
-                    }
-                })
+                self.agent_page_op(
+                    action,
+                    payload,
+                    window,
+                    cx,
+                    move |viewer, receipt, _, cx| {
+                        let targets = viewer.selected_page_targets();
+                        if !targets.pages.is_empty() {
+                            viewer.rotate_pages(clockwise, targets, Some(receipt), cx);
+                        }
+                    },
+                )
             }
             "page_ops.delete_selected" => {
                 let payload = self.agent_selection();
@@ -713,7 +721,7 @@ impl Viewer {
                     payload,
                     window,
                     cx,
-                    |viewer, receipt, cx| {
+                    |viewer, receipt, _, cx| {
                         let targets = viewer.selected_page_targets();
                         if !targets.pages.is_empty() {
                             viewer.delete_pages(targets, Some(receipt), cx);
@@ -728,10 +736,10 @@ impl Viewer {
                     payload,
                     window,
                     cx,
-                    |viewer, receipt, cx| {
+                    |viewer, receipt, window, cx| {
                         let targets = viewer.selected_page_targets();
                         if !targets.pages.is_empty() {
-                            viewer.extract_pages(targets, Some(receipt), cx);
+                            viewer.request_extract_pages(targets, Some(receipt), window, cx);
                         }
                     },
                 )
@@ -745,7 +753,7 @@ impl Viewer {
                     json!({}),
                     window,
                     cx,
-                    move |viewer, receipt, cx| {
+                    move |viewer, receipt, _, cx| {
                         let shown = viewer.shown_generation();
                         viewer.insert_pages_at(after, false, shown, Some(receipt), cx);
                     },
@@ -763,7 +771,7 @@ impl Viewer {
                 } else {
                     (None, json!({"pages": pages, "cropRemoved": true}))
                 };
-                self.agent_page_op(crop, payload, window, cx, move |viewer, receipt, cx| {
+                self.agent_page_op(crop, payload, window, cx, move |viewer, receipt, _, cx| {
                     let shown = viewer.shown_generation();
                     viewer.crop_pages(zero_based, margins, shown, Some(receipt), cx);
                 })
@@ -1227,6 +1235,24 @@ mod tests {
         let mut wait = cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.rail.selection.toggle(1);
+                let doc = viewer.document.as_mut().unwrap();
+                doc.reader = crate::viewport::reader::Readers::default()
+                    .inert_pdf_catalog(doc.path.clone(), doc.pages[0], json!({"hasMetadata": true}))
+                    .reader;
+                let Run::Change(mut pending, _) = viewer
+                    .agent_action("page_ops.extract_selected", &Map::new(), false, window, cx)
+                    .unwrap()
+                else {
+                    panic!()
+                };
+                assert_eq!(viewer.controls.dialog_kind(), Some("extract"));
+                assert!((pending.poll)(cx).is_none());
+                viewer.dismiss(window, cx);
+                assert!((pending.poll)(cx).unwrap().is_err());
+                let doc = viewer.document.as_mut().unwrap();
+                doc.reader = crate::viewport::reader::Readers::default()
+                    .inert_pdf_catalog(doc.path.clone(), doc.pages[0], json!({}))
+                    .reader;
                 match viewer
                     .agent_action("page_ops.extract_selected", &Map::new(), false, window, cx)
                     .expect("extract_selected should start")

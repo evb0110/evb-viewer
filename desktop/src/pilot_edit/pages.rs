@@ -157,6 +157,7 @@ pub struct Committed {
     after: u64,
     map: PageMap,
     parsed: Vec<Entity>,
+    inventory: super::AnnotationInventory,
     pages: Vec<PageBox>,
     metadata: crate::history::metadata::Metadata,
     equalized: Option<EqualizeOutcome>,
@@ -316,6 +317,7 @@ impl PilotEdit {
             after,
             map,
             parsed,
+            inventory,
             pages,
             metadata,
             equalized,
@@ -336,6 +338,7 @@ impl PilotEdit {
             .map_err(|error| {
                 Error::new("history", error).with_reason(crate::engine::UserReason::ChangeUncertain)
             })?;
+        history.inventory = Some(inventory);
         history.limit_file_bytes(&self.document.revision_bytes.lock().unwrap());
         self.unpublished = true;
         let before = self.content();
@@ -769,7 +772,7 @@ impl PageTicket {
         {
             return Err(failed(&op, "The edited PDF did not reopen as expected"));
         }
-        let parsed = kinds::read(&output, stop)?;
+        let (parsed, inventory) = kinds::read_with_inventory(&output, predicted as usize, stop)?;
         let read_metadata = super::metadata::read_cancellable(&output, predicted, stop)?;
         input.check()?;
         drop(input);
@@ -799,6 +802,7 @@ impl PageTicket {
                         after: committed.id,
                         map,
                         parsed,
+                        inventory,
                         pages: next_pages,
                         metadata: read_metadata,
                         equalized,
