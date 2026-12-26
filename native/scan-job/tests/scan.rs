@@ -1221,6 +1221,88 @@ fn make_lined_pgm(w_px: usize, h_px: usize) -> Vec<u8> {
 }
 
 #[test]
+fn moderate_raster_fit_names_the_same_page_and_scale_in_review_and_summary(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use evb_pdf_image_combine::*;
+    use serde_json::json;
+    let data = make_lined_pgm(600, 800);
+    let sheets = (1..=10).map(|_| PageSpec::Image {
+        page_size: Some(PdfPageSize {
+            width_points: 600.,
+            height_points: 800.,
+        }),
+        placement: None,
+        rotation_degrees: 0,
+        image: ImageSpec {
+            source: InputSource::Bytes {
+                file_name: "sheet.pgm",
+                data: &data,
+            },
+            compression: ImageCompression::Auto,
+            processing: ImageProcessing::None,
+            size_guardrail: None,
+        },
+        frames: FramePolicy::ExactlyOne,
+    });
+    let dir = std::env::temp_dir().join(format!("scan-moderate-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let host = Files {
+        src: dir.join("input.pdf"),
+        dir,
+    };
+    fs::write(
+        &host.src,
+        write_pdf(Vec::new(), sheets, &PdfBuildOptions::default(), |_| {})?,
+    )?;
+    let mut evidence = json!({"layoutDetectionComplete":true});
+    for n in 1..=10 {
+        let width = if n == 10 { 540. } else { 480. };
+        evidence["layoutByPage"][n.to_string()] = json!("single-uncut-page");
+        evidence["pagePlanEvidenceByPage"][n.to_string()] = json!({
+            "pageNumber":n,"rotationDegrees":0,"layoutClassification":"single-uncut-page",
+            "outputs":{"full":{"contentBox":{
+                "xNormalized":0,"yNormalized":0,"widthNormalized":width/600.,
+                "heightNormalized":650./800.,"rotationDegrees":0
+            }}}
+        });
+    }
+    let options = ConvertOptions {
+        settings: json!({
+            "layoutMode":"auto","outputMode":"color","crop":true,"matchPageSize":true,
+            "marginsMm":{"leftMm":0,"topMm":0,"rightMm":0,"bottomMm":0}
+        }),
+        review: Some(evidence),
+        pages: Some(vec![10]),
+        ..Default::default()
+    };
+    let review = convert(
+        &host,
+        &ConvertOptions {
+            preview: Some(10),
+            ..options.clone()
+        },
+    )?
+    .matched_size_review
+    .unwrap();
+    assert_eq!(review["totalCount"], 1);
+    assert_eq!(review["entries"][0]["pageNumber"], 10);
+    assert_eq!(review["entries"][0]["scalePercent"], 88.9);
+    let summary = convert(&host, &options)?.summary.unwrap();
+    assert!(
+        summary
+            .warning_events
+            .iter()
+            .any(|row| row["pageNumber"] == 10
+                && row["event"]["code"] == "matched-canvas-content-fitted"
+                && row["event"]["scalePercentTenths"] == 889),
+        "{:?}",
+        summary.warning_events
+    );
+    fs::remove_dir_all(host.dir)?;
+    Ok(())
+}
+
+#[test]
 fn matched_paper_names_the_reduced_insert_in_review_and_both_exports(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use evb_pdf_image_combine::*;
@@ -1705,13 +1787,28 @@ fn b4_matched_size_review_emitted_for_detection_and_base_preview(
         .unwrap();
         assert_eq!(review["widthDriver"]["pageNumber"], 20);
         assert!((review["targetWidthPoints"].as_f64().unwrap() - 200.).abs() < 0.01);
-        assert_eq!(review["entries"][1]["role"], "sets-size");
+        let entry = &review["entries"][1];
+        assert_eq!(entry["pageNumber"], 20);
+        if preserve {
+            // The confirmed box still sets the width. Its outward-rounded
+            // analysis window covers 140 of 181 columns, just over 200 pt.
+            assert_eq!(entry["role"], "fitted-to-canvas");
+            assert_eq!(entry["scalePercent"], 99.5);
+        } else {
+            assert_eq!(entry["role"], "sets-size");
+        }
         convert(&host, &confirmed)?;
         let bytes = fs::read(dir.join("output"))?;
         let mut pdf = evb_pdf_page_ops::ScanSource::open(&bytes)?;
         let info: serde_json::Value = serde_json::from_slice(&pdf.inspect(1, 1)?)?;
         let width = info["pages"][0]["widthPoints"].as_f64().unwrap();
         assert!((width - 200.).abs() < 0.1, "lossless={preserve}: {width}");
+        if preserve {
+            let placed = info["pages"][0]["rasterUses"][0]["placement"][0]
+                .as_f64()
+                .unwrap();
+            assert!((entry["scalePercent"].as_f64().unwrap() - placed / 260. * 100.).abs() < 0.1);
+        }
     }
 
     fs::remove_dir_all(dir)?;

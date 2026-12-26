@@ -2926,17 +2926,32 @@ pub(crate) fn content_with_margins_for_dimensions(
     // raster. Matched-canvas callers intentionally omit crop-time margins and
     // let final placement own them; lossless assembly represents the same
     // outward rectangle directly in PDF user space.
-    let left = expanded.x.floor();
-    let top = expanded.y.floor();
-    let right = expanded.right().ceil();
-    let bottom = expanded.bottom().ceil();
-    let output_rect = Rect::new(left, top, right - left, bottom - top);
+    let output_rect = outward_crop(expanded.x, expanded.y, expanded.right(), expanded.bottom());
     ContentResult {
         content,
         output_rect,
         margins,
         diagnostics: None,
     }
+}
+
+fn outward_crop(left: f64, top: f64, right: f64, bottom: f64) -> Rect {
+    Rect::new(
+        left.floor(),
+        top.floor(),
+        right.ceil() - left.floor(),
+        bottom.ceil() - top.floor(),
+    )
+}
+
+/// Fraction of the upright sheet retained by a matched crop. Lossless PDF
+/// placement maps the outward-rounded analysis window back to page points.
+pub fn matched_crop_fraction(b: crate::NormalizedRect, grid: (u64, u64)) -> (f64, f64) {
+    let (w, h) = (grid.0 as f64, grid.1 as f64);
+    let x = b.x * w;
+    let y = b.y * h;
+    let crop = outward_crop(x, y, x + b.width * w, y + b.height * h);
+    (crop.width / w, crop.height / h)
 }
 
 /// Computes the content crop using checked floating-point arithmetic.
@@ -2979,12 +2994,7 @@ pub(crate) fn checked_content_with_margins_for_dimensions(
     if ![left, top, right, bottom].into_iter().all(f64::is_finite) {
         return Err("Derived content geometry must be finite".into());
     }
-    let output_rect = Rect::new(
-        left.floor(),
-        top.floor(),
-        right.ceil() - left.floor(),
-        bottom.ceil() - top.floor(),
-    );
+    let output_rect = outward_crop(left, top, right, bottom);
     if !output_rect.width.is_finite()
         || !output_rect.height.is_finite()
         || output_rect.width <= 0.0

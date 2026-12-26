@@ -608,6 +608,7 @@ impl ReviewRole {
 #[derive(Clone, Copy, Debug)]
 struct CroppedOutput {
     content: Size,
+    lossless_content: Size,
     manual: bool,
     explicit_margins: bool,
     margins: evb_scan_cleanup::MarginsMm,
@@ -691,12 +692,12 @@ impl CroppedOutput {
             cropped_margin_scale: scale,
             ..Default::default()
         };
-        let fit = if lossless {
-            lossless_placement::cropped_fit
+        if lossless {
+            let (w, h) = self.lossless_content;
+            lossless_placement::cropped_fit(canvas, &options, w, h)
         } else {
-            output_geometry::cropped_fit
-        };
-        fit(canvas, &options, self.content.0, self.content.1)
+            output_geometry::cropped_fit(canvas, &options, self.content.0, self.content.1)
+        }
     }
 }
 
@@ -890,7 +891,7 @@ fn content_box_for_half(
     p: &Page,
     half: CanvasHalf,
     evidence: Option<&V>,
-) -> Option<(f64, f64, bool)> {
+) -> Option<(evb_scan_cleanup::NormalizedRect, bool)> {
     let rotation = p.options.rotation;
     let rotation_deg = i64::from(rotation.degrees());
     let manual = match half {
@@ -901,7 +902,7 @@ fn content_box_for_half(
     .filter(|b| b.rotation == rotation);
     if let Some(b) = manual {
         return (b.width.is_finite() && b.height.is_finite() && b.width > 0. && b.height > 0.)
-            .then_some((b.width, b.height, true));
+            .then_some((b, true));
     }
     if let Some(ev) = evidence {
         let box_val = &ev["outputs"][half.key()]["contentBox"];
@@ -909,7 +910,16 @@ fn content_box_for_half(
             let bw = box_val["widthNormalized"].as_f64().unwrap_or(0.);
             let bh = box_val["heightNormalized"].as_f64().unwrap_or(0.);
             if bw.is_finite() && bh.is_finite() && bw > 0. && bh > 0. {
-                return Some((bw, bh, false));
+                return Some((
+                    evb_scan_cleanup::NormalizedRect {
+                        x: num(&box_val["xNormalized"]),
+                        y: num(&box_val["yNormalized"]),
+                        width: bw,
+                        height: bh,
+                        rotation,
+                    },
+                    false,
+                ));
             }
         }
     }
@@ -921,7 +931,7 @@ fn content_box_for_half(
     .filter(|b| b.rotation == rotation);
     automatic.and_then(|b| {
         (b.width.is_finite() && b.height.is_finite() && b.width > 0. && b.height > 0.)
-            .then_some((b.width, b.height, false))
+            .then_some((b, false))
     })
 }
 
@@ -975,12 +985,16 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
         let mut skipped_blank = 0usize;
         outputs.reserve(halves.len());
         for half in halves {
-            if let Some((bw, bh, manual)) = content_box_for_half(p, half, compatible_evidence) {
+            if let Some((b, manual)) = content_box_for_half(p, half, compatible_evidence) {
+                let (bw, bh) = (b.width, b.height);
+                let grid = dimensions((sheet_width, y), p.options.dpi as u32);
+                let (fw, fh) = evb_scan_cleanup::content::matched_crop_fraction(b, grid);
                 let cw = sheet_width * bw + dx * scale;
                 let ch = y * bh + dy * scale;
                 if cw.is_finite() && ch.is_finite() && cw > 0. && ch > 0. {
                     outputs.push(CroppedOutput {
                         content: (sheet_width * bw, y * bh),
+                        lossless_content: (sheet_width * fw, y * fh),
                         manual,
                         explicit_margins: false,
                         margins,
@@ -1335,6 +1349,7 @@ mod tests {
     fn crop(page_number: u32, width_points: f64, height_points: f64) -> CroppedOutput {
         CroppedOutput {
             content: (width_points, height_points),
+            lossless_content: (width_points, height_points),
             manual: false,
             explicit_margins: false,
             margins: evb_scan_cleanup::MarginsMm {
