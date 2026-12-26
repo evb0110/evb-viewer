@@ -1341,7 +1341,7 @@ mod tests {
             for next in ["200 0 ab", "201 0 ab"] {
                 let read = pending(viewer).remove(0);
                 let pixels = image::Frame::new(image::RgbaImage::new(4, 2));
-                viewer.picture_read(id, read, Ok(RenderImage::new([pixels])), cx);
+                viewer.picture_read(id, read, Ok((RenderImage::new([pixels]), false)), cx);
                 viewer.load_pictures(cx);
                 viewer.load_pictures(cx);
                 assert_eq!(pending(viewer), [next], "one at a time");
