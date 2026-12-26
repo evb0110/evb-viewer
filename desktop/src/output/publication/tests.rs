@@ -1,6 +1,8 @@
 use super::*;
 use crate::store::drill::testing;
 use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::{cell::Cell, rc::Rc};
 use tempfile::TempDir;
 
 struct Batch {
@@ -269,6 +271,72 @@ fn destinations_exclude_the_application_profile_even_with_a_custom_store() {
 }
 
 #[test]
+fn what_is_made_of_a_whiteboard_may_lie_beside_it_and_nowhere_else_in_the_profile() {
+    let b = Batch::new();
+    let profile = crate::application::profile_root().unwrap();
+    let boards = profile.join(crate::whiteboard::WHITEBOARD_DIRECTORY_NAME);
+    let allowed = |path: PathBuf| Destination::select(&path, &[], &b.store).is_ok();
+    assert!(allowed(boards.join("drawing.png")));
+    assert!(!allowed(boards.clone()));
+    assert!(!allowed(boards.join("nested").join("drawing.png")));
+    assert!(!allowed(boards.join("..").join("settings.png")));
+    assert!(!allowed(profile.join("settings.png")));
+    let store_in_boards = Destination::select(&boards.join("a.png"), &[], &boards);
+    assert!(store_in_boards.is_err());
+}
+
+/// Board A can be open with strokes that are not saved. An export of board B onto it destroyed them.
+#[test]
+fn an_export_never_takes_the_place_of_a_whiteboard() {
+    let b = Batch::new();
+    let boards = crate::application::profile_root()
+        .unwrap()
+        .join(crate::whiteboard::WHITEBOARD_DIRECTORY_NAME);
+    fs::create_dir_all(&boards).unwrap();
+    let board = boards.join("Whiteboard 1999-01-02 03.04.pdf");
+    fs::write(&board, b"%PDF-1.7 open with strokes").unwrap();
+    let source = boards.join("Whiteboard 1999-01-02 03.05.pdf");
+    let select = |path: &Path| Destination::select(path, &[&source], &b.store);
+    let refused = |path: &Path| match select(path) {
+        Ok(_) => false,
+        Err(error) => {
+            assert!(guard::is_whiteboard_refusal(&error), "{path:?}: {error}");
+            let strings = crate::shell::catalog::Strings::default();
+            assert!(
+                Failure::Failed(error)
+                    .notice(&strings)
+                    .contains("whiteboard")
+            );
+            true
+        }
+    };
+    assert!(refused(&board));
+    assert!(refused(&boards.join("whiteboard 1999-01-02 03.04.PDF")));
+    assert!(
+        refused(&boards.join("Whiteboard 1999-01-02 03.04 (2).pdf")),
+        "a free name"
+    );
+    // The same file under a name that is not the pattern's.
+    let alias = boards.join("evb-test-alias.pdf");
+    let _ = fs::remove_file(&alias);
+    fs::hard_link(&board, &alias).unwrap();
+    assert!(refused(&alias));
+    fs::remove_file(&alias).unwrap();
+    // What is made of a drawing keeps its place beside it, also a second time.
+    fs::write(&alias, b"%PDF-1.7 exported before").unwrap();
+    for name in [
+        "evb-test-alias.pdf",
+        "Whiteboard 1999-01-02 03.04.png",
+        "Whiteboard 1999-01-02 03.04 copy.pdf",
+    ] {
+        assert!(select(&boards.join(name)).is_ok(), "{name}");
+    }
+    assert_eq!(fs::read(&board).unwrap(), b"%PDF-1.7 open with strokes");
+    fs::remove_file(alias).unwrap();
+    fs::remove_file(board).unwrap();
+}
+
+#[test]
 fn a_recovery_record_cannot_adopt_an_unrelated_staging_file_as_the_original() {
     let b = Batch::new();
     let (journal, files) = b.prepare();
@@ -311,42 +379,133 @@ fn a_change_after_chooser_acceptance_or_an_alias_of_the_source_is_never_overwrit
     );
     assert_eq!(fs::read(&path).unwrap(), b"firstsecond");
     fs::hard_link(&b.output, b.path("alias.png")).unwrap();
-    assert!(Destination::select(&b.path("alias.png"), &[&b.output], &b.store).is_err());
+    let refuses_any = |inputs: &[&Path], target: &str| {
+        let chosen = Destination::select(&b.path(target), inputs, &b.store);
+        chosen.is_err_and(|error| error.to_string() == "The output cannot replace its source")
+    };
+    let refuses = |input: &Path, target: &str| refuses_any(&[input], target);
+    // `photo.png` has the bytes of the source now, and they alone decide without file ids.
+    fs::write(&path, b"other bytes").unwrap();
+    for has_ids in [true, false] {
+        if !has_ids {
+            testing::no_file_ids();
+        }
+        assert!(refuses(&b.output, "alias.png"));
+        assert!(refuses(&path, "photo.png"));
+        assert!(!refuses(&b.output, "photo.png") && !refuses(&b.output, "free.png"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let link = b.dir.path().join("link");
+            let _ = fs::remove_file(&link);
+            symlink(b.path("photo.png"), &link).unwrap();
+            assert!(refuses(&link, "photo.png") && !refuses(&link, "alias.png"));
+            let closed = b.path("closed.png");
+            fs::write(&closed, b"other bytes").unwrap();
+            fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
+            if File::open(&closed).is_err() {
+                assert!(Destination::select(&closed, &[&b.output], &b.store).is_err());
+                // The original cannot be read any more, and the export is made from the working copy.
+                let inputs = [closed.as_path(), &b.output];
+                assert!(!refuses_any(&inputs, "free.png"));
+                assert!(refuses_any(&inputs, "photo.png"));
+            }
+        }
+        let _ = fs::remove_file(b.path("closed.png"));
+    }
+    testing::clear();
     assert!(Destination::select(&b.store.join("r1.pdf"), &[], &b.store).is_err());
+}
+
+/// The source comes to the chosen name right after the look at it.
+#[test]
+fn a_file_that_appears_while_the_name_is_chosen_is_not_approved() {
+    let b = Batch::new();
+    let source = fs::read(&b.output).unwrap();
+    let path = b.path("photo.png");
+    for was_there in [false, true] {
+        if was_there {
+            fs::write(&path, b"other bytes").unwrap();
+        }
+        let (from, to) = (b.output.clone(), path.clone());
+        testing::on("export-chosen", move || {
+            let _ = fs::remove_file(&to);
+            fs::hard_link(&from, &to)
+        });
+        let chosen = Destination::select(&path, &[&b.output], &b.store);
+        testing::clear();
+        assert_eq!(chosen.is_err(), was_there);
+        if let Ok(chosen) = chosen {
+            assert!(!chosen.existed());
+            let single = [Part {
+                suffix: String::new(),
+                offset: 0,
+                length: 11,
+            }];
+            let published = chosen.publish(&b.store, &b.output, &single, &|| Ok(()));
+            assert!(published.is_err());
+        }
+        assert_eq!(fs::read(&path).unwrap(), source);
+        assert_eq!(fs::read(&b.output).unwrap(), source);
+        fs::remove_file(&path).unwrap();
+    }
 }
 
 #[test]
 fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
+    for has_ids in [true, false] {
+        let b = Batch::new();
+        if !has_ids {
+            testing::no_file_ids();
+        }
+        let (journal, files) = b.prepare();
+        fail_second();
+        let target = files[0].target.clone();
+        testing::on("export-installed", move || {
+            let replacement = target.with_extension("other");
+            fs::write(&replacement, b"third party")?;
+            fs::rename(replacement, &target)
+        });
+        let result = promote(
+            &files,
+            journal.path(),
+            CancelUntil::CommitRecord,
+            &|| Ok(()),
+        );
+        let Err(Failure::Kept(error, kept)) = finish(&files, journal.path(), result) else {
+            panic!("expected kept original")
+        };
+        assert_eq!(error.to_string(), "second promotion");
+        assert_eq!(
+            kept,
+            [Kept {
+                target: b.path("one.png"),
+                copy: b.path("one (original).png"),
+                exported: false,
+            }]
+        );
+        assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
+        assert_eq!(fs::read(b.path("one.png")).unwrap(), b"third party");
+        assert_eq!(fs::read(b.path("two.png")).unwrap(), b"old two.png");
+    }
+}
+
+#[test]
+fn an_export_on_a_volume_without_file_ids_leaves_only_its_files() {
     let b = Batch::new();
+    testing::no_file_ids();
     let (journal, files) = b.prepare();
-    fail_second();
-    let target = files[0].target.clone();
-    testing::on("export-installed", move || {
-        let replacement = target.with_extension("other");
-        fs::write(&replacement, b"third party")?;
-        fs::rename(replacement, &target)
-    });
     let result = promote(
         &files,
         journal.path(),
         CancelUntil::CommitRecord,
         &|| Ok(()),
     );
-    let Err(Failure::Kept(error, kept)) = finish(&files, journal.path(), result) else {
-        panic!("expected kept original")
-    };
-    assert_eq!(error.to_string(), "second promotion");
-    assert_eq!(
-        kept,
-        [Kept {
-            target: b.path("one.png"),
-            copy: b.path("one (original).png"),
-            exported: false,
-        }]
-    );
-    assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
-    assert_eq!(fs::read(b.path("one.png")).unwrap(), b"third party");
-    assert_eq!(fs::read(b.path("two.png")).unwrap(), b"old two.png");
+    assert!(finish(&files, journal.path(), result).is_ok());
+    let mut names = fsio::list(b.dir.path()).unwrap();
+    names.sort();
+    assert_eq!(names, ["one.png", "spool", "store", "two.png"]);
+    assert_eq!(fs::read(b.path("one.png")).unwrap(), b"first");
 }
 
 #[test]
@@ -576,6 +735,49 @@ fn recovery_undoes_only_uncommitted_batches_and_refuses_a_foreign_temp() {
         );
         assert!(!abandoned.exists());
     }
+}
+
+#[test]
+fn a_plan_that_cannot_be_removed_keeps_its_commit_mark() {
+    let b = Batch::new();
+    let (journal, _files) = b.prepare();
+    let folder = journal.path().to_owned();
+    fs::write(folder.join(COMMIT), b"1").unwrap();
+    // Stands in for a plan that another program holds: a folder cannot be removed as a file.
+    fs::remove_file(folder.join(PLAN)).unwrap();
+    fs::create_dir(folder.join(PLAN)).unwrap();
+    close(journal);
+    assert!(folder.join(COMMIT).is_file() && folder.join(scratch::OWNER_FILE).is_file());
+
+    let (journal, _files) = b.prepare();
+    let folder = journal.path().to_owned();
+    close(journal);
+    assert!(!folder.exists());
+}
+
+/// A power cut can lose what was not brought to the disk, in any order.
+#[cfg(unix)]
+#[test]
+fn the_commit_mark_goes_only_after_the_disk_has_lost_the_plan() {
+    let b = Batch::new();
+    let close_with = |answer: fn() -> io::Result<()>| {
+        let (journal, _files) = b.prepare();
+        let folder = journal.path().to_owned();
+        fs::write(folder.join(COMMIT), b"1").unwrap();
+        let synced = Rc::new(Cell::new(false));
+        let (at, seen) = (folder.clone(), synced.clone());
+        testing::on("full-sync", move || {
+            seen.set(!at.join(PLAN).exists() && at.join(COMMIT).is_file());
+            answer()
+        });
+        close(journal);
+        testing::clear();
+        assert!(synced.get(), "the folder is synced between the two");
+        folder
+    };
+    assert!(!close_with(|| Ok(())).exists());
+    let folder = close_with(|| Err(io::Error::from_raw_os_error(testing::EIO)));
+    assert!(folder.join(COMMIT).is_file() && folder.join(scratch::OWNER_FILE).is_file());
 }
 
 const CHILD: &str = "EVB_TEST_EXPORT_BATCH";
@@ -1754,6 +1956,40 @@ fn an_export_replaced_before_it_is_done_is_no_success() {
         assert_eq!(fs::read(&path).unwrap(), bytes);
         // The file, the store and the spool.
         assert_eq!(fs::read_dir(b.dir.path()).unwrap().count(), 3);
+    }
+}
+
+/// A crash left the export under two names. Only the target that is the export goes with the rollback, not a file
+/// of another program with the same bytes.
+#[test]
+fn a_file_with_the_bytes_of_the_export_that_took_its_place_stays() {
+    for replaced in [false, true] {
+        let b = Batch::new();
+        let target = b.path("new.png");
+        let mut entry = Entry::reserve(b.select("new.png")).unwrap();
+        entry
+            .stage(&mut File::open(&b.output).unwrap(), 5, &mut [0; 3], &|| {
+                Ok(())
+            })
+            .unwrap();
+        // The second link is still counted when the target is another file already.
+        let second = if replaced {
+            b.path("second")
+        } else {
+            target.clone()
+        };
+        if fs::hard_link(&entry.temp, second).is_err() {
+            return;
+        }
+        if replaced {
+            fs::write(&target, b"first").unwrap();
+        }
+        let installed = entry
+            .settle(&Looks::default(), false, &mut Vec::new())
+            .unwrap();
+        assert_eq!(installed, !replaced);
+        assert!(!entry.temp.exists());
+        assert_eq!(target.exists(), replaced);
     }
 }
 

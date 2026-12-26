@@ -1,7 +1,7 @@
 //! The helper's side: one install transaction per staging directory.
 
 use std::any::Any;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -13,10 +13,11 @@ use serde::{Deserialize, Serialize};
 use super::bundle::{self, EXTRACTED_DIR};
 use super::handoff::HandoffManifest;
 use super::journal::{Journal, Phase, SWAP_APP};
-use super::process::{processes_inside, run_tool, shipit_install_running};
+use super::process::{app_processes, image, run_tool, shipit_install_running};
 use super::signature::{MacVerifier, Trust, code_hash};
-use super::swap::{classify, exchange, sync_exchange, write_durable};
-use super::{ACK_FILE, Error, LOCK_FILE, Reason, SCRATCH_DIR};
+use super::successor::{check_new, exists};
+use super::swap::{classify, exchange, sync_dir, sync_exchange, write_durable};
+use super::{ACK_FILE, Error, JOURNAL_FILE, LOCK_FILE, Reason, SCRATCH_DIR};
 use crate::{Blocked, Problem, PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
 
 #[derive(Clone, Copy, Debug)]
@@ -210,7 +211,7 @@ fn wait_until(timeout: Duration, poll: Duration, mut done: impl FnMut() -> bool)
 
 /// Listing failures count as "still running": never move a bundle blind.
 pub(super) fn bundle_idle(target: &Path) -> bool {
-    processes_inside(target).is_ok_and(|found| found.is_empty())
+    app_processes(target).is_ok_and(|found| found.is_empty())
 }
 
 /// Watches for one process that keeps running the bundle's main executable.
@@ -233,7 +234,7 @@ impl SteadyProcess {
     }
 
     fn has_run_for(&mut self, wanted: Duration) -> bool {
-        let running: Vec<u32> = processes_inside(&self.bundle)
+        let running: Vec<u32> = app_processes(&self.bundle)
             .unwrap_or_default()
             .into_iter()
             .filter(|(_, image)| *image == self.main)
@@ -290,7 +291,7 @@ fn cleanup(
 }
 
 /// Whether anything is at `path`. Only a missing entry means no.
-fn is_left(path: &Path) -> Result<bool, Error> {
+pub(super) fn is_left(path: &Path) -> Result<bool, Error> {
     match path.symlink_metadata() {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -306,18 +307,22 @@ fn remove_ack(dir: &Path) -> Result<(), Error> {
     }
 }
 
-/// What will still be in the way of replacing `target` after the download, so
-/// that it is told with the offer. Whatever can pass by then is not told.
+/// What will still be in the way of replacing `target` after the download, or
+/// of putting it there for the first time, so that it is told with the offer.
+/// Whatever can pass by then is not told.
 pub fn obstacle(target: &Path, staging: &Path) -> Option<Blocked> {
-    lasting(staging, || check_target(target, staging))
+    lasting(staging, || {
+        if exists(target) {
+            check_target(target, staging)
+        } else {
+            check_new(target, staging)
+        }
+    })
 }
 
 /// The answer of `check`, then of the staging directory itself, if it is about
 /// the place of the app or the rights of the user. Creates nothing.
-pub(super) fn lasting(
-    staging: &Path,
-    check: impl FnOnce() -> Result<(), Error>,
-) -> Option<Blocked> {
+fn lasting(staging: &Path, check: impl FnOnce() -> Result<(), Error>) -> Option<Blocked> {
     check()
         .and_then(|()| Room::of(staging)?.check_usable())
         .err()
@@ -429,11 +434,17 @@ pub(super) fn check_target(target: &Path, staging: &Path) -> Result<(), Error> {
 
 pub(super) struct Session {
     dir: PathBuf,
-    _stage: Box<dyn Any>,
+    stage: Box<dyn Any>,
     verifier: MacVerifier,
     trust: Trust,
     installed_requirement: String,
     bundle_id: String,
+    /// The app that has to quit, if it does not run from the target.
+    app: Option<u32>,
+    /// What opens again if the new version does not stay.
+    previous: PathBuf,
+    /// Another app installs this one and stays open.
+    moves: bool,
     journal: Journal,
 }
 
@@ -478,8 +489,12 @@ impl Session {
         })?;
         let wanted = ReleaseTag::parse_version(&handoff.version)
             .ok_or_else(|| Error::new(Reason::Invalid, "the handoff version is not a release"))?;
-        // The helper of Next replaces an app of any version.
-        if own == policy && trust.assesses() && ReleaseTag::this_build().as_ref() != Some(&old) {
+        // The helper of Next, or of the app for all users, replaces an app of any version.
+        if own == policy
+            && handoff.app.is_none()
+            && trust.assesses()
+            && ReleaseTag::this_build().as_ref() != Some(&old)
+        {
             return Err(Error::new(
                 Reason::Version,
                 "helper does not match the installed version",
@@ -519,6 +534,13 @@ impl Session {
             ));
         }
         remove_ack(&dir)?;
+        // An older copy could not read what the app that asked has written.
+        let previous = handoff
+            .app
+            .and_then(image)
+            .and_then(|image| image.ancestors().nth(3).map(Path::to_owned))
+            .filter(|app| app.extension().is_some_and(|extension| extension == "app"))
+            .unwrap_or_else(|| target.clone());
         let journal = Journal::new(
             target,
             swap,
@@ -530,11 +552,14 @@ impl Session {
             .map_err(|error| Error::io("reserving the swap copy", error))?;
         Ok(Self {
             dir,
-            _stage: rechecked.guard,
+            stage: rechecked.guard,
             verifier,
             trust,
             installed_requirement,
             bundle_id: installed.identifier,
+            app: handoff.app,
+            previous,
+            moves: policy != own,
             journal,
         })
     }
@@ -571,19 +596,46 @@ impl Session {
         detail: String,
         relaunch: Option<&dyn Launcher>,
     ) -> Outcome {
-        if let Err(error) = self.record(Phase::NotApplied, Some(reason), Some(detail.clone())) {
-            return Outcome::Pending {
+        let outcome = match self.record(Phase::NotApplied, Some(reason), Some(detail.clone())) {
+            Ok(()) => {
+                self.clean_up();
+                Outcome::NotApplied { reason, detail }
+            }
+            Err(error) => Outcome::Pending {
                 phase: self.journal.phase,
                 detail: error.detail,
-            };
-        }
-        self.clean_up();
+            },
+        };
+        // Whatever keeps the target from opening says nothing about another app.
         if let Some(launcher) = relaunch
-            && self.can_replace()
+            && (self.asked_by_another()
+                || matches!(outcome, Outcome::NotApplied { .. }) && self.can_replace())
         {
-            let _ = launcher.launch(&self.journal.target);
+            self.relaunch(launcher);
         }
-        Outcome::NotApplied { reason, detail }
+        outcome
+    }
+
+    /// Whether the app that asked is not the one that is replaced. Then it has
+    /// quit and is as it was, whatever became of the target.
+    fn asked_by_another(&self) -> bool {
+        self.previous != self.journal.target
+    }
+
+    /// Opens the previous version. At its start it asks whether an installer
+    /// still works here and ends itself if so, so the lock goes first. The
+    /// journal is terminal by now and nothing else needs it.
+    fn relaunch(&mut self, launcher: &dyn Launcher) {
+        self.stage = Box::new(());
+        if self.asked_by_another()
+            && self
+                .verifier
+                .verify_bundle(&self.previous, self.trust, &self.installed_requirement)
+                .is_err()
+        {
+            return;
+        }
+        let _ = launcher.launch(&self.previous);
     }
 
     /// A copy that stays here is dealt with, and named, by the next recovery.
@@ -618,35 +670,51 @@ impl Session {
         let target = self.journal.target.clone();
         let staged = self.journal.staged.clone();
         if let Err(error) = self.record(Phase::Committed, None, None) {
-            return self.not_applied(error.reason, error.detail, None);
+            let other = self.asked_by_another()
+                && wait_until(timeouts.app_exit, timeouts.poll, || {
+                    self.app.and_then(image).is_none()
+                });
+            return self.not_applied(error.reason, error.detail, other.then_some(launcher));
         }
         #[cfg(feature = "fixture")]
         fixture::checkpoint("committed");
-        if !wait_until(timeouts.app_exit, timeouts.poll, || bundle_idle(&target)) {
-            return self.not_applied(
-                Reason::AppStillRunning,
-                "a process from the app did not exit".into(),
-                None,
-            );
+        if !wait_until(timeouts.app_exit, timeouts.poll, || {
+            bundle_idle(&target) && self.app.and_then(image).is_none()
+        }) {
+            let left = app_processes(&target).unwrap_or_default().into_iter();
+            let left = left.map(|(_, image)| image).next();
+            let left = left.or_else(|| self.app.and_then(image));
+            let name = left.as_deref().and_then(Path::file_name);
+            let name = name.map_or("a process".into(), |name| name.to_string_lossy());
+            let detail = format!("{name} from the app did not exit");
+            let outcome = self.not_applied(Reason::AppStillRunning, detail, None);
+            // The user asked for a restart. What still runs is a worker, or the
+            // app itself, which then only comes to the front.
+            if !self.moves {
+                self.relaunch(launcher);
+            }
+            return outcome;
         }
+        // The target itself does not open in these cases.
+        let other = self.asked_by_another().then_some(launcher);
         if !wait_until(timeouts.shipit, timeouts.poll, || {
             shipit_install_running(&self.bundle_id).is_ok_and(|active| !active)
         }) {
             return self.not_applied(
                 Reason::ShipItActive,
                 "a ShipIt install is still running".into(),
-                None,
+                other,
             );
         }
         // The staged files are the user's to change while the helper waited.
         if let Err(error) = self.verify_version(&target, &self.journal.old_version) {
-            return self.not_applied(error.reason, error.detail, None);
+            return self.not_applied(error.reason, error.detail, other);
         }
         if let Err(error) = self.verify_version(&staged, &self.journal.new_version) {
             return self.not_applied(error.reason, error.detail, Some(launcher));
         }
         if !self.can_replace() {
-            return self.not_applied(Reason::Busy, "the installation became busy".into(), None);
+            return self.not_applied(Reason::Busy, "the installation became busy".into(), other);
         }
         if let Err(error) = self.record(Phase::Swapping, None, None) {
             return self.not_applied(error.reason, error.detail, Some(launcher));
@@ -685,6 +753,9 @@ impl Session {
             .flatten();
         let started = Instant::now();
         loop {
+            let elapsed = started.elapsed();
+            // First whether it has ended: it can leave its word right before that.
+            let ended = elapsed >= timeouts.launch_grace && bundle_idle(&target);
             if reported_start(&self.dir, &target)
                 .is_some_and(|started| same_version(&started, &self.journal.new_version))
                 || electron
@@ -693,8 +764,7 @@ impl Session {
             {
                 return self.installed();
             }
-            let elapsed = started.elapsed();
-            if elapsed >= timeouts.launch_grace && bundle_idle(&target) {
+            if ended {
                 let detail = "the new version exited without acknowledging its launch".to_owned();
                 return self.roll_back(Reason::LaunchFailed, detail, launcher, timeouts);
             }
@@ -781,7 +851,7 @@ impl Session {
             };
         }
         self.clean_up();
-        let _ = launcher.launch(&target);
+        self.relaunch(launcher);
         Outcome::RolledBack { reason, detail }
     }
 }
@@ -826,6 +896,22 @@ pub(super) fn recover_move(dir: &Path) -> Result<Recovery, Error> {
         || Ok(own_policy()?.of_product(crate::Identity::Stable)),
         true,
     )
+}
+
+/// Drops the result of a finished transaction, so that it is reported once. It
+/// stays while a copy is left that only the journal can name.
+pub fn forget(dir: &Path) -> Result<(), Error> {
+    let lock = File::open(dir.join(LOCK_FILE))
+        .map_err(|error| Error::io("opening the staging lock", error))?;
+    let _lock = crate::StageLock::try_lock(lock)
+        .map_err(|_| Error::new(Reason::Busy, "the staging directory is in use"))?;
+    let finished = Journal::load(dir)?.is_some_and(|journal| journal.phase.is_terminal());
+    if !finished || is_left(&dir.join(SWAP_APP))? {
+        return Ok(());
+    }
+    fs::remove_file(dir.join(JOURNAL_FILE))
+        .and_then(|()| sync_dir(dir))
+        .map_err(|error| Error::io("removing the update journal", error))
 }
 
 pub(super) fn own_policy() -> Result<PublisherPolicy, Error> {
@@ -1034,7 +1120,10 @@ fn recover_with(
             }
             check_target(&journal.target, dir)?;
             let policy = policy()?;
-            if !of_next
+            // As with Next, the app that asked is not the one it replaced.
+            let of_another =
+                of_next || HandoffManifest::load(dir).is_ok_and(|handoff| handoff.app.is_some());
+            if !of_another
                 && make_verifier(journal.staged.clone())
                     .trust(&policy)?
                     .assesses()
@@ -1142,6 +1231,25 @@ fn acknowledge_with(
     if !is_left(dir)? {
         return Ok(Recovery::Idle);
     }
+    if report_launch(dir, own_bundle, own_version)? {
+        let deadline = Instant::now() + FINISH_WAIT;
+        loop {
+            let result = recover(dir)?;
+            if result != Recovery::HelperRunning || Instant::now() >= deadline {
+                return Ok(result);
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    recover(dir)
+}
+
+/// Leaves the word that this version works, without waiting for the helper. Says
+/// whether anybody needs it.
+pub fn report_launch(dir: &Path, own_bundle: &Path, own_version: &str) -> Result<bool, Error> {
+    if !is_left(dir)? {
+        return Ok(false);
+    }
     if let Some(journal) = Journal::load(dir)?
         && match journal.phase {
             Phase::Verified | Phase::Committed => false,
@@ -1164,16 +1272,9 @@ fn acknowledge_with(
         .map_err(|error| Error::new(Reason::Io, error.to_string()))?;
         write_durable(&dir.join(ACK_FILE), &ack)
             .map_err(|error| Error::io("writing the launch acknowledgement", error))?;
-        let deadline = Instant::now() + FINISH_WAIT;
-        loop {
-            let result = recover(dir)?;
-            if result != Recovery::HelperRunning || Instant::now() >= deadline {
-                return Ok(result);
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
+        return Ok(true);
     }
-    recover(dir)
+    Ok(false)
 }
 
 #[cfg(feature = "fixture")]
@@ -1181,6 +1282,7 @@ pub mod fixture {
     //! Test doubles for ad-hoc signed bundles in temporary directories. Never
     //! LaunchServices, never a window: fixture bundles hold command-line tools.
 
+    use std::io::Write as _;
     use std::path::Path;
     use std::process::{Command, Stdio};
     use std::time::Duration;
@@ -1209,10 +1311,30 @@ pub mod fixture {
     /// Set on a helper process to launch the bundle's main executable, which
     /// has to be this crate's helper, for so many milliseconds.
     pub const RUN_ENV: &str = "EVB_UPDATE_HELPER_FIXTURE_RUN_MS";
+    /// A file for one line per started app: whether the staging lock was free.
+    pub const LAUNCHES_ENV: &str = "EVB_UPDATE_HELPER_FIXTURE_LAUNCHES";
     pub const RUN_FLAG: &str = "--fixture-run";
 
     pub fn artifact_name(version: &str) -> String {
-        super::super::signature::archive_name(version).expect("a release version")
+        use super::super::signature::{Trust, archive_name};
+        archive_name(
+            version,
+            Trust::Fixture {
+                bundle_id: BUNDLE_ID,
+            },
+        )
+        .expect("a release version")
+    }
+
+    /// What the way through an administrator checks before it opens the image.
+    pub fn verify_image(image: &Path, installed: &Path) -> Result<String, super::Error> {
+        let verifier = crate::macos::MacVerifier::fixture(installed.to_owned());
+        let requirement = verifier.installed_requirement()?;
+        crate::macos::image::verify(&verifier, image, &POLICY, Some(&requirement))
+    }
+
+    pub fn quarantine(image: &Path) -> Result<(), super::Error> {
+        crate::macos::image::quarantine(image)
     }
 
     pub(crate) fn checkpoint(step: &str) {
@@ -1263,6 +1385,13 @@ pub mod fixture {
 
     impl Launcher for FixtureLaunch {
         fn launch(&self, bundle: &Path) -> io::Result<()> {
+            if let Some(log) = std::env::var_os(LAUNCHES_ENV) {
+                let dir = std::env::current_exe()?;
+                let lock = fs::File::open(dir.with_file_name(LOCK_FILE))?;
+                let free = crate::StageLock::try_lock(lock).is_ok();
+                let mut log = fs::OpenOptions::new().create(true).append(true).open(log)?;
+                writeln!(log, "{}", if free { "free" } else { "held" })?;
+            }
             if let Some(time) = std::env::var_os(RUN_ENV) {
                 let _ = Command::new(bundle.join("Contents/MacOS/fixture"))
                     .arg(RUN_FLAG)

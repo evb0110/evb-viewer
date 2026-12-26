@@ -37,6 +37,7 @@ export const TESSDATA_BROWSER_SPECS = Object.freeze([
     `${browserSpecsDirectory}/documentOcrLargeOutputUi.test.ts`,
     `${browserSpecsDirectory}/documentOcrPreprocessingUi.test.ts`,
     `${browserSpecsDirectory}/documentOcrProgressUi.test.ts`,
+    `${browserSpecsDirectory}/documentSearchHighlightsUi.test.ts`,
 ]);
 
 const tessdataBrowserSpecSet = new Set(TESSDATA_BROWSER_SPECS);

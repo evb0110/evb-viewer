@@ -223,13 +223,18 @@ mod tests {
         LIVE_WALKS.set(0);
         view.update(cx, |_, cx| cx.notify());
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        view.read_with(cx, |viewer, _| {
+        view.read_with(cx, |viewer, cx| {
             let doc = viewer.document.as_ref().unwrap();
             assert_eq!(viewer.painted_annotation_pages, [1]);
             let on = |page| doc.painted_on(page).count();
             assert_eq!([on(0), on(1), on(3)], [1, 0, 1]);
             let page = doc.text.placement(1).unwrap().bounds;
             assert!(doc.entity_at(page.origin + point(px(1.), px(1.))).is_none());
+            let strings = &cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .strings;
+            assert_eq!(doc.remarks(strings, None).len(), 1);
         });
         assert_eq!(LIVE_WALKS.get(), 0, "no walk over the whole book");
         let _ = std::fs::remove_dir_all(dir);
@@ -309,7 +314,7 @@ mod tests {
         draw(&view, cx);
         let saved = tab(cx);
         assert!(!saved.reopening);
-        assert_ne!(saved.revision, saving.revision);
+        assert_ne!(saved.read, saving.read);
         assert_eq!(saved.content, saving.content);
         // The annotations and labels read again from the saved file say nothing new either.
         view.update(cx, |viewer, cx| {

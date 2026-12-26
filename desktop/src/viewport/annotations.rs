@@ -959,8 +959,10 @@ impl Viewer {
             let Some(edits) = &doc.edits else {
                 return false;
             };
-            let mut markers: Vec<(u32, i32, i32, String)> = edits
-                .live()
+            let mut markers: Vec<(u32, i32, i32, String)> = doc
+                .text
+                .placed_pages()
+                .flat_map(|number| edits.on_page(number as u32 - 1))
                 .filter(|entity| entity.kind == Kind::Note)
                 .filter_map(|entity| {
                     let center = doc.note_pin_center(entity)?;

@@ -474,14 +474,10 @@ impl super::Document {
         let Some(edits) = &self.edits else {
             return Vec::new();
         };
-        edits
-            .live()
+        self.text
+            .placed_pages()
+            .flat_map(|number| edits.on_page(number as u32 - 1))
             .filter(|entity| entity.kind != Kind::TextBox)
-            .filter(|entity| {
-                self.text
-                    .placement(entity.page_index as usize + 1)
-                    .is_some()
-            })
             .filter_map(|entity| {
                 let number = entity.page_index as usize + 1;
                 let page = *self.pages.get(entity.page_index as usize)?;
@@ -1343,31 +1339,33 @@ impl Viewer {
                 let matching = !query_for_rows.is_empty()
                     && (author.to_lowercase().contains(&query_for_rows)
                         || text.to_lowercase().contains(&query_for_rows));
-                body =
-                    body.child(
-                        div()
-                            .ml_2()
-                            .pl_2()
-                            .border_l_2()
-                            .border_color(theme.border)
-                            .flex()
-                            .flex_col()
-                            .text_sm()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted)
-                                    .when(!matching, |d| d.truncate())
-                                    .child(highlighted_text(
-                                        author.clone(),
-                                        &query_for_rows,
-                                        highlight_bg,
-                                    )),
-                            )
-                            .child(div().when(!matching, |d| d.line_clamp(3)).child(
-                                highlighted_text(text.clone(), &query_for_rows, highlight_bg),
-                            )),
-                    );
+                body = body.child(
+                    div()
+                        .ml_2()
+                        .pl_2()
+                        .border_l_2()
+                        .border_color(theme.border)
+                        .flex()
+                        .flex_col()
+                        .text_sm()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted)
+                                .when(!matching, |d| d.truncate())
+                                .child(highlighted_text(
+                                    author.clone(),
+                                    &query_for_rows,
+                                    highlight_bg,
+                                )),
+                        )
+                        // An answer opens nowhere else, so all of it is here.
+                        .child(highlighted_text(
+                            text.clone(),
+                            &query_for_rows,
+                            highlight_bg,
+                        )),
+                );
             }
             div()
                 .pb_1()
@@ -2178,7 +2176,7 @@ mod tests {
                     std::sync::Arc::from([]),
                     cx,
                 );
-                assert!(matches!(save, Some(Err(error)) if error.code == "busy"));
+                assert!(matches!(save, Some(Err(error)) if error.code == "unchanged"));
             });
         });
         cx.run_until_parked();
@@ -2203,7 +2201,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn annotation_list_expands_the_matching_reply_beyond_three_lines(
+    fn annotation_list_shows_a_whole_reply_with_and_without_a_filter(
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("full-reply", cx);
@@ -2241,10 +2239,8 @@ mod tests {
         cx.simulate_input("needle");
         cx.run_until_parked();
         let after = cx.update(|_, cx| view.read(cx).note_bounds["parent"].0.size.height);
-        assert!(
-            after > before,
-            "the matching line is still clipped at {after:?}"
-        );
+        assert!(before > gpui::px(150.), "the reply is cut at {before:?}");
+        assert!(after >= before, "the filter cuts it at {after:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
