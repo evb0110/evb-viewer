@@ -14,7 +14,7 @@ use it.
 - Scan cleanup, OCR, search, export, and annotation never call it. You can use
   the whole document workflow with the assistant switched off for good.
 - Your documents are never uploaded in bulk. The assistant asks for the pages it
-  needs through the same tools listed in
+  needs through the same document capabilities listed in
   [connecting an MCP client](mcp-clients.md), one bounded request at a time.
 
 ## Turning it on

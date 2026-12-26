@@ -264,7 +264,7 @@ pub(super) fn file_type_icon(kind: FileTypeKind, dark: bool, scale: f32) -> AnyE
 /// Stable's `StartRecentFiles.vue` `@container (max-width: 40rem)` compact
 /// table threshold: below `640 px * scale`, Location and the table header row
 /// collapse into a stacked list so column headers never wrap letter-by-letter.
-fn recent_table_is_compact(main_width: f32, scale: f32) -> bool {
+pub(super) fn recent_table_is_compact(main_width: f32, scale: f32) -> bool {
     main_width <= 640.0 * scale
 }
 
@@ -714,12 +714,8 @@ impl Viewer {
     ) -> (gpui::Pixels, gpui::Pixels, gpui::Pixels) {
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let count = self.pages().len();
-        let page = if self.entry.is_empty() {
-            self.page_text()
-        } else {
-            format!("{}▏", self.entry)
-        };
-        let ordinal = if self.entry.is_empty() && page != self.page.to_string() {
+        let page = self.page_text();
+        let ordinal = if page != self.page.to_string() {
             format!(" ({})", self.page)
         } else {
             String::new()
@@ -984,12 +980,8 @@ impl Viewer {
         let page_action = Action::Reader(Command::PageNavigation);
         let page_state = page_action.state(focus);
         let count = self.pages().len();
-        let page = if self.entry.is_empty() {
-            self.page_text()
-        } else {
-            format!("{}▏", self.entry)
-        };
-        let ordinal = if self.entry.is_empty() && page != self.page.to_string() {
+        let page = self.page_text();
+        let ordinal = if page != self.page.to_string() {
             format!(" ({})", self.page)
         } else {
             String::new()
@@ -3026,8 +3018,9 @@ impl Viewer {
                         .track_scroll(scroll)
                 });
 
-            if !compact_table {
-                let col_head = div()
+            // Above the list, not in it: the headings stay while the rows scroll.
+            let col_head = (!compact_table).then(|| {
+                div()
                     .id("recent-table-head")
                     .debug_selector(|| "recent-table-head".into())
                     .flex()
@@ -3072,9 +3065,8 @@ impl Viewer {
                             .truncate()
                             .child(text(cx, "emptyState.columnOpened")),
                     )
-                    .child(div().w(px(actions_width)).flex_none());
-                list = list.child(col_head);
-            }
+                    .child(div().w(px(actions_width)).flex_none())
+            });
 
             let remove_label = text(cx, "emptyState.removeFromRecent");
             let reveal_label = text(cx, "status.showInFolder");
@@ -3371,11 +3363,20 @@ impl Viewer {
                         .when(!page_scrolls, |d| d.flex_1().min_h_0().overflow_hidden())
                         .border_t_1()
                         .border_color(divider)
-                        .child(list);
+                        .children(col_head);
                     if page_scrolls {
-                        frame.into_any_element()
+                        frame.child(list).into_any_element()
                     } else {
-                        crate::ui::vertical_scrollbar(frame, scroll).into_any_element()
+                        let rows = div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .child(list);
+                        frame
+                            .child(crate::ui::vertical_scrollbar(rows, scroll))
+                            .into_any_element()
                     }
                 })
                 .when(!compact_table, |d| {
@@ -3443,13 +3444,8 @@ impl Viewer {
         let subtitle = text(cx, "emptyState.openSubtitle");
         let pane_width = self.effective_pane_width(window);
         let start_layout = super::settings_page::start_layout(pane_width, scale);
-        let recent = self.start_recent(
-            theme,
-            scale,
-            start_layout.main_width,
-            !start_layout.side_rail,
-            cx,
-        );
+        let page_scrolls = self.recent_page_scrolls(window, cx);
+        let recent = self.start_recent(theme, scale, start_layout.main_width, page_scrolls, cx);
         let open_panel = div()
             .id("start-open-panel")
             .flex()
@@ -3554,6 +3550,9 @@ impl Viewer {
         }
         if matches!(dialog.panel, Panel::Crop(_)) {
             return Some(self.crop_overlay(dialog, window, cx));
+        }
+        if let Panel::Extract(extract) = &dialog.panel {
+            return Some(self.extract_overlay(dialog, extract, window, cx));
         }
         if matches!(dialog.panel, Panel::Equalize(_)) {
             return Some(self.equalize_overlay(cx));
@@ -3763,9 +3762,9 @@ impl Viewer {
             | Panel::StopOcr(_) => {
                 // Cancel and one answer that cannot be taken back.
                 let clear = matches!(dialog.panel, Panel::ClearRecent | Panel::AgentSave(_));
-                let stops_job = match &dialog.panel {
+                let without_save = match &dialog.panel {
                     Panel::StopOcr(_) => true,
-                    Panel::ConfirmClose { changes, .. } => changes.only_jobs(),
+                    Panel::ConfirmClose { changes, .. } => changes.without_save(),
                     _ => false,
                 };
                 let (title, description, rows) = match &dialog.panel {
@@ -3780,31 +3779,51 @@ impl Viewer {
                             ],
                         )
                     }
-                    Panel::ConfirmClose { changes, .. } if stops_job => {
-                        let (t, d) = self.confirm_stop_copy(changes, cx);
-                        (
-                            t,
-                            d,
-                            vec![
-                                text(cx, "tabs.keepJobRunning"),
-                                text(cx, "tabs.closeAndStopJob"),
-                            ],
-                        )
-                    }
                     Panel::ConfirmClose { scope, changes, .. } => {
-                        let (t, mut d) = self.confirm_close_copy(*scope, cx);
-                        if !changes.jobs.is_empty() {
-                            d = format!("{d} {}", self.confirm_stop_copy(changes, cx).1);
+                        let (title, mut description, rows) = if !without_save {
+                            let (title, description) = self.confirm_close_copy(*scope, cx);
+                            (
+                                title,
+                                description,
+                                vec![
+                                    text(cx, "common.cancel"),
+                                    text(cx, "status.saveChanges"),
+                                    text(cx, "tabs.discardChanges"),
+                                ],
+                            )
+                        } else if !changes.jobs.is_empty() {
+                            let (title, description) = self.confirm_stop_copy(changes, cx);
+                            (
+                                title,
+                                description,
+                                vec![
+                                    text(cx, "tabs.keepJobRunning"),
+                                    text(cx, "tabs.closeAndStopJob"),
+                                ],
+                            )
+                        } else {
+                            (
+                                text(cx, "scanCleanup.choicesNotStored.title"),
+                                String::new(),
+                                vec![text(cx, "common.cancel"), text(cx, "common.close")],
+                            )
+                        };
+                        if !without_save && !changes.jobs.is_empty() {
+                            description =
+                                format!("{description} {}", self.confirm_stop_copy(changes, cx).1);
                         }
-                        (
-                            t,
-                            d,
-                            vec![
-                                text(cx, "common.cancel"),
-                                text(cx, "status.saveChanges"),
-                                text(cx, "tabs.discardChanges"),
-                            ],
-                        )
+                        if changes.scan.is_some() {
+                            if !description.is_empty() {
+                                description.push(' ');
+                            }
+                            description.push_str(
+                                &text(cx, "scanCleanup.choicesNotStored.close").replace(
+                                    "{name}",
+                                    &format!("\u{2068}{}\u{2069}", self.title(cx)),
+                                ),
+                            );
+                        }
+                        (title, description, rows)
                     }
                     Panel::ClearRecent => (
                         text(cx, "emptyState.clearHistoryConfirmTitle"),
@@ -3836,7 +3855,7 @@ impl Viewer {
                     modal.body_description(description).close_ring(false)
                 };
                 for (index, label) in rows.into_iter().enumerate() {
-                    let button = match (clear || stops_job, index) {
+                    let button = match (clear || without_save, index) {
                         (true, 0) => crate::ui::DialogButton::secondary(label, row(index)),
                         (true, _) => crate::ui::DialogButton::danger(label, row(index)),
                         (false, 0) => crate::ui::DialogButton::ghost(label, row(index)),
@@ -3854,6 +3873,7 @@ impl Viewer {
             }
             Panel::Ocr(_)
             | Panel::Crop(_)
+            | Panel::Extract(_)
             | Panel::Equalize(_)
             | Panel::Output(_)
             | Panel::Password(_)
@@ -4073,6 +4093,71 @@ mod tests {
                     cx.debug_bounds("recent-col-head-name").unwrap().left(),
                     name_left
                 );
+            }
+        }
+    }
+
+    /// The column headings keep their place while the rows move under them, with the rail beside the
+    /// table and above it, and the wheel over the headings moves the rows too.
+    #[gpui::test]
+    fn recent_headings_stay_while_the_rows_scroll(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::{chrome::ChromeViewerHost, tab::tests::test_options};
+        use crate::workspace::recent::Recent;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut recent = Recent::load(None, false).unwrap();
+        for index in 0..40 {
+            let file = dir.path().join(format!("sample-{index}.pdf"));
+            std::fs::write(&file, b"%PDF-1.4\n").unwrap();
+            assert!(recent.opened(&file).unwrap());
+        }
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::field::install(cx);
+            application::install_test_workspace(cx);
+            session::install(None, None, recent, test_options(), (1280., 800.), cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let viewer = cx.new(|cx| Viewer::new(test_options(), "start".into(), window, cx));
+            ChromeViewerHost::new(viewer, window, cx)
+        });
+        let handle = cx.update(|window, _| window.window_handle());
+        for (width, side_rail) in [(1280., true), (900., false)] {
+            assert_eq!(
+                super::super::settings_page::start_layout(width, 1.).side_rail,
+                side_rail
+            );
+            cx.simulate_window_resize(handle, gpui::size(px(width), px(800.)));
+            // The page learns its new width in the first frame, then starts from the first row.
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+            let head = cx.debug_bounds("recent-table-head").unwrap();
+            cx.simulate_event(gpui::ScrollEvent {
+                position: point(head.center().x, head.bottom() + px(90.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(5000.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let row = cx.debug_bounds("recent-row-0").unwrap();
+            assert_eq!(row.top(), head.bottom(), "{width}");
+            for (at, moved) in [
+                (point(row.center().x, row.top() + px(90.)), 60.),
+                (head.center(), 120.),
+            ] {
+                cx.simulate_event(gpui::ScrollEvent {
+                    position: at,
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-60.))),
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                assert_eq!(cx.debug_bounds("recent-table-head"), Some(head), "{width}");
+                let now = cx.debug_bounds("recent-row-0").unwrap();
+                assert_eq!(now.top(), row.top() - px(moved), "{width}");
             }
         }
     }
@@ -5159,6 +5244,58 @@ mod tests {
             assert!((viewer.scale(viewer.viewport) - 2.1).abs() < 0.01);
         });
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn only_the_last_view_asks_once_about_unstored_cleanup_choices(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-close", cx);
+        let answers = std::rc::Rc::new(std::cell::RefCell::new(Confirmations::default()));
+        let _subscription = cx.update(|_, cx| {
+            let answers = answers.clone();
+            cx.subscribe(&view, move |_, event: &crate::viewport::TabEvent, _| {
+                if let crate::viewport::TabEvent::Discarded { changes, .. } = event {
+                    answers.borrow_mut().record(changes);
+                }
+            })
+        });
+        let close = |survives, cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.may_close(Scope::Tab, survives, &answers.borrow(), window, cx)
+            })
+        };
+        let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                doc.scan
+                    .edit(|o| o.edit_page(1, |page| page.excluded = true));
+                doc.scan.not_stored = Some(crate::scan::preferences::NotStored::Failed);
+            })
+        });
+        assert_eq!(close(true, cx), Decision::Ready);
+        assert_eq!(close(false, cx), Decision::Prompted);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("dialog-button-2").is_none());
+        cx.simulate_keystrokes("enter");
+        assert!(answers.borrow().is_empty());
+        assert_eq!(close(false, cx), Decision::Prompted);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let button = cx.debug_bounds("dialog-button-1").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!answers.borrow().is_empty());
+        assert_eq!(close(false, cx), Decision::Ready);
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                doc.scan
+                    .edit(|o| o.edit_page(2, |page| page.excluded = true));
+            })
+        });
+        assert_eq!(close(false, cx), Decision::Prompted);
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, cx| shared.update(cx, |doc, _| doc.scan.not_stored = None));
+        assert_eq!(close(false, cx), Decision::Ready);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -7053,7 +7190,11 @@ mod tests {
             window.resize(gpui::size(px(1440.), px(900.)));
             view.update(cx, |viewer, cx| {
                 viewer.status = crate::viewport::Status::Open;
-                // Extract works on the selected pages.
+                // A known plain catalog takes Extract straight to the system picker.
+                let doc = viewer.document.as_mut().unwrap();
+                doc.reader = crate::viewport::reader::Readers::default()
+                    .inert_pdf_catalog(doc.path.clone(), doc.pages[0], serde_json::json!({}))
+                    .reader;
                 viewer
                     .rail
                     .selection

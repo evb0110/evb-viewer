@@ -129,7 +129,7 @@ fn every_screen_without_a_document_names_its_controls(cx: &mut TestAppContext) {
         viewer.open_settings_page(window, cx);
         let page = viewer.controls.settings_page.as_mut().unwrap();
         page.shortcuts_open = true;
-        page.about_open = true;
+        page.about = Some(super::settings_page::AboutFrom::Settings);
     }));
     bad.extend(look("combine", &view, cx, |viewer, window, cx| {
         viewer.open_combine_page(window, cx);
@@ -168,8 +168,15 @@ fn scan_cleanup_names_its_controls_and_tab_reaches_its_commands(cx: &mut TestApp
             }
         });
     }
-    for command in ["common.back", "scanCleanup.cleanUp"] {
-        let label = cx.read(|cx| text(cx, command));
+    let labels = cx.read(|cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        let pages = view.read(cx).pages().len();
+        [
+            strings.text("common.back").to_owned(),
+            strings.count("scanCleanup.cleanUpAll", pages),
+        ]
+    });
+    for label in labels {
         assert!(reached.contains(&label), "Tab reaches only {reached:?}");
     }
     let _ = std::fs::remove_dir_all(dir);

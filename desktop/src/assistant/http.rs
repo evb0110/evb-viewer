@@ -136,6 +136,14 @@ impl Server {
         handler: impl FnOnce(u16) -> Arc<dyn Handler>,
     ) -> io::Result<Self> {
         let listener = bind_listener(&stopping, port, retry)?;
+        Self::bind_listener(stopping, listener, handler)
+    }
+
+    pub(super) fn bind_listener(
+        stopping: Cancel,
+        listener: TcpListener,
+        handler: impl FnOnce(u16) -> Arc<dyn Handler>,
+    ) -> io::Result<Self> {
         let address = listener.local_addr()?;
         let handler = handler(address.port());
         let shared = Arc::new(Shared {

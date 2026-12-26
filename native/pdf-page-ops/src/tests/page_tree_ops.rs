@@ -1987,7 +1987,7 @@ fn page_structure_output_verification_catches_writer_faults() {
     document.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
     document.save_to(&mut input).unwrap();
     let sources = [SourcePdf::open(input.as_slice(), input.len() as u64).unwrap()];
-    let subset = edit_page_structure(PageStructureEdit::Extract(&[1]), &sources).unwrap();
+    let subset = edit_page_structure(PageStructureEdit::extract(&[1]), &sources).unwrap();
     let verify = |bytes: &[u8]| subset.verify(&sources, &bytes, bytes.len() as u64);
     let good = subset.write(&sources, Vec::new()).unwrap();
     verify(&good).unwrap();
@@ -2148,7 +2148,7 @@ fn page_edits_of_a_classic_file_keep_its_table() {
 fn packed_page_edit_verification_catches_writer_faults() {
     let input = packed_document(3);
     let sources = [SourcePdf::open(input.as_slice(), input.len() as u64).unwrap()];
-    let subset = edit_page_structure(PageStructureEdit::Extract(&[1, 3]), &sources).unwrap();
+    let subset = edit_page_structure(PageStructureEdit::extract(&[1, 3]), &sources).unwrap();
     let verify = |bytes: &[u8]| subset.verify(&sources, &bytes, bytes.len() as u64);
     let good = subset.write(&sources, Vec::new()).unwrap();
     verify(&good).unwrap();
@@ -3096,7 +3096,7 @@ fn a_stream_ends_before_an_object_a_later_revision_superseded_or_freed() {
             3,
             "free {free}"
         );
-        let subset = edit_page_structure(PageStructureEdit::Extract(&[1]), &sources).unwrap();
+        let subset = edit_page_structure(PageStructureEdit::extract(&[1]), &sources).unwrap();
         let output = subset.write(&sources, Vec::new()).unwrap();
         subset.verify(&sources, &output.as_slice(), output.len() as u64).unwrap();
         assert!(find_bytes(&output, b"older private stream").is_none(), "free {free}");
@@ -4162,11 +4162,11 @@ fn page_structure_edits_preserve_and_mint_trailer_ids_across_operations() {
 
     // Extract (subset and all-pages): derivative -> fresh equal pair; independent exports differ.
     let extract_a =
-        page_structure_bytes(PageStructureEdit::Extract(&[1, 2]), &[&primary_bytes]).unwrap();
+        page_structure_bytes(PageStructureEdit::extract(&[1, 2]), &[&primary_bytes]).unwrap();
     let extract_b =
-        page_structure_bytes(PageStructureEdit::Extract(&[1, 2]), &[&primary_bytes]).unwrap();
+        page_structure_bytes(PageStructureEdit::extract(&[1, 2]), &[&primary_bytes]).unwrap();
     let extract_all =
-        page_structure_bytes(PageStructureEdit::Extract(&[1, 2, 3]), &[&primary_bytes]).unwrap();
+        page_structure_bytes(PageStructureEdit::extract(&[1, 2, 3]), &[&primary_bytes]).unwrap();
     let (ext_a0, ext_a1) = assert_hex_trailer_id_pair(&Document::load_mem(&extract_a.data).unwrap());
     let (ext_b0, ext_b1) = assert_hex_trailer_id_pair(&Document::load_mem(&extract_b.data).unwrap());
     let (ext_all0, ext_all1) =

@@ -63,6 +63,9 @@ pub(crate) struct IncrementalDocument {
     /// page dictionaries and their inherited-attribute ancestors, so it has no
     /// page tree to walk: the pages it located by number.
     pub(crate) located_pages: Option<LocatedPages>,
+    /// Zero-based page indices whose annotation objects failed to load from the
+    /// source file during a tolerant annotation open.
+    pub(crate) unreadable_annotation_pages: std::collections::BTreeSet<u64>,
     pub(crate) preserve_trailer_id: bool,
     pub(crate) new_document: Document,
 }
@@ -85,6 +88,7 @@ impl IncrementalDocument {
             cleared_real_prefixes: HashMap::new(),
             has_base_reals: false,
             located_pages: None,
+            unreadable_annotation_pages: std::collections::BTreeSet::new(),
             preserve_trailer_id: false,
             new_document,
         }
