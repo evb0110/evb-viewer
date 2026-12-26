@@ -5453,6 +5453,21 @@ fn a_painted_password_question_is_a_usable_start(cx: &mut gpui::TestAppContext) 
     assert!(cx.read(test_support::launched));
 }
 
+fn wait_for_open(view: &mut gpui::VisualTestContext, seen: &mut u64) {
+    // The probe runs on its own thread.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        view.run_until_parked();
+        if view.update(|_, cx| crate::application::pending(cx)) == 0 {
+            return;
+        }
+        assert!(
+            view.update(|_, cx| { crate::application::wait_probe_for_test(cx, seen, deadline) }),
+            "open results were never presented"
+        );
+    }
+}
+
 #[gpui::test]
 fn open_failure_messages_follow_each_file_across_retry_and_tab_reuse(
     cx: &mut gpui::TestAppContext,
@@ -5474,22 +5489,6 @@ fn open_failure_messages_follow_each_file_across_retry_and_tab_reuse(
             .inert_pdf(path.to_owned(), page)
     };
     let good_reader = view.update(|_, cx| seed_pdf(&good, cx));
-    let wait_for_open = |view: &mut gpui::VisualTestContext, seen: &mut u64| {
-        // The probe runs on its own thread.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        loop {
-            view.run_until_parked();
-            if view.update(|_, cx| crate::application::pending(cx)) == 0 {
-                return;
-            }
-            assert!(
-                view.update(|_, cx| {
-                    crate::application::wait_probe_for_test(cx, seen, deadline)
-                }),
-                "open results were never presented"
-            );
-        }
-    };
     let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
     let mut seen = view.update(|_, cx| crate::application::probe_seq_for_test(cx));
     view.update(|_, cx| {
@@ -14416,17 +14415,6 @@ fn file_url_for_test(path: &Path) -> String {
         .into()
 }
 
-fn wait_for_queued_opens(view: &mut gpui::VisualTestContext) {
-    for _ in 0..500 {
-        view.run_until_parked();
-        if view.update(|_, cx| crate::application::pending(cx)) == 0 {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    panic!("queued opens did not settle");
-}
-
 #[gpui::test]
 fn failed_external_activation_brings_inactive_window_forward(cx: &mut gpui::TestAppContext) {
     use crate::{application::Activation, ui::toast::FAILURE_LIFETIME};
@@ -14438,6 +14426,7 @@ fn failed_external_activation_brings_inactive_window_forward(cx: &mut gpui::Test
     assert!(!view.update(|window, _| window.is_window_active()));
 
     let bad = root.join("unsupported.txt");
+    let mut seen = view.read(crate::application::probe_seq_for_test);
     gpui::TestAppContext::update(&view, |cx| {
         crate::application::present_for_test(cx);
         assert!(crate::application::handle_activation(
@@ -14445,7 +14434,7 @@ fn failed_external_activation_brings_inactive_window_forward(cx: &mut gpui::Test
             cx,
         ));
     });
-    wait_for_queued_opens(&mut view);
+    wait_for_open(&mut view, &mut seen);
 
     assert!(
         view.update(|window, _| window.is_window_active()),
@@ -14581,6 +14570,7 @@ fn external_activation_of_open_file_raises_only_its_window(cx: &mut gpui::TestAp
     assert!(!view_a.update(|window, _| window.is_window_active()));
     assert!(!view_b.update(|window, _| window.is_window_active()));
 
+    let mut seen = view_a.read(crate::application::probe_seq_for_test);
     gpui::TestAppContext::update(&view_a, |cx| {
         crate::application::present_for_test(cx);
         assert!(crate::application::handle_activation(
@@ -14588,7 +14578,7 @@ fn external_activation_of_open_file_raises_only_its_window(cx: &mut gpui::TestAp
             cx,
         ));
     });
-    wait_for_queued_opens(&mut view_a);
+    wait_for_open(&mut view_a, &mut seen);
 
     assert!(
         view_a.update(|window, _| window.is_window_active()),
@@ -14716,25 +14706,16 @@ fn mcp_commands_do_not_bring_inactive_window_forward(cx: &mut gpui::TestAppConte
     assert!(!view.update(|window, _| window.is_window_active()));
 
     let run_mcp = |view: &mut gpui::VisualTestContext, command: Command| {
-        let (send, mut jobs) = unbounded::<Job>();
-        let (answered, answer) = mpsc::channel();
-        std::thread::spawn(move || {
-            let ran =
-                Bridge::new(send).run(None, command, None, &Turn::default(), &Cancel::default());
-            let _ = answered.send(ran);
+        let (send, jobs) = unbounded::<Job>();
+        let command = std::thread::spawn(move || {
+            Bridge::new(send).run(None, command, None, &Turn::default(), &Cancel::default())
         });
-        for _ in 0..1000 {
-            while let Ok(job) = jobs.try_recv() {
-                gpui::TestAppContext::update(view, |cx| job(cx));
-            }
+        // The command owns the only sender, so completion closes this stream.
+        for job in futures::executor::block_on_stream(jobs) {
+            gpui::TestAppContext::update(view, job);
             view.run_until_parked();
-            if let Ok(result) = answer.try_recv() {
-                view.run_until_parked();
-                return result;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        panic!("MCP command did not finish");
+        command.join().unwrap()
     };
 
     run_mcp(
