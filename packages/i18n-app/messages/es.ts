@@ -506,6 +506,7 @@ export default {
         completedTitle: 'Limpieza del escaneo completada',
         completedPartialTitle: 'Páginas seleccionadas limpiadas',
         choicesNotStored: {
+            close: 'Al cerrar «{name}» se perderán los ajustes de limpieza sin guardar.',
             title: 'Estos ajustes de limpieza no se guardan',
             fileChanged: 'El archivo cambió después de abrirlo. Tus ajustes se aplican hasta que lo cierres.',
             tooManyPages: 'No se pueden guardar ajustes para más de {max} páginas. Se aplican hasta que cierres el archivo.',
@@ -2025,6 +2026,7 @@ export default {
         incompleteCoverage: 'Solo se buscó en {processed} de {total} páginas porque el índice de texto alcanzó su límite de tamaño.',
         incompleteCoverageHint: 'Para continuar, extrae las páginas {nextPage}–{total} a un nuevo PDF y busca en él.',
         noResultsHint: 'Prueba con otro término o ejecuta OCR si no se encuentra el texto visible en páginas escaneadas.',
+        noTextHint: 'Estas páginas no contienen texto en el que buscar. El reconocimiento de texto (OCR) puede añadirlo.',
         error: 'Error de búsqueda',
         invalidRegex: 'Comprueba la expresión regular y vuelve a intentarlo.',
         regexTooComplex: 'Esta expresión regular es demasiado compleja. Simplifícala y vuelve a intentarlo.',
@@ -2527,6 +2529,8 @@ export default {
             'La aplicación no puede actualizarse desde el lugar donde está ahora, pero tu versión actual sigue funcionando: ciérrala, muévela a la carpeta Aplicaciones y ábrela desde allí.',
         installUpdateFolder:
             'EVB Viewer no puede escribir en la carpeta donde guarda las actualizaciones, pero tu versión actual sigue funcionando: pide a un administrador que te dé acceso a esa carpeta, o descarga la nueva versión e instálala manualmente.',
+        installSignInWindows:
+            'Windows no pudo identificar o abrir la cuenta con la que iniciaste sesión. Cierra la sesión y vuelve a iniciarla. Si el problema persiste, ponte en contacto con tu administrador.',
         installStillRunning:
             'Otro programa seguía usando los archivos de la aplicación, por lo que la actualización no se instaló, pero tu versión actual sigue funcionando: cierra los programas que trabajan con EVB Viewer, como un asistente de IA, y vuelve a intentarlo.',
         installUnverified:

@@ -1274,6 +1274,7 @@ export default {
         completedTitle: 'Scan cleanup complete',
         completedPartialTitle: 'Selected pages cleaned',
         choicesNotStored: {
+            close: 'Closing “{name}” will discard its unsaved cleanup settings.',
             title: 'These cleanup settings are not saved',
             fileChanged: 'The file was changed after it was opened. Your settings apply until you close it.',
             tooManyPages: 'Settings for more than {max} pages cannot be saved. They apply until you close the file.',
@@ -2007,6 +2008,7 @@ export default {
         incompleteCoverage: 'Only {processed} of {total} pages were searched because the text index reached its size limit.',
         incompleteCoverageHint: 'To continue, extract pages {nextPage}–{total} into a new PDF and search it.',
         noResultsHint: 'Try a different term or run OCR if visible scanned text is not found.',
+        noTextHint: 'These pages have no text to search. Text recognition (OCR) can add it.',
         error: 'Search error',
         invalidRegex: 'Check your regular expression and try again.',
         regexTooComplex: 'This regular expression is too complex. Simplify it and try again.',
@@ -2500,6 +2502,8 @@ export default {
             'The app cannot update itself from the place where it is now, but your current version keeps working: quit it, move it to the Applications folder and open it from there.',
         installUpdateFolder:
             'EVB Viewer may not write to the folder where it keeps updates, but your current version keeps working: ask an administrator to give you access to that folder, or download the new version and install it yourself.',
+        installSignInWindows:
+            'Windows could not identify or open your signed-in account. Sign out and sign in again. If this persists, contact your administrator.',
         installStillRunning:
             'Another program was still using the app’s files, so the update was not installed, but your current version keeps working: close programs that work with EVB Viewer, such as an AI assistant, then try again.',
         installUnverified:

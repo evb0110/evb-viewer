@@ -89,6 +89,7 @@ pub mod testing {
         static FILE_ID: Cell<Option<u64>> = const { Cell::new(None) };
         static HIDDEN: RefCell<Option<(std::path::PathBuf, io::ErrorKind)>> = const { RefCell::new(None) };
         static NAME_LIMIT: Cell<usize> = const { Cell::new(usize::MAX) };
+        static RECORD_LIMIT: Cell<Option<u64>> = const { Cell::new(None) };
         static LATER: Cell<Duration> = const { Cell::new(Duration::ZERO) };
         static CLOCK_IS_SLOW: Cell<bool> = const { Cell::new(false) };
     }
@@ -169,6 +170,15 @@ pub mod testing {
         NAME_LIMIT.set(bytes);
     }
 
+    /// The largest record of the store has `bytes`, until `clear`.
+    pub fn records_up_to(bytes: u64) {
+        RECORD_LIMIT.set(Some(bytes));
+    }
+
+    pub fn record_limit() -> Option<u64> {
+        RECORD_LIMIT.get()
+    }
+
     /// The disk refuses to tell what stands at `path`, until `clear`.
     pub fn hide_entry(path: &std::path::Path, kind: io::ErrorKind) {
         HIDDEN.with(|hidden| *hidden.borrow_mut() = Some((path.to_owned(), kind)));
@@ -233,6 +243,7 @@ pub mod testing {
         CLOCK_STANDS.set(false);
         FILE_ID.set(None);
         NAME_LIMIT.set(usize::MAX);
+        RECORD_LIMIT.set(None);
         LATER.set(Duration::ZERO);
         CLOCK_IS_SLOW.set(false);
         HIDDEN.take();

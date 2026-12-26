@@ -508,6 +508,7 @@ export default {
         completedTitle: 'Limpeza de digitalizações concluída',
         completedPartialTitle: 'Páginas selecionadas limpas',
         choicesNotStored: {
+            close: 'Ao fechar «{name}», perderá as definições de limpeza não guardadas.',
             title: 'Estas definições de limpeza não são guardadas',
             fileChanged: 'O ficheiro foi alterado depois de aberto. As suas definições aplicam-se até o fechar.',
             tooManyPages: 'Não é possível guardar definições para mais de {max} páginas. Aplicam-se até fechar o ficheiro.',
@@ -2031,6 +2032,7 @@ export default {
         incompleteCoverage: 'Apenas {processed} de {total} páginas foram pesquisadas porque o índice de texto atingiu o limite de tamanho.',
         incompleteCoverageHint: 'Para continuar, extraia as páginas {nextPage}–{total} para um novo PDF e pesquise nesse ficheiro.',
         noResultsHint: 'Experimente outro termo ou execute OCR se o texto visível em páginas digitalizadas não for encontrado.',
+        noTextHint: 'Estas páginas não contêm texto pesquisável. O reconhecimento de texto (OCR) pode adicioná-lo.',
         error: 'Erro de pesquisa',
         invalidRegex: 'Verifique a expressão regular e tente novamente.',
         regexTooComplex: 'Esta expressão regular é demasiado complexa. Simplifique-a e tente novamente.',
@@ -2533,6 +2535,8 @@ export default {
             'A aplicação não se consegue atualizar a partir do local onde está agora, mas a sua versão atual continua a funcionar: feche-a, mova-a para a pasta Aplicações e abra-a a partir daí.',
         installUpdateFolder:
             'O EVB Viewer não pode escrever na pasta onde guarda as atualizações, mas a sua versão atual continua a funcionar: peça a um administrador que lhe dê acesso a essa pasta, ou transfira a nova versão e instale-a manualmente.',
+        installSignInWindows:
+            'O Windows não conseguiu identificar ou abrir a conta com que iniciou sessão. Termine a sessão e volte a iniciá-la. Se o problema persistir, contacte o administrador.',
         installStillRunning:
             'Outro programa ainda estava a utilizar os ficheiros da aplicação, por isso a atualização não foi instalada, mas a sua versão atual continua a funcionar: feche os programas que trabalham com o EVB Viewer, como um assistente de IA, e tente novamente.',
         installUnverified:

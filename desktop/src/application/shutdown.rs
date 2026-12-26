@@ -568,20 +568,41 @@ fn leave_traces(bound: Duration, write: impl FnOnce() + Send + 'static) {
     let _ = written.recv_timeout(bound);
 }
 
+fn wait_before_exit(
+    exit: Exit,
+    finish_quit: Option<bool>,
+    until: Instant,
+    send_request: impl FnOnce(Request) -> bool,
+    now: impl Fn() -> Instant,
+    sleep: impl FnOnce(Duration),
+    traces: impl FnOnce(Duration),
+) -> i32 {
+    let code = match exit {
+        Exit::Finished { code } => code,
+        Exit::Forced { code, .. } => return code,
+    };
+    if send_request(Request::Exit { finish_quit, until }) {
+        sleep(until.saturating_duration_since(now()));
+    } else {
+        let left = until.saturating_duration_since(now());
+        traces(left.min(TRACES_WAIT));
+    }
+    code
+}
+
 /// Ends the process, at the latest at `until`. A forced exit touches no disk: it may be what does not answer.
 /// The calling thread is the shutdown's own and has nothing else to do, so it is the clock of the rest: no
 /// other thread has to start for the process to end.
 fn process_exit(exit: Exit, finish_quit: Option<bool>, until: Instant) -> ! {
-    let code = match exit {
-        Exit::Finished { code } => code,
-        Exit::Forced { code, .. } => std::process::exit(code),
-    };
-    if send(Request::Exit { finish_quit, until }) {
-        thread::sleep(until.saturating_duration_since(Instant::now()));
-    } else {
-        let left = until.saturating_duration_since(Instant::now());
-        leave_traces(left.min(TRACES_WAIT), write_traces);
-    }
+    let code = wait_before_exit(
+        exit,
+        finish_quit,
+        until,
+        send,
+        Instant::now,
+        thread::sleep,
+        |bound| leave_traces(bound, write_traces),
+    );
     std::process::exit(code)
 }
 
@@ -853,13 +874,102 @@ fn a_stalled_exit_ends_the_process_at_its_moment() {
     let (requests, _stalled) = mpsc::unbounded();
     let owner = Owner::new(Clocks::BASE, requests, || true, || {}, |_, _, _| {});
     assert!(OWNER.set(owner).is_ok());
-    thread::spawn(|| {
-        thread::sleep(Duration::from_secs(30));
+    let until = Instant::now() + Duration::from_millis(100);
+    thread::spawn(move || {
+        // Generous child-process hang guard; exact deadline adherence is proved deterministically
+        // in `process_exit_waits_exactly_until_the_supplied_instant`.
+        let limit = until + Duration::from_secs(30);
+        thread::sleep(limit.saturating_duration_since(Instant::now()));
         eprintln!("the process outlived its moment");
         std::process::exit(1);
     });
-    let until = Instant::now() + Duration::from_millis(100);
     process_exit(Exit::Finished { code: 0 }, None, until);
+}
+
+#[cfg(test)]
+#[test]
+fn process_exit_waits_exactly_until_the_supplied_instant() {
+    let base = Instant::now();
+    let until = base + Duration::from_millis(100);
+
+    let mut sent = None;
+    let mut slept = None;
+    let mut traced = None;
+    let code = wait_before_exit(
+        Exit::Finished { code: 0 },
+        Some(true),
+        until,
+        |request| {
+            sent = Some(request);
+            true
+        },
+        || base,
+        |duration| slept = Some(duration),
+        |bound| traced = Some(bound),
+    );
+    assert_eq!(code, 0);
+    assert!(matches!(
+        sent,
+        Some(Request::Exit {
+            finish_quit: Some(true),
+            until: got,
+        }) if got == until
+    ));
+    assert_eq!(slept, Some(Duration::from_millis(100)));
+    assert_eq!(traced, None);
+
+    // An instant already past must wait zero, never overrun.
+    let mut past_slept = None;
+    let _ = wait_before_exit(
+        Exit::Finished { code: 0 },
+        None,
+        base,
+        |_| true,
+        || until,
+        |duration| past_slept = Some(duration),
+        |_| unreachable!(),
+    );
+    assert_eq!(past_slept, Some(Duration::ZERO));
+
+    // When the receiver is gone, trace writing is capped at the remaining budget and TRACES_WAIT.
+    let mut short_trace = None;
+    let _ = wait_before_exit(
+        Exit::Finished { code: 0 },
+        None,
+        until,
+        |_| false,
+        || base,
+        |_| unreachable!(),
+        |bound| short_trace = Some(bound),
+    );
+    assert_eq!(short_trace, Some(Duration::from_millis(100)));
+
+    let mut capped_trace = None;
+    let _ = wait_before_exit(
+        Exit::Finished { code: 0 },
+        None,
+        base + TRACES_WAIT + Duration::from_secs(5),
+        |_| false,
+        || base,
+        |_| unreachable!(),
+        |bound| capped_trace = Some(bound),
+    );
+    assert_eq!(capped_trace, Some(TRACES_WAIT));
+
+    // Forced exits never send, sleep, or touch disk traces.
+    let forced = wait_before_exit(
+        Exit::Forced {
+            code: 7,
+            clock: crate::jobs::shutdown::Clock::Graceful,
+        },
+        None,
+        until,
+        |_| unreachable!("forced exit must not send Exit"),
+        || unreachable!(),
+        |_| unreachable!("forced exit must not sleep"),
+        |_| unreachable!("forced exit must not write traces"),
+    );
+    assert_eq!(forced, 7);
 }
 
 #[cfg(test)]
@@ -946,6 +1056,10 @@ mod tests {
         assert!(
             matches!(held, Some(Request::QuitHeld { attempt: 1 })),
             "write failure on ordinary quit must hold and notify the app"
+        );
+        assert!(
+            !h.owner.coordinator.any_clock_armed(),
+            "held quit must not arm a force clock"
         );
         assert!(
             h.exits.recv_timeout(Duration::from_millis(250)).is_err(),

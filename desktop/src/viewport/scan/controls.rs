@@ -2440,7 +2440,7 @@ impl Viewer {
         }
     }
 
-    pub(super) fn scan_start_run(&mut self, pages_only: bool, cx: &mut Context<Self>) {
+    pub(super) fn scan_start_run(&mut self, pages: Option<Vec<u32>>, cx: &mut Context<Self>) {
         self.scan_commit_active_numbers(cx);
         let Some(shared) = self.shared().cloned() else {
             return;
@@ -2451,7 +2451,6 @@ impl Viewer {
         let page_boxes = view.pages.as_slice().into();
         let revision = view.revision.clone();
         let shown = self.shown_generation();
-        let pages = pages_only.then(|| self.scan_selected_pages());
         let source = cx.weak_entity();
         let started = shared.update(cx, |document, cx| {
             document
@@ -2465,9 +2464,19 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn scan_stop_run(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn scan_stop_run(&mut self, serial: u64, cx: &mut Context<Self>) {
         if let Some(shared) = self.shared().cloned() {
-            shared.update(cx, |document, cx| document.stop_scan_run(cx));
+            shared.update(cx, |document, cx| {
+                let scan = &document.scan;
+                let current = scan
+                    .run
+                    .as_ref()
+                    .map(|run| run.serial)
+                    .or_else(|| scan.queued_run.as_ref().map(|run| run.serial));
+                if current == Some(serial) {
+                    document.stop_scan_run(cx);
+                }
+            });
             cx.notify();
         }
     }
@@ -2804,16 +2813,10 @@ impl Viewer {
         let stacked_rows = self.scan_narrow() || settings_width < 304.0 * scale;
         let has_doc_overrides = *options != Options::default();
 
-        let matched_size_summary = options
-            .match_page_size
-            .then(|| {
-                let warnings = self.shared().map(|shared| {
-                    let doc = shared.read(cx);
-                    doc.scan.size_warnings(doc.generation)
-                })?;
-                matched_size_summary_from_review(warnings.review.as_ref()?, strings)
-            })
-            .flatten();
+        let matched_size_summary = self.shared().and_then(|shared| {
+            let doc = shared.read(cx);
+            matched_size_summary_from_review(doc.scan.displayed_size(doc.generation)?, strings)
+        });
 
         // --- 1. Output group ---
         let output_info_body = div()
@@ -3282,6 +3285,8 @@ impl Viewer {
         if options.match_page_size {
             if let Some(summary) = matched_size_summary {
                 let mut summary_el = div()
+                    .id("scan-size-summary")
+                    .debug_selector(|| "scan-size-summary".into())
                     .flex()
                     .flex_col()
                     .w_full()
@@ -4506,15 +4511,16 @@ impl Viewer {
         if !is_multi && let Some(record) = current_record.as_ref() {
             advanced.push(self.scan_technical_details(record, strings, theme, scale, cx));
         }
-        // The button at the foot cleans a selection.
-        if !is_multi {
+        // Toggling a page off can leave it on the stage. Name and submit the
+        // single page still selected in the list. The foot handles larger selections.
+        if let &[target] = selected_pages.as_slice() {
             let viewer_clean = cx.entity();
             advanced.push(panel_action_button(
                 "scan-page-cleanup",
                 Some("scan-cleanuppage"),
                 fill(
                     strings.text("scanCleanup.cleanUpPage"),
-                    &[("page", page.to_string())],
+                    &[("page", target.to_string())],
                 ),
                 Some("ph:play"),
                 None,
@@ -4522,10 +4528,10 @@ impl Viewer {
                 theme.selected,
                 theme.primary,
                 gpui::transparent_black(),
-                run_active || options.page(page).excluded,
+                run_active || self.scan_loading(cx) || options.page(target).excluded,
                 move |_, _, cx| {
                     viewer_clean.update(cx, |viewer, cx| {
-                        viewer.scan_start_run(true, cx);
+                        viewer.scan_start_run(Some(vec![target]), cx);
                     });
                 },
                 theme,
@@ -5698,8 +5704,11 @@ mod tests {
                     outputs: Vec::new(),
                     detected: true,
                     layout_known: true,
+                    layout: Default::default(),
                 }));
                 v.scan.drag = Some(Drag {
+                    source: v.scan.shown_rendered().unwrap().clone(),
+                    image: Default::default(),
                     half: Half::Full,
                     grip: Grip::Move,
                     start: gpui::point(px(0.), px(0.)),
@@ -5831,7 +5840,7 @@ mod tests {
                 n.field()
                     .update(cx, |f, cx| f.sync_text("14", false, Some(window), cx));
             });
-            view.update(cx, |v, cx| v.scan_start_run(false, cx));
+            view.update(cx, |v, cx| v.scan_start_run(None, cx));
         });
         cx.run_until_parked();
         cx.read(|cx| {

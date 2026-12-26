@@ -12,7 +12,7 @@ use super::bundle::{self, BundleInfo};
 use super::process::run_tool;
 use super::{Error, HELPER_EXECUTABLE, Reason};
 use crate::selector::disk_image_of;
-use crate::{Arch, Identity, Os, PublisherPolicy, PublisherVerifier, ReleaseTag, Target};
+use crate::{Arch, Channel, Identity, Os, PublisherPolicy, PublisherVerifier, ReleaseTag, Target};
 
 const CODESIGN: &str = "/usr/bin/codesign";
 const SPCTL: &str = "/usr/sbin/spctl";
@@ -328,7 +328,7 @@ impl MacVerifier {
         let pinned = trust.app_requirement();
         let info = self.verify_bundle(&app, trust, installed.unwrap_or(&pinned))?;
         drop(attached);
-        let expected = archive_name(&info.version).and_then(|name| disk_image_of(&name));
+        let expected = archive_name(&info.version, trust).and_then(|name| disk_image_of(&name));
         if image.file_name() != expected.as_deref().map(OsStr::new) {
             return Err(Error::new(
                 Reason::Version,
@@ -351,7 +351,8 @@ impl MacVerifier {
         let info = self
             .verify_bundle(&staged, trust, installed.unwrap_or(&pinned))
             .map_err(|error| error.to_string())?;
-        let expected = archive_name(&info.version).ok_or("the bundle version is not a release")?;
+        let expected =
+            archive_name(&info.version, trust).ok_or("the bundle version is not a release")?;
         if artifact.file_name() != Some(OsStr::new(&expected)) {
             return Err("bundle version does not match the authenticated ZIP name".into());
         }
@@ -360,13 +361,18 @@ impl MacVerifier {
 }
 
 /// The update ZIP that carries `version`. Each product line names its own.
-pub(super) fn archive_name(version: &str) -> Option<String> {
+pub(super) fn archive_name(version: &str, trust: Trust) -> Option<String> {
     let target = Target {
         os: Os::MacOs,
         arch: Arch::Arm64,
     };
     let tag = ReleaseTag::parse_version(version)?;
-    Some(target.feed(&tag).ok()?.artifact)
+    let product = if trust.has_electron_edition() {
+        Channel::Stable
+    } else {
+        Channel::Nightly
+    };
+    Some(target.feed(&tag, product).ok()?.artifact)
 }
 
 /// `codesign --verify --strict [--deep] [-R=requirement]`. Returns codesign's
@@ -594,12 +600,15 @@ mod tests {
         assert_eq!(parse_code_hash("CDHash=\n"), None);
     }
 
-    #[test]
-    fn only_evb_viewer_itself_has_an_electron_edition() {
-        let trust = |bundle_id| Trust::DeveloperId {
+    fn trust(bundle_id: &'static str) -> Trust {
+        Trust::DeveloperId {
             team: "ABCDE12345",
             bundle_id,
-        };
+        }
+    }
+
+    #[test]
+    fn only_evb_viewer_itself_has_an_electron_edition() {
         assert!(trust("com.evb.viewer").has_electron_edition());
         assert!(!trust("com.evb.viewer.next").has_electron_edition());
     }
@@ -607,14 +616,18 @@ mod tests {
     #[test]
     fn each_product_line_names_its_own_archive() {
         assert_eq!(
-            archive_name("0.1.638").as_deref(),
+            archive_name("0.1.638", trust("com.evb.viewer")).as_deref(),
             Some("EVB-Viewer-0.1.638-arm64.zip")
         );
         assert_eq!(
-            archive_name("0.1.638-nightly.20261225.1").as_deref(),
+            archive_name("0.1.638-nightly.20261225.1", trust("com.evb.viewer.next")).as_deref(),
             Some("EVB-Viewer-Next-0.1.638-nightly.20261225.1-arm64.zip")
         );
-        assert_eq!(archive_name("0.1"), None);
+        assert_eq!(
+            archive_name("0.1.638-nightly.20261225.1", trust("com.evb.viewer")).as_deref(),
+            Some("EVB-Viewer-0.1.638-nightly.20261225.1-arm64.zip")
+        );
+        assert_eq!(archive_name("0.1", trust("com.evb.viewer")), None);
     }
 
     #[test]

@@ -203,6 +203,80 @@ fn the_button_says_what_it_cleans(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn clean_up_page_label_matches_selected_pages_after_toggling_page_twice(cx: &mut TestAppContext) {
+    use crate::scan::review::LoadState;
+    let (dir, view, cx) = open("scan-cleanup-label", PAGES, cx);
+    // The disclosure lays out the button below its animated clip from the
+    // first frame. Exercise all three clicks with Advanced fully expanded.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.simulate_accessibility_activation();
+    cx.simulate_resize(size(px(1280.), px(3200.)));
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            let toggle = Modifiers {
+                control: true,
+                ..Modifiers::default()
+            };
+            viewer.scan_select_page(2, toggle, cx);
+            viewer.scan_select_page(2, toggle, cx);
+            assert_eq!(viewer.scan.page, 2);
+            assert_eq!(viewer.scan_selected_pages(), vec![1]);
+            assert!(!viewer.scan_scope(cx).selected);
+            viewer.scan.settings_tab = SettingsTab::Page;
+            viewer.scan.advanced_open = true;
+            cx.notify();
+        });
+    });
+    check(&view, cx, 2);
+    editable(&view, cx);
+    let click_page = |cx: &mut VisualTestContext| {
+        let button = cx.debug_bounds("scan-cleanuppage").unwrap();
+        if let Some(section) = cx.debug_bounds("unfolding") {
+            assert!(
+                section.contains(&button.center()),
+                "{button:?} clipped by {section:?}"
+            );
+        }
+        click(cx, "scan-cleanuppage");
+        assert_eq!(cx.read(|cx| view.read(cx).scan.refused), None);
+    };
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("Clean up page 1"));
+    assert!(!tree.contains("Clean up page 2"));
+
+    scan(&view, cx, |review, _| {
+        review.load_state = LoadState::Loading
+    });
+    click_page(cx);
+    assert!(!review(&view, cx, Review::has_queued_run));
+
+    scan(&view, cx, |review, _| {
+        review.load_state = LoadState::Loaded;
+        review.edit(|options| options.edit_page(1, |page| page.excluded = true));
+    });
+    click_page(cx);
+    assert!(!review(&view, cx, Review::has_queued_run));
+
+    scan(&view, cx, |review, _| {
+        review.edit(|options| {
+            options.edit_page(1, |page| page.excluded = false);
+            options.edit_page(2, |page| page.excluded = true);
+        });
+    });
+    click_page(cx);
+    let pages = review(&view, cx, |review| {
+        review
+            .queued_run
+            .as_ref()
+            .expect("the click should queue page 1 while checking")
+            .pages
+            .clone()
+    });
+    assert_eq!(pages, Some(vec![1]));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn one_press_and_one_cancel_from_checking_to_cleaning(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("foot-press", PAGES, cx);
     check(&view, cx, 2);
@@ -407,7 +481,7 @@ fn preview(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
                 key: Key {
                     page: 1,
-                    settings: String::new(),
+                    settings: viewer.scan_options(cx).engine_settings().to_string(),
                     records: 0,
                     generation,
                 },
@@ -427,6 +501,7 @@ fn preview(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
                 }],
                 detected: true,
                 layout_known: true,
+                layout: Default::default(),
             }));
             cx.notify();
         })
@@ -497,5 +572,202 @@ fn a_reader_looks_around_while_cleaning_and_edits_only_after_it(cx: &mut TestApp
     click(cx, "scan-preview-view-mode-0");
     pull(cx);
     assert_ne!(settings(cx), before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn the_size_lines_stay_in_place_while_a_crop_is_measured(cx: &mut TestAppContext) {
+    use crate::scan::{
+        job::{MatchedSizeReview, matched_size_signature},
+        settings::Rect,
+    };
+    let (dir, view, cx) = open("scan-size-lines", PAGES, cx);
+    cx.simulate_resize(size(px(1280.), px(2400.)));
+    cx.update(|_, cx| view.update(cx, |viewer, _| viewer.scan.advanced_open = true));
+    let measure = |width, cx: &mut VisualTestContext| {
+        scan(&view, cx, |review, generation| {
+            review.record_matched_size_review(
+                generation,
+                matched_size_signature(&review.options),
+                MatchedSizeReview {
+                    settled: true,
+                    target_width_points: Some(width),
+                    target_height_points: Some(600.0),
+                    ..Default::default()
+                },
+            );
+        });
+    };
+    measure(400.0, cx);
+    let before = cx.debug_bounds("scan-size-summary").unwrap();
+    scan(&view, cx, |review, _| {
+        review.edit(|options| {
+            options.edit_page(1, |page| {
+                page.manual_content_boxes.full = Some(Rect {
+                    rotation_degrees: 0,
+                    x_normalized: 0.1,
+                    y_normalized: 0.1,
+                    width_normalized: 0.8,
+                    height_normalized: 0.8,
+                });
+            })
+        });
+    });
+    assert_eq!(cx.debug_bounds("scan-size-summary"), Some(before));
+    measure(380.0, cx);
+    assert_eq!(cx.debug_bounds("scan-size-summary"), Some(before));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_failed_write_is_reported_in_the_foot_until_a_write_succeeds(cx: &mut TestAppContext) {
+    use crate::scan::preferences::NotStored;
+    let (dir, view, cx) = open("scan-not-stored", PAGES, cx);
+    for reason in [
+        NotStored::FileChanged,
+        NotStored::TooManyPages,
+        NotStored::Failed,
+    ] {
+        scan(&view, cx, |review, _| review.not_stored = Some(reason));
+        let foot = cx.debug_bounds("scan-foot").unwrap();
+        let message = cx.debug_bounds("scan-choices-not-saved").unwrap();
+        assert!(foot.contains(&message.center()));
+        assert!(message.top() >= cx.debug_bounds("scan-cleanup").unwrap().bottom());
+        click(cx, "scan-back");
+        assert!(!shown(cx, "scan-choices-not-saved"));
+        cx.read(|cx| {
+            assert!(
+                !view
+                    .read(cx)
+                    .collect_toasts("tab-1", &view, cx)
+                    .iter()
+                    .any(|toast| toast.id.starts_with("scan-choices-"))
+            );
+        });
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        scan(&view, cx, |review, _| review.not_stored = None);
+        assert!(!shown(cx, "scan-choices-not-saved"));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn interaction_compare_waits_for_the_crop_release(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-compare-drag", PAGES, cx);
+    preview(&view, cx);
+    cx.simulate_event(KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("c").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    draw(cx);
+    let sheet = cx.read(|cx| view.read(cx).scan.image).unwrap();
+    let at = |x: f32| gpui::point(sheet.left() + sheet.size.width * x, sheet.center().y);
+    cx.simulate_mouse_down(at(0.2), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(at(0.3), MouseButton::Left, Modifiers::none());
+    cx.simulate_event(KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("c").unwrap(),
+    });
+    draw(cx);
+    assert!(
+        shown(cx, "scan-original"),
+        "the pressed surface owns release"
+    );
+    cx.simulate_mouse_up(at(0.3), MouseButton::Left, Modifiers::none());
+    draw(cx);
+    assert!(shown(cx, "scan-cleaned"));
+    assert!(review(&view, cx, |r| r
+        .options
+        .page(1)
+        .manual_content_boxes
+        .full
+        .is_some()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn interaction_retained_box_cannot_edit_a_different_layout(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-retained-layout", PAGES, cx);
+    preview(&view, cx);
+    click(cx, "scan-preview-view-mode-0");
+    let sheet = cx.read(|cx| view.read(cx).scan.image).unwrap();
+    let at = |x: f32| gpui::point(sheet.left() + sheet.size.width * x, sheet.center().y);
+    scan(&view, cx, |review, _| {
+        review.edit(|o| o.edit_page(1, |p| p.layout_override = PageLayout::Spread));
+    });
+    cx.simulate_mouse_down(at(0.2), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(at(0.3), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(at(0.3), MouseButton::Left, Modifiers::none());
+    assert!(review(&view, cx, |r| r
+        .options
+        .page(1)
+        .manual_content_boxes
+        .is_empty()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn interaction_zone_selection_does_not_follow_a_shifted_index(cx: &mut TestAppContext) {
+    use crate::scan::settings::ZonePolygon;
+    let (dir, view, cx) = open("scan-linked-zones", PAGES, cx);
+    scan(&view, cx, |review, _| {
+        review.edit(|o| {
+            o.edit_page(1, |p| {
+                p.manual_zones.fill = [0.1, 0.4, 0.7]
+                    .map(|x| ZonePolygon::rectangle(x, 0.2, 0.15, 0.2, 0))
+                    .to_vec();
+            })
+        });
+    });
+    cx.update(|_, cx| view.update(cx, |v, cx| v.scan_select_zone(ZoneKind::Fill, 1, cx)));
+    scan(&view, cx, |review, _| {
+        review.edit(|o| {
+            o.edit_page(1, |p| {
+                p.manual_zones.fill.remove(0);
+            })
+        });
+    });
+    let before = review(&view, cx, |r| r.options.page(1).manual_zones);
+    cx.update(|_, cx| view.update(cx, |v, cx| v.scan_delete_zone(cx)));
+    assert_eq!(
+        review(&view, cx, |r| r.options.page(1).manual_zones),
+        before
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn interaction_cancel_only_stops_the_run_that_painted_the_button(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-late-stop", PAGES, cx);
+    scan(&view, cx, |review, _| {
+        review.begin_run(vec![1], review.options.clone());
+    });
+    let button = cx.debug_bounds("scan-stoprun").unwrap();
+    cx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::none());
+    // Replace the run in the shared document before the other pane has painted it.
+    cx.update(|_, cx| {
+        let shared = view.read(cx).shared().unwrap().clone();
+        shared.update(cx, |doc, _| {
+            let review = &mut doc.scan;
+            let serial = review.run.as_ref().unwrap().serial;
+            review.end_run(serial, RunEnd::Stopped);
+            review.begin_run(vec![2], review.options.clone());
+        });
+    });
+    cx.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::none());
+    assert!(!review(&view, cx, |r| r
+        .run
+        .as_ref()
+        .unwrap()
+        .stop
+        .stopped()));
+    draw(cx);
+    click(cx, "scan-stoprun");
+    assert!(review(&view, cx, |r| r
+        .run
+        .as_ref()
+        .unwrap()
+        .stop
+        .stopped()));
     let _ = std::fs::remove_dir_all(dir);
 }

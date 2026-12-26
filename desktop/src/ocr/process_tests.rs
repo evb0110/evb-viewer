@@ -93,7 +93,8 @@ fn recognize_with(
                 let _ = tx.lock().unwrap().send(finish);
             }
         },
-    );
+    )
+    .unwrap();
     let _ = handle.set(started.clone());
     (rx.recv_timeout(Duration::from_secs(300)).unwrap(), started)
 }
