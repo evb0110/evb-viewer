@@ -492,8 +492,8 @@ fn recognize(
     checked(input, run, handle, events)
 }
 
-/// This job only assembles checkpointed layers. It needs no models, and a
-/// retry after a refusal reads no more pages than the original stop did.
+/// Assemble checkpointed layers using the reader's inputs. The engine hashes
+/// the models to verify the checkpoint but never recognizes another page.
 fn write_finished(
     request: &Request,
     supervisor: &Supervisor,
@@ -501,13 +501,8 @@ fn write_finished(
     events: &dyn Fn(Event),
 ) -> Finish {
     events(Event::Phase(Phase::Keeping));
-    let mut job = engine_options(&request.pages, &request.settings, &[], false);
-    job["options"]["finishedOnly"] = json!(true);
-    let spec = Spec {
-        owner: request.owner,
-        job,
-        inputs: vec![request.input.clone()],
-        resumable: false,
+    let Some(spec) = handle.work.writer_spec() else {
+        return failed("engine", Outline::default());
     };
     let run = supervisor.run_ocr(spec, &handle.work, &handle.writer, &mut |_, _| {});
     checked(&request.input, run, handle, events)

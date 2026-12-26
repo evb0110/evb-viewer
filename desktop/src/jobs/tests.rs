@@ -25,12 +25,14 @@ if "holdUntilReleased" in options:
         sys.exit(3)
 if request["job"]["kind"] == "ocr":
     if options.get("selectOnly"):
-        print(json.dumps({"type": "result", "result": {"kind": "ocr", "report": {"outcome": "selected"}}}))
+        print(json.dumps({"type": "result", "result": {"kind": "ocr", "report": {"outcome": "selected", "neededModels": ["eng"]}}}))
         sys.exit(0)
     if options["pages"]["pageCount"] == 1:
         os._exit(3)
     options.update(steps=100, delayMs=100)
     if options.get("finishedOnly"):
+        assert options["models"] == ["eng"] and len(request["inputs"]) == 2
+        assert os.path.basename(request["inputs"][1]) == "eng.traineddata"
         names = [name for name in os.listdir(scratch) if name.startswith("done-")]
         open(os.path.join(scratch, "output"), "w").close()
         print(json.dumps({"type": "result", "result": {"kind": "ocr", "output": "output", "report": {
@@ -78,6 +80,28 @@ impl Fixture {
             root: base.join("jobs"),
             engine,
         }
+    }
+
+    fn ocr_models(&self) -> crate::ocr::models::Models {
+        use crate::ocr::models::{Models, Pin, hash};
+
+        let dir = self.engine.parent().unwrap();
+        let model = dir.join("eng.traineddata");
+        let mut bytes = [0_u8; 2048];
+        bytes[0] = 1;
+        bytes[4] = 12;
+        fs::write(&model, bytes).unwrap();
+        let pin = Pin {
+            url: String::new(),
+            sha256: hash(&model, &|| false).unwrap(),
+            bytes: bytes.len() as u64,
+        };
+        Models::with(
+            dir.to_owned(),
+            Box::new(move |_| Some(pin.clone())),
+            Default::default(),
+            1,
+        )
     }
 
     fn supervisor(&self, max_running: usize) -> Supervisor {
@@ -755,7 +779,7 @@ fn active_jobs_reports_running_pid_progress_and_clears_on_end() {
 
 #[test]
 fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
-    use crate::ocr::{chooser::Pages, models::Models, run};
+    use crate::ocr::{chooser::Pages, run};
 
     let fixture = Fixture::new("ocr-ending");
     let supervisor = fixture.supervisor(1);
@@ -772,7 +796,7 @@ fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
                 settings: Default::default(),
                 owner: 1,
             },
-            Models::new(fixture.root.join("models")),
+            fixture.ocr_models(),
             supervisor.clone(),
             move |event| match event {
                 run::Event::Phase(run::Phase::Processing { done: 1, .. }) => {
@@ -795,7 +819,7 @@ fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
 
 #[test]
 fn a_kept_ocr_stop_writes_the_finished_pages_and_a_discarded_one_nothing() {
-    use crate::ocr::{chooser::Pages, models::Models, run};
+    use crate::ocr::{chooser::Pages, run};
     use std::sync::OnceLock;
 
     for keeps in [true, false] {
@@ -814,7 +838,7 @@ fn a_kept_ocr_stop_writes_the_finished_pages_and_a_discarded_one_nothing() {
                 settings: Default::default(),
                 owner: 1,
             },
-            Models::new(fixture.root.join("models")),
+            fixture.ocr_models(),
             supervisor.clone(),
             move |event| {
                 if let run::Event::Phase(run::Phase::Processing { done: 3, .. }) = event {

@@ -332,7 +332,12 @@ enum Msg {
 /// The exact workspace of one OCR reading. The worker hands it back only after
 /// child exit. The writer takes it directly, even if another PDF owns the keyed slot.
 #[derive(Clone, Default)]
-pub struct OcrWork(Arc<Mutex<Option<Workspace>>>);
+pub struct OcrWork(Arc<Mutex<Option<HeldOcr>>>);
+
+struct HeldOcr {
+    workspace: Workspace,
+    spec: Arc<Spec>,
+}
 
 enum Workspace {
     Slot(Slot, Arc<dyn CheckpointStore>),
@@ -340,6 +345,21 @@ enum Workspace {
 }
 
 impl OcrWork {
+    /// The engine keys its inner checkpoint directory by all options and input
+    /// contents, including the models. Only the mode changes for the writer.
+    pub fn writer_spec(&self) -> Option<Spec> {
+        let held = self.0.lock().unwrap();
+        let spec = &held.as_ref()?.spec;
+        let mut job = spec.job.clone();
+        job["options"]["finishedOnly"] = Value::Bool(true);
+        Some(Spec {
+            owner: spec.owner,
+            job,
+            inputs: spec.inputs.clone(),
+            resumable: false,
+        })
+    }
+
     pub fn available(&self) -> bool {
         self.0.lock().unwrap().is_some()
     }
@@ -352,7 +372,7 @@ impl OcrWork {
     /// instead leaves it resumable after an interruption.
     pub fn retire(&self) {
         let held = self.0.lock().unwrap().take();
-        if let Some(Workspace::Slot(slot, store)) = held {
+        if let Some(Workspace::Slot(slot, store)) = held.map(|held| held.workspace) {
             store.settle(slot, false);
         }
     }
@@ -943,7 +963,7 @@ impl Shared {
     fn run_attempt(
         &self,
         (id, attempt): (JobId, AttemptId),
-        spec: &Spec,
+        spec: &Arc<Spec>,
         work: Option<OcrWork>,
         budget: JobBudget,
         control: mpsc::Sender<Msg>,
@@ -961,7 +981,7 @@ impl Shared {
                     false,
                 );
             };
-            held
+            held.workspace
         } else {
             let slot = spec
                 .resumable
@@ -992,7 +1012,10 @@ impl Shared {
                     Workspace::Private(scratch) => scratch.retain(),
                 }
             } else if let Some(work) = &work {
-                *work.0.lock().unwrap() = Some(workspace);
+                *work.0.lock().unwrap() = Some(HeldOcr {
+                    workspace,
+                    spec: spec.clone(),
+                });
             } else if let Workspace::Slot(slot, store) = workspace {
                 store.settle(slot, keep);
             }
