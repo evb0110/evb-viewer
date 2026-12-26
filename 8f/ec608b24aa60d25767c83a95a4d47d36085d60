@@ -1,0 +1,9 @@
+.github/workflows/sign-in-look.yml
+  ai_agent 1,11,15-17,26-66
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "8fec608b24aa60d25767c83a95a4d47d36085d60",
+  "prompts": {}
+}
