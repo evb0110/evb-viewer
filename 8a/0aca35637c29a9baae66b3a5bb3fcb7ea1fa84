@@ -1,0 +1,9 @@
+.github/workflows/setup-quick.yml
+  ai_agent 1-31
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "8a0aca35637c29a9baae66b3a5bb3fcb7ea1fa84",
+  "prompts": {}
+}
