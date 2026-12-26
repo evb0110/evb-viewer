@@ -2519,11 +2519,14 @@ fn an_unfinished_windows_setup_counts_against_no_version() {
             };
             let mut app = start();
             if late {
+                // The start that is counted so far is not told as a failed one.
+                assert!(app.startup_report().unwrap().legacy.is_some());
+                assert!(app.told_report().is_none());
                 let look = app.look_again().unwrap();
                 *NOW.lock().unwrap() = state.clone();
                 app.settle_handoff(look().unwrap().unwrap()).unwrap();
             }
-            let report = app.startup_report().unwrap();
+            let report = app.told_report().unwrap();
             let previous = report.previous_handoff.as_ref().unwrap();
             assert_eq!(previous.problem(), Some(problem), "{late}");
             assert!(report.legacy.is_none(), "{late}");

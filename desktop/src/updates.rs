@@ -778,6 +778,13 @@ impl Updates {
         self.health.as_ref().map(|h| &h.report)
     }
 
+    /// The same once it can be told: nothing is certain about the last update, nor
+    /// about a start that failed, before the setup beside this app has ended.
+    pub fn told_report(&self) -> Option<&StartupReport> {
+        self.startup_report()
+            .filter(|_| self.look_again().is_none())
+    }
+
     /// Why the offer leads to the download page instead of to a download.
     pub fn obstacle(&self) -> Option<&Blocked> {
         match &self.state {

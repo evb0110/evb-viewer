@@ -488,11 +488,7 @@ fn startup_toast(updates: &Updates) -> Option<UpdateToastKind> {
         }
         _ => {}
     }
-    let report = updates.startup_report()?;
-    // Nothing is certain before the setup beside it has ended.
-    if updates.look_again().is_some() {
-        return None;
-    }
+    let report = updates.told_report()?;
     if let Some(note) = &report.outdated_marker {
         crate::app_log::info(note);
     }
@@ -885,7 +881,7 @@ pub(crate) fn page_ready(cx: &mut App) {
             Some(Ok(report))
                 if report.legacy_cleared
                     && owner.toast.is_none()
-                    && (owner.source.live()).is_none_or(|it| it.look_again().is_none()) =>
+                    && (owner.source.live()).is_some_and(|it| it.told_report().is_some()) =>
             {
                 owner.set_toast(UpdateToastKind::Applied {
                     version: APP_VERSION.to_owned(),
