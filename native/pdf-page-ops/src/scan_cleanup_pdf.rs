@@ -9989,21 +9989,47 @@ impl<'a> ScanSource<'a> {
         plan: &[u8],
         output_name: &str,
     ) -> Result<Vec<u8>> {
-        let mut sink = std::io::BufWriter::with_capacity(1 << 20, host.create(output_name)?);
-        let (_, report) = crate::split_pages::split_pages_to_sink(
-            self.data,
-            self.len,
-            plan,
-            &mut sink,
-            |revision| {
-                self.data.copy_range(0, self.len, &mut sink)?;
-                sink.write_all(revision)?;
-                sink.flush()?;
-                Ok(revision.to_vec())
-            },
-        )?;
-        sink.flush()?;
-        Ok(report)
+        let full_name = format!("{output_name}.split-full");
+        let append_name = format!("{output_name}.split-append");
+        let mut used_append = false;
+        let result = (|| -> Result<Vec<u8>> {
+            let mut full_sink =
+                std::io::BufWriter::with_capacity(1 << 20, host.create(&full_name)?);
+            let (_, report) = crate::split_pages::split_pages_to_sink(
+                self.data,
+                self.len,
+                plan,
+                &mut full_sink,
+                |revision| {
+                    let mut append_sink =
+                        std::io::BufWriter::with_capacity(1 << 20, host.create(&append_name)?);
+                    self.data.copy_range(0, self.len, &mut append_sink)?;
+                    append_sink.write_all(revision)?;
+                    append_sink.flush()?;
+                    used_append = true;
+                    Ok(revision.to_vec())
+                },
+            )?;
+            full_sink.flush()?;
+            Ok(report)
+        })();
+        match result {
+            Ok(report) => {
+                if used_append {
+                    let _ = host.remove(&full_name);
+                    host.rename(&append_name, output_name)?;
+                } else {
+                    let _ = host.remove(&append_name);
+                    host.rename(&full_name, output_name)?;
+                }
+                Ok(report)
+            }
+            Err(error) => {
+                let _ = host.remove(&full_name);
+                let _ = host.remove(&append_name);
+                Err(error)
+            }
+        }
     }
     /// Streams `merge_sources` across scratch files directly into `output_name`.
     pub fn join_scratch(

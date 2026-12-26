@@ -2417,7 +2417,7 @@ mod tests {
         let loaded = load_pdf_bytes(&final_buf).unwrap();
         assert_eq!(page_count(&loaded), 1);
         let page_id = loaded.get_pages()[&1];
-        let content_bytes = loaded.get_page_content(page_id).unwrap();
+        let content_bytes = loaded.get_page_content(page_id);
         let content_text = String::from_utf8_lossy(&content_bytes);
         assert!(
             content_text.contains("Streamed OCR layer"),
