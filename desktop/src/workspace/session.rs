@@ -1411,7 +1411,8 @@ pub(crate) fn open_image_in(
                         reporter.progress(progress)
                     })?;
                 let name = combine::combined_name(sources);
-                let edits = PilotEdit::generated_in(&store, name.clone(), &pdf).map_err(Some)?;
+                let edits =
+                    PilotEdit::generated_in(&store, name.clone(), &pdf, None).map_err(Some)?;
                 Ok((edits, name))
             };
             let made = made();

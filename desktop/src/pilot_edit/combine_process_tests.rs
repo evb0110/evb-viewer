@@ -219,7 +219,7 @@ fn combine_keeps_the_order_matches_image_widths_and_opens_unsaved() {
             .starts_with("combined-")
     );
     assert_eq!(name.parent(), Some(docs.as_path()));
-    let edits = PilotEdit::generated_in(&store, name.clone(), &output.path).unwrap();
+    let edits = PilotEdit::generated_in(&store, name.clone(), &output.path, None).unwrap();
     assert!(edits.dirty() && edits.needs_save_as() && !name.exists());
     assert_eq!(
         combine::combined_name(std::slice::from_ref(&png)),

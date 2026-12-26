@@ -429,6 +429,15 @@ impl DocumentDirectory {
                 doc.id
             )));
         }
+        let generated = matches!(
+            &init,
+            Init::Source {
+                source: Source::Path(_),
+                imported: false,
+                open_only: false,
+                destination: None,
+            }
+        );
         let created = (|| match init {
             Init::Destination(destination) | Init::Prepared(destination, _) => {
                 let destination = &fsio::resolve_destination(destination)?;
@@ -475,6 +484,18 @@ impl DocumentDirectory {
             }
         })();
         if let Err(error) = created {
+            if generated {
+                // commit_with installed exactly the expected manifest after reading
+                // it back. A failed folder sync did not undo that replacement.
+                if doc.manifest.current.is_some() {
+                    log::warn!("Generated document committed with a sync error: {error}");
+                    return Ok(doc);
+                }
+                // A manifest that may have landed must be settled by this same ID.
+                if doc.dir.join(MANIFEST_NAME).try_exists()? {
+                    return Err(StoreError::Uncertain(error.to_string()));
+                }
+            }
             let _ = fsio::remove(&doc.dir);
             return Err(error);
         }
@@ -488,6 +509,38 @@ impl DocumentDirectory {
         id: Option<String>,
         bytes: &Path,
     ) -> Result<Self, StoreError> {
+        // A retry can find its first commit after a failed read-back. Accept
+        // only the initial generated manifest and the exact checked PDF.
+        if let Some(id) = id.as_deref().filter(|id| manifest::is_store_id(id)) {
+            let dir = store.root.join(DOCUMENTS_DIR).join(id);
+            if !fsio::list(&dir)?.is_empty() {
+                let unknown =
+                    || StoreError::Uncertain("Cannot verify the generated document".into());
+                let raw = fs::read(dir.join(MANIFEST_NAME))?;
+                let found = manifest::decode_bytes(&raw).map_err(|_| unknown())?;
+                let ext = extension_of(file);
+                let mut initial = Manifest::new(ext.clone(), Some(file.into()));
+                let length = file_len(bytes)?;
+                let mut revision = Revision::new(1, format!("r1.{ext}"), length);
+                revision.text_identity =
+                    found.current.as_ref().and_then(|r| r.text_identity.clone());
+                if revision.text_identity.is_none()
+                    || file_len(&dir.join(&revision.file))? != length
+                {
+                    return Err(unknown());
+                }
+                initial.current = Some(revision);
+                if found != initial || store.refused.contains(id) {
+                    return Err(unknown());
+                }
+                let mut doc = Self::blank(store, id.into(), found);
+                if !doc.holds_bytes_of(bytes)? {
+                    return Err(unknown());
+                }
+                doc.see_new_files();
+                return Ok(doc);
+            }
+        }
         let init = Init::Source {
             source: Source::Path(bytes),
             imported: false,

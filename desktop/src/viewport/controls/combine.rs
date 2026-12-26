@@ -68,6 +68,8 @@ pub(in crate::viewport) struct CombinedResult {
 /// refused it for a storage reason.
 pub(in crate::viewport) struct KeptCombined {
     combined: Arc<combine::Combined>,
+    /// Stable across a refused first commit and every retry of these bytes.
+    adoption: String,
     name: PathBuf,
     /// The app data folder whose disk needs free space.
     folder: PathBuf,
@@ -795,19 +797,19 @@ impl Viewer {
             return;
         };
         let combined = Arc::clone(&kept.combined);
+        let adoption = kept.adoption.clone();
         let name = kept.name.clone();
         page.kept_action = Some(KeptAction::Retrying);
         page.notice = None;
         self.record(json!({"event": "combine-kept-retry-started"}));
         let task = cx.background_executor().spawn(async move {
-            PilotEdit::generated_in(&store, name.clone(), &combined.output.path).map(|edits| {
-                CombinedResult {
+            PilotEdit::generated_in(&store, name.clone(), &combined.output.path, Some(adoption))
+                .map(|edits| CombinedResult {
                     edits,
                     name,
                     pages: combined.pages,
                     text_lost: combined.text_lost.clone(),
-                }
-            })
+                })
         });
         cx.spawn(async move |this, cx| {
             let mut outcome = Some(task.await);
@@ -2126,7 +2128,13 @@ fn adopt_combined(
     inputs: Vec<PathBuf>,
     stop: &Stop,
 ) -> Result<CombinedOutcome, Option<Error>> {
-    match PilotEdit::generated_in(store, name.clone(), &combined.output.path) {
+    let adoption = crate::store::fsio::random_uuid();
+    match PilotEdit::generated_in(
+        store,
+        name.clone(),
+        &combined.output.path,
+        Some(adoption.clone()),
+    ) {
         Ok(edits) => {
             // A Cancel that came while the result was being kept still wins: nothing opens.
             if stop.stopped() {
@@ -2154,6 +2162,7 @@ fn adopt_combined(
                     _ => store.root().to_path_buf(),
                 };
                 return Ok(CombinedOutcome::Kept(KeptCombined {
+                    adoption,
                     combined: Arc::new(combined),
                     name,
                     folder,
@@ -2571,7 +2580,7 @@ mod tests {
         let made = root.join("made.pdf");
         std::fs::write(&made, crate::whiteboard::build_blank_pdf(1)).unwrap();
         let name = PathBuf::from("combined.pdf");
-        let edits = PilotEdit::generated_in(&store, name.clone(), &made).unwrap();
+        let edits = PilotEdit::generated_in(&store, name.clone(), &made, None).unwrap();
         let documents = store.root().join("documents");
         let stored = || std::fs::read_dir(&documents).unwrap().count();
         assert_eq!(stored(), 1);
@@ -3405,6 +3414,7 @@ mod tests {
             text_lost: Vec::new(),
         };
         KeptCombined {
+            adoption: crate::store::fsio::random_uuid(),
             combined: Arc::new(combined),
             name,
             folder,
@@ -3412,6 +3422,87 @@ mod tests {
             inputs,
             run: Stop::default().run(),
         }
+    }
+
+    #[test]
+    fn combine_initial_sync_failure_opens_the_one_committed_document() {
+        use crate::store::drill::testing as hooks;
+        let root = crate::store::testing::scratch("combine-initial-sync");
+        let store = crate::store::Store::open(&root.join("store")).unwrap();
+        let output = jobs::Output::for_test(&root.join("scratch"));
+        let bytes = crate::whiteboard::build_blank_pdf(1);
+        std::fs::write(&output.path, &bytes).unwrap();
+        hooks::on("atomic-directory-sync", || {
+            Err(std::io::ErrorKind::StorageFull.into())
+        });
+        let result = adopt_combined(
+            &store,
+            root.join("Made.pdf"),
+            combine::Combined {
+                output,
+                pages: 1,
+                text_lost: vec![],
+            },
+            vec![],
+            &Stop::default(),
+        );
+        hooks::clear();
+        let Ok(CombinedOutcome::Opened(made)) = result else {
+            panic!("the manifest was committed")
+        };
+        assert_eq!(
+            std::fs::read(&made.edits.projection().working.unwrap().path).unwrap(),
+            bytes
+        );
+        assert_eq!(
+            std::fs::read_dir(store.root().join("documents"))
+                .unwrap()
+                .count(),
+            1
+        );
+        made.edits.retire(true).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn combine_retry_reuses_only_its_verified_first_manifest() {
+        let root = crate::store::testing::scratch("combine-same-id");
+        let store = crate::store::Store::open(&root.join("store")).unwrap();
+        let bytes = crate::whiteboard::build_blank_pdf(1);
+        let kept = make_kept_for_test(
+            &root.join("scratch"),
+            root.join("Made.pdf"),
+            store.root().to_owned(),
+            vec![],
+            &bytes,
+        );
+        let adopt = || {
+            PilotEdit::generated_in(
+                &store,
+                kept.name.clone(),
+                &kept.combined.output.path,
+                Some(kept.adoption.clone()),
+            )
+        };
+        let first = adopt().unwrap();
+        let id = first.directory_id().unwrap();
+        drop(first);
+        // A later read can see a complete manifest with the wrong revision bytes.
+        let revision = store.root().join("documents").join(&id).join("r1.pdf");
+        std::fs::write(&revision, vec![0; bytes.len()]).unwrap();
+        assert!(adopt().is_err());
+        std::fs::write(&revision, &bytes).unwrap();
+        let joined = adopt().unwrap();
+        assert_eq!(joined.directory_id().as_deref(), Some(id.as_str()));
+        assert_eq!(
+            std::fs::read_dir(store.root().join("documents"))
+                .unwrap()
+                .count(),
+            1
+        );
+        joined.retire(true).unwrap();
+        drop(kept);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3483,8 +3574,13 @@ mod tests {
         );
 
         // Retry using the kept `Combined` succeeds without re-running the engine.
-        let edits =
-            PilotEdit::generated_in(&store, kept.name.clone(), &kept.combined.output.path).unwrap();
+        let edits = PilotEdit::generated_in(
+            &store,
+            kept.name.clone(),
+            &kept.combined.output.path,
+            Some(kept.adoption.clone()),
+        )
+        .unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), pdf_bytes);
         let _ = edits.retire(true);
         drop(kept);
@@ -3546,7 +3642,13 @@ mod tests {
         assert_eq!(fs::read(&kept.combined.output.path).unwrap(), pdf);
         assert_eq!(fs::read(&input).unwrap(), original);
         fs::remove_file(filler).unwrap();
-        let edits = PilotEdit::generated_in(&store, kept.name, &kept.combined.output.path).unwrap();
+        let edits = PilotEdit::generated_in(
+            &store,
+            kept.name,
+            &kept.combined.output.path,
+            Some(kept.adoption.clone()),
+        )
+        .unwrap();
         assert_eq!(fs::read(&edits.working().unwrap().path).unwrap(), pdf);
         assert_eq!(fs::read(&input).unwrap(), original);
         let _ = edits.retire(true);

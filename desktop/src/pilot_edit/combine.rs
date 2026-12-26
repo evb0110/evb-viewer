@@ -393,13 +393,18 @@ pub fn one_pdf_reporting(
 
 impl PilotEdit {
     /// A new unsaved document of `bytes` in `store`, which Save offers to write as `name`.
-    pub fn generated_in(store: &Store, name: PathBuf, bytes: &Path) -> Result<PilotEdit, Error> {
+    pub fn generated_in(
+        store: &Store,
+        name: PathBuf,
+        bytes: &Path,
+        id: Option<String>,
+    ) -> Result<PilotEdit, Error> {
         let file = name
             .file_name()
             .map(|file| file.to_string_lossy().into_owned())
             .ok_or_else(|| Error::new("name", "The document has no file name"))?;
         let directory =
-            DocumentDirectory::generated(store, &file, None, bytes).map_err(store_error)?;
+            DocumentDirectory::generated(store, &file, id, bytes).map_err(store_error)?;
         let mut edits = PilotEdit::with_opened(name, Some(store.clone()), None);
         edits.unpublished = directory.snapshot().needs_publication();
         *edits.document.directory.lock().unwrap() = Some(directory);
