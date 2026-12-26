@@ -4202,9 +4202,10 @@ fn deleting_note_with_locked_reply_refuses_whole_batch() {
         .expect("editing unlocked parent note with a locked reply remains allowed");
 
     // Undo after a page operation restores locked-reply knowledge on the previous side.
-    edit.apply_pages_for_test(crate::history::PageMap::identity(1), Vec::new());
+    edit.apply_pages_for_test(crate::history::pages::PageMap::identity(1), Vec::new());
     assert!(edit.get(&parent_id).is_none());
-    assert!(edit.undo());
+    // The synthetic checkpoint has no files on disk. Undo its in-memory history.
+    assert!(Arc::make_mut(&mut edit.history).undo());
     assert!(
         edit.has_locked_reply_id(&parent_id),
         "undoing a page operation must restore locked-reply refs for the restored side"

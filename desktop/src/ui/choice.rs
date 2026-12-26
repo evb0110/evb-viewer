@@ -892,7 +892,8 @@ impl RenderOnce for ChoiceRow {
         let colors = crate::ui::contrast::palette(theme.is_dark());
         let label = self.label.clone();
         let selected = self.selected;
-        let focused = self.keyboard_focus && window.last_input_was_keyboard();
+        let active = self.keyboard_focus;
+        let focused = active && window.last_input_was_keyboard();
         self.control(Role::Button)
             .rounded(pad(tokens::CONTROL_RADIUS))
             .px(pad(tokens::SPACE_6XL))
@@ -912,7 +913,7 @@ impl RenderOnce for ChoiceRow {
                 },
                 |row| row.hover(move |s| s.bg(rgba(colors.chrome_hover))),
             )
-            .when(self.keyboard_focus, |row| row.aria_active_descendant())
+            .when(active, |row| row.aria_active_descendant())
             .when(focused, |row| {
                 // Reserve the outline inside the padding so focus cannot reflow the label.
                 row.border(pad(tokens::DROP_INDICATOR_HEIGHT))

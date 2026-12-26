@@ -3458,7 +3458,8 @@ mod tests {
             test_support::set_way(Way::CopyDidNotStart { folder }, cx);
             assert_eq!(ready_title(cx), "updates.copyNotStartedTitle");
             let dialog = dialog_presentation(cx);
-            for part in ["0.1.631", "/Users/example/Applications"] {
+            assert!(!dialog.description.contains("/Users/example"));
+            for part in ["0.1.631", "~/Applications"] {
                 assert!(dialog.description.contains(part), "{}", dialog.description);
             }
             assert_eq!(ready_description("0.1.631", cx), dialog.description);
@@ -3842,7 +3843,9 @@ mod tests {
                 panic!("not an error: {toast:?}")
             };
             assert_eq!(retry, Some(Command::Check));
-            assert!(format_error_details(&told, None, step, "").contains(reason));
+            let details = format_error_details(&told, None, step, "");
+            assert!(details.contains("version 0.1.637 is kept at ~/Library/Caches/swap.app"));
+            assert!(!details.contains("/Users/tester"));
         }
     }
 
