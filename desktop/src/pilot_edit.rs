@@ -526,7 +526,7 @@ fn copy_version(
     room: fn(&Path, u64) -> bool,
     wanted: impl Fn() -> bool,
 ) -> Result<bool, Error> {
-    use std::io::{Read, Write};
+    use std::io::Read;
     /// How much waits for the disk at once: a close and other programs wait no longer than that.
     const SYNC_BYTES: usize = 16 << 20;
     let mut source = File::open(source)?;
@@ -557,11 +557,11 @@ fn copy_version(
             return Ok(false);
         };
         left = remaining;
-        target.write_all(&buffer[..read])?;
+        space.write(&mut target, &buffer[..read])?;
         unsynced += read;
         if unsynced >= SYNC_BYTES {
             store::fsio::sync_file(&target)?;
-            if !space.flushed(unsynced as u64, folder, room) {
+            if !space.fits(folder, room) {
                 return Ok(false);
             }
             unsynced = 0;

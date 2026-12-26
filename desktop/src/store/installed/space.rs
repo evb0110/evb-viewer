@@ -1,64 +1,69 @@
-use std::{collections::BTreeMap, io, path::Path, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, Weak},
+};
 
 /// A private copy of a PDF on a disk that cannot share its bytes must leave this much free, and a tenth
 /// of the volume.
 const LEAST_FREE: u64 = 2 << 30;
 
-/// One process owns a store. Count only bytes its copy workers have yet to
-/// flush, grouped by the documents folder shared by their private directories.
-static COPYING: Mutex<BTreeMap<std::path::PathBuf, u64>> = Mutex::new(BTreeMap::new());
+/// One owner per documents folder. A slow volume must not hold the map
+/// lock while another store starts or finishes a copy.
+static COPYING: Mutex<BTreeMap<PathBuf, Weak<Mutex<u64>>>> = Mutex::new(BTreeMap::new());
 
-pub struct CopySpace<'a> {
-    documents: &'a Path,
+pub struct CopySpace {
+    pending: Arc<Mutex<u64>>,
     left: u64,
 }
 
-impl<'a> CopySpace<'a> {
-    pub fn reserve(folder: &'a Path, length: u64, room: fn(&Path, u64) -> bool) -> Option<Self> {
+impl CopySpace {
+    pub fn reserve(folder: &Path, length: u64, room: fn(&Path, u64) -> bool) -> Option<Self> {
         let documents = folder.parent().unwrap_or(folder);
-        let mut copying = COPYING.lock().unwrap();
-        let total = copying
-            .get(documents)
-            .copied()
-            .unwrap_or_default()
-            .checked_add(length)?;
-        if !room(folder, total) {
+        let pending = {
+            let mut copying = COPYING.lock().unwrap();
+            copying.retain(|_, group| group.strong_count() != 0);
+            let group = copying.entry(documents.to_owned()).or_default();
+            group.upgrade().unwrap_or_else(|| {
+                let pending = Arc::new(Mutex::new(0));
+                *group = Arc::downgrade(&pending);
+                pending
+            })
+        };
+        let mut total = pending.lock().unwrap();
+        let needed = total.checked_add(length)?;
+        if !room(folder, needed) {
             return None;
         }
-        if length != 0 {
-            copying.insert(documents.to_owned(), total);
-        }
+        *total = needed;
+        drop(total);
         Some(Self {
-            documents,
+            pending,
             left: length,
         })
     }
 
-    /// Flushed bytes now count against free space. Recheck the rest against
-    /// what other applications may have taken in the meantime.
-    pub fn flushed(&mut self, bytes: u64, folder: &Path, room: fn(&Path, u64) -> bool) -> bool {
-        let total = self.release(bytes);
-        self.left == 0 || room(folder, total)
+    /// The volume can charge a write before the next sync. Transfer the
+    /// charge in the same critical section as the write, so a second copy
+    /// observes neither a double charge nor a gap between the two.
+    pub fn write(&mut self, file: &mut std::fs::File, bytes: &[u8]) -> io::Result<()> {
+        use std::io::Write;
+        let mut total = self.pending.lock().unwrap();
+        file.write_all(bytes)?;
+        self.left -= bytes.len() as u64;
+        *total -= bytes.len() as u64;
+        Ok(())
     }
 
-    fn release(&mut self, bytes: u64) -> u64 {
-        self.left -= bytes;
-        let mut copying = COPYING.lock().unwrap();
-        let pending = copying.get_mut(self.documents).expect("reserved copy");
-        *pending -= bytes;
-        let total = *pending;
-        if total == 0 {
-            copying.remove(self.documents);
-        }
-        total
+    pub fn fits(&self, folder: &Path, room: fn(&Path, u64) -> bool) -> bool {
+        self.left == 0 || room(folder, *self.pending.lock().unwrap())
     }
 }
 
-impl Drop for CopySpace<'_> {
+impl Drop for CopySpace {
     fn drop(&mut self) {
-        if self.left > 0 {
-            self.release(self.left);
-        }
+        *self.pending.lock().unwrap() -= self.left;
     }
 }
 
