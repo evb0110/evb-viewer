@@ -73,6 +73,11 @@ impl SaveFailure {
             attempt: session::next_key(cx),
         }
     }
+
+    /// Also once a chooser has ended the authority of its Retry.
+    pub fn is_attempt(&self, other: &Self) -> bool {
+        self.attempt == other.attempt
+    }
 }
 
 /// The target and approval belong only to the publication currently being requested.
@@ -201,6 +206,7 @@ struct Picture {
 #[derive(Clone, PartialEq)]
 struct Drafting {
     generation: u64,
+    review: Option<u64>,
     notes: NoteDrafts,
     pictures: Vec<Annotation>,
     /// How many pages the Assistant took out, so that the next start asks before a Save too.
@@ -241,8 +247,14 @@ struct Drafts {
 }
 
 /// `edits` as a recovery record holds them: a picture being placed is an image already on its page.
-fn with_pictures(edits: &PilotEdit, pictures: &[Annotation], cx: &App) -> (PilotEdit, bool) {
+fn with_drafts(
+    edits: &PilotEdit,
+    pictures: &[Annotation],
+    review: &crate::ocr::review::Drafts,
+    cx: &App,
+) -> (PilotEdit, bool) {
     let mut edits = edits.clone();
+    edits.review = review.snapshot();
     let mut complete = true;
     if !pictures.is_empty() {
         edits.set_author(crate::shell::settings::Settings::author_name(cx));
@@ -274,7 +286,12 @@ impl Drafts {
 }
 
 impl SharedDocument {
-    pub fn new(path: PathBuf, revision: String, edits: Option<PilotEdit>, cx: &mut App) -> Self {
+    pub fn new(
+        path: PathBuf,
+        revision: String,
+        mut edits: Option<PilotEdit>,
+        cx: &mut App,
+    ) -> Self {
         let projection = edits.as_ref().map_or_else(
             || DocumentProjection {
                 destination: path,
@@ -311,6 +328,10 @@ impl SharedDocument {
             pages_missing: projection.pages_missing,
             protected: edits.as_ref().is_some_and(PilotEdit::opened_decrypted),
             unsaved_pages: Self::recovered_removals(edits.as_ref()),
+            review: edits
+                .as_mut()
+                .map(|edits| std::mem::take(&mut edits.review))
+                .unwrap_or_default(),
             edits,
             generation: 0,
             saving: false,
@@ -336,7 +357,6 @@ impl SharedDocument {
             inventory: None,
             ocr: Default::default(),
             search: Default::default(),
-            review: Default::default(),
             correcting: false,
             scan: Review::of_file(on_disk),
             paging: false,
@@ -673,16 +693,20 @@ impl SharedDocument {
         }
         match &self.grant {
             Some(own) => own.same_document(grant),
-            None => grant.names(&self.destination, self.version.as_deref()),
+            None => self.joins(grant),
         }
+    }
+
+    /// Whether `grant` is the file this document saved. A reader that began before the Save can come late: it has
+    /// the replaced file under the same name.
+    fn joins(&self, grant: &Grant) -> bool {
+        let version = self.version.as_deref();
+        grant.names(&self.destination, version) && !grant.is_another_file(version)
     }
 
     /// A view that attaches late can still hold the file a Save As left behind.
     pub fn adopt_grant(&mut self, grant: &Grant) {
-        if self.published_destination
-            && self.grant.is_none()
-            && grant.names(&self.destination, self.version.as_deref())
-        {
+        if self.published_destination && self.grant.is_none() && self.joins(grant) {
             self.grant = Some(grant.clone());
             if let Some(on_disk) = &mut self.scan.on_disk {
                 on_disk
@@ -1032,9 +1056,10 @@ impl SharedDocument {
     fn drafting(&self, edits: &PilotEdit) -> Drafting {
         Drafting {
             generation: edits.generation(),
+            review: self.review.pending(),
             notes: self.notes.clone(),
             pictures: self.placed_pictures().cloned().collect(),
-            removed_by_agent: self.agent_removals().iter().map(|(_, pages)| pages).sum(),
+            removed_by_agent: self.agent_removed_count(),
         }
     }
 
@@ -1110,9 +1135,35 @@ impl SharedDocument {
             .filter(|error| !(settling && error.code == "drafts-superseded"))
     }
 
-    /// Unsaved edits, an open note or a picture being placed, which a crash checkpoint keeps.
+    pub fn edit_review(
+        &mut self,
+        page: &crate::ocr::review::Page,
+        change: impl FnOnce(&mut crate::ocr::review::Draft),
+        cx: &mut Context<Self>,
+    ) {
+        let mut draft = self.review.get(page);
+        change(&mut draft);
+        self.review.put(page, draft);
+        self.persist_drafts(cx);
+        cx.notify();
+    }
+
+    /// Work the crash checkpoint keeps, including drafts that a PDF Save cannot apply.
     pub fn unsaved(&self) -> bool {
-        self.dirty() || self.has_open_note() || self.placed_pictures().next().is_some()
+        self.dirty()
+            || self.review.pending().is_some()
+            || self.has_open_note()
+            || self.placed_pictures().next().is_some()
+    }
+
+    /// PDF edits and review drafts share one directory. Never retire it for a
+    /// partial answer or after another view changed either kind of work.
+    pub(super) fn discard_confirmed(&self, answers: &super::close::Confirmations) -> bool {
+        let review = self.review.pending();
+        let dirty = self.edits.as_ref().filter(|edits| edits.dirty());
+        (dirty.is_some() || review.is_some())
+            && dirty.is_none_or(|edits| answers.covers_document(self.key, edits.generation()))
+            && review.is_none_or(|generation| answers.covers_review(self.key, generation))
     }
 
     /// Unsaved work that is not on the disk, apart from what the reader chose in `answers` not to keep.
@@ -1123,6 +1174,10 @@ impl SharedDocument {
             .notes
             .iter()
             .any(|(tab, note)| note.has_local_changes() && !answers.covers_note(tab, note))
+            || self
+                .review
+                .pending()
+                .is_some_and(|generation| !answers.covers_review(self.key, generation))
             || self.placed_pictures().next().is_some();
         // A write that runs can still replace `stored` on the disk. So can the change of the pages, and
         // the end of a Save.
@@ -1247,7 +1302,7 @@ impl SharedDocument {
             return;
         }
         self.drafts.writing = true;
-        let (mut edits, complete) = with_pictures(edits, &wanted.pictures, cx);
+        let (mut edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
         edits.set_removed_by_assistant(wanted.removed_by_agent);
         self.drafts.partial = !complete;
         let revision = self.revision.clone();
@@ -1283,7 +1338,7 @@ impl SharedDocument {
         if is_queued || self.drafts.stored.as_ref() == Some(&wanted) {
             return;
         }
-        let (edits, complete) = with_pictures(edits, &wanted.pictures, cx);
+        let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
         let (number, needs_writer) = during.update(edits, wanted.notes.clone());
         self.drafts.stored = None;
         self.drafts.queued = Some(Queued {
@@ -1478,7 +1533,7 @@ impl SharedDocument {
                 let wanted = self.drafting(edits);
                 let during = ticket.during();
                 // The Save's worker writes it as soon as it has the directory.
-                let (edits, complete) = with_pictures(edits, &wanted.pictures, cx);
+                let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
                 let (number, _) = during.update(edits, wanted.notes.clone());
                 if stored.as_ref() == Some(&wanted) {
                     during.mark_stored();

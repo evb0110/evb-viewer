@@ -451,6 +451,7 @@ pub struct ResultIter<'a> {
     preserve_interword_spaces: bool,
     line_separator: String,
     paragraph_separator: String,
+    cached_line: Option<((usize, usize, usize), bool, Arc<[i32]>)>,
 }
 
 impl<'a> ResultIter<'a> {
@@ -480,6 +481,7 @@ impl<'a> ResultIter<'a> {
             preserve_interword_spaces: false,
             line_separator: "\n".into(),
             paragraph_separator: "\n".into(),
+            cached_line: None,
         };
         r.page_begin();
         r
@@ -550,11 +552,6 @@ impl<'a> ResultIter<'a> {
             self.para_i(self.it - 1)
         }
     }
-    fn first_word_index(&self) -> usize {
-        (0..self.n())
-            .find(|&i| self.pos[i].w.is_some())
-            .unwrap_or(self.n())
-    }
     fn forward_with_empties(&mut self) {
         if self.it < self.n() {
             self.it += 1;
@@ -584,10 +581,10 @@ impl<'a> ResultIter<'a> {
         self.forward_with_empties();
     }
     fn restart_row_raw(&mut self) {
-        let Some(row) = self.cur_row() else { return };
-        self.it = self.first_word_index();
-        while self.it < self.n() && self.cur_row() != Some(row) {
-            self.forward();
+        if let Some(p) = self.at(self.it)
+            && let Some(w) = p.w
+        {
+            self.it -= w;
         }
     }
 
@@ -609,7 +606,8 @@ impl<'a> ResultIter<'a> {
     }
     pub fn word(&self) -> Option<&'a WordResult> {
         let p = self.at(self.it)?;
-        Some(&self.page.blocks[p.b].paragraphs[p.p].lines[p.l].words[p.w?])
+        let w = p.w?;
+        Some(&self.page.blocks[p.b].paragraphs[p.p].lines[p.l].words[w])
     }
     pub fn symbol(&self) -> Option<&'a SymbolResult> {
         self.word().and_then(|w| w.symbols.get(self.blob_index))
@@ -638,26 +636,24 @@ impl<'a> ResultIter<'a> {
         self.begin_word(0);
     }
     /// `PageIterator::RestartParagraph`: to the first (top-leftmost) word of the paragraph.
-    /// 5.5.4 (#4599): forward scan from the page start to the first position in the current block whose
-    /// row belongs to the current paragraph (5.5.3 took the last paragraph start not after the current
-    /// position via `cmp()`; same result, but quadratic).
     pub fn restart_paragraph(&mut self) {
-        let Some(target_block) = self.cur_block() else {
+        let Some((tb, tp)) = self.cur_para() else {
             return;
         };
-        let target_para = self.cur_para();
-        let mut para = self.clone();
-        para.it = self.first_word_index();
-        while para.cur_block().is_some()
-            && (para.cur_block() != Some(target_block)
-                || (para.cur_row().is_some() && para.cur_para() != target_para))
-        {
-            para.forward_paragraph();
+        let mut i = self.it - self.pos[self.it].w.unwrap();
+        while i > 0 {
+            let prev = self.pos[i - 1];
+            if prev.b == tb
+                && prev.p == tp
+                && let Some(w) = prev.w
+            {
+                i = (i - 1) - w;
+            } else {
+                break;
+            }
         }
-        if para.cur_block().is_some() {
-            self.it = para.it;
-            self.begin_word(0);
-        }
+        self.it = i;
+        self.begin_word(0);
     }
     fn page_next(&mut self, mut level: Level) -> bool {
         if self.cur_block().is_none() {
@@ -816,21 +812,24 @@ impl<'a> ResultIter<'a> {
             return true;
         }
         let at_word_start = self.is_at_first_symbol_of_word();
-        if level == Level::Word {
+        if level == Level::Word || !at_word_start {
             return at_word_start;
         }
-        let mut line_start = self.clone();
-        line_start.move_to_logical_start_of_textline();
-        let at_textline_start = at_word_start && line_start.it == self.it;
-        if level == Level::TextLine {
+        let Some(w_idx) = self.at(self.it).and_then(|p| p.w) else {
+            return true;
+        };
+        let at_textline_start =
+            self.first_logical_word_in_line(self.current_paragraph_is_ltr) == w_idx;
+        if level == Level::TextLine || !at_textline_start {
             return at_textline_start;
         }
-        line_start.restart_row();
-        let at_block_start = at_textline_start && line_start.cur_block() != line_start.prev_block();
+        let row_start = self.it - w_idx;
+        let at_block_start =
+            row_start == 0 || self.block_i(row_start) != self.block_i(row_start - 1);
         if level == Level::Block {
             return at_block_start;
         }
-        at_block_start || (at_textline_start && line_start.cur_para() != line_start.prev_para())
+        at_block_start || self.para_i(row_start) != self.para_i(row_start - 1)
     }
 
     /// `IsAtFinalElement(level, element)`: does `level` end when advancing by `element`?
@@ -895,7 +894,7 @@ impl<'a> ResultIter<'a> {
                     return self.next(Level::Block);
                 }
                 let this_word_index = self.ltr_word_index();
-                let wi = self.calculate_textline_order_for(self.current_paragraph_is_ltr);
+                let wi = self.textline_order_cached(self.current_paragraph_is_ltr);
                 let mut final_real_index = wi.len() as i32 - 1;
                 while final_real_index > 0 && wi[final_real_index as usize] < 0 {
                     final_real_index -= 1;
@@ -913,10 +912,9 @@ impl<'a> ResultIter<'a> {
                             j += 1;
                         }
                         self.at_beginning_of_minor_run = wi[j - 1] == K_MINOR_RUN_START;
-                        self.restart_row();
-                        for _ in 0..wi[j] {
-                            self.page_next(Level::Word);
-                        }
+                        self.restart_row_raw();
+                        self.it += wi[j] as usize;
+                        self.begin_word(0);
                         self.move_to_logical_start_of_word();
                         return true;
                     }
@@ -1047,7 +1045,7 @@ impl<'a> ResultIter<'a> {
     /// `BlanksBeforeWord()`
     pub fn blanks_before_word(&self) -> i32 {
         if self.bidi {
-            if self.current_paragraph_is_ltr() {
+            if self.word().is_none() || self.current_paragraph_is_ltr {
                 return self.ltr_blanks_before_word();
             }
             return if self.is_at_beginning_of(Level::TextLine) {
@@ -1119,26 +1117,23 @@ impl<'a> ResultIter<'a> {
     }
 
     fn current_paragraph_is_ltr(&self) -> bool {
-        if self.word().is_none() {
+        let Some(para) = self.paragraph() else {
             return true;
-        }
-        let mut it = self.clone();
-        it.bidi = false;
-        if !it.page_is_at_beginning_of(Level::Para) {
-            it.restart_paragraph();
-        }
-        let d0 = it.word_direction();
+        };
+        let mut lines = para.lines.iter().filter(|l| !l.words.is_empty());
+        let Some(first_line) = lines.next() else {
+            return true;
+        };
+        let d0 = word_direction(&first_line.words[0]);
         let leftmost_rtl = d0 == StrongDirection::RightToLeft;
         let mut rightmost_ltr = d0 == StrongDirection::LeftToRight;
         let mut num_rtl = leftmost_rtl as i32;
-        let mut num_ltr = (d0 == StrongDirection::LeftToRight) as i32;
-        it.page_next(Level::Word);
-        while !it.empty(Level::Word) && !it.page_is_at_beginning_of(Level::TextLine) {
-            let d = it.word_direction();
+        let mut num_ltr = rightmost_ltr as i32;
+        for w in &first_line.words[1..] {
+            let d = word_direction(w);
             rightmost_ltr = d == StrongDirection::LeftToRight;
             num_rtl += (d == StrongDirection::RightToLeft) as i32;
             num_ltr += rightmost_ltr as i32;
-            it.page_next(Level::Word);
         }
         if leftmost_rtl {
             return false;
@@ -1146,14 +1141,11 @@ impl<'a> ResultIter<'a> {
         if rightmost_ltr {
             return true;
         }
-        if !it.empty(Level::Word) && !it.page_is_at_beginning_of(Level::Para) {
-            loop {
-                let d = it.word_direction();
+        for line in lines {
+            for w in &line.words {
+                let d = word_direction(w);
                 num_rtl += (d == StrongDirection::RightToLeft) as i32;
                 num_ltr += (d == StrongDirection::LeftToRight) as i32;
-                if !(it.page_next(Level::Word) && !it.page_is_at_beginning_of(Level::Para)) {
-                    break;
-                }
             }
         }
         num_ltr >= num_rtl
@@ -1249,36 +1241,71 @@ impl<'a> ResultIter<'a> {
 
     /// `CalculateTextlineOrder(paragraph_is_ltr, *this, &word_indices)`: the line's LTR word directions.
     fn calculate_textline_order_for(&self, paragraph_is_ltr: bool) -> Vec<i32> {
-        let mut l = self.clone();
-        l.bidi = false;
-        if !l.page_is_at_beginning_of(Level::TextLine) {
-            l.restart_row();
-        }
-        if l.empty(Level::Word) {
+        let Some(line) = self.line() else {
+            return Vec::new();
+        };
+        if line.words.is_empty() {
             return Vec::new();
         }
-        let mut dirs = Vec::new();
-        loop {
-            dirs.push(l.word_direction());
-            if !(l.page_next(Level::Word) && !l.page_is_at_beginning_of(Level::TextLine)) {
-                break;
-            }
-        }
+        let dirs: Vec<StrongDirection> = line.words.iter().map(word_direction).collect();
         calculate_textline_order(paragraph_is_ltr, &dirs)
     }
 
-    fn ltr_word_index(&self) -> i32 {
-        let mut idx = 0;
-        let mut t = self.clone();
-        t.bidi = false;
-        t.restart_row();
-        while t.it != self.it {
-            idx += 1;
-            if !t.page_next(Level::Word) && t.it >= t.n() {
-                break;
-            }
+    fn textline_order_cached(&mut self, paragraph_is_ltr: bool) -> Arc<[i32]> {
+        let Some(row) = self.cur_row() else {
+            return Arc::from([]);
+        };
+        if let Some((cached_row, cached_ltr, ref order)) = self.cached_line
+            && cached_row == row
+            && cached_ltr == paragraph_is_ltr
+        {
+            return Arc::clone(order);
         }
-        idx
+        let order: Arc<[i32]> = self.calculate_textline_order_for(paragraph_is_ltr).into();
+        self.cached_line = Some((row, paragraph_is_ltr, Arc::clone(&order)));
+        order
+    }
+
+    fn textline_order_ref(&self, paragraph_is_ltr: bool) -> std::borrow::Cow<'_, [i32]> {
+        let Some(row) = self.cur_row() else {
+            return std::borrow::Cow::Borrowed(&[]);
+        };
+        if let Some((cached_row, cached_ltr, ref order)) = self.cached_line
+            && cached_row == row
+            && cached_ltr == paragraph_is_ltr
+        {
+            return std::borrow::Cow::Borrowed(order);
+        }
+        std::borrow::Cow::Owned(self.calculate_textline_order_for(paragraph_is_ltr))
+    }
+
+    fn first_logical_word_in_line(&self, paragraph_is_ltr: bool) -> usize {
+        if let Some(row) = self.cur_row()
+            && let Some((cached_row, cached_ltr, ref order)) = self.cached_line
+            && cached_row == row
+            && cached_ltr == paragraph_is_ltr
+        {
+            return order
+                .iter()
+                .copied()
+                .find(|&x| x >= 0)
+                .map_or(0, |x| x as usize);
+        }
+        if paragraph_is_ltr
+            && let Some(line) = self.line()
+            && let Some(first) = line.words.first()
+            && word_direction(first) != StrongDirection::RightToLeft
+        {
+            return 0;
+        }
+        self.calculate_textline_order_for(paragraph_is_ltr)
+            .into_iter()
+            .find(|&x| x >= 0)
+            .map_or(0, |x| x as usize)
+    }
+
+    fn ltr_word_index(&self) -> i32 {
+        self.at(self.it).and_then(|p| p.w).unwrap_or(0) as i32
     }
 
     fn move_to_logical_start_of_word(&mut self) {
@@ -1314,7 +1341,7 @@ impl<'a> ResultIter<'a> {
             return;
         }
         let reading_ltr = self.current_paragraph_is_ltr ^ self.in_minor_direction;
-        let order = self.calculate_textline_order_for(self.current_paragraph_is_ltr);
+        let order = self.textline_order_ref(self.current_paragraph_is_ltr);
         let this_word_index = self.ltr_word_index();
         let Some(mut i) = order.iter().position(|&x| x == this_word_index) else {
             return;
@@ -1340,7 +1367,7 @@ impl<'a> ResultIter<'a> {
         if !self.page_is_at_beginning_of(Level::TextLine) {
             self.restart_row();
         }
-        let wi = self.calculate_textline_order_for(self.current_paragraph_is_ltr);
+        let wi = self.textline_order_cached(self.current_paragraph_is_ltr);
         let mut i = 0;
         while i < wi.len() && wi[i] < 0 {
             if wi[i] == K_MINOR_RUN_START {
@@ -1356,8 +1383,10 @@ impl<'a> ResultIter<'a> {
         if i >= wi.len() {
             return;
         }
-        for _ in 0..wi[i] {
-            self.page_next(Level::Word);
+        let step = wi[i] as usize;
+        if step > 0 {
+            self.it += step;
+            self.begin_word(0);
         }
         self.move_to_logical_start_of_word();
     }

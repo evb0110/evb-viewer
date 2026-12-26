@@ -366,17 +366,40 @@ fn the_owned_rail_is_painted_by_neither_bilevel_nor_grayscale_output() {
 
 #[test]
 fn bw_detail_zoom_replays_the_base_leafs_owned_rail() {
+    check_detail_rail(OutputMode::Bw);
+}
+
+#[test]
+fn tonal_detail_zoom_keeps_the_cleaned_rail_and_the_neighboring_print() {
+    check_detail_rail(OutputMode::Grayscale);
+    check_detail_rail(OutputMode::Color);
+}
+
+fn check_detail_rail(mode: OutputMode) {
     use crate::engine::render::*;
     use crate::protocol::manifest_v3::DetailPixelRect;
 
+    let as_color = |gray: &GrayImage| {
+        (mode == OutputMode::Color).then(|| {
+            let mut rgb = scan_primitives::RgbImage::new(gray.width(), gray.height(), [255; 3]);
+            for y in 0..gray.height() {
+                for x in 0..gray.width() {
+                    rgb.set(x, y, [gray.get(x, y); 3]);
+                }
+            }
+            rgb
+        })
+    };
     let image = spread();
+    let color = as_color(&image);
     let mut base_options = options(Some(711.0), None);
+    base_options.output_mode = mode;
     base_options.crop_content = false;
     base_options.normalize_illumination = false;
     base_options.manual_skew_degrees = Some(0.0);
     let base = clean_page_with_color_and_calibration_config(
         &image,
-        None,
+        color.as_ref(),
         None,
         None,
         None,
@@ -396,6 +419,9 @@ fn bw_detail_zoom_replays_the_base_leafs_owned_rail() {
     assert_eq!(base.metadata.half, PageHalf::Left);
     assert_eq!(base.image.get(RAIL_X, 140), 255);
     assert_eq!(image.get(RAIL_X, 140), 0);
+    if let Some(rgb) = &base.color_image {
+        assert_eq!(rgb.get(RAIL_X, 140), [255; 3]);
+    }
     let rect = DetailPixelRect {
         x_px: 1000.0,
         y_px: 200.0,
@@ -416,13 +442,16 @@ fn bw_detail_zoom_replays_the_base_leafs_owned_rail() {
             detail_source.set(x, y, image.get(500 + x / 2, 100 + y / 2));
         }
     }
+    let detail_color = as_color(&detail_source);
+    let base_gray = base.image.to_gray();
     let detail = clean_detail_page_with_color(
         DetailRenderSources {
             source_crop: &detail_source,
-            color_source_crop: None,
+            color_source_crop: detail_color.as_ref(),
             base_source: &image,
-            base_color_source: None,
-            base_cleaned: None,
+            base_color_source: color.as_ref(),
+            base_cleaned: (mode != OutputMode::Bw)
+                .then_some((base_gray.as_ref(), base.color_image.as_ref())),
         },
         &CleanupOptions {
             dpi: 300.0,
@@ -436,12 +465,22 @@ fn bw_detail_zoom_replays_the_base_leafs_owned_rail() {
     .unwrap()
     .outputs
     .remove(0);
-    assert!(matches!(detail.image, CleanupRaster::Bilevel(_)));
+    assert_eq!(detail.metadata.output_mode, mode);
+    if mode == OutputMode::Bw {
+        assert!(matches!(detail.image, CleanupRaster::Bilevel(_)));
+    }
+    let pixel = |x, y| {
+        if mode == OutputMode::Color {
+            detail.color_image.as_ref().unwrap().get(x, y)
+        } else {
+            [detail.image.get(x, y); 3]
+        }
+    };
     let rail = 2 * (RAIL_X - 500);
     for y in 20..140 {
-        assert!((rail..rail + 6).all(|x| detail.image.get(x, y) == 255));
+        assert!((rail..rail + 6).all(|x| pixel(x, y) == [255; 3]));
     }
-    assert_eq!(detail.image.get(99, 30), 0);
+    assert_eq!(pixel(99, 30), [0; 3]);
 }
 
 #[test]

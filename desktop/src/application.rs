@@ -327,8 +327,33 @@ impl<G, T> Queue<G, T> {
     }
 }
 
+/// Why a file did not open, with its grant where it can open through a working copy: that finds its open tab
+/// without another question to the drive.
+pub(crate) struct Refused {
+    pub(crate) error: Error,
+    /// Boxed, as it goes with every open.
+    pub(crate) grant: Option<Box<Grant>>,
+}
+
+impl Refused {
+    fn new(error: Error, grant: Grant) -> Self {
+        let grant = crate::pilot_edit::opens_prepared(&error.code).then(|| Box::new(grant));
+        Self { error, grant }
+    }
+}
+
+/// `open_granted` for the queue. Whatever asks the drive is done here, in the time and place of this file alone.
+fn open_queued(
+    grant: Result<Grant, Error>,
+    readers: Readers,
+    recent: Option<std::sync::Arc<[crate::workspace::recent::Entry]>>,
+) -> Result<Opened, Refused> {
+    let grant = grant.map_err(|error| Refused { error, grant: None })?;
+    open_granted(grant.clone(), readers, recent).map_err(|error| Refused::new(error, grant))
+}
+
 struct Workspace {
-    queue: Queue<Result<Grant, Error>, Result<Opened, Error>>,
+    queue: Queue<Result<Grant, Error>, Result<Opened, Refused>>,
     initial_frame: Option<oneshot::Sender<()>>,
     presenting: bool,
     ahead: ahead::Ahead,
@@ -412,6 +437,22 @@ pub(crate) fn present_for_test(cx: &mut App) {
     workspace.queue.probing = 0;
     workspace.presenting = false;
     pump(cx);
+}
+
+/// The opens of `files` end with these errors, in this order.
+#[cfg(test)]
+pub(crate) fn refuse_for_test(files: &[(PathBuf, &str)], cx: &mut App) {
+    let queue = &mut cx.global_mut::<Workspace>().queue;
+    queue.probing = 0;
+    let paths = files.iter().map(|(path, _)| path.clone()).collect();
+    queue.enqueue(paths).unwrap();
+    for (id, path) in queue.start_probes() {
+        queue.probed(id, Grant::acquire(path));
+    }
+    for ((id, grant), (_, code)) in queue.start().into_iter().zip(files) {
+        let refused = Refused::new(Error::new(code, "refused"), grant.unwrap());
+        queue.complete(id, Err(refused));
+    }
 }
 
 #[cfg(test)]
@@ -770,7 +811,7 @@ fn pump(cx: &mut App) {
         let place = grant.as_ref().map(|grant| grant.path.clone());
         let place = place.unwrap_or_default();
         let task = files::run(place, cx.background_executor(), move || {
-            open_granted(grant?, readers, recent)
+            open_queued(grant, readers, recent)
         });
         cx.spawn(async move |cx| {
             let mut task = task.fuse();
@@ -809,20 +850,17 @@ fn pump(cx: &mut App) {
         workspace.presenting = true;
         workspace.ahead.settled(&path);
         cx.spawn(async move |cx| {
-            let prepares =
-                matches!(&result, Err(error) if crate::pilot_edit::opens_prepared(&error.code));
-            let grant = match prepares {
-                true => session::grant_of(&path, cx).await,
-                false => None,
-            };
+            // Nothing is awaited here: every other file waits for this one now.
             cx.update(|cx| match result {
                 Ok(opened) => session::present_in(opened, new_tab, target, cx),
                 // M18: a protected or damaged PDF opens through its working copy.
-                Err(error) if crate::pilot_edit::opens_prepared(&error.code) => {
-                    session::open_prepared_in(path, grant, new_tab, target, cx)
+                Err(Refused { error, grant }) if crate::pilot_edit::opens_prepared(&error.code) => {
+                    session::open_prepared_in(path, grant.as_deref(), new_tab, target, cx)
                 }
-                Err(error) if error.code == "image" => session::open_image_in(path, target, cx),
-                Err(error) => {
+                Err(Refused { error, .. }) if error.code == "image" => {
+                    session::open_image_in(path, target, cx)
+                }
+                Err(Refused { error, .. }) => {
                     crate::app_log::error(&format!(
                         "cannot open {}: [{}] {}",
                         path.display(),
@@ -1136,7 +1174,10 @@ pub fn run(
             let edits = options.edits.clone();
             let readers = cx.global::<session::Session>().readers.clone();
             files::run(path.clone(), cx.background_executor(), move || {
-                Opened::open(path, edits, readers, None)
+                Opened::open(path.clone(), edits, readers, None).map_err(|error| Refused {
+                    grant: Grant::acquire(path).ok().map(Box::new),
+                    error,
+                })
             })
         });
         cx.spawn(async move |cx| {

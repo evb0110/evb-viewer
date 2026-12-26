@@ -6,11 +6,14 @@
 //! place (same count, same spacing) can change the PDF; the engine replaces those words in the layer.
 use super::layout::{self, Direction, Kind, Layout, Region};
 use crate::history::pages::{PageMap, Slot};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// `DOCUMENT_TEXT_CATALOG` page, as the review reads it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Page {
     pub number: u32,
     pub text: String,
@@ -23,7 +26,7 @@ pub struct Page {
     pub digest: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Choice {
     Auto,
     Ltr,
@@ -732,39 +735,39 @@ const DELETED_DRAFTS_KEPT: usize = 32;
 
 #[derive(Clone, Debug)]
 struct StoredDraft {
-    source_digest: String,
-    source_text: String,
-    source_layout: Option<Layout>,
-    source_word_map: Option<layout::WordMap>,
+    source: Page,
     draft: Draft,
+    pending: bool,
 }
 
 impl StoredDraft {
-    fn new(page: &Page, draft: Draft) -> Self {
-        Self {
-            source_digest: page.digest.clone(),
-            source_text: page.text.clone(),
-            source_layout: page.layout.clone(),
-            source_word_map: page.word_map.clone(),
-            draft,
-        }
-    }
-
     fn matches(&self, page: &Page) -> bool {
-        self.source_digest == page.digest
-            && self.source_text == page.text
-            && self.source_layout == page.layout
-            && self.source_word_map == page.word_map
+        self.source.digest == page.digest
+            && self.source.text == page.text
+            && self.source.layout == page.layout
+            && self.source.word_map == page.word_map
     }
 }
+
+/// Only the original page and the reader's choices cross a restart. Derive region
+/// indices again instead of trusting stored indices or retaining a typing history.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SavedPage {
+    source: Page,
+    paragraphs: Vec<(String, Choice)>,
+}
+
+type Pages = BTreeMap<u32, Arc<StoredDraft>>;
 
 /// The document's review drafts, keyed by 1-based physical page ordinal so structural page moves
 /// follow their page rather than reusing an ordinal for another page.
 #[derive(Clone, Default)]
 pub struct Drafts {
-    pages: BTreeMap<u32, StoredDraft>,
-    deleted: Vec<(u64, BTreeMap<u32, StoredDraft>)>,
-    unmapped: Vec<StoredDraft>,
+    pages: Pages,
+    deleted: Vec<(u64, Pages)>,
+    unmapped: Vec<Arc<StoredDraft>>,
+    generation: u64,
 }
 
 impl Drafts {
@@ -794,14 +797,72 @@ impl Drafts {
     }
 
     pub fn put(&mut self, page: &Page, draft: Draft) {
+        self.generation += 1;
+        self.pages.insert(
+            page.number,
+            Arc::new(StoredDraft {
+                source: page.clone(),
+                pending: draft.changed(),
+                draft,
+            }),
+        );
+    }
+
+    pub fn pending(&self) -> Option<u64> {
         self.pages
-            .insert(page.number, StoredDraft::new(page, draft));
+            .values()
+            .any(|entry| entry.pending)
+            .then_some(self.generation)
+    }
+
+    pub(crate) fn page_indices(&self) -> impl Iterator<Item = u32> + '_ {
+        self.pages
+            .iter()
+            .filter(|(_, entry)| entry.pending)
+            .map(|(number, _)| number - 1)
+    }
+
+    pub(crate) fn records(&self) -> Vec<SavedPage> {
+        self.pages
+            .iter()
+            .filter(|(_, entry)| entry.pending)
+            .map(|(&number, entry)| SavedPage {
+                source: Page {
+                    number,
+                    ..entry.source.clone()
+                },
+                paragraphs: entry
+                    .draft
+                    .paragraphs
+                    .iter()
+                    .map(|p| (p.text.clone(), p.direction))
+                    .collect(),
+            })
+            .collect()
+    }
+
+    pub(crate) fn restore_page(&mut self, value: &Value) -> Option<()> {
+        let SavedPage { source, paragraphs } = SavedPage::deserialize(value).ok()?;
+        if source.number == 0 || self.pages.contains_key(&source.number) {
+            return None;
+        }
+        let mut draft = Draft::new(&source);
+        if draft.paragraphs.len() != paragraphs.len() {
+            return None;
+        }
+        for (paragraph, (text, direction)) in draft.paragraphs.iter_mut().zip(paragraphs) {
+            paragraph.text = text;
+            paragraph.direction = direction;
+        }
+        self.put(&source, draft);
+        Some(())
     }
 
     /// Remaps pending drafts across a page-structure change or its Undo/Redo using the same page
     /// map and file checkpoint that Scan Cleanup receives. When the map is unknown, pending drafts
     /// are kept in memory without being applied to or exported for any page.
     pub fn moved(&mut self, map: Option<&PageMap>, checkpoint: Option<u64>) {
+        self.generation += 1;
         let Some(map) = map else {
             self.unmapped
                 .extend(std::mem::take(&mut self.pages).into_values());
@@ -859,36 +920,47 @@ impl Drafts {
         self.unmapped.len()
     }
 
-    /// After Apply: the page reads again, so its draft goes. Directions chosen for paragraphs whose
-    /// corrected text the new reading shows again come across.
-    pub fn committed(&mut self, page: &Page, updated: Option<&Page>) {
-        let previous = match self.pages.get(&page.number) {
-            Some(stored) if stored.matches(page) => {
-                self.pages.remove(&page.number).map(|s| s.draft)
-            }
-            _ => None,
+    /// Prepare the checkpoint for the corrected bytes on the worker. Apply writes only
+    /// the words. Explicit paragraph directions still belong to Review and Word export.
+    pub(crate) fn applied(
+        &mut self,
+        page: &Page,
+        read: impl FnOnce() -> Result<super::catalog::Read, crate::engine::Error>,
+    ) -> Result<(), crate::engine::Error> {
+        let mismatch = || {
+            crate::engine::Error::new("correction", "The corrected paragraph could not be matched")
         };
-        let (Some(previous), Some(updated)) = (previous, updated) else {
-            return;
-        };
-        if updated.number != page.number
-            || previous
-                .paragraphs
-                .iter()
-                .all(|p| p.direction == Choice::Auto)
+        let previous = self.applicable(page).ok_or_else(mismatch)?;
+        if previous
+            .paragraphs
+            .iter()
+            .all(|p| p.direction == Choice::Auto)
         {
-            return;
+            self.pages.remove(&page.number);
+            self.generation += 1;
+            return Ok(());
         }
-        let mut next = Draft::new(updated);
-        for paragraph in &mut next.paragraphs {
-            if let Some(edited) = previous.paragraphs.get(paragraph.id)
-                && edited.text == paragraph.source
-            {
-                paragraph.direction = edited.direction;
-            }
+        let super::catalog::Read::Page(updated) = read()? else {
+            return Err(mismatch());
+        };
+        if updated.number != page.number {
+            return Err(mismatch());
         }
-        self.pages
-            .insert(updated.number, StoredDraft::new(updated, next));
+        let mut next = Draft::new(&updated);
+        for edited in previous
+            .paragraphs
+            .iter()
+            .filter(|p| p.direction != Choice::Auto)
+        {
+            let paragraph = next
+                .paragraphs
+                .get_mut(edited.id)
+                .filter(|paragraph| paragraph.source == edited.text)
+                .ok_or_else(mismatch)?;
+            paragraph.direction = edited.direction;
+        }
+        self.put(&updated, next);
+        Ok(())
     }
 }
 
@@ -1010,8 +1082,24 @@ Per"
             digest: "e".into(),
             ..reviewed.clone()
         };
-        drafts.committed(&reviewed, Some(&updated));
+        // An unrecognizable result cannot erase the choices in the old draft.
+        assert!(
+            drafts
+                .applied(&reviewed, || Ok(crate::ocr::catalog::Read::Page(
+                    reviewed.clone()
+                )))
+                .is_err()
+        );
+        assert!(drafts.correction(&reviewed).is_some());
+        drafts
+            .applied(&reviewed, || {
+                Ok(crate::ocr::catalog::Read::Page(updated.clone()))
+            })
+            .unwrap();
         assert_eq!(drafts.get(&updated).paragraphs[0].direction, Choice::Rtl);
+        assert!(drafts.correction(&updated).is_none());
+        assert!(drafts.pending().is_some());
+        assert!(drafts.applicable(&reviewed).is_none());
     }
 
     #[test]

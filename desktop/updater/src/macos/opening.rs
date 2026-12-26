@@ -26,8 +26,9 @@ record=$4
 patience=$5
 run_open() {
   out="$record.out"
-  timed_out="$record.timeout"
-  rm -f "$out" "$timed_out"
+  rm -f "$out"
+  # A full or locked disk loses only what the opener says, never the start itself.
+  (: >"$out") 2>/dev/null || out=/dev/null
   "$opener" "$1" >"$out" 2>&1 </dev/null &
   pid=$!
   (
@@ -37,7 +38,6 @@ run_open() {
     sleeper=$!
     wait "$sleeper" 2>/dev/null
     trap - TERM
-    : >"$timed_out"
     kill "$pid" 2>/dev/null
     sleep 0.2
     kill -9 "$pid" 2>/dev/null
@@ -47,19 +47,17 @@ run_open() {
   status=$?
   kill "$watcher" 2>/dev/null
   wait "$watcher" 2>/dev/null
-  if [ -e "$timed_out" ]; then
-    rm -f "$out" "$timed_out"
+  said=$(cat "$out" 2>/dev/null)
+  rm -f "$record.out"
+  # Only the watcher ends the opener by a signal.
+  if [ "$status" -gt 128 ]; then
     # The request may already have reached LaunchServices. Observe the
     # app or image just as for an acknowledged request.
     failed="macOS did not answer in time"
     return 0
   fi
-  if [ "$status" -eq 0 ]; then
-    rm -f "$out"
-    return 0
-  fi
-  failed=$(cat "$out" 2>/dev/null)
-  rm -f "$out"
+  if [ "$status" -eq 0 ]; then return 0; fi
+  if [ -n "$said" ]; then failed=$said; fi
   return 1
 }
 wait_left=$((patience * 10))
@@ -281,6 +279,41 @@ mod tests {
         let failed = told(&root, item, "exit 0", 3).unwrap();
         assert!(failed.contains("did not mount"), "{failed}");
         assert!(image.exists());
+    }
+
+    #[test]
+    fn a_folder_that_takes_no_files_never_stops_the_opening() {
+        let (_root, root) = root();
+        let staging = root.join("staging");
+        fs::create_dir(&staging).unwrap();
+        let path = root.join("opener");
+        for opener in ["exit 0", "exit 1", "exec /bin/sleep 60"] {
+            executable(
+                &path,
+                &format!("printf '%s\\n' \"$1\" >>\"$0.log\"\n{opener}"),
+            );
+            let _ = fs::remove_file(root.join("opener.log"));
+            let mark = mark(&root);
+            let item = Item::App {
+                app: Path::new("/new/Viewer.app"),
+                main: Path::new("/new/Viewer.app/Contents/MacOS/viewer"),
+                otherwise: Path::new("/old/Viewer.app"),
+                mark: &mark,
+            };
+            fs::write(&mark, "").unwrap();
+            fs::set_permissions(&staging, fs::Permissions::from_mode(0o500)).unwrap();
+            let mut app = Command::new("/usr/bin/true").spawn().unwrap();
+            app.wait().unwrap();
+            let mut observer = open_after(app.id(), &path, item, &staging, [2, 4]).unwrap();
+            let ended = within(20, || observer.try_wait().unwrap());
+            fs::set_permissions(&staging, fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(ended.is_some(), "the observer hangs: {opener}");
+            assert_eq!(
+                asked(&root),
+                ["/new/Viewer.app", "/old/Viewer.app"].map(PathBuf::from),
+                "{opener}"
+            );
+        }
     }
 
     #[test]

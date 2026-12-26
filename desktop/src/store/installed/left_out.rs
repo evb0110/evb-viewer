@@ -805,7 +805,10 @@ fn durable_copy(root: &Path, name: &str, expected: Option<&[u8]>) -> io::Result<
 }
 
 /// Only verified bytes get a visible copy name. Never replace a file that arrived meanwhile.
+/// The start and a worker of the session come here, and the session can end meanwhile: the exit waits for this
+/// change or it does not begin.
 fn publish_copy(root: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let _write = gate::write()?;
     let folder = dir(root);
     std::fs::create_dir_all(&folder)?;
     // A previous attempt may have made the folder without syncing its entry.

@@ -49,6 +49,8 @@ impl Grant {
         {
             return Err(Error::new("invalid-source", "Choose a document file"));
         }
+        #[cfg(test)]
+        crate::store::drill::point("grant-acquired")?;
         let handle = File::open(&path).map_err(|error| acquire_error(&path, error))?;
         let source = witness::stat(&handle)?;
         let version = witness::approval_of(&handle, &source);
@@ -100,6 +102,15 @@ impl Grant {
         [&self.path, &self.real]
             .into_iter()
             .any(|own| one_file(own, Some(&fact), path, version))
+    }
+
+    /// Whether `version` is known to be of another file, whatever their names. Some volumes give a file a new id
+    /// when it is renamed.
+    pub(crate) fn is_another_file(&self, version: Option<&str>) -> bool {
+        let fact = self.fact();
+        let ids = (witness::file_id(&fact), version.and_then(witness::file_id));
+        matches!(ids, (Some(own), Some(other)) if own != other)
+            && !witness::renumbered(Some(&fact), version)
     }
 
     pub fn recheck(&self) -> Result<(), Error> {

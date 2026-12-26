@@ -911,8 +911,18 @@ impl DocumentDirectory {
         expected: Option<u64>,
         mutation: Mutation<'_>,
     ) -> Result<MutationResult, StoreError> {
+        self.mutate_with_assistant_removals(expected, mutation, None)
+    }
+
+    /// Applies `mutation` and records `removed_by_assistant` in the same manifest commit when `Some`.
+    pub fn mutate_with_assistant_removals(
+        &mut self,
+        expected: Option<u64>,
+        mutation: Mutation<'_>,
+        removed_by_assistant: Option<u32>,
+    ) -> Result<MutationResult, StoreError> {
         self.admit()?;
-        self.apply_mutation(expected, mutation)
+        self.apply_mutation(expected, mutation, removed_by_assistant)
     }
 
     /// The change of an edit and of a Save. All of its files are in the store.
@@ -920,8 +930,9 @@ impl DocumentDirectory {
         &mut self,
         expected: Option<u64>,
         mutation: Mutation<'_>,
+        removed_by_assistant: Option<u32>,
     ) -> Result<MutationResult, StoreError> {
-        self.write_mutation(expected, mutation)
+        self.write_mutation(expected, mutation, removed_by_assistant)
             .map_err(|error| match error {
                 StoreError::Io(error) => fsio::name_full_disk(&self.root, error).into(),
                 error => error,
@@ -932,6 +943,7 @@ impl DocumentDirectory {
         &mut self,
         expected: Option<u64>,
         mutation: Mutation<'_>,
+        removed_by_assistant: Option<u32>,
     ) -> Result<MutationResult, StoreError> {
         if let Some(current) = self.stale(expected) {
             return Ok(MutationResult::Stale { current });
@@ -1057,6 +1069,9 @@ impl DocumentDirectory {
         if has_all_unsaved_work {
             self.replace_earlier_meanwhile(&mut next);
         }
+        if let Some(pages) = removed_by_assistant {
+            next.note_removed_by_assistant(pages);
+        }
         self.commit_change(next)?;
         Ok(MutationResult::Committed(revision))
     }
@@ -1068,6 +1083,7 @@ impl DocumentDirectory {
         expected: Option<u64>,
         revision_id: u64,
         drafts: DraftsAfter,
+        removed_by_assistant: Option<u32>,
     ) -> Result<RestoreResult, StoreError> {
         self.admit()?;
         if let Some(current) = self.stale(expected) {
@@ -1132,6 +1148,9 @@ impl DocumentDirectory {
             ..manifest
         };
         self.replace_meanwhile(&mut next);
+        if let Some(pages) = removed_by_assistant {
+            next.note_removed_by_assistant(pages);
+        }
         self.commit_change(next)?;
         Ok(RestoreResult::Committed(restored))
     }
@@ -1681,7 +1700,7 @@ impl DocumentDirectory {
             expected
         };
         if let Some(commit) = commit {
-            match self.apply_mutation(base, commit)? {
+            match self.apply_mutation(base, commit, None)? {
                 MutationResult::Committed(_) => {}
                 MutationResult::Stale { current } => return Ok(SaveResult::Stale { current }),
                 MutationResult::Conflict => {

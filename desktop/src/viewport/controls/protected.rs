@@ -86,8 +86,8 @@ impl PasswordDialog {
 pub(in crate::viewport) enum Saving {
     Save,
     SaveAs,
-    /// A copy in a folder that the reader picks (`save_new_copy`).
-    NewCopy,
+    /// A copy in a folder that the reader picks (`save_new_copy`), in place of the attempt that failed.
+    NewCopy(Option<SaveFailure>),
     Repair,
     Retry(SaveFailure),
     /// Explicitly named by the close dialog after a failed copy.
@@ -100,12 +100,12 @@ impl Saving {
     /// The chooser of the copy that `failed`: a folder for one under a name of its own, else a name.
     pub(super) fn another_copy(failed: Option<SaveFailure>) -> Self {
         match failed {
-            Some(failed) if failed.kind == SaveKind::NewCopy => Self::NewCopy,
+            Some(failed) if failed.kind == SaveKind::NewCopy => Self::NewCopy(Some(failed)),
             _ => Self::SaveAs,
         }
     }
 
-    pub(super) fn current(&self, viewer: &Viewer, cx: &Context<Viewer>) -> bool {
+    pub(in crate::viewport) fn current(&self, viewer: &Viewer, cx: &Context<Viewer>) -> bool {
         match self {
             Self::Save if viewer.controls.closing.is_some() => !viewer
                 .shared()
@@ -120,6 +120,12 @@ impl Saving {
                         .as_ref()
                         .is_some_and(|doc| failure.owner == Some((cx.entity_id(), doc.id)))
             }
+            // Its own chooser, also one that was closed again, leaves the attempt as it is. An attempt belongs
+            // to one document.
+            Self::NewCopy(Some(failure)) => viewer.shared().is_some_and(|shared| {
+                let last = shared.read(cx).failed_save;
+                last.is_some_and(|last| last.is_attempt(failure))
+            }),
             _ => true,
         }
     }
@@ -702,7 +708,7 @@ impl Viewer {
                 FailedSave::Save | FailedSave::Repair => false,
             };
             match &saving {
-                Saving::SaveAs | Saving::NewCopy => true,
+                Saving::SaveAs | Saving::NewCopy(_) => true,
                 Saving::Repair | Saving::Original(_) | Saving::Retry(_) => false,
                 Saving::Picked(intent) => copies(intent),
                 Saving::Save => self.retained_output(),
@@ -717,7 +723,7 @@ impl Viewer {
         // `publish_with_receipt` asks once it is chosen, so a cancelled picker leaves the run alone.
         let picks = match saving {
             Saving::Save => self.save_picks_a_file(cx),
-            Saving::SaveAs | Saving::NewCopy | Saving::Picked(_) => true,
+            Saving::SaveAs | Saving::NewCopy(_) | Saving::Picked(_) => true,
             Saving::Repair | Saving::Original(_) | Saving::Retry(_) => false,
         };
         if writes && !picks && self.save_stops_unnamed_ocr(cx) {
@@ -749,24 +755,22 @@ impl Viewer {
         receipt: Option<super::super::editor::SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
+        // The questions above resume through the same guard. No asynchronous step remains between this
+        // comparison and the write or its chooser.
+        if !saving.current(self, cx) {
+            return self.settle_close(false, cx);
+        }
         match saving {
-            Saving::Retry(failure) => {
-                // The questions above resume through the same guard. No asynchronous
-                // step remains between this comparison and starting the write.
-                if !saving.current(self, cx) {
-                    return self.settle_close(false, cx);
-                }
-                match failure.kind {
-                    SaveKind::Save => self.save_with_receipt(receipt, cx),
-                    SaveKind::Repair => self.publish_with_receipt(FailedSave::Repair, receipt, cx),
-                    SaveKind::SaveAs => self.save_as_with_receipt(receipt, cx),
-                    SaveKind::NewCopy => self.save_new_copy(receipt, cx),
-                }
-            }
+            Saving::Retry(failure) => match failure.kind {
+                SaveKind::Save => self.save_with_receipt(receipt, cx),
+                SaveKind::Repair => self.publish_with_receipt(FailedSave::Repair, receipt, cx),
+                SaveKind::SaveAs => self.save_as_with_receipt(receipt, cx),
+                SaveKind::NewCopy => self.save_new_copy(receipt, cx),
+            },
             Saving::Original(_) => self.publish_with_receipt(FailedSave::Save, receipt, cx),
             Saving::Save => self.save_with_receipt(receipt, cx),
             Saving::SaveAs => self.save_as_with_receipt(receipt, cx),
-            Saving::NewCopy => self.save_new_copy(receipt, cx),
+            Saving::NewCopy(_) => self.save_new_copy(receipt, cx),
             // Repair PDF and Save (M18): the document's bytes, its pending edits included, rebuilt and
             // validated, then published to its destination like a Save. A copy that fails validation
             // writes nothing and says so.
@@ -854,7 +858,7 @@ impl Viewer {
                     cx.notify();
                     return;
                 }
-                if save_copy && !matches!(saving, Saving::NewCopy) {
+                if save_copy && !matches!(saving, Saving::NewCopy(_)) {
                     saving = Saving::SaveAs;
                 }
                 // The acknowledgement belongs to this open of the document, not to its path.

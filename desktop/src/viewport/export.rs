@@ -3,6 +3,7 @@
 //! reports pages read with Cancel, then the outcome.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
     jobs::{Stop, eta::Estimate, files},
@@ -854,12 +855,11 @@ impl Viewer {
                     .h(px(tokens::CONTROL_HEIGHT_XS * scale))
                     .flex()
                     .items_center()
-                    .bg(theme.primary.opacity(0.10))
                     .text_size(px(tokens::FONT_SIZE_XS * scale))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.primary)
                     .whitespace_nowrap()
-                    .hover(move |s| s.bg(theme.primary.opacity(0.15)))
+                    .control_states(theme.bar, true)
                     .aria_label(SharedString::from(action_label.clone()))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
@@ -886,7 +886,7 @@ impl Viewer {
                     .icon_size(px(tokens::CONTROL_ICON_SM * scale))
                     .radius(px(tokens::CONTROL_RADIUS))
                     .icon_color(theme.muted)
-                    .hover_bg(theme.hover)
+                    .states(theme.raised)
                     .hover_fg(theme.text)
                     .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                         viewer.dismiss_djvu_banner(cx);
@@ -1632,7 +1632,12 @@ mod tests {
             cx.update(|_, cx| {
                 let viewer = view.read(cx);
                 assert!(!viewer.exporting());
-                assert!(viewer.export.outcome.as_ref().unwrap().warn, "{name}");
+                let outcome = viewer.export.outcome.as_ref().unwrap();
+                let told = [&outcome.description, &outcome.detail].map(Option::as_deref);
+                let told = told.map(Option::unwrap_or_default).join(" ") + &outcome.line;
+                // No engine runs here, so an export that began would fail too, for another reason.
+                let changed = crate::store::replace::changed().to_string();
+                assert!(outcome.warn && told.contains(&changed), "{name}: {told}");
             });
             assert_eq!(fs::read(&path).unwrap(), b"of another program", "{name}");
             let _ = fs::remove_dir_all(dir);

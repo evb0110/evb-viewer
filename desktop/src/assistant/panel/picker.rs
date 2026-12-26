@@ -9,6 +9,7 @@ use super::{
     provider_icon::{instance_badge, render_provider_icon},
     selected_instance, sign_in_needed, text,
 };
+use crate::ui::{ControlStates as _, Held};
 use crate::{
     assistant::{
         chat::DocumentTab,
@@ -783,8 +784,7 @@ pub(super) fn render_picker_control(
         .rounded(px(tokens::RADIUS_2XL))
         .text_size(px(tokens::TEXT_SIZE_BODY))
         .text_color(theme.text)
-        .when(is_open, |el| el.bg(theme.hover))
-        .hover(move |s| s.bg(theme.hover))
+        .control_states(theme.bar, if is_open { Held::Open } else { Held::Off })
         .on_click(move |_: &ClickEvent, window, cx| {
             toggle_picker(&toggle_owner, window, cx);
         })
@@ -921,10 +921,8 @@ fn render_picker_content(
 
     let bg_rail = Hsla::from(rgba(palette.bg_muted)).opacity(0.30);
     let bg_column = Hsla::from(rgba(palette.bg_muted)).opacity(0.40);
-    let bg_row_hi = theme.text.opacity(0.09);
     let bg_speed_track = Hsla::from(rgba(palette.bg_accented)).opacity(0.40);
-    let bg_speed_active = Hsla::from(rgba(palette.bg_accented)).opacity(0.72);
-    let warning_color: Hsla = rgba(palette.warning).into();
+    let warning_color: Hsla = rgba(palette.warning_ink).into();
 
     let panel = &cx.global::<Assistant>().panels[owner];
     let search_field = panel.picker_search.clone();
@@ -988,12 +986,20 @@ fn render_picker_content(
                             .items_center()
                             .justify_center()
                             .rounded(px(tokens::RADIUS_MD))
-                            .hover(move |s| s.bg(theme.hover))
+                            .control_states(theme.raised, fav_selected)
                             .child(
                                 svg()
-                                    .path("ph:star-fill")
+                                    .path(if fav_selected {
+                                        "ph:star-fill"
+                                    } else {
+                                        "ph:star"
+                                    })
                                     .size(px(20.0))
-                                    .text_color(theme.text),
+                                    .text_color(if fav_selected {
+                                        theme.primary
+                                    } else {
+                                        theme.text
+                                    }),
                             )
                             .on_click(move |_: &ClickEvent, window, cx| {
                                 select_tab(&fav_owner, FAVORITES_TAB.to_owned(), window, cx);
@@ -1012,19 +1018,7 @@ fn render_picker_content(
                                 }
                             })
                             .app_tooltip(SharedString::from(text(cx, "assistant.favorites")), ""),
-                    )
-                    .when(fav_selected, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .right(px(0.0))
-                                .top(px(8.0))
-                                .w(px(tokens::SPACE_3XS))
-                                .h(px(20.0))
-                                .rounded(px(tokens::RADIUS_FULL))
-                                .bg(theme.primary),
-                        )
-                    }),
+                    ),
             )
             .child(div().w_full().h(px(1.0)).bg(theme.border));
 
@@ -1058,7 +1052,7 @@ fn render_picker_content(
                             .when_some(focus.filter(|_| has_models), |el, fh| el.track_focus(&fh))
                             .when(has_models, |el| {
                                 el.keyboard_control(theme)
-                                    .hover(move |s| s.bg(theme.hover))
+                                    .control_states(theme.raised, is_selected)
                                     .on_click(move |_: &ClickEvent, window, cx| {
                                         select_tab(&click_owner, click_id.clone(), window, cx);
                                     })
@@ -1087,19 +1081,7 @@ fn render_picker_content(
                                 theme,
                             ))
                             .app_tooltip(SharedString::from(tooltip), ""),
-                    )
-                    .when(is_selected, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .right(px(0.0))
-                                .top(px(8.0))
-                                .w(px(tokens::SPACE_3XS))
-                                .h(px(20.0))
-                                .rounded(px(tokens::RADIUS_FULL))
-                                .bg(theme.primary),
-                        )
-                    }),
+                    ),
             );
         }
 
@@ -1353,8 +1335,8 @@ fn render_picker_content(
                         .gap(px(tokens::SPACE_3XL))
                         .text_size(px(tokens::TEXT_SIZE_BODY))
                         .text_color(theme.text)
-                        .when(is_highlighted, |el| el.bg(bg_row_hi))
-                        .hover(move |s| s.bg(bg_row_hi))
+                        .when(is_highlighted, |el| el.bg(theme.raised.hover))
+                        .control_states(theme.raised, false)
                         .on_mouse_move(move |_: &MouseMoveEvent, _, cx| {
                             if let Some(p) =
                                 cx.global_mut::<Assistant>().panels.get_mut(&hover_owner)
@@ -1407,7 +1389,7 @@ fn render_picker_content(
                                         .p(px(tokens::SPACE_3XS))
                                         .rounded(px(tokens::RADIUS_XS))
                                         .when(!show_star, |el| el.opacity(0.0))
-                                        .hover(move |s| s.opacity(1.0).bg(theme.row_action_hover))
+                                        .hover(move |s| s.opacity(1.0).bg(theme.row.hover))
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation();
                                         })
@@ -1477,8 +1459,8 @@ fn render_picker_content(
                         } else {
                             theme.muted
                         })
-                        .when(is_highlighted, |el| el.bg(bg_row_hi))
-                        .hover(move |s| s.bg(bg_row_hi).text_color(theme.text))
+                        .when(is_highlighted, |el| el.bg(theme.raised.hover))
+                        .control_states(theme.raised.lifting(theme.text), false)
                         .on_mouse_move(move |_: &MouseMoveEvent, _, cx| {
                             if let Some(p) =
                                 cx.global_mut::<Assistant>().panels.get_mut(&hover_owner)
@@ -1595,7 +1577,7 @@ fn render_picker_content(
                                         .bg(theme.chrome)
                                         .text_size(px(tokens::TEXT_SIZE_KICKER))
                                         .text_color(theme.text)
-                                        .hover(move |s| s.bg(theme.hover))
+                                        .control_states(theme.raised, false)
                                         .on_click(move |_: &ClickEvent, _, cx| {
                                             runtime::probe(&inst, cx);
                                         })
@@ -1761,7 +1743,7 @@ fn render_picker_content(
                     .gap(px(tokens::SPACE_3XL))
                     .text_size(px(tokens::TEXT_SIZE_BODY))
                     .text_color(theme.text)
-                    .hover(move |s| s.bg(bg_row_hi))
+                    .control_states(theme.raised, false)
                     .on_click(move |_: &ClickEvent, _, cx| {
                         let id = level_id.clone();
                         choose(&click_owner, cx, |c| c.effort = Some(id));
@@ -1935,9 +1917,8 @@ fn render_picker_content(
                             .flex()
                             .items_center()
                             .text_size(px(tokens::TEXT_SIZE_CAPTION))
-                            .text_color(if !is_fast { theme.text } else { theme.muted })
-                            .when(!is_fast, |d| d.bg(bg_speed_active))
-                            .hover(move |s| s.text_color(theme.text))
+                            .text_color(theme.muted)
+                            .control_states(theme.raised.lifting(theme.text), !is_fast)
                             .on_click(move |_: &ClickEvent, _, cx| {
                                 choose(&std_owner, cx, |c| c.fast = false);
                             })
@@ -1962,9 +1943,8 @@ fn render_picker_content(
                             .items_center()
                             .gap(px(tokens::SPACE_SM))
                             .text_size(px(tokens::TEXT_SIZE_CAPTION))
-                            .text_color(if is_fast { theme.text } else { theme.muted })
-                            .when(is_fast, |d| d.bg(bg_speed_active))
-                            .hover(move |s| s.text_color(theme.text))
+                            .text_color(theme.muted)
+                            .control_states(theme.raised.lifting(theme.text), is_fast)
                             .on_click(move |_: &ClickEvent, _, cx| {
                                 choose(&fast_owner, cx, |c| c.fast = true);
                             })
@@ -1973,7 +1953,7 @@ fn render_picker_content(
                                     .path("ph:lightning-fill")
                                     .size(px(tokens::SPACE_9XL))
                                     .flex_none()
-                                    .text_color(if is_fast { theme.text } else { theme.muted }),
+                                    .text_color(if is_fast { theme.primary } else { theme.muted }),
                             )
                             .child(text(cx, "assistant.speedFast")),
                     ),

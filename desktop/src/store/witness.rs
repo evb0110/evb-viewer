@@ -110,6 +110,7 @@ fn read_first(file: &mut File, length: u64, mut each: impl FnMut(&[u8])) -> io::
         super::drill::testing::count_read(read as u64);
         each(&buffer[..read]);
         left -= read as u64;
+        super::lease::beat();
     }
     Ok(())
 }
@@ -300,6 +301,7 @@ fn compare(
         }
         each(&buffers.0[..count]);
         rest -= count as u64;
+        super::lease::beat();
     }
     Ok(true)
 }

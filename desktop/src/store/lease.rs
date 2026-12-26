@@ -12,10 +12,11 @@ use super::{
     place::{self, Slots},
     reach,
 };
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,10 @@ struct Held {
     holder: Arc<reach::Waiter>,
     /// The one that took it, and that does all its changes.
     thread: ThreadId,
+    /// When it last got on with its work.
+    beat: Instant,
+    /// Shows others the same.
+    names: Weak<name_locks::Held>,
     #[cfg(test)]
     app: BTreeSet<PathBuf>,
 }
@@ -90,7 +95,26 @@ fn folded(path: &Path) -> String {
 
 pub struct DestinationLock {
     holder: Arc<reach::Waiter>,
-    names: name_locks::Held,
+    names: Arc<name_locks::Held>,
+}
+
+/// The work of this thread on a file has got on. Whoever waits for a lock that this thread holds waits on: a large
+/// file takes its time, and only a drive that shows no progress may be silent. Costs nothing in between.
+pub(super) fn beat() {
+    thread_local!(static LAST: Cell<Option<Instant>> = const { Cell::new(None) });
+    if (LAST.get()).is_some_and(|last| last.elapsed() < name_locks::BEAT) {
+        return;
+    }
+    LAST.set(Some(Instant::now()));
+    let this = thread::current().id();
+    let mut names = Vec::new();
+    for held in held().iter_mut().filter(|held| held.thread == this) {
+        held.beat = Instant::now();
+        names.extend(held.names.upgrade());
+    }
+    for names in names {
+        names.beat();
+    }
 }
 
 impl Drop for DestinationLock {
@@ -112,7 +136,8 @@ fn held() -> MutexGuard<'static, Vec<Held>> {
 }
 
 /// Waits until no other publish holds the name of `destination`, then holds it until the guard drops. Fails while
-/// one that stayed behind holds it, and when another does not let go of it in time: its drive may not answer.
+/// one that stayed behind holds it, and when another neither lets go of it nor gets on with its work in time: its
+/// drive may not answer. The file can be another one by then, so the caller looks at it only now.
 pub fn lock_destination(destination: &Path) -> io::Result<DestinationLock> {
     lock_destinations([destination])
 }
@@ -125,7 +150,7 @@ pub fn lock_destinations<'a>(
     lock(&destinations, reach::patience(), name_locks::PATIENCE)
 }
 
-/// `here` and `elsewhere`: how long it waits for a step of this process and of another one.
+/// `here` and `elsewhere`: how long it waits for a step of this process and of another one that shows no progress.
 fn lock(files: &[&Path], here: Duration, elsewhere: Duration) -> io::Result<DestinationLock> {
     reach::still_wanted()?;
     let mut slots = place::slots(files);
@@ -133,7 +158,11 @@ fn lock(files: &[&Path], here: Duration, elsewhere: Duration) -> io::Result<Dest
         // Dropped before the next round: nothing gets from some names to all of them.
         let mut lock = hold(files, slots.clone(), here)?;
         if let Some(names) = name_locks::take(slots.as_ref(), elsewhere)? {
-            lock.names = names;
+            lock.names = Arc::new(names);
+            if let Some(ours) = (held().iter_mut()).find(|it| Arc::ptr_eq(&it.holder, &lock.holder))
+            {
+                ours.names = Arc::downgrade(&lock.names);
+            }
             // An entry can have got another name before the lock was there.
             if slots.is_none() || slots == place::slots(files) {
                 return Ok(lock);
@@ -208,13 +237,15 @@ fn hold(files: &[&Path], slots: Option<Slots>, limit: Duration) -> io::Result<De
         slots,
         holder: holder.clone(),
         thread: thread::current().id(),
+        beat: Instant::now(),
+        names: Weak::new(),
         #[cfg(test)]
         app: app(files),
     };
     let since = Instant::now();
     let mut held = held();
     while let Some(other) = held.iter().find(|other| other.meets(&ours)) {
-        let left = limit.saturating_sub(since.elapsed());
+        let left = limit.saturating_sub(since.max(other.beat).elapsed());
         if other.holder.is_left() || left.is_zero() {
             return Err(name_locks::still_waits());
         }
@@ -248,6 +279,8 @@ fn asked(destination: &Path) -> Held {
         slots: place::slots(&[destination]),
         holder: Arc::new(reach::waiter()),
         thread: thread::current().id(),
+        beat: Instant::now(),
+        names: Weak::new(),
         #[cfg(test)]
         app: app(&[destination]),
     }

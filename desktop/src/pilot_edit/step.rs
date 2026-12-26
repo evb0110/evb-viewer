@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     engine::UserReason,
-    history::{document::FileCheckpoint, ledger::Direction},
+    history::{document::FileCheckpoint, ledger::Direction, pages::Slot},
     store::{
         StoreError,
         directory::{DraftsAfter, RestoreResult},
@@ -32,6 +32,7 @@ pub struct StepTicket {
     edits: PilotEdit,
     direction: Direction,
     checkpoint: FileCheckpoint,
+    removed_by_assistant: Option<u32>,
 }
 
 /// A step the store has settled, waiting for the UI thread to record it.
@@ -120,6 +121,7 @@ impl PilotEdit {
             edits: self.clone(),
             direction,
             checkpoint,
+            removed_by_assistant: None,
         })))
     }
 
@@ -169,6 +171,30 @@ impl StepTicket {
         self.edits.shares_store(edits) && self.edits.generation == edits.generation
     }
 
+    pub(crate) fn set_review(&mut self, review: crate::ocr::review::Drafts) {
+        self.edits.review = review;
+    }
+
+    /// A step back over an insertion removes its inserted pages.
+    pub fn page_removals(&self) -> Option<(u64, u32)> {
+        let map = self.checkpoint.pages.as_ref()?;
+        let removed = match self.direction {
+            Direction::Undo => map
+                .slots()
+                .iter()
+                .filter(|slot| matches!(slot, Slot::Inserted))
+                .count() as u32,
+            Direction::Redo => map.removed_count(),
+        };
+        Some((self.checkpoint.key(), removed))
+    }
+
+    /// Commits the updated assistant page-removal count in the same manifest write as the restore.
+    pub fn with_removed_by_assistant(mut self, pages: u32) -> Self {
+        self.removed_by_assistant = Some(pages);
+        self
+    }
+
     pub fn run(self) -> StepDone {
         StepDone {
             direction: self.direction,
@@ -184,6 +210,7 @@ impl StepTicket {
             mut edits,
             direction,
             checkpoint,
+            removed_by_assistant,
         } = self;
         let shared = edits.document.clone();
         let mut slot = shared.hold();
@@ -219,12 +246,27 @@ impl StepTicket {
         {
             return Err(unavailable());
         }
+        // M18: the views follow the pages back, or forward again. File entries without a page map
+        // (OCR, Text Review Apply) keep the page order intact.
+        let change = match &checkpoint.pages {
+            Some(map) => {
+                let map = match direction {
+                    Direction::Undo => Arc::new(map.invert()),
+                    Direction::Redo => map.clone(),
+                };
+                PageChange::Moved(map, Some(checkpoint.key()))
+            }
+            None => PageChange::SameOrder,
+        };
+        if let PageChange::Moved(map, key) = &change {
+            edits.review.moved(Some(map), *key);
+        }
         // The edits these bytes lack, whatever the published file holds of them.
         let drafts = recovery::encode(&edits, &NoteDrafts::new(), document.id(), revision)?
             .map_or(DraftsAfter::Clear, DraftsAfter::Replace);
         let current = document.state().current.map(|current| current.id);
         match document
-            .restore(current, revision, drafts)
+            .restore(current, revision, drafts, removed_by_assistant)
             .map_err(|error| match error {
                 StoreError::Damaged(_) => unavailable(),
                 error => store_error(error),
@@ -235,18 +277,7 @@ impl StepTicket {
         // The side left outlives the store's change of current revision.
         shared.keep_revisions(document, edits.history.file_revisions());
         Ok(Stepped {
-            // M18: the views follow the pages back, or forward again. File entries without a page map
-            // (OCR, Text Review Apply) keep the page order intact.
-            change: match &checkpoint.pages {
-                Some(map) => {
-                    let map = match direction {
-                        Direction::Undo => Arc::new(map.invert()),
-                        Direction::Redo => map.clone(),
-                    };
-                    PageChange::Moved(map, Some(checkpoint.key()))
-                }
-                None => PageChange::SameOrder,
-            },
+            change,
             unpublished: document.snapshot().needs_publication(),
         })
     }
