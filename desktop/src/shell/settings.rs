@@ -2311,6 +2311,16 @@ mod tests {
             assert_eq!(reloaded.data["usageCountEnabled"], enabled);
         }
 
+        for enabled in [true, false] {
+            cx.update(|cx| {
+                Settings::set_preference(PreferenceEdit::OptimizePdfOnSaveAs(enabled), cx)
+            });
+            cx.run_until_parked();
+            let reloaded = Settings::load(Some(dir.path()));
+            assert_eq!(reloaded.active.optimize_pdf_on_save_as, enabled);
+            assert_eq!(reloaded.data["optimizePdfOnSaveAs"], enabled);
+        }
+
         assert_eq!(reloaded.active.error_reports, Consent::Denied);
         cx.update(|cx| {
             Settings::set_preference(PreferenceEdit::ErrorReports(Consent::Granted), cx);
@@ -2338,6 +2348,31 @@ mod tests {
         assert_eq!(bad.performance_mode, PerformanceMode::Auto);
         assert_eq!(bad.pen_pressure, PenPressure::Normal);
         assert_eq!(bad.default_annotation_color, DEFAULT_ANNOTATION_COLOR);
+    }
+
+    #[test]
+    fn optimize_pdf_on_save_as_defaults_off_and_preserves_explicit_values() {
+        assert!(!Preferences::from_json(&json!({})).optimize_pdf_on_save_as);
+        assert!(
+            !Preferences::from_json(&json!({"optimizePdfOnSaveAs": "invalid"}))
+                .optimize_pdf_on_save_as
+        );
+        assert!(
+            !Preferences::from_json(&json!({"optimizePdfOnSaveAs": false})).optimize_pdf_on_save_as
+        );
+        assert!(
+            Preferences::from_json(&json!({"optimizePdfOnSaveAs": true})).optimize_pdf_on_save_as
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("settings.json"),
+            br#"{"version":2,"optimizePdfOnSaveAs":false}"#,
+        )
+        .unwrap();
+        let loaded = Settings::load(Some(dir.path()));
+        assert!(!loaded.active.optimize_pdf_on_save_as);
+        assert_eq!(loaded.data["optimizePdfOnSaveAs"], false);
     }
 
     #[gpui::test]

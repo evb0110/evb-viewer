@@ -1433,6 +1433,7 @@ export default {
     common: {
         loading: 'Wird geladen...',
         retry: 'Erneut versuchen',
+        skip: 'Überspringen',
         cancel: 'Abbrechen',
         close: 'Schließen',
         hide: 'Ausblenden',
@@ -1739,6 +1740,7 @@ export default {
         saveCopyAction: 'Kopie speichern…',
         adjustAction: 'Einstellungen anpassen',
         cancelling: 'Wird abgebrochen…',
+        makingSmaller: 'Datei wird verkleinert…',
         recommended: 'Empfohlen',
         guarantee: 'Versteckter OCR-Text, Links, Lesezeichen und Anmerkungen bleiben erhalten.',
         dirtyNote: 'Nicht gespeicherte Änderungen werden vor dem Optimieren gespeichert.',
@@ -2360,7 +2362,8 @@ export default {
         tabMemoryAggressive: 'Speicher sofort freigeben',
         pdfSaveAs: 'Speichern',
         optimizePdfOnSaveAs: 'Dateien bei „Speichern unter“ verkleinern',
-        optimizePdfOnSaveAsDescription: 'Bilder behalten ihre Qualität. Das Speichern dauert länger.',
+        optimizePdfOnSaveAsDescription:
+            'Bilder behalten ihre Qualität. Signierte, geschützte, Formular- und Archivdateien bleiben unverändert.',
         defaultAnnotationColor: 'Standard-Anmerkungsfarbe',
         annotationColorLabel: 'Standard-Anmerkungsfarbe auf {color} festlegen',
         shortcuts: 'Tastenkürzel',

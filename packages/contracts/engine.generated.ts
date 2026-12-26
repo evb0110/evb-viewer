@@ -180,7 +180,7 @@ export type SearchResponse = { results: Array<SearchMatch>, truncated: boolean, 
 
 export type SearchTask = { "op": "clear" } | { "op": "index", revision: string, pageCount: number | null, } | { "op": "lookup", revision: string, query: WireSearchQuery | null, } | { "op": "pages", revision: string, offset: number, length: number, query: WireSearchQuery, } | { "op": "text", purpose: TextPurpose, pages: Array<number>, };
 
-export type StructureOperation = { "kind": "check" } | { "kind": "page-count" } | { "kind": "rewrite" } | { "kind": "conformance-repair" } | { "kind": "lossless-rewrite" } | { "kind": "optimize-rewrite", recompress: boolean, } | { "kind": "assemble-pages", primary: number | null, selections: Array<StructureSelection>, coalesce: boolean, } | { "kind": "rotate", rotations: Array<StructureRotation>, } | { "kind": "inspect", objects: Array<string>, };
+export type StructureOperation = { "kind": "check" } | { "kind": "page-count" } | { "kind": "rewrite" } | { "kind": "conformance-repair" } | { "kind": "lossless-rewrite" } | { "kind": "strict-lossless-rewrite" } | { "kind": "verify-lossless-equivalence" } | { "kind": "optimize-rewrite", recompress: boolean, } | { "kind": "assemble-pages", primary: number | null, selections: Array<StructureSelection>, coalesce: boolean, } | { "kind": "rotate", rotations: Array<StructureRotation>, } | { "kind": "inspect", objects: Array<string>, };
 
 export type StructureReport = { pageCount: number, warnings: Array<string>, pagesMissing?: boolean, };
 

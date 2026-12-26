@@ -1426,6 +1426,7 @@ export default {
     common: {
         loading: 'Carregando...',
         retry: 'Tentar novamente',
+        skip: 'Pular',
         cancel: 'Cancelar',
         close: 'Fechar',
         hide: 'Ocultar',
@@ -1724,6 +1725,7 @@ export default {
         saveCopyAction: 'Salvar cópia…',
         adjustAction: 'Ajustar configurações',
         cancelling: 'Cancelando…',
+        makingSmaller: 'Reduzindo o arquivo…',
         recommended: 'Recomendado',
         guarantee: 'O texto OCR oculto, os links, os marcadores e as anotações são mantidos.',
         dirtyNote: 'As alterações não salvas serão salvas antes da otimização.',
@@ -2337,7 +2339,8 @@ export default {
         tabMemoryAggressive: 'Liberar a memória delas imediatamente',
         pdfSaveAs: 'Salvamento',
         optimizePdfOnSaveAs: 'Reduzir os arquivos com Salvar Como',
-        optimizePdfOnSaveAsDescription: 'As imagens mantêm a qualidade. Salvar demora mais.',
+        optimizePdfOnSaveAsDescription:
+            'As imagens mantêm a qualidade. Arquivos assinados, protegidos, de formulário e de arquivo permanecem inalterados.',
         defaultAnnotationColor: 'Cor de Anotação Padrão',
         annotationColorLabel: 'Definir a cor de anotação padrão para {color}',
         shortcuts: 'Atalhos de teclado',

@@ -853,7 +853,6 @@ fn import_shared_settings(stable_dir: &Path, next_dir: &Path, from_next: bool) -
         ("rememberDocumentView", false),
         ("equalizePageWidths", false),
         ("systemTitleBar", false),
-        ("optimizePdfOnSaveAs", false),
         ("assistantPanelEnabled", false),
         ("penTabletMode", false),
         ("annotationKeepActive", false),
@@ -865,6 +864,15 @@ fn import_shared_settings(stable_dir: &Path, next_dir: &Path, from_next: bool) -
             &Value::Bool(default_bool),
         );
     }
+    // Keep both explicit choices, including an old off that matches today's default.
+    merge_if_missing(
+        "optimizePdfOnSaveAs",
+        stable
+            .get("optimizePdfOnSaveAs")
+            .and_then(Value::as_bool)
+            .map(Value::Bool),
+        &Value::Null,
+    );
 
     // Default annotation colour
     merge_if_missing(
@@ -3197,5 +3205,62 @@ mod tests {
         assert!(merge_profile(&from, &blocked).is_err());
         assert!(!blocked_settings.exists());
         assert_eq!(fs::read(&journal).unwrap(), before);
+    }
+
+    #[test]
+    fn stable_import_preserves_explicit_optimize_pdf_on_save_as_and_defaults_off_when_absent() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Explicit `false` in Stable stays off AND is written explicitly into Next's settings.
+        let stable_off = dir.path().join("stable-off");
+        let next_off = dir.path().join("next-off");
+        fs::create_dir_all(&stable_off).unwrap();
+        write_json(
+            &stable_off.join("settings.json"),
+            &json!({"version": 2, "optimizePdfOnSaveAs": false}),
+        );
+        let sync_off = run_sync(&stable_off, &next_off);
+        assert_eq!(sync_off.copied, vec![Part::Settings]);
+        let next_off_raw: Value =
+            serde_json::from_slice(&fs::read(next_off.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(
+            next_off_raw.get("optimizePdfOnSaveAs"),
+            Some(&Value::Bool(false)),
+            "explicit false must be persisted verbatim so it stays off"
+        );
+        let loaded_off = crate::shell::settings::Settings::load(Some(&next_off));
+        assert!(!loaded_off.active.optimize_pdf_on_save_as);
+
+        // Explicit `true` in Stable stays on.
+        let stable_on = dir.path().join("stable-on");
+        let next_on = dir.path().join("next-on");
+        fs::create_dir_all(&stable_on).unwrap();
+        write_json(
+            &stable_on.join("settings.json"),
+            &json!({"version": 2, "optimizePdfOnSaveAs": true}),
+        );
+        let sync_on = run_sync(&stable_on, &next_on);
+        assert_eq!(sync_on.copied, vec![Part::Settings]);
+        let loaded_on = crate::shell::settings::Settings::load(Some(&next_on));
+        assert!(loaded_on.active.optimize_pdf_on_save_as);
+
+        // Absent in Stable stays absent and defaults OFF in Next.
+        let stable_absent = dir.path().join("stable-absent");
+        let next_absent = dir.path().join("next-absent");
+        fs::create_dir_all(&stable_absent).unwrap();
+        write_json(
+            &stable_absent.join("settings.json"),
+            &json!({"version": 2, "theme": "dark"}),
+        );
+        let sync_absent = run_sync(&stable_absent, &next_absent);
+        assert_eq!(sync_absent.copied, vec![Part::Settings]);
+        let next_absent_raw: Value =
+            serde_json::from_slice(&fs::read(next_absent.join("settings.json")).unwrap()).unwrap();
+        assert!(next_absent_raw.get("optimizePdfOnSaveAs").is_none());
+        let loaded_absent = crate::shell::settings::Settings::load(Some(&next_absent));
+        assert!(
+            !loaded_absent.active.optimize_pdf_on_save_as,
+            "when optimizePdfOnSaveAs was absent, Next default stays OFF"
+        );
     }
 }

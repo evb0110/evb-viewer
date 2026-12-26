@@ -1427,6 +1427,7 @@ export default {
     common: {
         loading: 'Laden...',
         retry: 'Opnieuw proberen',
+        skip: 'Overslaan',
         cancel: 'Annuleren',
         close: 'Sluiten',
         hide: 'Verbergen',
@@ -1728,6 +1729,7 @@ export default {
         saveCopyAction: 'Kopie opslaan…',
         adjustAction: 'Instellingen aanpassen',
         cancelling: 'Annuleren…',
+        makingSmaller: 'Bestand kleiner maken…',
         recommended: 'Aanbevolen',
         guarantee: 'Verborgen OCR-tekst, links, bladwijzers en annotaties blijven behouden.',
         dirtyNote: 'Niet-opgeslagen wijzigingen worden vóór het optimaliseren opgeslagen.',
@@ -2347,7 +2349,8 @@ export default {
         tabMemoryAggressive: 'Hun geheugen direct vrijgeven',
         pdfSaveAs: 'Opslaan',
         optimizePdfOnSaveAs: 'Bestanden kleiner maken bij Opslaan als',
-        optimizePdfOnSaveAsDescription: 'Afbeeldingen behouden hun kwaliteit. Opslaan duurt langer.',
+        optimizePdfOnSaveAsDescription:
+            'Afbeeldingen behouden hun kwaliteit. Ondertekende, beveiligde, formulier- en archiefbestanden blijven ongewijzigd.',
         defaultAnnotationColor: 'Standaard annotatiekleur',
         annotationColorLabel: 'Standaard annotatiekleur instellen op {color}',
         shortcuts: 'Sneltoetsen',
