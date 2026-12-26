@@ -85,7 +85,7 @@ pub(crate) fn render_detail_page(
         normalized_color = color_source_crop.cloned();
         source_crop
     };
-    let owned_crop = if options.output_mode == OutputMode::Bw {
+    let owned_crop = if options.output_mode == OutputMode::Bw || canonical_replay.is_some() {
         detail_ownership_crop(base_metadata, plan, processing_source)?
     } else {
         None
@@ -96,11 +96,14 @@ pub(crate) fn render_detail_page(
         OrthogonalRotation::Clockwise270 => OrthogonalRotation::Clockwise90,
         other => other,
     };
-    let cleaned_crop = owned_crop.as_ref().map(|owned| {
-        let mut upright = rotate_orthogonal(processing_source, rotation);
-        super::paper_cleanup::paint_owned_as_paper(&mut upright, None, owned);
-        rotate_orthogonal(&upright, unrotate)
-    });
+    let cleaned_crop = owned_crop
+        .as_ref()
+        .filter(|_| options.output_mode == OutputMode::Bw)
+        .map(|owned| {
+            let mut upright = rotate_orthogonal(processing_source, rotation);
+            super::paper_cleanup::paint_owned_as_paper(&mut upright, None, owned);
+            rotate_orthogonal(&upright, unrotate)
+        });
     let processing_source = cleaned_crop.as_ref().unwrap_or(processing_source);
     let processing_color = normalized_color.as_ref();
     let sampled_width = sampled_region.width.ceil().max(1.0) as usize;
@@ -132,6 +135,12 @@ pub(crate) fn render_detail_page(
     let mut mapped_color = processing_color.map(|source| {
         rasterize_inverse_area_rgb_with(source, sampled_width, sampled_height, map_output)
     });
+    let mapped_rail = |width, height| {
+        owned_crop.as_ref().map(|owned| {
+            let owned = rotate_binary_orthogonal(owned, unrotate);
+            render_binary_mask(&owned, width, height, map_output)
+        })
+    };
     if let Some((base_cleaned_gray, base_cleaned_color)) = canonical_replay {
         replay_canonical_detail_transfer(
             &mut mapped_gray,
@@ -140,6 +149,7 @@ pub(crate) fn render_detail_page(
             base_color_source,
             base_cleaned_gray,
             base_cleaned_color,
+            mapped_rail(sampled_width, sampled_height).as_ref(),
             sampled_region,
             scale,
             base_metadata,
@@ -257,9 +267,7 @@ pub(crate) fn render_detail_page(
                 binary.subtract(&mapped)
             };
         }
-        if let Some(owned) = owned_crop.as_ref() {
-            let owned = rotate_binary_orthogonal(owned, unrotate);
-            let mapped = render_binary_mask(&owned, binary.width(), binary.height(), map_output);
+        if let Some(mapped) = mapped_rail(binary.width(), binary.height()) {
             *binary = binary.subtract(&mapped);
         }
     }
