@@ -2453,8 +2453,7 @@ export default {
             'Só um administrador pode alterar o aplicativo nesta pasta, mas sua versão atual continua funcionando: peça a um administrador para instalar a atualização, ou baixe a nova versão e coloque-a na pasta Aplicativos dentro da sua pasta pessoal, onde ela pode se atualizar sozinha.',
         installForMeDescription:
             'Só um administrador pode alterar o aplicativo nesta pasta, mas sua versão atual continua funcionando. Você pode instalar a atualização só para você, sem senha: ela vai para a pasta Aplicativos dentro da sua pasta pessoal e se atualiza ali sozinha. O ícone no Dock e o aplicativo padrão para arquivos PDF ainda podem abrir a cópia antiga.',
-        installForEveryoneDescription:
-            'Com o nome e a senha de um administrador, você pode substituir o aplicativo para todos.',
+        installForEveryoneDescription: 'Com o nome e a senha de um administrador, você pode substituir o aplicativo para todos.',
         installInFolderDescription:
             'Para atualizar o aplicativo para todos, um administrador precisa colocar a nova versão nesta pasta: {folder}',
         imageNotOpened:
@@ -2468,6 +2467,10 @@ export default {
         newerCopyDescription:
             'A versão {version} está na pasta Aplicativos dentro da sua pasta pessoal. Seus documentos abertos e as alterações não salvas vão junto.',
         openNewerCopyAction: 'Abrir',
+        copyNotStartedTitle: 'A versão mais recente não iniciou',
+        copyNotStartedDescription:
+            'Sua versão mais recente {version} foi aberta, mas não chegou a mostrar uma página. Sua versão atual continua funcionando: abra novamente a mais recente, ou baixe uma versão e instale-a manualmente. A mais recente está nesta pasta: {folder}',
+        openAgainAction: 'Abrir novamente',
         installNeedsAdministratorWindows:
             'Só um administrador pode alterar este aplicativo, mas sua versão atual continua funcionando: peça a um administrador para instalar a atualização, ou baixe a nova versão e instale-a somente para você.',
         installMisplaced:

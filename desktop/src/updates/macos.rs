@@ -111,6 +111,10 @@ impl Installer for Mac {
         })
     }
 
+    fn did_not_start(&self, copy: &Path) -> bool {
+        macos::staging_dir(copy).is_ok_and(|staging| macos::start_is_awaited(copy, &staging))
+    }
+
     fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
         self.newer_copy()
             .filter(|copy| copy.version.as_ref().is_some_and(|version| version >= tag))

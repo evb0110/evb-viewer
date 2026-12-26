@@ -2469,8 +2469,7 @@ export default {
             'Nur ein Administrator kann die App in diesem Ordner ändern, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator, das Update zu installieren, oder laden Sie die neue Version herunter und legen Sie sie in den Ordner „Programme“ in Ihrem Benutzerordner. Dort kann sie sich selbst aktualisieren.',
         installForMeDescription:
             'Die App in diesem Ordner kann nur ein Administrator ändern, Ihre aktuelle Version funktioniert aber weiter. Sie können das Update ohne Passwort nur für sich installieren: Es kommt in den Ordner „Programme“ in Ihrem Benutzerordner und aktualisiert sich dort selbst. Das Symbol im Dock und die Standard-App für PDF-Dateien öffnen eventuell noch die alte Kopie.',
-        installForEveryoneDescription:
-            'Mit Name und Passwort eines Administrators können Sie stattdessen die App für alle ersetzen.',
+        installForEveryoneDescription: 'Mit Name und Passwort eines Administrators können Sie stattdessen die App für alle ersetzen.',
         installInFolderDescription:
             'Um die App für alle zu aktualisieren, muss ein Administrator die neue Version in diesen Ordner legen: {folder}',
         imageNotOpened:
@@ -2484,6 +2483,10 @@ export default {
         newerCopyDescription:
             'Version {version} liegt im Ordner „Programme“ in Ihrem Benutzerordner. Ihre offenen Dokumente und ungespeicherten Änderungen kommen mit.',
         openNewerCopyAction: 'Öffnen',
+        copyNotStartedTitle: 'Die neuere Version ist nicht gestartet',
+        copyNotStartedDescription:
+            'Ihre neuere Version {version} wurde geöffnet, kam aber nicht dazu, eine Seite zu zeigen. Ihre aktuelle Version funktioniert weiter: Öffnen Sie die neuere noch einmal, oder laden Sie eine Version herunter und installieren Sie sie selbst. Die neuere liegt in diesem Ordner: {folder}',
+        openAgainAction: 'Noch einmal öffnen',
         installNeedsAdministratorWindows:
             'Nur ein Administrator kann diese App ändern, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator, das Update zu installieren, oder laden Sie die neue Version herunter und installieren Sie sie nur für sich selbst.',
         installMisplaced:

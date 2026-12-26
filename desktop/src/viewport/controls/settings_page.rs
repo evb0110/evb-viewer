@@ -2153,6 +2153,15 @@ impl Viewer {
                         true,
                         update::Command::Install,
                     ))
+                    .children(update::second_offer(cx).map(|other| {
+                        action_btn(
+                            "settings-updates-other-way",
+                            t(other.label(cx)),
+                            false,
+                            other.enabled(cx),
+                            other,
+                        )
+                    }))
                     .child(action_btn(
                         "settings-updates-skip",
                         t("updates.skipAction"),

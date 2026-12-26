@@ -2687,21 +2687,36 @@ impl Viewer {
                     .primary(),
                 )
             }
-            update::UpdateToastKind::ReadyToInstall { version } => ToastItem::new(
-                id,
-                ToastTone::Info,
-                strings.text(update::ready_title(cx)).to_owned(),
-            )
-            .description(update::ready_description(&version, cx))
-            .lifetime(ToastLifetime::Default)
-            .action(
-                ToastAction::new(
-                    "install-update",
-                    strings.text(update::Command::Install.label(cx)).to_owned(),
-                    |_, cx| update::perform(update::Command::Install, cx),
+            update::UpdateToastKind::ReadyToInstall { version } => {
+                let other = update::second_offer(cx);
+                let item = ToastItem::new(
+                    id,
+                    ToastTone::Info,
+                    strings.text(update::ready_title(cx)).to_owned(),
                 )
-                .primary(),
-            ),
+                .description(update::ready_description(&version, cx))
+                .lifetime(if other.is_some() {
+                    ToastLifetime::Persistent
+                } else {
+                    ToastLifetime::Default
+                })
+                .action(
+                    ToastAction::new(
+                        "install-update",
+                        strings.text(update::Command::Install.label(cx)).to_owned(),
+                        |_, cx| update::perform(update::Command::Install, cx),
+                    )
+                    .primary(),
+                );
+                match other {
+                    Some(other) => item.action(ToastAction::new(
+                        "other-update",
+                        strings.text(other.label(cx)).to_owned(),
+                        move |_, cx| update::perform(other, cx),
+                    )),
+                    None => item,
+                }
+            }
             update::UpdateToastKind::UpToDate(status) => {
                 let tone = match status {
                     update::UpToDateStatus::Current { .. } => ToastTone::Success,

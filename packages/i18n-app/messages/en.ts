@@ -2414,8 +2414,7 @@ export default {
             'Only an administrator can change the app in this folder, but your current version keeps working: ask an administrator to install the update, or download the new version and put it in the Applications folder inside your home folder, where it can update itself.',
         installForMeDescription:
             'The app in this folder can only be changed by an administrator, but your current version keeps working. You can install the update only for yourself, without a password: it goes to the Applications folder inside your home folder and updates itself there. The Dock icon and the default app for PDF files may still open the old copy.',
-        installForEveryoneDescription:
-            'With the name and password of an administrator you can replace the app for everyone instead.',
+        installForEveryoneDescription: 'With the name and password of an administrator you can replace the app for everyone instead.',
         installInFolderDescription:
             'To update the app for everyone, an administrator has to put the new version into this folder: {folder}',
         imageNotOpened:
@@ -2429,6 +2428,10 @@ export default {
         newerCopyDescription:
             'Version {version} is in the Applications folder inside your home folder. Your open documents and unsaved changes come along.',
         openNewerCopyAction: 'Open it',
+        copyNotStartedTitle: 'The newer version did not start',
+        copyNotStartedDescription:
+            'Your newer version {version} was opened, but it did not get as far as showing a page. Your current version keeps working: open the newer one again, or download a version and install it yourself. The newer one is in this folder: {folder}',
+        openAgainAction: 'Open it again',
         installNeedsAdministratorWindows:
             'Only an administrator can change this app, but your current version keeps working: ask an administrator to install the update, or download the new version and install it only for yourself.',
         installMisplaced:

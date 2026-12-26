@@ -13,6 +13,8 @@ use crate::mcp_proxy::NATIVE_ARG;
 const NOT_OPENED: &str = "not-opened";
 /// How long macOS may take to check and open it, in seconds.
 const PATIENCE: u32 = 60;
+/// How long an app that runs may take until it is usable, in seconds.
+const LIMIT: u32 = 10 * 60;
 
 /// Waits for the end of `$1`, opens `$3` with `$2` and leaves in `$4` what went
 /// wrong. `open` ends before macOS has done its part, so that is looked for as
@@ -36,21 +38,36 @@ const IMAGE_OPENED: &str = r#"missing="macOS did not mount it"
 opened() { hdiutil info | grep -qF "${1##*/}"; }
 "#;
 
-/// The app has opened when it has removed `$mark`. It has as long for that as it
-/// runs, and none once it has ended. It can remove the mark right before that,
-/// so whether it runs is seen first. An MCP proxy, which `$proxy` names, is not
-/// the app. The list is complete before the search starts, so that the search
-/// does not find itself.
+/// The app has opened when it has removed `$mark`. While its main program `$main`
+/// runs, nothing else is opened, and `$limit` ends the wait. Once that program has
+/// ended, there is nothing to wait for. It can remove the mark right before that,
+/// so whether it runs is seen first. Only the programs of this user count, and
+/// neither the other programs in the app, which can outlive it, nor an MCP proxy,
+/// which `$proxy` names.
 const APP_OPENED: &str = r#"missing="macOS did not start it"
 proxy=$7
 mark=$8
+main=$9
+limit=${10}
 seen=
+runs() {
+  ps -xwwo command= | {
+    while IFS= read -r line; do
+      case $line in
+        *"$proxy"*) ;;
+        "$main" | "$main "*) exit 0 ;;
+      esac
+    done
+    exit 1
+  }
+}
 opened() {
-  running=$(ps -axwwo command=)
-  if printf '%s\n' "$running" | grep -F "$1/Contents/MacOS/" | grep -qvF -e "$proxy"; then
+  if runs; then
     seen=1
     left=2
     failed="it ended before it showed a page"
+    limit=$((limit - 1))
+    if [ "$limit" -le 0 ]; then exit; fi
   elif [ -n "$seen" ]; then
     left=0
   fi
@@ -64,6 +81,8 @@ pub(super) enum Item<'a> {
     /// `otherwise` is the app that opens if this one does not.
     App {
         app: &'a Path,
+        /// Its main program.
+        main: &'a Path,
         otherwise: &'a Path,
         /// What the app removes once it is usable.
         mark: &'a Path,
@@ -73,7 +92,7 @@ pub(super) enum Item<'a> {
 /// Opens `item` once this process has ended.
 pub(super) fn open(item: Item, staging: &Path) -> io::Result<()> {
     let opener = Path::new("/usr/bin/open");
-    open_after(std::process::id(), opener, item, staging, PATIENCE)
+    open_after(std::process::id(), opener, item, staging, [PATIENCE, LIMIT])
 }
 
 /// Why the last item did not open, told once.
@@ -89,16 +108,17 @@ fn open_after(
     opener: &Path,
     item: Item,
     staging: &Path,
-    patience: u32,
+    [patience, limit]: [u32; 2],
 ) -> io::Result<()> {
     let none = Path::new("");
-    let (opened, path, otherwise, mark) = match item {
-        Item::Image(image) => (IMAGE_OPENED, image, none, none),
+    let (opened, path, otherwise, mark, main) = match item {
+        Item::Image(image) => (IMAGE_OPENED, image, none, none, none),
         Item::App {
             app,
+            main,
             otherwise,
             mark,
-        } => (APP_OPENED, app, otherwise, mark),
+        } => (APP_OPENED, app, otherwise, mark, main),
     };
     Command::new("/bin/sh")
         .args(["-c", &format!("{opened}{OPEN}"), "sh"])
@@ -107,7 +127,8 @@ fn open_after(
         .arg(patience.to_string())
         .arg(otherwise)
         .arg(NATIVE_ARG)
-        .arg(mark)
+        .args([mark, main])
+        .arg(limit.to_string())
         .env("PATH", "/usr/bin:/bin")
         // Otherwise `ps` spells out the letters of a path that are not ASCII.
         .env("LC_ALL", "en_US.UTF-8")
@@ -127,7 +148,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn executable(path: &Path, script: &str) {
-        fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::write(path, format!("#!/bin/bash\n{script}\n")).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
@@ -163,7 +184,7 @@ mod tests {
         let _ = fs::remove_file(root.join("opener.log"));
 
         let mut app = Command::new("/bin/sleep").arg("60").spawn().unwrap();
-        open_after(app.id(), &path, item, &staging, 3).unwrap();
+        open_after(app.id(), &path, item, &staging, [3, 12]).unwrap();
         std::thread::sleep(Duration::from_millis(500));
         assert!(asked(root).is_empty(), "it opens while the app still runs");
         app.kill().unwrap();
@@ -233,64 +254,84 @@ mod tests {
         assert_eq!(failed, None);
     }
 
-    /// Two copies of an app that does what `script` says.
-    fn copies(root: &Path, script: &str) -> [PathBuf; 2] {
-        ["home/Bücher/Viewer.app", "Shared/Viewer.app"].map(|name| {
-            let app = root.join(name);
-            let bin = app.join("Contents/MacOS");
-            fs::create_dir_all(&bin).unwrap();
-            executable(&bin.join("viewer"), script);
-            app
-        })
+    /// The app of the user and the one that opens it. A stand-in for `open` can
+    /// `run` for so many seconds under the name of a program in the app.
+    struct Copies {
+        own: PathBuf,
+        main: PathBuf,
+        shared: PathBuf,
+        mark: PathBuf,
     }
 
-    const START: &str = "\"$1/Contents/MacOS/viewer\" </dev/null >/dev/null 2>&1 &";
+    const RUN: &str = r#"run() { (exec -a "$1" /bin/sleep "$2") </dev/null >/dev/null 2>&1 & }
+main=$1/Contents/MacOS/viewer
+"#;
+
+    impl Copies {
+        fn new(root: &Path) -> Self {
+            let own = root.join("home/Bücher/Viewer.app");
+            Self {
+                main: own.join("Contents/MacOS/viewer"),
+                own,
+                shared: root.join("Shared/Viewer.app"),
+                mark: mark(root),
+            }
+        }
+
+        fn item(&self) -> Item<'_> {
+            Item::App {
+                app: &self.own,
+                main: &self.main,
+                otherwise: &self.shared,
+                mark: &self.mark,
+            }
+        }
+    }
 
     #[test]
     fn the_app_that_asked_opens_again_if_the_other_copy_does_not() {
         let (_root, root) = root();
-        let script = "if [ $# -gt 0 ]; then sleep 60; else sleep 2; fi";
-        let [own, shared] = copies(&root, script);
-        let mark = mark(&root);
-        let item = Item::App {
-            app: &own,
-            otherwise: &shared,
-            mark: &mark,
-        };
+        let copies = Copies::new(&root);
         // Another program holds a proxy of the copy, which is not the app.
-        let mut proxy = Command::new(own.join("Contents/MacOS/viewer"))
-            .arg(NATIVE_ARG)
+        let mut proxy = Command::new("/bin/bash")
+            .args(["-c", "exec -a \"$0\" /bin/bash -c 'sleep 60; :' \"$1\""])
+            .args([copies.main.as_os_str(), NATIVE_ARG.as_ref()])
             .spawn()
             .unwrap();
+        let ends = format!("{RUN}run \"$main\" 2");
+        let leaves_its_engine = format!("{ends}; run \"$1/Contents/MacOS/engine\" 40");
         for (opener, reason) in [
             ("echo 'it is damaged' >&2; exit 1", "it is damaged"),
             ("exit 0", "did not start"),
-            (START, "ended before it showed a page"),
+            (&*ends, "ended before it showed a page"),
+            (&*leaves_its_engine, "ended before it showed a page"),
         ] {
-            let failed = told(&root, item, opener).unwrap();
+            let failed = told(&root, copies.item(), opener).unwrap();
             assert!(failed.contains(reason), "{failed}");
-            assert!(failed.contains(&*own.to_string_lossy()), "{failed}");
-            assert!(mark.exists());
+            assert!(failed.contains(&*copies.own.to_string_lossy()), "{failed}");
+            assert!(copies.mark.exists());
             within(10, || (asked(&root).len() == 2).then_some(()));
-            assert_eq!(asked(&root), [own.clone(), shared.clone()]);
+            assert_eq!(asked(&root), [copies.own.clone(), copies.shared.clone()]);
         }
         proxy.kill().unwrap();
         proxy.wait().unwrap();
     }
 
+    /// Both take longer than macOS may take to start it.
     #[test]
-    fn a_copy_that_becomes_usable_leaves_nothing_to_tell_and_opens_nothing_else() {
+    fn a_copy_that_runs_leaves_nothing_to_tell_and_opens_nothing_else() {
         let (_root, root) = root();
-        let mark = mark(&root);
-        // It takes longer than macOS may take to start it.
-        let script = format!("sleep 5; rm -f '{}'; sleep 1", mark.display());
-        let [own, shared] = copies(&root, &script);
-        let item = Item::App {
-            app: &own,
-            otherwise: &shared,
-            mark: &mark,
-        };
-        assert_eq!(told(&root, item, START), None);
-        assert_eq!(asked(&root), [own]);
+        let copies = Copies::new(&root);
+        let usable = format!(
+            "{RUN}(sleep 5; rm '{}') & run \"$main\" 6",
+            copies.mark.display()
+        );
+        // The wait for this one ends first.
+        let slow = format!("{RUN}run \"$main\" 60");
+        for (opener, waits) in [(usable, false), (slow, true)] {
+            assert_eq!(told(&root, copies.item(), &opener), None);
+            assert_eq!(asked(&root), std::slice::from_ref(&copies.own));
+            assert_eq!(copies.mark.exists(), waits);
+        }
     }
 }

@@ -368,6 +368,9 @@ struct Owner {
     engine_failed: bool,
     /// A window has painted, whatever it showed.
     painted: bool,
+    /// That the user's own copy did not start is told once per start, and then
+    /// only to a user who asks.
+    copy_told: bool,
 }
 
 impl Owner {
@@ -698,6 +701,7 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         card: false,
         engine_failed: false,
         painted: false,
+        copy_told: false,
     };
     if let Some(kind) = initial {
         owner.set_toast(kind);
@@ -994,6 +998,11 @@ fn ready_texts(way: &Way) -> Ready {
             description: "updates.newerCopyDescription",
             action: "updates.openNewerCopyAction",
         },
+        Way::CopyDidNotStart { .. } => Ready {
+            title: "updates.copyNotStartedTitle",
+            description: "updates.copyNotStartedDescription",
+            action: "updates.openAgainAction",
+        },
         Way::Administrator => Ready {
             title: "updates.readyTitle",
             description: "updates.administratorReadyDescription",
@@ -1013,20 +1022,33 @@ fn other_ready<'a>(owner: &Owner, state: &'a StateSummary) -> Option<(Ready, &'a
         return None;
     };
     let way = owner.way();
-    matches!(way, Way::NewerCopy | Way::Administrator).then(|| (ready_texts(way), &**version))
+    matches!(
+        way,
+        Way::NewerCopy | Way::CopyDidNotStart { .. } | Way::Administrator
+    )
+    .then(|| (ready_texts(way), &**version))
 }
 
-fn ready(cx: &App) -> Ready {
-    ready_texts(cx.try_global::<Owner>().map_or(&Way::Itself, Owner::way))
+/// What [`Ready::description`] says about `version`.
+fn ready_text(way: &Way, version: &str, strings: &Strings) -> String {
+    let text = offer_text(ready_texts(way).description, version, strings);
+    match way {
+        Way::CopyDidNotStart { folder } => text.replace("{folder}", &folder.to_string_lossy()),
+        _ => text,
+    }
+}
+
+fn way(cx: &App) -> &Way {
+    cx.try_global::<Owner>().map_or(&Way::Itself, Owner::way)
 }
 
 pub(crate) fn ready_title(cx: &App) -> &'static str {
-    ready(cx).title
+    ready_texts(way(cx)).title
 }
 
 pub(crate) fn ready_description(version: &str, cx: &App) -> String {
     let strings = &cx.global::<Settings>().active.strings;
-    offer_text(ready(cx).description, version, strings)
+    ready_text(way(cx), version, strings)
 }
 
 /// What an offer says that this installation cannot take by itself.
@@ -1095,6 +1117,7 @@ fn second_way(owner: &Owner) -> Option<Command> {
         } else {
             Command::DownloadForAdministrator
         }),
+        Way::CopyDidNotStart { .. } => Some(Command::DownloadPage),
         _ => None,
     }
 }
@@ -1125,10 +1148,19 @@ pub(crate) fn panel_status(cx: &App) -> Option<PanelStatus> {
     if let Some(text) = blocked_offer(owner, &summary, strings) {
         status.text = text;
     }
-    if let Some((ready, version)) = other_ready(owner, &summary) {
-        status.text = offer_text(ready.description, version, strings);
+    if let Some((_, version)) = other_ready(owner, &summary) {
+        status.text = ready_text(owner.way(), version, strings);
     }
     Some(status)
+}
+
+fn second_item(other: Command, owner: &Owner, strings: &Strings) -> DialogActionItem {
+    DialogActionItem {
+        action: DialogAction::Command(other),
+        role: DialogButtonRole::Secondary,
+        label: strings.text(other.default_label()).to_owned(),
+        disabled: owner.changing,
+    }
 }
 
 pub(crate) fn dialog_presentation(cx: &App) -> DialogPresentation {
@@ -1167,15 +1199,9 @@ pub(crate) fn dialog_presentation(cx: &App) -> DialogPresentation {
         }
         if let Some(other) = second_way(owner) {
             let last = dialog.actions.len().saturating_sub(1);
-            dialog.actions.insert(
-                last,
-                DialogActionItem {
-                    action: DialogAction::Command(other),
-                    role: DialogButtonRole::Secondary,
-                    label: strings.text(other.default_label()).to_owned(),
-                    disabled: owner.changing,
-                },
-            );
+            dialog
+                .actions
+                .insert(last, second_item(other, owner, strings));
         }
         if let Some(blocked) = owner.obstacle() {
             dialog.detail = Some(crate::app_log::redact(blocked.detail.trim()));
@@ -1184,11 +1210,17 @@ pub(crate) fn dialog_presentation(cx: &App) -> DialogPresentation {
     }
     if let Some((ready, version)) = other_ready(owner, &summary) {
         dialog.title = strings.text(ready.title).to_owned();
-        dialog.description = offer_text(ready.description, version, strings);
+        dialog.description = ready_text(owner.way(), version, strings);
         for item in &mut dialog.actions {
             if item.action == DialogAction::Command(Command::Install) {
                 item.label = strings.text(ready.action).to_owned();
             }
+        }
+        if let Some(other) = second_way(owner) {
+            let last = dialog.actions.len().saturating_sub(1);
+            dialog
+                .actions
+                .insert(last, second_item(other, owner, strings));
         }
     }
     dialog
@@ -2705,6 +2737,9 @@ fn run(job: Job, cx: &mut App) {
             let skipped = offer_tag
                 .as_ref()
                 .is_some_and(|tag| cx.global::<Settings>().skipped(tag));
+            let told = event == Event::Ready
+                && matches!(way(cx), Way::CopyDidNotStart { .. })
+                && std::mem::replace(&mut cx.global_mut::<Owner>().copy_told, true);
             if event == Event::Stale {
                 // A cancelled download's worker may have just released the
                 // staging lock; refresh the waiting status without applying
@@ -2716,7 +2751,7 @@ fn run(job: Job, cx: &mut App) {
                 let step = match &event {
                     Event::Available if !(origin == Origin::Auto && skipped) => "offered",
                     Event::Ready
-                        if cx.global::<Owner>().way() == &Way::NewerCopy =>
+                        if matches!(way(cx), Way::NewerCopy | Way::CopyDidNotStart { .. }) =>
                     {
                         "found in the user's own copy"
                     }
@@ -2770,7 +2805,7 @@ fn run(job: Job, cx: &mut App) {
                 origin,
                 download,
                 installing,
-                skipped,
+                skipped || told,
                 offered_version.as_deref(),
                 local_time_now(),
             );
@@ -2806,6 +2841,7 @@ pub(crate) mod test_support {
             card: false,
             engine_failed: false,
             painted: false,
+            copy_told: false,
         });
     }
 
@@ -3255,6 +3291,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_copy_that_did_not_start_can_be_opened_again_or_replaced_by_hand(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(
+                StateSummary::Ready {
+                    version: "0.1.631".into(),
+                },
+                cx,
+            );
+            let folder = PathBuf::from("/Users/example/Applications");
+            test_support::set_way(Way::CopyDidNotStart { folder }, cx);
+            assert_eq!(ready_title(cx), "updates.copyNotStartedTitle");
+            let dialog = dialog_presentation(cx);
+            for part in ["0.1.631", "/Users/example/Applications"] {
+                assert!(dialog.description.contains(part), "{}", dialog.description);
+            }
+            assert_eq!(ready_description("0.1.631", cx), dialog.description);
+            assert_eq!(panel_status(cx).unwrap().text, dialog.description);
+            assert_eq!(second_offer(cx), Some(Command::DownloadPage));
+            for command in [Command::Install, Command::DownloadPage] {
+                let action = DialogAction::Command(command);
+                let mut found = dialog.actions.iter().filter(|item| item.action == action);
+                let item = found.next().unwrap();
+                assert!(!item.disabled && command.enabled(cx));
+                assert_eq!(found.next(), None);
+                let strings = &cx.global::<Settings>().active.strings;
+                assert_eq!(item.label, strings.text(command.label(cx)));
+            }
+        });
+    }
+
+    #[gpui::test]
     fn an_offer_to_install_by_hand_never_starts_a_download(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
@@ -3521,6 +3591,9 @@ mod tests {
                 "updates.newerCopyTitle",
                 "updates.newerCopyDescription",
                 "updates.openNewerCopyAction",
+                "updates.copyNotStartedTitle",
+                "updates.copyNotStartedDescription",
+                "updates.openAgainAction",
                 "updates.installMisplaced",
                 "updates.installUpdateFolder",
                 "updates.installStillRunning",

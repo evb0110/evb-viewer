@@ -2477,6 +2477,10 @@ export default {
         newerCopyDescription:
             'La version {version} se trouve dans le dossier Applications de votre dossier personnel. Vos documents ouverts et vos modifications non enregistrées suivent.',
         openNewerCopyAction: 'L’ouvrir',
+        copyNotStartedTitle: 'La version plus récente n’a pas démarré',
+        copyNotStartedDescription:
+            'Votre version plus récente {version} a été ouverte, mais n’a pas pu afficher de page. Votre version actuelle continue de fonctionner : rouvrez la plus récente, ou téléchargez une version et installez-la vous-même. La plus récente se trouve dans ce dossier : {folder}',
+        openAgainAction: 'La rouvrir',
         installNeedsAdministratorWindows:
             'Seul un administrateur peut modifier cette application, mais votre version actuelle continue de fonctionner : demandez à un administrateur d’installer la mise à jour, ou téléchargez la nouvelle version et installez-la uniquement pour vous.',
         installMisplaced:

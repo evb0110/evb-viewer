@@ -2458,8 +2458,7 @@ export default {
             'Só um administrador pode alterar a aplicação nesta pasta, mas a sua versão atual continua a funcionar: peça a um administrador para instalar a atualização, ou transfira a nova versão e coloque-a na pasta Aplicações dentro da sua pasta pessoal, onde se pode atualizar sozinha.',
         installForMeDescription:
             'Só um administrador pode alterar a aplicação nesta pasta, mas a sua versão atual continua a funcionar. Pode instalar a atualização apenas para si, sem palavra-passe: fica na pasta Aplicações dentro da sua pasta pessoal e atualiza-se aí sozinha. O ícone na Dock e a aplicação predefinida para ficheiros PDF podem continuar a abrir a cópia antiga.',
-        installForEveryoneDescription:
-            'Com o nome e a palavra-passe de um administrador, pode antes substituir a aplicação para todos.',
+        installForEveryoneDescription: 'Com o nome e a palavra-passe de um administrador, pode antes substituir a aplicação para todos.',
         installInFolderDescription:
             'Para atualizar a aplicação para todos, um administrador tem de colocar a nova versão nesta pasta: {folder}',
         imageNotOpened:
@@ -2473,6 +2472,10 @@ export default {
         newerCopyDescription:
             'A versão {version} está na pasta Aplicações dentro da sua pasta pessoal. Os documentos abertos e as alterações por guardar passam para ela.',
         openNewerCopyAction: 'Abri-la',
+        copyNotStartedTitle: 'A versão mais recente não arrancou',
+        copyNotStartedDescription:
+            'A sua versão mais recente {version} foi aberta, mas não chegou a mostrar uma página. A sua versão atual continua a funcionar: abra novamente a mais recente, ou transfira uma versão e instale-a manualmente. A mais recente está nesta pasta: {folder}',
+        openAgainAction: 'Abri-la novamente',
         installNeedsAdministratorWindows:
             'Só um administrador pode alterar esta aplicação, mas a sua versão atual continua a funcionar: peça a um administrador para instalar a atualização, ou transfira a nova versão e instale-a apenas para si.',
         installMisplaced:

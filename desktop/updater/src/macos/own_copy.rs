@@ -13,7 +13,7 @@ use super::journal::{Journal, SWAP_APP};
 use super::opening::{self, Item};
 use super::signature::MacVerifier;
 use super::successor::{Folder, exists, move_new};
-use super::swap::{exchange, write_durable};
+use super::swap::write_durable;
 use super::{Error, Reason, SCRATCH_DIR, bundle};
 use crate::successor::Native;
 use crate::{PublisherPolicy, ReleaseTag, Target};
@@ -36,14 +36,11 @@ fn own_copy_in(home: &Path, bundle: &Path) -> Option<PathBuf> {
     (copy.is_absolute() && copy != bundle).then_some(copy)
 }
 
-/// The user's own copy, if it is newer than this build and did not fail to start.
-/// An error means that it is newer but does not pass the check that an update has
-/// to pass.
+/// The user's own copy, if it is newer than this build. An error means that it
+/// is newer but does not pass the check that an update has to pass.
 pub fn newer_copy(bundle: &Path) -> Result<Option<Native>, Error> {
     let (Some(copy), Some(running), Some(target)) = (
-        own_copy(bundle).filter(|copy| {
-            exists(copy) && !staging_dir(copy).is_ok_and(|staging| start_is_awaited(copy, &staging))
-        }),
+        own_copy(bundle).filter(|copy| exists(copy)),
         ReleaseTag::this_build(),
         Target::this_build(),
     ) else {
@@ -116,12 +113,9 @@ fn settled(staging: &Path) -> Result<bool, Error> {
 
 /// Copies the running app `bundle` to `target`, on whose volume `staging` is.
 /// Whatever is there already stays, and the update replaces it like any other
-/// installation. Only a copy that did not start gives way to the running app for
-/// good, as after any failed update, and can then be updated again. The update
-/// helper checks the copy before it does anything with it.
+/// installation. The update helper checks the copy before it does anything with it.
 pub fn place_copy(bundle: &Path, target: &Path, staging: &Path) -> Result<Option<Placed>, Error> {
-    let failed_before = start_is_awaited(target, staging);
-    if exists(target) && !failed_before {
+    if exists(target) {
         return Ok(None);
     }
     let failed = |error| Error::io("preparing the app folder of the user", error);
@@ -137,14 +131,6 @@ pub fn place_copy(bundle: &Path, target: &Path, staging: &Path) -> Result<Option
         _ => {}
     }
     bundle::copy(bundle, &copy)?;
-    if failed_before {
-        if !bundle_idle(target) {
-            return Err(Error::new(Reason::Busy, "the app of the user still runs"));
-        }
-        exchange(&copy, target)?;
-        let _ = fs::remove_dir_all(&copy);
-        return Ok(None);
-    }
     // The move keeps it.
     let folder = Folder::at(&copy).map_err(failed)?;
     move_new(&copy, target)?;
@@ -163,9 +149,12 @@ pub fn open_copy(copy: &Path, bundle: &Path) -> io::Result<()> {
     let staging = staging_dir(copy)?;
     fs::create_dir_all(&staging)?;
     expect_start(copy, &staging)?;
+    let main = bundle::info(copy).map_err(|error| io::Error::other(error.to_string()))?;
+    let main = copy.join("Contents/MacOS").join(main.executable);
     let mark = staging.join(NOT_STARTED);
     let item = Item::App {
         app: copy,
+        main: &main,
         otherwise: bundle,
         mark: &mark,
     };
@@ -180,7 +169,8 @@ fn expect_start(copy: &Path, staging: &Path) -> io::Result<()> {
 }
 
 /// Whether exactly this copy was opened by the app for all users and has not
-/// been usable since. The copy itself then has to say that it is.
+/// been usable since. The copy itself then has to say that it is. It can still be
+/// a good one: the computer can have been switched off before the start.
 pub fn start_is_awaited(copy: &Path, staging: &Path) -> bool {
     fs::read(staging.join(NOT_STARTED))
         .ok()
@@ -275,8 +265,10 @@ mod tests {
         assert_eq!(mark, "theirs");
     }
 
+    /// The computer was switched off before the start, or the start failed. Nothing
+    /// here can tell which, so the running app never takes its place.
     #[test]
-    fn a_copy_that_did_not_start_gives_way_to_the_running_app() {
+    fn a_copy_without_a_confirmed_start_stays_whatever_is_there() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path().canonicalize().unwrap();
         let (shared, staging) = (root.join("Shared/Viewer.app"), root.join("staging"));
@@ -288,18 +280,15 @@ mod tests {
         assert!(!start_is_awaited(&target, &staging));
         expect_start(&target, &staging).unwrap();
         assert!(start_is_awaited(&target, &staging));
-
-        // Even if the update does not go on, the user keeps an app that works.
         drop(place_copy(&shared, &target, &staging).unwrap());
-        assert_eq!(mark(), "running");
-        assert!(!start_is_awaited(&target, &staging));
+        assert_eq!(mark(), "newer");
 
-        // One that the user has put there since is not that copy.
-        expect_start(&target, &staging).unwrap();
+        // One that the user has put there since was never opened.
         fs::remove_dir_all(&target).unwrap();
         app(&target, "test.viewer", "theirs");
         assert!(!start_is_awaited(&target, &staging));
         drop(place_copy(&shared, &target, &staging).unwrap());
+        report_copy_started(&target, &staging).unwrap();
         assert_eq!(mark(), "theirs");
     }
 

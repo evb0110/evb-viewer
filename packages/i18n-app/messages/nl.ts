@@ -2465,6 +2465,10 @@ export default {
         newerCopyDescription:
             'Versie {version} staat in de map Apps in uw thuismap. Uw geopende documenten en niet-opgeslagen wijzigingen gaan mee.',
         openNewerCopyAction: 'Openen',
+        copyNotStartedTitle: 'De nieuwere versie is niet gestart',
+        copyNotStartedDescription:
+            'Uw nieuwere versie {version} is geopend, maar kwam niet zover dat ze een pagina toonde. Uw huidige versie blijft werken: open de nieuwere opnieuw, of download een versie en installeer die zelf. De nieuwere staat in deze map: {folder}',
+        openAgainAction: 'Opnieuw openen',
         installNeedsAdministratorWindows:
             'Alleen een beheerder kan deze app wijzigen, maar uw huidige versie blijft werken: vraag een beheerder de update te installeren, of download de nieuwe versie en installeer deze alleen voor uzelf.',
         installMisplaced:

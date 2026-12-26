@@ -298,6 +298,11 @@ trait Installer: Send + Sync {
     fn newer_copy(&self) -> Option<Native> {
         None
     }
+    /// Whether that copy was opened before and has not been usable since. It is
+    /// not opened unasked then, and it can still be a good one.
+    fn did_not_start(&self, _copy: &Path) -> bool {
+        false
+    }
     fn running(&self) -> bool;
     /// Whether this app may not start yet, however long that takes.
     fn still_installing(&self) -> bool {
@@ -431,6 +436,9 @@ pub enum Way {
     Administrator,
     /// The own copy is the newer version, so it only has to be opened.
     NewerCopy,
+    /// The same, but the last start of the copy in this folder was not confirmed.
+    /// The user can open it again or install a version by hand.
+    CopyDidNotStart { folder: PathBuf },
 }
 
 /// What an administrator can do for the app for everyone.
@@ -516,7 +524,7 @@ enum Done {
     /// With what is in the way, and how this offer gets to the user.
     Checked(Box<Selection>, Option<Blocked>, Way),
     /// This user has a newer copy already.
-    NewerCopy(ReleaseTag),
+    NewerCopy(ReleaseTag, Way),
     /// See [`Event::CopyKept`].
     CopyKept(PathBuf),
     Retry(Box<Candidate>, Refusal),
@@ -668,7 +676,9 @@ impl Updates {
                 updater: Arc::new(engine.updater.for_disk_image()),
                 ..engine
             },
-            Way::Itself | Way::Offered { .. } | Way::NewerCopy => engine,
+            Way::Itself | Way::Offered { .. } | Way::NewerCopy | Way::CopyDidNotStart { .. } => {
+                engine
+            }
         })
     }
 
@@ -970,11 +980,29 @@ impl Updates {
                     };
                     settled(previous)?;
                 }
-                if let Some(tag) = engine.installer.newer_copy().and_then(|copy| copy.version)
+                let copy = engine.installer.newer_copy();
+                let copy = copy.and_then(|copy| Some((copy.version?, copy.app)));
+                let stopped =
+                    (copy.as_ref()).is_some_and(|(_, app)| engine.installer.did_not_start(app));
+                if let Some((tag, _)) = &copy
+                    && !stopped
                     && !passed_over.iter().any(|version| version == tag.version())
                 {
-                    return Ok(Done::NewerCopy(tag));
+                    return Ok(Done::NewerCopy(tag.clone(), Way::NewerCopy));
                 }
+                // Only a newer release goes before a copy that did not start.
+                let stopped = copy.filter(|_| stopped).and_then(|(tag, app)| {
+                    let folder = app.parent()?.to_owned();
+                    Some((tag, Way::CopyDidNotStart { folder }))
+                });
+                let instead = |selection: Result<&Selection, &Refusal>| {
+                    let (tag, way) = stopped.as_ref()?;
+                    match selection {
+                        Ok(Selection::Available(newest)) if newest.tag > *tag => None,
+                        Err(refusal) if Problem::from(refusal) != Problem::Network => None,
+                        _ => Some(Done::NewerCopy(tag.clone(), way.clone())),
+                    }
+                };
                 let selection = engine.ask();
                 let moves =
                     (selection.as_ref().ok()).and_then(|newest| move_from(newest, &passed_over));
@@ -983,6 +1011,11 @@ impl Updates {
                     && let Some(unsettled) = unsettled
                 {
                     return unsettled;
+                }
+                if moves.is_none()
+                    && let Some(copy) = instead(selection.as_ref())
+                {
+                    return Ok(copy);
                 }
                 let selection = match selection {
                     Ok(selection) => selection,
@@ -1016,7 +1049,7 @@ impl Updates {
                         Err(error) => log::info!("no answer about EVB Viewer: {error}"),
                     }
                 }
-                Ok(engine.checked(selection))
+                Ok(instead(Ok(&selection)).unwrap_or_else(|| engine.checked(selection)))
             }),
         })
     }
@@ -1208,8 +1241,8 @@ impl Updates {
                 self.state = State::Idle;
                 Ok(Event::CopyKept(copy))
             }
-            Done::NewerCopy(tag) => {
-                self.way = Way::NewerCopy;
+            Done::NewerCopy(tag, way) => {
+                self.way = way;
                 self.state = State::Ready(tag);
                 Ok(Event::Ready)
             }

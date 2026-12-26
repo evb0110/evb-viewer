@@ -218,6 +218,7 @@ struct Probe {
     /// The installer of the copy that this user has alone.
     for_me: Mutex<Option<Arc<Probe>>>,
     newer_copy: Mutex<Option<&'static str>>,
+    copy_did_not_start: AtomicBool,
     /// Where an administrator installs the image by hand.
     by_hand: Mutex<Option<Arc<Computer>>>,
     /// Where they do it without the image, which would put it elsewhere.
@@ -243,6 +244,7 @@ impl Probe {
             obstacle: Mutex::default(),
             for_me: Mutex::default(),
             newer_copy: Mutex::default(),
+            copy_did_not_start: AtomicBool::new(false),
             by_hand: Mutex::default(),
             folder: Mutex::default(),
         })
@@ -320,6 +322,9 @@ impl Installer for Probe {
             app: self.root.path().join("own copy"),
             version: Some(release(version)),
         })
+    }
+    fn did_not_start(&self, _: &Path) -> bool {
+        self.copy_did_not_start.load(Ordering::SeqCst)
     }
     fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
         self.newer_copy()
@@ -775,6 +780,41 @@ fn a_newer_copy_of_this_user_is_opened_without_a_download() {
     *probe.newer_copy.lock().unwrap() = None;
     ready(&mut app);
     assert_eq!(app.way(), &Way::Itself);
+}
+
+/// As after a power cut before the start, when the copy is a good one.
+#[test]
+fn a_copy_that_did_not_start_opens_again_when_asked_and_only_a_newer_release_replaces_it() {
+    let (probe, server) = (Probe::new(), feed());
+    *probe.newer_copy.lock().unwrap() = Some(VERSION);
+    probe.copy_did_not_start.store(true, Ordering::SeqCst);
+    let folder = probe.root.path().to_owned();
+    let way = Way::CopyDidNotStart { folder };
+    let mut app = probe.start(&server, "0.1.630");
+    // The feed has that same version, or does not answer.
+    for answers in [true, false] {
+        if !answers {
+            server.set(LATEST, Response::status(502));
+        }
+        let check = app.check().unwrap();
+        assert_eq!(app.finish(check.run()), Event::Ready);
+        assert_eq!(app.way(), &way);
+        assert_eq!(app.state(), &State::Ready(release(VERSION)));
+        assert!(app.release_page().is_some());
+        app.dismiss_offer();
+    }
+    publish(&server, NEWER);
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Available);
+    assert!(matches!(app.state(), State::Available(offer, _) if offer.tag == release(NEWER)));
+
+    publish(&server, VERSION);
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Ready);
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert_eq!(app.finish(job.run()), Event::Exit);
+    assert_eq!(probe.releases.load(Ordering::SeqCst), 1);
 }
 
 /// The user has no rights, and an administrator is at hand.

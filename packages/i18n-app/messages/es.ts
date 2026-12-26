@@ -2454,6 +2454,10 @@ export default {
         newerCopyDescription:
             'La versión {version} está en la carpeta Aplicaciones dentro de tu carpeta de usuario. Tus documentos abiertos y los cambios sin guardar pasan a ella.',
         openNewerCopyAction: 'Abrirla',
+        copyNotStartedTitle: 'La versión más reciente no se inició',
+        copyNotStartedDescription:
+            'Tu versión más reciente {version} se abrió, pero no llegó a mostrar ninguna página. Tu versión actual sigue funcionando: vuelve a abrir la más reciente, o descarga una versión e instálala por tu cuenta. La más reciente está en esta carpeta: {folder}',
+        openAgainAction: 'Abrirla de nuevo',
         installNeedsAdministratorWindows:
             'Solo un administrador puede cambiar esta aplicación, pero tu versión actual sigue funcionando: pide a un administrador que instale la actualización, o descarga la nueva versión e instálala solo para ti.',
         installMisplaced:
