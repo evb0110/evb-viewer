@@ -31,6 +31,14 @@ const CANCEL_DRAIN: Duration = Duration::from_millis(150);
 /// The grace while nobody waits for another page. Then a restart gains
 /// nothing, and it costs the prepared page the next zoom step asks for.
 const IDLE_CANCEL_DRAIN: Duration = Duration::from_secs(2);
+/// The pauses before another try when the system refuses a view process, as when memory is full,
+/// and before a tile whose process ended is asked again. After the last one the request fails,
+/// and only a new request tries again.
+const START_PAUSES: [Duration; 3] = [
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+];
 
 /// Pinned DjVu identity carried across a cancel-triggered process restart so
 /// indirect DjVu siblings are verified and the view's epoch stays unbroken.
@@ -50,6 +58,9 @@ pub(crate) struct Readers {
     entries: Arc<Mutex<Vec<Weak<Reader>>>>,
     #[cfg(test)]
     open_gates: Arc<Mutex<VecDeque<OpenGate>>>,
+    /// What the next open of a just written file gets instead of an engine.
+    #[cfg(test)]
+    written: Arc<Mutex<Option<Arc<Reader>>>>,
 }
 
 pub(super) struct Reader {
@@ -121,6 +132,14 @@ impl Readers {
         self.inert(path, vec![page], Some(catalog), None)
     }
 
+    /// `inert_pdf`, whose reader the next open of a just written file gets.
+    #[cfg(test)]
+    pub(crate) fn inert_written(&self, path: std::path::PathBuf, page: PageBox) -> super::Opened {
+        let opened = self.inert_pdf(path, page);
+        *self.written.lock().unwrap() = Some(opened.reader.clone());
+        opened
+    }
+
     /// How many hold the reader of `path`, whichever revision it reads.
     #[cfg(test)]
     pub(crate) fn holders(&self, path: &std::path::Path) -> usize {
@@ -157,26 +176,35 @@ impl Readers {
         catalog: Option<crate::engine::PdfCatalog>,
         wake: Option<mpsc::SyncSender<()>>,
     ) -> super::Opened {
-        let grant = Grant::acquire(path.clone()).unwrap();
-        let revision = crate::engine::file_revision(&path).unwrap();
-        let mut reader = Reader::inert(grant, pages);
+        let grant = Grant::acquire(path).unwrap();
+        let revision = crate::engine::file_revision(&grant.path).unwrap();
+        let mut reader = Reader::inert(grant.clone(), pages);
         let inner = Arc::get_mut(&mut reader).unwrap();
         inner.revision = revision;
         inner.catalog = catalog;
+        inner.queue.lock().unwrap().closed = false;
         if let Some(wake) = wake {
             inner.wake = wake;
         }
         // The registry skips retired readers (pid zero).
         reader.pid.store(INERT_PID, Ordering::Release);
         self.entries.lock().unwrap().push(Arc::downgrade(&reader));
-        super::Opened::open(path, None, self.clone(), None).unwrap()
+        super::Opened::from_grant(grant, None, self.clone(), None).unwrap()
     }
 
     pub(super) fn find(&self, grant: &Grant, revision: &str) -> Option<Arc<Reader>> {
+        #[cfg(test)]
+        if grant.written().is_some()
+            && let Some(reader) = self.written.lock().unwrap().take()
+        {
+            return Some(reader);
+        }
         let mut readers = self.entries.lock().unwrap();
         readers.retain(|reader| reader.strong_count() != 0);
+        // The last one opened read what the name holds now.
         readers
             .iter()
+            .rev()
             .filter_map(Weak::upgrade)
             .find(|reader| reader.matches(grant, revision))
     }
@@ -196,6 +224,7 @@ impl Readers {
         let mut readers = self.entries.lock().unwrap();
         if let Some(reader) = readers
             .iter()
+            .rev()
             .filter_map(Weak::upgrade)
             .find(|reader| reader.matches(&grant, &revision))
         {
@@ -313,8 +342,10 @@ impl Reader {
     }
 
     fn matches(&self, grant: &Grant, revision: &str) -> bool {
-        self.revision == revision && self.grant.same_document(grant)
-            && self.djvu.is_some() == crate::djvu::is_djvu(&grant.path)
+        grant.written().is_none()
+            && self.revision == revision
+            && self.grant.same_document(grant)
+            && self.djvu.is_some() == grant.is_djvu()
             // An indirect index grants siblings relative to its own directory.
             && (self.djvu.is_none() || self.grant.path == grant.path)
             && self.pid.load(Ordering::Acquire) != 0
@@ -331,6 +362,19 @@ impl Reader {
         )
     }
 
+    /// A PDF reader whose process could not start. Its requests go to `wake` and stay unanswered.
+    #[cfg(test)]
+    pub(super) fn stopped(
+        grant: Grant,
+        pages: Vec<PageBox>,
+        wake: mpsc::SyncSender<()>,
+    ) -> Arc<Self> {
+        let mut reader = Self::inert(grant, pages);
+        Arc::get_mut(&mut reader).unwrap().wake = wake;
+        reader.queue.lock().unwrap().closed = false;
+        reader
+    }
+
     /// Inert reader without an engine process for headless viewport tests.
     #[cfg(test)]
     pub(super) fn inert(grant: Grant, pages: Vec<PageBox>) -> Arc<Self> {
@@ -342,7 +386,11 @@ impl Reader {
             viewport_pages: Arc::from([]),
             catalog: None,
             djvu: None,
-            queue: Arc::new(Mutex::new(Queue::default())),
+            // No worker answers here.
+            queue: Arc::new(Mutex::new(Queue {
+                closed: true,
+                ..Queue::default()
+            })),
             wake,
             pid: Arc::new(AtomicU32::new(0)),
             restart_requested: Arc::new(AtomicBool::new(false)),
@@ -412,9 +460,22 @@ impl Demand {
 struct Batch {
     demand: Arc<Demand>,
     views: Vec<Interest>,
+    /// How many processes ended while they worked on this.
+    failures: usize,
+    /// No process gets it before this time. Other work goes on.
+    rests_until: Option<Instant>,
 }
 
 impl Batch {
+    fn new(demand: Demand, view: Interest) -> Self {
+        Self {
+            demand: Arc::new(demand),
+            views: vec![view],
+            failures: 0,
+            rests_until: None,
+        }
+    }
+
     fn wanted(&self) -> bool {
         self.views.iter().any(|view| view.wanted)
     }
@@ -424,7 +485,7 @@ impl Batch {
 struct Queue {
     active: VecDeque<Batch>,
     pending: VecDeque<Batch>,
-    /// The reader is gone, and with it everybody who could want a reply.
+    /// The reader or its worker is gone, so nobody waits for a reply or none will come.
     closed: bool,
 }
 
@@ -455,10 +516,7 @@ impl Queue {
         {
             batch.views.push(view);
         } else {
-            self.pending.push_back(Batch {
-                demand: Arc::new(demand),
-                views: vec![view],
-            });
+            self.pending.push_back(Batch::new(demand, view));
         }
         self.yield_prepared();
     }
@@ -479,10 +537,7 @@ impl Queue {
         if !self.active.is_empty() || !self.pending.is_empty() {
             return false;
         }
-        self.pending.push_back(Batch {
-            demand: Arc::new(demand),
-            views: vec![view],
-        });
+        self.pending.push_back(Batch::new(demand, view));
         true
     }
 
@@ -507,8 +562,36 @@ impl Queue {
             .retain(|batch| batch.wanted() || !matches!(batch.demand.work, Work::Prepare(..)));
     }
 
+    /// The first request that does not rest.
+    fn ready(&self) -> Option<usize> {
+        let now = Instant::now();
+        self.pending
+            .iter()
+            .position(|batch| batch.rests_until.is_none_or(|until| until <= now))
+    }
+
+    /// `batch` lost its process to `error`. A tile rests and is asked again a few times. Then its
+    /// page is refused, so that it cannot end one process after another.
+    fn lost_process(&mut self, mut batch: Batch, error: &Error) {
+        let again = matches!(batch.demand.work, Work::Pdf(..)) && !batch.demand.optional_base;
+        if again
+            && batch.wanted()
+            && let Some(pause) = START_PAUSES.get(batch.failures)
+        {
+            batch.failures += 1;
+            batch.rests_until = Some(Instant::now() + *pause);
+            self.pending.push_back(batch);
+            return;
+        }
+        let reply = Reply::Failed {
+            generation: None,
+            error: Error::new("process-lost", error),
+        };
+        deliver(batch.views, Ok(reply), None);
+    }
+
     fn next(&mut self) -> Option<Arc<Demand>> {
-        let batch = self.pending.pop_front()?;
+        let batch = self.pending.remove(self.ready()?)?;
         let demand = batch.demand.clone();
         self.active.push_back(batch);
         Some(demand)
@@ -594,6 +677,11 @@ impl Client {
         self.reader.pid.load(Ordering::Acquire)
     }
 
+    /// Whether a request can still be answered. A PDF without a process can: it starts one.
+    pub fn answers(&self) -> bool {
+        !self.reader.queue.lock().unwrap().closed
+    }
+
     pub fn plan(&self, plan: &[TileKey]) {
         self.reader
             .queue
@@ -620,7 +708,7 @@ impl Client {
         }
         self.reader.asked.store(true, Ordering::Release);
         let mut queue = self.reader.queue.lock().unwrap();
-        if self.process_id() == 0 {
+        if queue.closed {
             return Err(Error::new("ended", "The document reader stopped"));
         }
         let demand = Demand {
@@ -783,6 +871,65 @@ fn closed() -> Error {
     Error::new("closed", "Nobody reads this document any more")
 }
 
+/// Starts a process for a PDF that is still the file opened, with a few short pauses while the
+/// system refuses one.
+fn start_again(
+    session: &mut Session,
+    grant: &Grant,
+    queue: &Mutex<Queue>,
+    restart_requested: &AtomicBool,
+) -> Result<(), Error> {
+    let mut pauses = START_PAUSES.iter();
+    loop {
+        grant.recheck()?;
+        // This start is also the one asked for meanwhile.
+        restart_requested.store(false, Ordering::Release);
+        let Err(error) = session.restart() else {
+            return Ok(());
+        };
+        crate::app_log::error(&format!("The view process could not start: {error}"));
+        let Some(pause) = pauses.next() else {
+            return Err(error);
+        };
+        let until = Instant::now() + *pause;
+        while Instant::now() < until {
+            if queue.lock().unwrap().closed {
+                return Err(closed());
+            }
+            thread::sleep(POLL_STEP);
+        }
+    }
+}
+
+/// No process may go on: ends the old one, which a changed file or a timeout can leave alive, and
+/// answers every request with `error`. `ended` says that the worker ends too.
+fn stop(session: &mut Session, queue: &Mutex<Queue>, pid: &AtomicU32, error: &Error, ended: bool) {
+    session.end();
+    let mut guard = queue.lock().unwrap();
+    pid.store(0, Ordering::Release);
+    guard.closed |= ended;
+    let q = &mut *guard;
+    for batch in q.active.drain(..).chain(q.pending.drain(..)) {
+        deliver(batch.views, Err(error.clone()), None);
+    }
+}
+
+/// Waits for a request, or until one has rested. False once the reader is gone.
+fn wait(wake: &mpsc::Receiver<()>, queue: &Mutex<Queue>) -> bool {
+    let rested = {
+        let guard = queue.lock().unwrap();
+        guard.pending.iter().filter_map(|it| it.rests_until).min()
+    };
+    let Some(rested) = rested else {
+        return wake.recv().is_ok();
+    };
+    let left = rested.saturating_duration_since(Instant::now());
+    !matches!(
+        wake.recv_timeout(left),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    )
+}
+
 struct InFlight {
     serial: u64,
     demand: Arc<Demand>,
@@ -852,8 +999,37 @@ fn run(
     let max_in_flight = PIPELINE_DEPTH;
     let mut serial = 0u64;
     let mut in_flight: VecDeque<InFlight> = VecDeque::new();
-    while wake.recv().is_ok() {
+    // Whether the last start gave a process.
+    let mut running = true;
+    // Ends the process that failed with `error` and starts another where that is safe.
+    let replace = |session: &mut Session, error: &Error| match &djvu_restart {
+        _ if error.code == "closed" => Err(error.clone()),
+        None => start_again(session, grant, queue, restart_requested),
+        // Cancel an abandoned DjVu decode like a PDF one after
+        // re-verifying the index and every sibling witness (V-R17).
+        Some(djvu) if error.code == "cancelled" => {
+            restart_djvu(session, grant, djvu).map_err(|_| error.clone())
+        }
+        Some(_) => Err(error.clone()),
+    };
+    let ends = |error: &Error| djvu_restart.is_some() || error.code == "closed";
+    while wait(&wake, queue) {
         loop {
+            if !running {
+                let asked = restart_requested.swap(false, Ordering::AcqRel);
+                if !asked && queue.lock().unwrap().pending.is_empty() {
+                    break;
+                }
+                if let Err(error) = start_again(&mut session, grant, queue, restart_requested) {
+                    stop(&mut session, queue, pid, &error, ends(&error));
+                    if ends(&error) {
+                        return;
+                    }
+                    break;
+                }
+                running = true;
+                pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
+            }
             // Only a file that is still the one opened can be opened again.
             // Otherwise the running process and what it drew stay.
             if restart_requested.swap(false, Ordering::AcqRel)
@@ -864,32 +1040,31 @@ fn run(
                 .is_ok()
             {
                 let restarted = match &djvu_restart {
-                    None => session.restart(),
+                    None => start_again(&mut session, grant, queue, restart_requested),
                     Some(djvu) => restart_djvu(&mut session, grant, djvu),
                 };
                 in_flight.clear();
-                let mut guard = queue.lock().unwrap();
-                let q = &mut *guard;
                 if let Err(error) = restarted {
-                    drop(session);
-                    pid.store(0, Ordering::Release);
-                    for batch in q.active.drain(..).chain(q.pending.drain(..)) {
-                        deliver(batch.views, Err(error.clone()), None);
+                    stop(&mut session, queue, pid, &error, ends(&error));
+                    if ends(&error) {
+                        return;
                     }
-                    return;
+                    running = false;
+                    break;
                 }
                 pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
-                q.requeue_active();
+                queue.lock().unwrap().requeue_active();
             }
             // Fill the pipeline with eligible tile requests up to max_in_flight.
             let mut send_error: Option<Error> = None;
             while in_flight.len() < max_in_flight {
                 let next_demand = {
                     let mut guard = queue.lock().unwrap();
-                    let eligible = guard
-                        .pending
-                        .front()
-                        .is_some_and(|batch| can_pipeline(&batch.demand, &session));
+                    // A request that lost a process goes alone, so the next loss is its own.
+                    let eligible = guard.ready().is_some_and(|index| {
+                        let batch = &guard.pending[index];
+                        batch.failures == 0 && can_pipeline(&batch.demand, &session)
+                    });
                     if max_in_flight > 1 && eligible {
                         guard.next()
                     } else {
@@ -930,24 +1105,14 @@ fn run(
                 }
                 if let Err(error) = &result {
                     let error = error.clone();
-                    let restarted = match &djvu_restart {
-                        _ if error.code == "closed" => false,
-                        None => grant.recheck().and_then(|()| session.restart()).is_ok(),
-                        Some(djvu) if error.code == "cancelled" => {
-                            restart_djvu(&mut session, grant, djvu).is_ok()
-                        }
-                        Some(_) => false,
-                    };
-                    if !restarted {
-                        drop(session);
-                        pid.store(0, Ordering::Release);
+                    if let Err(error) = replace(&mut session, &error) {
                         in_flight.clear();
-                        let mut guard = queue.lock().unwrap();
-                        let q = &mut *guard;
-                        for batch in q.active.drain(..).chain(q.pending.drain(..)) {
-                            deliver(batch.views, Err(error.clone()), None);
+                        stop(&mut session, queue, pid, &error, ends(&error));
+                        if ends(&error) {
+                            return;
                         }
-                        return;
+                        running = false;
+                        break;
                     }
                     pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
                     let _ = in_flight.pop_front();
@@ -958,9 +1123,13 @@ fn run(
                         (front, rest)
                     };
                     in_flight.clear();
-                    deliver(front_batch.views, result, None);
                     // Re-queue still-wanted pipelined entries onto the fresh session.
                     let mut guard = queue.lock().unwrap();
+                    if error.code == "cancelled" {
+                        deliver(front_batch.views, result, None);
+                    } else {
+                        guard.lost_process(front_batch, &error);
+                    }
                     for batch in rest.into_iter().rev() {
                         if batch.wanted() {
                             guard.pending.push_front(batch);
@@ -986,30 +1155,25 @@ fn run(
             }
             let rejected = session.rejected_appearance().map(str::to_owned);
             if let Err(error) = &result {
-                let restarted = match &djvu_restart {
-                    _ if error.code == "closed" => false,
-                    None => grant.recheck().and_then(|()| session.restart()).is_ok(),
-                    // Cancel an abandoned DjVu decode like a PDF one after
-                    // re-verifying the index and every sibling witness (V-R17).
-                    Some(djvu) if error.code == "cancelled" => {
-                        restart_djvu(&mut session, grant, djvu).is_ok()
+                if let Err(error) = replace(&mut session, error) {
+                    stop(&mut session, queue, pid, &error, ends(&error));
+                    if ends(&error) {
+                        return;
                     }
-                    Some(_) => false,
-                };
-                if !restarted {
-                    drop(session);
-                    pid.store(0, Ordering::Release);
-                    let mut guard = queue.lock().unwrap();
-                    let q = &mut *guard;
-                    for batch in q.active.drain(..).chain(q.pending.drain(..)) {
-                        deliver(batch.views, Err(error.clone()), None);
-                    }
-                    return;
+                    running = false;
+                    break;
                 }
                 pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
             }
-            let batch = queue.lock().unwrap().active.pop_front().unwrap();
-            deliver(batch.views, result, rejected);
+            let mut guard = queue.lock().unwrap();
+            let batch = guard.active.pop_front().unwrap();
+            match &result {
+                // Without a refused preview, which its view leaves out next time.
+                Err(error) if error.code != "cancelled" && rejected.is_none() => {
+                    guard.lost_process(batch, error)
+                }
+                _ => deliver(batch.views, result, rejected),
+            }
         }
     }
     let _ = session.close();
@@ -1181,6 +1345,7 @@ mod tests {
         tiles::{Delivery, Tiles},
     };
     use serde_json::json;
+    use std::sync::atomic::AtomicUsize;
 
     fn key(document: u64) -> TileKey {
         TileKey {
@@ -1456,6 +1621,255 @@ mod tests {
         reader.restart();
         thread::sleep(Duration::from_millis(500));
         assert_eq!(reader.pid(), second);
+    }
+
+    /// Page 1 as `reader` draws it.
+    fn first_page(reader: &Arc<Reader>) -> Vec<u8> {
+        let (client, replies) = reader.subscribe();
+        let mut key = key(1);
+        (key.page, key.rect) = (1, [0, 0, 612, 792]);
+        let Work::Pdf(tile, _) = demand().work else {
+            unreachable!()
+        };
+        let tile = TileRequest {
+            generation: 1,
+            page: 1,
+            width: 612,
+            height: 792,
+            ..tile
+        };
+        client.render(key, tile, Vec::new()).unwrap();
+        let message = replies.recv_timeout(Duration::from_secs(30)).unwrap();
+        let Reply::Tile(tile) = message.reply.unwrap() else {
+            panic!("expected the page")
+        };
+        tile.pixels.to_vec()
+    }
+
+    /// One page, filled with `color`. Every colour of the same length gives a file of the same length.
+    fn colored(color: &str) -> Vec<u8> {
+        let fill = format!("{color} rg 0 0 612 792 re f");
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".to_owned(),
+            format!("<< /Length {} >>\nstream\n{fill}\nendstream", fill.len()),
+        ];
+        let mut pdf = "%PDF-1.7\n".to_owned();
+        let mut table = "xref\n0 5\n0000000000 65535 f \n".to_owned();
+        for (index, object) in objects.iter().enumerate() {
+            table += &format!("{:010} 00000 n \n", pdf.len());
+            pdf += &format!("{} 0 obj\n{object}\nendobj\n", index + 1);
+        }
+        let at = pdf.len();
+        pdf += &table;
+        pdf += &format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n");
+        pdf.into_bytes()
+    }
+
+    /// Extract can write over a PDF that is open. On a share without file ids the new file then has the name,
+    /// the size and the time of the old one, but its reader shows the new pages.
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn real_engine_draws_the_new_pages_of_a_file_written_over_an_open_one() {
+        use crate::store::{drill, witness};
+        drill::testing::no_file_ids();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pages.pdf");
+        let time = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let put = |bytes: &[u8]| {
+            let staged = dir.path().join("staged.pdf");
+            std::fs::write(&staged, bytes).unwrap();
+            let file = std::fs::OpenOptions::new().write(true).open(&staged);
+            file.and_then(|file| file.set_modified(time)).unwrap();
+            std::fs::rename(&staged, &path).unwrap();
+            witness::path_fact(&path).unwrap()
+        };
+        let open = |readers: &Readers, written: Option<&str>| {
+            let mut grant = Grant::acquire(path.clone()).unwrap();
+            if let Some(content) = written {
+                grant = grant.just_written(content);
+            }
+            crate::viewport::Opened::from_grant(grant, None, readers.clone(), None).unwrap()
+        };
+        let (red, blue) = (colored("1 0 0"), colored("0 0 1"));
+        let readers = Readers::default();
+        let before = put(&blue);
+        let content = witness::content_of_path(&path, blue.len() as u64).unwrap();
+        assert_eq!(put(&red), before, "the metadata tells them apart");
+        let old = open(&readers, None);
+        // Another file had the name for the moment between the check of the bytes and the open.
+        let wrong = open(&readers, Some(&content));
+        let red = first_page(&old.reader);
+        assert!(red == first_page(&wrong.reader));
+        assert_eq!(put(&blue), before);
+
+        let new = open(&readers, Some(&content));
+        let blue = first_page(&new.reader);
+        assert!(blue != red, "the new file shows the old pages");
+        assert!(blue == first_page(&open(&Readers::default(), None).reader));
+        // Its next view shares its reader, and the old tab keeps its pages.
+        assert!(Arc::ptr_eq(&open(&readers, None).reader, &new.reader));
+        assert!(red == first_page(&old.reader));
+        drill::testing::clear();
+    }
+
+    /// A reader of `path` whose session refuses its next `refused` starts.
+    fn refusing(
+        path: &std::path::Path,
+        mut session: Session,
+        refused: usize,
+    ) -> (Arc<Reader>, Arc<AtomicUsize>) {
+        let left = Arc::new(AtomicUsize::new(refused));
+        session.refuse_starts(left.clone());
+        let grant = Grant::acquire(path.to_path_buf()).unwrap();
+        let reader = Readers::default()
+            .register(
+                grant,
+                "one".into(),
+                Vec::new(),
+                Arc::from([]),
+                None,
+                None,
+                session,
+                None,
+            )
+            .unwrap();
+        (reader, left)
+    }
+
+    const TRIES: usize = START_PAUSES.len() + 1;
+
+    #[test]
+    fn a_refused_start_is_tried_a_few_times_for_each_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("refused.pdf");
+        std::fs::write(&path, b"%PDF").unwrap();
+        let ended = Session::from_replies(Vec::new());
+        let (reader, left) = refusing(&path, ended, 100);
+        let (client, replies) = reader.subscribe();
+        for asked in 1..=2 {
+            client.read_viewer_data(asked, json!({})).unwrap();
+            let answer = replies.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert_eq!(answer.reply.unwrap_err().code, "refused-in-test");
+            assert_eq!(client.process_id(), 0);
+            assert!(client.answers());
+            // Nothing more is tried until somebody asks.
+            thread::sleep(Duration::from_millis(300));
+            assert_eq!(left.load(Ordering::Acquire), 100 - TRIES * asked as usize);
+        }
+    }
+
+    #[test]
+    fn a_tile_that_ends_its_process_rests_and_is_refused_in_the_end() {
+        let mut queue = Queue::default();
+        let (view, replies) = interest(7);
+        queue.submit(demand_for(1, false), view);
+        queue.submit(demand_for(2, false), interest(8).0);
+        let ended = Error::new("exited", "gone");
+        let page = |demand: Arc<Demand>| demand.view_page().unwrap();
+        let mut rests = Vec::new();
+        assert_eq!(page(queue.next().unwrap()), 1);
+        for _ in &START_PAUSES {
+            let batch = queue.active.pop_front().unwrap();
+            let before = Instant::now();
+            queue.lost_process(batch, &ended);
+            assert!(replies.try_recv().is_err(), "it is asked again");
+            let resting = queue.pending.iter_mut().find(|it| it.failures > 0);
+            let until = resting.unwrap().rests_until.as_mut().unwrap();
+            rests.push(until.duration_since(before));
+            // Page 2 goes on meanwhile.
+            assert_eq!(page(queue.next().unwrap()), 2);
+            assert!(queue.next().is_none());
+            queue.pending[0].rests_until = Some(Instant::now());
+            queue.pending.push_back(queue.active.pop_front().unwrap());
+            assert_eq!(page(queue.next().unwrap()), 1);
+        }
+        assert!(rests.is_sorted() && rests[0] >= START_PAUSES[0]);
+        let batch = queue.active.pop_front().unwrap();
+        queue.lost_process(batch, &ended);
+        let Ok(Reply::Failed { generation, error }) = replies.try_recv().unwrap().reply else {
+            panic!("the page is refused")
+        };
+        assert_eq!(generation, Some(7));
+        assert!(crate::viewport::health::permanent_refusal(&error.code));
+        // Retry is a new request with all its tries.
+        queue.submit(demand_for(1, false), interest(9).0);
+        assert_eq!(queue.pending.back().unwrap().failures, 0);
+    }
+
+    /// A read that failed leaves its process alive, and a changed file gets no new one.
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn real_engine_of_a_changed_file_does_not_outlive_its_failed_read() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/release/packaged-core-smoke.pdf");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("changed.pdf");
+        std::fs::copy(fixture, &path).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let session = Session::open(path.clone(), revision).unwrap();
+        let old = session.process_id().unwrap();
+        let engine = session.replies_for_test();
+        let (reader, _) = refusing(&path, session, 0);
+        let (client, replies) = reader.subscribe();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, b"% changed"))
+            .unwrap();
+        // The reader gives the process up as after a timeout, which takes a minute.
+        let Ok(Reply::Tile(mut wrong)) = raster() else {
+            unreachable!()
+        };
+        wrong.generation = u64::MAX;
+        engine.send((1, Ok(Reply::Tile(wrong)))).unwrap();
+        for asked in 1..=2 {
+            client.read_viewer_data(asked, json!({})).unwrap();
+            let answer = replies.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert_eq!(answer.reply.unwrap_err().code, "revision");
+            assert_eq!(reader.pid(), None);
+            assert!(!crate::job_check::alive(old), "the old process goes on");
+            assert!(client.answers());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn real_engine_draws_again_after_its_start_was_refused() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/release/packaged-core-smoke.pdf");
+        let revision = crate::engine::file_revision(&fixture).unwrap();
+        let session = Session::open(fixture.clone(), revision).unwrap();
+        let (reader, left) = refusing(&fixture, session, 0);
+        let (client, replies) = reader.subscribe();
+        let draw = |generation| {
+            let mut key = key(1);
+            key.page = 1;
+            let Work::Pdf(tile, _) = demand().work else {
+                unreachable!()
+            };
+            let tile = TileRequest {
+                generation,
+                page: 1,
+                ..tile
+            };
+            client.render(key, tile, Vec::new()).unwrap();
+            replies.recv_timeout(Duration::from_secs(30)).unwrap().reply
+        };
+        assert!(matches!(draw(1), Ok(Reply::Tile(_))));
+        // Refused once: the same request is drawn after a pause.
+        left.store(1, Ordering::Release);
+        reader.restart();
+        assert!(matches!(draw(2), Ok(Reply::Tile(_))));
+        assert_eq!(left.load(Ordering::Acquire), 0);
+        // Refused to the end: the next request starts a process.
+        left.store(TRIES, Ordering::Release);
+        reader.restart();
+        assert_eq!(draw(3).unwrap_err().code, "refused-in-test");
+        assert_eq!(reader.pid(), None);
+        assert!(matches!(draw(4), Ok(Reply::Tile(_))));
+        assert!(reader.pid().is_some());
     }
 
     #[test]

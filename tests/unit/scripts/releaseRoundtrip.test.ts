@@ -2,11 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { cloneProfile } from '@scripts/release/roundtrip/cloneProfile';
 import { bytesOf, DRAFT, jsonDigest, payloadDigest } from '@scripts/release/roundtrip/payloads';
 import { writeFixture } from '@scripts/release/roundtrip/runChild';
-import { runRoundtrip, runScenario } from '@scripts/release/roundtrip/roundtrip';
+import { checkTakenBack, dropCopiedNotes, readStored, runRoundtrip, runScenario } from '@scripts/release/roundtrip/roundtrip';
 import { createSandbox, createWorkDir, REPO_ROOT, STORE } from '@scripts/release/roundtrip/sandbox';
 import type { TFault } from '../../fixtures/release/roundtrip/faultyApp';
 
@@ -184,6 +184,76 @@ describe('private legacy recovery', () => {
             },
             120_000,
         );
+    });
+
+    describe('when the work comes back', () => {
+        const FILE = 'file-v2:37:1766704000000000000:16777234:12345';
+        const NOTE = `${FILE} changed-v1:1766704000000000001`;
+        const OLD = { version: 1, ext: 'pdf', next: 2, history: [], baseline: `${FILE} content-v2:37:ab`, drafts: 'drafts.1.json' };
+        const NOTED = { ...OLD, evbBaselineApproval: NOTE };
+
+        /** Checks what became of `before` once `change` had run. */
+        async function takeBack(before: object, after: object, writer: 'legacy' | 'native', change?: (documents: string) => Promise<void>) {
+            const clone = await createSandbox(join(root, 'clone'));
+            const documents = join(clone.storeRoot, 'documents');
+            await mkdir(join(documents, 'one'), { recursive: true });
+            await writeFile(join(documents, 'one', 'manifest.json'), JSON.stringify(before));
+            await writeFile(join(documents, 'one', 'drafts.1.json'), '{"text":"typed"}');
+            const stored = await readStored(clone);
+            await writeFile(join(documents, 'one', 'manifest.json'), JSON.stringify(after));
+            await change?.(documents);
+            return checkTakenBack(stored, await readStored(clone), writer);
+        }
+
+        it('allows no change, or one new note of the native app', async () => {
+            await expect(takeBack(OLD, OLD, 'legacy')).resolves.toBeNull();
+            await rm(join(root, 'clone'), { recursive: true });
+            await expect(takeBack(OLD, NOTED, 'native')).resolves.toBe(`${STORE}/documents/one/manifest.json`);
+        });
+
+        it.each([
+            ['a note of the released app', OLD, NOTED, 'legacy'],
+            ['a changed note', NOTED, { ...OLD, evbBaselineApproval: `${NOTE}2` }, 'native'],
+            ['a removed note', NOTED, OLD, 'native'],
+            ['a note about another file', OLD, { ...OLD, evbBaselineApproval: 'file-v2:37:1:2:3 changed-v1:4' }, 'native'],
+            ['a note in another form', OLD, { ...OLD, evbBaselineApproval: FILE }, 'native'],
+            ['a new baseline beside the note', OLD, { ...NOTED, baseline: `${FILE} content-v2:37:cd` }, 'native'],
+            ['a lost key beside the note', OLD, { ...NOTED, ext: undefined }, 'native'],
+            ['another new key beside the note', OLD, { ...NOTED, evbTaking: true }, 'native'],
+            ['another new key alone', OLD, { ...OLD, evbTaking: true }, 'native'],
+        ] as const)('refuses %s', async (_, before, after, writer) => {
+            await expect(takeBack(before, after, writer)).rejects.toThrow('Taking the work back changed persisted bytes');
+        });
+
+        it.each([
+            ['another draft', (documents: string) => writeFile(join(documents, 'one', 'drafts.1.json'), '{"text":"other"}')],
+            ['a lost draft', (documents: string) => rm(join(documents, 'one', 'drafts.1.json'))],
+            ['one more file', (documents: string) => writeFile(join(documents, 'one', 'r1.pdf'), '')],
+        ] as const)('refuses %s beside the note', async (_, change) => {
+            await expect(takeBack(OLD, NOTED, 'native', change)).rejects.toThrow('Taking the work back changed persisted bytes');
+        });
+    });
+
+    it('drops a copied note only if it names the file of the fixture', async () => {
+        const fixture = await createSandbox(join(root, 'fixture'));
+        const clone = await createSandbox(join(root, 'clone'));
+        const file = join(fixture.external, 'report.pdf');
+        await writeFile(file, 'pdf');
+        const { size, mtimeNs, dev, ino } = await stat(file, { bigint: true });
+        const copied = `file-v2:${size}:${mtimeNs}:${dev}:${ino} changed-v1:5`;
+        const notes = { copied, first: copied, other: `file-v2:${size}:${mtimeNs}:${dev}:${ino + 1n} changed-v1:5`, none: undefined };
+        const manifest = (id: string) => join(clone.storeRoot, 'documents', id, 'manifest.json');
+        const text = (note?: string) => JSON.stringify({ version: 1, evbBaselineApproval: note, drafts: 'drafts.1.json' });
+        const noteFirst = JSON.stringify({ evbBaselineApproval: copied, version: 1, drafts: 'drafts.1.json' });
+        for (const [id, note] of Object.entries(notes)) {
+            await mkdir(join(clone.storeRoot, 'documents', id), { recursive: true });
+            await writeFile(manifest(id), id === 'first' ? noteFirst : text(note));
+        }
+        expect(await dropCopiedNotes(fixture, clone)).toEqual(['copied', 'first'].map((id) => `${STORE}/documents/${id}/manifest.json`));
+        expect(await readFile(manifest('copied'), 'utf8')).toBe(text());
+        expect(await readFile(manifest('first'), 'utf8')).toBe(text());
+        expect(await readFile(manifest('other'), 'utf8')).toBe(text(notes.other));
+        expect(await readFile(manifest('none'), 'utf8')).toBe(text());
     });
 
     it('keeps the last good state through a stale record, a full disk and a file that is away', async () => {

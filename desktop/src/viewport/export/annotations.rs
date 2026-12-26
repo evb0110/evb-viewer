@@ -187,12 +187,7 @@ impl Viewer {
                 self.open_error("errors.export.writeFailed", None, cx);
                 return;
             };
-            let directory = source
-                .destination
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-                .unwrap_or(Path::new("."))
-                .to_owned();
+            let directory = crate::output::folder(&source.destination);
             let name = file_name(&source.destination, form, &strings);
             let choice = cx.prompt_for_new_path(&directory, Some(&name));
             self.controls.set_picker(true);

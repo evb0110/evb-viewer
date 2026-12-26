@@ -16,9 +16,9 @@ use std::{
     time::Duration,
 };
 
-/// Whether the window opens `path` as DjVu; the engine checks the content.
+/// Whether the name indicates DjVu. The open document uses the grant’s detected format.
 pub fn is_djvu(path: &Path) -> bool {
-    matches!(crate::application::format(path), Some("djvu" | "djv"))
+    matches!(crate::application::ending(path), Some("djvu" | "djv"))
 }
 
 /// Grants for the components an indirect index names, in index order.

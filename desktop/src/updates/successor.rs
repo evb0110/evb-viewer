@@ -52,7 +52,7 @@ impl Successor {
     }
 
     /// Runs while Next accepts no changes, away from its windows.
-    fn hand_over(&self, open: Open) -> Result<Release, String> {
+    fn hand_over(&self, open: Open) -> Result<Release, Blocked> {
         let handover = self.profile.join(HANDOVER_FILE);
         let before = self.claimant();
         fs::write(&handover, "{}").map_err(|error| error.to_string())?;
@@ -60,17 +60,62 @@ impl Successor {
             if self.comes_alive(before.as_deref()) {
                 Ok(())
             } else {
-                Err(format!(
-                    "EVB Viewer did not start within {} seconds",
-                    self.patience.as_secs()
+                Err(Blocked::new(
+                    Problem::DidNotStart,
+                    format!(
+                        "EVB Viewer did not start within {} seconds",
+                        self.patience.as_secs()
+                    ),
                 ))
             }
         });
-        if let Err(reason) = started {
+        if let Err(blocked) = started {
             let _ = fs::remove_file(&handover);
-            return Err(reason);
+            return Err(blocked);
         }
         Ok(Box::new(|| Ok(())))
+    }
+}
+
+/// Opens the verified release after the quit, for a person to install. Its end
+/// is seen only when the new version starts.
+pub(super) struct ByHand(pub(super) Arc<dyn Place>);
+
+impl Installer for ByHand {
+    fn dir(&self) -> &Path {
+        self.0.staging()
+    }
+
+    fn verifier(&self) -> &dyn PublisherVerifier {
+        &*self.0
+    }
+
+    fn running(&self) -> bool {
+        false
+    }
+
+    fn recover(&self, _: &ReleaseTag) -> Result<Option<Receipt>, String> {
+        Ok(None)
+    }
+
+    fn occupied(&self) -> Result<bool, String> {
+        self.0.occupied()
+    }
+
+    fn prepare(
+        &self,
+        stage: VerifiedStage,
+        request: CheckRequest<'_>,
+        policy: &PublisherPolicy,
+        attempt: &Attempt,
+    ) -> Result<Release, Blocked> {
+        self.0.install(
+            stage,
+            request.cohort,
+            policy,
+            &|| attempt.proceed(),
+            &|| attempt.cancelled(),
+        )
     }
 }
 
@@ -83,12 +128,40 @@ impl Installer for Successor {
         &*self.place
     }
 
+    fn obstacle(&self, tag: &ReleaseTag) -> Option<Blocked> {
+        if self.ready_made(tag).is_some() {
+            return None;
+        }
+        self.place.obstacle()
+    }
+
+    fn for_this_user(&self) -> Option<Arc<dyn Installer>> {
+        Some(Arc::new(Self {
+            place: self.place.for_this_user()?,
+            profile: self.profile.clone(),
+            target: self.target.clone(),
+            patience: self.patience,
+        }))
+    }
+
+    fn folder(&self) -> Option<PathBuf> {
+        self.place.folder().map(Path::to_owned)
+    }
+
+    fn with_administrator(&self) -> Option<Arc<dyn Installer>> {
+        Some(Arc::new(ByHand(self.place.with_administrator()?)))
+    }
+
     fn running(&self) -> bool {
         false
     }
 
-    fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
-        Ok((!self.place.recover()?).then_some(PreviousHandoff::Finalizing))
+    fn kept(&self) -> Result<Option<PathBuf>, String> {
+        self.place.kept()
+    }
+
+    fn recover(&self, _: &ReleaseTag) -> Result<Option<Receipt>, String> {
+        Ok((!self.place.recover()?).then_some((PreviousHandoff::Finalizing, None)))
     }
 
     fn prepare(
@@ -97,17 +170,24 @@ impl Installer for Successor {
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
         attempt: &Attempt,
-    ) -> Result<Release, Unprepared> {
+    ) -> Result<Release, Blocked> {
         // It can have been updated since the check.
         if let Some(native) = self.ready_made(stage.tag())
             && native.version.as_ref() != Some(stage.tag())
         {
-            return Err("a newer EVB Viewer is installed already".into());
+            return Err(Blocked::new(
+                Problem::Changed,
+                "a newer EVB Viewer is installed already",
+            ));
         }
-        let open = self
-            .place
-            .install(stage, request.cohort, policy, &|| attempt.proceed())?;
-        Ok(self.hand_over(open)?)
+        let open = self.place.install(
+            stage,
+            request.cohort,
+            policy,
+            &|| attempt.proceed(),
+            &|| attempt.cancelled(),
+        )?;
+        self.hand_over(open)
     }
 
     fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
@@ -119,12 +199,16 @@ impl Installer for Successor {
         })
     }
 
-    fn start(&self, app: &Path, attempt: &Attempt) -> Result<Release, String> {
+    fn start(&self, app: &Path, attempt: &Attempt) -> Result<Release, Blocked> {
         if !attempt.proceed() {
             return Err("the move was cancelled".into());
         }
         let (place, app) = (self.place.clone(), app.to_owned());
-        self.hand_over(Box::new(move || place.launch(&app)))
+        self.hand_over(Box::new(move || {
+            place
+                .launch(&app)
+                .map_err(|reason| Blocked::new(Problem::DidNotStart, reason))
+        }))
     }
 
     /// An EVB Viewer that holds its profile would only bring its own window up.

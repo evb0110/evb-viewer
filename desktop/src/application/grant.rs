@@ -1,7 +1,11 @@
 //! A read grant names one regular local file selected by the user. Hold the
 //! handle for this document's lifetime. Recheck both the name and the handle
 //! before crossing into another engine job, even when size and mtime match.
-use crate::{engine::Error, store::witness};
+use crate::{
+    bounded_json::{is_place, shown},
+    engine::Error,
+    store::witness,
+};
 use std::{
     fs::{self, File},
     io,
@@ -16,6 +20,12 @@ pub struct Grant {
     source: witness::Stat,
     /// The `witness::approval` of the file as it was granted.
     version: String,
+    /// The `content-v2` fact of the bytes, if this app has just written the file. Nothing that is already
+    /// open serves such a grant: it can hold other bytes, and no name, size, time or file id proves that it
+    /// does not. A later open of the name has an ordinary grant and joins the last reader again.
+    written: Option<Arc<str>>,
+    /// The kind of this open file, even if its name has no recognized ending.
+    pub(crate) format: Option<&'static str>,
 }
 
 impl Grant {
@@ -26,6 +36,13 @@ impl Grant {
                 "The file path is not valid UTF-8",
             ));
         }
+        if path.to_str().is_some_and(|path| !is_place(path)) {
+            let shown = shown(&path.to_string_lossy()).into_owned();
+            return Err(Error::new(
+                "not-found",
+                format!("The place of this file is unknown: {shown}"),
+            ));
+        }
         if !fs::metadata(&path).map_err(acquire_error)?.is_file() {
             return Err(Error::new("invalid-source", "Choose a document file"));
         }
@@ -33,11 +50,30 @@ impl Grant {
         let source = witness::stat(&handle)?;
         let version = witness::approval_of(&handle, &source);
         Ok(Self {
+            format: match super::ending(&path) {
+                Some(ending) => Some(ending),
+                None => super::read_format(&handle).map_err(acquire_error)?,
+            },
             path,
             handle,
             source,
             version,
+            written: None,
         })
+    }
+
+    /// This app has just written the file, with the bytes `content` names.
+    pub(crate) fn just_written(mut self, content: &str) -> Self {
+        self.written = Some(content.into());
+        self
+    }
+
+    pub(crate) fn written(&self) -> Option<&str> {
+        self.written.as_deref()
+    }
+
+    pub(crate) fn is_djvu(&self) -> bool {
+        matches!(self.format, Some("djvu" | "djv"))
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -53,19 +89,20 @@ impl Grant {
     }
 
     pub fn same_document(&self, other: &Grant) -> bool {
-        if self.source.ino == 0 || other.source.ino == 0 {
+        let (own, new) = (self.source.told_ino(), other.source.told_ino());
+        if own == 0 || new == 0 {
             return self.path == other.path;
         }
-        (self.source.dev, self.source.ino) == (other.source.dev, other.source.ino)
+        (self.source.dev, own) == (other.source.dev, new)
     }
 
     /// Match an unpinned destination against the file selected by this grant.
     pub fn names(&self, path: &Path) -> bool {
         witness::path_stat(path).ok().flatten().is_some_and(|stat| {
-            if self.source.ino == 0 || stat.ino == 0 {
+            if self.source.told_ino() == 0 || stat.told_ino() == 0 {
                 self.path == path
             } else {
-                (self.source.dev, self.source.ino) == (stat.dev, stat.ino)
+                (self.source.dev, self.source.told_ino()) == (stat.dev, stat.told_ino())
             }
         })
     }

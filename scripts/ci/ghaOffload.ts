@@ -946,9 +946,9 @@ export function decideOffloadRoute(input: {
     const ghaCmd = formatDispatchCommand(request);
 
     const projectedTotal = concurrency.activeTotalJobs + request.peakJobs;
-    const projectedMacos = concurrency.activeMacosJobs + (request.isMacos ? request.peakJobs : 0);
+    const projectedMacos = concurrency.activeMacosJobs + request.peakJobs;
     const totalBudgetOk = projectedTotal <= concurrency.offloadMaxActiveTotalJobs;
-    const macosBudgetOk = projectedMacos <= concurrency.offloadMaxActiveMacosJobs;
+    const macosBudgetOk = !request.isMacos || projectedMacos <= concurrency.offloadMaxActiveMacosJobs;
     const budgetOk = totalBudgetOk && macosBudgetOk;
 
     const reasons: string[] = [];
@@ -1280,13 +1280,13 @@ export function dispatchOffloadWorkflow(input: {
     const { request, gitState, concurrency } = input;
 
     const projectedTotal = concurrency.activeTotalJobs + request.peakJobs;
-    const projectedMacos = concurrency.activeMacosJobs + (request.isMacos ? request.peakJobs : 0);
+    const projectedMacos = concurrency.activeMacosJobs + request.peakJobs;
     if (projectedTotal > concurrency.offloadMaxActiveTotalJobs) {
         throw new Error(
             `Refusing offload dispatch: ${CANONICAL_REPOSITORY} already has ${concurrency.activeTotalJobs} active/queued jobs (projected ${projectedTotal} > offload cap ${concurrency.offloadMaxActiveTotalJobs}/${concurrency.accountTotalCap}). Wait for PR CI headroom or run locally.`,
         );
     }
-    if (projectedMacos > concurrency.offloadMaxActiveMacosJobs) {
+    if (request.isMacos && projectedMacos > concurrency.offloadMaxActiveMacosJobs) {
         throw new Error(
             `Refusing macOS offload dispatch: ${CANONICAL_REPOSITORY} already has ${concurrency.activeMacosJobs} active/queued macOS jobs (projected ${projectedMacos} > offload cap ${concurrency.offloadMaxActiveMacosJobs}/${concurrency.accountMacosCap}).`,
         );

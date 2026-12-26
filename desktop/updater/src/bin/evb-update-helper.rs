@@ -85,7 +85,20 @@ fn main() -> ExitCode {
         (Some(flag), None) if flag == "--install" => evb_updater::linux::install(),
         #[cfg(target_os = "linux")]
         (Some(flag), Some(staging)) if flag == "--relaunch" => {
-            evb_updater::linux::relaunch(staging.as_ref())
+            let (tag, notice, incomplete) = (args.next(), args.next(), args.next());
+            let patience = evb_updater::linux::PATIENCE;
+            #[cfg(feature = "fixture")]
+            let patience = std::env::var("EVB_UPDATE_HELPER_PATIENCE_MS")
+                .ok()
+                .and_then(|time| time.parse().ok())
+                .map_or(patience, std::time::Duration::from_millis);
+            evb_updater::linux::relaunch(
+                staging.as_ref(),
+                tag.as_ref().and_then(|tag| tag.to_str()),
+                notice.as_ref().and_then(|notice| notice.to_str()),
+                incomplete.as_ref().and_then(|notice| notice.to_str()),
+                patience,
+            )
         }
         (Some(flag), None) if flag == "--handoff" => run(Mode::Handoff),
         (Some(flag), None) if flag == "--move" => run(Mode::Move),
@@ -105,6 +118,15 @@ fn main() -> ExitCode {
         (Some(flag), Some(time)) if flag == evb_updater::macos::fixture::RUN_FLAG => {
             let time = time.to_str().and_then(|time| time.parse().ok());
             std::thread::sleep(std::time::Duration::from_millis(time.unwrap_or(0)));
+            ExitCode::SUCCESS
+        }
+        // Stands in for the app's own proxy, which also ends with its input.
+        #[cfg(all(target_os = "macos", feature = "fixture"))]
+        (Some(proxy), None)
+            if proxy == evb_updater::mcp_proxy::NATIVE_ARG
+                || evb_updater::mcp_proxy::is_legacy_script(&proxy) =>
+        {
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
             ExitCode::SUCCESS
         }
         _ => ExitCode::from(USAGE),

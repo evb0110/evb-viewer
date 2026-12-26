@@ -35,7 +35,11 @@ pub fn combinable(path: &Path) -> bool {
 
 /// An image file, which opens as a new PDF of its pages.
 pub fn is_image(path: &Path) -> bool {
-    format(path).is_some_and(|format| !matches!(format, "pdf" | "djvu" | "djv"))
+    ending(path).is_some_and(image_format)
+}
+
+pub(crate) fn image_format(format: &str) -> bool {
+    !matches!(format, "pdf" | "djvu" | "djv")
 }
 
 /// `buildCombinedPdfOutputPath`: where Save proposes to write the result. One input keeps its stem;
@@ -115,7 +119,10 @@ fn expand_indirect<T>(
     let mut effective = Vec::with_capacity(inputs.len());
     let mut kept = Vec::new();
     for input in inputs {
-        let grants = if crate::djvu::is_djvu(input) {
+        if stopped() {
+            return Err(None);
+        }
+        let grants = if matches!(format(input), Some("djvu" | "djv")) {
             crate::djvu::components(input, engine::file_revision(input)?, stopped)?
         } else {
             Vec::new()
@@ -228,6 +235,9 @@ pub fn combine(
     stop: &Stop,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Combined, Option<Error>> {
+    if stop.stopped() {
+        return Err(None);
+    }
     if inputs.is_empty() || !inputs.iter().all(|input| combinable(input)) {
         return Err(Some(Error::new("invalid-request", "Unsupported input")));
     }
@@ -276,14 +286,15 @@ pub fn combine(
     })
 }
 
-/// `sources` as one PDF, for an insertion or an image opened as a document: a single PDF as it is,
-/// anything else converted first into scratch that lives as long as the returned holder. On a worker.
+#[cfg(test)]
 pub fn one_pdf(sources: &[PathBuf]) -> Result<(Option<Scratch>, PathBuf, Vec<LostText>), Error> {
     one_pdf_reporting(sources, &Stop::default(), &mut |_| {})
         .map_err(|error| error.unwrap_or_else(no_pdf))
 }
 
-/// The same, telling where it is. `None` when `stop` ended it, within a moment and leaving nothing.
+/// `sources` as one PDF, for an insertion or an image opened as a document: a single PDF as it is,
+/// anything else converted first into scratch that lives as long as the returned holder. On a worker.
+/// `None` when `stop` ended it, within a moment and leaving nothing.
 pub fn one_pdf_reporting(
     sources: &[PathBuf],
     stop: &Stop,
@@ -291,6 +302,9 @@ pub fn one_pdf_reporting(
 ) -> Result<(Option<Scratch>, PathBuf, Vec<LostText>), Option<Error>> {
     let stopped = || stop.stopped();
     let ended = |error: Error| (!stop.stopped()).then_some(error);
+    if stopped() {
+        return Err(None);
+    }
     match sources {
         [] => Err(Some(Error::new("invalid-request", "Nothing to insert"))),
         [only] if format(only) == Some("pdf") => Ok((None, only.clone(), Vec::new())),
@@ -301,7 +315,7 @@ pub fn one_pdf_reporting(
             let mut converted_lost = Vec::new();
             let (effective, _converted) = expand_indirect(sources, &stopped, &mut |files, job| {
                 let source = files[0].clone();
-                let scratch = Scratch::swept().map_err(Error::from)?;
+                let scratch = Scratch::create().map_err(Error::from)?;
                 let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
                 let result = engine::run_cancellable(&files, &scratch, job, &stopped, |_, _| {})
                     .map_err(ended)?;
@@ -310,7 +324,7 @@ pub fn one_pdf_reporting(
                 let output = result.output.ok_or_else(no_pdf)?;
                 Ok((output, scratch))
             })?;
-            let scratch = Scratch::swept().map_err(Error::from)?;
+            let scratch = Scratch::create().map_err(Error::from)?;
             let mut place = Counter::new(sources.len());
             let result = engine::run_reporting(
                 &effective.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
