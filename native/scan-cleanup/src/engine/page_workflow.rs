@@ -111,6 +111,8 @@ pub(crate) struct PageResultMetadata {
     pub(crate) calibration_stroke_width_px: Option<f64>,
     #[serde(skip)]
     pub(crate) calibration_x_height_px: Option<f64>,
+    #[serde(skip)]
+    pub(crate) resolved_scan_dpi: Option<f64>,
 }
 
 pub(crate) const MAX_DETAIL_METADATA_BYTES: usize = 16 * 1024 * 1024;
@@ -301,7 +303,7 @@ fn render_page_with_fast_path(
         if is_canceled.load(Ordering::Acquire) {
             return Err(crate::engine::cancellation_error().into());
         }
-        let scan_options = options.at_scan_resolution(gray.width(), gray.height());
+        let scan_options = options.at_scan_resolution_for_image(&gray);
         if !crate::bw::is_dark_background_ocr_candidate(&gray)
             && !may_fail_closed_blank(&gray, scan_options.dpi)
         {
@@ -362,7 +364,19 @@ fn render_page_with_fast_path(
         .map(|input| &input.gray)
         .or(gray_input.as_deref())
         .expect("cleanup input is initialized");
-    let options = options.at_scan_resolution(input_gray.width(), input_gray.height());
+    let detail_sources = detail_render_plan
+        .is_some()
+        .then(|| source.read_detail_sources(&options))
+        .transpose()?;
+    let resolution_image = detail_sources
+        .as_ref()
+        .map(|sources| &sources.base_source.gray)
+        .unwrap_or(input_gray);
+    let resolution_dpi = detail_sources
+        .as_ref()
+        .map(|sources| sources.base_metadata.render_dpi)
+        .unwrap_or(options.dpi);
+    let options = options.at_scan_resolution_for_image_at_dpi(resolution_image, resolution_dpi);
     let canonical_analysis_input = (source.has(PageRaster::CanonicalAnalysis)
         && !source.analysis_is_input())
     .then(|| {
@@ -493,7 +507,7 @@ fn render_page_with_fast_path(
             base_metadata,
             base_source,
             base_cleaned,
-        } = source.read_detail_sources(&options)?;
+        } = detail_sources.expect("detail sources decoded for detail render");
         clean_detail_page_with_color_cancellable(
             DetailRenderSources {
                 source_crop: input_gray,
@@ -655,6 +669,7 @@ fn finalize_rendered_page(
         tier1_confidence: result.layout_confidence,
         calibration_stroke_width_px: None,
         calibration_x_height_px: None,
+        resolved_scan_dpi: options.resolved_scan_dpi,
     };
     Ok(RenderedPage {
         outputs: result.outputs,
@@ -1156,7 +1171,7 @@ pub(crate) fn classify_page(
         .map(|decoded| &decoded.gray)
         .or(gray_input.as_deref())
         .expect("classification input is initialized");
-    let options = options.at_scan_resolution(input.width(), input.height());
+    let options = options.at_scan_resolution_for_image(input);
     let result = analyze_page_with_color_and_document_prior_cancellable(
         input,
         color_input.as_ref().map(|decoded| &decoded.rgb),
@@ -1234,6 +1249,7 @@ pub(crate) fn classify_page(
         },
         calibration_stroke_width_px: result.calibration_stroke_width_px,
         calibration_x_height_px: result.calibration_x_height_px,
+        resolved_scan_dpi: options.resolved_scan_dpi,
     };
     Ok((page_metadata, timings))
 }

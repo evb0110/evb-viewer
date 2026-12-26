@@ -93,8 +93,8 @@ fn a_placeholder_scan_uses_the_matched_papers_units_for_margins() {
         crop_content: true,
         ..CleanupOptions::default()
     }
-    .at_scan_resolution(1439, 2027);
-    for (width, height, margin) in [(527, 748, 14), (1439, 2027, 59)] {
+    .at_resolved_scan_dpi(300.0);
+    for (width, height, margin) in [(527, 748, 14), (950, 1380, 59), (1439, 2027, 59)] {
         let canvas = DocumentCanvas {
             width_points: width as f64,
             height_points: height as f64,
@@ -102,8 +102,8 @@ fn a_placeholder_scan_uses_the_matched_papers_units_for_margins() {
             height_px: height,
         };
         let placement = plan_canvas_placement_for(
-            1308,
-            2001,
+            width - 100,
+            height - 100,
             1439.0,
             2027.0,
             true,
@@ -111,8 +111,64 @@ fn a_placeholder_scan_uses_the_matched_papers_units_for_margins() {
             PageHalf::Full,
             &canvas,
         );
-        assert_eq!(placement.requested_margins, [margin; 4]);
+        assert_eq!(placement.requested_margins, [margin; 4], "{width}x{height}");
     }
+
+    // A genuine 72 DPI A2 poster keeps 72 DPI margins (~14 px for 5 mm) even
+    // though its canvas exceeds 500 mm.
+    let poster_options = CleanupOptions {
+        dpi: 72.0,
+        source_dpi: Some(72.0),
+        margins_mm: Some(crate::MarginsMm::default()),
+        crop_content: true,
+        ..CleanupOptions::default()
+    }
+    .at_resolved_scan_dpi(72.0);
+    let poster_canvas = DocumentCanvas {
+        width_points: 1191.0,
+        height_points: 1684.0,
+        width_px: 1191,
+        height_px: 1684,
+    };
+    let poster_placement = plan_canvas_placement_for(
+        1000,
+        1500,
+        1191.0,
+        1684.0,
+        true,
+        &poster_options,
+        PageHalf::Full,
+        &poster_canvas,
+    );
+    assert_eq!(poster_placement.requested_margins, [14; 4]);
+
+    // A 600 DPI scan whose cropped matched canvas falls under 5905 pt keeps
+    // 600 DPI margins (~118 px for 5 mm).
+    let scan_600 = CleanupOptions {
+        dpi: 72.0,
+        source_dpi: Some(72.0),
+        margins_mm: Some(crate::MarginsMm::default()),
+        crop_content: true,
+        ..CleanupOptions::default()
+    }
+    .at_resolved_scan_dpi(600.0);
+    let cropped_600_canvas = DocumentCanvas {
+        width_points: 3972.0,
+        height_points: 5672.0,
+        width_px: 3972,
+        height_px: 5672,
+    };
+    let cropped_600_placement = plan_canvas_placement_for(
+        3600,
+        5200,
+        4960.0,
+        7016.0,
+        true,
+        &scan_600,
+        PageHalf::Full,
+        &cropped_600_canvas,
+    );
+    assert_eq!(cropped_600_placement.requested_margins, [118; 4]);
 }
 
 #[test]

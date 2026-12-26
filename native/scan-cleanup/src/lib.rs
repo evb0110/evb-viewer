@@ -21,6 +21,7 @@ pub(crate) mod perception;
 pub mod picture;
 pub mod print_landmarks;
 pub mod protocol;
+pub mod resolution;
 pub mod split;
 pub mod text_tone;
 mod thin_strokes;

@@ -22,6 +22,8 @@ pub struct Sheet {
     pub background: Option<f64>,
     pub detected: bool,
     pub dpi: f64,
+    /// Document-resolved physical scan DPI when `dpi` is a ~72 DPI placeholder.
+    pub scan_dpi: Option<f64>,
 }
 /// Match the inventory reducer's area-first ordering. A mask belongs to the
 /// image it selects, so that image cannot also be the continuous background.
@@ -323,7 +325,18 @@ impl Sheet {
             background,
             detected,
             dpi,
+            scan_dpi: None,
         })
+    }
+    pub fn placement_scale(&self) -> f64 {
+        self.scan_dpi
+            .filter(|&dpi| {
+                dpi.is_finite()
+                    && self.dpi.is_finite()
+                    && self.dpi > 0.
+                    && dpi > self.dpi + 0.5
+            })
+            .map_or(1., |dpi| dpi / self.dpi)
     }
     fn inspect(&mut self, source: &mut ScanSource<'_>, number: u32) -> Result<()> {
         let facing = self.facing;
@@ -333,9 +346,9 @@ impl Sheet {
         self.facing = facing;
         Ok(())
     }
-    /// The page as the matched page size counts it. Only a cropped output on an
-    /// oversized sheet depends on the resolution. Detection recorded it, and
-    /// without a record the page's content is read.
+    /// The page as the matched page size counts it. Only a cropped output
+    /// depends on the page's resolution. Detection recorded it, and without a
+    /// record the page's content is read.
     pub fn counted_page(
         &mut self,
         source: &mut ScanSource<'_>,
@@ -344,11 +357,20 @@ impl Sheet {
         record: &V,
         canvas: &CanvasAccumulator,
     ) -> Result<Page> {
+        if self.scan_dpi.is_none() {
+            if let Some(scan_dpi) = record["sourcePageMetadata"]["scanDpi"]
+                .as_f64()
+                .filter(|dpi| dpi.is_finite() && *dpi > 0.)
+            {
+                self.scan_dpi = Some(scan_dpi);
+            }
+        }
         if !self.inspected {
             if let Some(dpi) = record["sourcePageMetadata"]["sourceDpi"].as_f64() {
                 self.dpi = dpi;
             } else if canvas.needs_resolution(&self.page(index, settings, record, false)?, record) {
                 self.inspect(source, index as u32 + 1)?;
+                crate::resolution::resolve_single(source, self, index as u32 + 1)?;
             }
         }
         self.page(index, settings, record, false)
@@ -425,7 +447,15 @@ impl Sheet {
                 }
             }
         }
-        let options: evb_scan_cleanup::CleanupOptions = serde_json::from_value(effective(&input))?;
+        let mut options: evb_scan_cleanup::CleanupOptions = serde_json::from_value(effective(&input))?;
+        let resolved_scan_dpi = self.scan_dpi.or_else(|| {
+            record["sourcePageMetadata"]["scanDpi"]
+                .as_f64()
+                .filter(|dpi| dpi.is_finite() && *dpi > 0.)
+        });
+        if let Some(scan_dpi) = resolved_scan_dpi {
+            options.resolved_scan_dpi = Some(scan_dpi);
+        }
         let alternate = self.media.as_ref().filter(|_| detect).map(|media| {
             let (w, h) = physical(media);
             let mut alt = options.clone();
@@ -535,20 +565,6 @@ impl PaperTally {
         }
         best.map(|(_, k, s)| (k, s))
     }
-}
-fn oversized(long: f64) -> bool {
-    long * 25.4 / 72. > 500.
-}
-fn placement_scale(long: f64, dpi: f64) -> f64 {
-    if (dpi - 72.).abs() > 0.5 || !oversized(long) {
-        return 1.;
-    }
-    let target = if long * dpi * 25.4 / 72. / 300. <= 500. {
-        300.
-    } else {
-        600.
-    };
-    target / dpi
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -964,7 +980,7 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
         let margins = p.options.margins_mm.unwrap_or_default();
         let dx = (margins.left_mm + margins.right_mm) * 72. / 25.4;
         let dy = (margins.top_mm + margins.bottom_mm) * 72. / 25.4;
-        let scale = placement_scale(sheet_width.max(y), g.source_dpi);
+        let scale = p.options.effective_placement_scale();
         let measured = p.options.skip_blank_pages
             && evidence_compatible
             && !p.options.experimental.auto_dewarp;
@@ -1023,10 +1039,7 @@ impl CanvasAccumulator {
         }
     }
     fn needs_resolution(&self, p: &Page, record: &V) -> bool {
-        let g = p.geometry;
-        oversized(g.width_points.max(g.height_points) * g.user_unit.unwrap_or(1.))
-            && classify_page(p, record, self.detection_open)
-                .is_some_and(|page| !page.outputs.is_empty())
+        classify_page(p, record, self.detection_open).is_some_and(|page| !page.outputs.is_empty())
     }
     pub fn add(&mut self, p: &Page, record: &V) {
         let Some(page) = classify_page(p, record, self.detection_open) else {

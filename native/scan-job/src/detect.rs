@@ -14,6 +14,9 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
     let swap = rotation == 90 || rotation == 270;
     let mut page = s.view(m["alternateView"] == true).clone();
     page["sourceDpi"] = json!(s.dpi);
+    if let Some(scan_dpi) = s.scan_dpi {
+        page["scanDpi"] = json!(scan_dpi);
+    }
     page["renderBox"] = json!(if m["alternateView"] == true {
         "mediabox"
     } else {
@@ -121,7 +124,17 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
     let mut source = ScanSource::snapshot(host)?;
     let count = source.page_count();
     host.progress(0, count)?;
-    let sheets = inspect(&mut source)?;
+    let mut sheets = inspect(&mut source)?;
+    let mut needs_detection = false;
+    for i in 0..count as usize {
+        if preserved_record_len(host, i)?.is_none() {
+            needs_detection = true;
+            break;
+        }
+    }
+    if needs_detection {
+        crate::resolution::resolve_document(&mut source, &mut sheets)?;
+    }
     let mut offsets = vec![(count as u64 + 1) * 8];
     for (window, chunk) in sheets.chunks(WINDOW).enumerate() {
         let base = window * WINDOW;

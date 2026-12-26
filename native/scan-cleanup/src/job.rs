@@ -315,6 +315,7 @@ pub fn render(
         };
         rendered.outputs.len()
     ];
+    let resolved_options = rendered.options.clone();
     let FinishedPage {
         mut metadata,
         outputs,
@@ -323,7 +324,7 @@ pub fn render(
         &mut metadata.outputs,
         &page.geometry,
         metadata.rotation_degrees,
-        &page.options,
+        &resolved_options,
         canvas,
         preview,
     );
@@ -594,6 +595,7 @@ pub fn render_planes(plan: RenderPlan<'_>) -> ResultJob<(Value, Vec<Output>)> {
     } else {
         plan.outputs[..output_count].to_vec()
     };
+    let resolved_options = rendered.options.clone();
     let FinishedPage {
         mut metadata,
         outputs,
@@ -603,7 +605,7 @@ pub fn render_planes(plan: RenderPlan<'_>) -> ResultJob<(Value, Vec<Output>)> {
             &mut metadata.outputs,
             pdf_page,
             metadata.rotation_degrees,
-            plan.options,
+            &resolved_options,
             plan.document_canvas,
             preview,
         );

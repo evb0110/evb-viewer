@@ -732,6 +732,25 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         None => inspect(&mut source)?,
     };
     let review = options.review.as_ref().unwrap_or(&V::Null);
+    if options.detection != Some(true) {
+        match options.preview {
+            None => crate::resolution::resolve_document(&mut source, &mut sheets)?,
+            Some(number) => {
+                let key = number.to_string();
+                let has_review_scan_dpi = review["sourcePageMetadataByPage"]
+                    .get(&key)
+                    .and_then(|meta| meta["scanDpi"].as_f64())
+                    .is_some_and(|dpi| dpi.is_finite() && dpi > 0.);
+                if !has_review_scan_dpi {
+                    crate::resolution::resolve_single(
+                        &mut source,
+                        &mut sheets[number as usize - 1],
+                        number,
+                    )?;
+                }
+            }
+        }
+    }
     let anchor_summary = if crate::anchors::uses_ink_alignment(&options.settings) {
         match supplied_summary(review)? {
             Some(summary) => Some(summary),
@@ -812,6 +831,13 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         }
     }
     let (mut canvas, matched_size_review) = canvas_acc.finish_with_review(review_settled);
+    if let Some(c) = canvas {
+        let canvas_scale =
+            crate::resolution::canvas_placement_scale(&sheets, c, matched_size_review.as_ref());
+        for page in &mut pages {
+            page.options.canvas_placement_scale = Some(canvas_scale);
+        }
+    }
     if canvas.is_none() && detection_open {
         // Open detection has classified no sheet yet. Pages keep their own
         // size until one can say what the matched page size is.

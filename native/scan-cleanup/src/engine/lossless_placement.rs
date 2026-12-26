@@ -1224,7 +1224,8 @@ mod tests {
                 dpi: 72.0,
                 source_dpi: Some(72.0),
                 ..options([5.0; 4], PageAlignment::TopCenter)
-            },
+            }
+            .with_resolved_scan_dpi(300.0),
             Some(DocumentCanvas {
                 width_points: 2060.0,
                 height_points: 3235.0,
@@ -1237,6 +1238,39 @@ mod tests {
         // A 300 dpi page placed at one pixel per point: 5 mm is 59 of its
         // pixels, as on the raster route, not the 14 a 72 dpi page has.
         assert_eq!(preview.offset_y_px, 59);
+
+        // A genuine 72 dpi poster of the same large point dimensions keeps 14 px
+        // margins (5 mm at 72 dpi), not 59 px.
+        let mut poster_outputs = [output(
+            PageHalf::Full,
+            Rect::new(200.0, 300.0, 1600.0, 2600.0),
+            (2060, 3235),
+        )];
+        plan_lossless_page(
+            &mut poster_outputs,
+            &geometry,
+            OrthogonalRotation::None,
+            &CleanupOptions {
+                dpi: 72.0,
+                source_dpi: Some(72.0),
+                ..options([5.0; 4], PageAlignment::TopCenter)
+            }
+            .with_resolved_scan_dpi(72.0),
+            Some(DocumentCanvas {
+                width_points: 2060.0,
+                height_points: 3235.0,
+                width_px: 2060,
+                height_px: 3235,
+            }),
+            true,
+        );
+        let poster_preview = poster_outputs[0]
+            .pdf_placement
+            .clone()
+            .unwrap()
+            .preview
+            .unwrap();
+        assert_eq!(poster_preview.offset_y_px, 14);
     }
 
     #[test]

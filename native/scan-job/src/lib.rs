@@ -4,6 +4,7 @@ mod export;
 pub use convert::convert;
 mod detect;
 mod policy;
+mod resolution;
 mod source;
 mod stamp;
 mod warnings;
