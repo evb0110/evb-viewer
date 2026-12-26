@@ -128,7 +128,7 @@ impl Pair {
         exports: &mut Recovered,
     ) -> io::Result<Option<Notice>> {
         let mut chosen = Chosen::find_in(&self.profile, None, &self.state)?;
-        run_in(&self.next, &self.profile, &mut chosen, free, exports)
+        run_in(&self.next, &self.profile, &mut chosen, free, exports).map(|import| import.notice)
     }
 
     /// The documents that do not simply open: the start leaves them out, or their file is another version.
@@ -1757,7 +1757,25 @@ fn new_work_of_next_moves_beside_an_import_that_did_not_arrive() {
         &pair.next.join("Whiteboards/later.pdf"),
         b"%PDF-1.7 a later drawing",
     );
-    assert!(pair.run().unwrap());
+    write(&pair.next.join("diary.txt"), b"keep this");
+    let import = run_in(
+        &pair.next,
+        &pair.profile,
+        &mut Chosen::find_in(&pair.profile, None, &pair.state).unwrap(),
+        plenty,
+        &mut Recovered::default(),
+    )
+    .unwrap();
+    assert!(
+        !import.ready,
+        "a folder notice cannot confirm the unfinished import"
+    );
+    let Some(Notice::Moved(folders)) = import.notice else {
+        panic!("expected the saved folder")
+    };
+    assert_eq!(folders.len(), 1);
+    assert!(folders[0].join("diary.txt").is_file());
+    acknowledge(&pair.profile);
     let later = pair.profile.join("Whiteboards/later.pdf");
     assert_eq!(fs::read(later).unwrap(), b"%PDF-1.7 a later drawing");
     assert_eq!(files(&staged), kept);
@@ -2444,7 +2462,9 @@ fn behind_a_link_the_work_of_both_apps_opens_from_one_store() {
             Chosen::find_in(&pair.profile, Some(spelled.clone()), &pair.state).unwrap();
         let mut exports = Recovered::default();
         let free = plenty;
-        let notice = run_in(&pair.next, &pair.profile, &mut chosen, free, &mut exports).unwrap();
+        let notice = run_in(&pair.next, &pair.profile, &mut chosen, free, &mut exports)
+            .unwrap()
+            .notice;
         assert!(matches!(notice, Some(Notice::Moved(_))), "{notice:?}");
         acknowledge(&pair.profile);
         pair.assert_moved(&before);
