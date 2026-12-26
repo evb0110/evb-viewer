@@ -183,17 +183,27 @@ function formatWitness(size: number, digest: Uint8Array) {
     return `content-v2:${size}:${hex}`;
 }
 
+/** A 64 KiB-aligned prefix state of a `content-v2` SHA-256 chain, reusable when bytes `[0, offset)` are unchanged. */
+export interface IContentHashCheckpoint {
+    readonly offset: number;
+    readonly digest: Uint8Array;
+}
+
 /** A SHA-256 chain over 64 KiB blocks. Each `update` starts at a block boundary; only the content's last block may be shorter. */
 interface IBlockChain {
     update(bytes: Uint8Array): void | Promise<void>;
     digest(): Uint8Array;
 }
 
-function createSyncChain(): IBlockChain {
+function createSyncChain(initial?: IContentHashCheckpoint): IBlockChain {
     const nodeCrypto = getNodeCrypto();
     if (nodeCrypto?.hash) {
         const scratch = new Uint8Array(DIGEST_BYTES + BLOCK_BYTES);
         let hasDigest = false;
+        if (initial) {
+            scratch.set(initial.digest, 0);
+            hasDigest = true;
+        }
         const hashOneShot = nodeCrypto.hash;
         return {
             update(bytes: Uint8Array) {
@@ -210,7 +220,7 @@ function createSyncChain(): IBlockChain {
     }
     if (nodeCrypto?.createHash) {
         const createHash = nodeCrypto.createHash;
-        let digest: Uint8Array = EMPTY_DIGEST;
+        let digest: Uint8Array = initial ? initial.digest.slice() : EMPTY_DIGEST;
         return {
             update(bytes: Uint8Array) {
                 for (let block = 0; block < bytes.byteLength; block += BLOCK_BYTES) {
@@ -228,6 +238,10 @@ function createSyncChain(): IBlockChain {
     const scratch = new Uint8Array(DIGEST_BYTES + BLOCK_BYTES + 128);
     const w = new Int32Array(64);
     let hasDigest = false;
+    if (initial) {
+        scratch.set(initial.digest, 0);
+        hasDigest = true;
+    }
     return {
         update(bytes: Uint8Array) {
             for (let block = 0; block < bytes.byteLength; block += BLOCK_BYTES) {
@@ -243,9 +257,13 @@ function createSyncChain(): IBlockChain {
 }
 
 /** The chain on hardware-accelerated `crypto.subtle`, with one reused scratch buffer. */
-function createSubtleChain(subtle: SubtleCrypto): IBlockChain {
+function createSubtleChain(subtle: SubtleCrypto, initial?: IContentHashCheckpoint): IBlockChain {
     const scratch = new Uint8Array(DIGEST_BYTES + BLOCK_BYTES);
     let hasDigest = false;
+    if (initial) {
+        scratch.set(initial.digest, 0);
+        hasDigest = true;
+    }
     return {
         async update(bytes: Uint8Array) {
             for (let block = 0; block < bytes.byteLength; block += BLOCK_BYTES) {
@@ -284,13 +302,27 @@ export function contentWitnessSync(size: number, read: (offset: number, length: 
  * `update` before the next; `finish` names everything fed so far. Uses synchronous Node `crypto` on Node/Electron,
  * hardware-accelerated `crypto.subtle` in secure browser contexts, and synchronous pure-JS SHA-256 otherwise.
  */
-export function createContentHasher() {
+export function createContentHasher(initial?: IContentHashCheckpoint) {
+    if (
+        initial !== undefined &&
+        (!Number.isSafeInteger(initial.offset) ||
+            initial.offset <= 0 ||
+            initial.offset % BLOCK_BYTES !== 0 ||
+            initial.digest.byteLength !== DIGEST_BYTES)
+    ) {
+        throw new RangeError(`Invalid content hash checkpoint at offset ${String(initial.offset)}`);
+    }
     const chain =
-        getNodeCrypto() !== null || typeof crypto === 'undefined' || !crypto.subtle ? createSyncChain() : createSubtleChain(crypto.subtle);
+        getNodeCrypto() !== null || typeof crypto === 'undefined' || !crypto.subtle
+            ? createSyncChain(initial)
+            : createSubtleChain(crypto.subtle, initial);
     // Bytes of a block the chunks fed so far have not completed: a block is hashed only once it is whole or last.
     const carry = new Uint8Array(BLOCK_BYTES);
     let carried = 0;
-    let size = 0;
+    let size = initial?.offset ?? 0;
+    let completedOffset = initial?.offset ?? 0;
+    let savedCheckpoint: IContentHashCheckpoint | null = initial ? { offset: initial.offset, digest: initial.digest.slice() } : null;
+    let finished = false;
     return {
         async update(bytes: Uint8Array) {
             size += bytes.byteLength;
@@ -303,16 +335,32 @@ export function createContentHasher() {
                     return;
                 }
                 await chain.update(carry);
+                completedOffset += BLOCK_BYTES;
                 carried = 0;
             }
             const whole = at + Math.floor((bytes.byteLength - at) / BLOCK_BYTES) * BLOCK_BYTES;
             if (whole > at) {
                 await chain.update(bytes.subarray(at, whole));
+                completedOffset += whole - at;
             }
             carry.set(bytes.subarray(whole));
             carried = bytes.byteLength - whole;
         },
+        /** Returns the latest 64 KiB-aligned prefix checkpoint before any partial tail block. */
+        checkpoint(): IContentHashCheckpoint | null {
+            if (finished) {
+                return savedCheckpoint;
+            }
+            if (completedOffset === 0) {
+                return null;
+            }
+            return { offset: completedOffset, digest: chain.digest().slice() };
+        },
         async finish() {
+            if (!finished) {
+                savedCheckpoint = completedOffset > 0 ? { offset: completedOffset, digest: chain.digest().slice() } : null;
+                finished = true;
+            }
             if (carried > 0) {
                 await chain.update(carry.subarray(0, carried));
                 carried = 0;

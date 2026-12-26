@@ -26,6 +26,7 @@ interface IPageStatusBarDeps {
     isDocumentVisualPending?: TReadableRef<boolean> | undefined;
     canSave: Ref<boolean>;
     isAnySaving: Ref<boolean>;
+    isWaitingForOriginalCheck?: TReadableRef<boolean> | undefined;
     isHistoryBusy: Ref<boolean>;
     /** Set while the last save attempt on this document failed. */
     hasSaveFailure: TReadableRef<boolean>;
@@ -44,6 +45,7 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
         isDocumentVisualPending,
         canSave,
         isAnySaving,
+        isWaitingForOriginalCheck,
         isHistoryBusy,
         hasSaveFailure,
         handleSave,
@@ -167,7 +169,7 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
             return t('status.noFileOpen');
         }
         if (statusSaveDotState.value === 'saving') {
-            return t('status.savingChanges');
+            return isWaitingForOriginalCheck?.value ? t('status.checkingOriginalFile') : t('status.savingChanges');
         }
         if (statusSaveDotState.value === 'failed') {
             return t('status.saveFailed');
@@ -185,7 +187,7 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
             return t('status.saveChanges');
         }
         if (statusSaveDotState.value === 'saving') {
-            return t('status.savingChanges');
+            return isWaitingForOriginalCheck?.value ? t('status.checkingOriginalFile') : t('status.savingChanges');
         }
         if (statusSaveDotState.value === 'clean') {
             return t('status.allSaved');

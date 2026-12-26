@@ -55,6 +55,7 @@ import {
     describeOcrActivity,
     describeOptimizeActivity,
     describePrintPreparationActivity,
+    describeSaveWaitActivity,
     describeSharePdfActivity,
     describeRasterExportActivity,
     describeScanCleanupActivity,
@@ -165,6 +166,18 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
     const isSaving = ref(false);
     const isSavingAs = ref(false);
     const isAnySaving = computed(() => isSaving.value || isSavingAs.value);
+    const isWaitingForOriginalCheck = ref(false);
+    const stopBaselineCheckWait = getDocumentFilesCapability().onDocumentBaselineCheckWaitChanged?.((event) => {
+        if (event.documentRef === file.workingCopyPath.value) {
+            isWaitingForOriginalCheck.value = event.waiting;
+        }
+    });
+    watch(file.workingCopyPath, () => {
+        isWaitingForOriginalCheck.value = false;
+    });
+    if (stopBaselineCheckWait) {
+        onScopeDispose(stopBaselineCheckWait);
+    }
     const runExclusive = controller.operationLease.runExclusive;
     // A byte mutation clears the drafts, so it starts once they hold the unsaved state, recovered drafts included.
     const runAfterDrafts: typeof runExclusive = (kind, operation) =>
@@ -664,6 +677,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
             describeSharePdfActivity(save.isSharingPdf.value, save.canCancelSharePdf.value ? save.cancelSharePdf : undefined, t),
             describeScanCleanupActivity(file.workingCopyPath.value, totalPages.value, t),
             describeOptimizeActivity(save.optimizeDialog, t),
+            describeSaveWaitActivity(isWaitingForOriginalCheck.value, t),
             describeDjvuConversionActivity(file.conversionState.value, () => void file.handleDjvuCancel(), t),
         ].filter(isNotNil),
     );
@@ -753,6 +767,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         pdfDocumentAnnotations,
         pdfDocumentSessionSlot,
         saveService,
+        isWaitingForOriginalCheck,
         save,
         exportWorkflow,
         docx,

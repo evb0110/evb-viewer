@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BrowserDocumentStore } from '@app/platform/browser/browserDocumentRepository';
 import { publishSourceBlob } from '@app/platform/browser/browserPublication';
 import {
+    browserWitnessPort,
     createMemoryStorePort,
     createWorkerStorePort,
     openBrowserStorePort,
@@ -93,6 +94,69 @@ describe('browserStorePort typed worker RPC', () => {
             await opened.port.writeAtomic('docs/test.txt', new Uint8Array([65, 66]));
             expect(await opened.port.read('docs/test.txt')).toEqual(new Uint8Array([65, 66]));
         } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('cancels and expires hung worker witnessBlob jobs immediately, ignores late replies, and never terminates the shared OPFS worker', async () => {
+        const files = new Map<string, Uint8Array>();
+        const witnessReqIds: number[] = [];
+        const worker = new MockStoreWorker((request) => {
+            switch (request.op) {
+                case 'probe':
+                    return { result: true };
+                case 'list':
+                    return { result: [] };
+                case 'witnessBlob':
+                    witnessReqIds.push(request.id);
+                    // Simulate a permanently hung Blob read inside the worker (no reply).
+                    return null;
+                case 'cancelWitnessJob':
+                case 'promoteWitnessJob':
+                    return { result: undefined };
+                case 'writeAtomic': {
+                    const [path, bytes] = request.args as [string, Uint8Array];
+                    files.set(path, bytes.slice());
+                    return { result: undefined };
+                }
+                case 'read': {
+                    const [path] = request.args as [string];
+                    return { result: files.get(path)?.slice() ?? new Uint8Array(0) };
+                }
+                default:
+                    return { result: undefined };
+            }
+        });
+        vi.stubGlobal('Worker', MockStoreWorker);
+        vi.stubGlobal('navigator', {
+            storage: { getDirectory: vi.fn() },
+            locks: { request: vi.fn() },
+        });
+
+        try {
+            const opened = await openBrowserStorePort(() => worker as unknown as Worker);
+            expect(opened.durable).toBe(true);
+
+            // 1. Timeout on a hung witnessBlob settles with TimeoutError, sends cancelWitnessJob, ignores late reply, and keeps worker alive.
+            const expiringTask = browserWitnessPort.start(new Blob(['hung-timeout']), { background: false, timeoutMs: 25 });
+            await expect(expiringTask.promise).rejects.toMatchObject({ name: 'TimeoutError' });
+            expect(worker.terminated).toBe(false);
+            expect(worker.sent.some((req) => req.op === 'cancelWitnessJob')).toBe(true);
+            worker.deliverReply(witnessReqIds[0]!, { result: 'content-v2:12:late-reply' });
+
+            // 2. Explicit cancel() on a hung witnessBlob settles immediately with AbortError and keeps worker alive.
+            const cancelledTask = browserWitnessPort.start(new Blob(['hung-cancel']), { background: true });
+            cancelledTask.cancel();
+            await expect(cancelledTask.promise).rejects.toMatchObject({ name: 'AbortError' });
+            expect(worker.terminated).toBe(false);
+            worker.deliverReply(witnessReqIds[1]!, { result: 'content-v2:11:late-cancel' });
+
+            // 3. Another document committing on the SAME shared OPFS worker still succeeds undisturbed.
+            await opened.port.writeAtomic('documents/other/manifest.json', new TextEncoder().encode('{"ok":true}'));
+            expect(new TextDecoder().decode(await opened.port.read('documents/other/manifest.json'))).toBe('{"ok":true}');
+            expect(worker.terminated).toBe(false);
+        } finally {
+            worker.emitWorkerError('test cleanup');
             vi.unstubAllGlobals();
         }
     });

@@ -161,6 +161,9 @@ export type TMutationResult = { status: 'committed'; revision: IRevision } | ISt
 export type TDraftResult = { status: 'stored'; revision: IRevision | null } | IStaleRevision | { status: 'conflict' };
 /** `revision` is `null` after a restore to the destination's bytes: the document reads its destination again. */
 export type TRestoreResult = { status: 'committed'; revision: IRevision | null } | IStaleRevision | { status: 'conflict' };
+/** Result of preparing a deferred baseline content witness before a writer inspects or publishes against it. */
+export type TBaselinePreparationResult =
+    { status: 'noop' } | { status: 'ready'; expectedMetadata: string; baseline: string } | { status: 'conflict' };
 /**
  * `imported`: bytes the person supplied without a destination; they are the baseline, so the document starts clean.
  * `openOnly`: bytes produced solely during an open without a destination, eligible for cleanup if interrupted before any edit.
@@ -169,7 +172,8 @@ export type TRestoreResult = { status: 'committed'; revision: IRevision | null }
  * is created under; the manifest keeps it, and its extension, or `bin`, names the revision files, as `ext` does.
  */
 export type TDocumentInitSource =
-    { destination: string } | { source: TExternalSource | TRevisionWriter; imported?: boolean; openOnly?: boolean; destination?: string };
+    | { destination: string; baseline?: string }
+    | { source: TExternalSource | TRevisionWriter; imported?: boolean; openOnly?: boolean; destination?: string };
 
 export type TDocumentInit = ({ ext: string } | { name: string }) & { id?: string } & TDocumentInitSource;
 
@@ -263,6 +267,8 @@ export class DocumentDirectory {
     /** The open handle on the current revision's file. */
     private file: IStoreFile | null;
     private openedSource?: { baseline: string; write: TRevisionWriter; close: () => Promise<void> };
+    private baselinePreparer: (() => Promise<TBaselinePreparationResult>) | undefined;
+    private onBaselineCommitted: (() => void) | undefined;
     private drafts: unknown;
     readonly damaged: boolean;
     private tail: Promise<unknown> = Promise.resolve();
@@ -293,7 +299,7 @@ export class DocumentDirectory {
         const manifest: IManifest = { version: 1, ext, ...('name' in init ? { name: init.name } : {}), next: 2, history: [] };
         const doc = new DocumentDirectory(id, store, manifest, null, undefined);
         if (!('source' in init)) {
-            const baseline = await store.publication.witness(init.destination);
+            const baseline = init.baseline ?? (await store.publication.witness(init.destination));
             if (baseline === null) {
                 throw new Error('The destination has no readable content');
             }
@@ -522,28 +528,47 @@ export class DocumentDirectory {
         if (!target) {
             return { status: 'stale-revision', current: current ?? null };
         }
-        if (
-            !hasFile(target) &&
-            !(
-                sameWitness(target.witness, manifest.baseline) &&
-                manifest.destination !== undefined &&
-                sameWitness(await this.store.publication.witness(manifest.destination), target.witness)
-            )
-        ) {
-            return { status: 'conflict' };
+        if (!hasFile(target)) {
+            if (!(await this.prepareBaselineInQueue())) {
+                return { status: 'conflict' };
+            }
+            const refreshedManifest = this.manifest;
+            const refreshedTarget = refreshedManifest.history.find((revision) => revision.id === revisionId);
+            if (
+                !refreshedTarget ||
+                hasFile(refreshedTarget) ||
+                !(
+                    sameWitness(refreshedTarget.witness, refreshedManifest.baseline) &&
+                    refreshedManifest.destination !== undefined &&
+                    sameWitness(
+                        await this.store.publication.witness(
+                            refreshedManifest.destination,
+                            contentOf(refreshedTarget.witness) !== undefined,
+                        ),
+                        refreshedTarget.witness,
+                    )
+                )
+            ) {
+                return { status: 'conflict' };
+            }
         }
-        let file = hasFile(target) ? this.file : null;
-        if (hasFile(target)) {
+        const activeManifest = this.manifest;
+        const activeTarget = activeManifest.history.find((revision) => revision.id === revisionId);
+        if (!activeTarget) {
+            return { status: 'stale-revision', current: activeManifest.current ?? null };
+        }
+        let file = hasFile(activeTarget) ? this.file : null;
+        if (hasFile(activeTarget)) {
             // `open` creates a missing file: the revision must be there, whole, before the manifest names it.
             const { port } = this.store;
-            if (target.file !== current?.file) {
-                file = (await port.list(`${DOCUMENTS_DIR}/${this.id}`)).includes(target.file)
-                    ? await port.open(this.path(target.file))
+            if (activeTarget.file !== activeManifest.current?.file) {
+                file = (await port.list(`${DOCUMENTS_DIR}/${this.id}`)).includes(activeTarget.file)
+                    ? await port.open(this.path(activeTarget.file))
                     : null;
             }
             try {
-                if (!file || (await file.size()) < target.length) {
-                    throw new DamagedDocumentError(`Revision ${target.id} of document ${this.id} is missing or cut short`);
+                if (!file || (await file.size()) < activeTarget.length) {
+                    throw new DamagedDocumentError(`Revision ${activeTarget.id} of document ${this.id} is missing or cut short`);
                 }
             } catch (error) {
                 if (file !== this.file) {
@@ -554,15 +579,15 @@ export class DocumentDirectory {
         }
         await this.commit(
             {
-                ...manifest,
-                current: hasFile(target) ? target : undefined,
-                ...(!hasFile(target) ? { destinationTextIdentity: target.textIdentity } : {}),
-                history: this.historyAfter(manifest.history.filter((revision) => revision !== target)),
+                ...activeManifest,
+                current: hasFile(activeTarget) ? activeTarget : undefined,
+                ...(!hasFile(activeTarget) ? { destinationTextIdentity: activeTarget.textIdentity } : {}),
+                history: this.historyAfter(activeManifest.history.filter((revision) => revision !== activeTarget)),
                 drafts: undefined,
             },
             file,
         );
-        return { status: 'committed', revision: hasFile(target) ? target : null };
+        return { status: 'committed', revision: hasFile(activeTarget) ? activeTarget : null };
     }
 
     /** Keeps exactly the revisions `revisionIds` names in history, from now on and after every change. */
@@ -697,6 +722,83 @@ export class DocumentDirectory {
     /** Keep a live reader for the admitted file without copying it. It can only supply that same baseline. */
     holdOpenedSource(baseline: string, write: TRevisionWriter, close: () => Promise<void>) {
         this.openedSource = { baseline, write, close };
+    }
+
+    /** Registers the owner of deferred baseline content hashing for this open document. */
+    setBaselinePreparer(preparer: (() => Promise<TBaselinePreparationResult>) | undefined, onCommitted?: () => void) {
+        this.baselinePreparer = preparer;
+        this.onBaselineCommitted = preparer ? onCommitted : undefined;
+    }
+
+    private acknowledgeCommittedBaseline() {
+        if (contentOf(this.manifest.baseline) === undefined) {
+            return;
+        }
+        const callback = this.onBaselineCommitted;
+        this.baselinePreparer = undefined;
+        this.onBaselineCommitted = undefined;
+        callback?.();
+    }
+
+    /** Enriches a metadata-only baseline with its deferred `content-v2:` fact once background hashing finishes. */
+    enrichBaseline(expectedMetadata: string, baseline: string) {
+        return this.run(() => this.enrichBaselineInQueue(expectedMetadata, baseline));
+    }
+
+    private async enrichBaselineInQueue(expectedMetadata: string, baseline: string): Promise<boolean> {
+        const { manifest } = this;
+        if (manifest.baseline === undefined) {
+            return false;
+        }
+        if (contentOf(manifest.baseline) !== undefined) {
+            this.acknowledgeCommittedBaseline();
+            return false;
+        }
+        if (manifest.baseline !== expectedMetadata) {
+            return false;
+        }
+        const upgradeWitness = (witness: string | undefined) => (witness === expectedMetadata ? baseline : witness);
+        const nextCurrent =
+            manifest.current && manifest.current.witness === expectedMetadata
+                ? { ...manifest.current, witness: baseline }
+                : manifest.current;
+        const nextHistory = manifest.history.map((revision) =>
+            revision.witness === expectedMetadata ? { ...revision, witness: upgradeWitness(revision.witness)! } : revision,
+        );
+        await this.commit({
+            ...manifest,
+            baseline,
+            ...(nextCurrent ? { current: nextCurrent } : {}),
+            history: nextHistory,
+        });
+        this.acknowledgeCommittedBaseline();
+        return true;
+    }
+
+    private async resolvePreparedBaselineInQueue(): Promise<TBaselinePreparationResult> {
+        const { manifest } = this;
+        if (manifest.baseline !== undefined && contentOf(manifest.baseline) !== undefined) {
+            this.acknowledgeCommittedBaseline();
+            return { status: 'noop' };
+        }
+        if (!this.baselinePreparer || manifest.baseline === undefined) {
+            return { status: 'noop' };
+        }
+        return this.baselinePreparer();
+    }
+
+    /** Ensures any deferred baseline content witness is computed and committed before a queued writer continues. */
+    async prepareBaselineInQueue(): Promise<boolean> {
+        const prepared = await this.resolvePreparedBaselineInQueue();
+        switch (prepared.status) {
+            case 'noop':
+                return true;
+            case 'conflict':
+                return false;
+            case 'ready':
+                await this.enrichBaselineInQueue(prepared.expectedMetadata, prepared.baseline);
+                return true;
+        }
     }
 
     // The members below are the steps `OpenDocument` composes inside `run`; application code uses the methods above.
@@ -849,6 +951,9 @@ export class DocumentDirectory {
             drafts.value,
             { onCommitted: mutation.onCommitted },
         );
+        if (contentOf(this.manifest.baseline) !== undefined) {
+            this.acknowledgeCommittedBaseline();
+        }
         return { status: 'committed', revision };
     }
 
@@ -961,14 +1066,21 @@ export class DocumentDirectory {
             });
         }
         await this.resolvePending();
-        const { destination: saved, baseline } = this.manifest;
-        const destination = saveAs ?? saved;
-        if (destination === undefined || (saveAs === undefined && baseline === undefined)) {
+        const preSaveDestination = saveAs ?? this.manifest.destination;
+        if (preSaveDestination === undefined || (saveAs === undefined && this.manifest.baseline === undefined)) {
             return { status: 'needs-save-as' };
         }
         // Without bytes of its own the document still is its destination: a plain Save has nothing to write.
         if (saveAs === undefined && !this.manifest.current) {
             return { status: 'saved', revision: null };
+        }
+        if (saveAs === undefined && !(await this.prepareBaselineInQueue())) {
+            return { status: 'conflict' };
+        }
+        const { destination: saved, baseline } = this.manifest;
+        const destination = saveAs ?? saved;
+        if (destination === undefined || (saveAs === undefined && baseline === undefined)) {
+            return { status: 'needs-save-as' };
         }
         // Save As publishes a destination another program changed as it is now; a plain Save refuses it below.
         const current = await this.ensureCurrent(saveAs !== undefined);
@@ -1068,6 +1180,7 @@ export class DocumentDirectory {
                 baseline: published.witness,
                 pendingPublish: undefined,
             });
+            this.acknowledgeCommittedBaseline();
         } catch (acknowledgmentError) {
             const pendingPublish = this.manifest.pendingPublish;
             // For Save As, returning `saved` while the manifest still names an earlier destination would let the UI
@@ -1110,14 +1223,37 @@ export class DocumentDirectory {
             return;
         }
         await created.file.close();
+        const latest = this.manifest;
+        const latestKept = latest.history.find((revision) => !hasFile(revision) && revision.id === kept.id);
+        if (!latestKept) {
+            return;
+        }
         const revision: IRevision = {
             id: 1,
             file: name,
             length: created.length,
-            witness: kept.witness,
-            ...(kept.textIdentity === undefined ? {} : { textIdentity: kept.textIdentity }),
+            witness:
+                created.enrichedBaseline && latestKept.witness === created.enrichedBaseline.expectedMetadata
+                    ? created.enrichedBaseline.baseline
+                    : latestKept.witness,
+            ...(latestKept.textIdentity === undefined ? {} : { textIdentity: latestKept.textIdentity }),
         };
-        await this.commit({ ...manifest, history: manifest.history.map((other) => (other === kept ? revision : other)) });
+        const applyEnriched = created.enrichedBaseline !== undefined && latest.baseline === created.enrichedBaseline.expectedMetadata;
+        try {
+            await this.commit({
+                ...latest,
+                ...(applyEnriched ? { baseline: created.enrichedBaseline!.baseline } : {}),
+                history: latest.history.map((other) => (other === latestKept ? revision : other)),
+            });
+        } catch (error) {
+            if (!this.manifest.history.some((other) => hasFile(other) && other.file === name)) {
+                await this.store.port.remove(this.path(name)).catch(() => undefined);
+            }
+            throw error;
+        }
+        if (applyEnriched) {
+            this.acknowledgeCommittedBaseline();
+        }
     }
 
     /**
@@ -1138,8 +1274,11 @@ export class DocumentDirectory {
         if (!created) {
             return null;
         }
+        const latest = this.manifest;
+        const applyEnriched = created.enrichedBaseline !== undefined && latest.baseline === created.enrichedBaseline.expectedMetadata;
+        const enriched = applyEnriched ? created.enrichedBaseline! : undefined;
         const inheritedTextIdentity =
-            created.witness === undefined ? mintTextIdentity() : (parseTextIdentity(manifest.destinationTextIdentity) ?? undefined);
+            created.witness === undefined ? mintTextIdentity() : (parseTextIdentity(latest.destinationTextIdentity) ?? undefined);
         const current: IRevision = {
             id: 1,
             file: name,
@@ -1148,7 +1287,29 @@ export class DocumentDirectory {
             ...(inheritedTextIdentity === undefined ? {} : { textIdentity: inheritedTextIdentity }),
             ...(created.witness === undefined ? { foreign: 'staged' as const } : {}),
         };
-        await this.commit({ ...manifest, current }, created.file);
+        const nextHistory = enriched
+            ? latest.history.map((revision) =>
+                  revision.witness === enriched.expectedMetadata ? { ...revision, witness: enriched.baseline } : revision,
+              )
+            : latest.history;
+        try {
+            await this.commit(
+                {
+                    ...latest,
+                    ...(enriched ? { baseline: enriched.baseline, history: nextHistory } : {}),
+                    current,
+                },
+                created.file,
+            );
+        } catch (error) {
+            if (this.manifest.current?.file !== name) {
+                await this.store.port.remove(this.path(name)).catch(() => undefined);
+            }
+            throw error;
+        }
+        if (enriched) {
+            this.acknowledgeCommittedBaseline();
+        }
         return current;
     }
 
@@ -1159,28 +1320,84 @@ export class DocumentDirectory {
      */
     private async createFromDestination(name: string, asItIs = false) {
         const { publication } = this.store;
-        const { destination, baseline } = this.manifest;
+        const { destination } = this.manifest;
+        const initialBaseline = this.manifest.baseline;
         const before = await publication.witness(destination!);
         // A rename or unlink need not invalidate an open file. The reader checks the file before and after
         // copying. Keep the original baseline so a plain Save still conflicts with the missing destination.
-        if (before === null && this.openedSource && sameWitness(this.openedSource.baseline, baseline)) {
-            return { ...(await this.createRevisionFile(name, this.openedSource.write)), witness: baseline };
+        if (before === null && this.openedSource && sameWitness(this.openedSource.baseline, initialBaseline)) {
+            if (!asItIs && !(await this.prepareBaselineInQueue())) {
+                return null;
+            }
+            return {
+                ...(await this.createRevisionFile(name, this.openedSource.write)),
+                witness: this.manifest.baseline,
+                enrichedBaseline: undefined,
+            };
         }
-        if (!asItIs && !sameWitness(before, baseline)) {
+        if (!asItIs && !sameWitness(before, initialBaseline)) {
             return null;
         }
-        const created = await this.createRevisionFile(name, await publication.source(destination!));
+        const needContentBaseline = contentOf(initialBaseline) !== undefined || (!asItIs && this.baselinePreparer !== undefined);
+        // When a deferred baseline hash is still pending, compute it in parallel with copying the destination
+        // into the revision file and fold the enriched baseline into the caller's single manifest commit.
+        const preparePromise: Promise<TBaselinePreparationResult> = !asItIs
+            ? this.resolvePreparedBaselineInQueue()
+            : Promise.resolve({ status: 'noop' });
+        let source: TRevisionSource;
+        try {
+            source = await publication.source(destination!);
+        } catch (error) {
+            await preparePromise.catch(() => undefined);
+            throw error;
+        }
+        const [preparedResult, createdResult] = await Promise.all([
+            preparePromise.then(
+                (value) => ({ ok: true as const, value }),
+                (error: unknown) => ({ ok: false as const, error }),
+            ),
+            this.createRevisionFile(name, source, needContentBaseline).then(
+                (value) => ({ ok: true as const, value }),
+                (error: unknown) => ({ ok: false as const, error }),
+            ),
+        ]);
+        if (!preparedResult.ok) {
+            if (createdResult.ok) {
+                await createdResult.value.file.close().catch(() => undefined);
+                await this.store.port.remove(this.path(name)).catch(() => undefined);
+            }
+            throw preparedResult.error;
+        }
+        if (!createdResult.ok) {
+            throw createdResult.error;
+        }
+        const prepared = preparedResult.value;
+        const created = createdResult.value;
         const discard = async () => {
             await created.file.close().catch(() => undefined);
             await this.store.port.remove(this.path(name));
         };
+        if (prepared.status === 'conflict') {
+            await discard();
+            return null;
+        }
+        const enrichedBaseline =
+            prepared.status === 'ready' && this.manifest.baseline === prepared.expectedMetadata
+                ? { expectedMetadata: prepared.expectedMetadata, baseline: prepared.baseline }
+                : undefined;
+        const baseline = enrichedBaseline ? enrichedBaseline.baseline : this.manifest.baseline;
+        const hasContentBaseline = contentOf(baseline) !== undefined;
         const after = await publication.witness(destination!).catch(async (error: unknown) => {
             await discard();
             throw error;
         });
-        const unchanged = sameWitness(after, baseline);
+        const contentMatches = !hasContentBaseline || sameWitness(created.witness, baseline);
+        const unchanged = sameWitness(after, baseline) && contentMatches;
         if (sameWitness(before, after) && (unchanged || asItIs)) {
-            return { ...created, witness: unchanged ? baseline : undefined };
+            return { ...created, witness: unchanged ? baseline : undefined, enrichedBaseline };
+        }
+        if (enrichedBaseline) {
+            await this.enrichBaselineInQueue(enrichedBaseline.expectedMetadata, enrichedBaseline.baseline).catch(() => undefined);
         }
         await discard();
         return null;

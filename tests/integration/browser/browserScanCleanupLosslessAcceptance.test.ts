@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
-import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRef, PDFString } from 'pdf-lib';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decodeScanCleanupProvenanceStampHex, verifyScanCleanupProvenanceStampHex } from '@evb/scan-cleanup/core/provenanceStamp';
@@ -230,6 +230,239 @@ function readProvenanceHex(pdf: PDFDocument) {
     return raw.decodeText();
 }
 
+interface IInspectedOutlineNode {
+    title: string;
+    pageNumber: number | null;
+    children: IInspectedOutlineNode[];
+}
+
+function decodePdfTextValue(value: unknown): string | null {
+    if (value instanceof PDFString || value instanceof PDFHexString) {
+        return value.decodeText();
+    }
+    return null;
+}
+
+function formatRomanNumeral(value: number, lowercase: boolean): string {
+    const numerals = [
+        [1000, 'M'],
+        [900, 'CM'],
+        [500, 'D'],
+        [400, 'CD'],
+        [100, 'C'],
+        [90, 'XC'],
+        [50, 'L'],
+        [40, 'XL'],
+        [10, 'X'],
+        [9, 'IX'],
+        [5, 'V'],
+        [4, 'IV'],
+        [1, 'I'],
+    ] as const;
+    let remaining = value;
+    let out = '';
+    for (const [amount, symbol] of numerals) {
+        while (remaining >= amount) {
+            out += symbol;
+            remaining -= amount;
+        }
+    }
+    return lowercase ? out.toLowerCase() : out;
+}
+
+function formatAlphaNumeral(value: number, lowercase: boolean): string {
+    const zeroBased = value - 1;
+    const letter = String.fromCharCode((lowercase ? 97 : 65) + (zeroBased % 26));
+    return letter.repeat(Math.floor(zeroBased / 26) + 1);
+}
+
+function collectNumberTreePairs(pdf: PDFDocument, node: PDFDict, out: Array<{ startIndex: number; dict: PDFDict }>) {
+    const nums = node.lookup(PDFName.of('Nums'));
+    if (nums instanceof PDFArray) {
+        for (let i = 0; i + 1 < nums.size(); i += 2) {
+            const key = pdf.context.lookup(nums.get(i));
+            const val = pdf.context.lookup(nums.get(i + 1));
+            if (key instanceof PDFNumber && val instanceof PDFDict) {
+                out.push({ startIndex: key.asNumber(), dict: val });
+            }
+        }
+    }
+    const kids = node.lookup(PDFName.of('Kids'));
+    if (kids instanceof PDFArray) {
+        for (let i = 0; i < kids.size(); i += 1) {
+            const kid = pdf.context.lookup(kids.get(i));
+            if (kid instanceof PDFDict) {
+                collectNumberTreePairs(pdf, kid, out);
+            }
+        }
+    }
+}
+
+function readPageLabels(pdf: PDFDocument): string[] {
+    const pageCount = pdf.getPageCount();
+    const pageLabelsRoot = pdf.catalog.lookup(PDFName.of('PageLabels'));
+    if (!(pageLabelsRoot instanceof PDFDict)) {
+        return Array.from({ length: pageCount }, (_, index) => String(index + 1));
+    }
+    const ranges: Array<{ startIndex: number; dict: PDFDict }> = [];
+    collectNumberTreePairs(pdf, pageLabelsRoot, ranges);
+    ranges.sort((a, b) => a.startIndex - b.startIndex);
+
+    const labels: string[] = [];
+    for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
+        let active: { startIndex: number; dict: PDFDict } | null = null;
+        for (const range of ranges) {
+            if (range.startIndex <= pageIndex) {
+                active = range;
+            } else {
+                break;
+            }
+        }
+        if (!active) {
+            labels.push(String(pageIndex + 1));
+            continue;
+        }
+        const prefix = decodePdfTextValue(active.dict.lookup(PDFName.of('P'))) ?? '';
+        const styleObj = active.dict.lookup(PDFName.of('S'));
+        const style = styleObj instanceof PDFName ? styleObj.decodeText() : null;
+        const startObj = active.dict.lookup(PDFName.of('St'));
+        const startNumber = startObj instanceof PDFNumber ? startObj.asNumber() : 1;
+        const numberValue = startNumber + (pageIndex - active.startIndex);
+        let formatted = '';
+        if (style === 'D') {
+            formatted = String(numberValue);
+        } else if (style === 'R') {
+            formatted = formatRomanNumeral(numberValue, false);
+        } else if (style === 'r') {
+            formatted = formatRomanNumeral(numberValue, true);
+        } else if (style === 'A') {
+            formatted = formatAlphaNumeral(numberValue, false);
+        } else if (style === 'a') {
+            formatted = formatAlphaNumeral(numberValue, true);
+        }
+        labels.push(`${prefix}${formatted}`);
+    }
+    return labels;
+}
+
+function collectNameTreeDests(pdf: PDFDocument, node: PDFDict, map: Map<string, unknown>) {
+    const names = node.lookup(PDFName.of('Names'));
+    if (names instanceof PDFArray) {
+        for (let i = 0; i + 1 < names.size(); i += 2) {
+            const key = decodePdfTextValue(pdf.context.lookup(names.get(i)));
+            if (key !== null) {
+                map.set(key, names.get(i + 1));
+            }
+        }
+    }
+    const kids = node.lookup(PDFName.of('Kids'));
+    if (kids instanceof PDFArray) {
+        for (let i = 0; i < kids.size(); i += 1) {
+            const kid = pdf.context.lookup(kids.get(i));
+            if (kid instanceof PDFDict) {
+                collectNameTreeDests(pdf, kid, map);
+            }
+        }
+    }
+}
+
+function readNamedDestinations(pdf: PDFDocument): Map<string, unknown> {
+    const map = new Map<string, unknown>();
+    const destsDict = pdf.catalog.lookup(PDFName.of('Dests'));
+    if (destsDict instanceof PDFDict) {
+        for (const [key, value] of destsDict.entries()) {
+            map.set(key.decodeText(), value);
+        }
+    }
+    const namesDict = pdf.catalog.lookup(PDFName.of('Names'));
+    if (namesDict instanceof PDFDict) {
+        const destsTree = namesDict.lookup(PDFName.of('Dests'));
+        if (destsTree instanceof PDFDict) {
+            collectNameTreeDests(pdf, destsTree, map);
+        }
+    }
+    return map;
+}
+
+function resolveDestinationPageNumber(
+    pdf: PDFDocument,
+    rawDest: unknown,
+    pageNumberByRef: Map<string, number>,
+    namedDests: Map<string, unknown>,
+    depth = 0,
+): number | null {
+    if (rawDest === undefined || rawDest === null || depth > 8) {
+        return null;
+    }
+    const resolved = rawDest instanceof PDFRef ? pdf.context.lookup(rawDest) : rawDest;
+    if (resolved instanceof PDFArray && resolved.size() > 0) {
+        const pageRef = resolved.get(0);
+        if (pageRef instanceof PDFRef) {
+            return pageNumberByRef.get(pageRef.toString()) ?? null;
+        }
+        return null;
+    }
+    if (resolved instanceof PDFDict) {
+        return resolveDestinationPageNumber(pdf, resolved.get(PDFName.of('D')), pageNumberByRef, namedDests, depth + 1);
+    }
+    const nameKey = resolved instanceof PDFName ? resolved.decodeText() : decodePdfTextValue(resolved);
+    if (nameKey !== null && namedDests.has(nameKey)) {
+        return resolveDestinationPageNumber(pdf, namedDests.get(nameKey), pageNumberByRef, namedDests, depth + 1);
+    }
+    return null;
+}
+
+function readOutlineTree(pdf: PDFDocument): IInspectedOutlineNode[] {
+    const outlines = pdf.catalog.lookup(PDFName.of('Outlines'));
+    if (!(outlines instanceof PDFDict)) {
+        return [];
+    }
+    const pageNumberByRef = new Map<string, number>();
+    pdf.getPages().forEach((page, index) => {
+        pageNumberByRef.set(page.ref.toString(), index + 1);
+    });
+    const namedDests = readNamedDestinations(pdf);
+    const visited = new Set<string>();
+
+    const walkSiblings = (firstRef: unknown): IInspectedOutlineNode[] => {
+        const nodes: IInspectedOutlineNode[] = [];
+        let cursor = firstRef;
+        while (cursor !== undefined && cursor !== null) {
+            const refKey = cursor instanceof PDFRef ? cursor.toString() : null;
+            if (refKey && visited.has(refKey)) {
+                break;
+            }
+            if (refKey) {
+                visited.add(refKey);
+            }
+            const item = cursor instanceof PDFRef ? pdf.context.lookup(cursor) : cursor;
+            if (!(item instanceof PDFDict)) {
+                break;
+            }
+            const title = decodePdfTextValue(item.lookup(PDFName.of('Title'))) ?? '';
+            let rawDest: unknown = item.get(PDFName.of('Dest'));
+            if (rawDest === undefined) {
+                const action = item.lookup(PDFName.of('A'));
+                if (action instanceof PDFDict) {
+                    const subtype = action.lookup(PDFName.of('S'));
+                    if (subtype instanceof PDFName && subtype.decodeText() === 'GoTo') {
+                        rawDest = action.get(PDFName.of('D'));
+                    }
+                }
+            }
+            nodes.push({
+                title,
+                pageNumber: resolveDestinationPageNumber(pdf, rawDest, pageNumberByRef, namedDests),
+                children: walkSiblings(item.get(PDFName.of('First'))),
+            });
+            cursor = item.get(PDFName.of('Next'));
+        }
+        return nodes;
+    };
+
+    return walkSiblings(outlines.get(PDFName.of('First')));
+}
+
 describe('Lossless Scan Cleanup through evb-engine in Chromium', () => {
     it.each([
         { store: 'opfs', outputName: 'small.pdf' },
@@ -297,8 +530,16 @@ describe('Lossless Scan Cleanup through evb-engine in Chromium', () => {
             const losslessBytes = Buffer.from(lossless.base64!, 'base64');
             await checkWithIndependentReaders(losslessBytes, 'navigation-lossless.pdf', 3);
             const losslessPdf = await PDFDocument.load(losslessBytes);
-            expect(losslessPdf.catalog.lookup(PDFName.of('Outlines'))).toBeDefined();
-            expect(losslessPdf.catalog.lookup(PDFName.of('PageLabels'))).toBeDefined();
+            expect(readPageLabels(losslessPdf)).toEqual(['i', 'ii', '1']);
+            expect(readOutlineTree(losslessPdf)).toEqual([
+                { title: 'first', pageNumber: 1, children: [] },
+                { title: 'removed', pageNumber: 2, children: [] },
+                {
+                    title: 'Third named destination',
+                    pageNumber: 3,
+                    children: [{ title: 'Body chapter', pageNumber: 3, children: [] }],
+                },
+            ]);
             expect(
                 verifyScanCleanupProvenanceStampHex(readProvenanceHex(losslessPdf), {
                     expectedSourceSha256: sha256(navigationFixtureBytes),
@@ -327,8 +568,16 @@ describe('Lossless Scan Cleanup through evb-engine in Chromium', () => {
             const rasterBytes = Buffer.from(rasterExcluded.base64!, 'base64');
             await checkWithIndependentReaders(rasterBytes, 'navigation-excluded.pdf', 2);
             const rasterPdf = await PDFDocument.load(rasterBytes);
-            expect(rasterPdf.catalog.lookup(PDFName.of('Outlines'))).toBeDefined();
-            expect(rasterPdf.catalog.lookup(PDFName.of('PageLabels'))).toBeDefined();
+            expect(readPageLabels(rasterPdf)).toEqual(['i', '1']);
+            expect(readOutlineTree(rasterPdf)).toEqual([
+                { title: 'first', pageNumber: 1, children: [] },
+                { title: 'removed', pageNumber: null, children: [] },
+                {
+                    title: 'Third named destination',
+                    pageNumber: 2,
+                    children: [{ title: 'Body chapter', pageNumber: 2, children: [] }],
+                },
+            ]);
             expect(
                 verifyScanCleanupProvenanceStampHex(readProvenanceHex(rasterPdf), {
                     expectedSourceSha256: sha256(navigationFixtureBytes),

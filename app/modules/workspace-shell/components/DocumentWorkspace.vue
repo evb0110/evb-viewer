@@ -229,6 +229,7 @@ import WorkspaceScanCleanupSurface from '@app/modules/workspace-shell/components
 import AppProgressOverlay from '@app/components/AppProgressOverlay.vue';
 import { runDetached } from '@app/utils/asyncGuard';
 import { isBrowserPlatformActive } from '@app/utils/platform';
+import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
 import { useDocumentWorkspaceAgent } from '@app/modules/workspace-shell/agent/useDocumentWorkspaceAgent';
 import { createDocumentViewContext, documentViewStagedKey } from '@app/modules/workspace-shell/documentViewContext';
 import { requirePageNumber } from '@contracts/pageNumbers';
@@ -327,6 +328,7 @@ const statusBar = usePageStatusBar({
     canSave: saveService.canSave,
     hasSaveFailure: saveService.hasSaveFailure,
     isAnySaving: saveService.isAnySaving,
+    isWaitingForOriginalCheck: documentContext.isWaitingForOriginalCheck,
     isHistoryBusy: history.isHistoryBusy,
     handleSave: save.handleSave,
 });
@@ -396,6 +398,16 @@ const { activeViewerComponent, activeViewerProps, activeViewerListeners, bindAct
     onInitialVisualReady: () => {
         file.notifyPdfInitialVisualReady();
         emitFirstPageRendered();
+        const paths: TDocumentRef[] = [];
+        if (file.workingCopyPath.value) {
+            paths.push(file.workingCopyPath.value);
+        }
+        if (file.originalPath.value) {
+            paths.push(file.originalPath.value);
+        }
+        if (paths.length > 0) {
+            getDocumentFilesCapability().notifyDocumentFirstPageRendered?.(paths);
+        }
     },
 });
 const { mountedDocumentDriver } = documentContext.driver;

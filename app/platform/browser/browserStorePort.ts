@@ -1,8 +1,31 @@
-import { contentWitness } from '@document-store/contentWitness';
+import { contentWitness, createContentHasher } from '@document-store/contentWitness';
 import type { IStoreFile, IStorePort } from '@document-store/storePort';
 import { opfsFileHandle } from '@app/platform/browser/opfsFileHandle';
-import type { IOpfsResponse, TOpfsOperations, TOpfsRequest, IOpfsSerializedError } from '@app/platform/browser/opfsStore.worker';
-type TWorkerStorePort = IStorePort & Pick<TOpfsOperations, 'probe' | 'witnessBlob' | 'finishCombineScratch'>;
+import type {
+    IOpfsResponse,
+    IOpfsSerializedError,
+    IOpfsWitnessBlobOptions,
+    TOpfsOperations,
+    TOpfsRequest,
+} from '@app/platform/browser/opfsStore.worker';
+
+type TWorkerStorePort = IStorePort &
+    Pick<
+        TOpfsOperations,
+        'probe' | 'witnessBlob' | 'cancelWitnessJob' | 'promoteWitnessJob' | 'notifyPageReadActivity' | 'finishCombineScratch'
+    >;
+
+export interface IBlobWitnessStartOptions {
+    background?: boolean;
+    /** Optional deadline in milliseconds once running urgently (foreground). */
+    timeoutMs?: number;
+}
+
+export interface IBlobWitnessTask {
+    readonly promise: Promise<string>;
+    promote(timeoutMs?: number): void;
+    cancel(): void;
+}
 interface IMemoryFile {
     buffer: Uint8Array;
     length: number;
@@ -15,6 +38,100 @@ const opfsPorts = new WeakSet<IStorePort>();
 const fileBlobs = new WeakMap<IStorePort, (path: string) => Promise<Blob>>();
 const openFileBlobs = new WeakMap<IStoreFile, () => Promise<Blob>>();
 let storeWorkerPort: TWorkerStorePort | null = null;
+let nextWitnessJobId = 1;
+let lastPageReadNotifyAtMs = 0;
+const PAGE_READ_NOTIFY_MIN_INTERVAL_MS = 40;
+const FALLBACK_BACKGROUND_CHUNK_BYTES = 512 * 1024;
+const FALLBACK_URGENT_CHUNK_BYTES = 4 * 1024 * 1024;
+const DEFAULT_URGENT_WITNESS_TIMEOUT_MS = 60_000;
+
+function witnessAbortError() {
+    return new DOMException('Content witness job was canceled', 'AbortError');
+}
+
+function witnessTimeoutError(timeoutMs: number) {
+    return new DOMException(`Content witness verification timed out after ${timeoutMs}ms`, 'TimeoutError');
+}
+
+/**
+ * Wraps an inner witness promise so `cancel()` or an urgent deadline settles immediately without
+ * waiting for a hung Blob read or worker RPC, ignores any late settlement, and never terminates the shared worker.
+ */
+function createBoundedWitnessTask(
+    innerPromise: Promise<string>,
+    options: {
+        background: boolean;
+        timeoutMs?: number | undefined;
+        onPromote: () => void;
+        onCancel: () => void;
+    },
+): IBlobWitnessTask {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const clearTimer = () => {
+        if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+        }
+    };
+    const { promise, resolve, reject } = Promise.withResolvers<string>();
+    const settleReject = (error: unknown) => {
+        if (settled) {
+            return;
+        }
+        settled = true;
+        clearTimer();
+        reject(error);
+    };
+    const armTimeout = (timeoutMs: number) => {
+        if (settled || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+            return;
+        }
+        clearTimer();
+        timer = setTimeout(() => {
+            if (settled) {
+                return;
+            }
+            options.onCancel();
+            settleReject(witnessTimeoutError(timeoutMs));
+        }, timeoutMs);
+    };
+    if (!options.background) {
+        armTimeout(options.timeoutMs ?? DEFAULT_URGENT_WITNESS_TIMEOUT_MS);
+    }
+    void innerPromise.then(
+        (value) => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            clearTimer();
+            resolve(value);
+        },
+        (error) => {
+            settleReject(error);
+        },
+    );
+    return {
+        promise,
+        promote(timeoutMs?: number) {
+            if (settled) {
+                return;
+            }
+            options.onPromote();
+            if (timer === null || timeoutMs !== undefined) {
+                armTimeout(timeoutMs ?? options.timeoutMs ?? DEFAULT_URGENT_WITNESS_TIMEOUT_MS);
+            }
+        },
+        cancel() {
+            if (settled) {
+                return;
+            }
+            options.onCancel();
+            settleReject(witnessAbortError());
+        },
+    };
+}
 
 export const isOpfsStorePort = (port: IStorePort): port is TWorkerStorePort => opfsPorts.has(port);
 
@@ -67,7 +184,123 @@ export async function openStoreFileBlob(file: IStoreFile): Promise<Blob | null> 
     return read ? read().catch(() => null) : null;
 }
 
-export function blobContentWitness(blob: Blob) {
+export function notifyBrowserStorePageRead() {
+    if (!storeWorkerPort) {
+        return;
+    }
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - lastPageReadNotifyAtMs < PAGE_READ_NOTIFY_MIN_INTERVAL_MS) {
+        return;
+    }
+    lastPageReadNotifyAtMs = now;
+    void storeWorkerPort.notifyPageReadActivity().catch(() => undefined);
+}
+
+function startFallbackBlobWitness(blob: Blob, options: IBlobWitnessStartOptions): IBlobWitnessTask {
+    let cancelled = false;
+    let isBackground = options.background === true;
+    let wake: (() => void) | null = null;
+    const yieldOnce = () =>
+        new Promise<void>((resolve) => {
+            const timer = setTimeout(() => {
+                if (wake === resume) {
+                    wake = null;
+                }
+                resolve();
+            }, 0);
+            const resume = () => {
+                clearTimeout(timer);
+                if (wake === resume) {
+                    wake = null;
+                }
+                resolve();
+            };
+            wake = resume;
+        });
+    const innerPromise = (async () => {
+        const hasher = createContentHasher();
+        let offset = 0;
+        while (offset < blob.size) {
+            if (cancelled) {
+                throw witnessAbortError();
+            }
+            const chunkSize = isBackground ? FALLBACK_BACKGROUND_CHUNK_BYTES : FALLBACK_URGENT_CHUNK_BYTES;
+            const expected = Math.min(chunkSize, blob.size - offset);
+            const bytes = new Uint8Array(await blob.slice(offset, offset + expected).arrayBuffer());
+            if (cancelled) {
+                throw witnessAbortError();
+            }
+            if (bytes.byteLength !== expected) {
+                throw new DOMException(`Content ended at ${offset + bytes.byteLength} of ${blob.size} bytes`, 'NotReadableError');
+            }
+            await hasher.update(bytes);
+            offset += expected;
+            if (offset < blob.size && isBackground && !cancelled) {
+                await yieldOnce();
+            }
+        }
+        if (cancelled) {
+            throw witnessAbortError();
+        }
+        return hasher.finish();
+    })();
+    return createBoundedWitnessTask(innerPromise, {
+        background: isBackground,
+        timeoutMs: options.timeoutMs,
+        onPromote() {
+            isBackground = false;
+            wake?.();
+        },
+        onCancel() {
+            cancelled = true;
+            wake?.();
+        },
+    });
+}
+
+export const browserWitnessPort = {
+    start(blob: Blob, options: IBlobWitnessStartOptions = {}): IBlobWitnessTask {
+        const port = storeWorkerPort;
+        if (!port) {
+            return startFallbackBlobWitness(blob, options);
+        }
+        const jobId = nextWitnessJobId++;
+        let ended = false;
+        const innerPromise = port
+            .witnessBlob(blob, { jobId, background: options.background === true } satisfies IOpfsWitnessBlobOptions)
+            .finally(() => {
+                ended = true;
+            });
+        return createBoundedWitnessTask(innerPromise, {
+            background: options.background === true,
+            timeoutMs: options.timeoutMs,
+            onPromote() {
+                if (!ended) {
+                    void port.promoteWitnessJob(jobId).catch(() => undefined);
+                }
+            },
+            onCancel() {
+                if (!ended) {
+                    void port.cancelWitnessJob(jobId).catch(() => undefined);
+                }
+            },
+        });
+    },
+};
+
+export function blobContentWitness(blob: Blob, options?: { background?: boolean; signal?: AbortSignal }) {
+    if (options?.background || options?.signal) {
+        if (options.signal?.aborted) {
+            return Promise.reject(witnessAbortError());
+        }
+        const task = browserWitnessPort.start(blob, { background: options.background === true });
+        if (!options.signal) {
+            return task.promise;
+        }
+        const onAbort = () => task.cancel();
+        options.signal.addEventListener('abort', onAbort, { once: true });
+        return task.promise.finally(() => options.signal?.removeEventListener('abort', onAbort));
+    }
     return (
         storeWorkerPort?.witnessBlob(blob) ??
         contentWitness(blob.size, async (offset, length) => new Uint8Array(await blob.slice(offset, offset + length).arrayBuffer()))
@@ -124,7 +357,10 @@ export function createWorkerStorePort(worker: Worker, onFault?: (error: Error) =
               });
     const port: TWorkerStorePort = {
         probe: () => call('probe'),
-        witnessBlob: (blob) => call('witnessBlob', blob),
+        witnessBlob: (blob, options) => call('witnessBlob', blob, options),
+        cancelWitnessJob: (jobId) => call('cancelWitnessJob', jobId),
+        promoteWitnessJob: (jobId) => call('promoteWitnessJob', jobId),
+        notifyPageReadActivity: () => call('notifyPageReadActivity'),
         list: (dir) => call('list', dir),
         read: (path) => call('read', path),
         writeAtomic: (path, bytes) => call('writeAtomic', path, bytes),
