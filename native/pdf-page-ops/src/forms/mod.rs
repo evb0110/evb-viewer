@@ -3,7 +3,7 @@
 //!
 //! Fails closed: encrypted documents are refused, unreadable/oversized/unread
 //! streams and ambiguous button states become `FormFieldKind::CannotFill`, and
-//! all graph, string, and stream walks enforce strict time and memory bounds.
+//! graph walks and expanded values have separate work and byte limits.
 
 mod decode;
 mod model;
@@ -14,24 +14,21 @@ mod tests;
 pub use model::*;
 use model::{
     SignatureLock, SignatureLockAction, AF_HIDDEN, AF_NO_VIEW, AF_READ_ONLY, FF_READ_ONLY,
-    FF_REQUIRED, MAX_ACTIVE_LOCKS, MAX_DEFAULT_APPEARANCE_BYTES, MAX_FIELD_NAME_BYTES,
-    MAX_FORM_DEPTH, MAX_FORM_NODES, MAX_FORM_WIDGETS, MAX_PAGE_WIDGET_ANNOTS,
-    SIG_FLAG_SIGNATURES_EXIST,
+    FF_REQUIRED, MAX_ACTIVE_LOCKS, MAX_DEFAULT_APPEARANCE_BYTES, MAX_FORM_DEPTH, MAX_FORM_NODES,
+    MAX_FORM_WIDGETS, MAX_PAGE_WIDGET_ANNOTS, SIG_FLAG_SIGNATURES_EXIST,
 };
 
 use crate::load_policy::MAX_PATH_INPUT_PDF_PAGES;
 use crate::page_geometry::{read_normalized_rect, resolve_page_rotation, resolve_page_view};
 use crate::pdf_source::{collect_document_pages_bounded, ByteSource, SourcePdf};
 use crate::split_catalog::split_forms::order_fields_parents_first;
-use crate::types::{
-    annotation_flags, domain_error, format_pdf_object_ref, is_unread_base_stream, Result,
-};
+use crate::types::{annotation_flags, domain_error, format_pdf_object_ref, Result};
 use decode::{
     aa_has_scripts, collect_ancestor_chain, decode_button_field, decode_choice_field,
     decode_signature_field, decode_text_field, detect_document_scripts, dict_arr, dict_i64,
     dict_name, dict_sub, dict_val, is_unnamed_widget_kid, is_widget_dict, parse_da, read_actions,
     read_ap_on_state, read_da_bytes, read_dict_text, read_perms_signatures, resolve_opt,
-    resolve_parent_id, resolve_with_id, InheritedAttrs, StreamTextReader,
+    resolve_parent_id, resolve_with_id, InheritedAttrs, ReadBudget, StreamTextReader,
 };
 use evb_native_support::NativeErrorCode;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
@@ -65,7 +62,7 @@ struct FieldCollector<'a> {
     name_stack: Vec<String>,
     diagnostics: Vec<FormDiagnostic>,
     nodes_visited: usize,
-    depth_exceeded: bool,
+    metadata: ReadBudget,
     truncated: bool,
 }
 
@@ -73,19 +70,12 @@ struct FieldCollector<'a> {
 /// in-memory `lopdf::Document`. Refuses encrypted documents and fails closed on
 /// unread lazy base streams.
 pub fn read_form_document(document: &Document) -> Result<FormDocument> {
-    read_form_document_with_reader(document, |_, stream, _| {
-        if is_unread_base_stream(document, stream) {
-            Err(lopdf::Error::ObjectNotFound((0, 0)))
-        } else {
-            Ok(Cow::Borrowed(stream))
-        }
-    })
+    read_form_document_with_reader(document, |_, stream, _| Ok(Cow::Borrowed(stream)))
 }
 
 /// Reads AcroForm metadata from a lazy `SourcePdf`, loading stream-backed `/V`
 /// and `/RV` bytes on demand.
-#[allow(dead_code)] // Wired into FileOperation::ReadForms in Step 2.
-pub(crate) fn read_form_document_from_source<S: ByteSource>(
+pub fn read_form_document_from_source<S: ByteSource>(
     source: &SourcePdf<S>,
 ) -> Result<FormDocument> {
     read_form_document_with_reader(&source.document, |id, stream, max_bytes| {
@@ -110,8 +100,7 @@ fn read_form_document_with_reader<'d>(
 
     let catalog = doc.catalog()?;
     let acro = dict_sub(doc, catalog, b"AcroForm");
-    let (pages_info, placements, ordered_indirect, inline_widgets, page_scripts, scan_trunc) =
-        scan_pages(doc);
+    let scan = scan_pages(doc)?;
 
     let sigs_exist = acro
         .and_then(|f| dict_i64(doc, f, b"SigFlags"))
@@ -135,7 +124,7 @@ fn read_form_document_with_reader<'d>(
     let mut collector = FieldCollector {
         doc,
         calc_order_ids,
-        placements,
+        placements: scan.placements,
         visited_widgets: HashSet::new(),
         visited_fields: HashSet::new(),
         pending: Vec::new(),
@@ -143,13 +132,11 @@ fn read_form_document_with_reader<'d>(
         name_stack: Vec::new(),
         diagnostics: Vec::new(),
         nodes_visited: 0,
-        depth_exceeded: false,
+        metadata: ReadBudget(model::MAX_FORM_TOTAL_DECODED_BYTES),
         truncated: false,
     };
-    if scan_trunc {
-        collector.mark_truncated(format!(
-            "Page widget annotations exceeded {MAX_FORM_WIDGETS} limit"
-        ));
+    if scan.truncated {
+        collector.mark_truncated("Form annotation scan limit exceeded".into());
     }
     if let Some(root_fields) = acro.and_then(|f| dict_arr(doc, f, b"Fields")) {
         if root_fields.len() > MAX_FORM_NODES {
@@ -162,46 +149,39 @@ fn read_form_document_with_reader<'d>(
             order_fields_parents_first(doc, root_fields.iter().take(MAX_FORM_NODES).collect())
         {
             collector.visit_root(item, &root_attrs, &mut path);
-            if collector.truncated {
+            if collector.nodes_visited > MAX_FORM_NODES {
                 break;
             }
         }
     }
-    collector.collect_orphans(&ordered_indirect, &root_attrs);
-    collector.collect_inline(&inline_widgets, &root_attrs);
+    collector.collect_orphans(&scan.ordered, &root_attrs);
+    collector.collect_inline(&scan.inline, &root_attrs);
 
     let mut streams = StreamTextReader::new(doc, &read_stream);
     Ok(collector.finish(
         catalog,
         acro,
-        &pages_info,
+        &scan.pages,
         sigs_exist,
-        page_scripts,
+        scan.has_scripts,
         &mut streams,
     ))
 }
 
-#[allow(clippy::type_complexity)]
-fn scan_pages(
-    doc: &Document,
-) -> (
-    Vec<PageInfo>,
-    HashMap<ObjectId, Vec<(u32, usize)>>,
-    Vec<ObjectId>,
-    Vec<(u32, usize, &Dictionary)>,
-    bool,
-    bool,
-) {
-    let (mut pages, mut placements, mut ordered, mut inline) = (
-        Vec::new(),
-        HashMap::<ObjectId, Vec<_>>::new(),
-        Vec::new(),
-        Vec::new(),
-    );
-    let (mut has_scripts, mut total, mut truncated) = (false, 0usize, false);
+#[derive(Default)]
+struct PageScan<'a> {
+    pages: Vec<PageInfo>,
+    placements: HashMap<ObjectId, Vec<(u32, usize)>>,
+    ordered: Vec<ObjectId>,
+    inline: Vec<(u32, usize, &'a Dictionary)>,
+    has_scripts: bool,
+    truncated: bool,
+}
 
-    for (page_num, page_id) in
-        collect_document_pages_bounded(doc, Some(MAX_PATH_INPUT_PDF_PAGES)).unwrap_or_default()
+fn scan_pages(doc: &Document) -> Result<PageScan<'_>> {
+    let mut scan = PageScan::default();
+    let mut remaining = MAX_PAGE_WIDGET_ANNOTS;
+    for (page_num, page_id) in collect_document_pages_bounded(doc, Some(MAX_PATH_INPUT_PDF_PAGES))?
     {
         let Ok(pd) = doc.get_dictionary(page_id) else {
             continue;
@@ -215,7 +195,7 @@ fn scan_pages(
             Some(b"W") => PageTabOrder::Widget,
             _ => PageTabOrder::Unspecified,
         };
-        pages.push(PageInfo {
+        scan.pages.push(PageInfo {
             page_index,
             tab_order,
             view: resolve_page_view(doc, page_id).ok(),
@@ -223,44 +203,40 @@ fn scan_pages(
                 .unwrap_or(0)
                 .rem_euclid(360),
         });
-        has_scripts |= aa_has_scripts(doc, pd);
-        let Some(annots) = (!truncated).then(|| dict_arr(doc, pd, b"Annots")).flatten() else {
+        scan.has_scripts |= aa_has_scripts(doc, pd);
+        if scan.truncated {
+            continue;
+        }
+        let Some(annots) = dict_arr(doc, pd, b"Annots") else {
             continue;
         };
-        truncated |= annots.len() > MAX_PAGE_WIDGET_ANNOTS;
+        let count = annots.len().min(remaining);
+        remaining -= count;
+        scan.truncated |= count < annots.len();
         let mut seen = HashSet::new();
-        for (ai, item) in annots.iter().enumerate().take(MAX_PAGE_WIDGET_ANNOTS) {
-            if let Ok(raw_id) = item.as_reference() {
-                if raw_id.0 == 0 {
-                    continue;
-                }
-                let Some((cid, Object::Dictionary(d))) = resolve_with_id(doc, item) else {
-                    continue;
-                };
-                let wid = cid.unwrap_or(raw_id);
-                if !is_widget_dict(doc, d) || !seen.insert(wid) {
-                    continue;
-                }
-                if total >= MAX_FORM_WIDGETS {
-                    truncated = true;
-                    break;
-                }
-                total += 1;
-                placements.entry(wid).or_default().push((page_index, ai));
-                ordered.push(wid);
-            } else if let Object::Dictionary(d) = item {
-                if is_widget_dict(doc, d) {
-                    if total >= MAX_FORM_WIDGETS {
-                        truncated = true;
-                        break;
-                    }
-                    total += 1;
-                    inline.push((page_index, ai, d));
-                }
+        for (ai, item) in annots.iter().enumerate().take(count) {
+            let Some((id, Object::Dictionary(d))) = resolve_with_id(doc, item) else {
+                continue;
+            };
+            if !is_widget_dict(doc, d) || id.is_some_and(|wid| wid.0 == 0 || !seen.insert(wid)) {
+                continue;
+            }
+            if scan.ordered.len() + scan.inline.len() >= MAX_FORM_WIDGETS {
+                scan.truncated = true;
+                break;
+            }
+            if let Some(wid) = id {
+                scan.placements
+                    .entry(wid)
+                    .or_default()
+                    .push((page_index, ai));
+                scan.ordered.push(wid);
+            } else {
+                scan.inline.push((page_index, ai, d));
             }
         }
     }
-    (pages, placements, ordered, inline, has_scripts, truncated)
+    Ok(scan)
 }
 
 impl<'a> FieldCollector<'a> {
@@ -297,6 +273,9 @@ impl<'a> FieldCollector<'a> {
     }
 
     fn visit_root(&mut self, obj: &'a Object, root: &InheritedAttrs<'a>, path: &mut Vec<ObjectId>) {
+        if !self.bump_budget() {
+            return;
+        }
         let Some((node_id, Object::Dictionary(dict))) = resolve_with_id(self.doc, obj) else {
             return;
         };
@@ -305,9 +284,8 @@ impl<'a> FieldCollector<'a> {
                 return;
             }
             let chain = collect_ancestor_chain(self.doc, id);
-            if !chain.is_empty() {
+            if let Some(&(pid, pdict)) = chain.last() {
                 let (tid, tdict, anc) = if is_unnamed_widget_kid(self.doc, dict) {
-                    let (pid, pdict) = *chain.last().expect("non-empty");
                     if let Some(&idx) = self.by_owner.get(&pid) {
                         self.append_widgets(
                             idx,
@@ -346,25 +324,15 @@ impl<'a> FieldCollector<'a> {
         path: &mut Vec<ObjectId>,
     ) {
         if depth > MAX_FORM_DEPTH {
-            if !self.depth_exceeded {
-                self.depth_exceeded = true;
-                self.diagnostics.push(FormDiagnostic::FieldGraphTruncated {
-                    reason: format!("AcroForm exceeded nesting depth {MAX_FORM_DEPTH}"),
-                });
-            }
-            return;
-        }
-        if !self.bump_budget() {
+            self.mark_truncated(format!("AcroForm exceeded nesting depth {MAX_FORM_DEPTH}"));
             return;
         }
         if let Some(id) = node_id {
             if path.contains(&id) {
-                self.diagnostics.push(FormDiagnostic::FieldGraphTruncated {
-                    reason: format!(
-                        "Cycle in AcroForm field graph at {}",
-                        format_pdf_object_ref(id)
-                    ),
-                });
+                self.mark_truncated(format!(
+                    "Cycle in AcroForm at {}",
+                    format_pdf_object_ref(id)
+                ));
                 return;
             }
             if !self.visited_fields.insert(id) {
@@ -381,22 +349,24 @@ impl<'a> FieldCollector<'a> {
 
         match dict_arr(self.doc, dict, b"Kids") {
             Some(kids) if !kids.is_empty() => {
-                if kids.len() > MAX_FORM_NODES {
+                let count = kids
+                    .len()
+                    .min(MAX_FORM_NODES.saturating_sub(self.nodes_visited));
+                self.nodes_visited += count;
+                if count < kids.len() {
                     self.mark_truncated(format!("Field /Kids exceeded {MAX_FORM_NODES} entries"));
                 }
                 let (mut children, mut widgets) = (Vec::new(), Vec::new());
-                for (ki, kid) in kids.iter().enumerate().take(MAX_FORM_NODES) {
+                for (ki, kid) in kids.iter().enumerate().take(count) {
                     let Some((kid_id, Object::Dictionary(kd))) = resolve_with_id(self.doc, kid)
                     else {
                         continue;
                     };
                     if let Some(id) = kid_id.filter(|id| path.contains(id)) {
-                        self.diagnostics.push(FormDiagnostic::FieldGraphTruncated {
-                            reason: format!(
-                                "Cycle in AcroForm /Kids at {}",
-                                format_pdf_object_ref(id)
-                            ),
-                        });
+                        self.mark_truncated(format!(
+                            "Cycle in AcroForm /Kids at {}",
+                            format_pdf_object_ref(id)
+                        ));
                         continue;
                     }
                     if is_unnamed_widget_kid(self.doc, kd) {
@@ -415,14 +385,11 @@ impl<'a> FieldCollector<'a> {
                 }
                 for (cid, cd) in children {
                     self.visit_field(cid, cd, &cur, depth + 1, path);
-                    if self.truncated {
-                        break;
-                    }
                 }
             }
             _ => {
                 let widgets = (is_widget_dict(self.doc, dict) || dict.has(b"Rect"))
-                    .then(|| PendingWidget {
+                    .then_some(PendingWidget {
                         id: node_id,
                         dict,
                         kid_index: Some(0),
@@ -471,12 +438,12 @@ impl<'a> FieldCollector<'a> {
                 continue;
             };
             let mut kidx = HashMap::new();
-            for (i, k) in dict_arr(self.doc, od, b"Kids")
-                .unwrap_or(&[])
-                .iter()
-                .enumerate()
-                .take(MAX_FORM_WIDGETS)
-            {
+            let kids = dict_arr(self.doc, od, b"Kids").unwrap_or(&[]);
+            if !self.metadata.charge(kids.len()) {
+                self.mark_truncated("Too many orphan widget references".into());
+                break;
+            }
+            for (i, k) in kids.iter().enumerate().take(MAX_FORM_WIDGETS) {
                 if let Some((Some(id), _)) = resolve_with_id(self.doc, k) {
                     kidx.entry(id).or_insert(i);
                 }
@@ -497,7 +464,7 @@ impl<'a> FieldCollector<'a> {
                 .collect();
             if let Some(&idx) = self.by_owner.get(&owner) {
                 let name = self.pending[idx].name_parts.join(".");
-                if self.append_widgets(idx, widgets) {
+                if self.append_widgets(idx, widgets) && self.metadata.charge(name.len()) {
                     self.diagnostics
                         .push(FormDiagnostic::OrphanWidget { field_name: name });
                 }
@@ -506,9 +473,11 @@ impl<'a> FieldCollector<'a> {
             let mut chain = collect_ancestor_chain(self.doc, owner);
             chain.push((owner, od));
             let (attrs, names) = self.apply_chain(root, &chain);
-            self.diagnostics.push(FormDiagnostic::OrphanWidget {
-                field_name: names.join("."),
-            });
+            if self.metadata.charge(names.iter().map(String::len).sum()) {
+                self.diagnostics.push(FormDiagnostic::OrphanWidget {
+                    field_name: names.join("."),
+                });
+            }
             self.upsert(Some(owner), od, names, &attrs, widgets);
         }
     }
@@ -632,6 +601,14 @@ impl<'a> FieldCollector<'a> {
             self.append_widgets(idx, widgets);
             return;
         }
+        let name_bytes = name_parts.iter().map(String::len).sum::<usize>() + name_parts.len();
+        if !self
+            .metadata
+            .charge(name_bytes + attrs.raw_da.map_or(0, <[u8]>::len))
+        {
+            self.mark_truncated("Form metadata exceeds the document limit".into());
+            return;
+        }
         let idx = self.pending.len();
         if let Some(id) = owner_id {
             self.by_owner.insert(id, idx);
@@ -656,7 +633,8 @@ impl<'a> FieldCollector<'a> {
         streams: &mut StreamTextReader<'a, '_>,
     ) -> FormDocument {
         let doc = self.doc;
-        let (doc_mdp, perms_signed, mut active_locks) = read_perms_signatures(doc, catalog);
+        let (doc_mdp, perms_signed, mut active_locks) =
+            read_perms_signatures(doc, catalog, &mut self.metadata);
         let pending_list = std::mem::take(&mut self.pending);
         let (mut fields, mut names_out, mut wids_out) = (
             Vec::with_capacity(pending_list.len()),
@@ -670,6 +648,7 @@ impl<'a> FieldCollector<'a> {
         );
         let (mut locks_over, mut total_w) = (active_locks.len() > MAX_ACTIVE_LOCKS, 0usize);
 
+        let mut entries = ReadBudget(model::MAX_FORM_TOTAL_DECODED_BYTES);
         for pending in pending_list {
             let full_name = pending.name_parts.join(".");
             let mut calculated = pending.attrs.has_calculate
@@ -677,14 +656,14 @@ impl<'a> FieldCollector<'a> {
                     .owner_id
                     .is_some_and(|id| self.calc_order_ids.contains(&id));
             let mut scripts = pending.attrs.has_scripts || calculated;
-            let mut action_kind = pending.attrs.action_kind.clone();
             let push_caption = pending
                 .widgets
                 .iter()
                 .map(|pw| pw.dict)
                 .chain(std::iter::once(pending.dict))
                 .find_map(|d| {
-                    dict_sub(doc, d, b"MK").and_then(|mk| read_dict_text(doc, mk, b"CA"))
+                    self.metadata
+                        .text(dict_val(doc, dict_sub(doc, d, b"MK")?, b"CA")?)
                 });
 
             let (mut widgets, mut widget_ids, mut cap_hit) = (Vec::new(), Vec::new(), false);
@@ -696,62 +675,50 @@ impl<'a> FieldCollector<'a> {
                 if kid_kind.is_none() {
                     kid_kind = kk;
                 }
-                let mut push = |loc, pi, ai, oid| {
-                    if total_w >= MAX_FORM_WIDGETS {
-                        cap_hit = true;
-                        return false;
-                    }
-                    total_w += 1;
-                    widgets.push(build_widget(doc, loc, pw.kid_index, pw.dict, pi, ai));
-                    widget_ids.push(oid);
-                    true
-                };
-                if let Some((pi, ai)) = pw.inline {
-                    if !push(
-                        WidgetLocation::Inline {
-                            page_index: pi,
-                            annot_index: ai,
-                        },
-                        Some(pi),
-                        Some(ai),
-                        None,
-                    ) {
-                        break;
-                    }
-                    continue;
-                }
-                let loc = pw
-                    .id
-                    .map_or(WidgetLocation::Unplaced, |id| WidgetLocation::Indirect {
-                        object_ref: format_pdf_object_ref(id),
-                    });
-                let locs = pw
+                let placements = pw
                     .id
                     .and_then(|id| self.placements.get(&id))
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                if locs.is_empty() {
-                    if !full_name.is_empty() {
-                        self.diagnostics.push(FormDiagnostic::WidgetNotOnAnyPage {
-                            field_name: full_name.clone(),
-                        });
-                    }
-                    push(loc, None, None, pw.id);
-                } else {
-                    for &(pi, ai) in locs {
-                        if !push(loc.clone(), Some(pi), Some(ai), pw.id) {
-                            break;
-                        }
-                    }
+                    .map_or(&[][..], Vec::as_slice);
+                let unplaced = placements.is_empty() && pw.inline.is_none();
+                if unplaced && !full_name.is_empty() && self.metadata.charge(full_name.len()) {
+                    self.diagnostics.push(FormDiagnostic::WidgetNotOnAnyPage {
+                        field_name: full_name.clone(),
+                    });
                 }
-            }
-            if kid_kind.is_some() {
-                action_kind = kid_kind;
+                let positions = placements
+                    .iter()
+                    .copied()
+                    .map(Some)
+                    .chain(placements.is_empty().then_some(pw.inline));
+                for position in positions {
+                    if total_w >= MAX_FORM_WIDGETS
+                        || !self
+                            .metadata
+                            .charge(read_da_bytes(doc, pw.dict).map_or(0, <[u8]>::len))
+                    {
+                        cap_hit = true;
+                        break;
+                    }
+                    total_w += 1;
+                    let location = match (pw.id, pw.inline) {
+                        (Some(id), _) => WidgetLocation::Indirect {
+                            object_ref: format_pdf_object_ref(id),
+                        },
+                        (_, Some((page_index, annot_index))) => WidgetLocation::Inline {
+                            page_index,
+                            annot_index,
+                        },
+                        _ => WidgetLocation::Unplaced,
+                    };
+                    let (pi, ai) = position.unzip();
+                    widgets.push(build_widget(doc, location, pw.kid_index, pw.dict, pi, ai));
+                    widget_ids.push(pw.id);
+                }
             }
             any_calc |= calculated;
             any_scripts |= scripts || calculated;
             if cap_hit {
-                self.mark_truncated(format!("AcroForm exceeded {MAX_FORM_WIDGETS} widgets"));
+                self.mark_truncated("Form widget limit exceeded".into());
             }
 
             let mut default_appearance = pending.attrs.raw_da.and_then(parse_da);
@@ -778,8 +745,8 @@ impl<'a> FieldCollector<'a> {
                     doc,
                     &full_name,
                     &pending.attrs,
-                    push_caption,
-                    action_kind,
+                    (push_caption, kid_kind.or(pending.attrs.action_kind)),
+                    &mut entries,
                     &mut widgets,
                     &mut self.diagnostics,
                 ),
@@ -789,10 +756,15 @@ impl<'a> FieldCollector<'a> {
                     &full_name,
                     &pending.attrs,
                     &mut self.diagnostics,
+                    &mut entries,
                 ),
                 Some(b"Sig") => {
-                    let (sig, sig_locks) =
-                        decode_signature_field(doc, pending.dict, &pending.attrs);
+                    let (sig, sig_locks) = decode_signature_field(
+                        doc,
+                        pending.dict,
+                        &pending.attrs,
+                        &mut self.metadata,
+                    );
                     if sig.signed {
                         any_signed = true;
                         for lock in sig_locks {
@@ -806,7 +778,9 @@ impl<'a> FieldCollector<'a> {
                     FormFieldKind::Signature(sig)
                 }
                 other => FormFieldKind::CannotFill {
-                    raw_field_type: other.map(encode_pdf_name_lossless),
+                    raw_field_type: other
+                        .filter(|t| t.len() <= 256)
+                        .map(encode_pdf_name_lossless),
                     reason: CannotFillReason::UnsupportedFieldType,
                 },
             };
@@ -816,7 +790,7 @@ impl<'a> FieldCollector<'a> {
                 field_id: pending.owner_id.map(format_pdf_object_ref),
                 full_name,
                 partial_name: read_dict_text(doc, pending.dict, b"T"),
-                tooltip: read_dict_text(doc, pending.dict, b"TU"),
+                tooltip: dict_val(doc, pending.dict, b"TU").and_then(|v| self.metadata.text(v)),
                 read_only: (ff & FF_READ_ONLY) != 0,
                 required: (ff & FF_REQUIRED) != 0,
                 calculated,
@@ -830,14 +804,19 @@ impl<'a> FieldCollector<'a> {
             wids_out.push(widget_ids);
         }
 
-        let incomplete = self.depth_exceeded || self.truncated;
+        let incomplete = self.truncated;
+        if incomplete {
+            for field in &mut fields {
+                field.read_only = true;
+            }
+        }
         let is_signed = perms_signed || any_signed || (incomplete && sigs_exist);
         apply_signature_locks(
             &mut fields,
             &names_out,
             &active_locks,
             doc_mdp,
-            (is_signed && incomplete) || locks_over,
+            (incomplete && is_signed) || locks_over,
         );
 
         let (mut seen_n, mut rep_n) = (HashSet::new(), HashSet::new());
@@ -918,7 +897,7 @@ fn build_widget(
         default_appearance: read_da_bytes(doc, d).and_then(parse_da),
         alignment: dict_i64(doc, d, b"Q").map(TextAlignment::from_pdf_int),
         appearance_state: dict_name(doc, d, b"AS")
-            .filter(|n| n.len() <= MAX_FIELD_NAME_BYTES)
+            .filter(|n| n.len() <= 256)
             .map(encode_pdf_name_lossless),
         on_state: on_state.clone(),
         export_value: on_state,
@@ -943,43 +922,44 @@ fn apply_signature_locks(
         fields.iter_mut().for_each(|f| f.locked_by_signature = true);
         return;
     }
-    let prepared: Vec<(SignatureLockAction, HashSet<&str>)> = locks
-        .iter()
-        .map(|l| {
-            (
-                l.action,
-                l.fields
-                    .iter()
-                    .map(String::as_str)
-                    .filter(|s| !s.is_empty())
-                    .collect(),
-            )
-        })
-        .collect();
-    if prepared.is_empty() {
+    if locks.is_empty() {
         return;
     }
-    let mut prefix = String::new();
-    for (field, parts) in fields.iter_mut().zip(name_parts) {
-        field.locked_by_signature = prepared.iter().any(|(action, targets)| {
-            let matched = (!field.full_name.is_empty()
-                && targets.contains(field.full_name.as_str()))
-                || (parts.len() > 1 && {
-                    prefix.clear();
-                    parts[..parts.len() - 1].iter().any(|part| {
-                        if !prefix.is_empty() {
-                            prefix.push('.');
-                        }
-                        prefix.push_str(part);
-                        targets.contains(prefix.as_str())
-                    })
-                });
-            match action {
-                SignatureLockAction::All => true,
-                SignatureLockAction::Include => matched,
-                SignatureLockAction::Exclude => !matched,
+    // Each Exclude lock must exempt the field or an actual ancestor. A
+    // literal dot in a partial name does not add an ancestor boundary.
+    let mut included = HashSet::new();
+    let mut excluded = HashMap::<&str, HashSet<usize>>::new();
+    let mut exclusions = 0;
+    for (index, lock) in locks.iter().enumerate() {
+        if lock.action == SignatureLockAction::Exclude {
+            exclusions += 1;
+        }
+        for name in lock
+            .fields
+            .iter()
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            if lock.action == SignatureLockAction::Include {
+                included.insert(name);
+            } else {
+                excluded.entry(name).or_default().insert(index);
             }
-        });
+        }
+    }
+    let mut matched = HashSet::<usize>::new();
+    for (field, parts) in fields.iter_mut().zip(name_parts) {
+        matched.clear();
+        let mut end = 0;
+        field.locked_by_signature = parts.iter().any(|part| {
+            end += part.len();
+            let prefix = &field.full_name[..end];
+            end += 1;
+            if let Some(ids) = excluded.get(prefix) {
+                matched.extend(ids.iter().copied());
+            }
+            included.contains(prefix)
+        }) || matched.len() != exclusions;
     }
 }
 

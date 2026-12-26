@@ -127,7 +127,7 @@ pub(crate) fn order_fields_parents_first<'a>(
 
 /// The fields that a field listed in /Fields has below it.
 fn nested_fields(source: &Document, listed: &[&Object]) -> HashSet<ObjectId> {
-    const MAX_PENDING_WORK: usize = 65_536;
+    let mut remaining = crate::catalog::CATALOG_WALK_NODE_LIMIT;
     let mut nested = HashSet::new();
     let mut state = CatalogWalkState::new();
     let mut pending = listed.to_vec();
@@ -144,9 +144,10 @@ fn nested_fields(source: &Document, listed: &[&Object]) -> HashSet<ObjectId> {
             .and_then(|field| field.as_dict().ok()?.get(b"Kids").ok())
             .and_then(|kids| source.resolved(kids).ok()?.as_array().ok());
         for kid in kids.into_iter().flatten() {
-            if pending.len() >= MAX_PENDING_WORK {
-                break;
+            if remaining == 0 {
+                return nested;
             }
+            remaining -= 1;
             if let Ok(id) = kid.as_reference() {
                 if !nested.insert(id) {
                     continue;

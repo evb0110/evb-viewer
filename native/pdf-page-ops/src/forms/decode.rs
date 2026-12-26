@@ -39,102 +39,126 @@ pub(super) struct InheritedAttrs<'a> {
     pub(super) action_kind: Option<WidgetActionKind>,
 }
 
-pub(super) enum TextReadOutcome {
-    Absent,
-    Value(String),
-    Unreadable,
+// Charge each expanded reference, including empty entries. An array of
+// references can be much larger in the returned model than in the PDF.
+pub(super) struct ReadBudget(pub(super) usize);
+
+impl ReadBudget {
+    pub(super) fn charge(&mut self, bytes: usize) -> bool {
+        match self.0.checked_sub(bytes.max(64)) {
+            Some(left) => {
+                self.0 = left;
+                true
+            }
+            None => {
+                self.0 = 0;
+                false
+            }
+        }
+    }
+
+    pub(super) fn text(&mut self, obj: &Object) -> Option<String> {
+        let bytes = obj.as_str().ok()?;
+        if !self.charge(bytes.len()) {
+            return None;
+        }
+        read_str(obj, MAX_FIELD_NAME_BYTES)
+    }
 }
+
+type StreamLoader<'d, 'r> =
+    dyn Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<Cow<'d, Stream>> + 'r;
 
 /// Bounded text & stream reader enforcing per-stream and aggregate decoded RAM limits.
 pub(super) struct StreamTextReader<'d, 'r> {
     doc: &'d Document,
-    read_stream: &'r dyn Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<Cow<'d, Stream>>,
+    read_stream: &'r StreamLoader<'d, 'r>,
     cache: HashMap<(ObjectId, usize), Option<String>>,
-    total_bytes: usize,
+    remaining: ReadBudget,
 }
 
 impl<'d, 'r> StreamTextReader<'d, 'r> {
-    pub(super) fn new(
-        doc: &'d Document,
-        read_stream: &'r dyn Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<Cow<'d, Stream>>,
-    ) -> Self {
+    pub(super) fn new(doc: &'d Document, read_stream: &'r StreamLoader<'d, 'r>) -> Self {
         Self {
             doc,
             read_stream,
             cache: HashMap::new(),
-            total_bytes: 0,
+            remaining: ReadBudget(MAX_FORM_TOTAL_DECODED_BYTES),
         }
     }
 
-    fn charge(&mut self, n: usize) -> bool {
-        let next = self.total_bytes.saturating_add(n);
-        if next > MAX_FORM_TOTAL_DECODED_BYTES {
-            return false;
-        }
-        self.total_bytes = next;
-        true
-    }
-
-    pub(super) fn read_text(
+    fn read_text(
         &mut self,
         entry: Option<(Option<ObjectId>, &'d Object)>,
         max_bytes: usize,
-    ) -> TextReadOutcome {
-        let Some((id, obj)) = entry else {
-            return TextReadOutcome::Absent;
-        };
-        match obj {
-            Object::Null => TextReadOutcome::Absent,
-            Object::String(_, _) => read_str(obj, max_bytes)
-                .filter(|t| self.charge(t.len()))
-                .map_or(TextReadOutcome::Unreadable, TextReadOutcome::Value),
-            Object::Stream(stream) => self
-                .decode_stream(id, stream, max_bytes)
-                .map_or(TextReadOutcome::Unreadable, TextReadOutcome::Value),
-            _ => TextReadOutcome::Unreadable,
+    ) -> Option<String> {
+        match entry {
+            None | Some((_, Object::Null)) => Some(String::new()),
+            Some((_, obj @ Object::String(_, _))) => read_str(obj, max_bytes.min(self.remaining.0))
+                .filter(|t| self.remaining.charge(t.len())),
+            Some((id, Object::Stream(stream))) => self.decode_stream(id, stream, max_bytes),
+            _ => None,
         }
     }
 
     fn decode_stream(&mut self, id: Option<ObjectId>, s: &'d Stream, max: usize) -> Option<String> {
-        if s.content.len() > MAX_FORM_ENCODED_STREAM_BYTES {
+        if s.content.len() > MAX_FORM_ENCODED_STREAM_BYTES || self.remaining.0 == 0 {
             return None;
         }
         if let Some(oid) = id {
             if let Some(cached) = self.cache.get(&(oid, max)) {
-                let len = cached.as_ref()?.len();
-                return self
-                    .charge(len)
-                    .then(|| {
-                        self.cache
-                            .get(&(oid, max))
-                            .and_then(Option::as_ref)
-                            .cloned()
-                    })
-                    .flatten();
+                let text = cached.as_ref()?;
+                return self.remaining.charge(text.len()).then(|| text.clone());
             }
         }
-        let lim = max.min(MAX_FORM_TOTAL_DECODED_BYTES.saturating_sub(self.total_bytes));
-        let decoded = (lim > 0)
-            .then(|| {
-                let loaded = match id {
-                    Some(oid) => (self.read_stream)(oid, s, MAX_FORM_ENCODED_STREAM_BYTES).ok()?,
-                    None => Cow::Borrowed(s),
-                };
-                if is_unread_base_stream(self.doc, &loaded)
-                    || loaded.content.len() > MAX_FORM_ENCODED_STREAM_BYTES
-                {
-                    return None;
-                }
-                let raw =
-                    decompressed_stream_with_limit_in_document(self.doc, &loaded, lim).ok()?;
-                decode_stream_text_bytes(raw).filter(|t| t.len() <= max)
+        let lim = max.min(self.remaining.0);
+        let loaded = match id {
+            Some(oid) => (self.read_stream)(oid, s, MAX_FORM_ENCODED_STREAM_BYTES).ok(),
+            None => Some(Cow::Borrowed(s)),
+        };
+        let decoded = loaded
+            .filter(|stream| {
+                !is_unread_base_stream(self.doc, stream)
+                    && stream.content.len() <= MAX_FORM_ENCODED_STREAM_BYTES
             })
-            .flatten();
+            .and_then(|stream| value_bytes(self.doc, &stream, lim))
+            .and_then(decode_stream_text_bytes)
+            .filter(|text| text.len() <= lim);
         if let Some(oid) = id {
             self.cache.insert((oid, max), decoded.clone());
         }
-        decoded.filter(|t| self.charge(t.len()))
+        decoded.filter(|t| self.remaining.charge(t.len()))
     }
+}
+
+// The display decoder tolerates partial output after a corrupt Flate or
+// LZW stream. A field value must be complete. Only admit plain bytes and a
+// single verified Flate stream, resolving indirect filters and parameters.
+fn value_bytes(doc: &Document, stream: &Stream, limit: usize) -> Option<Vec<u8>> {
+    let filter = match stream.dict.get(b"Filter") {
+        Err(_) => &Object::Null,
+        Ok(raw) => resolve_opt(doc, Some(raw))?,
+    };
+    let name = match filter {
+        Object::Null => return (stream.content.len() <= limit).then(|| stream.content.clone()),
+        Object::Array(items) if items.len() == 1 => {
+            resolve_opt(doc, items.first())?.as_name().ok()?
+        }
+        other => other.as_name().ok()?,
+    };
+    if name != b"FlateDecode" || stream.content.is_empty() {
+        return None;
+    }
+    let mut bytes = vec![0; limit];
+    let mut out = bytes.as_mut_slice();
+    crate::structure::inflate(&stream.content, &mut out).ok()?;
+    let len = limit - out.len();
+    if stream.dict.has(b"DecodeParms") {
+        return decompressed_stream_with_limit_in_document(doc, stream, limit).ok();
+    }
+    bytes.truncate(len);
+    bytes.shrink_to_fit();
+    Some(bytes)
 }
 
 // --- Bounded PDF object helpers ---
@@ -188,8 +212,8 @@ pub(super) fn is_widget_dict(doc: &Document, d: &Dictionary) -> bool {
 
 pub(super) fn is_unnamed_widget_kid(doc: &Document, d: &Dictionary) -> bool {
     is_widget_dict(doc, d)
-        && !read_dict_text(doc, d, b"T").is_some_and(|t| !t.is_empty())
-        && !dict_arr(doc, d, b"Kids").is_some_and(|a| !a.is_empty())
+        && read_dict_text(doc, d, b"T").is_none_or(|t| t.is_empty())
+        && dict_arr(doc, d, b"Kids").is_none_or(|a| a.is_empty())
 }
 
 pub(super) fn resolve_parent_id(doc: &Document, d: &Dictionary) -> Option<ObjectId> {
@@ -267,10 +291,14 @@ pub(super) fn read_da_bytes<'a>(doc: &'a Document, d: &'a Dictionary) -> Option<
 
 /// First sorted non-`"Off"` stream key in `/AP /N`, ignoring non-stream entries.
 pub(super) fn read_ap_on_state(doc: &Document, d: &Dictionary) -> Option<String> {
-    dict_sub(doc, dict_sub(doc, d, b"AP")?, b"N")?
+    let states = dict_sub(doc, dict_sub(doc, d, b"AP")?, b"N")?;
+    if states.len() > 256 {
+        return None;
+    }
+    states
         .iter()
         .filter(|(k, v)| {
-            k.len() <= MAX_FIELD_NAME_BYTES
+            k.len() <= 256
                 && k.as_slice() != b"Off"
                 && matches!(resolve_opt(doc, Some(v)), Some(Object::Stream(_)))
         })
@@ -290,9 +318,11 @@ pub(super) fn detect_document_scripts(doc: &Document, cat: &Dictionary) -> bool 
 
 pub(super) fn aa_has_scripts(doc: &Document, d: &Dictionary) -> bool {
     dict_sub(doc, d, b"AA").is_some_and(|aa| {
-        aa.iter()
-            .filter_map(|(_, v)| resolve_opt(doc, Some(v))?.as_dict().ok())
-            .any(|a| inspect_action_chain(doc, a).1)
+        aa.len() > MAX_ACTION_CHAIN
+            || aa
+                .iter()
+                .filter_map(|(_, v)| resolve_opt(doc, Some(v))?.as_dict().ok())
+                .any(|a| inspect_action_chain(doc, a).1)
     })
 }
 
@@ -304,6 +334,10 @@ fn name_tree_non_empty(doc: &Document, root: &Dictionary) -> bool {
             return true;
         }
         for kid in dict_arr(doc, node, b"Kids").unwrap_or(&[]) {
+            n += 1;
+            if n > MAX_FORM_NODES {
+                return true;
+            }
             if stack.len() >= MAX_FORM_NODES {
                 return true;
             }
@@ -329,7 +363,8 @@ pub(super) fn read_actions(
         scripts |= s;
     }
     if let Some(aa) = dict_sub(doc, d, b"AA") {
-        for (k, v) in aa.iter() {
+        scripts |= aa.len() > MAX_ACTION_CHAIN;
+        for (k, v) in aa.iter().take(MAX_ACTION_CHAIN) {
             if resolve_opt(doc, Some(v)).is_some_and(|o| o.as_dict().is_ok()) {
                 calc |= k.as_slice() == b"C";
                 scripts = true;
@@ -345,13 +380,11 @@ fn inspect_action_chain(doc: &Document, start: &Dictionary) -> (Option<WidgetAct
         b"SubmitForm" => WidgetActionKind::SubmitForm,
         b"ResetForm" => WidgetActionKind::ResetForm,
         b"ImportData" => WidgetActionKind::ImportData,
-        other => WidgetActionKind::Other(encode_pdf_name_lossless(other)),
+        _ => WidgetActionKind::Other,
     });
-    let (mut stack, mut seen, mut steps) = (vec![start], HashSet::new(), 0usize);
+    let (mut stack, mut seen, mut steps) = (vec![start], HashSet::new(), 1usize);
     while let Some(act) = stack.pop() {
-        steps += 1;
-        if steps > MAX_ACTION_CHAIN
-            || act.has(b"JS")
+        if act.has(b"JS")
             || matches!(
                 dict_name(doc, act, b"S"),
                 Some(b"JavaScript" | b"SubmitForm" | b"ResetForm" | b"ImportData")
@@ -368,7 +401,8 @@ fn inspect_action_chain(doc: &Document, start: &Dictionary) -> (Option<WidgetAct
             None => continue,
         };
         for item in items {
-            if stack.len() >= MAX_ACTION_CHAIN * 4 {
+            steps += 1;
+            if steps > MAX_ACTION_CHAIN {
                 return (head, true);
             }
             if let Some((id, Object::Dictionary(d))) = resolve_with_id(doc, item) {
@@ -386,18 +420,18 @@ fn inspect_action_chain(doc: &Document, start: &Dictionary) -> (Option<WidgetAct
 pub(super) fn read_perms_signatures(
     doc: &Document,
     cat: &Dictionary,
+    budget: &mut ReadBudget,
 ) -> (Option<DocMdpPermission>, bool, Vec<SignatureLock>) {
     let Some(perms) = dict_sub(doc, cat, b"Perms") else {
         return (None, false, Vec::new());
     };
-    let mut signed = [b"UR3".as_slice(), b"UR".as_slice()]
+    let signed = [b"UR3".as_slice(), b"UR".as_slice()]
         .into_iter()
         .any(|k| dict_sub(doc, perms, k).is_some_and(|d| is_signature_value_dictionary(doc, d)));
     match dict_sub(doc, perms, b"DocMDP").filter(|d| is_signature_value_dictionary(doc, d)) {
         Some(sig) => {
-            signed = true;
-            let (mdp, locks) = read_sig_refs(doc, sig, true);
-            (mdp, signed, locks)
+            let (mdp, locks) = read_sig_refs(doc, sig, true, budget);
+            (mdp, true, locks)
         }
         None => (None, signed, Vec::new()),
     }
@@ -407,9 +441,15 @@ fn read_sig_refs(
     doc: &Document,
     sig: &Dictionary,
     want_doc_mdp: bool,
+    budget: &mut ReadBudget,
 ) -> (Option<DocMdpPermission>, Vec<SignatureLock>) {
     let Some(refs) = dict_arr(doc, sig, b"Reference") else {
-        return (None, Vec::new());
+        let locks = if sig.has(b"Reference") {
+            vec![SignatureLock::all()]
+        } else {
+            Vec::new()
+        };
+        return (None, locks);
     };
     if refs.len() > MAX_SIG_REFERENCES {
         return (
@@ -418,14 +458,21 @@ fn read_sig_refs(
         );
     }
     let (mut doc_mdp, mut locks) = (None, Vec::new());
-    for rd in refs
-        .iter()
-        .filter_map(|it| resolve_opt(doc, Some(it))?.as_dict().ok())
-    {
+    for item in refs {
+        let Some(Object::Dictionary(rd)) = resolve_opt(doc, Some(item)) else {
+            locks.push(SignatureLock::all());
+            break;
+        };
         let tp = dict_sub(doc, rd, b"TransformParams");
         match dict_name(doc, rd, b"TransformMethod") {
-            Some(b"DocMDP") if want_doc_mdp && doc_mdp.is_none() => {
+            Some(b"DocMDP") if want_doc_mdp => {
                 doc_mdp = Some(match tp.and_then(|d| dict_val(doc, d, b"P")) {
+                    _ if doc_mdp.is_some() => DocMdpPermission::NoChanges,
+                    None if tp.is_some_and(|d| d.has(b"P"))
+                        || (tp.is_none() && rd.has(b"TransformParams")) =>
+                    {
+                        DocMdpPermission::Unknown(-1)
+                    }
                     None | Some(Object::Null | Object::Integer(2)) => {
                         DocMdpPermission::FormFillAndSign
                     }
@@ -437,68 +484,77 @@ fn read_sig_refs(
             }
             Some(b"FieldMDP") => {
                 locks.push(
-                    tp.and_then(|d| read_lock_dict(doc, d))
+                    tp.map(|d| read_lock_dict(doc, d, budget))
                         .unwrap_or_else(SignatureLock::all),
                 );
             }
+            None => locks.push(SignatureLock::all()),
             _ => {}
         }
     }
     (doc_mdp, locks)
 }
 
-fn read_lock_dict(doc: &Document, d: &Dictionary) -> Option<SignatureLock> {
-    if dict_val(doc, d, b"P").is_some_and(|p| !matches!(p, Object::Null | Object::Integer(2 | 3))) {
-        return Some(SignatureLock::all());
+fn read_lock_dict(doc: &Document, d: &Dictionary, budget: &mut ReadBudget) -> SignatureLock {
+    if d.has(b"P")
+        && !matches!(
+            dict_val(doc, d, b"P"),
+            Some(Object::Null | Object::Integer(2 | 3))
+        )
+    {
+        return SignatureLock::all();
     }
-    let act = dict_val(doc, d, b"Action")?;
-    if matches!(act, Object::Null) {
-        return None;
-    }
-    let action = match act.as_name().ok() {
-        Some(b"All") => return Some(SignatureLock::all()),
+    let action = match dict_name(doc, d, b"Action") {
         Some(b"Include") => SignatureLockAction::Include,
         Some(b"Exclude") => SignatureLockAction::Exclude,
-        _ => return Some(SignatureLock::all()),
+        _ => return SignatureLock::all(),
     };
     let fields = match dict_val(doc, d, b"Fields") {
-        None | Some(Object::Null) => Vec::new(),
         Some(Object::Array(a)) if a.len() <= MAX_LOCK_FIELDS => {
             let Some(f) = a
                 .iter()
-                .map(|it| read_str(resolve_opt(doc, Some(it))?, MAX_FIELD_NAME_BYTES))
+                .map(|it| budget.text(resolve_opt(doc, Some(it))?))
                 .collect::<Option<Vec<_>>>()
             else {
-                return Some(SignatureLock::all());
+                return SignatureLock::all();
             };
             f
         }
-        Some(_) => return Some(SignatureLock::all()),
+        _ => return SignatureLock::all(),
     };
-    Some(SignatureLock { action, fields })
+    SignatureLock { action, fields }
 }
 
 pub(super) fn decode_signature_field(
     doc: &Document,
     field_dict: &Dictionary,
     attrs: &InheritedAttrs<'_>,
+    budget: &mut ReadBudget,
 ) -> (SignatureFieldData, Vec<SignatureLock>) {
     let sig = attrs.value.and_then(|(_, v)| v.as_dict().ok());
     let signed = sig.is_some_and(|d| is_signature_value_dictionary(doc, d));
     let mut locks = sig
-        .map(|d| read_sig_refs(doc, d, false).1)
+        .filter(|_| signed)
+        .map(|d| read_sig_refs(doc, d, false, budget).1)
         .unwrap_or_default();
-    if let Some(lock) = dict_sub(doc, field_dict, b"Lock").and_then(|l| read_lock_dict(doc, l)) {
-        locks.push(lock);
+    if signed && field_dict.has(b"Lock") {
+        locks.push(
+            dict_sub(doc, field_dict, b"Lock")
+                .map(|l| read_lock_dict(doc, l, budget))
+                .unwrap_or_else(SignatureLock::all),
+        );
     }
-    let data = SignatureFieldData {
-        signed,
-        signer_name: sig.and_then(|d| read_dict_text(doc, d, b"Name")),
-        signing_time: sig.and_then(|d| read_dict_text(doc, d, b"M")),
-        reason: sig.and_then(|d| read_dict_text(doc, d, b"Reason")),
-        location: sig.and_then(|d| read_dict_text(doc, d, b"Location")),
-    };
-    (data, locks)
+    let mut text = |key: &[u8]| budget.text(dict_val(doc, sig?, key)?);
+    (
+        SignatureFieldData {
+            signed,
+            signer_name: text(b"Name"),
+            signing_time: text(b"M"),
+            reason: text(b"Reason"),
+            location: text(b"Location"),
+        },
+        locks,
+    )
 }
 
 // --- Fail-closed field-kind decoders ---
@@ -542,18 +598,14 @@ pub(super) fn decode_text_field<'d>(
         .ok()
         .map(|raw| resolve_with_id(doc, raw).unwrap_or((None, raw)))
         .filter(|(_, o)| !matches!(o, Object::Null));
-    let mut value = match streams.read_text(attrs.value, MAX_FORM_TEXT_BYTES) {
-        TextReadOutcome::Absent => String::new(),
-        TextReadOutcome::Value(t) => t,
-        TextReadOutcome::Unreadable => {
-            return cannot_fill("Tx", CannotFillReason::UnreadableValue, name, diags);
-        }
+    let Some(mut value) = streams.read_text(attrs.value, MAX_FORM_TEXT_BYTES) else {
+        return cannot_fill("Tx", CannotFillReason::UnreadableValue, name, diags);
     };
     if value.is_empty() && rv.is_some() {
-        let TextReadOutcome::Value(xml) = streams.read_text(rv, MAX_RICH_TEXT_BYTES) else {
-            return cannot_fill("Tx", CannotFillReason::UnreadableValue, name, diags);
-        };
-        let Some(plain) = extract_rich_text_plain_text(&xml) else {
+        let Some(plain) = streams
+            .read_text(rv, MAX_RICH_TEXT_BYTES)
+            .and_then(|xml| extract_rich_text_plain_text(&xml))
+        else {
             return cannot_fill("Tx", CannotFillReason::UnreadableValue, name, diags);
         };
         value = plain;
@@ -580,34 +632,37 @@ pub(super) fn decode_button_field(
     doc: &Document,
     name: &str,
     attrs: &InheritedAttrs<'_>,
-    push_caption: Option<String>,
-    action_kind: Option<WidgetActionKind>,
+    push: (Option<String>, Option<WidgetActionKind>),
+    budget: &mut ReadBudget,
     widgets: &mut [FormWidget],
     diags: &mut Vec<FormDiagnostic>,
 ) -> FormFieldKind {
     if (attrs.field_flags & FF_PUSHBUTTON) != 0 {
         return FormFieldKind::PushButton {
-            caption: push_caption,
-            action_kind,
+            caption: push.0,
+            action_kind: push.1,
         };
     }
     let opts: Vec<Option<String>> = match attrs.options.filter(|o| !matches!(o, Object::Null)) {
         None => Vec::new(),
         Some(Object::Array(a)) if a.len() <= MAX_BUTTON_OPTIONS => a
             .iter()
-            .map(|it| read_str(resolve_opt(doc, Some(it))?, MAX_FIELD_NAME_BYTES))
+            .map(|it| budget.text(resolve_opt(doc, Some(it))?))
             .collect(),
         Some(Object::Array(_)) => {
             return cannot_fill("Btn", CannotFillReason::TruncatedOptions, name, diags);
         }
         Some(_) => return cannot_fill("Btn", CannotFillReason::UnreadableValue, name, diags),
     };
+    if budget.0 == 0 {
+        return cannot_fill("Btn", CannotFillReason::TruncatedOptions, name, diags);
+    }
     let val = match attrs.value.map(|(_, o)| o) {
         None | Some(Object::Null) => None,
         Some(Object::Name(b)) if b.len() <= MAX_FIELD_NAME_BYTES => {
             Some(encode_pdf_name_lossless(b))
         }
-        Some(o @ Object::String(_, _)) => match read_str(o, MAX_FIELD_NAME_BYTES) {
+        Some(o @ Object::String(_, _)) => match budget.text(o) {
             Some(s) => Some(s),
             None => return cannot_fill("Btn", CannotFillReason::UnreadableValue, name, diags),
         },
@@ -616,6 +671,9 @@ pub(super) fn decode_button_field(
 
     for (i, w) in widgets.iter_mut().enumerate() {
         if let Some(Some(opt)) = opts.get(w.kid_index.unwrap_or(i)) {
+            if !budget.charge(opt.len()) {
+                return cannot_fill("Btn", CannotFillReason::TruncatedOptions, name, diags);
+            }
             w.export_value = Some(opt.clone());
         } else if w.export_value.is_none() {
             w.export_value = w.appearance_state.clone().filter(|s| s != "Off");
@@ -653,12 +711,21 @@ pub(super) fn decode_button_field(
                 .find_map(|w| w.export_value.clone().or_else(|| w.on_state.clone()))
         })
         .unwrap_or_else(|| "Yes".into());
-    widgets.iter_mut().for_each(|w| {
-        w.export_value.get_or_insert_with(|| primary.clone());
-    });
-    match val.as_deref() {
-        Some("Off" | "") => {}
-        Some(v)
+    for w in widgets.iter_mut().filter(|w| w.export_value.is_none()) {
+        if !budget.charge(primary.len()) {
+            return cannot_fill("Btn", CannotFillReason::TruncatedOptions, name, diags);
+        }
+        w.export_value = Some(primary.clone());
+    }
+    let index = val
+        .as_deref()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&k| {
+            !opts.is_empty() && (k < opts.len() || widgets.iter().any(|w| w.kid_index == Some(k)))
+        });
+    match (val.as_deref(), index) {
+        (Some("Off" | ""), _) => {}
+        (Some(v), _)
             if widgets.iter().any(|w| {
                 w.export_value.as_deref() == Some(v) || w.on_state.as_deref() == Some(v)
             }) =>
@@ -668,13 +735,7 @@ pub(super) fn decode_button_field(
                     w.export_value.as_deref() == Some(v) || w.on_state.as_deref() == Some(v);
             }
         }
-        Some(v)
-            if !opts.is_empty()
-                && v.parse::<usize>().ok().is_some_and(|k| {
-                    k < opts.len() || widgets.iter().any(|w| w.kid_index == Some(k))
-                }) =>
-        {
-            let kt = v.parse::<usize>().unwrap();
+        (_, Some(kt)) => {
             let target_opt = opts.get(kt).and_then(Option::as_deref);
             for (i, w) in widgets.iter_mut().enumerate() {
                 let k = w.kid_index.unwrap_or(i);
@@ -740,16 +801,19 @@ fn pick_radio(
     w: &mut [FormWidget],
     opts: &[Option<String>],
     cands: &[usize],
-    as_hits: &[usize],
+    as_hits: &HashSet<usize>,
     unison: bool,
 ) -> Result<(), CannotFillReason> {
+    let Some(&first) = cands.first() else {
+        return Err(CannotFillReason::AmbiguousState);
+    };
     if cands.len() == 1 {
-        select_radio(w, opts, cands[0], unison);
+        select_radio(w, opts, first, unison);
         return Ok(());
     }
     if unison
         && (opts.is_empty()
-            || opt_at(w, opts, cands[0])
+            || opt_at(w, opts, first)
                 .is_some_and(|f| cands.iter().all(|&i| opt_at(w, opts, i) == Some(f))))
     {
         cands.iter().for_each(|&i| w[i].is_selected = true);
@@ -774,23 +838,26 @@ fn resolve_radio(
     opts: &[Option<String>],
     unison: bool,
 ) -> Result<(), CannotFillReason> {
-    let as_hits: Vec<_> = w
+    let as_hits: HashSet<_> = w
         .iter()
         .enumerate()
         .filter(|(_, x)| x.appearance_state.as_deref().is_some_and(|s| s != "Off"))
         .map(|(i, _)| i)
         .collect();
-    let from_as = |w: &mut [FormWidget]| match as_hits.len() {
-        0 => Ok(()),
-        1 => {
-            select_radio(w, opts, as_hits[0], unison);
+    let from_as = |w: &mut [FormWidget]| {
+        let Some(&first) = as_hits.iter().min() else {
+            return if val.is_none() {
+                Ok(())
+            } else {
+                Err(CannotFillReason::AmbiguousState)
+            };
+        };
+        select_radio(w, opts, first, unison);
+        if as_hits.iter().all(|&i| w[i].is_selected) {
             Ok(())
+        } else {
+            Err(CannotFillReason::AmbiguousState)
         }
-        _ if unison => {
-            as_hits.iter().for_each(|&i| w[i].is_selected = true);
-            Ok(())
-        }
-        _ => Err(CannotFillReason::AmbiguousState),
     };
     let Some(v) = val else {
         return from_as(w);
@@ -811,17 +878,17 @@ fn resolve_radio(
         .map(|(i, _)| i)
         .collect();
     let idx_hit = (!opts.is_empty())
-        .then(|| v.parse::<usize>().ok())
-        .flatten()
+        .then_some(v)
+        .and_then(|v| v.parse::<usize>().ok())
         .and_then(|k| {
             w.iter()
                 .enumerate()
                 .position(|(i, x)| x.kid_index.unwrap_or(i) == k)
         });
-    let (primary, agree) = if !st_hits.is_empty() {
-        (&st_hits, ex_hits == st_hits)
+    let primary = if !st_hits.is_empty() {
+        &st_hits
     } else if !ex_hits.is_empty() {
-        (&ex_hits, false)
+        &ex_hits
     } else if let Some(k) = idx_hit {
         select_radio(w, opts, k, unison);
         return Ok(());
@@ -843,7 +910,7 @@ fn resolve_radio(
                 .filter(|i| as_hits.contains(i))
                 .collect();
             return pick_radio(w, opts, &narrow, &as_hits, unison);
-        } else if !agree {
+        } else {
             return Err(CannotFillReason::AmbiguousState);
         }
     }
@@ -856,24 +923,25 @@ pub(super) fn decode_choice_field(
     name: &str,
     attrs: &InheritedAttrs<'_>,
     diags: &mut Vec<FormDiagnostic>,
+    budget: &mut ReadBudget,
 ) -> FormFieldKind {
     let combo = (attrs.field_flags & FF_COMBO) != 0;
     let editable = combo && (attrs.field_flags & FF_EDIT) != 0;
     let multi = !combo && (attrs.field_flags & FF_MULTI_SELECT) != 0;
-    let options = match read_choice_opts(doc, attrs.options) {
+    let options = match read_choice_opts(doc, attrs.options, budget) {
         Ok(o) => o,
         Err(r) => return cannot_fill("Ch", r, name, diags),
     };
     let raw_vals = match attrs.value.map(|(_, o)| o) {
         None | Some(Object::Null) => None,
-        Some(s @ Object::String(_, _)) => match read_str(s, MAX_FIELD_NAME_BYTES) {
+        Some(s @ Object::String(_, _)) => match budget.text(s) {
             Some(v) => Some(vec![v]),
             None => return cannot_fill("Ch", CannotFillReason::UnreadableValue, name, diags),
         },
         Some(Object::Array(a)) if a.len() <= MAX_CHOICE_OPTIONS => {
             let Some(vs) = a
                 .iter()
-                .map(|it| read_str(resolve_opt(doc, Some(it))?, MAX_FIELD_NAME_BYTES))
+                .map(|it| budget.text(resolve_opt(doc, Some(it))?))
                 .collect::<Option<Vec<_>>>()
             else {
                 return cannot_fill("Ch", CannotFillReason::UnreadableValue, name, diags);
@@ -882,6 +950,9 @@ pub(super) fn decode_choice_field(
         }
         Some(_) => return cannot_fill("Ch", CannotFillReason::UnreadableValue, name, diags),
     };
+    if !multi && raw_vals.as_ref().is_some_and(|vs| vs.len() > 1) {
+        return cannot_fill("Ch", CannotFillReason::UnreadableValue, name, diags);
+    }
     let mut seen_i = HashSet::new();
     let raw_i: Vec<usize> = dict_arr(doc, d, b"I")
         .unwrap_or(&[])
@@ -894,51 +965,39 @@ pub(super) fn decode_choice_field(
             _ => None,
         })
         .collect();
-    let (mut by_exp, mut by_disp) = (HashMap::new(), HashMap::new());
-    for (i, o) in options.iter().enumerate() {
-        by_exp.entry(o.export_value.as_str()).or_insert(i);
-        by_disp.entry(o.display_value.as_str()).or_insert(i);
-    }
-    let find = |v: &str| by_exp.get(v).or_else(|| by_disp.get(v)).copied();
-    let (selected_indices, selected_values) = match raw_vals {
-        None if raw_i.is_empty() => (Vec::new(), Vec::new()),
-        None if multi => (
-            raw_i.clone(),
-            raw_i
-                .iter()
-                .map(|&i| options[i].export_value.clone())
-                .collect(),
-        ),
-        None => (vec![raw_i[0]], vec![options[raw_i[0]].export_value.clone()]),
-        Some(vs) if vs.is_empty() => (Vec::new(), Vec::new()),
-        Some(vs) if !multi => {
-            let v = &vs[0];
-            match raw_i
-                .first()
-                .copied()
-                .filter(|&i| options[i].export_value == *v || options[i].display_value == *v)
-                .or_else(|| find(v))
-            {
-                Some(i) => (vec![i], vec![options[i].export_value.clone()]),
-                None => (Vec::new(), vec![v.clone()]),
-            }
-        }
-        Some(vs) if !raw_i.is_empty() && indices_match_multiset(&options, &raw_i, &vs) => (
-            raw_i.clone(),
-            raw_i
-                .iter()
-                .map(|&i| options[i].export_value.clone())
-                .collect(),
-        ),
+    // /V stores exports. A label may equal another option's export or
+    // text typed into an editable combo. Never use it to validate stale /I.
+    let selected_indices = match &raw_vals {
+        None if multi || raw_i.len() <= 1 => raw_i,
+        None => return cannot_fill("Ch", CannotFillReason::UnreadableValue, name, diags),
+        Some(vs) if indices_match_multiset(&options, &raw_i, vs) => raw_i,
         Some(vs) => {
+            let mut by_export = HashMap::new();
+            for (i, option) in options.iter().enumerate() {
+                by_export
+                    .entry(option.export_value.as_str())
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(i));
+            }
+            let mut indices = Vec::new();
             let mut seen = HashSet::new();
-            (
-                vs.iter()
-                    .filter_map(|v| find(v).filter(|&i| seen.insert(i)))
-                    .collect(),
-                vs,
-            )
+            for value in vs {
+                match by_export.get(value.as_str()).copied() {
+                    Some(Some(i)) if seen.insert(i) => indices.push(i),
+                    None if editable || value.is_empty() => {}
+                    _ => return cannot_fill("Ch", CannotFillReason::UnreadableValue, name, diags),
+                }
+            }
+            indices
         }
+    };
+    let selected_values = if selected_indices.is_empty() {
+        raw_vals.unwrap_or_default()
+    } else {
+        selected_indices
+            .iter()
+            .map(|&i| options[i].export_value.clone())
+            .collect()
     };
     FormFieldKind::Choice(ChoiceFieldData {
         combo,
@@ -962,8 +1021,6 @@ fn indices_match_multiset(opts: &[ChoiceOption], idxs: &[usize], vals: &[String]
         let o = &opts[i];
         if let Some(c) = counts.get_mut(o.export_value.as_str()).filter(|c| **c > 0) {
             *c -= 1;
-        } else if let Some(c) = counts.get_mut(o.display_value.as_str()).filter(|c| **c > 0) {
-            *c -= 1;
         } else {
             return false;
         }
@@ -974,6 +1031,7 @@ fn indices_match_multiset(opts: &[ChoiceOption], idxs: &[usize], vals: &[String]
 fn read_choice_opts(
     doc: &Document,
     opt: Option<&Object>,
+    budget: &mut ReadBudget,
 ) -> Result<Vec<ChoiceOption>, CannotFillReason> {
     let Some(obj) = opt.filter(|o| !matches!(o, Object::Null)) else {
         return Ok(Vec::new());
@@ -984,17 +1042,20 @@ fn read_choice_opts(
     if items.len() > MAX_CHOICE_OPTIONS {
         return Err(CannotFillReason::TruncatedOptions);
     }
-    let str_at = |o: Option<&Object>| {
+    let mut str_at = |o: Option<&Object>| {
         resolve_opt(doc, o)
-            .and_then(|v| read_str(v, MAX_FIELD_NAME_BYTES))
-            .ok_or(CannotFillReason::UnreadableValue)
+            .and_then(|v| budget.text(v))
+            .ok_or(if budget.0 == 0 {
+                CannotFillReason::TruncatedOptions
+            } else {
+                CannotFillReason::UnreadableValue
+            })
     };
     items
         .iter()
         .map(|it| match resolve_opt(doc, Some(it)) {
             Some(s @ Object::String(_, _)) => {
-                let t =
-                    read_str(s, MAX_FIELD_NAME_BYTES).ok_or(CannotFillReason::UnreadableValue)?;
+                let t = str_at(Some(s))?;
                 Ok(ChoiceOption {
                     export_value: t.clone(),
                     display_value: t,

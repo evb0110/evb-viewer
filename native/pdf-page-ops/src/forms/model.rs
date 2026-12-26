@@ -195,7 +195,7 @@ pub enum WidgetActionKind {
     SubmitForm,
     ResetForm,
     ImportData,
-    Other(String),
+    Other,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -119,12 +119,15 @@ pub(super) fn build_form_pages(
             });
         }
     }
-    let struct_order = pages_info
+    let struct_order = if pages_info
         .iter()
         .zip(&per_page)
         .any(|(p, e)| p.tab_order == PageTabOrder::Structure && e.len() >= 2)
-        .then(|| collect_struct_tree_widget_order(doc, catalog))
-        .unwrap_or_default();
+    {
+        collect_struct_tree_widget_order(doc, catalog)
+    } else {
+        HashMap::new()
+    };
 
     pages_info
         .iter()

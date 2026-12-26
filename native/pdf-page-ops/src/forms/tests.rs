@@ -424,10 +424,15 @@ fn scripts_page_aa_next_chains_overflow_and_child_action_override() {
         }
     ));
 
-    // Long /Next chain alone sets has_any_scripts conservatively even without page /AA
+    // Keep the other actions out of the orphan scan as well as /Fields.
     doc.get_dictionary_mut(p[0]).unwrap().remove(b"AA");
-    set_fields(&mut doc, cat, &[long_btn]);
-    assert!(read_form_document(&doc).unwrap().has_any_scripts);
+    for id in [btn_next, long_btn] {
+        doc.get_dictionary_mut(p[0])
+            .unwrap()
+            .set("Annots", vec![Object::Reference(id)]);
+        set_fields(&mut doc, cat, &[id]);
+        assert!(read_form_document(&doc).unwrap().has_any_scripts);
+    }
 }
 
 #[test]
@@ -477,7 +482,7 @@ fn r1_perms_ur3_non_sig_docmdp_unknown_p_and_docmdp_fieldmdp() {
 
 #[test]
 fn r1_deep_branch_keeps_siblings_and_sigflags_truncation_locks_all() {
-    let (mut doc, cat, p) = base_doc(1);
+    let (mut doc, cat, _) = base_doc(1);
     let mut chain = doc.add_object(
         dictionary! { "FT" => "Sig", "T" => s("deepSig"), "V" => dictionary! { "Type" => "Sig" } },
     );
@@ -487,12 +492,16 @@ fn r1_deep_branch_keeps_siblings_and_sigflags_truncation_locks_all() {
         link(&mut doc, par, &[chain]);
         chain = par;
     }
-    let after = tx(&mut doc, p[0], "afterDeep");
+    let after = doc.add_object(dictionary! { "FT" => "Tx", "T" => s("afterDeep") });
     set_form(
         &mut doc,
         cat,
         dictionary! { "Fields" => vec![chain.into(), after.into()], "SigFlags" => 3 },
     );
+    let form = read_form_document(&doc).unwrap();
+    assert!(form.is_signed && f(&form, "afterDeep").locked_by_signature);
+    let sig = doc.add_object(dictionary! { "FT" => "Sig", "V" => dictionary! { "Type" => "Sig" } });
+    set_fields(&mut doc, cat, &[chain, after, sig]);
     let form = read_form_document(&doc).unwrap();
     assert!(form.is_signed && f(&form, "afterDeep").locked_by_signature);
 }
@@ -570,6 +579,9 @@ fn r3_streams_fail_closed_indirect_filter_utf8_rv_lazy_source_and_ram_cap() {
         dictionary! { "Filter" => "FlateDecode" },
         b"not-zlib".to_vec(),
     ));
+    let mut cut = zlib(b"apparently readable");
+    cut.truncate(cut.len() - 3);
+    let s_cut = doc.add_object(Stream::new(dictionary! { "Filter" => "FlateDecode" }, cut));
     let s_lzw = doc.add_object(Stream::new(
         dictionary! { "Filter" => "LZWDecode" },
         b"\x80\x00".to_vec(),
@@ -597,6 +609,11 @@ fn r3_streams_fail_closed_indirect_filter_utf8_rv_lazy_source_and_ram_cap() {
         w(
             &mut doc,
             p[0],
+            dictionary! { "FT" => "Tx", "T" => s("cut"), "V" => s_cut },
+        ),
+        w(
+            &mut doc,
+            p[0],
             dictionary! { "FT" => "Tx", "T" => s("lzw"), "V" => s_lzw },
         ),
         w(
@@ -618,12 +635,11 @@ fn r3_streams_fail_closed_indirect_filter_utf8_rv_lazy_source_and_ram_cap() {
     set_fields(&mut doc, cat, &ids);
 
     let form = read_form_document(&doc).unwrap();
-    for bad in ["big", "corrupt", "lzw", "rvBad"] {
-        assert!(is_cannot_fill(
-            &form,
-            bad,
-            CannotFillReason::UnreadableValue
-        ));
+    for bad in ["cut", "big", "corrupt", "lzw", "rvBad"] {
+        assert!(
+            is_cannot_fill(&form, bad, CannotFillReason::UnreadableValue),
+            "expected unreadable stream for {bad}"
+        );
     }
     assert!(matches!(&f(&form, "good").kind, FormFieldKind::Text(t) if t.value == "Stream café"));
     assert!(
@@ -924,4 +940,89 @@ fn xfa_corrupt_page_inline_unplaced_dedup_null_clear_dangling_v_and_negative_ff(
             annot_index: 3
         }
     ));
+}
+
+#[test]
+fn shared_options_cannot_expand_without_limit() {
+    let (mut doc, cat, _) = base_doc(1);
+    let label = doc.add_object(s(&"a".repeat(8192)));
+    let opts = doc.add_object(Object::Array(vec![label.into(); 256]));
+    let ids: Vec<_> = (0..6)
+        .map(|i| {
+            doc.add_object(dictionary! {
+                "FT" => "Ch", "T" => s(&format!("choice{i}")), "Opt" => opts,
+            })
+        })
+        .collect();
+    set_fields(&mut doc, cat, &ids);
+    let form = read_form_document(&doc).unwrap();
+    assert!(matches!(f(&form, "choice0").kind, FormFieldKind::Choice(_)));
+    assert!(is_cannot_fill(
+        &form,
+        "choice5",
+        CannotFillReason::TruncatedOptions
+    ));
+}
+
+#[test]
+fn lock_budget_exhaustion_cannot_leave_a_field_editable() {
+    let (mut doc, cat, p) = base_doc(1);
+    let open = tx(&mut doc, p[0], "open");
+    let name = doc.add_object(s(&"a".repeat(8192)));
+    let sig = doc.add_object(dictionary! {
+        "FT" => "Sig", "V" => dictionary! { "Type" => "Sig" },
+        "Lock" => dictionary! { "Action" => "Include", "Fields" => vec![Object::Reference(name); 1025] },
+    });
+    set_fields(&mut doc, cat, &[open, sig]);
+    assert!(f(&read_form_document(&doc).unwrap(), "open").locked_by_signature);
+}
+
+#[test]
+fn unresolved_radio_value_cannot_be_read_as_no_selection() {
+    let (mut doc, cat, p) = base_doc(1);
+    let ap = ap(&mut doc, &[b"Off", b"Yes"]);
+    let id = w(
+        &mut doc,
+        p[0],
+        dictionary! {
+            "FT" => "Btn", "Ff" => FF_RADIO as i64, "AP" => ap, "T" => s("radio"), "V" => "Missing",
+        },
+    );
+    set_fields(&mut doc, cat, &[id]);
+    assert!(is_cannot_fill(
+        &read_form_document(&doc).unwrap(),
+        "radio",
+        CannotFillReason::AmbiguousState
+    ));
+}
+
+#[test]
+fn stale_display_match_cannot_override_an_export_or_custom_combo_text() {
+    let (mut doc, cat, p) = base_doc(1);
+    let options = vec![
+        Object::Array(vec![s("A"), s("B")]),
+        Object::Array(vec![s("B"), s("C")]),
+    ];
+    let stale = w(
+        &mut doc,
+        p[0],
+        dictionary! {
+            "FT" => "Ch", "T" => s("stale"), "Opt" => options.clone(), "V" => s("B"), "I" => vec![0.into()],
+        },
+    );
+    let custom = w(
+        &mut doc,
+        p[0],
+        dictionary! {
+            "FT" => "Ch", "Ff" => (FF_COMBO | model::FF_EDIT) as i64, "T" => s("custom"), "Opt" => options, "V" => s("C"), "I" => vec![1.into()],
+        },
+    );
+    set_fields(&mut doc, cat, &[stale, custom]);
+    let form = read_form_document(&doc).unwrap();
+    assert!(
+        matches!(&f(&form, "stale").kind, FormFieldKind::Choice(c) if c.selected_indices == [1] && c.selected_values == ["B"])
+    );
+    assert!(
+        matches!(&f(&form, "custom").kind, FormFieldKind::Choice(c) if c.selected_indices.is_empty() && c.selected_values == ["C"])
+    );
 }
