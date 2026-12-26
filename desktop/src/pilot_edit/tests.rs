@@ -2665,6 +2665,56 @@ fn a_save_draft_waits_for_its_pages_before_replacing_the_previous_draft() {
     }
 }
 
+/// A damaged note in the combined file still has its earlier text in the standalone draft.
+#[test]
+fn partial_recovery_keeps_both_the_earlier_note_and_the_record_of_the_save() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
+    let page = PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    draw_during_a_save(&edits, 1, page);
+    let id = edits.directory_id().unwrap();
+    let (dir, earlier) = {
+        let slot = edits.document.directory.lock().unwrap();
+        let directory = slot.as_ref().unwrap();
+        (
+            directory.path(""),
+            directory.snapshot().drafts.clone().unwrap(),
+        )
+    };
+    drop(edits);
+    let side = "drafts-meanwhile-1.json";
+    let intact = std::fs::read(dir.join(&earlier)).unwrap();
+    let mut record: Value =
+        serde_json::from_slice(&std::fs::read(dir.join(side)).unwrap()).unwrap();
+    let notes = record["1"]["annotationRecovery"]["payload"]["entities"]
+        .as_array_mut()
+        .unwrap();
+    let note = notes
+        .iter_mut()
+        .find(|note| note["contents"] == "Mine")
+        .unwrap();
+    *note = Value::Null;
+    let damaged = serde_json::to_vec(&record).unwrap();
+    std::fs::write(dir.join(side), &damaged).unwrap();
+
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let (edits, _) = PilotEdit::recover(source, &store, directory, "tab", |_| Some(page)).unwrap();
+    assert!(edits.is_partly_recovered);
+    assert_eq!(edits.pending().count(), 1);
+    assert_eq!(
+        edits.pending().next().unwrap().fields["contents"],
+        "Drawn during the Save"
+    );
+    for (name, expected) in [(side, damaged), (earlier.as_str(), intact)] {
+        let copy = store.root().join("left-out").join(format!("{id}.{name}"));
+        assert_eq!(std::fs::read(copy).unwrap(), expected, "{name}");
+    }
+}
+
 /// The app dies in a Save, and a file with the same size and time takes the place of the opened one. What was
 /// drawn during that Save needs the same proof of its pages as an ordinary draft. A record of a version that
 /// did not note this has only the size and time, and stays readable.
