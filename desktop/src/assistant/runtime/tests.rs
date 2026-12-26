@@ -259,18 +259,23 @@ fn external_mcp_starts_after_the_yes_and_registers_with_codex(cx: &mut gpui::Tes
 #[cfg(unix)]
 #[gpui::test]
 fn external_mcp_is_off_even_if_its_codex_entry_stays(cx: &mut gpui::TestAppContext) {
-    let rig = Rig::new("keep-entry", cx);
+    use std::os::unix::fs::PermissionsExt;
+
+    let rig = Rig::new("", cx);
     rig.ask(cx);
     cx.update(|cx| answer(true, cx));
     cx.run_until_parked();
     assert!(rig.stored() && serves_http(rig.port));
+    let config_path = rig.codex_home.path().join("config.toml");
+    std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o400)).unwrap();
     cx.update(end_external);
     cx.run_until_parked();
+    std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600)).unwrap();
     rig.assert_off();
     assert!(rig.codex_config().contains("evb_viewer_dev"));
     let error = cx.read(|cx| cx.global::<Assistant>().guide.error.clone().unwrap());
     assert!(
-        error.starts_with("External MCP is off") && error.contains("config.toml is locked"),
+        error.starts_with("External MCP is off") && error.contains("read-only"),
         "{error}"
     );
     cx.update(shutdown);

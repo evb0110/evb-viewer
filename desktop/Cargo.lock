@@ -1703,6 +1703,8 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "toml_edit 0.25.22+spec-1.1.0",
+ "toml_parser",
  "uds_windows",
  "unicode-bidi",
  "unicode-linebreak",
