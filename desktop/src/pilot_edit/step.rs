@@ -1,10 +1,12 @@
 //! One Undo or Redo. A step over a file entry changes which bytes are current, so it runs as a page
 //! operation does: begun on the UI thread, done on a worker that compares whole files and commits to
 //! the store, and recorded on the UI thread. Every other step is done at once.
-use super::{Error, NoteDrafts, PageChange, PilotEdit, recovery, store_error};
+use super::{
+    Error, NoteDrafts, PageChange, PilotEdit, geometry::Rect, kinds, recovery, store_error,
+};
 use crate::{
     engine::UserReason,
-    history::{document::FileCheckpoint, ledger::Direction},
+    history::{document::FileCheckpoint, ledger::Direction, pages::Slot},
     store::{
         StoreError,
         directory::{DraftsAfter, RestoreResult},
@@ -19,10 +21,18 @@ pub enum Step {
     File(Box<StepTicket>),
 }
 
+/// Where a step changed something: a zero-based page, and the part of it unless it is the whole page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub(crate) page: u32,
+    pub(crate) bounds: Option<Rect>,
+}
+
 pub struct StepTicket {
     edits: PilotEdit,
     direction: Direction,
     checkpoint: FileCheckpoint,
+    removed_by_assistant: Option<u32>,
 }
 
 /// A step the store has settled, waiting for the UI thread to record it.
@@ -50,6 +60,33 @@ fn unavailable() -> Error {
 }
 
 impl PilotEdit {
+    /// Where the next step in `direction` changes annotations, from the top of the document down.
+    pub fn next_places(&self, direction: Direction) -> Vec<Place> {
+        let mut places: Vec<Place> = self
+            .history
+            .next_annotations(direction)
+            .map(|entity| Place {
+                page: entity.page_index,
+                bounds: kinds::bounds(entity),
+            })
+            .collect();
+        places.sort_by(|a, b| {
+            let top = |place: &Place| place.bounds.map_or(0., |bounds| bounds.top);
+            a.page.cmp(&b.page).then(top(a).total_cmp(&top(b)))
+        });
+        places
+    }
+
+    /// The pages that show what the step just finished did, if it changed pages. OCR and the like keep
+    /// every page as it looks.
+    pub fn stepped_places(&self) -> Vec<Place> {
+        let pages = self.moved().map_or_else(Vec::new, |map| map.outcome());
+        pages
+            .into_iter()
+            .map(|page| Place { page, bounds: None })
+            .collect()
+    }
+
     /// Starts one Undo or Redo. A step that cannot be done is refused with its reason and stays on the
     /// timeline, so nothing older is undone in its place; `busy` can be tried again. No draft is written
     /// while a Save runs, so a step done then would be lost in a crash.
@@ -84,6 +121,7 @@ impl PilotEdit {
             edits: self.clone(),
             direction,
             checkpoint,
+            removed_by_assistant: None,
         })))
     }
 
@@ -133,6 +171,30 @@ impl StepTicket {
         self.edits.shares_store(edits) && self.edits.generation == edits.generation
     }
 
+    pub(crate) fn set_review(&mut self, review: crate::ocr::review::Drafts) {
+        self.edits.review = review;
+    }
+
+    /// A step back over an insertion removes its inserted pages.
+    pub fn page_removals(&self) -> Option<(u64, u32)> {
+        let map = self.checkpoint.pages.as_ref()?;
+        let removed = match self.direction {
+            Direction::Undo => map
+                .slots()
+                .iter()
+                .filter(|slot| matches!(slot, Slot::Inserted))
+                .count() as u32,
+            Direction::Redo => map.removed_count(),
+        };
+        Some((self.checkpoint.key(), removed))
+    }
+
+    /// Commits the updated assistant page-removal count in the same manifest write as the restore.
+    pub fn with_removed_by_assistant(mut self, pages: u32) -> Self {
+        self.removed_by_assistant = Some(pages);
+        self
+    }
+
     pub fn run(self) -> StepDone {
         StepDone {
             direction: self.direction,
@@ -148,6 +210,7 @@ impl StepTicket {
             mut edits,
             direction,
             checkpoint,
+            removed_by_assistant,
         } = self;
         let shared = edits.document.clone();
         let mut slot = shared.directory.lock().unwrap();
@@ -183,12 +246,27 @@ impl StepTicket {
         {
             return Err(unavailable());
         }
+        // M18: the views follow the pages back, or forward again. File entries without a page map
+        // (OCR, Text Review Apply) keep the page order intact.
+        let change = match &checkpoint.pages {
+            Some(map) => {
+                let map = match direction {
+                    Direction::Undo => Arc::new(map.invert()),
+                    Direction::Redo => map.clone(),
+                };
+                PageChange::Moved(map, Some(checkpoint.key()))
+            }
+            None => PageChange::SameOrder,
+        };
+        if let PageChange::Moved(map, key) = &change {
+            edits.review.moved(Some(map), *key);
+        }
         // The edits these bytes lack, whatever the published file holds of them.
         let drafts = recovery::encode(&edits, &NoteDrafts::new(), document.id(), revision)?
             .map_or(DraftsAfter::Clear, DraftsAfter::Replace);
         let current = document.state().current.map(|current| current.id);
         match document
-            .restore(current, revision, drafts)
+            .restore(current, revision, drafts, removed_by_assistant)
             .map_err(|error| match error {
                 StoreError::Damaged(_) => unavailable(),
                 error => store_error(error),
@@ -199,18 +277,7 @@ impl StepTicket {
         // The side left outlives the store's change of current revision.
         shared.keep_revisions(document, edits.history.file_revisions());
         Ok(Stepped {
-            // M18: the views follow the pages back, or forward again. File entries without a page map
-            // (OCR, Text Review Apply) keep the page order intact.
-            change: match &checkpoint.pages {
-                Some(map) => {
-                    let map = match direction {
-                        Direction::Undo => Arc::new(map.invert()),
-                        Direction::Redo => map.clone(),
-                    };
-                    PageChange::Moved(map, Some(checkpoint.key()))
-                }
-                None => PageChange::SameOrder,
-            },
+            change,
             unpublished: document.snapshot().needs_publication(),
         })
     }

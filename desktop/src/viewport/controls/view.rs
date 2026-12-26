@@ -4,12 +4,14 @@ use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, applicatio
 use crate::application::update;
 use crate::bounded_json::shown;
 use crate::engine::XfaForm;
+use crate::shell::catalog::NoticeText;
 use crate::shell::status::{Message as _, Voice};
 use crate::shell::{
     commands::Focus,
     icons, reveal,
     theme::{KeyboardControl, Theme},
 };
+use crate::ui::{ControlStates as _, Held};
 use crate::ui::{
     Heading as _, ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens,
 };
@@ -264,7 +266,7 @@ pub(super) fn file_type_icon(kind: FileTypeKind, dark: bool, scale: f32) -> AnyE
 /// Stable's `StartRecentFiles.vue` `@container (max-width: 40rem)` compact
 /// table threshold: below `640 px * scale`, Location and the table header row
 /// collapse into a stacked list so column headers never wrap letter-by-letter.
-fn recent_table_is_compact(main_width: f32, scale: f32) -> bool {
+pub(super) fn recent_table_is_compact(main_width: f32, scale: f32) -> bool {
     main_width <= 640.0 * scale
 }
 
@@ -393,14 +395,6 @@ fn toolbar_separator(theme: Theme, scale: f32) -> gpui::Div {
         .bg(theme.border)
 }
 
-fn toolbar_icon_color(selected: bool, theme: Theme) -> gpui::Hsla {
-    if selected {
-        theme.primary
-    } else {
-        theme.text.opacity(0.86)
-    }
-}
-
 fn track_button(el: impl IntoElement, id: &'static str, cx: &Context<Viewer>) -> gpui::Div {
     let entity = cx.entity();
     div()
@@ -453,7 +447,6 @@ impl Viewer {
     ) -> AnyElement {
         let state = action.state(focus);
         let active = &cx.global::<Settings>().active;
-        let theme = Theme::new(active.dark);
         let scale = active.scale();
         let (id, key, default_icon) = action.descriptor();
         let icon = icon_override.unwrap_or(default_icon);
@@ -474,18 +467,17 @@ impl Viewer {
         } else {
             tokens::TOOLBAR_BUTTON_RADIUS
         };
-        let selected = state.selected
-            || (action == Action::Menu
-                && (self.controls.dialog_kind() == Some("more-tools")
-                    || self.menu_opened_by("menu", cx)));
-        let ink = toolbar_icon_color(selected, theme);
+        let open = action == Action::Menu
+            && (self.controls.dialog_kind() == Some("more-tools")
+                || self.menu_opened_by("menu", cx));
         let mut button = if icons::svg(icon).is_some() {
             crate::ui::IconButton::new(id, icon, label.clone())
         } else {
             crate::ui::IconButton::custom(id, label.clone(), label.clone())
         }
         .shortcut(shortcut)
-        .selected(selected)
+        .selected(state.selected)
+        .open(open)
         .focus_handle(toolbar_button_focus(id, state.enabled, window, cx))
         .disabled(!state.enabled)
         .width(px(control_w))
@@ -497,7 +489,6 @@ impl Viewer {
         }))
         .icon_size(px(icon_size))
         .radius(px(radius))
-        .icon_color(ink)
         .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
             if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
                 window.focus(&viewer.focus, cx);
@@ -566,11 +557,7 @@ impl Viewer {
         let primary_enabled = save_state.enabled && !focus.saving;
         let trigger_enabled = primary_enabled || save_as_state.enabled;
 
-        let save_label = if focus.save_failed {
-            text(cx, "status.saveFailed")
-        } else {
-            text(cx, "toolbar.save")
-        };
+        let save_label = text(cx, "toolbar.save");
         let save_shortcut = save.hint();
         let options_label = text(cx, "toolbar.saveOptions");
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
@@ -619,6 +606,7 @@ impl Viewer {
             .icon_size(px(tokens::TOOLBAR_SAVE_CHEVRON_SIZE * scale))
             .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
             .round_sides(!primary_enabled && trigger_enabled, true)
+            .open(self.menu_opened_by("save", cx))
             .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                 viewer.open_save_menu(window, cx);
             }));
@@ -714,12 +702,8 @@ impl Viewer {
     ) -> (gpui::Pixels, gpui::Pixels, gpui::Pixels) {
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let count = self.pages().len();
-        let page = if self.entry.is_empty() {
-            self.page_text()
-        } else {
-            format!("{}▏", self.entry)
-        };
-        let ordinal = if self.entry.is_empty() && page != self.page.to_string() {
+        let page = self.page_text();
+        let ordinal = if page != self.page.to_string() {
             format!(" ({})", self.page)
         } else {
             String::new()
@@ -984,12 +968,8 @@ impl Viewer {
         let page_action = Action::Reader(Command::PageNavigation);
         let page_state = page_action.state(focus);
         let count = self.pages().len();
-        let page = if self.entry.is_empty() {
-            self.page_text()
-        } else {
-            format!("{}▏", self.entry)
-        };
-        let ordinal = if self.entry.is_empty() && page != self.page.to_string() {
+        let page = self.page_text();
+        let ordinal = if page != self.page.to_string() {
             format!(" ({})", self.page)
         } else {
             String::new()
@@ -1113,7 +1093,7 @@ impl Viewer {
             if page_state.enabled {
                 display = display
                     .keyboard_control(theme)
-                    .hover(move |s| s.bg(theme.hover))
+                    .control_states(theme.bar, false)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                         viewer.dispatch(
@@ -1179,6 +1159,8 @@ impl Viewer {
         let zoom = self.zoom_text(&active.strings);
         let tip = format!("{}  {zoom}", text(cx, "zoom.zoomIn"));
         let ink = theme.text;
+        let open = self.controls.zoom_popover.is_some();
+        let held = if open { Held::Open } else { Held::Off };
         // Stable's `PdfZoomDropdown.vue` displays a bare percentage (`113%`, `113 %` in German)
         // with no chevron; clicking it still opens the zoom/view-mode popover.
         let mut display = div()
@@ -1205,13 +1187,12 @@ impl Viewer {
         if enabled {
             display = display
                 .keyboard_control(theme)
-                .hover(move |s| s.bg(theme.hover))
+                .control_states(theme.bar, held)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                     viewer.toggle_zoom_popover(window, cx);
                 }));
         }
-        let open = self.controls.zoom_popover.is_some();
         let display =
             track_button(display.app_tooltip(tip, ""), "actual-size", cx).when(enabled, |button| {
                 crate::ui::menu::switch_on_press(
@@ -1302,22 +1283,13 @@ impl Viewer {
                 .rounded(px(tokens::RADIUS_MD))
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .bg(if is_active {
-                    theme.selected
-                } else {
-                    gpui::transparent_black()
-                })
                 .text_size(px(text_sm))
-                .text_color(if is_active { theme.text } else { theme.muted })
-                .cursor_default()
-                .hover(move |s| {
-                    if is_active {
-                        s.bg(theme.selected)
-                    } else {
-                        s.bg(theme.hover).border_color(theme.border)
-                    }
-                    .text_color(theme.text)
+                .text_color(theme.muted)
+                .when(is_active, |chip| {
+                    chip.font_weight(gpui::FontWeight::SEMIBOLD)
                 })
+                .cursor_default()
+                .control_states(theme.raised.lifting(theme.text), is_active)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                     viewer.apply_zoom_preset(preset, window, cx);
@@ -1344,7 +1316,7 @@ impl Viewer {
             } else {
                 theme.border
             })
-            .bg(theme.hover)
+            .bg(theme.chrome)
             .cursor_text()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 crate::ui::focus_on_press(&focus_field.focus_handle(cx), window, cx);
@@ -1371,12 +1343,22 @@ impl Viewer {
                              is_active: bool,
                              action: Action,
                              cx: &mut Context<Self>| {
+            let ink = if is_active {
+                theme.primary
+            } else {
+                theme.muted
+            };
+            let icon_name = if is_active {
+                icons::on(icon_name)
+            } else {
+                icon_name
+            };
             let icon_el = icons::svg(icon_name).map(|data| {
                 let glyph = svg()
                     .data(data)
                     .size(px(icon_sz))
                     .flex_none()
-                    .text_color(if is_active { theme.text } else { theme.muted });
+                    .text_color(ink);
                 if let Some(badge) = badge {
                     div()
                         .relative()
@@ -1398,7 +1380,7 @@ impl Viewer {
                                 .bg(theme.elevated)
                                 .text_size(px(9.0))
                                 .line_height(px(10.0))
-                                .text_color(if is_active { theme.text } else { theme.muted })
+                                .text_color(ink)
                                 .child(badge),
                         )
                         .into_any_element()
@@ -1423,22 +1405,13 @@ impl Viewer {
                 .rounded(px(tokens::RADIUS_MD))
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .bg(if is_active {
-                    theme.selected
-                } else {
-                    gpui::transparent_black()
-                })
                 .text_size(px(text_sm))
-                .text_color(if is_active { theme.text } else { theme.muted })
-                .cursor_default()
-                .hover(move |s| {
-                    if is_active {
-                        s.bg(theme.selected)
-                    } else {
-                        s.bg(theme.hover).border_color(theme.border)
-                    }
-                    .text_color(theme.text)
+                .text_color(theme.muted)
+                .when(is_active, |chip| {
+                    chip.font_weight(gpui::FontWeight::SEMIBOLD)
                 })
+                .cursor_default()
+                .control_states(theme.raised.lifting(theme.text), is_active)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                     viewer.close_zoom_popover(super::FocusReturn::Page, window, cx);
@@ -1661,12 +1634,22 @@ impl Viewer {
         let scale = active.scale();
         let label = text(cx, trigger.label_key);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
-        let ink = toolbar_icon_color(active_state, theme);
+        let open = self.menu_opened_by(trigger.id, cx);
+        let held = if open {
+            Held::Open
+        } else {
+            active_state.into()
+        };
+        let ink = if active_state {
+            theme.primary
+        } else {
+            theme.text.opacity(0.86)
+        };
         let mut btn = div()
             .id(trigger.id)
             .role(Role::Button)
             .aria_label(label.clone())
-            .aria_expanded(self.menu_opened_by(trigger.id, cx))
+            .aria_expanded(open)
             .flex_none()
             .flex()
             .items_center()
@@ -1676,13 +1659,13 @@ impl Viewer {
             .rounded(px(tokens::TOOLBAR_BUTTON_RADIUS))
             .text_color(ink)
             .font_weight(gpui::FontWeight::MEDIUM)
-            .when(active_state, |item| item.bg(theme.selected))
+            .when(active_state && !enabled, |item| theme.bar.mark_on(item))
             .when(!enabled, |item| {
                 item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             });
         if let Some(icon) = trigger.icon
-            && let Some(data) = icons::svg(icon)
+            && let Some(data) = icons::svg(if active_state { icons::on(icon) } else { icon })
         {
             btn = btn.child(
                 svg()
@@ -1731,18 +1714,7 @@ impl Viewer {
             let (actions, id, key) = (trigger.actions, trigger.id, trigger.label_key);
             btn = btn
                 .keyboard_control(theme)
-                .hover(move |s| {
-                    s.bg(if active_state {
-                        theme.selected
-                    } else {
-                        theme.hover
-                    })
-                    .text_color(if active_state {
-                        theme.primary
-                    } else {
-                        theme.text
-                    })
-                })
+                .control_states(theme.bar, held)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                     viewer.open_command_menu(actions, id, key, window, cx);
@@ -2580,10 +2552,13 @@ impl Viewer {
                 )
             }
         };
-        if let Some(key) = notice_key
+        // Page failures use Unchanged and never offer a save action. A failed Save
+        // always asks for a fresh choice, even if a linked view has since saved.
+        if let NoticeText::Key(key) | NoticeText::EditsOpen(key) = notice
             && matches!(
-                key,
-                "errors.save.originalChanged"
+                *key,
+                "errors.file.onlineOnly"
+                    | "errors.save.originalChanged"
                     | "errors.save.fileChanged"
                     | "errors.save.fileReadOnly"
                     | "errors.save.permissionDenied"
@@ -2885,7 +2860,7 @@ impl Viewer {
                                 .text_size(px(tokens::TEXT_SIZE_UI * scale))
                                 .text_color(theme.muted)
                                 .whitespace_nowrap()
-                                .hover(move |s| s.bg(theme.hover).text_color(theme.text))
+                                .control_states(theme.bar.lifting(theme.text), false)
                                 .child(remove_gone)
                                 .on_click(|_: &ClickEvent, _, cx| {
                                     session::remove_gone_recent(cx);
@@ -2910,7 +2885,7 @@ impl Viewer {
                                 .text_size(px(tokens::TEXT_SIZE_UI * scale))
                                 .text_color(theme.text)
                                 .whitespace_nowrap()
-                                .hover(move |s| s.bg(theme.hover))
+                                .control_states(theme.bar, false)
                                 .child(
                                     svg()
                                         .path("ph:trash")
@@ -2971,7 +2946,7 @@ impl Viewer {
                         .border_1()
                         .border_color(theme.border)
                         .text_color(theme.text)
-                        .hover(move |s| s.bg(theme.selected))
+                        .control_states(theme.bar, false)
                         .child(retry_text)
                         .on_click(|_: &ClickEvent, _, cx| session::retry_recent(cx)),
                 )
@@ -3026,8 +3001,9 @@ impl Viewer {
                         .track_scroll(scroll)
                 });
 
-            if !compact_table {
-                let col_head = div()
+            // Above the list, not in it: the headings stay while the rows scroll.
+            let col_head = (!compact_table).then(|| {
+                div()
                     .id("recent-table-head")
                     .debug_selector(|| "recent-table-head".into())
                     .flex()
@@ -3072,9 +3048,8 @@ impl Viewer {
                             .truncate()
                             .child(text(cx, "emptyState.columnOpened")),
                     )
-                    .child(div().w(px(actions_width)).flex_none());
-                list = list.child(col_head);
-            }
+                    .child(div().w(px(actions_width)).flex_none())
+            });
 
             let remove_label = text(cx, "emptyState.removeFromRecent");
             let reveal_label = text(cx, "status.showInFolder");
@@ -3185,7 +3160,7 @@ impl Viewer {
                         .icon_size(px(tokens::ICON_SIZE_MD * scale))
                         .radius(px(tokens::RADIUS_SM))
                         .icon_color(theme.dimmed)
-                        .hover_bg(theme.row_action_hover)
+                        .states(theme.row)
                         .hover_fg(theme.text)
                         .on_click(move |_: &ClickEvent, _, cx| {
                             cx.stop_propagation();
@@ -3219,7 +3194,7 @@ impl Viewer {
                         divider
                     })
                     .map(crate::ui::navigation_cursor)
-                    .hover(move |s| s.bg(theme.hover))
+                    .control_states(theme.bar, false)
                     .child(name_cell);
 
                 if !compact_table {
@@ -3262,7 +3237,7 @@ impl Viewer {
                             );
                         if let Some(reveal_path) = reveal_target {
                             loc_btn = loc_btn
-                                .hover(move |s| s.bg(theme.row_action_hover).text_color(theme.text))
+                                .control_states(theme.row.lifting(theme.text), false)
                                 .on_click(move |_: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
                                     let _ = reveal::reveal_in_folder(&reveal_path, cx);
@@ -3371,11 +3346,20 @@ impl Viewer {
                         .when(!page_scrolls, |d| d.flex_1().min_h_0().overflow_hidden())
                         .border_t_1()
                         .border_color(divider)
-                        .child(list);
+                        .children(col_head);
                     if page_scrolls {
-                        frame.into_any_element()
+                        frame.child(list).into_any_element()
                     } else {
-                        crate::ui::vertical_scrollbar(frame, scroll).into_any_element()
+                        let rows = div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .child(list);
+                        frame
+                            .child(crate::ui::vertical_scrollbar(rows, scroll))
+                            .into_any_element()
                     }
                 })
                 .when(!compact_table, |d| {
@@ -3443,13 +3427,8 @@ impl Viewer {
         let subtitle = text(cx, "emptyState.openSubtitle");
         let pane_width = self.effective_pane_width(window);
         let start_layout = super::settings_page::start_layout(pane_width, scale);
-        let recent = self.start_recent(
-            theme,
-            scale,
-            start_layout.main_width,
-            !start_layout.side_rail,
-            cx,
-        );
+        let page_scrolls = self.recent_page_scrolls(window, cx);
+        let recent = self.start_recent(theme, scale, start_layout.main_width, page_scrolls, cx);
         let open_panel = div()
             .id("start-open-panel")
             .flex()
@@ -3554,6 +3533,9 @@ impl Viewer {
         }
         if matches!(dialog.panel, Panel::Crop(_)) {
             return Some(self.crop_overlay(dialog, window, cx));
+        }
+        if let Panel::Extract(extract) = &dialog.panel {
+            return Some(self.extract_overlay(dialog, extract, window, cx));
         }
         if matches!(dialog.panel, Panel::Equalize(_)) {
             return Some(self.equalize_overlay(cx));
@@ -3763,9 +3745,9 @@ impl Viewer {
             | Panel::StopOcr(_) => {
                 // Cancel and one answer that cannot be taken back.
                 let clear = matches!(dialog.panel, Panel::ClearRecent | Panel::AgentSave(_));
-                let stops_job = match &dialog.panel {
+                let without_save = match &dialog.panel {
                     Panel::StopOcr(_) => true,
-                    Panel::ConfirmClose { changes, .. } => changes.only_jobs(),
+                    Panel::ConfirmClose { changes, .. } => changes.without_save(),
                     _ => false,
                 };
                 let (title, description, rows) = match &dialog.panel {
@@ -3780,31 +3762,80 @@ impl Viewer {
                             ],
                         )
                     }
-                    Panel::ConfirmClose { changes, .. } if stops_job => {
-                        let (t, d) = self.confirm_stop_copy(changes, cx);
-                        (
-                            t,
-                            d,
-                            vec![
-                                text(cx, "tabs.keepJobRunning"),
-                                text(cx, "tabs.closeAndStopJob"),
-                            ],
-                        )
-                    }
-                    Panel::ConfirmClose { scope, changes, .. } => {
-                        let (t, mut d) = self.confirm_close_copy(*scope, cx);
-                        if !changes.jobs.is_empty() {
-                            d = format!("{d} {}", self.confirm_stop_copy(changes, cx).1);
+                    Panel::ConfirmClose {
+                        scope,
+                        changes,
+                        save,
+                        ..
+                    } => {
+                        let (title, mut description, rows) = if !without_save {
+                            let (title, description) = self.confirm_close_copy(*scope, cx);
+                            let mut rows = vec![text(cx, "common.cancel")];
+                            match save {
+                                super::CloseSave::Current => {
+                                    rows.push(text(cx, "status.saveChanges"))
+                                }
+                                super::CloseSave::Copy { original } => {
+                                    rows.push(text(cx, "status.retryCopy"));
+                                    if let Some(path) = original {
+                                        let name =
+                                            path.file_name().unwrap_or_default().to_string_lossy();
+                                        rows.push(
+                                            text(cx, "status.saveOriginal").replace(
+                                                "{name}",
+                                                &format!("\u{2068}{name}\u{2069}"),
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                            rows.push(text(cx, "tabs.discardChanges"));
+                            (title, description, rows)
+                        } else if !changes.jobs.is_empty() {
+                            let (title, description) = self.confirm_stop_copy(changes, cx);
+                            (
+                                title,
+                                description,
+                                vec![
+                                    text(cx, "tabs.keepJobRunning"),
+                                    text(cx, "tabs.closeAndStopJob"),
+                                ],
+                            )
+                        } else if changes.review.is_some() {
+                            (
+                                text(cx, "textReview.title"),
+                                String::new(),
+                                vec![text(cx, "common.cancel"), text(cx, "tabs.discardChanges")],
+                            )
+                        } else {
+                            (
+                                text(cx, "scanCleanup.choicesNotStored.title"),
+                                String::new(),
+                                vec![text(cx, "common.cancel"), text(cx, "common.close")],
+                            )
+                        };
+                        if !without_save && !changes.jobs.is_empty() {
+                            description =
+                                format!("{description} {}", self.confirm_stop_copy(changes, cx).1);
                         }
-                        (
-                            t,
-                            d,
-                            vec![
-                                text(cx, "common.cancel"),
-                                text(cx, "status.saveChanges"),
-                                text(cx, "tabs.discardChanges"),
-                            ],
-                        )
+                        if changes.review.is_some() {
+                            if !description.is_empty() {
+                                description.push(' ');
+                            }
+                            description.push_str(&text(cx, "textReview.draft"));
+                        }
+                        if changes.scan.is_some() {
+                            if !description.is_empty() {
+                                description.push(' ');
+                            }
+                            description.push_str(
+                                &text(cx, "scanCleanup.choicesNotStored.close").replace(
+                                    "{name}",
+                                    &format!("\u{2068}{}\u{2069}", self.title(cx)),
+                                ),
+                            );
+                        }
+                        (title, description, rows)
                     }
                     Panel::ClearRecent => (
                         text(cx, "emptyState.clearHistoryConfirmTitle"),
@@ -3835,17 +3866,19 @@ impl Viewer {
                 } else {
                     modal.body_description(description).close_ring(false)
                 };
+                let last = rows.len() - 1;
                 for (index, label) in rows.into_iter().enumerate() {
-                    let button = match (clear || stops_job, index) {
+                    let button = match (clear || without_save, index) {
                         (true, 0) => crate::ui::DialogButton::secondary(label, row(index)),
                         (true, _) => crate::ui::DialogButton::danger(label, row(index)),
                         (false, 0) => crate::ui::DialogButton::ghost(label, row(index)),
-                        (false, 2) => crate::ui::DialogButton::new(
+                        (false, i) if i == last => crate::ui::DialogButton::new(
                             crate::ui::dialog::ButtonKind::DangerGhost,
                             label,
                             row(index),
                         )
                         .leading(),
+                        (false, 2) => crate::ui::DialogButton::secondary(label, row(index)),
                         _ => crate::ui::DialogButton::primary(label, row(index)),
                     };
                     modal = modal.button(button);
@@ -3854,6 +3887,7 @@ impl Viewer {
             }
             Panel::Ocr(_)
             | Panel::Crop(_)
+            | Panel::Extract(_)
             | Panel::Equalize(_)
             | Panel::Output(_)
             | Panel::Password(_)
@@ -4077,10 +4111,73 @@ mod tests {
         }
     }
 
+    /// The column headings keep their place while the rows move under them, with the rail beside the
+    /// table and above it, and the wheel over the headings moves the rows too.
     #[gpui::test]
-    fn recent_row_action_hover_uses_distinct_row_action_hover_colour(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn recent_headings_stay_while_the_rows_scroll(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::{chrome::ChromeViewerHost, tab::tests::test_options};
+        use crate::workspace::recent::Recent;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut recent = Recent::load(None, false).unwrap();
+        for index in 0..40 {
+            let file = dir.path().join(format!("sample-{index}.pdf"));
+            std::fs::write(&file, b"%PDF-1.4\n").unwrap();
+            assert!(recent.opened(&file).unwrap());
+        }
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::field::install(cx);
+            application::install_test_workspace(cx);
+            session::install(None, None, recent, test_options(), (1280., 800.), cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let viewer = cx.new(|cx| Viewer::new(test_options(), "start".into(), window, cx));
+            ChromeViewerHost::new(viewer, window, cx)
+        });
+        let handle = cx.update(|window, _| window.window_handle());
+        for (width, side_rail) in [(1280., true), (900., false)] {
+            assert_eq!(
+                super::super::settings_page::start_layout(width, 1.).side_rail,
+                side_rail
+            );
+            cx.simulate_window_resize(handle, gpui::size(px(width), px(800.)));
+            // The page learns its new width in the first frame, then starts from the first row.
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+            let head = cx.debug_bounds("recent-table-head").unwrap();
+            cx.simulate_event(gpui::ScrollEvent {
+                position: point(head.center().x, head.bottom() + px(90.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(5000.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let row = cx.debug_bounds("recent-row-0").unwrap();
+            assert_eq!(row.top(), head.bottom(), "{width}");
+            for (at, moved) in [
+                (point(row.center().x, row.top() + px(90.)), 60.),
+                (head.center(), 120.),
+            ] {
+                cx.simulate_event(gpui::ScrollEvent {
+                    position: at,
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-60.))),
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                assert_eq!(cx.debug_bounds("recent-table-head"), Some(head), "{width}");
+                let now = cx.debug_bounds("recent-row-0").unwrap();
+                assert_eq!(now.top(), row.top() - px(moved), "{width}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_control_in_a_hovered_recent_row_shows_its_own_hover(cx: &mut gpui::TestAppContext) {
         use crate::viewport::{chrome::ChromeViewerHost, tab::tests::test_options};
         use crate::workspace::recent::Recent;
 
@@ -4110,12 +4207,12 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
             let theme = crate::shell::theme::Theme::new(dark);
-            assert_ne!(theme.row_action_hover, theme.hover);
-            let expected_row: gpui::Background = theme.hover.into();
-            let expected_action: gpui::Background = theme.row_action_hover.into();
+            assert_ne!(theme.row.hover, theme.bar.hover);
+            let expected_row: gpui::Background = theme.bar.hover.into();
+            let expected_action: gpui::Background = theme.row.hover.into();
 
             // Hovering the folder reveal control inside a hovered row must paint
-            // both the row highlight and the distinct row_action_hover fill.
+            // both the row highlight and the distinct row hover fill.
             let reveal_center = cx.debug_bounds("recent-reveal-0").unwrap().center();
             cx.simulate_mouse_move(reveal_center, None, Default::default());
             cx.update(|window, cx| {
@@ -4127,11 +4224,11 @@ mod tests {
                 );
                 assert!(
                     quads.iter().any(|q| q.background == expected_action),
-                    "reveal control inside row must paint row_action_hover (dark={dark})"
+                    "reveal control inside row must paint row hover (dark={dark})"
                 );
             });
 
-            // Hovering the remove `x` button inside the row must also paint row_action_hover.
+            // Hovering the remove `x` button inside the row must also paint row hover.
             let remove_box = cx.debug_bounds("recent-remove-0").unwrap();
             let remove_pt = point(remove_box.right() - px(24.), remove_box.center().y);
             cx.simulate_mouse_move(remove_pt, None, Default::default());
@@ -4140,7 +4237,7 @@ mod tests {
                 let quads = window.painted_quads();
                 assert!(
                     quads.iter().any(|q| q.background == expected_action),
-                    "remove button inside row must paint row_action_hover (dark={dark})"
+                    "remove button inside row must paint row hover (dark={dark})"
                 );
             });
         }
@@ -5163,6 +5260,58 @@ mod tests {
     }
 
     #[gpui::test]
+    fn only_the_last_view_asks_once_about_unstored_cleanup_choices(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-close", cx);
+        let answers = std::rc::Rc::new(std::cell::RefCell::new(Confirmations::default()));
+        let _subscription = cx.update(|_, cx| {
+            let answers = answers.clone();
+            cx.subscribe(&view, move |_, event: &crate::viewport::TabEvent, _| {
+                if let crate::viewport::TabEvent::Discarded { changes, .. } = event {
+                    answers.borrow_mut().record(changes);
+                }
+            })
+        });
+        let close = |survives, cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.may_close(Scope::Tab, survives, &answers.borrow(), window, cx)
+            })
+        };
+        let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                doc.scan
+                    .edit(|o| o.edit_page(1, |page| page.excluded = true));
+                doc.scan.not_stored = Some(crate::scan::preferences::NotStored::Failed);
+            })
+        });
+        assert_eq!(close(true, cx), Decision::Ready);
+        assert_eq!(close(false, cx), Decision::Prompted);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("dialog-button-2").is_none());
+        cx.simulate_keystrokes("enter");
+        assert!(answers.borrow().is_empty());
+        assert_eq!(close(false, cx), Decision::Prompted);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let button = cx.debug_bounds("dialog-button-1").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!answers.borrow().is_empty());
+        assert_eq!(close(false, cx), Decision::Ready);
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                doc.scan
+                    .edit(|o| o.edit_page(2, |page| page.excluded = true));
+            })
+        });
+        assert_eq!(close(false, cx), Decision::Prompted);
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, cx| shared.update(cx, |doc, _| doc.scan.not_stored = None));
+        assert_eq!(close(false, cx), Decision::Ready);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn confirm_close_places_discard_first_visually_but_cancel_has_initial_focus(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -5193,6 +5342,7 @@ mod tests {
                     view.update(cx, |viewer, cx| {
                         viewer.show_panel(
                             Panel::ConfirmClose {
+                                save: crate::viewport::controls::CloseSave::Current,
                                 target: viewer.next_document,
                                 scope,
                                 changes: Default::default(),
@@ -7053,7 +7203,11 @@ mod tests {
             window.resize(gpui::size(px(1440.), px(900.)));
             view.update(cx, |viewer, cx| {
                 viewer.status = crate::viewport::Status::Open;
-                // Extract works on the selected pages.
+                // A known plain catalog takes Extract straight to the system picker.
+                let doc = viewer.document.as_mut().unwrap();
+                doc.reader = crate::viewport::reader::Readers::default()
+                    .inert_pdf_catalog(doc.path.clone(), doc.pages[0], serde_json::json!({}))
+                    .reader;
                 viewer
                     .rail
                     .selection

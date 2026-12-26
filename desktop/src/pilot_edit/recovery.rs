@@ -463,6 +463,7 @@ pub(crate) struct Recovered {
     pub(super) entities: Vec<Entity>,
     pub(super) changed_fields: HashMap<String, BTreeSet<String>>,
     pub(super) notes: NoteDrafts,
+    pub(super) review: crate::ocr::review::Drafts,
     /// Bookmarks, labels and the opening page the crash left unsaved (M18).
     pub(super) metadata: crate::history::metadata::Recovered,
     /// Work no open editor can show: applied after the read of the bytes, in this order.
@@ -729,19 +730,48 @@ pub(super) fn encode(
             draft["canonicalRevision"] = json!(persisted + 1);
         }
     }
-    let token = revision.to_string();
     // M18: the metadata parts the bytes lack, as `captureRecovery` keeps them; one-based opening page.
     // A part nobody changed is absent, a removed one is there and empty.
     let metadata = metadata_parts(edits.history.metadata().unsaved(), edits.generation);
-    if entities.is_empty() && drafts.is_empty() && metadata.is_empty() {
-        return Ok(None);
+    let work = if entities.is_empty() && drafts.is_empty() && metadata.is_empty() {
+        None
+    } else {
+        Some(
+            json!({"changedFields": changes, "metadata": metadata, "entities": entities, "drafts": drafts}),
+        )
+    };
+    Ok(record_with_review(
+        work,
+        &edits.review,
+        edits.generation,
+        id,
+        revision,
+    ))
+}
+
+pub(super) fn record_with_review(
+    work: Option<Value>,
+    review: &crate::ocr::review::Drafts,
+    generation: u64,
+    id: &str,
+    revision: u64,
+) -> Option<Value> {
+    let review = review.records();
+    if work.is_none() && review.is_empty() {
+        return None;
     }
-    let payload = json!({
-        "version": 3, "annotationReadRevision": token,
-        "annotationMutationGeneration": edits.generation, "changedFields": changes,
-        "heldFields": {}, "metadata": metadata, "entities": entities, "drafts": drafts
-    });
-    Ok(Some(envelope(payload, edits.generation, id, &token)))
+    let token = revision.to_string();
+    let mut payload = work.unwrap_or_else(
+        || json!({"changedFields": {}, "metadata": {}, "entities": [], "drafts": []}),
+    );
+    payload["version"] = json!(3);
+    payload["annotationReadRevision"] = json!(token);
+    payload["annotationMutationGeneration"] = json!(generation);
+    payload["heldFields"] = json!({});
+    if !review.is_empty() {
+        payload["textReview"] = json!(review);
+    }
+    Some(envelope(payload, generation, id, &token))
 }
 
 fn envelope(payload: Value, generation: u64, id: &str, token: &str) -> Value {
@@ -1347,28 +1377,20 @@ impl Reader<'_> {
 /// Electron allocates a session id independently of the directory. Its
 /// absolute working ref binds the two. Native omits the transient ref and
 /// uses the directory id, which Electron can rebind on claim.
-pub(crate) fn decode(
+fn checked_record(
     value: &Value,
     directory: &Path,
-    manifest: &Manifest,
-    tab: &str,
-    page: impl Fn(u32) -> Option<PageBox>,
-) -> Result<Recovered, String> {
-    // The record says who wrote it. Early Next versions wrote this one, and Next's documents can
-    // move into another profile.
-    if value["annotationRecovery"]["payload"]["native"] == 1 {
-        return legacy(value, tab, page);
-    }
+    electron_ext: Option<&str>,
+    revision: &str,
+) -> Result<Record, String> {
     let record = Record::deserialize(value).map_err(|_| UNSUPPORTED)?;
-    let envelope = record.annotation_recovery;
-    let payload = envelope.payload;
-    let revision = manifest.current.as_ref().map_or(1, |r| r.id).to_string();
+    let envelope = &record.annotation_recovery;
+    let payload = &envelope.payload;
     let instance = &envelope.document_instance_id;
-    let native = envelope.working_copy_ref.is_none();
-    let bound = match envelope.working_copy_ref {
-        Some(path) => {
-            path.is_absolute() && path == directory.join(format!("document.{}", manifest.ext))
-        }
+    let bound = match &envelope.working_copy_ref {
+        Some(path) => electron_ext.is_some_and(|ext| {
+            path.is_absolute() && path.as_path() == directory.join(format!("document.{ext}"))
+        }),
         None => directory.file_name().and_then(|n| n.to_str()) == Some(instance),
     };
     if !bound
@@ -1386,6 +1408,39 @@ pub(crate) fn decode(
     {
         return Err(UNSUPPORTED.into());
     }
+    Ok(record)
+}
+
+/// The record of a Save can hold drafts for a revision that never committed. Its envelope must
+/// still belong to this directory and to the revision under which it was written.
+pub(crate) fn check_save_state(
+    value: &Value,
+    directory: &Path,
+    revision: &str,
+) -> Result<(), String> {
+    // Only native v3 drafts have ever been written in a combined record.
+    if value["annotationRecovery"]["payload"]["native"] == 1 {
+        return Err(UNSUPPORTED.into());
+    }
+    checked_record(value, directory, None, revision).map(drop)
+}
+
+pub(crate) fn decode(
+    value: &Value,
+    directory: &Path,
+    manifest: &Manifest,
+    tab: &str,
+    page: impl Fn(u32) -> Option<PageBox>,
+) -> Result<Recovered, String> {
+    // The record says who wrote it. Early Next versions wrote this one, and Next's documents can
+    // move into another profile.
+    if value["annotationRecovery"]["payload"]["native"] == 1 {
+        return legacy(value, tab, page);
+    }
+    let revision = manifest.current.as_ref().map_or(1, |r| r.id).to_string();
+    let record = checked_record(value, directory, Some(&manifest.ext), &revision)?;
+    let native = record.annotation_recovery.working_copy_ref.is_none();
+    let payload = record.annotation_recovery.payload;
     // A document whose pages cannot be read now can have them at the next start.
     if !payload.entities.is_empty() && page(0).is_none() {
         return Err("Cannot locate an annotation in the recovered document".into());
@@ -1413,9 +1468,22 @@ pub(crate) fn decode(
                 "heldFields",
                 "entities",
                 "drafts",
+                "textReview",
                 "metadata",
             ],
         );
+    let mut review = crate::ocr::review::Drafts::default();
+    if let Some(saved) = recorded["payload"].get("textReview") {
+        if let Some(entries) = saved.as_array() {
+            for entry in entries {
+                if review.restore_page(entry).is_none() {
+                    unread = true;
+                }
+            }
+        } else {
+            unread = true;
+        }
+    }
     let beside = Some(&record.metadata).filter(|metadata| !metadata.is_null());
     let metadata = metadata(beside.unwrap_or(&payload.metadata), &mut unread);
     // Match identities before decoding an editor, so that one with a malformed
@@ -1439,6 +1507,7 @@ pub(crate) fn decode(
         page: &page,
         recovered: Recovered {
             generation: payload.annotation_mutation_generation,
+            review,
             metadata,
             unread,
             ..Default::default()
@@ -1473,6 +1542,7 @@ pub(crate) fn decode(
         && reader.recovered.entities.is_empty()
         && reader.open.is_empty()
         && reader.recovered.metadata.is_empty()
+        && reader.recovered.review.pending().is_none()
     {
         return Err(UNSUPPORTED.into());
     }

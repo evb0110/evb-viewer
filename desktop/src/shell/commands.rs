@@ -225,6 +225,7 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Origin {
     Toolbar,
+    StatusBar,
     Menu,
     Keyboard,
     Platform,
@@ -1414,7 +1415,7 @@ fn install_key_bindings(cx: &mut App) {
         load_binding("ctrl-shift-z", field::Redo, context, cx),
         load_binding("ctrl-shift-w", CloseWindow, context, cx),
         load_binding("f1", Guide, context, cx),
-        // Preserve Alt+Left/Right for bookmark promote/demote in Edit mode.
+        // Preserve Alt+Left/Right for moving bookmarks out/in inside an editable bookmark tree.
         load_binding("alt-left", gpui::NoAction, Some("BookmarkTree"), cx),
         load_binding("alt-right", gpui::NoAction, Some("BookmarkTree"), cx),
     ]);
@@ -1881,7 +1882,7 @@ mod tests {
                 // AltGr (Ctrl+Alt) must not match Alt+Left/Right.
                 assert_eq!(resolve("ctrl-alt-left", &workspace), None);
                 assert_eq!(resolve("ctrl-alt-right", &workspace), None);
-                // BookmarkTree (Edit mode only) reserves Alt+Left/Right for promote/demote.
+                // BookmarkTree reserves Alt+Left/Right for moving bookmarks out/in.
                 let bookmark_tree = [
                     KeyContext::parse("Workspace").unwrap(),
                     KeyContext::parse("BookmarkTree").unwrap(),
@@ -2402,6 +2403,27 @@ mod tests {
                     "reader toolbar commands `{previous}` and `{command}` must not share icon `{icon}`"
                 );
             }
+        }
+    }
+
+    /// On is not told by colour alone: the icon gets filled or heavier too.
+    #[test]
+    fn every_command_that_stays_on_has_an_icon_for_it() {
+        use crate::shell::icons;
+        let open = Focus {
+            document: Some(1),
+            pdf: true,
+            ..Focus::default()
+        };
+        let toggles: Vec<_> = all_actions()
+            .into_iter()
+            .filter(|action| action.state(open).toggles)
+            .collect();
+        assert!(toggles.len() > 10);
+        for action in toggles {
+            let (id, _, icon) = action.descriptor();
+            assert_ne!(icons::on(icon), icon, "{id}");
+            assert!(icons::svg(icons::on(icon)).is_some(), "{id}");
         }
     }
 }

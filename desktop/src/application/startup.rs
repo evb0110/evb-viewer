@@ -557,17 +557,7 @@ mod tests {
             ("hangs", "exec sleep 60".to_owned(), None),
         ] {
             let program = folder.path().join(name);
-            // Written by another process: a file this one has open for writing cannot start.
-            let written = std::process::Command::new("sh")
-                .args([
-                    "-c",
-                    "printf '#!/bin/sh\\n%s\\n' \"$1\" >\"$2\"; chmod +x \"$2\"",
-                    "sh",
-                ])
-                .arg(script)
-                .arg(&program)
-                .status();
-            assert!(written.unwrap().success());
+            crate::test_exec::write_script(&program, &format!("#!/bin/sh\n{script}\n"));
             assert_eq!(helper(&program, &["--error"], true), answer, "{name}");
         }
         assert_eq!(helper(folder.path().join("missing"), &[], true), None);

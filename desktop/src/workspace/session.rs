@@ -21,7 +21,7 @@ use super::{
     close::{self, Changes, Confirmations, Decision, Scope},
     document::{self, SharedDocument},
     recent::{ReadingView, Recent},
-    window::{self, Seed, WorkspaceHandle},
+    window::{self, Seed, WorkspaceHandle, WorkspaceWindow},
 };
 use crate::{
     assistant::providers::store::UnreadSecrets,
@@ -254,12 +254,12 @@ type RestartReady = Box<dyn FnOnce(bool, &mut App)>;
 pub(crate) const UPDATE_RESTART_REOPEN_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(10);
 
-/// Snapshot of every open document's edit state and every tab's note draft taken
+/// Snapshot of each document's edits and review drafts and each tab's note draft taken
 /// when update-restart starts waiting for a post-save reopen. Any difference when
 /// reopen finishes means new work appeared during the wait, so the app stays open.
 #[derive(Clone, Debug, PartialEq)]
 struct WorkSnapshot {
-    documents: BTreeMap<u64, (bool, u64, u64)>,
+    documents: BTreeMap<u64, (bool, u64, u64, Option<u64>)>,
     tabs: BTreeMap<String, Option<crate::pilot_edit::NoteDraft>>,
 }
 
@@ -269,7 +269,10 @@ impl WorkSnapshot {
         for doc in documents(cx) {
             let doc = doc.read(cx);
             let edit_gen = doc.edits.as_ref().map_or(0, PilotEdit::generation);
-            documents_map.insert(doc.key, (doc.dirty(), edit_gen, doc.generation));
+            documents_map.insert(
+                doc.key,
+                (doc.dirty(), edit_gen, doc.generation, doc.review.pending()),
+            );
         }
         let mut tabs = BTreeMap::new();
         for handle in workspaces(cx) {
@@ -1065,7 +1068,7 @@ pub(crate) fn save_log(cx: &mut App) {
     });
 }
 
-fn activate_if_inactive(window: &gpui::Window) {
+pub(super) fn activate_if_inactive(window: &gpui::Window) {
     if !window.is_window_active() {
         window.activate_window();
     }
@@ -1127,6 +1130,17 @@ pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
         }
         add_to_combine(tab, paths, cx);
     });
+}
+
+/// The window that has `tab` now, and its view. A window that is being drawn or changed is left out.
+pub(crate) fn find_tab(
+    tab: &str,
+    cx: &App,
+) -> Option<(WorkspaceHandle, Entity<crate::viewport::Viewer>)> {
+    workspaces(cx).into_iter().find_map(|handle| {
+        let viewer = handle.read(cx).ok()?.tab_viewer(tab)?.clone();
+        Some((handle, viewer))
+    })
 }
 
 /// The Combine list in `tab` while it takes files, and a window that has it.
@@ -1195,12 +1209,24 @@ pub fn close_updates_dialog(cx: &mut App) {
 }
 
 /// Opens Settings at About in the front workspace window.
+#[cfg(any(test, not(target_os = "macos")))]
 pub fn show_about(cx: &mut App) {
-    with_front_window(cx, |cx| {
+    in_front_window(WorkspaceWindow::show_about, cx);
+}
+
+pub fn show_acknowledgements(cx: &mut App) {
+    in_front_window(WorkspaceWindow::show_acknowledgements, cx);
+}
+
+fn in_front_window(
+    run: fn(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>),
+    cx: &mut App,
+) {
+    with_front_window(cx, move |cx| {
         if let Some(handle) = front(cx) {
             let _ = handle.update(cx, |workspace, window, cx| {
                 activate_if_inactive(window);
-                workspace.show_about(window, cx);
+                run(workspace, window, cx);
             });
         }
     });
@@ -1208,14 +1234,7 @@ pub fn show_about(cx: &mut App) {
 
 /// Opens Settings in the front window with the keyboard shortcuts unfolded.
 pub fn show_shortcuts(cx: &mut App) {
-    with_front_window(cx, |cx| {
-        if let Some(handle) = front(cx) {
-            let _ = handle.update(cx, |workspace, window, cx| {
-                activate_if_inactive(window);
-                workspace.show_shortcuts(window, cx);
-            });
-        }
-    });
+    in_front_window(WorkspaceWindow::show_shortcuts, cx);
 }
 
 /// Returns the target workspace window and its `(has_rested_document, has_other_notice_or_dialog)`
@@ -1706,14 +1725,16 @@ pub fn add_kept_notice(notice: crate::store::kept_notices::KeptOriginal, cx: &mu
     }
 }
 
-/// Names the copy of recovered changes a Save did not write, in the front workspace window.
-pub fn add_unsaved_copy_notice(copy: PathBuf, cx: &mut App) {
-    if !cx.has_global::<Session>() {
+/// Name each copy separately so dismissing one leaves the others on screen.
+pub fn add_unsaved_copy_notices(copies: Vec<PathBuf>, cx: &mut App) {
+    if copies.is_empty() || !cx.has_global::<Session>() {
         return;
     }
     if let Some(handle) = front(cx) {
         let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.add_copy_notice("errors.save.savedWithoutLeftOut", copy, cx)
+            for copy in copies {
+                workspace.add_copy_notice("errors.save.savedWithoutLeftOut", copy, cx);
+            }
         });
     }
 }
@@ -2311,11 +2332,7 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
     // Drafts that were not written may be missing only where the reader chose Don't Save.
     let settled = preserved.unwritten.iter().all(|document| {
         let document = document.read(cx);
-        document.edits.as_ref().is_some_and(|edits| {
-            restarting
-                .answers
-                .covers_document(document.key, edits.generation())
-        })
+        document.discard_confirmed(&restarting.answers)
     });
     if !settled {
         fail_restarting(restarting, cx);

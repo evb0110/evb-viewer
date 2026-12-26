@@ -507,7 +507,7 @@ describe('OcrPopup layout', () => {
             Object.values(LOCALE_MESSAGES.en.ocr.qualityProfile.options),
         );
         await change('Mode', 'poor-scan');
-        expect(select('Preprocessing').value).toBe('clean');
+        expect(select('Image cleanup').value).toBe('clean');
         expect(host.textContent).toContain(LOCALE_MESSAGES.en.ocr.qualityProfile.help['poor-scan']);
         await change('Text layout', '6');
         expect(settings.value.qualityProfile).toBe('balanced');
@@ -519,7 +519,7 @@ describe('OcrPopup layout', () => {
         button('Use defaults').click();
         await nextTick();
         expect(select('Mode').value).toBe('balanced');
-        expect(select('Preprocessing').value).toBe('off');
+        expect(select('Image cleanup').value).toBe('off');
         select('Mode').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         await nextTick();
         expect(settings.value.qualityProfile).toBe('poor-scan');

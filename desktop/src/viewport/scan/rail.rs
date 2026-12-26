@@ -3,6 +3,7 @@
 use super::super::{Placed, StretchedImages, Viewer, stretched::StretchedPictures, thumbnails};
 use super::{EditScope, SettingsTab, controls::short_mode_key};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     ocr::session::fill,
     scan::{
@@ -54,7 +55,7 @@ pub(super) fn needs_review_button_colors(
     filtered: bool,
 ) -> (gpui::Hsla, gpui::Hsla) {
     if filtered {
-        (theme.accent_soft, theme.primary)
+        (theme.bar.on, theme.primary)
     } else {
         (gpui::transparent_black(), theme.muted)
     }
@@ -732,7 +733,7 @@ impl Viewer {
         let selected_count = self.scan.selected.len();
         let busy = running;
         let theme_copy = *theme;
-        let warning_color: gpui::Hsla = rgba(palette.warning).into();
+        let warning_color: gpui::Hsla = rgba(palette.warning_ink).into();
 
         let redetect_entity = entity.clone();
         let redetect_btn = ui::IconButton::new(
@@ -759,8 +760,6 @@ impl Viewer {
             .gap(s(tokens::SPACE_SM));
         if show_needs_review {
             let (nr_bg, nr_fg) = needs_review_button_colors(theme, filtered);
-            let hover_bg = theme.hover;
-            let hover_fg = if filtered { theme.primary } else { theme.text };
             let (nr_lead, nr_count, nr_trail) =
                 needs_review_parts(&needs_review_label, flagged_count);
             let mut nr_btn = div()
@@ -788,9 +787,7 @@ impl Viewer {
                 .cursor_default()
                 .when(!busy, |el| {
                     el.keyboard_control(*theme)
-                        .when(!filtered, |el| {
-                            el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
-                        })
+                        .control_states(theme.bar.lifting(theme.text), filtered)
                         .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                             window.prevent_default()
                         })
@@ -909,10 +906,18 @@ impl Viewer {
                     let record = records.as_ref().and_then(|r| r.page(page));
                     let size_review = size_warnings.entry_for(page);
                     let own = options.page(page);
-                    let run_state = viewer
+                    let mut run_state = viewer
                         .shared()
                         .map(|shared| shared.read(cx).scan.page_run_state(page, own.excluded))
                         .unwrap_or(PageRunState::Idle);
+                    // The rail and the preview say the same of the shown page.
+                    if run_state == PageRunState::Idle
+                        && record.is_none()
+                        && page == viewer.scan.page
+                        && viewer.scan_awaits_detection(cx)
+                    {
+                        run_state = PageRunState::Detecting;
+                    }
                     let page_findings = findings::page_findings(record, &own, size_review);
                     let customized = options.page_overrides.contains_key(&page);
                     let is_leader = page == viewer.scan.page;
@@ -1057,7 +1062,7 @@ impl Viewer {
                                                 .size(s(20.0))
                                                 .icon_size(s(tokens::ICON_SIZE_XS))
                                                 .icon_color(warning_color)
-                                                .hover_bg(theme.row_action_hover)
+                                                .states(theme.row)
                                                 .disabled(busy)
                                                 .on_click(move |_, _, cx| {
                                                     inspect_entity.update(cx, |viewer, cx| {
@@ -1123,7 +1128,7 @@ impl Viewer {
                                     st.opacity(1.0).border_color(theme_copy.primary)
                                 })
                                 .cursor_default()
-                                .hover(move |st| st.bg(theme_copy.row_action_hover))
+                                .control_states(theme_copy.row, false)
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     |_: &MouseDownEvent, window, cx| {
@@ -1365,7 +1370,7 @@ impl Viewer {
                                     let is_leader = item.page == viewer.scan.page;
                                     let is_selected =
                                         is_leader || viewer.scan.selected.contains(&item.page);
-                                    if is_selected {
+                                    {
                                         let card = Bounds::new(
                                             item.bounds.origin - point(px(6.0), px(6.0)),
                                             size(
@@ -1374,14 +1379,13 @@ impl Viewer {
                                                     + px(viewer.scan.rail.label_height + 8.0),
                                             ),
                                         );
-                                        window.paint_quad(gpui::PaintQuad {
-                                            bounds: card,
-                                            corner_radii: gpui::Corners::all(px(tokens::RADIUS_MD)),
-                                            background: theme_copy.selected.into(),
-                                            border_widths: Default::default(),
-                                            border_color: gpui::transparent_black(),
-                                            border_style: Default::default(),
-                                        });
+                                        theme_copy.bar.paint(
+                                            card,
+                                            gpui::Corners::all(px(tokens::RADIUS_MD)),
+                                            is_selected.into(),
+                                            false,
+                                            window,
+                                        );
                                     }
                                     window.paint_quad(gpui::PaintQuad {
                                         bounds: item.bounds,

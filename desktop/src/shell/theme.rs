@@ -1,9 +1,11 @@
 //! Semantic Folio tokens from app/assets/css/main.css. These apply to the
 //! workspace and its controls, never to the document or annotation colors.
+use crate::ui::state::StateColors;
 use gpui::{BoxShadow, Hsla, StatefulInteractiveElement, Styled, px, rgba};
 
 /// A button or tab with GPUI's standard Enter/Space activation. The ring
-/// leaves the control's size and its neighbours' hit targets unchanged.
+/// leaves the control's size, its neighbours' hit targets and the look of its
+/// state (`ui::state`) unchanged.
 pub trait KeyboardControl: StatefulInteractiveElement {
     /// Leave the sample colour and its selected border visible.
     fn keyboard_swatch(self, theme: Theme) -> Self {
@@ -14,14 +16,11 @@ pub trait KeyboardControl: StatefulInteractiveElement {
 
     fn keyboard_control(self, theme: Theme) -> Self {
         self.focusable().tab_stop(true).focus_visible(move |style| {
-            style
-                .bg(theme.selected)
-                .text_color(theme.primary)
-                .shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), theme.primary)
-                        .spread_radius(px(2.))
-                        .inset(),
-                ])
+            style.shadow(vec![
+                BoxShadow::new(px(0.), px(0.), theme.primary)
+                    .spread_radius(px(2.))
+                    .inset(),
+            ])
         })
     }
 }
@@ -58,23 +57,18 @@ pub struct Theme {
     pub strong_border: Hsla,
     /// `--app-primary`.
     pub primary: Hsla,
-    /// `--app-toolbar-control-active-bg`: an active or selected control.
-    pub selected: Hsla,
-    /// `--app-chrome-hover`: a hovered control.
-    pub hover: Hsla,
-    /// A hovered control inside a highlighted row (Stable's
-    /// `--app-start-row-action-hover-bg`: 86/14 light, 80/20 dark).
-    pub row_action_hover: Hsla,
-    /// `--app-chrome-subtle-hover`: a hovered control on the tab strip.
-    pub subtle_hover: Hsla,
-    /// `--app-tab-hover-bg`: a hovered tab that is not shown.
-    pub tab_hover: Hsla,
+    /// The states of a control on the toolbar, in a panel or on a page (`ui::state`).
+    pub bar: StateColors,
+    /// The same on the strip of tabs.
+    pub strip: StateColors,
+    /// The same in menus, popovers, dialogs and cards.
+    pub raised: StateColors,
+    /// The same for a control inside a row that has states itself.
+    pub row: StateColors,
     /// The shown tab of a pane that is not in front (`split-inactive`).
     pub tab_quiet: Hsla,
     /// `--app-tab-divider`: the rule between two tabs that are not shown.
     pub tab_divider: Hsla,
-    /// `--app-accent-soft-bg`.
-    pub accent_soft: Hsla,
     /// `--app-tabbar-bg`.
     pub tab_bar: Hsla,
     /// `--app-modal-scrim`: behind a modal dialog.
@@ -83,8 +77,7 @@ pub struct Theme {
     pub error: Hsla,
     /// The ink on a control filled with `error`.
     pub on_error: Hsla,
-    /// The error ink under its earlier name (`--app-error`). Readers move to
-    /// `error`; Stable's amber `--app-warning` is not used yet.
+    /// `--app-warning-ink` for warning labels and signs.
     pub warning: Hsla,
     /// `--app-info`.
     pub info: Hsla,
@@ -148,27 +141,17 @@ impl Theme {
             swatch_border: color(tokens.pdf_color_swatch_border).opacity(0.45),
             strong_border: color(tokens.border_accented),
             primary: color(tokens.primary),
-            selected: color(tokens.toolbar_control_active_bg),
-            hover: color(tokens.chrome_hover),
-            row_action_hover: if dark {
-                mix(tokens.bg, tokens.text, 0.20)
-            } else {
-                mix(tokens.bg, tokens.text, 0.14)
-            },
-            subtle_hover: color(tokens.chrome_subtle_hover),
-            tab_hover: if dark {
-                mix(tokens.tabbar_bg, tokens.text, 0.07)
-            } else {
-                mix(tokens.tabbar_bg, tokens.bg, 0.45)
-            },
+            bar: StateColors::bar(&tokens),
+            strip: StateColors::strip(&tokens),
+            raised: StateColors::raised(&tokens),
+            row: StateColors::row(&tokens),
             tab_quiet: mix(tokens.tabbar_bg, tokens.toolbar_bg, 0.55),
             tab_divider: color(tokens.border).opacity(0.55),
-            accent_soft: color(tokens.accent_soft_bg),
             tab_bar: color(tokens.tabbar_bg),
             scrim: color(tokens.modal_scrim),
             error: color(tokens.error),
             on_error: color(tokens.text_inverted),
-            warning: color(tokens.error),
+            warning: color(tokens.warning_ink),
             info: color(tokens.info),
             success: color(tokens.success),
         }
@@ -200,7 +183,7 @@ impl Theme {
                     .map_or(text, |[r, g, b]| color(u32::from_be_bytes([r, g, b, 0xff]))),
                 pin_bg: window,
                 pin_fg: text,
-                pin_selected_bg: color(tokens.toolbar_control_active_bg),
+                pin_selected_bg: color(tokens.state_bar_on),
                 pin_selected_border: color(tokens.primary),
             };
         }
@@ -222,8 +205,18 @@ impl Theme {
             delete_fg,
         ) = if dark {
             (
-                0x3d3520ff, 0xe8dfc0ff, 0xf0e8d0ff, 0xe8dfc0cc, 0xe8dfc0b8, 0xe8dfc0ad, 0x5c503080,
-                0x00000038, 0xe8dfc0ff, 0xdc505059, 0x00000038, 0xf08080ff,
+                0x3d3520ff,
+                0xe8dfc0ff,
+                0xf0e8d0ff,
+                0xe8dfc0cc,
+                0xe8dfc0b8,
+                0xe8dfc0ad,
+                0x5c503080,
+                0x00000038,
+                0xe8dfc0ff,
+                0xdc505059,
+                0x00000038,
+                tokens.error,
             )
         } else {
             (
@@ -272,31 +265,20 @@ mod tests {
         let (light, dark) = (Theme::new(false), Theme::new(true));
         assert_eq!(light.canvas, hex(0xf3f2efff));
         assert_eq!(dark.canvas, hex(0x191a19ff));
-        assert_eq!(light.selected, hex(0xe7e8e9ff));
-        assert_eq!(dark.selected, hex(0x363b3cff));
-        assert_eq!(light.hover, hex(0xeeede8ff));
-        assert_eq!(dark.hover, hex(0x343533ff));
-        assert_ne!(light.row_action_hover, light.hover);
-        assert_ne!(light.row_action_hover, light.selected);
-        assert_ne!(dark.row_action_hover, dark.hover);
-        assert_ne!(dark.row_action_hover, dark.selected);
-        assert_eq!(light.row_action_hover, hex(0xdfdedcff));
-        assert_eq!(dark.row_action_hover, hex(0x4e4e4cff));
-        assert_eq!(light.muted, hex(0x64625dff));
+        assert_eq!(light.muted, hex(0x585751ff));
         assert_eq!(light.tab_bar, hex(0xeeede8ff));
         assert_eq!(dark.tab_bar, hex(0x171816ff));
         assert_eq!(light.elevated, hex(0xf5f4f0ff));
         assert_eq!(dark.elevated, hex(0x302f2dff));
         assert_eq!(
             (light.error, dark.error),
-            (hex(0xe7000bff), hex(0xff6467ff))
+            (hex(0xb4000aff), hex(0xffb6b6ff))
         );
-        assert_eq!((light.info, dark.info), (hex(0x2b7fffff), hex(0x51a2ffff)));
+        assert_eq!((light.info, dark.info), (hex(0x1052aeff), hex(0x9ecfffff)));
         assert_eq!(
             (light.success, dark.success),
-            (hex(0x086724ff), hex(0x54bf66ff))
+            (hex(0x086724ff), hex(0x68e27dff))
         );
-        assert_eq!(light.accent_soft, hex(0xe7e8e9ff));
     }
 
     #[test]
@@ -323,7 +305,7 @@ mod tests {
         assert_eq!(dark.bg, hex(0x3d3520ff));
         assert_eq!(dark.text, hex(0xe8dfc0ff));
         assert_eq!(dark.text_heading, hex(0xf0e8d0ff));
-        assert_eq!(dark.delete_fg, hex(0xf08080ff));
+        assert_eq!(dark.delete_fg, hex(0xffb6b6ff));
         // Header and pin tints follow the note's accent colour.
         let blue = Theme::note(false, Some([0x25, 0x63, 0xeb]));
         assert_ne!(light.title_bg, blue.title_bg);

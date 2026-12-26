@@ -407,6 +407,406 @@ fn a_picture_being_placed_comes_back_where_it_was(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn unapplied_text_survives_a_crash_only_on_its_original_page(cx: &mut TestAppContext) {
+    use crate::ocr::{catalog, layout, review::Choice};
+    let root = crate::store::testing::scratch("review-crash");
+    let disk = Disk::open(&root, cx);
+    let line = layout::Line {
+        block: 0,
+        text: "Hello world".into(),
+        left: 12.,
+        right: 180.,
+        baseline: 210.,
+        size: 12.,
+        role: None,
+        heading_level: None,
+        paragraph_break: None,
+        table_cell: None,
+    };
+    let catalog::Read::Page(page) = catalog::from_evb_ocr_lines(1, &[line]) else {
+        panic!("expected readable text");
+    };
+    cx.update(|cx| {
+        let seed = disk.seed("Book.pdf", None, cx);
+        let shared = seed.tab.shared.clone().unwrap();
+        window::open(disk.options.clone(), vec![seed], None, cx);
+        shared.update(cx, |doc, cx| {
+            doc.edit_review(
+                &page,
+                |draft| draft.edit(0, "Hello שלום".into(), Choice::Rtl),
+                cx,
+            );
+        });
+    });
+    disk.settle(cx);
+    end(cx);
+    disk.restore(cx);
+    cx.read(|cx| {
+        let tabs = workspaces(cx)[0].read(cx).unwrap().agent_tabs().1;
+        let doc = tabs[0].3.read(cx).shared().unwrap().read(cx);
+        let draft = doc.review.applicable(&page).expect("recovered text");
+        assert_eq!(draft.paragraphs[0].text, "Hello שלום");
+        assert_eq!(draft.paragraphs[0].direction, Choice::Rtl);
+        assert!(doc.unsaved());
+        assert!(!doc.dirty(), "recovery must not apply the draft to the PDF");
+        let mut other = page.clone();
+        other.digest.push('x');
+        assert!(doc.review.applicable(&other).is_none());
+        other = page.clone();
+        other.word_map = None;
+        assert!(doc.review.applicable(&other).is_none());
+    });
+    assert_eq!(std::fs::read(root.join("Book.pdf")).unwrap(), b"%PDF-1.4\n");
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+fn review_page() -> crate::ocr::review::Page {
+    crate::ocr::review::Page {
+        number: 1,
+        text: "Original".into(),
+        incomplete: false,
+        layout: None,
+        word_map: None,
+        digest: "original".into(),
+    }
+}
+
+fn reviewed_book(
+    disk: &Disk,
+    save: bool,
+    cx: &mut TestAppContext,
+) -> (
+    WorkspaceHandle,
+    Entity<SharedDocument>,
+    crate::ocr::review::Page,
+) {
+    use crate::ocr::review::Choice;
+    let page = review_page();
+    let mut seed = cx.update(|cx| disk.seed("Book.pdf", None, cx));
+    let shared = seed.tab.shared.clone().unwrap();
+    let path = disk.root.join("Book.pdf");
+    let revision = crate::engine::file_revision(&path).unwrap();
+    cx.update(|cx| {
+        register(&shared, cx);
+        shared.update(cx, |doc, cx| {
+            if save {
+                // An unpublished working revision gives ordinary Save real bytes to publish.
+                let candidate = disk.root.join("working.pdf");
+                std::fs::write(&candidate, crate::whiteboard::build_blank_pdf(1)).unwrap();
+                let mut edits = doc.edits.clone().unwrap();
+                let basis = edits.ocr_basis().unwrap();
+                let notes = crate::pilot_edit::NoteDrafts::new();
+                let adopted = edits
+                    .adopt_ocr(&basis, &revision, &candidate, &notes, &|| false)
+                    .unwrap();
+                edits.ocr_adopted(adopted);
+                doc.set_edits("", edits, cx);
+            }
+            doc.edit_review(
+                &page,
+                |draft| draft.edit(0, "Corrected".into(), Choice::Auto),
+                cx,
+            );
+        });
+    });
+    disk.settle(cx);
+    if save {
+        let ticket = cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                doc.begin_save(document::FailedSave::Save, &revision, Arc::from([PAGE]), cx)
+                    .unwrap()
+                    .unwrap()
+            })
+        });
+        let done = ticket.run();
+        cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                assert_eq!(
+                    doc.finish_save(done, cx).unwrap(),
+                    crate::pilot_edit::Saved::Done
+                );
+            })
+        });
+        disk.settle(cx);
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            std::fs::read(disk.root.join("working.pdf")).unwrap()
+        );
+        seed.tab.initial = Some(Ok(cx.read(|cx| {
+            cx.global::<Session>()
+                .readers
+                .inert_pdf(shared.read(cx).view_path(), PAGE)
+        })));
+    }
+    cx.update(|cx| window::open(disk.options.clone(), vec![seed], None, cx));
+    disk.settle(cx);
+    let handle = cx.read(|cx| {
+        let handle = workspaces(cx)[0];
+        let viewer = handle.read(cx).unwrap().agent_tabs().1[0].3.read(cx);
+        assert!(!viewer.unsaved(cx), "no PDF edit remains");
+        assert!(viewer.shows_unsaved(cx));
+        let id = shared.read(cx).directory().unwrap();
+        assert!(checkpoint::holds_unsaved_work(disk.store.root(), &id));
+        handle
+    });
+    (handle, shared, page)
+}
+
+fn press_review_close(view: &mut VisualTestContext, button: &'static str) {
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        view.debug_bounds("dialog-button-2").is_none(),
+        "a review-only draft must not offer PDF Save"
+    );
+    let bounds = view.debug_bounds(button).expect("review close button");
+    view.simulate_click(bounds.center(), gpui::Modifiers::default());
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn a_discarded_review_does_not_reopen_after_tab_window_or_clean_quit(cx: &mut TestAppContext) {
+    for (scope, save) in [
+        (Scope::Tab, false),
+        (Scope::Tab, true),
+        (Scope::Window, false),
+        (Scope::Quit, false),
+    ] {
+        let root = crate::store::testing::scratch(&format!("discard-review-{scope:?}-{save}"));
+        let disk = Disk::open(&root, cx);
+        let (handle, shared, _) = reviewed_book(&disk, save, cx);
+        let original = std::fs::read(root.join("Book.pdf")).unwrap();
+        let directory = cx.read(|cx| shared.read(cx).directory().unwrap());
+        let mut view = VisualTestContext::from_window(handle.window(), cx);
+        view.update(|window, _| window.activate_window());
+        view.run_until_parked();
+        match scope {
+            Scope::Tab => {
+                view.dispatch_action(crate::shell::commands::Close);
+            }
+            Scope::Window => assert!(!view.simulate_close()),
+            Scope::Quit => cx.update(quit),
+            Scope::UpdateRestart => unreachable!(),
+        }
+        press_review_close(&mut view, "dialog-button-1");
+        disk.settle(cx);
+        assert_eq!(cx.read(|cx| shared.read(cx).views()), 0, "{scope:?}");
+        assert!(
+            !checkpoint::holds_unsaved_work(disk.store.root(), &directory),
+            "{scope:?}, after Save = {save}"
+        );
+        if scope != Scope::Tab {
+            assert!(cx.read(workspaces).is_empty());
+        }
+        drop(shared);
+        end(cx);
+        disk.restore(cx);
+        assert!(
+            !disk
+                .shown(cx)
+                .iter()
+                .flatten()
+                .any(|(name, _)| name == "Book.pdf"),
+            "{scope:?}, after Save = {save}"
+        );
+        assert_eq!(std::fs::read(root.join("Book.pdf")).unwrap(), original);
+        end(cx);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[gpui::test]
+fn cancel_and_a_superseded_discard_keep_the_latest_review_on_disk(cx: &mut TestAppContext) {
+    for changed in [false, true] {
+        let root = crate::store::testing::scratch(&format!("cancel-review-{changed}"));
+        let disk = Disk::open(&root, cx);
+        let (handle, shared, page) = reviewed_book(&disk, false, cx);
+        let mut view = VisualTestContext::from_window(handle.window(), cx);
+        view.update(|window, _| window.activate_window());
+        view.run_until_parked();
+        view.dispatch_action(crate::shell::commands::Close);
+        view.run_until_parked();
+        let expected = if changed {
+            // The button still names the earlier generation. It must ask again.
+            view.update(|_, cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.edit_review(
+                        &page,
+                        |draft| draft.edit(0, "Later".into(), crate::ocr::review::Choice::Auto),
+                        cx,
+                    );
+                })
+            });
+            press_review_close(&mut view, "dialog-button-1");
+            "Later"
+        } else {
+            "Corrected"
+        };
+        press_review_close(&mut view, "dialog-button-0");
+        disk.settle(cx);
+        assert_eq!(cx.read(|cx| shared.read(cx).views()), 1);
+        drop(shared);
+        end(cx);
+        disk.restore(cx);
+        cx.read(|cx| {
+            let tabs = workspaces(cx)[0].read(cx).unwrap().agent_tabs().1;
+            let doc = tabs[0].3.read(cx).shared().unwrap().read(cx);
+            assert_eq!(doc.review.get(&page).paragraphs[0].text, expected);
+        });
+        end(cx);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[gpui::test]
+fn a_surviving_pane_keeps_the_review_after_close_and_restart(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("surviving-review");
+    let disk = Disk::open(&root, cx);
+    let (handle, shared, page) = reviewed_book(&disk, false, cx);
+    handle
+        .update(cx, |workspace, window, cx| {
+            workspace.choose_split_for_test(crate::workspace::layout::Direction::Right, window, cx);
+        })
+        .unwrap();
+    disk.settle(cx);
+    assert_eq!(cx.read(|cx| shared.read(cx).views()), 2);
+    let mut view = VisualTestContext::from_window(handle.window(), cx);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    view.dispatch_action(crate::shell::commands::Close);
+    disk.settle(cx);
+    assert_eq!(cx.read(|cx| shared.read(cx).views()), 1);
+    drop(shared);
+    end(cx);
+    disk.restore(cx);
+    cx.read(|cx| {
+        let tabs = workspaces(cx)[0].read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 1);
+        let doc = tabs[0].3.read(cx).shared().unwrap().read(cx);
+        assert_eq!(doc.review.get(&page).paragraphs[0].text, "Corrected");
+    });
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn a_review_edit_while_the_saved_pdf_reopens_holds_update_restart(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("review-during-reopen");
+    let (shared, gate) = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        let (shared, seed) = seed_dirty_for_restart(&root, "Book.pdf", true, cx);
+        window::open(options, vec![seed], None, cx);
+        (shared, cx.global::<Session>().readers.push_open_gate())
+    });
+    cx.run_until_parked();
+    let handle = cx.read(workspaces)[0];
+    let ready = Rc::new(std::cell::Cell::new(None));
+    cx.update(|cx| {
+        let ready = ready.clone();
+        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.window(), "down enter");
+    cx.run_until_parked();
+    assert_eq!(ready.get(), None);
+    assert!(!cx.read(|cx| shared.read(cx).dirty()));
+    let page = review_page();
+    cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            doc.edit_review(
+                &page,
+                |draft| draft.edit(0, "Later".into(), crate::ocr::review::Choice::Auto),
+                cx,
+            );
+        })
+    });
+    gate.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(ready.get(), Some(false));
+    cx.read(|cx| {
+        assert_eq!(
+            shared.read(cx).review.get(&page).paragraphs[0].text,
+            "Later"
+        )
+    });
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn linked_review_paragraphs_reopen_with_both_corrections(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let root = crate::store::testing::scratch("linked-review-restart");
+    let disk = Disk::open(&root, cx);
+    let page = crate::ocr::review::Page {
+        number: 1,
+        text: "Helo Wold".into(),
+        incomplete: false,
+        layout: None,
+        word_map: None,
+        digest: "reading".into(),
+    };
+    cx.update(|cx| {
+        let seed = disk.seed("Book.pdf", None, cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    handle
+        .update(cx, |workspace, window, cx| {
+            workspace.choose_split_for_test(crate::workspace::layout::Direction::Right, window, cx);
+        })
+        .unwrap();
+    disk.settle(cx);
+    let fields = handle
+        .update(cx, |workspace, _, cx| {
+            let tabs = workspace.agent_tabs().1;
+            assert_eq!(tabs.len(), 2);
+            assert_ne!(tabs[0].1, tabs[1].1);
+            tabs.iter()
+                .map(|tab| {
+                    tab.3.update(cx, |viewer, cx| {
+                        viewer.first_review_field_for_test(page.clone(), cx)
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    for (field, range, word) in [(&fields[0], 0..4, "Help"), (&fields[1], 5..9, "Word")] {
+        handle
+            .update(cx, |_, window, cx| {
+                field.update(cx, |field, cx| {
+                    field.replace_text_in_range(Some(range), word, window, cx)
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+    disk.settle(cx);
+    cx.read(|cx| {
+        for field in &fields {
+            assert_eq!(field.read(cx).text(), "Help Word");
+        }
+    });
+    drop(fields);
+    end(cx);
+    disk.restore(cx);
+    cx.read(|cx| {
+        let tabs = workspaces(cx)[0].read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 2);
+        for tab in tabs {
+            let doc = tab.3.read(cx).shared().unwrap().read(cx);
+            assert_eq!(doc.review.get(&page).paragraphs[0].text, "Help Word");
+            assert!(doc.unsaved());
+        }
+    });
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// #3235: the reader emptied a restyled label. The style is kept through two crashes, and the label
 /// alone does not make its file unsaved.
 #[gpui::test]
@@ -920,6 +1320,94 @@ fn protection_comes_back_by_itself_after_a_refused_draft(cx: &mut TestAppContext
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// A long Save runs while the reader writes, and the disk of the profile is full. The reader is told at once,
+/// not when the Save ends, and the notice goes when the words are on the disk.
+#[gpui::test]
+fn a_refused_write_is_told_while_the_save_still_runs(cx: &mut TestAppContext) {
+    use crate::store::drill::testing;
+    let root = crate::store::testing::scratch("draft-during-save");
+    let disk = Disk::open(&root, cx);
+    let write = |text: &str| {
+        let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+        note.text = text.into();
+        Some(note)
+    };
+    let seed = cx.update(|cx| disk.seed("Book.pdf", write("Before the Save"), cx));
+    let shared = seed.tab.shared.clone().unwrap();
+    let tab = seed.tab.tab_id.clone().unwrap();
+    cx.run_until_parked();
+    let is_refused =
+        |cx: &mut TestAppContext| cx.read(|cx| shared.read(cx).recovery_failure().is_some());
+    let ticket = cx.update(|cx| {
+        shared.update(cx, |document, cx| {
+            let choice = document::FailedSave::SaveAs {
+                path: root.join("Copy.pdf"),
+                fact: None,
+            };
+            let revision = crate::engine::file_revision(&root.join("Book.pdf")).unwrap();
+            let pages = std::sync::Arc::from([PAGE]);
+            let ticket = document.begin_save(choice, &revision, pages, cx);
+            ticket.unwrap().unwrap()
+        })
+    });
+    // The document hears of the end only below, as when the last step takes long.
+    let during = ticket.during();
+    let done = ticket.run();
+    cx.run_until_parked();
+    assert!(!is_refused(cx));
+
+    testing::on("manifest-temp-written", || {
+        Err(std::io::ErrorKind::StorageFull.into())
+    });
+    cx.update(|cx| {
+        shared.update(cx, |document, cx| {
+            document.set_note(&tab, write("Later"), cx)
+        })
+    });
+    cx.run_until_parked();
+    assert!(is_refused(cx), "the later words are only in memory");
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    assert!(is_refused(cx), "still full");
+
+    testing::clear();
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    assert!(!is_refused(cx), "the words are on the disk");
+
+    // A write fails, but the reader has typed on, and those words arrive.
+    testing::on("manifest-temp-written", || {
+        Err(std::io::ErrorKind::StorageFull.into())
+    });
+    cx.update(|cx| {
+        shared.update(cx, |document, cx| {
+            document.set_note(&tab, write("Typed on"), cx);
+            assert!(!during.write());
+            testing::clear();
+            document.set_note(&tab, write("And on"), cx);
+        })
+    });
+    cx.run_until_parked();
+    assert!(!is_refused(cx), "the newest words are on the disk");
+
+    assert!(cx.read(|cx| shared.read(cx).saving));
+
+    // The reader discards the note: nothing is open when the Save ends, so its record is over too.
+    cx.update(|cx| shared.update(cx, |document, cx| document.set_note(&tab, None, cx)));
+    cx.run_until_parked();
+    cx.update(|cx| shared.update(cx, |document, cx| document.finish_save(done, cx).unwrap()));
+    cx.run_until_parked();
+    assert!(!is_refused(cx));
+    let records: Vec<_> = std::fs::read_dir(root.join("store/documents"))
+        .unwrap()
+        .flat_map(|folder| std::fs::read_dir(folder.unwrap().path()).unwrap())
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("drafts-"))
+        .collect();
+    assert!(records.is_empty(), "{records:?}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// Prints how long the first window waits for a document of 2 GB after a crash.
 #[gpui::test]
 #[ignore = "a measurement that needs 5 GB of disk"]
@@ -1042,7 +1530,7 @@ fn discarded_work_does_not_come_back_while_or_after_the_drive_is_away() {
         let (during, _) = doc.begin_meanwhile();
         if typed {
             let revision = state.current.as_ref().unwrap().id;
-            during.write(revision, &json!({"version": 1})).unwrap();
+            during.write(&[(revision, json!({"version": 1}))]).unwrap();
         }
         let saved = doc.save(SaveOptions {
             expected: state.current.as_ref().map(|current| current.id),

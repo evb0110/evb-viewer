@@ -7,18 +7,20 @@
 //! - **Preview** (`scan-convert` with `preview`) renders one page twice, the original and then the
 //!   cleaned outputs, with the records when they fit and without them otherwise.
 //!
-//! A stop ends a job with nothing: no records, no preview. Every input is a path the caller holds a
-//! lease on for the job's length.
+//! A stop ends a job with nothing: no records, no preview. The caller leases working revisions.
+//! Conversion takes a private copy when the input is still the file the reader opened.
 use super::settings::{Half, Options, OutputMode, PageOverride, PerHalf, Rect};
 use crate::{
     engine,
     jobs::{self, OwnerId, Spec, Stop, Supervisor},
+    store::witness,
 };
 use serde_json::{Value, json};
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 /// `IScanCleanupDetectionResult['classification']`.
@@ -145,6 +147,7 @@ pub struct MatchedSizeReview {
     pub reference_height_points: Option<f64>,
     pub width_driver: Option<MatchedSizeDriver>,
     pub height_driver: Option<MatchedSizeDriver>,
+    pub cropped_margin_scale: Option<f64>,
 }
 
 impl MatchedSizeReview {
@@ -205,6 +208,7 @@ impl MatchedSizeReview {
             height_driver: obj
                 .get("heightDriver")
                 .and_then(MatchedSizeDriver::from_value),
+            cropped_margin_scale: positive("croppedMarginScale"),
         })
     }
 }
@@ -314,6 +318,90 @@ impl Basis {
                 && opened(self).is_some()
                 && opened(self) == opened(other))
     }
+
+    /// The engine opens its input by name, possibly more than once. Copy from the handle we
+    /// checked before applying any edits. A leased working revision is already private.
+    fn conversion_input(
+        &self,
+        stop: &Stop,
+        progress: &mut dyn FnMut(engine::Progress),
+    ) -> Result<(Option<engine::Scratch>, PathBuf), engine::Error> {
+        let Some(revision) = &self.file_revision else {
+            return Ok((None, self.input.clone()));
+        };
+        let stale = || engine::Error::new("stale", "the scan changed");
+        let mut source = File::open(&self.input).map_err(|_| stale())?;
+        let stat = witness::stat(&source)?;
+        let before = witness::approval_of(&source, &stat);
+        if engine::handle_revision(&source)? != *revision {
+            return Err(stale());
+        }
+        // Some volumes cannot tell when the file last changed. Matching size and mtime
+        // alone do not prove the copy: compare its bytes with a second read of this handle.
+        let passes = if witness::proves_unchanged(&before, &before) {
+            1
+        } else {
+            crate::app_log::info("Scan Cleanup: no source change time, comparing the copied bytes");
+            2
+        };
+        let scratch = engine::Scratch::create()?;
+        let path = scratch.path().join("scan.pdf");
+        let mut copy = File::create_new(&path)?;
+        let mut buffer = vec![0; stat.size.min(1 << 20) as usize];
+        let mut copied = Vec::new();
+        let total = u128::from(stat.size) * passes;
+        let mut done = 0_u128;
+        let mut last = None;
+        let mut advance = |bytes: usize| {
+            done += bytes as u128;
+            let percent = (done * 100 / total.max(1)) as u32;
+            if last != Some(percent) {
+                last = Some(percent);
+                progress(engine::Progress {
+                    completed: percent,
+                    total: 100,
+                    phase: Some("copying".into()),
+                    page: None,
+                    input: None,
+                    pages: None,
+                });
+            }
+            if stop.stopped() {
+                return Err(engine::Error::new("cancelled", "Scan cleanup stopped"));
+            }
+            Ok(())
+        };
+        advance(0)?;
+        for pass in 0..passes {
+            if pass > 0 {
+                source.rewind()?;
+                copy.rewind()?;
+                copied.resize(buffer.len(), 0);
+            }
+            let mut left = stat.size;
+            while left > 0 {
+                let want = left.min(buffer.len() as u64) as usize;
+                let n = source.read(&mut buffer[..want])?;
+                if n == 0 {
+                    return Err(stale());
+                }
+                if pass == 0 {
+                    copy.write_all(&buffer[..n])?;
+                } else {
+                    copy.read_exact(&mut copied[..n])?;
+                    if copied[..n] != buffer[..n] {
+                        return Err(stale());
+                    }
+                }
+                left -= n as u64;
+                advance(n)?;
+            }
+            if witness::approval_of_file(&source)? != before {
+                return Err(stale());
+            }
+        }
+        Ok((Some(scratch), path))
+    }
 }
 
 fn matched_size_override_signature(page: &PageOverride) -> Value {
@@ -356,12 +444,11 @@ pub struct Records {
     pub detection: String,
     /// The calibration signature of `summary`.
     pub calibration: String,
-    /// The matched-size signature of `matched_size_review`.
-    pub matched_size_signature: String,
     /// `placementAnchorSummary`, the document's ink placement calibration.
     pub summary: Value,
-    /// `matchedSizeReview`, the settled matched-size review from detection.
-    pub matched_size_review: Option<MatchedSizeReview>,
+    /// The last settled `matchedSizeReview` of these records, under its matched-size signature:
+    /// detection's, then that of a preview which measured other settings.
+    matched_size: Mutex<Option<(String, MatchedSizeReview)>>,
     pub pages: Vec<PageRecord>,
 }
 
@@ -387,6 +474,20 @@ impl Records {
         if self.calibration == options.calibration_signature() {
             review["placementAnchorSummary"] = self.summary.clone();
         }
+        // A preview then reads its own page's record only. A run measures every page anyway.
+        if let Some(MatchedSizeReview {
+            target_width_points: Some(width),
+            target_height_points: Some(height),
+            cropped_margin_scale,
+            ..
+        }) = self.matched_size_for(&matched_size_signature(options))
+        {
+            let mut size = json!({"widthPoints": width, "heightPoints": height});
+            if let Some(scale) = cropped_margin_scale {
+                size["croppedMarginScale"] = json!(scale);
+            }
+            review["matchedPageSize"] = size;
+        }
         review
     }
 
@@ -397,21 +498,33 @@ impl Records {
             basis,
             detection,
             calibration: String::new(),
-            matched_size_signature: String::new(),
             summary: Value::Null,
-            matched_size_review: None,
+            matched_size: Mutex::default(),
             pages,
         }
     }
 
+    /// The settled matched-size review of these records and its signature.
+    pub fn matched_size(&self) -> Option<(String, MatchedSizeReview)> {
+        self.matched_size.lock().unwrap().clone()
+    }
+
+    /// The matched-size review measured on these records under the settings `signature` names.
+    fn matched_size_for(&self, signature: &str) -> Option<MatchedSizeReview> {
+        self.matched_size()
+            .filter(|(measured, _)| measured == signature)
+            .map(|(_, review)| review)
+    }
+
+    fn keep_matched_size(&self, signature: String, review: &MatchedSizeReview) {
+        if review.settled {
+            *self.matched_size.lock().unwrap() = Some((signature, review.clone()));
+        }
+    }
+
     #[cfg(test)]
-    pub fn with_matched_size_review(
-        mut self,
-        options: &Options,
-        review: MatchedSizeReview,
-    ) -> Self {
-        self.matched_size_signature = matched_size_signature(options);
-        self.matched_size_review = Some(review);
+    pub fn with_matched_size_review(self, options: &Options, review: MatchedSizeReview) -> Self {
+        self.keep_matched_size(matched_size_signature(options), &review);
         self
     }
 }
@@ -491,9 +604,12 @@ pub fn detect(
         basis,
         detection: options.detection_signature(),
         calibration: options.calibration_signature(),
-        matched_size_signature: matched_size_signature(options),
         summary: report["placementAnchorSummary"].clone(),
-        matched_size_review: MatchedSizeReview::from_value(&report["matchedSizeReview"]),
+        matched_size: Mutex::new(
+            MatchedSizeReview::from_value(&report["matchedSizeReview"])
+                .filter(|review| review.settled)
+                .map(|review| (matched_size_signature(options), review)),
+        ),
         pages,
     })
 }
@@ -678,6 +794,18 @@ pub struct Preview {
     pub detected: bool,
 }
 
+/// Confidence from which the engine keeps the layout a page has by itself. Below it the other
+/// pages of the document can still turn a sheet into a spread
+/// (`MANIFEST_RECONCILIATION_POLICY.minimum_confidence`).
+const PROVEN_LAYOUT_CONFIDENCE: f64 = 0.60;
+
+/// Whether the page alone, without the records of its document, settled its layout.
+pub fn layout_proven(page_metadata: &Value) -> bool {
+    page_metadata["layoutConfidence"]
+        .as_f64()
+        .is_some_and(|confidence| confidence >= PROVEN_LAYOUT_CONFIDENCE)
+}
+
 fn decode(bytes: &[u8]) -> Result<image::RgbaImage, engine::Error> {
     image::load_from_memory(bytes)
         .map(|image| image.into_rgba8())
@@ -829,7 +957,17 @@ pub fn preview_cleaned(
         return Err(None);
     }
     let matched_size_review = if request.detail.is_none() {
-        MatchedSizeReview::from_value(&report["matchedSizeReview"])
+        let signature = matched_size_signature(request.options);
+        match MatchedSizeReview::from_value(&report["matchedSizeReview"]) {
+            Some(review) => {
+                if let Some(records) = records {
+                    records.keep_matched_size(signature, &review);
+                }
+                Some(review)
+            }
+            // The engine was told the size and measured nothing.
+            None => records.and_then(|records| records.matched_size_for(&signature)),
+        }
     } else {
         None
     };
@@ -959,11 +1097,7 @@ pub fn convert(
             format!("scan cleanup: {what}"),
         ))
     };
-    if !records.fits(basis, options)
-        || basis.file_revision.as_ref().is_some_and(|revision| {
-            engine::file_revision(&basis.input).as_ref().ok() != Some(revision)
-        })
-    {
+    if !records.fits(basis, options) {
         return Err(Some(engine::Error::new(
             "stale",
             "the detection no longer fits",
@@ -972,12 +1106,15 @@ pub fn convert(
     if stop.stopped() {
         return Err(None);
     }
-    let (_scratch, input) = match output_edits {
-        Some(edits) => edits.apply(&basis.input, stop).map_err(|error| {
-            // Stopped by the reader, which is no failure.
-            (!stop.stopped()).then_some(error)
-        })?,
-        None => (None, basis.input.clone()),
+    let unless_stopped = |error| (!stop.stopped()).then_some(error);
+    let (_source, input) = basis
+        .conversion_input(stop, progress)
+        .map_err(unless_stopped)?;
+    #[cfg(test)]
+    crate::store::drill::point("scan-input-checked").unwrap();
+    let (_edited, input) = match output_edits {
+        Some(edits) => edits.apply(&input, stop).map_err(unless_stopped)?,
+        None => (None, input),
     };
     let (output, report) = supervisor.run_with_progress(
         Spec {
@@ -1005,6 +1142,123 @@ pub fn convert(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::drill::testing;
+
+    fn book(root: &Path) -> Basis {
+        let input = root.join("scan.pdf");
+        File::create_new(&input).unwrap().set_len(3 << 20).unwrap();
+        Basis {
+            file_revision: Some(engine::file_revision(&input).unwrap()),
+            input,
+            generation: 0,
+            copy_of: None,
+        }
+    }
+
+    #[test]
+    fn cleanup_refuses_a_changed_handle_time_even_with_the_same_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let basis = book(dir.path());
+        // Only the time of the last change moves, not the size or modification time.
+        let mut first = true;
+        testing::on("change-time", move || {
+            if !first {
+                testing::stop_clock();
+            }
+            first = false;
+            Ok(())
+        });
+        let result = basis.conversion_input(&Stop::default(), &mut |_| {});
+        testing::clear();
+        assert_eq!(result.err().map(|e| e.code), Some("stale".into()));
+    }
+
+    #[test]
+    fn cleanup_compares_the_bytes_when_the_volume_has_no_change_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let basis = book(dir.path());
+        let modified = std::fs::metadata(&basis.input).unwrap().modified().unwrap();
+        testing::on("change-time", || {
+            Err(std::io::Error::other(crate::store::drill::Forced))
+        });
+        let mut changed = false;
+        let result = basis.conversion_input(&Stop::default(), &mut |update| {
+            if !changed && update.completed > 0 && update.completed < update.total {
+                // Change a byte that has already been copied and restore the modification time.
+                let mut file = File::options().write(true).open(&basis.input).unwrap();
+                file.write_all(&[1]).unwrap();
+                file.set_modified(modified).unwrap();
+                changed = true;
+            }
+        });
+        assert_eq!(
+            engine::file_revision(&basis.input).unwrap(),
+            *basis.file_revision.as_ref().unwrap()
+        );
+        assert_eq!(result.err().map(|e| e.code), Some("stale".into()));
+
+        // An undisturbed read still works on the same volume.
+        let mut seen = Vec::new();
+        let (_scratch, copy) = basis
+            .conversion_input(&Stop::default(), &mut |p| seen.push(p.completed))
+            .unwrap();
+        testing::clear();
+        assert_eq!(seen.first(), Some(&0));
+        assert_eq!(seen.last(), Some(&100));
+        assert!(seen.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(std::fs::read(copy).unwrap() == std::fs::read(&basis.input).unwrap());
+    }
+
+    #[test]
+    fn the_reader_can_stop_cleanup_while_the_book_is_being_copied() {
+        use crate::scan::review::{PageRunState, Review};
+
+        let dir = tempfile::tempdir().unwrap();
+        let basis = book(dir.path());
+        let options = Options::default();
+        let records = Records::for_test(
+            dir.path(),
+            basis.clone(),
+            options.detection_signature(),
+            vec![],
+        );
+        let mut review = Review::default();
+        let run = review.begin_run(vec![1], options.clone());
+        let (serial, stop) = (run.serial, run.stop.clone());
+        let result = convert(
+            &jobs::app().unwrap(),
+            1,
+            Cleanup {
+                basis: &basis,
+                output_edits: None,
+                options: &options,
+                records: &records,
+                pages: None,
+            },
+            &stop,
+            &mut |update| {
+                assert!(review.run_progress(serial, &update));
+                let run = review.run.as_ref().unwrap();
+                assert!(run.copying());
+                assert!(!run.converts());
+                assert_eq!(review.page_run_state(1, false), PageRunState::Idle);
+                if run.done > 0 && run.done < run.total {
+                    review.stop_run();
+                }
+            },
+        );
+        assert!(stop.stopped(), "no progress while copying");
+        assert!(matches!(result, Err(None)));
+    }
+
+    #[test]
+    fn a_page_proves_its_layout_only_with_enough_confidence() {
+        let proven = |confidence| layout_proven(&json!({ "layoutConfidence": confidence }));
+        assert!(proven(json!(0.60)) && proven(json!(1)));
+        // The engine caps an undecided layout at 0.50, and a whole sheet scores near 0.
+        assert!(!proven(json!(0.50)) && !proven(json!(0.0002)) && !proven(json!(null)));
+        assert!(!layout_proven(&json!({})));
+    }
 
     #[test]
     fn a_preview_without_records_says_detection_is_open() {
@@ -1390,5 +1644,68 @@ mod tests {
             matched_size_signature(&margins),
             matched_size_signature(&start)
         );
+    }
+
+    #[test]
+    fn a_preview_sends_the_matched_size_only_under_the_settings_it_was_measured_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let basis = Basis {
+            input: "book.pdf".into(),
+            generation: 0,
+            file_revision: None,
+            copy_of: None,
+        };
+        let options = Options {
+            match_page_size: true,
+            ..Default::default()
+        };
+        let measured = |width, scale| MatchedSizeReview {
+            settled: true,
+            target_width_points: Some(width),
+            target_height_points: Some(600.1),
+            cropped_margin_scale: scale,
+            ..Default::default()
+        };
+        let records =
+            Records::for_test(dir.path(), basis, options.detection_signature(), Vec::new())
+                .with_matched_size_review(&options, measured(400.3, None));
+        let sent = |options: &Options| {
+            preview_job(options, Some(&records), 2, "cleaned")["options"]["review"]
+                ["matchedPageSize"]
+                .clone()
+        };
+        assert_eq!(
+            sent(&options),
+            json!({"widthPoints": 400.3, "heightPoints": 600.1})
+        );
+        // Another output mode keeps the records and asks the engine to measure again.
+        let gray = Options {
+            output_mode: OutputMode::Grayscale,
+            ..options.clone()
+        };
+        assert_eq!(gray.detection_signature(), options.detection_signature());
+        assert_eq!(sent(&gray), Value::Null);
+        // What that preview measured serves the next one. A provisional size never does.
+        records.keep_matched_size(
+            matched_size_signature(&gray),
+            &MatchedSizeReview {
+                settled: false,
+                ..measured(1., Some(300.0 / 72.0))
+            },
+        );
+        assert_eq!(sent(&gray), Value::Null);
+        records.keep_matched_size(
+            matched_size_signature(&gray),
+            &measured(410., Some(300.0 / 72.0)),
+        );
+        assert_eq!(
+            sent(&gray),
+            json!({
+                "widthPoints": 410.,
+                "heightPoints": 600.1,
+                "croppedMarginScale": 300.0 / 72.0,
+            })
+        );
+        assert_eq!(sent(&options), Value::Null);
     }
 }
