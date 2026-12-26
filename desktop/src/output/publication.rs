@@ -94,12 +94,17 @@ fn check_target(path: &Path, store: &Path) -> io::Result<()> {
     }
 }
 
-/// Whether an export to `path` would overwrite `input`, also under another name. In doubt it would.
+/// Whether an export to `path` would overwrite `input`, also under another name. In doubt about a file that is
+/// there it would.
 fn is_source(input: &Path, path: &Path) -> bool {
+    if lease::lookup_key(input) == lease::lookup_key(path) {
+        return true;
+    }
+    if fsio::entry(path).is_err_and(|error| fsio::is_missing(&error)) {
+        return false;
+    }
     let read = fs::canonicalize(input).unwrap_or_else(|_| input.to_owned());
-    lease::lookup_key(input) == lease::lookup_key(path)
-        || fsio::leads_to_one_file(input, path)
-        || fsio::is_proved_same_file(&read, path).unwrap_or(true)
+    fsio::leads_to_one_file(input, path) || fsio::is_proved_same_file(&read, path).unwrap_or(true)
 }
 
 impl Destination {

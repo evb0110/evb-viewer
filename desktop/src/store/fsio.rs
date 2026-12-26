@@ -268,7 +268,8 @@ fn own(target: &Path) -> io::Result<()> {
 }
 
 /// Whether both names hold one file, so that one of them can go: by its id, or by the bytes where the volume
-/// gives no ids. A link is not the file it leads to. An error while either cannot be read.
+/// gives no ids. A link is not the file it leads to. One that changes meanwhile proves nothing. An error while
+/// either cannot be read.
 pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
     let read = |path| -> io::Result<_> {
         match entry(path) {
@@ -282,12 +283,20 @@ pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
         return Ok(false);
     };
     if one.told_ino() != 0 || two.told_ino() != 0 {
-        return Ok((one.dev, one.told_ino()) == (two.dev, two.told_ino()));
+        // Some volumes give one id to several files.
+        return Ok(one.size == two.size && (one.dev, one.told_ino()) == (two.dev, two.told_ino()));
     }
-    let same = super::witness::read_unchanged(left, |file, length| {
+    let before = super::witness::approval(right)?;
+    let same = super::witness::read_approved(left, |file, length| {
         Ok(length == two.size && super::witness::same_as_file(right, file, length)?)
     });
-    Ok(same? == Some(true))
+    // The comparison ends at the length `left` has, so what is added to `right` shows only here.
+    if super::witness::approval(right)? != before {
+        return Ok(false);
+    }
+    Ok(same?.is_some_and(|(same, seen)| {
+        same && super::witness::same_length(Some(&seen), before.as_deref())
+    }))
 }
 
 /// Whether two paths lead to one file or folder (`isSameFile`), a link followed: by its id, or by the resolved

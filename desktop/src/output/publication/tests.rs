@@ -379,10 +379,11 @@ fn a_change_after_chooser_acceptance_or_an_alias_of_the_source_is_never_overwrit
     );
     assert_eq!(fs::read(&path).unwrap(), b"firstsecond");
     fs::hard_link(&b.output, b.path("alias.png")).unwrap();
-    let refuses = |input: &Path, target: &str| {
-        let chosen = Destination::select(&b.path(target), &[input], &b.store);
+    let refuses_any = |inputs: &[&Path], target: &str| {
+        let chosen = Destination::select(&b.path(target), inputs, &b.store);
         chosen.is_err_and(|error| error.to_string() == "The output cannot replace its source")
     };
+    let refuses = |input: &Path, target: &str| refuses_any(&[input], target);
     // `photo.png` has the bytes of the source now, and they alone decide without file ids.
     fs::write(&path, b"other bytes").unwrap();
     for has_ids in [true, false] {
@@ -404,6 +405,10 @@ fn a_change_after_chooser_acceptance_or_an_alias_of_the_source_is_never_overwrit
             fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
             if File::open(&closed).is_err() {
                 assert!(refuses(&b.output, "closed.png"));
+                // The original cannot be read any more, and the export is made from the working copy.
+                let inputs = [closed.as_path(), &b.output];
+                assert!(!refuses_any(&inputs, "free.png"));
+                assert!(refuses_any(&inputs, "photo.png") && refuses_any(&inputs, "closed.png"));
             }
         }
         let _ = fs::remove_file(b.path("closed.png"));

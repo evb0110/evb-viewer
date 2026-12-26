@@ -10,7 +10,7 @@ use super::directory::{
 use super::drill::{self, testing as hooks};
 use super::kept_notices::KeptCause;
 use super::publication::{self, Expected};
-use super::{Store, StoreError, manifest, replace, signed, testing, witness};
+use super::{Store, StoreError, fsio, manifest, replace, signed, testing, witness};
 use serde_json::{Value, json};
 use std::fs;
 use std::io;
@@ -1174,6 +1174,47 @@ fn a_staging_name_a_link_leads_to_stays() {
     fs::write(&suggested, EXTERNAL).unwrap();
     assert!(!fixture.reopen().state().dirty);
     assert_eq!(fixture.beside(), ["Scan (original).pdf", "Scan.pdf"]);
+}
+
+/// Another program can write into the second file while the two are compared.
+#[test]
+fn a_file_that_changes_during_the_comparison_is_no_second_name() {
+    let fixture = Fixture::new("one-file-proof");
+    let left = fixture.file("left", ORIGINAL);
+    let right = fixture.file("right", ORIGINAL);
+    hooks::no_file_ids();
+    assert!(fsio::is_proved_same_file(&left, &right).unwrap());
+    let longer = concat(&[ORIGINAL, EDIT_A]);
+    for (changed, at_read) in [
+        (&longer[..], 1),
+        (&longer[..], 2),
+        (&ORIGINAL[1..], 1),
+        (&ORIGINAL[1..], 2),
+    ] {
+        fs::write(&right, ORIGINAL).unwrap();
+        let (path, bytes, mut reads) = (right.clone(), changed.to_vec(), 0);
+        hooks::on("content-read", move || {
+            reads += 1;
+            if reads == at_read {
+                fs::write(&path, &bytes)?;
+            }
+            Ok(())
+        });
+        assert!(!fsio::is_proved_same_file(&left, &right).unwrap());
+        assert_eq!(fs::read(&right).unwrap(), changed);
+    }
+    hooks::clear();
+}
+
+#[test]
+fn files_of_different_sizes_under_one_id_are_two_files() {
+    let fixture = Fixture::new("repeated-id");
+    let left = fixture.file("left", ORIGINAL);
+    let right = fixture.file("right", &concat(&[ORIGINAL, EDIT_A]));
+    hooks::repeat_file_ids();
+    let same = fsio::is_proved_same_file(&left, &right);
+    hooks::clear();
+    assert!(!same.unwrap());
 }
 
 /// A file at the visible name counts as the kept one only when both are proved the same.
