@@ -1392,7 +1392,7 @@ mod tests {
                 Some(crate::store::Store::open(&dir.join("store")).unwrap());
             view.update(cx, |viewer, cx| {
                 let targets = viewer.page_targets();
-                viewer.extract_pages(targets, None, cx);
+                viewer.extract_pages_with_options(targets, Default::default(), None, cx);
             })
         });
         cx.simulate_new_path_selection(|_| Some(dir.join("taken")));
