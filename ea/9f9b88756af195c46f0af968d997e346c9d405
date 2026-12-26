@@ -1,0 +1,292 @@
+desktop/src/tiles.rs
+  s_90bbe477b3f723::t_570ade9492a957 2526-2527,2536-2537,2551,2555-2556,2560,2562
+app/modules/pdf-viewer/engine/annotations/domain/annotationEntity.ts
+  s_90bbe477b3f723::t_570ade9492a957 89-90,260,262
+desktop/src/pilot_edit/pages.rs
+  s_90bbe477b3f723::t_570ade9492a957 160,320,341,775,805
+desktop/src/viewport/wheel.rs
+  s_90bbe477b3f723::t_570ade9492a957 935-1033
+desktop/src/application/startup.rs
+  s_90bbe477b3f723::t_570ade9492a957 560
+native/pdf-page-ops/src/overlay_sources.rs
+  s_90bbe477b3f723::t_570ade9492a957 221-222,238-240,1588-1607
+desktop/src/application.rs
+  s_90bbe477b3f723::t_570ade9492a957 7-8,1009-1013
+desktop/src/store/installed/tests.rs
+  s_90bbe477b3f723::t_570ade9492a957 2462,2465-2615
+desktop/src/ui/mod.rs
+  s_90bbe477b3f723::t_570ade9492a957 6
+desktop/src/assistant/providers/double.rs
+  s_90bbe477b3f723::t_570ade9492a957 43
+packages/i18n-app/messages/de.ts
+  s_90bbe477b3f723::t_570ade9492a957 1167-1169,2299-2308,2341,2707-2708,2988
+packages/i18n-app/messages/ru.ts
+  s_90bbe477b3f723::t_570ade9492a957 564-566,2357-2366,2401,3011
+desktop/src/updates/tests/linux.rs
+  s_90bbe477b3f723::t_570ade9492a957 4,47,397-406,414,548-598,650,665-712
+desktop/src/ui/tooltip.rs
+  s_90bbe477b3f723::t_570ade9492a957 66-74,103,191-201,214,216-218,220-226,228-235,314
+native/pdf-page-ops/src/scan_cleanup_pdf.rs
+  s_90bbe477b3f723::t_570ade9492a957 1360,1609-1610,1679,1752,2419,2496,5573,6067
+desktop/src/ui/menu.rs
+  s_90bbe477b3f723::t_570ade9492a957 44-63,593,609,611-613,700,702-703,1048-1073,1197,1202-1210,1517,1612,1701,1780,1782-1783,1879-1881,2928-3031
+desktop/src/ui/bidi_text.rs
+  s_90bbe477b3f723::t_570ade9492a957 1-928
+desktop/src/application/frame_log.rs
+  s_90bbe477b3f723::t_570ade9492a957 1-91
+desktop/vendor/gpui_platform_macos/src/frame_log.rs
+  ai_agent 1-79
+desktop/src/viewport/editor/save_tests.rs
+  s_90bbe477b3f723::t_570ade9492a957 844-848
+native/pdf-page-ops/src/split_catalog/split_tags.rs
+  s_90bbe477b3f723::t_570ade9492a957 110-120
+native/pdf-page-ops/src/annotation_deletes.rs
+  s_90bbe477b3f723::t_570ade9492a957 51,82,94-95,98-99,135-136,161,167-175,398-401
+packages/i18n-app/messages/ptBr.ts
+  s_90bbe477b3f723::t_570ade9492a957 129,1159-1161,2277-2287,2320,2935
+app/modules/pdf-viewer/runtime/save/nativeTextBoxMutations.ts
+  s_90bbe477b3f723::t_570ade9492a957 94-97,115,148,303-306,311-314,316-319,322
+native/pdf-page-ops/src/annotations.rs
+  s_90bbe477b3f723::t_570ade9492a957 1298
+desktop/Cargo.lock
+  ai_agent 1674
+desktop/src/viewport/agent/annotations.rs
+  s_90bbe477b3f723::t_570ade9492a957 198-212,223,231-232,257-295,297,349,436-439,460-461,467-468,478,486-490,518-520,594-595,599
+desktop/src/viewport/scrollbar.rs
+  s_90bbe477b3f723::t_570ade9492a957 168-172
+desktop/src/pilot_edit/tests.rs
+  s_90bbe477b3f723::t_570ade9492a957 2667-2736,2739,2741-2744,2751-2764,2766-2836
+desktop/src/updates.rs
+  s_90bbe477b3f723::t_570ade9492a957 711-716,1752-1763,1765-1772
+native/pdf-page-ops/src/split_navigation.rs
+  s_90bbe477b3f723::t_570ade9492a957 659-660,714-715,733
+packages/i18n-app/messages/es.ts
+  s_90bbe477b3f723::t_570ade9492a957 129,434,436,1156-1158,2276-2286,2319,2934
+native/pdf-page-ops/src/print_annotations.rs
+  s_90bbe477b3f723::t_570ade9492a957 215-221
+desktop/updater/src/macos/opening.rs
+  s_90bbe477b3f723::t_570ade9492a957 22,24-76,83-84,145,162,204,223,236-238,243-249,277,281,305-306,312,367,389,394-485
+native/pdf-page-ops/src/split_catalog/page_structure.rs
+  s_90bbe477b3f723::t_570ade9492a957 528-534
+native/pdf-page-ops/src/pdf_writer.rs
+  s_90bbe477b3f723::t_570ade9492a957 88,92-95
+native/evb-engine/tests/damaged_scan.rs
+  s_90bbe477b3f723::t_570ade9492a957 303-310
+app/modules/pdf-viewer/runtime/sessions/commitPdfAnnotationParseToStore.ts
+  s_90bbe477b3f723::t_570ade9492a957 61-63
+desktop/src/ocr/run.rs
+  s_90bbe477b3f723::t_570ade9492a957 630,632-634,645-646
+packages/i18n-app/messages/en.ts
+  s_90bbe477b3f723::t_570ade9492a957 550-552,2257-2265,2298,2892
+desktop/src/viewport/agent/jobs.rs
+  s_90bbe477b3f723::t_570ade9492a957 315,329-331,333,696-707,716,731,734,748,766,1230-1247
+desktop/scripts/scroll-report.test.mjs
+  s_90bbe477b3f723::t_570ade9492a957 1-105
+desktop/src/viewport/tab.rs
+  s_90bbe477b3f723::t_570ade9492a957 384-389,2433-2434
+desktop/vendor/gpui_platform_macos/README.md
+  ai_agent 81-85
+desktop/src/workspace/document.rs
+  s_90bbe477b3f723::t_570ade9492a957 164,459-461,466,621-623,650-651,1418,1524,1573
+native/pdf-page-ops/src/structure.rs
+  s_90bbe477b3f723::t_570ade9492a957 836-873,947-955,957-962,965
+desktop/src/output/tests.rs
+  s_90bbe477b3f723::t_570ade9492a957 368-374
+desktop/updater/tests/selector/linux.rs
+  s_90bbe477b3f723::t_570ade9492a957 531-555
+native/pdf-page-ops/src/tests/page_tree_ops.rs
+  s_90bbe477b3f723::t_570ade9492a957 1910,2071,2973-3034,3081,4145,4147,4149
+desktop/src/application/instance/predecessor.rs
+  s_90bbe477b3f723::t_570ade9492a957 638
+app/platform/browser-api/decodeBrowserPdfAnnotationsOutput.ts
+  s_90bbe477b3f723::t_570ade9492a957 6,27-28,31-34,53-55,62,80-82,102
+native/pdf-page-ops/src/tests/annotation_recovery.rs
+  s_90bbe477b3f723::t_570ade9492a957 122-125,143,201-204,233-242
+desktop/src/assistant/panel/composer.rs
+  s_90bbe477b3f723::t_570ade9492a957 9,83-85,330,338,345,371,439-445
+native/pdf-page-ops/src/page_structure_edit.rs
+  s_90bbe477b3f723::t_570ade9492a957 65-80,86-89,91-93,97-106,372,689-693,799,915-968,993,1013-1018,1069-1070,1118-1134,1165
+scripts/wasm-artifacts.mjs
+  s_90bbe477b3f723::t_570ade9492a957 71,189
+desktop/src/viewport/comments.rs
+  s_90bbe477b3f723::t_570ade9492a957 266-270,275-285,291-307,545-588,752-756,1064-1090,1116-1118,1133,1135,1401,1405,1457,1461,2354,2387,2966-3066,3100-3530
+native/pdf-page-ops/tests/compat_suite/ws12a_compat.rs
+  s_90bbe477b3f723::t_570ade9492a957 1116,1121-1122,1138-1139,1148-1149,1152-1163,1166-1168,1171-1175,1223-1224
+desktop/src/output/extract.rs
+  s_90bbe477b3f723::t_570ade9492a957 14-29,53,67,86-91,103-110
+desktop/vendor/evb_pointer/src/lib.rs
+  ai_agent 4-5,9
+desktop/src/workspace/layout.rs
+  s_90bbe477b3f723::t_570ade9492a957 57-70,326
+desktop/src/main.rs
+  s_90bbe477b3f723::t_570ade9492a957 10-11,85-86
+desktop/src/updates/linux.rs
+  s_90bbe477b3f723::t_570ade9492a957 13,30-32,56,58-60,75,83-100,104-113,116-126,353-379,429-432,434-445
+desktop/Cargo.toml
+  s_90bbe477b3f723::t_570ade9492a957 56
+native/pdf-page-ops/tests/compat_suite/ws07bc_compat.rs
+  s_90bbe477b3f723::t_570ade9492a957 549-550,570-572,574-587
+native/pdf-page-ops/src/tests/support.rs
+  s_90bbe477b3f723::t_570ade9492a957 328
+packages/i18n-app/messages/it.ts
+  s_90bbe477b3f723::t_570ade9492a957 129,1159-1161,2284-2294,2327,2945
+packages/i18n-app/messages/nl.ts
+  s_90bbe477b3f723::t_570ade9492a957 1161-1163,2286-2295,2328,2684-2685,2949
+electron/features/documents/main/pdfAnnotationParse.ts
+  s_90bbe477b3f723::t_570ade9492a957 39-42,94,105-107,128-133
+native/pdf-page-ops/src/structure/pages.rs
+  s_90bbe477b3f723::t_570ade9492a957 359
+native/pdf-page-ops/src/annotation_streams.rs
+  s_90bbe477b3f723::t_570ade9492a957 72-82,136-145
+native/pdf-page-ops/src/tests/markup_shapes.rs
+  s_90bbe477b3f723::t_570ade9492a957 3507
+desktop/src/workspace/window.rs
+  s_90bbe477b3f723::t_570ade9492a957 56-57,1152-1155,1793,1805-1837,2917-2937,5605-5617,5672
+native/pdf-page-ops/src/print_layout.rs
+  s_90bbe477b3f723::t_570ade9492a957 1788-1791,1803
+desktop/src/pilot_edit/page_process_tests.rs
+  ai_agent 1033-1039,5375-5376,5398,5927-5933,5959-5965
+desktop/src/ui/markdown.rs
+  s_90bbe477b3f723::t_570ade9492a957 9,11-14,639,694-696,698-703,706,721,740,744,747-783,843,1269-1302,1306-1356,1358-1359,1361,1638-1690
+desktop/vendor/gpui_platform_macos/src/gpui_platform_macos.rs
+  ai_agent 10
+desktop/src/shell/catalog.rs
+  s_90bbe477b3f723::t_570ade9492a957 170,715
+native/pdf-page-ops/src/pdf_source.rs
+  s_90bbe477b3f723::t_570ade9492a957 17,23-24,30,33,49-54,129-172,218-280,282-423,432,442-444,457-459,461,463
+native/pdf-page-ops/tests/compat_suite/ws03_compat.rs
+  s_90bbe477b3f723::t_570ade9492a957 472,478,559,572-584
+desktop/src/search/tests.rs
+  s_90bbe477b3f723::t_570ade9492a957 31,59,124,135
+tests/unit/contracts/pdfAnnotationParse.test.ts
+  s_90bbe477b3f723::t_570ade9492a957 2-3,30-38,434-471
+desktop/src/jobs/tests.rs
+  s_90bbe477b3f723::t_570ade9492a957 10,68,304
+native/pdf-page-ops/src/ocr_layer_contents_tests.rs
+  s_90bbe477b3f723::t_570ade9492a957 325,329,334,350-367
+desktop/ARCHITECTURE.md
+  s_90bbe477b3f723::t_570ade9492a957 85
+desktop/src/selection/copy_process_tests.rs
+  s_90bbe477b3f723::t_570ade9492a957 4,175,177
+desktop/src/viewport/export/annotations.rs
+  s_90bbe477b3f723::t_570ade9492a957 105-110,113,190-206,224,301
+native/evb-engine/src/page.rs
+  s_90bbe477b3f723::t_570ade9492a957 59,77,79,145,173,177-182
+desktop/src/workspace/document_pages.rs
+  s_90bbe477b3f723::t_570ade9492a957 307,310-311,396,420
+desktop/src/workspace/session/tests.rs
+  s_90bbe477b3f723::t_570ade9492a957 184-191,277-284,318-415,2165,2168-2177,2179-2188,6084,6120-6318,6433
+native/pdf-page-ops/src/annotation_threads.rs
+  s_90bbe477b3f723::t_570ade9492a957 10,529,531
+native/pdf-page-ops/src/split_output.rs
+  s_90bbe477b3f723::t_570ade9492a957 383
+desktop/src/field.rs
+  s_90bbe477b3f723::t_570ade9492a957 572-573,578-579,3442-3448
+desktop/src/ocr/models_tests.rs
+  s_90bbe477b3f723::t_570ade9492a957 810,824,933
+desktop/updater/src/linux/system.rs
+  s_90bbe477b3f723::t_570ade9492a957 670-697,714,828,833-853,855-857
+tests/integration/browser/browserAnnotationSaveAcceptanceEntry.ts
+  s_90bbe477b3f723::t_570ade9492a957 113-114
+desktop/vendor/evb_pointer/src/frames.rs
+  ai_agent 1-245
+desktop/src/viewport/thumbnails.rs
+  s_90bbe477b3f723::t_570ade9492a957 2594-2632
+desktop/src/engine.rs
+  s_90bbe477b3f723::t_570ade9492a957 60,183-190
+desktop/src/viewport/pages.rs
+  s_90bbe477b3f723::t_570ade9492a957 535-537,943,946,957-959,1002,1201-1208,1382
+desktop/src/task_manager/mod.rs
+  s_90bbe477b3f723::t_570ade9492a957 638,648,650,655,759,762
+native/pdf-page-ops/src/split_pages.rs
+  s_90bbe477b3f723::t_570ade9492a957 273-316
+desktop/src/jobs/scratch.rs
+  s_90bbe477b3f723::t_570ade9492a957 419-423,433,442
+desktop/src/pilot_edit.rs
+  s_90bbe477b3f723::t_570ade9492a957 1102-1103,1106,1108-1117,1812-1819,2453-2456,2472-2483,2486,2531,3602,3615,3679-3680,3684
+desktop/src/workspace/session.rs
+  s_90bbe477b3f723::t_570ade9492a957 24,1081,1145-1155,1222,1224-1235,1239,1247,1795-1797,1802-1804
+native/pdf-page-ops/tests/core_suite/annotation_parse.rs
+  s_90bbe477b3f723::t_570ade9492a957 1510-1967
+desktop/src/shell/mod.rs
+  s_90bbe477b3f723::t_570ade9492a957 57
+native/pdf-page-ops/src/tests/crop.rs
+  s_90bbe477b3f723::t_570ade9492a957 2259
+desktop/src/store/installed/left_out.rs
+  s_90bbe477b3f723::t_570ade9492a957 42,66,68-70,98-106,758-793,799,802-803,807-906,915-916,919-922,927-947,994,1056,1060-1064,1124-1125,1173-1178,1180,1198-1199
+native/pdf-page-ops/src/tests/file_requests.rs
+  s_90bbe477b3f723::t_570ade9492a957 603-606,918-1279
+desktop/src/viewport.rs
+  s_90bbe477b3f723::t_570ade9492a957 45,278-282,615-616,2747,2749-2752,3209-3210,3288-3296,4376,4389,4400,4518,4520,4522,5355-5363
+app/modules/pdf-viewer/runtime/sessions/mapPdfAnnotationParseEntity.ts
+  s_90bbe477b3f723::t_570ade9492a957 19,23,66-67
+tests/unit/app/platform/loadWasmWithDeadline.test.ts
+  s_90bbe477b3f723::t_570ade9492a957 1,519
+desktop/scripts/scroll-report.mjs
+  s_90bbe477b3f723::t_570ade9492a957 1-325
+native/pdf-page-ops/src/incremental_document.rs
+  s_90bbe477b3f723::t_570ade9492a957 66-68,91
+desktop/src/history/document.rs
+  s_90bbe477b3f723::t_570ade9492a957 63,71-76,79,89,103,347-352,371,518,655-695
+native/pdf-page-ops/src/text_layer.rs
+  s_90bbe477b3f723::t_570ade9492a957 1848,1870,1877-1878
+desktop/src/viewport/controls/settings_page.rs
+  s_90bbe477b3f723::t_570ade9492a957 32-33,134-137,254-268,283-284,410,642-643,651,654,661-668,672,680-729,796,1104-1124,1129-1145,1150,1161-1174,1287,1316,1329-1330,1425-1427,1436,2445,3253-3300,3457
+desktop/src/test_exec.rs
+  s_90bbe477b3f723::t_570ade9492a957 1-79
+desktop/src/pilot_edit/kinds.rs
+  s_90bbe477b3f723::t_570ade9492a957 57,66,81-82,93,98,104-108,115-122,129-134,160,224,239-254,272-289,292-293,296,315,318-335,432
+native/pdf-page-ops/src/annotation_parse.rs
+  s_90bbe477b3f723::t_570ade9492a957 8-9,61,66-67,76,84,99,109-110,116-117,232,235-238,241-261,263-285,287-288,290-324,326-349,351-354,358-383,400,403-406,413,415-430,432-433,435-441,443-447,451,457-467,501-545,562,565,567,570-571,573-574,581,583-605,611,617-637,649-650,659-664,666,672,710-711,714,716-722,725,727-728,743-746,748-772,793,797,814-815,868,870,872-908,913-914,920-932,934-936,947-954,956-988,1004-1008,1035-1039,1042-1048,1111,1141-1144,1343,1366,2209,2232-2235,4130-4139,4146-4149,4154-4155,4157-4258,4303-4400
+desktop/vendor/evb_pointer/src/tests.rs
+  ai_agent 76-152
+desktop/vendor/gpui_platform_macos/src/window.rs
+  ai_agent 10,30,676-677,1074,1167,1182,1184-1186,1211,2286,3337-3339,3371-3378,3489,3491,3520-3524,3528,3532-3534,3536,3892,3896-3898,3914,3917,3921-3925
+packages/i18n-app/messages/fr.ts
+  s_90bbe477b3f723::t_570ade9492a957 1165-1167,2292-2302,2335,2962-2963
+native/pdf-page-ops/src/file_request.rs
+  s_90bbe477b3f723::t_570ade9492a957 663,670-693,792-802,1532-1575
+desktop/src/viewport/controls/a11y_tests.rs
+  s_90bbe477b3f723::t_570ade9492a957 132
+desktop/src/viewport/controls.rs
+  s_90bbe477b3f723::t_570ade9492a957 40,48,176-177,392,1216,2219,2840,2941-2950,3032,3114-3116
+desktop/src/viewport/controls/extract.rs
+  s_90bbe477b3f723::t_570ade9492a957 1-456,460-481,489-523
+  s_90bbe477b3f723::t_2d367b5450c7bb 457-459,482-488
+packages/contracts/pdfAnnotationParseSchemas.ts
+  s_90bbe477b3f723::t_570ade9492a957 215-228,230-232,247-270,383-390,404-415,443-444,461,484,490,493-496
+desktop/updater/tests/windows_handoff.rs
+  s_90bbe477b3f723::t_570ade9492a957 1603-1613
+desktop/src/updates/tests.rs
+  s_90bbe477b3f723::t_570ade9492a957 2115,2117,2120,2125-2159
+desktop/src/viewport/bookmarks.rs
+  s_90bbe477b3f723::t_570ade9492a957 48-49,411-419,440,491,1689-1691,1714-1716,2650,2655-2730,3283-3287,4088,4102-4106,4150,5481-5746
+desktop/src/ui/sash.rs
+  s_90bbe477b3f723::t_570ade9492a957 17,39-41,204,660-772
+packages/i18n-app/messages/pt.ts
+  s_90bbe477b3f723::t_570ade9492a957 129,1161-1163,2282-2292,2325,2941
+packages/contracts/nativeWasmThreadHost.ts
+  s_90bbe477b3f723::t_570ade9492a957 18-21,23
+desktop/src/output.rs
+  s_90bbe477b3f723::t_570ade9492a957 7
+desktop/src/viewport/controls/view.rs
+  s_90bbe477b3f723::t_570ade9492a957 268,3088-3090,3135-3136,3433,3435,3437-3446,3514-3515,3621-3623,3962,4186-4250,7280-7284
+desktop/src/viewport/export/annotations_tests.rs
+  s_90bbe477b3f723::t_570ade9492a957 60-68,70
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "ea9f9b88756af195c46f0af968d997e346c9d405",
+  "prompts": {},
+  "sessions": {
+    "s_90bbe477b3f723": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bc573630-bd02-4374-ab23-f2c1275d5af4",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
