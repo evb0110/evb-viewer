@@ -1085,15 +1085,20 @@ impl Viewer {
             && let Some(shared) = self.shared().cloned()
             && shared.update(cx, |doc, cx| doc.prepare_scan_close(cx))
         {
-            // Re-enter the same close without confirming anything. New edits, linked
-            // views and a failed write all need the usual decision at that point.
+            // A tab's answers live only for this attempt. The other scopes retain
+            // theirs in the session. Never confirm changes seen during the wait.
+            let mut prior = (scope == Scope::Tab).then(|| Box::new(answers.clone()));
             let watch = cx.observe(&shared, move |viewer, shared, cx| {
                 if !shared.update(cx, |doc, cx| doc.prepare_scan_close(cx)) {
                     viewer.controls.scan_close = None;
-                    cx.emit(super::TabEvent::Discarded {
-                        scope,
-                        changes: Box::default(),
-                    });
+                    if let Some(answers) = prior.take() {
+                        cx.emit(super::TabEvent::ResumeTabClose(answers));
+                    } else {
+                        cx.emit(super::TabEvent::Discarded {
+                            scope,
+                            changes: Box::default(),
+                        });
+                    }
                 }
             });
             self.controls.scan_close = Some((scope, watch));

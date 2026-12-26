@@ -7002,6 +7002,149 @@ fn closing_scan_waits_for_a_failed_write_and_cancel_keeps_the_edit(cx: &mut gpui
     close_with_pending_choices(true, cx);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DuringScanWrite {
+    Unchanged,
+    NewRun,
+    Edit,
+    FileChanged,
+}
+
+/// Save re-keys the document's choices. Hold that write until the first
+/// close answer has returned to the workspace, with the conversion still active.
+fn save_and_close_during_cleanup(change: DuringScanWrite, cx: &mut gpui::TestAppContext) {
+    use crate::scan::{
+        preferences::NotStored,
+        review::{LoadState, RunEnd},
+    };
+    let root = crate::store::testing::scratch(match change {
+        DuringScanWrite::Unchanged => "close-original-cleanup",
+        DuringScanWrite::NewRun => "close-replacement-cleanup",
+        DuringScanWrite::Edit => "close-edited-cleanup",
+        DuringScanWrite::FileChanged => "close-changed-cleanup",
+    });
+    let (shared, _gate) = cx.update(|cx| {
+        let options = test_session(cx);
+        let (shared, seed) = seed_dirty_for_restart(&root, "scan.pdf", true, cx);
+        window::open(options, vec![Seed::blank(), seed], None, cx);
+        (shared, cx.global::<Session>().readers.push_open_gate())
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (release, held) = futures::channel::oneshot::channel();
+    let (holding, serial, stop) = view.update(|_, cx| {
+        use_profile(Some(root.clone()), cx);
+        let holding = scan_write_started(root.join("scan.pdf"), held, cx);
+        shared.update(cx, |doc, _| {
+            doc.scan.load_state = LoadState::Loaded;
+            doc.scan.options.edit_page(1, |page| page.rotate_to(90));
+            let run = doc.scan.begin_run(vec![1], doc.scan.options.clone());
+            (holding, run.serial, run.stop.clone())
+        })
+    });
+    let viewer = handle
+        .update(&mut view, |w, window, cx| {
+            let (_, tabs) = w.agent_tabs();
+            let (tab, viewer) = (tabs[1].0.clone(), tabs[1].3.clone());
+            w.close_tab(&tab, window, cx);
+            viewer
+        })
+        .unwrap();
+    view.run_until_parked();
+    let tabs = |view: &mut gpui::VisualTestContext| {
+        handle
+            .update(view, |w, _, _| w.agent_tabs().1.len())
+            .unwrap()
+    };
+    assert_eq!(
+        view.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+    view.simulate_keystrokes("down enter");
+    view.run_until_parked();
+    assert!(!view.read(|cx| shared.read(cx).dirty()));
+    assert_eq!(view.read(|cx| viewer.read(cx).dialog_kind()), None);
+    assert_eq!(tabs(&mut view), 2);
+    assert!(!stop.stopped());
+
+    let active = view.update(|_, cx| {
+        let active = match change {
+            DuringScanWrite::NewRun => shared.update(cx, |doc, cx| {
+                assert!(doc.scan.end_run(serial, RunEnd::Stopped));
+                let run = doc.scan.begin_run(vec![1], doc.scan.options.clone());
+                cx.notify();
+                run.stop.clone()
+            }),
+            DuringScanWrite::Edit => {
+                let page = crate::layout::PageBox {
+                    view_box: [0., 0., 612., 792.],
+                    rotation: 0,
+                    user_unit: 1.,
+                };
+                shared.update(cx, |doc, cx| {
+                    let mut note =
+                        crate::pilot_edit::NoteDraft::sticky(0, page, [90., 220.], "#38bdf8")
+                            .unwrap();
+                    note.text = "New edit during wait".into();
+                    doc.edits.as_mut().unwrap().accept_sticky(note).unwrap();
+                    cx.notify();
+                });
+                stop
+            }
+            DuringScanWrite::FileChanged => {
+                std::fs::write(root.join("scan.pdf"), b"%PDF-1.4\nreplacement\n").unwrap();
+                stop
+            }
+            DuringScanWrite::Unchanged => stop,
+        };
+        scan_write_ended(holding, cx);
+        release.send(()).unwrap();
+        active
+    });
+    view.run_until_parked();
+    assert_eq!(
+        view.read(|cx| shared.read(cx).scan.not_stored),
+        (change == DuringScanWrite::FileChanged).then_some(NotStored::FileChanged)
+    );
+    if change == DuringScanWrite::Unchanged {
+        assert_eq!(
+            tabs(&mut view),
+            1,
+            "Save already confirmed stopping this cleanup"
+        );
+        assert!(active.stopped());
+    } else {
+        assert_eq!(tabs(&mut view), 2);
+        assert_eq!(
+            view.read(|cx| viewer.read(cx).dialog_kind()),
+            Some("confirm-close")
+        );
+        assert!(!active.stopped());
+    }
+    delete_profile(&root, &mut view);
+}
+
+#[gpui::test]
+fn tab_save_confirms_stopping_the_same_cleanup_only_once(cx: &mut gpui::TestAppContext) {
+    save_and_close_during_cleanup(DuringScanWrite::Unchanged, cx);
+}
+
+#[gpui::test]
+fn tab_save_asks_again_for_a_replacement_cleanup(cx: &mut gpui::TestAppContext) {
+    save_and_close_during_cleanup(DuringScanWrite::NewRun, cx);
+}
+
+#[gpui::test]
+fn tab_save_asks_again_for_a_new_edit_during_the_settings_write(cx: &mut gpui::TestAppContext) {
+    save_and_close_during_cleanup(DuringScanWrite::Edit, cx);
+}
+
+#[gpui::test]
+fn tab_save_asks_again_when_the_settings_write_fails(cx: &mut gpui::TestAppContext) {
+    save_and_close_during_cleanup(DuringScanWrite::FileChanged, cx);
+}
+
 /// An empty untouched note popup on a clean document is no change to save, so
 /// the tab closes without a question.
 #[gpui::test]

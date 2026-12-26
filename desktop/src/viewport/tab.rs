@@ -21,7 +21,7 @@ use crate::{
     ui::{self, tokens},
     workspace::{
         checkpoint::TabState,
-        close::{Changes, Scope},
+        close::{Changes, Confirmations, Scope},
         document::{self, SharedDocument},
         navigation::{self, Distance, History, Step},
         recent::ReadingView,
@@ -330,6 +330,8 @@ pub enum TabEvent {
         scope: Scope,
         changes: Box<Changes>,
     },
+    /// Recheck a single tab after its pending settings write, with only its previous answers.
+    ResumeTabClose(Box<Confirmations>),
     Cancelled(Scope),
     /// The view's document opened, or failed to.
     Ready {

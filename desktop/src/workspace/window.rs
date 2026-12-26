@@ -2691,9 +2691,7 @@ impl WorkspaceWindow {
                 Scope::Tab => {
                     let mut answers = Confirmations::default();
                     answers.record(changes);
-                    if self.try_close_tab(tab, &answers, window, cx) != Decision::Prompted {
-                        self.close_answered(tab, window, cx);
-                    }
+                    self.resume_tab_close(tab, &answers, window, cx);
                 }
                 Scope::Window => {
                     session::close_answers(window, cx).record(changes);
@@ -2704,6 +2702,7 @@ impl WorkspaceWindow {
                 Scope::Quit => session::confirm_quit(changes, cx),
                 Scope::UpdateRestart => session::confirm_update_restart(changes, cx),
             },
+            TabEvent::ResumeTabClose(answers) => self.resume_tab_close(tab, answers, window, cx),
             TabEvent::Cancelled(scope) => match scope {
                 Scope::Quit => session::cancel_quit(cx),
                 Scope::UpdateRestart => session::cancel_update_restart(cx),
@@ -3576,6 +3575,18 @@ impl WorkspaceWindow {
             .is_some_and(|viewer| viewer.read(cx).can_reuse_for_open())
         {
             self.close_tab(tab, window, cx);
+        }
+    }
+
+    fn resume_tab_close(
+        &mut self,
+        tab: &str,
+        answers: &Confirmations,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.try_close_tab(tab, answers, window, cx) != Decision::Prompted {
+            self.close_answered(tab, window, cx);
         }
     }
 
