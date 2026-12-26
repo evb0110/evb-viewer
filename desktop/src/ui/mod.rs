@@ -25,6 +25,7 @@ pub mod search_field;
 pub mod segmented;
 pub mod select;
 pub mod slider;
+pub mod state;
 pub(crate) mod swatch;
 pub mod switch;
 pub mod toast;
@@ -79,6 +80,7 @@ pub use segmented::{SegmentOption, SegmentedControl, SegmentedVariant};
 pub use select::{Select, SelectChanged, SelectElement, SelectIcon, SelectOption, select};
 pub use slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider};
 #[allow(unused_imports)]
+pub use state::{ControlStates, Held, StateColors};
 pub use switch::{Switch, SwitchSize};
 pub use toast::{
     ToastAction, ToastCarryover, ToastHost, ToastItem, ToastLabels, ToastLifetime, ToastTone,
@@ -355,10 +357,10 @@ fn sync(cx: &mut App) {
         theme.primary_foreground = hsla(palette.primary_fg);
         theme.muted = hsla(palette.bg_muted);
         theme.muted_foreground = colors.muted;
-        theme.accent = colors.hover;
+        theme.accent = colors.raised.hover;
         theme.accent_foreground = colors.text;
         theme.secondary = hsla(palette.bg_muted);
-        theme.secondary_hover = colors.hover;
+        theme.secondary_hover = colors.raised.hover;
         theme.secondary_foreground = colors.text;
         theme.popover = colors.overlay;
         theme.popover_foreground = colors.text;
@@ -368,14 +370,14 @@ fn sync(cx: &mut App) {
             theme.danger_foreground = hsla(palette.text_inverted);
             theme.button_danger_foreground = hsla(palette.text_inverted);
         }
-        theme.warning = hsla(palette.warning);
+        theme.warning = hsla(palette.warning_ink);
         theme.info = colors.info;
         theme.success = colors.success;
-        theme.selection = colors.accent_soft;
+        theme.selection = colors.raised.on;
         theme.switch = hsla(palette.bg_accented);
         theme.switch_thumb = colors.chrome;
-        theme.list_hover = colors.hover;
-        theme.list_active = colors.selected;
+        theme.list_hover = colors.raised.hover;
+        theme.list_active = colors.raised.on;
         theme.title_bar = colors.tab_bar;
         theme.tab_bar = colors.tab_bar;
         theme.sidebar = hsla(palette.sidebar_bg);

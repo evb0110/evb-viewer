@@ -4,6 +4,7 @@
 //! only the ones in view are built.
 use super::{Viewer, find::Found};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     search::{self, Hit},
     shell::{
@@ -91,13 +92,6 @@ pub(super) fn preview(excerpt: &search::Excerpt) -> (String, Range<usize>) {
         text.push('…');
     }
     (text.replace(['\n', '\r', '\t'], " "), matched)
-}
-
-/// `--app-document-search-result-focus-ring`.
-fn focus_ring(cx: &gpui::App) -> Hsla {
-    let dark = cx.global::<Settings>().active.dark;
-    let palette = crate::ui::contrast::palette(dark);
-    rgba(palette.document_search_result_focus_ring).into()
 }
 
 fn preview_element(
@@ -351,7 +345,7 @@ fn recognize_text_button(
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.text)
         .child(div().min_w_0().child(label))
-        .hover(move |style| style.bg(theme.hover))
+        .control_states(theme.bar, false)
         .keyboard_control(theme)
         .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
             viewer.run_action(Action::Reader(Command::Ocr), Origin::Toolbar, window, cx);
@@ -766,10 +760,10 @@ impl Viewer {
             .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
             .border_2()
             .border_color(gpui::transparent_black())
-            .when(cursor && ring, |row| row.border_color(focus_ring(cx)))
+            .when(cursor && ring, |row| row.border_color(theme.primary))
             .rounded(px(tokens::CONTROL_RADIUS))
             .bg(muted)
-            .hover(move |row| row.bg(theme.hover))
+            .control_states(theme.bar, false)
             .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.text)
@@ -866,19 +860,8 @@ impl Viewer {
             .rounded(px(tokens::CONTROL_RADIUS))
             .border_1()
             .border_color(gpui::transparent_black())
-            .when(current, |row| {
-                row.bg(theme.selected).child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left_0()
-                        .w(px(3. * scale))
-                        .bg(theme.primary),
-                )
-            })
-            .when(!current, |row| row.hover(move |row| row.bg(theme.hover)))
-            .when(cursor && ring, |row| row.border_color(focus_ring(cx)))
+            .control_states(theme.bar, current)
+            .when(cursor && ring, |row| row.border_color(theme.primary))
             .map(crate::ui::navigation_cursor)
             .child(
                 div()
@@ -968,7 +951,7 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
-    use super::{Hit, Row, incomplete_text, preview, rows};
+    use super::{Hit, Row, Theme, incomplete_text, preview, rows};
     use crate::{search::Excerpt, shell::settings::Settings, viewport::Viewer};
     use gpui::{Entity, VisualTestContext, px};
     use std::collections::BTreeSet;
@@ -1134,6 +1117,19 @@ mod tests {
         assert_eq!(state(cx).1, Some(2));
         keys(cx, "down");
         assert_eq!((state(cx).0, state(cx).1), (Some(2), None));
+        let hit = cx.debug_bounds("search-hit-2").unwrap();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let theme = Theme::new(cx.global::<Settings>().active.dark);
+            assert!(
+                window.painted_quads().iter().any(|q| {
+                    q.bounds == hit.scale(window.scale_factor())
+                        && q.border_widths != gpui::Edges::default()
+                        && q.border_color == theme.primary
+                }),
+                "the keyboard cursor needs an opaque ring over the selected hit"
+            );
+        });
         keys(cx, "up up enter");
         assert_eq!(state(cx).2, BTreeSet::new());
         assert!(cx.debug_bounds("search-hit-0").is_some());

@@ -7,6 +7,7 @@
 //! the selected page and the reading position; only the page area's width changes, and the layout
 //! holds its anchor through that as through any resize.
 use super::{Document, Error, Opened, PilotEdit, Status, Viewer, Zoom};
+use crate::ui::ControlStates as _;
 use crate::{
     bounded_json::shown,
     field::{self, Field},
@@ -2192,7 +2193,7 @@ impl Viewer {
                         .px_1p5()
                         .py_1()
                         .rounded_md()
-                        .hover(move |s| s.bg(theme.hover))
+                        .control_states(theme.bar, false)
                         .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                             viewer.toggle_sidebar_numbering(cx);
                         }))
