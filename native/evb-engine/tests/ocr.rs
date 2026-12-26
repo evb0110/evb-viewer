@@ -1295,6 +1295,10 @@ fn ocr_report_lists_low_confidence_pages_and_skipped_count() {
         )],
         1,
     );
+    let clean_p1 = OcrCheckpoint {
+        page_number: 1,
+        ..high_cp
+    };
     let blank_cp = OcrCheckpoint {
         version: 1,
         page_number: 2,
@@ -1309,7 +1313,7 @@ fn ocr_report_lists_low_confidence_pages_and_skipped_count() {
             page_number: Some(2),
         }],
     };
-    mixed_host.set_scratch("page-1.json", serde_json::to_vec(&high_cp).unwrap());
+    mixed_host.set_scratch("page-1.json", serde_json::to_vec(&clean_p1).unwrap());
     mixed_host.set_scratch("page-2.json", serde_json::to_vec(&blank_cp).unwrap());
     let mixed_report = run(
         &mixed_host,
