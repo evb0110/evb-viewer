@@ -1056,12 +1056,12 @@ impl Viewer {
                 op,
                 pages,
                 generation,
-                stop.clone(),
-                move |completed, tot| {
+                false,
+                (stop.clone(), move |completed, tot| {
                     if let Ok(mut guard) = progress_writer.lock() {
                         *guard = (completed, tot.max(1));
                     }
-                },
+                }),
                 cx,
             )
         });

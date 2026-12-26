@@ -61,11 +61,10 @@ impl SharedDocument {
             if let Some(index) = taken_back {
                 self.unsaved_pages.remove(index);
             } else {
-                let removed = (0..map.previous_count()).filter(|page| map.map(*page).is_none());
                 self.unsaved_pages.push(Unsaved {
                     checkpoint,
                     generation: self.generation,
-                    removed: removed.count() as u32,
+                    removed: map.removed_count(),
                     by_agent: false,
                 });
             }
@@ -76,12 +75,41 @@ impl SharedDocument {
         }
     }
 
-    /// The Assistant made the change that followed `generation`, if one did.
-    pub fn changed_by_agent(&mut self, generation: u64, cx: &mut Context<Self>) {
+    fn mark_agent_change(&mut self, generation: u64) -> bool {
         if let Some(last) = self.unsaved_pages.last_mut()
             && last.generation > generation
         {
             last.by_agent = true;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn agent_removed_count(&self) -> u32 {
+        self.unsaved_pages
+            .iter()
+            .filter(|change| change.by_agent)
+            .map(|change| change.removed)
+            .sum()
+    }
+
+    fn agent_removed_after_step(&self, ticket: &StepTicket, by_agent: bool) -> Option<u32> {
+        let (checkpoint, removed) = ticket.page_removals()?;
+        let current = self.agent_removed_count();
+        if let Some(taken_back) = self
+            .unsaved_pages
+            .iter()
+            .find(|change| change.checkpoint == Some(checkpoint))
+        {
+            return (taken_back.by_agent && taken_back.removed > 0)
+                .then(|| current.saturating_sub(taken_back.removed));
+        }
+        (by_agent && removed > 0).then(|| current.saturating_add(removed))
+    }
+
+    /// The Assistant made the change that followed `generation`, if one did.
+    pub fn changed_by_agent(&mut self, generation: u64, cx: &mut Context<Self>) {
+        if self.mark_agent_change(generation) {
             // The drafts record holds it for the next start. The change's own write may run already.
             self.persist_drafts(cx);
         }
@@ -101,11 +129,9 @@ impl SharedDocument {
             .collect()
     }
 
-    /// The Assistant asked for the step that runs now. Where it lands, its change is the Assistant's
-    /// and `commit` holds it.
-    pub fn step_by_agent(&mut self, commit: Commit) {
-        debug_assert!(self.paging, "no step runs");
-        self.agent_step = Some(commit);
+    /// The receipt of the Assistant's running file step, created before the worker starts.
+    pub fn agent_step(&self) -> Option<Commit> {
+        self.agent_step.clone()
     }
 
     /// The Assistant's changes that took pages out since the last Save: the generation each made, and
@@ -211,10 +237,11 @@ impl SharedDocument {
         op: PageOp,
         pages: Arc<[PageBox]>,
         generation: u64,
+        by_agent: bool,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<Paged, Error>>, Error> {
         let never = Arc::new(AtomicBool::new(false));
-        self.run_pages_cancellable(op, pages, generation, never, |_, _| {}, cx)
+        self.run_pages_cancellable(op, pages, generation, by_agent, (never, |_, _| {}), cx)
     }
 
     /// Starts `op` with live progress notifications and cooperative cancellation.
@@ -223,8 +250,8 @@ impl SharedDocument {
         op: PageOp,
         pages: Arc<[PageBox]>,
         generation: u64,
-        cancelled: Arc<AtomicBool>,
-        on_progress: impl FnMut(u32, u32) + Send + 'static,
+        by_agent: bool,
+        (cancelled, on_progress): (Arc<AtomicBool>, impl FnMut(u32, u32) + Send + 'static),
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<Paged, Error>>, Error> {
         self.current(generation)?;
@@ -247,8 +274,12 @@ impl SharedDocument {
         }
         let name = op.name();
         let revision = self.revision.clone();
+        let prior_agent_removals = by_agent.then(|| self.agent_removed_count());
         let edits = self.edits.as_mut().expect("checked above");
-        let ticket = edits.begin_pages(op, &revision, pages)?;
+        let mut ticket = edits.begin_pages(op, &revision, pages)?;
+        if let Some(prior) = prior_agent_removals {
+            ticket = ticket.by_agent(prior);
+        }
         edits.set_paging(true);
         self.paging = true;
         session::log(
@@ -261,14 +292,17 @@ impl SharedDocument {
             .spawn(async move { ticket.run_cancellable(&cancelled, on_progress) });
         Ok(cx.spawn(async move |this, cx| {
             let done = task.await;
-            this.update(cx, |document, cx| document.finish_pages(name, done, cx))
-                .unwrap_or_else(|_| Err(Error::new("closed", "The document closed")))
+            this.update(cx, |document, cx| {
+                document.finish_pages(name, by_agent, done, cx)
+            })
+            .unwrap_or_else(|_| Err(Error::new("closed", "The document closed")))
         }))
     }
 
     fn finish_pages(
         &mut self,
         name: &'static str,
+        by_agent: bool,
         done: PagesDone,
         cx: &mut Context<Self>,
     ) -> Result<Paged, Error> {
@@ -283,10 +317,14 @@ impl SharedDocument {
             Ok(Paged::Done { .. } | Paged::Equalized { changed: true, .. })
         )
         .then(|| (edits.moved(), edits.moved_checkpoint()));
+        let before = self.generation;
         self.adopt_projection(projection);
         if let Some((moved, checkpoint)) = movement {
             self.advance_generation(moved.as_deref());
             self.moved(moved, checkpoint);
+        }
+        if by_agent {
+            self.mark_agent_change(before);
         }
         session::log(
             json!({"event": "page-operation", "operation": name,
@@ -307,10 +345,12 @@ impl SharedDocument {
     /// answers once the history holds the other side, or why nothing changed.
     pub fn run_step(
         &mut self,
-        ticket: StepTicket,
+        mut ticket: StepTicket,
+        agent: Option<Commit>,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<(), Error>>, Error> {
         let held = self.saving || self.paging || self.correcting || self.ocr.applying();
+        let removed = self.agent_removed_after_step(&ticket, agent.is_some());
         let Some(edits) = self
             .edits
             .as_mut()
@@ -318,6 +358,10 @@ impl SharedDocument {
         else {
             return Err(StepTicket::busy());
         };
+        if let Some(removed) = removed {
+            ticket = ticket.with_removed_by_assistant(removed);
+        }
+        self.agent_step = agent;
         edits.set_paging(true);
         self.paging = true;
         cx.notify();
@@ -348,7 +392,7 @@ impl SharedDocument {
                 self.moved(moved, checkpoint);
             }
             if let Some(commit) = agent {
-                self.changed_by_agent(generation, cx);
+                self.mark_agent_change(generation);
                 let _ = commit.set(Committed { before, after });
             }
         }
@@ -548,7 +592,7 @@ mod draft_receipts {
         cx.update(|cx| {
             shared.update(cx, |doc, cx| {
                 assert!(matches!(
-                    doc.finish_pages("delete", done, cx).unwrap(),
+                    doc.finish_pages("delete", false, done, cx).unwrap(),
                     Paged::Done { .. }
                 ));
             })
@@ -869,7 +913,7 @@ mod draft_receipts {
                                 assert!(changed);
                                 doc.set_edits("left", edits, cx);
                             }
-                            Step::File(ticket) => doc.run_step(*ticket, cx).unwrap().detach(),
+                            Step::File(ticket) => doc.run_step(*ticket, None, cx).unwrap().detach(),
                         }
                     })
                 });
@@ -910,7 +954,7 @@ mod draft_receipts {
                     else {
                         panic!("a file step needs a worker");
                     };
-                    doc.run_step(*ticket, cx)
+                    doc.run_step(*ticket, None, cx)
                 })
             })
         };
@@ -957,6 +1001,38 @@ mod draft_receipts {
             .unwrap();
         edits.apply_pages_for_test(PageMap::delete(2, &[1]).unwrap(), Vec::new());
         doc.set_edits("left", edits, cx);
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn assistant_delete_records_the_removal_without_a_later_draft_write(cx: &mut TestAppContext) {
+        use crate::store::directory::DocumentDirectory;
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        let task = cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                // Only the page worker can write. Reopen its result before any draft persistence.
+                doc.persist = false;
+                doc.run_pages(
+                    PageOp::Delete { pages: vec![1] },
+                    Arc::from([PAGE; 2]),
+                    doc.generation,
+                    true,
+                    cx,
+                )
+                .unwrap()
+            })
+        });
+        cx.run_until_parked();
+        assert!(matches!(
+            futures::executor::block_on(task).unwrap(),
+            Paged::Done { .. }
+        ));
+        let id = cx.read(|cx| shared.read(cx).directory.clone().unwrap());
+        let store = Store::open(&root.path().join("store")).unwrap();
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        assert_eq!(directory.snapshot().removed_by_assistant(), 1);
     }
 
     /// The change itself starts a write of the drafts, and the Assistant's mark comes while it runs. The
@@ -1007,11 +1083,7 @@ mod draft_receipts {
                         let Step::File(ticket) = edits.begin_step(direction, false).unwrap() else {
                             panic!("a file step needs a worker");
                         };
-                        let task = doc.run_step(*ticket, cx).unwrap();
-                        if let Some(commit) = commit {
-                            doc.step_by_agent(commit);
-                        }
-                        task
+                        doc.run_step(*ticket, commit, cx).unwrap()
                     })
                 });
                 cx.run_until_parked();

@@ -899,7 +899,7 @@ impl SharedDocument {
             generation: edits.generation(),
             notes: self.notes.clone(),
             pictures: self.placed_pictures().cloned().collect(),
-            removed_by_agent: self.agent_removals().iter().map(|(_, pages)| pages).sum(),
+            removed_by_agent: self.agent_removed_count(),
         }
     }
 

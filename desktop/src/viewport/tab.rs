@@ -3233,6 +3233,108 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn assistant_redo_commits_removal_mark_with_the_revision_before_drafts(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{
+            history::pages::PageMap,
+            pilot_edit::NoteDrafts,
+            store::{Store, directory::DocumentDirectory},
+        };
+        let dir = crate::store::testing::scratch("agent-redo-atomic-mark");
+        let input = dir.join("generated.pdf");
+        fs::write(&input, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        let name = dir.join("Combined.pdf");
+        let revision = crate::engine::file_revision(&input).unwrap();
+        let store = Store::open(&dir.join("store")).unwrap();
+        let mut edits = PilotEdit::generated_in(&store, name.clone(), &input).unwrap();
+        edits.import(vec![], &revision).unwrap();
+        let id = edits.directory_id().unwrap();
+        let r1 = edits.working().unwrap().path.clone();
+        let grant = Grant::acquire(r1.clone()).unwrap();
+        // No store in session: persist_drafts is disabled, modeling a crash right
+        // after the store commits the revision and before any async draft write runs.
+        install(cx, Some(dir.clone()), None);
+        let shared = cx.update(|cx| {
+            cx.new(|cx| SharedDocument::new(name.clone(), revision.clone(), Some(edits), cx))
+        });
+        let (view, cx) =
+            cx.add_window_view(|window, cx| test_tab("agent", shared.clone(), &grant, window, cx));
+        let _r1 = cx.update(|_, cx| {
+            cx.global::<session::Session>()
+                .readers
+                .inert_pdf_pages(r1.clone(), vec![PAGE; 2])
+        });
+        let candidate = dir.join("candidate.pdf");
+        fs::write(&candidate, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let r2 = cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                let mut edits = doc.edits.clone().unwrap();
+                let basis = edits.ocr_basis().unwrap();
+                edits
+                    .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
+                    .unwrap();
+                edits.apply_pages_for_test(PageMap::delete(2, &[1]).unwrap(), Vec::new());
+                let r2 = edits.working().unwrap().path.clone();
+                doc.set_edits("agent", edits, cx);
+                r2
+            })
+        });
+        let _r2 = cx.update(|_, cx| {
+            cx.global::<session::Session>()
+                .readers
+                .inert_pdf_pages(r2, vec![PAGE; 1])
+        });
+        cx.run_until_parked();
+        // User Undo brings page 2 back.
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.history(false, cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            DocumentDirectory::open(&store, &id)
+                .unwrap()
+                .snapshot()
+                .removed_by_assistant(),
+            0
+        );
+        // Assistant Redo deletes page 2 again. Even without any async draft write,
+        // the manifest commit itself must record the assistant's removal.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let _ = viewer
+                    .agent_action("history.redo", &serde_json::Map::new(), false, window, cx)
+                    .unwrap();
+            })
+        });
+        cx.run_until_parked();
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        assert_eq!(
+            directory.snapshot().removed_by_assistant(),
+            1,
+            "manifest must record the assistant removal in the same commit as the revision"
+        );
+        let (recovered_edits, notes) =
+            PilotEdit::recover(name.clone(), &store, directory, "agent", |_| None)
+                .ok()
+                .unwrap();
+        let recovered = cx.update(|_, cx| document::recovered(name, recovered_edits, notes, cx));
+        cx.read(|cx| {
+            assert_eq!(recovered.read(cx).agent_removals(), [(0, 1)]);
+        });
+        // Undoing the assistant's deletion clears the mark in the same manifest commit.
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.history(false, cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            DocumentDirectory::open(&store, &id)
+                .unwrap()
+                .snapshot()
+                .removed_by_assistant(),
+            0,
+            "undoing the assistant removal must clear the manifest mark atomically"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
     fn waking_tab_with_stale_recovered_note_cannot_split_ownership_or_lose_text(
         cx: &mut TestAppContext,
     ) {

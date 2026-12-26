@@ -344,7 +344,7 @@ fn undo_returns_to_the_destination_and_redo_to_the_edit() {
     let second = append(&mut doc, EDIT_B);
     doc.retain(&[1, first.id]).unwrap();
     assert_eq!(
-        doc.restore(Some(second.id), first.id, DraftsAfter::Clear)
+        doc.restore(Some(second.id), first.id, DraftsAfter::Clear, None)
             .unwrap(),
         RestoreResult::Committed(Some(first.clone()))
     );
@@ -361,7 +361,8 @@ fn undo_returns_to_the_destination_and_redo_to_the_edit() {
         })
         .expect("revision 1 has a file of its own");
     assert_eq!(
-        doc.restore(Some(first.id), 1, DraftsAfter::Clear).unwrap(),
+        doc.restore(Some(first.id), 1, DraftsAfter::Clear, None)
+            .unwrap(),
         RestoreResult::Committed(Some(original))
     );
     assert_eq!(current_bytes(&doc), ORIGINAL);
@@ -3188,7 +3189,7 @@ fn an_undo_does_not_approve_a_changed_file() {
     assert!(matches!(committed, MutationResult::Committed(_)));
     put_back(&first, &vec![b' '; ORIGINAL.len()]);
     assert!(doc.holds_unsaved_work(), "only the current file counts");
-    let restored = doc.restore(Some(2), 1, DraftsAfter::Keep).unwrap();
+    let restored = doc.restore(Some(2), 1, DraftsAfter::Keep, None).unwrap();
     assert!(matches!(restored, RestoreResult::Committed(_)));
     assert!(!doc.holds_unsaved_work());
 }

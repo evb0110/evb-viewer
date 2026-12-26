@@ -716,13 +716,14 @@ impl Viewer {
     }
 
     pub(super) fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        self.history_stopping_ocr(redo, None, cx);
+        self.history_for(redo, false, None, cx);
     }
 
-    /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`.
-    pub(super) fn history_stopping_ocr(
+    /// A file step must know who asked before its worker commits the revision.
+    pub(super) fn history_for(
         &mut self,
         redo: bool,
+        by_agent: bool,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
@@ -754,7 +755,7 @@ impl Viewer {
             Ok(Step::File(ticket)) if self.ocr_reading(cx) && self.ocr_now(cx) != stops => {
                 self.ask_after_ocr(AfterOcr::Step { redo, ticket }, cx);
             }
-            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, stops, cx),
+            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, by_agent, stops, cx),
             Err(error) if picture_open && !note_open && error.code == "note" => {
                 self.editor.feedback_key("errors.annotation.finishPicture");
             }
@@ -769,13 +770,20 @@ impl Viewer {
         &mut self,
         ticket: StepTicket,
         redo: bool,
+        by_agent: bool,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
         let Some(shared) = self.shared().cloned() else {
             return self.step_failed(&StepTicket::busy());
         };
-        let task = match shared.update(cx, |shared, cx| shared.run_step(ticket, cx)) {
+        let task = match shared.update(cx, |shared, cx| {
+            shared.run_step(
+                ticket,
+                by_agent.then(crate::pilot_edit::Commit::default),
+                cx,
+            )
+        }) {
             Ok(task) => task,
             Err(error) => return self.step_failed(&error),
         };

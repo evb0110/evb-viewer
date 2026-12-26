@@ -152,6 +152,8 @@ pub struct PageTicket {
     /// What history names already; the store keeps it with both sides of the new entry.
     kept: BTreeSet<u64>,
     generation: u64,
+    /// When the Assistant started this operation, the count of pages it had already removed.
+    assistant_removals: Option<u32>,
 }
 
 /// A committed operation, waiting for the UI thread to record it.
@@ -272,6 +274,7 @@ impl PilotEdit {
             pages,
             kept: self.history.file_revisions(),
             generation: self.generation,
+            assistant_removals: None,
         })
     }
 
@@ -584,6 +587,13 @@ fn jobs(
 }
 
 impl PageTicket {
+    /// Marks this operation as started by the Assistant, carrying the count of pages it had
+    /// already removed so any deletion is committed with the new revision in one manifest write.
+    pub fn by_agent(mut self, prior_removed_by_assistant: u32) -> Self {
+        self.assistant_removals = Some(prior_removed_by_assistant);
+        self
+    }
+
     /// Runs the operation and commits its result as the working revision. Runs on a worker, holding
     /// the document's directory.
     #[cfg(test)]
@@ -629,6 +639,7 @@ impl PageTicket {
             metadata,
             pages,
             mut kept,
+            assistant_removals,
             ..
         } = self;
         if cancelled.load(Ordering::Relaxed) {
@@ -753,7 +764,14 @@ impl PageTicket {
         if cancelled.load(Ordering::Relaxed) {
             return Err(Error::new("cancelled", "Cancelled"));
         }
-        match directory.mutate(expected, mutation).map_err(store_error)? {
+        let removed_by_assistant = assistant_removals.and_then(|prior| {
+            let removed = map.removed_count();
+            (removed > 0).then(|| prior.saturating_add(removed))
+        });
+        match directory
+            .mutate_with_assistant_removals(expected, mutation, removed_by_assistant)
+            .map_err(store_error)?
+        {
             MutationResult::Committed(committed) => {
                 kept.extend([expected.unwrap_or(1), committed.id]);
                 document.keep_revisions(directory, kept);

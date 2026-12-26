@@ -2231,6 +2231,7 @@ fn note_follow_page_deleted_closes_clean_card_and_blocks_when_unsaved(
                     crate::pilot_edit::PageOp::Delete { pages: vec![3] },
                     vec![PAGE; 4].into(),
                     generation,
+                    false,
                     cx,
                 )
             })

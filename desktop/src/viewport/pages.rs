@@ -332,7 +332,9 @@ impl Viewer {
             event["after"] = json!(after);
         }
         self.record(event);
-        let started = shared.update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx));
+        let started = shared.update(cx, |shared, cx| {
+            shared.run_pages(op, pages, generation, agent.is_some(), cx)
+        });
         let task = match started {
             Ok(task) => task,
             Err(error) => {
@@ -342,14 +344,12 @@ impl Viewer {
         };
         self.editor.feedback_key("pageOps.operationInProgress");
         cx.notify();
-        let document = shared.clone();
         cx.spawn(async move |this, cx| {
             let result = task.await;
             // The document took it or not, whatever became of this view.
             if let Some(receipt) = agent
                 && let Ok(Paged::Done { change, .. }) = &result
             {
-                document.update(cx, |document, cx| document.changed_by_agent(generation, cx));
                 receipt.committed(*change);
             }
             let _ = this.update(cx, |viewer, cx| {
@@ -697,7 +697,9 @@ impl Viewer {
             "after": after,
             "whiteboard": true,
         }));
-        let started = shared.update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx));
+        let started = shared.update(cx, |shared, cx| {
+            shared.run_pages(op, pages, generation, false, cx)
+        });
         let task = match started {
             Ok(task) => task,
             Err(error) => {
