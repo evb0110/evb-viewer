@@ -1748,6 +1748,7 @@ impl WorkspaceWindow {
         }
     }
 
+    #[cfg(any(test, not(target_os = "macos")))]
     pub(super) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run(
             Action::Reader(crate::shell::catalog::Command::Settings),
@@ -5501,7 +5502,7 @@ impl WorkspaceWindow {
                     second_size.height = second_length;
                 }
                 // The divider reaches further over a page, but never over the thumb of its bar.
-                let bar_above = first.panes_at_foot().iter().any(|pane| {
+                let bar_above = !horizontal && first.panes_at_foot().iter().any(|pane| {
                     let active = self.model.pane(pane).and_then(|pane| pane.active.as_ref());
                     active
                         .and_then(|tab| self.tabs.get(tab))

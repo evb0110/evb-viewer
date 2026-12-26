@@ -5641,7 +5641,7 @@ fn hidden_tab_does_not_report_stall_when_settings_opens_or_tab_is_backgrounded(
 }
 
 #[gpui::test]
-fn acknowledgements_opens_settings_at_about_beside_a_document(cx: &mut gpui::TestAppContext) {
+fn about_opens_settings_at_about_beside_a_document(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("help-about");
     let page = crate::layout::PageBox {
         view_box: [0., 0., 612., 792.],
@@ -5810,6 +5810,12 @@ fn acknowledgements_open_directly_and_back_leads_where_the_user_was(cx: &mut gpu
     press_back(&mut view);
     assert_eq!(state(&mut view), (before.clone(), 2, false, false));
 
+    // Escape takes the same route as Back.
+    view.update(|_, cx| super::show_acknowledgements(cx));
+    assert!(state(&mut view).3);
+    view.simulate_keystrokes("escape");
+    assert_eq!(state(&mut view), (before.clone(), 2, false, false));
+
     // From the settings: back to them.
     view.update(|_, cx| {
         run_in_window(
@@ -5825,6 +5831,14 @@ fn acknowledgements_open_directly_and_back_leads_where_the_user_was(cx: &mut gpu
     press_back(&mut view);
     let (_, tabs, settings, about) = state(&mut view);
     assert_eq!((tabs, settings, about), (3, true, false));
+
+    // Keyboard Shortcuts replaces Acknowledgements in the same settings tab.
+    view.update(|_, cx| super::show_acknowledgements(cx));
+    assert!(state(&mut view).3);
+    view.update(|_, cx| super::show_shortcuts(cx));
+    let (_, tabs, settings, about) = state(&mut view);
+    assert_eq!((tabs, settings, about), (3, true, false));
+    assert!(view.debug_bounds("settings-shortcuts-content").is_some());
 
     // From a document while a settings tab is open elsewhere: that tab stays.
     handle
@@ -5976,7 +5990,7 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
         })
         .unwrap();
 
-    // 1. From Start tab: click Help > Acknowledgements (exercises app-level session::show_about).
+    // 1. From Start, choose Acknowledgements on macOS or About on other platforms.
     handle
         .update(&mut view, |workspace, window, cx| {
             workspace.activate_tab(&start_tab, window, cx);

@@ -44,7 +44,7 @@ const BOOKMARK_DRAG_EDGE_ZONE: f32 = 40.0;
 const BOOKMARK_AUTO_SCROLL_MAX_STEP: f32 = 20.0;
 const BOOKMARK_AUTO_SCROLL_INTERVAL: Duration = Duration::from_millis(16);
 const BOOKMARK_AUTO_EXPAND_DELAY: Duration = Duration::from_millis(550);
-/// The longest time the platforms allow between the two clicks of a double-click by default.
+/// Keep the outline steady for an ordinary double-click. The system interval can be longer.
 const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
 const BOOKMARK_ACTION_TOOLTIP_DELAY: Duration = Duration::from_millis(800);
 use crate::history::metadata::MAX_BOOKMARK_DEPTH;
@@ -1961,13 +1961,15 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(outline) = self.outline() {
-            outline.suppress_next_click = false;
-            outline.selection = Selection::single(Some(clicked.path.clone()));
-            outline.marked = None;
-        }
-        cx.notify();
-        if !self.takes_rename() {
+        // A slow double-click or a linked edit can put a different title under the pointer.
+        // Only the first click selects a bookmark. A drag ending here is not a rename either.
+        let Some(outline) = self.outline() else {
+            return;
+        };
+        if std::mem::take(&mut outline.suppress_next_click)
+            || outline.selection.cursor.as_ref() != Some(&clicked.path)
+            || !self.takes_rename()
+        {
             return;
         }
         let Some(file) = self.shared().map(|shared| shared.read(cx).destination()) else {
@@ -4563,22 +4565,26 @@ mod tests {
         let selector: &'static str = Box::leak(format!("bookmark-title-{index}").into_boxed_str());
         let position = cx.debug_bounds(selector).expect("title").center();
         for click_count in 1..=count {
-            cx.simulate_event(gpui::MouseDownEvent {
-                button: MouseButton::Left,
-                position,
-                modifiers: Default::default(),
-                click_count,
-                first_mouse: false,
-            });
-            cx.simulate_event(gpui::MouseUpEvent {
-                button: MouseButton::Left,
-                position,
-                modifiers: Default::default(),
-                click_count,
-            });
-            cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            title_click(position, click_count, cx);
         }
+    }
+
+    fn title_click(position: Point<Pixels>, click_count: usize, cx: &mut gpui::VisualTestContext) {
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Default::default(),
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Default::default(),
+            click_count,
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
     }
 
     /// The first click goes to the bookmark, the second renames its row in place, in and out of
@@ -4669,6 +4675,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[gpui::test]
+    fn a_slow_double_click_never_renames_the_row_that_moved_under_it(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = outline_tab("bookmarks-slow-click", five(), cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let at = cx.debug_bounds("bookmark-title-2").unwrap().center();
+        title_click(at, 1, cx); // B
+        cx.executor().advance_clock(DOUBLE_CLICK_TIME * 2);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(chosen(&view, cx), ["B"]);
+        title_click(at, 2, cx); // C now occupies the same spot.
+        assert_eq!(chosen(&view, cx), ["B"]);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| assert!(viewer.outline().unwrap().rename.is_none()))
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The write check of a file on a slow drive may answer after the user went on. The second click
     /// is made here without its wait, then `meanwhile` happens, then the answer comes.
     fn late_answer(
@@ -4683,6 +4708,7 @@ mod tests {
                 window.focus(&focus, cx);
                 let shown = viewer.sync_outline().expect("outline").0;
                 let row = shown.iter().find(|row| row.title == title).expect("row");
+                viewer.bookmark_row_click(row, Default::default(), cx);
                 viewer.rename_clicked_bookmark(row, window, cx);
                 assert!(viewer.outline().unwrap().rename.is_none(), "it waits");
                 meanwhile(viewer, window, cx);

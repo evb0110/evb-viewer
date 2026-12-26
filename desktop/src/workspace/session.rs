@@ -1206,6 +1206,7 @@ pub fn close_updates_dialog(cx: &mut App) {
 }
 
 /// Opens Settings at About in the front workspace window.
+#[cfg(any(test, not(target_os = "macos")))]
 pub fn show_about(cx: &mut App) {
     in_front_window(WorkspaceWindow::show_about, cx);
 }
@@ -1230,14 +1231,7 @@ fn in_front_window(
 
 /// Opens Settings in the front window with the keyboard shortcuts unfolded.
 pub fn show_shortcuts(cx: &mut App) {
-    with_front_window(cx, |cx| {
-        if let Some(handle) = front(cx) {
-            let _ = handle.update(cx, |workspace, window, cx| {
-                activate_if_inactive(window);
-                workspace.show_shortcuts(window, cx);
-            });
-        }
-    });
+    in_front_window(WorkspaceWindow::show_shortcuts, cx);
 }
 
 /// Returns the target workspace window and its `(has_rested_document, has_other_notice_or_dialog)`

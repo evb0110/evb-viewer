@@ -648,6 +648,7 @@ impl Viewer {
     }
 
     /// Brings the open Settings page to About, its last section.
+    #[cfg(any(test, not(target_os = "macos")))]
     pub(crate) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.controls.settings_page {
             page.about = None;
