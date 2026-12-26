@@ -114,6 +114,25 @@ impl Rig {
         self.pump(move |c| c.get(&key).is_some_and(|c| !c.busy()));
     }
 
+    /// Drains late events from a discarded conversation until its process reports
+    /// `Event::Exited`, asserting none are accepted by `self.chats`.
+    fn drain_until_exited(&mut self, key: &Key) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            match self.events.try_recv() {
+                Ok(event) => {
+                    let exited = event.key == *key && matches!(event.event, Ok(Event::Exited(_)));
+                    assert!(!self.chats.apply(event));
+                    if exited {
+                        return;
+                    }
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        panic!("timed out waiting for Exited event on {key:?}");
+    }
+
     /// The only conversation's process, once it answers.
     fn pid_once_running(&mut self) -> u32 {
         let answering = |c: &Conversation| c.messages.iter().any(|m| m.role == Role::Assistant);
@@ -401,10 +420,7 @@ fn a_late_reply_after_the_document_is_replaced_reaches_no_conversation() {
     assert!(rig.chats.get(&key).is_none());
     assert!(gone(pid));
     // Whatever the old process managed to send is dropped.
-    std::thread::sleep(Duration::from_millis(100));
-    while let Ok(event) = rig.events.try_recv() {
-        assert!(!rig.chats.apply(event));
-    }
+    rig.drain_until_exited(&key);
     assert!(rig.chats.conversations.is_empty());
 }
 
@@ -1420,11 +1436,10 @@ fn stop_with_a_waiting_steer_shows_it_unsent_and_new_chat_discards_it() {
             say("lost with the chat", None),
         )
         .unwrap();
+    let pid = rig.chats.get(&key).unwrap().process_id().unwrap();
     rig.chats.discard(&key);
-    std::thread::sleep(Duration::from_millis(500));
-    while let Ok(event) = rig.events.try_recv() {
-        rig.chats.apply(event);
-    }
+    assert!(gone(pid));
+    rig.drain_until_exited(&key);
     assert!(rig.chats.get(&key).is_none());
 }
 

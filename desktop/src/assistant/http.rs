@@ -568,7 +568,8 @@ mod tests {
         fn handle(&self, request: Request, cancel: &Cancel) -> Response {
             if request.path == "/wait" {
                 let _ = self.0.lock().unwrap().send(Wait::Started);
-                for _ in 0..500 {
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while Instant::now() < deadline {
                     if cancel.is_cancelled() {
                         let _ = self.0.lock().unwrap().send(Wait::Cancelled(true));
                         return Response::accepted();

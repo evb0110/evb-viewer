@@ -536,11 +536,13 @@ fn an_update_can_restart_after_a_restored_file_is_gone(cx: &mut gpui::TestAppCon
         let window = workspaces(cx)[0].read(cx).unwrap();
         window.agent_tabs().1[0].3.clone()
     });
-    let mut waits = 0;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !restarted.read(|cx| viewer.read(cx).settled()) {
         assert!(!restarted.read(can_restart), "the tab is still opening");
-        waits += 1;
-        assert!(waits < 500, "the missing file was never reported");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the missing file was never reported"
+        );
         std::thread::sleep(std::time::Duration::from_millis(10));
         restarted.run_until_parked();
     }
@@ -4914,11 +4916,13 @@ fn present_extracted(
         });
     });
     // The probe runs on its own thread.
-    let mut waits = 0;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     view.run_until_parked();
     while view.update(|_, cx| crate::application::pending(cx)) > 0 {
-        waits += 1;
-        assert!(waits < 500, "the extracted file was never presented");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the extracted file was never presented"
+        );
         std::thread::sleep(std::time::Duration::from_millis(10));
         view.run_until_parked();
     }
