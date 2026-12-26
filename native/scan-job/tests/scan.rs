@@ -3358,3 +3358,219 @@ fn one_far_annotation_does_not_size_the_matched_pages() -> Checked<()> {
     assert!(all[0].0 > plain[0].0 + 120., "{all:?} {plain:?}");
     Ok(())
 }
+
+/// 150 dpi synthetic pages (`720x960` px, `345.6x460.8` pt), each either
+/// cylindrically bowed (amplitude 34 px, matching the harness curl fixture) or
+/// flat, with the given raw PDF `/Annots` entries.
+fn curved_and_flat_annotated_pdf(pages: &[(bool, &str)]) -> Vec<u8> {
+    let (width, height) = (720usize, 960usize);
+    let render_raster = |curved: bool| -> Vec<u8> {
+        let mut pixels = vec![241u8; width * height];
+        let amplitude = if curved { 34.0 } else { 0.0 };
+        let baselines = [190.0, 260.0, 330.0, 400.0, 470.0, 540.0, 610.0, 680.0];
+        for (line, baseline) in baselines.iter().copied().enumerate() {
+            let ink = 65 + (line % 2) as u8 * 8;
+            for column in 0..18 {
+                let left = 105 + column * 29;
+                let normalized = (left as f64 - width as f64 * 0.5) / (width as f64 * 0.5);
+                let top = (baseline + amplitude * normalized * normalized).round() as usize;
+                let (gw, gh) = (10usize, 15usize);
+                for y in top..top + gh {
+                    for x in left..left + 2 {
+                        pixels[y * width + x] = ink;
+                    }
+                    for x in left + gw - 2..left + gw {
+                        pixels[y * width + x] = ink;
+                    }
+                }
+                for y in [top, top + gh / 2, top + gh - 2] {
+                    for dy in 0..2 {
+                        pixels[(y + dy) * width + left..(y + dy) * width + left + gw].fill(ink);
+                    }
+                }
+            }
+        }
+        pixels
+    };
+    let image_stream = |pixels: &[u8]| {
+        let mut out = format!(
+            "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} \
+             /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n",
+            pixels.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(pixels);
+        out.extend_from_slice(b"\nendstream");
+        out
+    };
+    let curved_pixels = render_raster(true);
+    let flat_pixels = render_raster(false);
+    let content = "q 345.6 0 0 460.8 0 0 cm /Im0 Do Q\n";
+    let content_stream = format!(
+        "<< /Length {} >>\nstream\n{content}endstream",
+        content.len()
+    )
+    .into_bytes();
+    let mut objects = vec![
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (3, image_stream(&curved_pixels)),
+        (4, image_stream(&flat_pixels)),
+        (5, content_stream),
+    ];
+    let mut kids = String::new();
+    for (index, &(curved, annotations)) in pages.iter().enumerate() {
+        let id = 6 + index as u32;
+        let image_obj = if curved { 3 } else { 4 };
+        kids.push_str(&format!("{id} 0 R "));
+        objects.push((
+            id,
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 345.6 460.8] \
+                 /Resources << /XObject << /Im0 {image_obj} 0 R >> >> \
+                 /Contents 5 0 R /Annots [{annotations}] >>"
+            )
+            .into_bytes(),
+        ));
+    }
+    objects.push((
+        2,
+        format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()).into_bytes(),
+    ));
+    write_pdf_objects(&objects, 1)
+}
+
+#[test]
+fn auto_dewarp_skips_only_curved_annotated_pages_with_a_warning() -> Checked<()> {
+    let note = "<< /Type /Annot /Subtype /Square /Rect [100 200 140 240] /C [1 0 0] /F 4 >>";
+    let dir = std::env::temp_dir().join(format!("scan-dewarp-annot-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("input.pdf");
+    // Page 1: curved, unannotated (must be flattened).
+    // Page 2: curved, annotated (must skip flattening, keep annotation, emit warning).
+    // Page 3: flat, annotated (must keep annotation with no false flattening warning).
+    fs::write(
+        &src,
+        curved_and_flat_annotated_pdf(&[(true, ""), (true, note), (false, note)]),
+    )?;
+    let host = Files { dir, src };
+    let settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "grayscale",
+        "crop": true,
+        "matchPageSize": false,
+        "autoDewarp": true,
+        "marginsMm": {"leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0},
+        "pageOverrides": {},
+    });
+    detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    for entry in fs::read_dir(&host.dir)? {
+        let path = entry?.path();
+        if !path.ends_with("records") && path != host.src {
+            fs::remove_file(path)?;
+        }
+    }
+
+    // Preview of the curved annotated page also skips flattening and carries the warning.
+    let preview_report = convert(
+        &host,
+        &ConvertOptions {
+            settings: settings.clone(),
+            detection: Some(true),
+            preview: Some(2),
+            ..Default::default()
+        },
+    )?;
+    let preview = preview_report.preview.expect("preview payload");
+    let preview_meta = &preview["outputs"][0]["metadata"];
+    assert!(
+        preview_meta["dewarpMapping"].is_null(),
+        "preview of curved annotated page should not be flattened: {preview_meta}"
+    );
+    assert!(
+        preview_meta["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .any(|warning| warning.contains("flattening") && warning.contains("annotations")),
+        "preview missing annotation flattening warning: {preview_meta}"
+    );
+
+    // Clear preview scratch so full convert runs cleanly.
+    for entry in fs::read_dir(&host.dir)? {
+        let path = entry?.path();
+        if !path.ends_with("records") && path != host.src {
+            fs::remove_file(path)?;
+        }
+    }
+
+    let report = convert(
+        &host,
+        &ConvertOptions {
+            settings,
+            detection: Some(true),
+            diagnostics: Some(true),
+            ..Default::default()
+        },
+    )?;
+    let summary = report.summary.expect("convert summary");
+    assert_eq!(summary.output_pages, 3);
+    assert_eq!(
+        report.per_page_stream_sizes[0]["renderGeometry"]["dewarped"],
+        serde_json::json!(true),
+        "unannotated curved page 1 must still be flattened: {:?}",
+        report.per_page_stream_sizes[0]
+    );
+    assert_eq!(
+        report.per_page_stream_sizes[1]["renderGeometry"]["dewarped"],
+        serde_json::json!(false),
+        "annotated curved page 2 must skip flattening: {:?}",
+        report.per_page_stream_sizes[1]
+    );
+    assert_eq!(
+        report.per_page_stream_sizes[2]["renderGeometry"]["dewarped"],
+        serde_json::json!(false),
+        "flat annotated page 3 must stay unflattened: {:?}",
+        report.per_page_stream_sizes[2]
+    );
+    assert!(
+        summary
+            .warnings
+            .iter()
+            .any(|warning| warning.starts_with("Page 2:") && warning.contains("flattening")),
+        "expected Page 2 flattening warning, got: {:?}",
+        summary.warnings
+    );
+    assert!(
+        !summary
+            .warnings
+            .iter()
+            .any(|warning| warning.starts_with("Page 1:") || warning.starts_with("Page 3:")),
+        "unexpected warning on unannotated or flat pages: {:?}",
+        summary.warnings
+    );
+    let output = host.scratch("output")?.unwrap();
+    let mut out_src = evb_pdf_page_ops::ScanSource::open(&output)?;
+    let inspected: serde_json::Value = serde_json::from_slice(&out_src.inspect(1, 3)?)?;
+    assert_eq!(
+        inspected["pages"][0]["hasAnnotations"],
+        serde_json::json!(false)
+    );
+    assert_eq!(
+        inspected["pages"][1]["hasAnnotations"],
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        inspected["pages"][2]["hasAnnotations"],
+        serde_json::json!(true)
+    );
+    fs::remove_dir_all(host.dir)?;
+    Ok(())
+}

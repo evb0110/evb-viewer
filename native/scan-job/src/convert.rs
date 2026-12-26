@@ -142,6 +142,61 @@ fn fetch_page_rasters(
     })
 }
 
+const ANNOTATED_DEWARP_SKIPPED_WARNING: &str =
+    "Page flattening was skipped to keep this page's annotations";
+
+fn append_warning(metadata: &mut V, message: &str) {
+    match metadata.get_mut("warnings") {
+        Some(V::Array(warnings)) => warnings.push(json!(message)),
+        _ => metadata["warnings"] = json!([message]),
+    }
+}
+
+/// Renders one page and, when automatic page flattening reshaped a page that
+/// carries annotations, re-renders that page without flattening and attaches a
+/// per-page warning so annotations stay placed while the rest of the file can
+/// still be flattened.
+fn render_page_for_annotations(
+    page: &Page,
+    annotated: bool,
+    rasters: &Rasters<'_>,
+    analysis_dpi: Option<f64>,
+    canvas: Option<DocumentCanvas>,
+    ink: Option<PageInkConsistencyContext>,
+    destination: job::Destination,
+) -> Result<(V, Vec<evb_scan_cleanup::job::Output>, Option<Page>)> {
+    let borrowed = || Rasters {
+        input: rasters.input,
+        analysis: rasters.analysis,
+        mask: rasters.mask,
+        background: rasters.background,
+    };
+    let (meta, outputs) = job::render(page, borrowed(), analysis_dpi, canvas, ink, destination)?;
+    if annotated
+        && page.options.experimental.auto_dewarp
+        && outputs
+            .iter()
+            .any(|output| !output.metadata["dewarpMapping"].is_null())
+    {
+        let mut options = page.options.clone();
+        options.experimental.auto_dewarp = false;
+        let flat = Page {
+            index: page.index,
+            geometry: page.geometry,
+            options,
+            alternate: page.alternate.clone(),
+            document_prior: page.document_prior,
+        };
+        let (meta, mut outputs) =
+            job::render(&flat, borrowed(), analysis_dpi, canvas, ink, destination)?;
+        if let Some(first) = outputs.first_mut() {
+            append_warning(&mut first.metadata, ANNOTATED_DEWARP_SKIPPED_WARNING);
+        }
+        return Ok((meta, outputs, Some(flat)));
+    }
+    Ok((meta, outputs, None))
+}
+
 fn render_and_export_page(
     work: PreparedPage<'_>,
     options: &ConvertOptions,
@@ -173,9 +228,10 @@ fn render_and_export_page(
         mask: layers.as_ref().map(|l| l.0.as_slice()),
         background: layers.as_ref().map(|l| l.1.as_slice()),
     };
-    let (page, mut outputs) = job::render(
+    let (page, mut outputs, _) = render_page_for_annotations(
         p,
-        rasters,
+        s.annotated,
+        &rasters,
         Some(analysis_dpi as f64),
         canvas,
         ink,
@@ -383,14 +439,16 @@ impl<H: Host> Conversion<'_, '_, H> {
             mask: layers.as_ref().map(|l| l.0.as_slice()),
             background: layers.as_ref().map(|l| l.1.as_slice()),
         };
-        let (page, mut outputs) = job::render(
+        let (page, mut outputs, effective_page) = render_page_for_annotations(
             p,
-            rasters,
+            s.annotated,
+            &rasters,
             Some(a as f64),
             self.canvas,
             ink,
             job::Destination::Preview,
         )?;
+        let p = effective_page.as_ref().unwrap_or(p);
         drop(canonical);
         drop(layers);
         let detail = &self.options.review.as_ref().unwrap_or(&V::Null)["detail"];
@@ -407,7 +465,7 @@ impl<H: Host> Conversion<'_, '_, H> {
                     base.metadata["outputMode"] == "bw",
                     s.detected,
                 );
-                if let Some(tile) = job::detail(p, base, &input, viewport, dpi, |geometry| {
+                if let Some(mut tile) = job::detail(p, base, &input, viewport, dpi, |geometry| {
                     let r = &geometry.source_crop;
                     region(
                         &self.source,
@@ -426,6 +484,14 @@ impl<H: Host> Conversion<'_, '_, H> {
                         media && s.media.is_some(),
                     )
                 })? {
+                    if effective_page.is_some()
+                        && base.metadata["warnings"].as_array().is_some_and(|list| {
+                            list.iter()
+                                .any(|item| item.as_str() == Some(ANNOTATED_DEWARP_SKIPPED_WARNING))
+                        })
+                    {
+                        append_warning(&mut tile.metadata, ANNOTATED_DEWARP_SKIPPED_WARNING);
+                    }
                     *base = tile;
                 }
             }
