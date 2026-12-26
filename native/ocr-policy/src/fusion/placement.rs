@@ -409,7 +409,21 @@ fn columns(mut pieces: Vec<Piece>, axis: Axis, blocks: &[WorkBlock]) -> Vec<Vec<
             }
         }
     }
-    if gutters.is_empty() {
+    // A gutter separates text only beside text. A word on a row of its own,
+    // such as part of a heading over both columns, may cover it.
+    let rows: Vec<_> = blocks
+        .iter()
+        .flat_map(|b| &b.paragraphs)
+        .flat_map(|p| &p.lines)
+        .map(|l| axis.measure(l.bbox))
+        .collect();
+    let spanning = pieces.iter().filter(|p| p.owned()).any(|p| {
+        let e = axis.measure(p.word.bbox);
+        gutters.iter().any(|&(i, j)| {
+            e.start < cols[i].end.min(cols[j].end) && e.end > cols[i].start.max(cols[j].start)
+        }) && !rows.iter().any(|r| shares(r.near, r.far, e.near, e.far))
+    });
+    if gutters.is_empty() || spanning {
         return vec![pieces];
     }
     pieces.sort_by(|a, b| {
@@ -513,11 +527,95 @@ fn insert<'a>(
     }
     for b in created {
         let axis = b.paragraphs[0].lines[0].axis.column();
+        let e = axis.measure(b.bbox);
+        let meets = |o: &WorkBlock| {
+            let o = axis.measure(o.bbox);
+            e.start < o.end && o.start < e.end
+        };
+        // Text over several columns comes before all of them, not between two.
+        let wide = blocks.iter().filter(|o| meets(o)).count() > 1;
         let i = blocks
             .iter()
-            .position(|other| axis.measure(b.bbox).before(axis.measure(other.bbox), dir))
+            .position(|other| {
+                let o = axis.measure(other.bbox);
+                if wide {
+                    meets(other) && e.near < o.near
+                } else {
+                    e.before(o, dir)
+                }
+            })
             .unwrap_or(blocks.len());
         blocks.insert(i, b)
+    }
+}
+
+fn target_linear(blocks: &[WorkBlock<'_>], bbox: Rect) -> Option<(usize, usize, usize)> {
+    let mut best = None;
+    let mut gap = f64::INFINITY;
+    let mut overlap = 0.;
+    for (bi, b) in blocks.iter().enumerate() {
+        for (pi, p) in b.paragraphs.iter().enumerate() {
+            for (li, line) in p.lines.iter().enumerate() {
+                let w = line.axis.measure(bbox);
+                let l = line.axis.measure(line.bbox);
+                if !shares(w.near, w.far, l.near, l.far) {
+                    continue;
+                }
+                let cx = (w.start + w.end) * 0.5;
+                let dist = (l.start - cx).max(cx - l.end).max(0.);
+                if dist > 0. {
+                    let col = line.axis.measure(b.bbox);
+                    if cx < col.start || cx > col.end {
+                        continue;
+                    }
+                }
+                let cover = l.far.min(w.far) - l.near.max(w.near);
+                if dist < gap || dist == gap && cover > overlap {
+                    gap = dist;
+                    overlap = cover;
+                    best = Some((bi, pi, li));
+                }
+            }
+        }
+    }
+    best
+}
+
+enum TargetLookup {
+    None,
+    Linear,
+    Indexed(TargetIndex),
+}
+
+impl TargetLookup {
+    fn for_pass(pass: usize, blocks: &[WorkBlock<'_>], page: &Page) -> Self {
+        if pass == 0 || blocks.is_empty() {
+            return Self::None;
+        }
+        let mut words = 0usize;
+        for b in &page.blocks {
+            for p in &b.paragraphs {
+                for l in &p.lines {
+                    words = words.saturating_add(l.words.len());
+                    if words >= 2 {
+                        return Self::Indexed(TargetIndex::build(blocks, page));
+                    }
+                }
+            }
+        }
+        if words == 1 {
+            Self::Linear
+        } else {
+            Self::None
+        }
+    }
+
+    fn find(&self, blocks: &[WorkBlock<'_>], bbox: Rect) -> Option<(usize, usize, usize)> {
+        match self {
+            Self::None => None,
+            Self::Linear => target_linear(blocks, bbox),
+            Self::Indexed(idx) => idx.find(bbox),
+        }
     }
 }
 
@@ -526,7 +624,7 @@ pub(super) fn place<'a>(active: &[(usize, &'a Page)], passes: &[Reading]) -> Vec
     for &(pass, page) in active {
         let mut order = 0;
         let mut missed = vec![];
-        let index = (pass != 0).then(|| TargetIndex::build(&blocks, page));
+        let lookup = TargetLookup::for_pass(pass, &blocks, page);
         for b in &page.blocks {
             let mut lines = vec![];
             let mut paragraphs = vec![];
@@ -538,8 +636,7 @@ pub(super) fn place<'a>(active: &[(usize, &'a Page)], passes: &[Reading]) -> Vec
 
                     for w in &l.words {
                         let pieces = split(w, pass, axis, passes, &mut order);
-                        if let Some((bi, pi, li)) = index.as_ref().and_then(|idx| idx.find(w.bbox))
-                        {
+                        if let Some((bi, pi, li)) = lookup.find(&blocks, w.bbox) {
                             blocks[bi].paragraphs[pi].lines[li].pieces.extend(pieces);
                             continue;
                         }
@@ -591,38 +688,6 @@ pub(super) fn place<'a>(active: &[(usize, &'a Page)], passes: &[Reading]) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn target_linear(blocks: &[WorkBlock<'_>], bbox: Rect) -> Option<(usize, usize, usize)> {
-        let mut best = None;
-        let mut gap = f64::INFINITY;
-        let mut overlap = 0.;
-        for (bi, b) in blocks.iter().enumerate() {
-            for (pi, p) in b.paragraphs.iter().enumerate() {
-                for (li, line) in p.lines.iter().enumerate() {
-                    let w = line.axis.measure(bbox);
-                    let l = line.axis.measure(line.bbox);
-                    if !shares(w.near, w.far, l.near, l.far) {
-                        continue;
-                    }
-                    let cx = (w.start + w.end) * 0.5;
-                    let dist = (l.start - cx).max(cx - l.end).max(0.);
-                    if dist > 0. {
-                        let col = line.axis.measure(b.bbox);
-                        if cx < col.start || cx > col.end {
-                            continue;
-                        }
-                    }
-                    let cover = l.far.min(w.far) - l.near.max(w.near);
-                    if dist < gap || dist == gap && cover > overlap {
-                        gap = dist;
-                        overlap = cover;
-                        best = Some((bi, pi, li));
-                    }
-                }
-            }
-        }
-        best
-    }
 
     fn make_word(bbox: Rect) -> Word {
         Word {
@@ -735,5 +800,101 @@ mod tests {
                 "bbox={bbox:?}"
             );
         }
+    }
+
+    #[test]
+    fn target_lookup_skips_index_for_empty_and_single_word_secondary_passes() {
+        let primary_para = Paragraph {
+            bbox: [100., 100., 800., 200.],
+            direction: Direction::Ltr,
+            lang: Some("eng".into()),
+            lines: vec![
+                make_line([100., 100., 800., 124.], Some(0.0), None, vec![]),
+                make_line([100., 150., 800., 174.], Some(0.0), None, vec![]),
+            ],
+        };
+        let work_lines: Vec<WorkLine<'_>> = primary_para
+            .lines
+            .iter()
+            .map(|l| WorkLine::new(l, 0, l.bbox, vec![]))
+            .collect();
+        let blocks = vec![WorkBlock {
+            bbox: primary_para.bbox,
+            paragraphs: vec![WorkParagraph {
+                source: &primary_para,
+                anchor: 0,
+                bbox: primary_para.bbox,
+                lines: work_lines,
+            }],
+        }];
+        let page_with_lines = |lines: Vec<Line>| Page {
+            bbox: [0., 0., 1000., 400.],
+            width: 1000.,
+            height: 400.,
+            blocks: vec![Block {
+                bbox: [0., 0., 1000., 400.],
+                paragraphs: vec![Paragraph {
+                    bbox: [0., 0., 1000., 400.],
+                    direction: Direction::Ltr,
+                    lang: Some("eng".into()),
+                    lines,
+                }],
+            }],
+        };
+
+        let empty_page = page_with_lines(vec![make_line(
+            [100., 100., 800., 124.],
+            None,
+            None,
+            vec![],
+        )]);
+        assert!(matches!(
+            TargetLookup::for_pass(1, &blocks, &empty_page),
+            TargetLookup::None
+        ));
+
+        let single_box = [200., 152., 300., 172.];
+        let one_word_page = page_with_lines(vec![make_line(
+            [100., 150., 800., 174.],
+            None,
+            None,
+            vec![make_word(single_box)],
+        )]);
+        let single_lookup = TargetLookup::for_pass(1, &blocks, &one_word_page);
+        assert!(matches!(single_lookup, TargetLookup::Linear));
+        assert_eq!(
+            single_lookup.find(&blocks, single_box),
+            TargetIndex::build(&blocks, &one_word_page).find(single_box)
+        );
+        assert_eq!(single_lookup.find(&blocks, single_box), Some((0, 0, 1)));
+
+        // Two words split across two lines must still build the index.
+        let split_two_words_page = page_with_lines(vec![
+            make_line(
+                [100., 100., 800., 124.],
+                None,
+                None,
+                vec![make_word([120., 102., 200., 122.])],
+            ),
+            make_line(
+                [100., 150., 800., 174.],
+                None,
+                None,
+                vec![make_word(single_box)],
+            ),
+        ]);
+        let indexed_lookup = TargetLookup::for_pass(1, &blocks, &split_two_words_page);
+        assert!(matches!(indexed_lookup, TargetLookup::Indexed(_)));
+        assert_eq!(indexed_lookup.find(&blocks, single_box), Some((0, 0, 1)));
+
+        // Primary pass never builds a lookup, and empty primary blocks need none.
+        assert!(matches!(
+            TargetLookup::for_pass(0, &blocks, &split_two_words_page),
+            TargetLookup::None
+        ));
+        assert!(matches!(
+            TargetLookup::for_pass(1, &[], &split_two_words_page),
+            TargetLookup::None
+        ));
     }
 }

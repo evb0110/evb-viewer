@@ -30,7 +30,13 @@ use x11rb::{
 };
 
 use std::{
-    cell::RefCell, ffi::c_void, fmt::Display, num::NonZeroU32, ptr::NonNull, rc::Rc, sync::Arc,
+    cell::{Cell, RefCell},
+    ffi::c_void,
+    fmt::Display,
+    num::NonZeroU32,
+    ptr::NonNull,
+    rc::Rc,
+    sync::Arc,
 };
 
 use super::{
@@ -278,17 +284,17 @@ unsafe impl Sync for RawWindow {}
 
 #[derive(Default)]
 pub struct Callbacks {
-    request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
-    input: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
-    active_status_change: Option<Box<dyn FnMut(bool)>>,
-    visibility_change: Option<Box<dyn FnMut(WindowVisibility)>>,
-    hovered_status_change: Option<Box<dyn FnMut(bool)>>,
-    resize: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
-    moved: Option<Box<dyn FnMut()>>,
-    should_close: Option<Box<dyn FnMut() -> bool>>,
-    close: Option<Box<dyn FnOnce()>>,
-    appearance_changed: Option<Box<dyn FnMut()>>,
-    button_layout_changed: Option<Box<dyn FnMut()>>,
+    pub(crate) request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+    pub(crate) input: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
+    pub(crate) active_status_change: Option<Box<dyn FnMut(bool)>>,
+    pub(crate) visibility_change: Option<Box<dyn FnMut(WindowVisibility)>>,
+    pub(crate) hovered_status_change: Option<Box<dyn FnMut(bool)>>,
+    pub(crate) resize: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
+    pub(crate) moved: Option<Box<dyn FnMut()>>,
+    pub(crate) should_close: Option<Box<dyn FnMut() -> bool>>,
+    pub(crate) close: Option<Box<dyn FnOnce()>>,
+    pub(crate) appearance_changed: Option<Box<dyn FnMut()>>,
+    pub(crate) button_layout_changed: Option<Box<dyn FnMut()>>,
 }
 
 pub struct X11WindowState {
@@ -324,7 +330,6 @@ pub struct X11WindowState {
     /// `VisibilityNotify`; this is the last value it reported.
     visibility: WindowVisibility,
     hovered: bool,
-    force_render_after_recovery: bool,
     fullscreen: bool,
     client_side_decorations_supported: bool,
     decorations: WindowDecorations,
@@ -356,12 +361,161 @@ impl X11WindowState {
     }
 }
 
+/// Result of attempting to draw a scene onto an X11 window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DrawOutcome {
+    /// The GPU device was lost before drawing; recovery was attempted and the
+    /// next frame must force a full re-render to rebuild stale atlas references.
+    DeviceLost,
+    /// `WgpuRenderer::draw` succeeded and presented a frame.
+    Presented { needs_redraw: bool },
+    /// `WgpuRenderer::draw` did not present (e.g. surface lost, outdated, or
+    /// suboptimal) and may need a follow-up presentation attempt.
+    DrawFailed { needs_redraw: bool },
+}
+
+const MAX_FAILED_DRAW_RETRIES: u8 = 3;
+
+/// Demand-driven frame tracking for X11 windows, mirroring macOS's
+/// `DisplayLinkFrames`. The periodic calloop refresh timer parks after any tick
+/// in which GPUI neither presented nor requested another frame, so an idle X11
+/// window wakes at 0 Hz instead of polling at the monitor's refresh rate.
+#[derive(Default)]
+pub(crate) struct FrameDemand {
+    woken: Cell<bool>,
+    presented: Cell<bool>,
+    force_render_after_recovery: Cell<bool>,
+    require_presentation: Cell<bool>,
+    failed_draw_retries: Cell<u8>,
+}
+
+impl FrameDemand {
+    pub(crate) fn wake(&self) {
+        self.woken.set(true);
+    }
+
+    pub(crate) fn did_present(&self) {
+        self.presented.set(true);
+    }
+
+    pub(crate) fn begin_frame(&self) {
+        self.woken.set(false);
+        self.presented.set(false);
+    }
+
+    pub(crate) fn take_force_render(&self) -> bool {
+        self.force_render_after_recovery.replace(false)
+    }
+
+    pub(crate) fn take_require_presentation(&self) -> bool {
+        self.require_presentation.replace(false)
+    }
+
+    pub(crate) fn complete_draw(&self, outcome: DrawOutcome, schedule_frame: impl FnOnce()) {
+        match outcome {
+            DrawOutcome::DeviceLost => {
+                self.force_render_after_recovery.set(true);
+                schedule_frame();
+            }
+            DrawOutcome::Presented { needs_redraw } => {
+                self.did_present();
+                self.failed_draw_retries.set(0);
+                if needs_redraw {
+                    self.force_render_after_recovery.set(true);
+                    schedule_frame();
+                }
+            }
+            DrawOutcome::DrawFailed { needs_redraw } => {
+                if needs_redraw {
+                    self.force_render_after_recovery.set(true);
+                    schedule_frame();
+                } else {
+                    let retries = self.failed_draw_retries.get();
+                    if retries < MAX_FAILED_DRAW_RETRIES {
+                        self.failed_draw_retries.set(retries + 1);
+                        self.require_presentation.set(true);
+                        schedule_frame();
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn should_park_after_frame(&self) -> bool {
+        !self.presented.get()
+            && !self.woken.get()
+            && !self.force_render_after_recovery.get()
+            && !self.require_presentation.get()
+    }
+
+    pub(crate) fn has_pending_wake(&self) -> bool {
+        self.woken.get()
+            || self.force_render_after_recovery.get()
+            || self.require_presentation.get()
+    }
+
+    pub(crate) fn did_park(&self) {
+        self.failed_draw_retries.set(0);
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct X11WindowStatePtr {
     pub state: Rc<RefCell<X11WindowState>>,
     pub(crate) callbacks: Rc<RefCell<Callbacks>>,
+    client: X11ClientStatePtr,
+    demand: Rc<FrameDemand>,
     xcb: Rc<XCBConnection>,
     pub(crate) x_window: xproto::Window,
+}
+
+/// Window state access needed to build GPUI's `frame_waker` callback.
+pub(crate) trait FrameWakerOwner: 'static {
+    type WakeClient: 'static;
+
+    fn frame_demand(&self) -> &Rc<FrameDemand>;
+    fn wake_client(&self) -> Self::WakeClient;
+    fn x_window(&self) -> xproto::Window;
+    fn wake_refresh_loop(client: &Self::WakeClient, x_window: xproto::Window);
+}
+
+/// Builds GPUI's `PlatformWindow::frame_waker` callback without retaining strong
+/// references to window state, callbacks, or X11 handles.
+///
+/// GPUI stores this waker inside `WindowInvalidator`, which is captured by the
+/// `request_frame` callback in `Callbacks`. Capturing `X11WindowStatePtr`
+/// strongly here would form a reference cycle that leaks the window on close.
+pub(crate) fn window_frame_waker<W: FrameWakerOwner>(window: &W) -> Rc<dyn Fn()> {
+    let demand = Rc::downgrade(window.frame_demand());
+    let client = window.wake_client();
+    let x_window = window.x_window();
+    Rc::new(move || {
+        let Some(demand) = demand.upgrade() else {
+            return;
+        };
+        demand.wake();
+        W::wake_refresh_loop(&client, x_window);
+    })
+}
+
+impl FrameWakerOwner for X11WindowStatePtr {
+    type WakeClient = X11ClientStatePtr;
+
+    fn frame_demand(&self) -> &Rc<FrameDemand> {
+        &self.demand
+    }
+
+    fn wake_client(&self) -> Self::WakeClient {
+        self.client.clone()
+    }
+
+    fn x_window(&self) -> xproto::Window {
+        self.x_window
+    }
+
+    fn wake_refresh_loop(client: &Self::WakeClient, x_window: xproto::Window) {
+        client.wake_refresh_loop(x_window);
+    }
 }
 
 impl rwh::HasWindowHandle for RawWindow {
@@ -936,7 +1090,6 @@ impl X11WindowState {
                 // The window is not mapped until the client sees `MapNotify`.
                 visibility: WindowVisibility::Hidden,
                 hovered: false,
-                force_render_after_recovery: false,
                 fullscreen: false,
                 maximized_vertical: false,
                 maximized_horizontal: false,
@@ -1053,7 +1206,7 @@ impl X11Window {
         let ptr = X11WindowStatePtr {
             state: Rc::new(RefCell::new(X11WindowState::new(
                 handle,
-                client,
+                client.clone(),
                 executor,
                 gpu_context,
                 compositor_gpu,
@@ -1070,6 +1223,8 @@ impl X11Window {
                 is_bgr,
             )?)),
             callbacks: Rc::new(RefCell::new(Callbacks::default())),
+            client,
+            demand: Rc::new(FrameDemand::default()),
             xcb: xcb.clone(),
             x_window,
         };
@@ -1328,13 +1483,35 @@ impl X11WindowStatePtr {
         }
     }
 
+    pub(crate) fn schedule_frame(&self) {
+        self.demand.wake();
+        self.client.wake_refresh_loop(self.x_window);
+    }
+
+    pub(crate) fn begin_frame(&self) {
+        self.demand.begin_frame();
+    }
+
+    pub(crate) fn should_park_after_frame(&self) -> bool {
+        self.demand.should_park_after_frame()
+    }
+
+    pub(crate) fn has_pending_wake(&self) -> bool {
+        self.demand.has_pending_wake()
+    }
+
+    pub(crate) fn did_park(&self) {
+        self.demand.did_park();
+    }
+
     pub fn refresh(&self, mut request_frame_options: RequestFrameOptions) {
         let callback = self.callbacks.borrow_mut().request_frame.take();
         if let Some(mut fun) = callback {
             // Expose events can present a frame before the refresh timer runs,
-            // so every frame request must rebuild stale atlas references after recovery.
-            request_frame_options.force_render |=
-                std::mem::take(&mut self.state.borrow_mut().force_render_after_recovery);
+            // so every frame request must rebuild stale atlas references after recovery
+            // or retry presentation after a failed draw.
+            request_frame_options.force_render |= self.demand.take_force_render();
+            request_frame_options.require_presentation |= self.demand.take_require_presentation();
             fun(request_frame_options);
             self.callbacks.borrow_mut().request_frame = Some(fun);
         }
@@ -1724,9 +1901,8 @@ impl PlatformWindow for X11Window {
             .state
             .borrow()
             .client
-            .0
-            .upgrade()
-            .map(|ref_cell| ref_cell.borrow().modifiers)
+            .get_client()
+            .map(|client| client.0.borrow().modifiers)
             .unwrap_or_default()
     }
 
@@ -1735,9 +1911,8 @@ impl PlatformWindow for X11Window {
             .state
             .borrow()
             .client
-            .0
-            .upgrade()
-            .map(|ref_cell| ref_cell.borrow().capslock)
+            .get_client()
+            .map(|client| client.0.borrow().capslock)
             .unwrap_or_default()
     }
 
@@ -1870,10 +2045,9 @@ impl PlatformWindow for X11Window {
             .state
             .borrow()
             .client
-            .0
-            .upgrade()
-            .map(|ref_cell| {
-                let state = ref_cell.borrow();
+            .get_client()
+            .map(|client| {
+                let state = client.0.borrow();
                 state
                     .gpu_context
                     .borrow()
@@ -1930,6 +2104,10 @@ impl PlatformWindow for X11Window {
         self.0.state.borrow().fullscreen
     }
 
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        Some(window_frame_waker(&self.0))
+    }
+
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
         self.0.callbacks.borrow_mut().request_frame = Some(callback);
     }
@@ -1982,37 +2160,46 @@ impl PlatformWindow for X11Window {
     }
 
     fn draw(&self, scene: &Scene) {
-        let mut inner = self.0.state.borrow_mut();
-        let inner = &mut *inner;
-        let Some(renderer) = &mut inner.renderer else {
-            return;
-        };
-
-        if renderer.device_lost() {
-            let raw_window = RawWindow {
-                connection: as_raw_xcb_connection::AsRawXcbConnection::as_raw_xcb_connection(
-                    &*self.0.xcb,
-                ) as *mut _,
-                screen_id: inner.x_screen_index,
-                window_id: self.0.x_window,
-                visual_id: inner.visual_id,
+        let outcome = {
+            let mut inner = self.0.state.borrow_mut();
+            let inner = &mut *inner;
+            let Some(renderer) = &mut inner.renderer else {
+                return;
             };
-            match graphics_fallback::recover(renderer, &inner.gpu_context, &raw_window) {
-                Ok(()) => {}
-                Err(err) => {
+
+            if renderer.device_lost() {
+                let raw_window = RawWindow {
+                    connection: as_raw_xcb_connection::AsRawXcbConnection::as_raw_xcb_connection(
+                        &*self.0.xcb,
+                    ) as *mut _,
+                    screen_id: inner.x_screen_index,
+                    window_id: self.0.x_window,
+                    visual_id: inner.visual_id,
+                };
+                if let Err(err) =
+                    graphics_fallback::recover(renderer, &inner.gpu_context, &raw_window)
+                {
                     log::warn!("GPU recovery failed, will retry on next frame: {err}");
                 }
+                DrawOutcome::DeviceLost
+            } else {
+                let presented = renderer.draw(scene);
+                let needs_redraw = renderer.needs_redraw() || renderer.device_lost();
+                if presented {
+                    DrawOutcome::Presented { needs_redraw }
+                } else {
+                    DrawOutcome::DrawFailed { needs_redraw }
+                }
             }
+        };
 
-            inner.force_render_after_recovery = true;
-            return;
-        }
+        self.0
+            .demand
+            .complete_draw(outcome, || self.0.schedule_frame());
+    }
 
-        renderer.draw(scene);
-
-        if renderer.needs_redraw() {
-            inner.force_render_after_recovery = true;
-        }
+    fn schedule_frame(&self) {
+        self.0.schedule_frame();
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
@@ -2421,5 +2608,96 @@ mod tests {
         assert_eq!(pick_visual(&set(Some(visual(2)), None), true).id, 2);
         assert_eq!(pick_visual(&set(None, Some(visual(3))), false).id, 3);
         assert_eq!(pick_visual(&set(None, None), true).id, 1);
+    }
+
+    #[test]
+    fn frame_demand_parks_only_when_gpui_neither_presents_nor_requests_again() {
+        let demand = FrameDemand::default();
+
+        demand.begin_frame();
+        demand.did_present();
+        assert!(
+            !demand.should_park_after_frame(),
+            "a frame that presented keeps the refresh timer alive for a follow-up tick"
+        );
+
+        demand.begin_frame();
+        demand.wake();
+        assert!(
+            !demand.should_park_after_frame(),
+            "a frame wake during the tick keeps the refresh timer alive"
+        );
+
+        demand.wake();
+        demand.begin_frame();
+        assert!(
+            demand.should_park_after_frame(),
+            "an idle tick with no presentation and no new wake parks the timer"
+        );
+
+        let schedules = Cell::new(0usize);
+        let schedule = || {
+            schedules.set(schedules.get() + 1);
+            demand.wake();
+        };
+
+        // Device loss forces a full re-render and schedules a follow-up frame.
+        demand.begin_frame();
+        demand.complete_draw(DrawOutcome::DeviceLost, schedule);
+        assert_eq!(schedules.get(), 1);
+        assert!(demand.has_pending_wake());
+        assert!(!demand.should_park_after_frame());
+        assert!(demand.take_force_render());
+        assert!(!demand.take_force_render());
+
+        // Presenting with needs_redraw also schedules a forced follow-up render.
+        demand.begin_frame();
+        demand.complete_draw(DrawOutcome::Presented { needs_redraw: true }, schedule);
+        assert_eq!(schedules.get(), 2);
+        assert!(demand.has_pending_wake());
+        assert!(!demand.should_park_after_frame());
+        assert!(demand.take_force_render());
+
+        // Transient failed draws retry with require_presentation up to the cap,
+        // then park instead of spinning forever; parking or presenting resets retries.
+        for retry in 1..=usize::from(MAX_FAILED_DRAW_RETRIES) {
+            demand.begin_frame();
+            demand.complete_draw(
+                DrawOutcome::DrawFailed {
+                    needs_redraw: false,
+                },
+                schedule,
+            );
+            assert_eq!(schedules.get(), 2 + retry);
+            assert!(demand.take_require_presentation());
+        }
+        demand.begin_frame();
+        demand.complete_draw(
+            DrawOutcome::DrawFailed {
+                needs_redraw: false,
+            },
+            schedule,
+        );
+        assert_eq!(schedules.get(), 2 + usize::from(MAX_FAILED_DRAW_RETRIES));
+        assert!(!demand.take_require_presentation());
+        assert!(demand.should_park_after_frame());
+        demand.did_park();
+
+        // After parking, a fresh failed draw gets retries again, and a failed draw
+        // that also signals needs_redraw forces a recovery render without capping.
+        demand.begin_frame();
+        demand.complete_draw(
+            DrawOutcome::DrawFailed {
+                needs_redraw: false,
+            },
+            schedule,
+        );
+        assert_eq!(schedules.get(), 3 + usize::from(MAX_FAILED_DRAW_RETRIES));
+        assert!(demand.take_require_presentation());
+
+        demand.begin_frame();
+        demand.complete_draw(DrawOutcome::DrawFailed { needs_redraw: true }, schedule);
+        assert_eq!(schedules.get(), 4 + usize::from(MAX_FAILED_DRAW_RETRIES));
+        assert!(demand.take_force_render());
     }
 }
