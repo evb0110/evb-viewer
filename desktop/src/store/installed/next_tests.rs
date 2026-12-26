@@ -1230,7 +1230,6 @@ fn a_file_that_next_can_still_change_stays_claimed_after_its_work_moved() {
 }
 
 /// A Save or another export of Next can still replace the file, so the takeover puts nothing back there yet.
-#[cfg(unix)]
 #[test]
 fn a_cut_export_of_next_waits_while_next_can_still_change_its_file() {
     use crate::store::claims;
@@ -1240,11 +1239,11 @@ fn a_cut_export_of_next_waits_while_next_can_still_change_its_file() {
         &pair.next.join("document-store"),
         "export-installed",
     );
-    let left = claims::testing::left(&pair.next, &pair.base.join("out/old.tif"));
+    let left = claims::testing::left(&pair.state, &pair.base.join("out/old.tif"));
     let before = cut.files();
     // In its own folder and then in the one that is set aside.
     for _ in 0..2 {
-        claims::begin(&pair.root);
+        claims::begin(&pair.state);
         let mut exports = Recovered::default();
         pair.run_exports(plenty, &mut exports).unwrap();
         acknowledge(&pair.profile);
@@ -1254,7 +1253,7 @@ fn a_cut_export_of_next_waits_while_next_can_still_change_its_file() {
         assert_eq!(cut.files(), before);
     }
     drop(left);
-    claims::begin(&pair.root);
+    claims::begin(&pair.state);
     let mut exports = Recovered::default();
     pair.run_exports(plenty, &mut exports).unwrap();
     assert!(exports.problems.is_empty(), "{:?}", exports.problems);
