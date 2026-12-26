@@ -228,6 +228,19 @@ fn envelope(id: &str, tab: &str, value: Value, after: Option<&WorkspaceView>) ->
     Value::Object(out)
 }
 
+/// The answer of an action that has ended. Its work is done even if the reader has closed the window since.
+pub(crate) fn ended(
+    window: u64,
+    id: &str,
+    tab: &str,
+    value: Value,
+    cx: &App,
+) -> Result<Value, String> {
+    let after = target(Some(window), cx).and_then(|handle| view_of(handle, cx));
+    let after = after.ok().map(|(view, _)| view);
+    Ok(envelope(id, tab, value, after.as_ref()))
+}
+
 /// Runs `command`, or answers `None` while a Save of the document lands: a change waits for it as the
 /// user's next change does. The user agreed to the removals in `confirmed`.
 fn run(
@@ -550,9 +563,7 @@ impl Workspace for Bridge {
                 let (window, id) = (started.window, started.id.clone());
                 let tab = started.guard.tab_id.clone();
                 let answer = self.wait(&started.id, wait, cancel, move |end, cx| {
-                    let after = target(Some(window), cx).and_then(|window| view_of(window, cx));
-                    let after = after.ok().map(|(after, _)| after);
-                    Ok(envelope(&id, &tab, end, after.as_ref()))
+                    ended(window, &id, &tab, end, cx)
                 });
                 let successor = started.successor();
                 match answer {

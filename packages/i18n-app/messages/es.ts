@@ -2209,6 +2209,7 @@ export default {
         deselectPageTooltip: 'Deseleccionar página',
         deselect: 'Deseleccionar todo',
         operationInProgress: 'Procesando páginas...',
+        notInserted: 'No insertado, tipo de archivo no compatible: {names}',
         movePages: 'Mover páginas',
         movePagesUp: 'Subir páginas',
         movePagesDown: 'Bajar páginas',
@@ -2594,6 +2595,8 @@ export default {
             djvuComponentsRequired:
                 'Este índice DjVu guarda sus páginas en archivos separados. Ábrelo de nuevo y selecciona el índice junto con los archivos que están a su lado.',
             changedWhileOpening: 'El archivo cambió mientras se abría. Vuelve a abrirlo.',
+            replacedAfterExtract: 'Otro archivo ocupa ahora el nombre del PDF extraído. No se ha abierto.',
+            extractedUnchecked: 'El PDF extraído se escribió, pero no se pudo comprobar. No se ha abierto.',
             invalid: 'El archivo está dañado o no es un documento compatible.',
             emptyPdf: 'El archivo PDF está vacío (0 bytes)',
             noPages: 'Este PDF no tiene páginas.',

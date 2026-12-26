@@ -939,21 +939,30 @@ fn validate(entity: &Entity, page: PageBox) -> Result<(), &'static str> {
     if valid { Ok(()) } else { Err(UNSUPPORTED) }
 }
 
-/// A draft's image bytes are there and are the image its record names: its length and SHA-256.
-fn media_resolves(image: &Value, data_base64: Option<&str>) -> bool {
+/// Whether `data_base64` decodes under standard base64 to `byte_length` bytes with lowercase
+/// hex SHA-256 `sha256`.
+pub(crate) fn raster_bytes_match(data_base64: &str, byte_length: u64, sha256: &str) -> bool {
     use base64::Engine as _;
     use sha2::{Digest, Sha256};
-    let Some(bytes) =
-        data_base64.and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
-    else {
+    base64::engine::general_purpose::STANDARD
+        .decode(data_base64)
+        .ok()
+        .is_some_and(|bytes| {
+            bytes.len() as u64 == byte_length
+                && crate::store::witness::hex(&Sha256::digest(&bytes)) == sha256
+        })
+}
+
+/// A draft's image bytes are there and are the image its record names: its length and SHA-256.
+fn media_resolves(image: &Value, data_base64: Option<&str>) -> bool {
+    let (Some(data), Some(length), Some(expected)) = (
+        data_base64,
+        image["byteLength"].as_u64(),
+        image["sha256"].as_str(),
+    ) else {
         return false;
     };
-    let digest: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    image["byteLength"].as_u64() == Some(bytes.len() as u64)
-        && image["sha256"].as_str() == Some(digest.as_str())
+    raster_bytes_match(data, length, expected)
 }
 
 /// The field that holds what the reader types into an annotation of `kind`.
