@@ -814,7 +814,7 @@ mod tests {
                 assert_eq!(judged(), "incomplete", "{other}");
             }
             // One that names only a time, which can come again, or any record.
-            for unclear in ["?2", "*"] {
+            for unclear in ["?2", "*", "*S-1-5-21-1"] {
                 answer(second, unclear);
                 assert_eq!(judged(), "unknown", "{unclear}");
             }

@@ -44,6 +44,7 @@ const SCRATCH: &str = "scratch";
 const ARTIFACT_PREFIX: &str = "EVB-Viewer-";
 /// How much of its SHA-256 the name of a staged installer for Windows begins with.
 const DIGITS: usize = 16;
+const SETUP: &str = "-EVB-setup.exe";
 
 /// One check. `running` is the installed version; `cohort` is the persisted
 /// rollout cookie the previous selection returned, if any.
@@ -1662,27 +1663,29 @@ fn read_receipt(dir: &Path) -> Result<Option<Receipt>, Refusal> {
     Ok(Some(receipt))
 }
 
-/// Where the copy of `asset` in `dir` belongs. Windows can start an installer from there
-/// long after it was staged, with the arguments of its time, and also by a short name. So
-/// the name says which bytes it has: no other release takes it, whether the installer is
-/// still there or not. The digest comes first because a short name keeps only the start.
+/// Where the copy of `asset` in `dir` belongs.
 fn staged(dir: &Path, asset: &Asset) -> PathBuf {
     if asset.name.ends_with(".exe") {
-        dir.join(format!("{}-{}", &hex(&asset.sha256)[..DIGITS], asset.name))
+        dir.join(staged_setup(&asset.sha256))
     } else {
         dir.join(&asset.name)
     }
 }
 
+/// The name of a staged setup for Windows. Windows can start one from the stage long after
+/// it was put there, with the arguments of its time, and also by a short name. So the name
+/// says which bytes it has: no other release takes it, whether the setup is still there or
+/// not. The digest comes first because a short name keeps only the start. It is no longer
+/// than the name in any release, because the path has to fit into the command of a repair.
+pub fn staged_setup(sha256: &[u8; 32]) -> String {
+    format!("{}{SETUP}", &hex(sha256)[..DIGITS])
+}
+
 /// Whether the stage gives an installer or a part of one this name. Versions up to 0.2.0
-/// put no digest before it.
+/// keep the one that it has in the release.
 fn names_artifact(name: &str) -> bool {
     let digits = name.bytes().take_while(u8::is_ascii_hexdigit).count();
-    let name = match name[digits..].strip_prefix('-') {
-        Some(rest) if digits == DIGITS => rest,
-        _ => name,
-    };
-    name.starts_with(ARTIFACT_PREFIX)
+    name.starts_with(ARTIFACT_PREFIX) || (digits == DIGITS && name[digits..].starts_with(SETUP))
 }
 
 fn beside(target: &Path, ending: &str) -> PathBuf {
@@ -2021,18 +2024,19 @@ releaseDate: '2026-12-19T13:32:32.386Z'
     fn the_stage_owns_installers_with_and_without_a_digest() {
         for (name, ours) in [
             ("EVB-Viewer-0.2.0-x64-setup.exe", true),
-            ("0123456789abcdef-EVB-Viewer-0.2.1-x64-setup.exe", true),
-            (
-                "0123456789abcdef-EVB-Viewer-0.2.1-x64-setup.exe.partial",
-                true,
-            ),
-            ("0123456789abcde-EVB-Viewer-0.2.1-x64-setup.exe", false),
-            ("0123456789abcdef-Another-1-setup.exe", false),
+            ("0123456789abcdef-EVB-setup.exe", true),
+            ("0123456789abcdef-EVB-setup.exe.partial", true),
+            ("0123456789abcdef-EVB-setup.exe.mirror.partial", true),
+            ("0123456789abcde-EVB-setup.exe", false),
+            ("0123456789abcdef-another-setup.exe", false),
             ("0123456789abcdef", false),
-            ("é-EVB-Viewer-1.exe", false),
+            ("é-EVB-setup.exe", false),
         ] {
             assert_eq!(names_artifact(name), ours, "{name}");
         }
+        // A path that had room for the setup of a release has room for this name.
+        let shortest = "EVB-Viewer-0.2.1-x64-setup.exe";
+        assert!(staged_setup(&[0; 32]).len() <= shortest.len());
     }
 
     #[test]
@@ -2041,13 +2045,10 @@ releaseDate: '2026-12-19T13:32:32.386Z'
         let dir = folder.path();
         let [awaited, newer] = [
             "EVB-Viewer-0.2.1-x64-setup.exe",
-            "0123456789abcdef-EVB-Viewer-0.2.2-x64-setup.exe",
+            "0123456789abcdef-EVB-setup.exe",
         ]
         .map(|name| dir.join(name));
-        let rest = [
-            "0123456789abcdef-EVB-Viewer-0.2.2-x64-setup.exe.partial",
-            RECEIPT,
-        ];
+        let rest = ["0123456789abcdef-EVB-setup.exe.partial", RECEIPT];
         let fill = || {
             for path in [&awaited, &newer] {
                 fs::write(path, "setup").unwrap();

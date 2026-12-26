@@ -445,7 +445,7 @@ test('setup for all users leaves the version of a person to that person', () => 
         ]);
         inOrder(macros.customAfterReplace, ['StdUtils.ExecShellAsUser', '"--evb-user', 'evbForgetRepair']);
         // An administrator whose token has no pair is no ordinary user either.
-        const rights = macros.customHeader.slice(macros.customHeader.indexOf('Function evbOwnSid'));
+        const rights = macros.evbSidFunctions.slice(macros.evbSidFunctions.indexOf('Function ${UN}evbOwnSid'));
         inOrder(rights, ['StrCpy $R4 "true"', 'i 20,', 'IsUserAnAdmin() i .R1', '${andIf} $R3 = 0', '${andIf} $R1 = 0', '"false"']);
     }
 });
@@ -776,22 +776,38 @@ test('the record calls an app whole only after the proof, and until the next cha
         // What says that the record of the other scope is settled outlives every setup. Only
         // one that removes that record, or the version, may forget it.
         const forgetful = Object.entries(macros).filter(([, text]) => /!insertmacro evbForgetWhole/u.test(text));
-        assert.deepEqual(forgetful.map(([name]) => name).toSorted(), ['evbCancelRepair', 'evbForgetOtherScope']);
-        for (const name of ['customReplace', 'customSectionStart', 'evbDropRepair']) {
-            assert.ok(macros[name].includes('evbKeepEvidence') || name === 'customSectionStart');
+        assert.deepEqual(forgetful.map(([name]) => name).toSorted(), ['evbForgetOtherScope']);
+        for (const name of ['customReplace', 'customSectionStart', 'evbDropRepair', 'evbCancelRepair']) {
             assert.doesNotMatch(macros[name], /EVB_REPAIR_KEY\}" Answer/u);
         }
-        inOrder(macros.evbDropRepair, ['Call evbKeepEvidence', 'evbForgetRepair', 'evbForgetProof SHELL_CONTEXT ""', 'evbDropEmptyKey']);
-        // Without an answer to this very record, the evidence is unclear, and it never
-        // takes the place of a certain answer.
+        assert.match(macros.evbCancelRepair, /Call un\.evbForgetSaid\n/u);
+        // Evidence that is not on the disk ends setup before the own proof goes.
+        inOrder(macros.evbKeepOrStop, ['Call evbKeepEvidence', '${if} $evbKept == "false"', 'SetErrorLevel 2', 'Quit']);
+        inOrder(macros.evbDropRepair, [
+            '!insertmacro evbKeepOrStop',
+            'evbForgetRepair',
+            'evbForgetProof SHELL_CONTEXT ""',
+            'evbDropEmptyKey',
+        ]);
         inOrder(part('evbKeepEvidence'), [
+            'StrCpy $evbKept "true"',
             '${andIf} $R0 S!= $R3',
             'evbReadOther Folder',
-            'Answer "*"',
             'Call evbAboutFolder',
             'Call evbIdentifyOther',
-            '${orIf} $R4 S!= $evbId\n            !insertmacro evbRecord "${EVB_REPAIR_KEY}" Answer "?$evbSince"',
+            '${andIf} $R4 S== $evbId\n            StrCpy $R0 $R4',
+            'StrCpy $R0 "?$evbSince"',
+            'StrCpy $evbFlushed "true"\n          !insertmacro evbPutAnswer\n          !insertmacro evbFlushRegistry\n          StrCpy $evbKept $evbFlushed',
         ]);
+        // What the registry shows of another record counts only once it is on the disk.
+        inOrder(macros.evbPutAnswer, [
+            '!insertmacro evbFlushOther',
+            '${if} $evbFlushed == "false"',
+            'StrCpy $R0 $R1',
+            'StrCpy $R0 $R6',
+            '${if} $R0 == ""\n    DeleteRegValue',
+        ]);
+        inOrder(macros.evbFlushOther, ['evbFlushKey 0x80000003 "$R5\\Software"', 'evbFlushKey 0x80000002 "Software"']);
         inOrder(macros.evbEndSetup, [
             'evbSayProof',
             'evbFlushRegistry',
@@ -805,13 +821,14 @@ test('the record calls an app whole only after the proof, and until the next cha
         ]);
         inOrder(macros.customSectionStart, [
             'evbProve "$R0"',
-            '${andIf} $evbProven == "false"\n    Call evbKeepEvidence',
+            '${andIf} $evbProven == "false"\n    !insertmacro evbKeepOrStop',
             '${if} $evbIdState != "bound"\n      StrCpy $evbId ""',
             '!insertmacro evbWithdrawProof',
             'Call evbPutBack',
         ]);
         inOrder(macros.customReplace, [
-            'Call evbKeepEvidence',
+            // Before anything else is written.
+            'StrCpy $evbExit 2\n  !insertmacro evbKeepOrStop\n',
             'evbRecord "${EVB_REPAIR_KEY}" Folder "$INSTDIR"',
             'OldApp "$R1"',
             'NewApp\n',
@@ -885,7 +902,9 @@ test('a proven folder settles the record of the other scope for it', () => {
             'ClearErrors\n      WriteRegStr HKLM "${EVB_REPAIR_KEY}" Folder "$R0"\n      ${ifNot} ${errors}',
             'SetShellVarContext all\n        StrCpy $installMode "all"',
             '!insertmacro evbForgetRepair',
-            'evbForgetWhole HKLM ""',
+            'evbForgetProof HKLM ""',
+            // An answer about somebody else stays.
+            '${if} $R2 != "*"\n        ${orIf} $R0 S== "*$R1"\n          DeleteRegValue HKLM',
             'HKLM "${EVB_REPAIR_KEY}" User',
             '!insertmacro evbFlushRegistry',
             'StrCpy $installMode "CurrentUser"\n        SetShellVarContext current',
@@ -896,12 +915,14 @@ test('a proven folder settles the record of the other scope for it', () => {
             'Call evbIdentifyOther',
             'evbReadOther Folder',
             'Call evbAboutFolder',
-            'Answer "*"',
-            // One value, so a cut leaves the answer before or this one.
-            '${andIf} $evbIdState == "bound"\n        !insertmacro evbRecord "${EVB_REPAIR_KEY}" Answer "$evbId"',
-            '${elseif} $R0 != "false"\n        !insertmacro evbRecord "${EVB_REPAIR_KEY}" Answer "?$evbSince"',
-            // An answer to a record that is still there stays.
-            '${elseif} $R4 S!= $evbId\n      ${andIf} $R4 S!= "?$evbSince"\n        DeleteRegValue',
+            '${if} $R3 == "*"\n      ${andIf} $R4 S!= $R6',
+            '${andIf} $evbIdState == "bound"\n        StrCpy $R0 $evbId',
+            '${elseif} $R0 != "false"\n        StrCpy $R0 "?$evbSince"',
+            // An answer to a record that is still there stays, and so does one for any record.
+            '${andIf} $R4 S== $evbId\n        StrCpy $R0 $R4',
+            '${andIf} $R4 S== "?$evbSince"\n        StrCpy $R0 $R4',
+            '${andIf} $R4 S== $R6\n        StrCpy $R0 $R4',
+            '!insertmacro evbPutAnswer',
         ]);
     }
 });
@@ -917,7 +938,7 @@ test('no older version takes the place of one that the other scope has proven si
             '${if} $R1 != "false"\n              StrCpy $evbAnswered "unclear"',
             'Call evbIdentifyOwn',
             'evbReadOther Answer\n',
-            '${orIf} $R1 == "*"\n        ${orIf} $R1 S== "?$evbSince"\n          StrCpy $evbAnswered "unclear"',
+            '${orIf} $R4 == "*"\n        ${orIf} $R1 S== "?$evbSince"\n          StrCpy $evbAnswered "unclear"',
             // This very record, and not only one with the same Since.
             '${andIf} $R1 S== $evbId\n          ${if} $evbIdState == "bound"\n            StrCpy $evbAnswered "true"',
         ]);
@@ -938,7 +959,7 @@ test('no older version takes the place of one that the other scope has proven si
         ]);
         inOrder(macros.customSectionStart, [
             'Call evbAskOtherScope',
-            '${andIf} $evbAnswered == "true"\n    !insertmacro evbDropRepair\n    !insertmacro quitSuccess',
+            '${andIf} $evbAnswered == "true"\n    StrCpy $evbLast "true"\n    !insertmacro evbDropRepair\n    !insertmacro quitSuccess',
             // Without a certain answer a repair changes nothing.
             '${andIf} $evbAnswered == "unclear"\n    StrCpy $evbLast "true"\n    !insertmacro evbGiveUp\n    SetErrorLevel 2\n    Quit',
             // Nothing is written before that is decided.
@@ -980,6 +1001,9 @@ test('where the first repair command has room, the second has too', () => {
     assert.equal(first.length, second.length);
     // The longest path of a setup without a short name. The Windows test uses it too.
     assert.equal(259 - `"" ${first} /currentuser`.length, 218);
+    // The app asks for the same command before it closes.
+    const app = readFileSync(new URL('../updater/src/windows.rs', import.meta.url), 'utf8');
+    assert.ok(app.includes(`"\\"{}\\" ${first} /currentuser"`));
     for (const { evbArm } of setupMacros()) {
         inOrder(evbArm, ['${if} $R3 >= 260', '/SHORT', '${if} $R3 < 260\n  ${andIf} $R4 != "\\\\?\\"\n    WriteRegStr']);
     }

@@ -1,4 +1,5 @@
 use super::*;
+use evb_updater::staged_setup;
 use evb_updater::windows::{
     HANDOFF_FILE, HANDOFF_SCHEMA, Installation, LAUNCHER_EXECUTABLE, LOCK_FILE, RESULT_FILE,
     plain_form, plain_path,
@@ -15,6 +16,8 @@ pub(super) struct Windows {
     pub(super) store: HealthStore,
     /// What stands in the way of a setup that replaces this folder.
     pub(super) rights: fn(&Path) -> Option<Blocked>,
+    /// What keeps the setup in the second path from repairing itself there after a cut.
+    pub(super) repair: fn(&Path, &Path) -> Option<Blocked>,
     /// Whether every file of this folder is in place.
     pub(super) installation: fn(&Path) -> Installation,
     /// Whether a setup of this app is at work, whatever it has done so far.
@@ -84,6 +87,7 @@ pub(super) fn for_this_process(profile: PathBuf) -> Result<Arc<dyn Installer>, S
         install,
         store,
         rights: evb_updater::windows::obstacle,
+        repair: evb_updater::windows::repair_obstacle,
         installation: evb_updater::windows::installation,
         setup_runs: evb_updater::windows::setup_runs,
         by_hand,
@@ -122,9 +126,9 @@ impl Installer for Windows {
         self
     }
 
-    fn obstacle(&self, tag: &ReleaseTag) -> Option<Blocked> {
-        // The longest name that a setup has. `prepare` looks at the real one.
-        let setup = format!("EVB-Viewer-Next-{}-arm64-setup.exe", tag.version());
+    fn obstacle(&self, _: &ReleaseTag) -> Option<Blocked> {
+        // Every name is as long as this one. `prepare` looks at the real one.
+        let setup = staged_setup(&[0; 32]);
         (self.by_hand.clone())
             .or_else(|| plain_form(&self.dir.join(setup)).err())
             .map(|reason| Blocked::new(Problem::ByHand, reason))
@@ -254,8 +258,11 @@ impl Installer for Windows {
         }
         self.beside_setup()?;
         // The launcher would find this out only after the app has closed.
-        plain_path(stage.artifact_path())
+        let setup = plain_path(stage.artifact_path())
             .map_err(|reason| Blocked::new(Problem::ByHand, reason))?;
+        if let Some(blocked) = (self.repair)(&self.install, &setup) {
+            return Err(blocked);
+        }
         let source = self.install.join(LAUNCHER_EXECUTABLE);
         let launcher = self.dir.join(LAUNCHER_EXECUTABLE);
         let handoff = self.dir.join(HANDOFF_FILE).with_extension("partial");

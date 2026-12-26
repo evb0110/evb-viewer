@@ -34,6 +34,7 @@ pub use identity::Identity;
 pub use problem::{Blocked, Problem};
 pub use selector::{
     Candidate, CheckRequest, STAGE_LOCK_FILE, Selection, StageLock, Updater, VerifiedStage,
+    staged_setup,
 };
 pub use version::{APP_VERSION, Channel, ReleaseTag};
 

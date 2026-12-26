@@ -1809,10 +1809,18 @@ switch ($Part) {
         # A record of another folder stays.
         New-Item -Force $machine | Out-Null
         Set-ItemProperty -LiteralPath $machine -Name Folder -Value $third
+        # Once nobody could read that record. The answer from then stays as long as it does.
+        if (-not (Test-Path -LiteralPath $mine)) { New-Item $mine | Out-Null }
+        Set-ItemProperty -LiteralPath $mine -Name Answer -Value '*'
         Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
         Assert-Installed $shared 'A setup beside a record of another folder'
         Assert ((Value $machine Folder) -eq $third) 'the record of another folder is gone'
+        Assert ((Value $mine Answer) -ceq '*') 'a setup in another folder took the answer to any record away'
+        Invoke-Setup (Join-Path $shared 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$shared"
+        Assert ((Value $mine Answer) -ceq '*') 'the removal of another folder took the answer away'
         Remove-Item -LiteralPath $machine -Recurse
+        Invoke-Setup $Setup "/S /currentuser /D=$shared"
+        Assert ($null -eq (Value $mine Answer)) 'an answer without a record stays for ever'
         Invoke-Setup (Join-Path $shared 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$shared"
 
         # A setup is cut after its two moves, so an older version is set aside. One file of

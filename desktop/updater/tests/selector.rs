@@ -845,7 +845,7 @@ impl Release {
     /// The name that the stage gives the installer.
     fn staged(&self) -> String {
         if self.artifact.ends_with(".exe") {
-            format!("{}-{}", &digest_hex(BYTES)[..16], self.artifact)
+            format!("{}-EVB-setup.exe", &digest_hex(BYTES)[..16])
         } else {
             self.artifact.clone()
         }

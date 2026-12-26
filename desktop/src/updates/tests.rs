@@ -33,11 +33,9 @@ fn none_eligible() -> Response {
 const COHORT: &str = "0f3c-11aa-22bb-33cc";
 const LATEST: &str = "/landing/api/releases/next";
 const ARTIFACT: &str = "EVB-Viewer-Next-0.1.631-nightly.20261220.2-x64-setup.exe";
-/// The name of `installer` with [`BYTES`] in the stage.
-fn staged(installer: &str) -> String {
-    let digest = Sha256::digest(BYTES);
-    let digits: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    format!("{digits}-{installer}")
+/// The name of a setup with [`BYTES`] in the stage.
+fn staged() -> String {
+    evb_updater::staged_setup(&Sha256::digest(BYTES).into())
 }
 
 const TEAM: &str = "TEST000001";
@@ -524,8 +522,13 @@ fn a_release_replaced_during_its_transfer_is_followed_too() {
         .unwrap();
     assert_eq!(app.finish(download.run()), Event::Ready);
     assert_eq!(app.state(), &State::Ready(release(NEWER)));
-    assert!(!probe.dir.join(staged(ARTIFACT)).exists());
-    assert!(probe.dir.join(staged(&installer(NEWER))).exists());
+    // Both releases have the same bytes here, and so the same name in the stage.
+    assert_eq!(fs::read(probe.dir.join(staged())).unwrap(), BYTES);
+    let receipt = fs::read_to_string(probe.dir.join("stage.json")).unwrap();
+    assert!(
+        receipt.contains(NEWER) && !receipt.contains(VERSION),
+        "{receipt}"
+    );
 }
 
 #[test]
@@ -566,7 +569,7 @@ fn a_replacement_is_still_authenticated() {
         app.finish(download.run()),
         Event::Refused(Refusal::Integrity(_))
     ));
-    assert!(!probe.dir.join(staged(&installer(NEWER))).exists());
+    assert!(!probe.dir.join(staged()).exists());
     probe.uncharged();
 }
 
@@ -1107,7 +1110,7 @@ fn withdrawal_and_corruption_after_download_block_handoff() {
         if withdraw {
             server.set(LATEST, none_eligible());
         } else {
-            fs::write(probe.dir.join(staged(ARTIFACT)), b"changed").unwrap();
+            fs::write(probe.dir.join(staged()), b"changed").unwrap();
         }
         let result = preserved(&mut app, ticket).run();
         let event = app.finish(result);
@@ -1116,7 +1119,7 @@ fn withdrawal_and_corruption_after_download_block_handoff() {
         } else {
             assert!(matches!(event, Event::Refused(Refusal::Integrity(_))));
         }
-        assert!(app.accepts_mutations() && !probe.dir.join(staged(ARTIFACT)).exists());
+        assert!(app.accepts_mutations() && !probe.dir.join(staged()).exists());
         probe.uncharged();
     }
 }
@@ -1264,6 +1267,7 @@ fn old_version_yields_to_launcher_then_suppresses_three_failed_starts() {
         install: probe.root.path().join("install"),
         store: probe.store(),
         rights: |_| None,
+        repair: |_, _| None,
         installation: |_| Installation::Whole,
         setup_runs: || false,
         by_hand: None,
@@ -1295,7 +1299,7 @@ fn old_version_yields_to_launcher_then_suppresses_three_failed_starts() {
         br#"{"outcome":"deferred","relaunched":true}"#,
     )
     .unwrap();
-    fs::write(probe.dir.join(staged(ARTIFACT)), BYTES).unwrap();
+    fs::write(probe.dir.join(staged()), BYTES).unwrap();
     for count in 1..=3 {
         let Launch::Run(mut app) = start() else {
             panic!("unexpected yield")
@@ -1317,7 +1321,7 @@ fn old_version_yields_to_launcher_then_suppresses_three_failed_starts() {
         if count == 3 {
             let job = app.check().unwrap();
             assert_eq!(app.finish(job.run()), Event::Suppressed);
-            assert!(app.begin_install().is_none() && !probe.dir.join(staged(ARTIFACT)).exists());
+            assert!(app.begin_install().is_none() && !probe.dir.join(staged()).exists());
         }
     }
 }
@@ -1333,6 +1337,7 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
         install: install.clone(),
         store: probe.store(),
         rights: |_| None,
+        repair: |_, _| None,
         installation: |_| Installation::Whole,
         setup_runs: || false,
         by_hand: None,
@@ -1593,7 +1598,7 @@ fn candidate_acknowledges_only_once_usable_and_can_check_after_helper_finalizes(
         "old_version":"0.1.630","new_version":"0.1.631-nightly.20261220.2","phase":"launched"
     });
     fs::write(dir.join(JOURNAL_FILE), journal.to_string()).unwrap();
-    fs::write(dir.join(staged(ARTIFACT)), BYTES).unwrap();
+    fs::write(dir.join(staged()), BYTES).unwrap();
     let launch = Updates::assemble(
         admit(
             Some("direct"),
@@ -1626,7 +1631,7 @@ fn candidate_acknowledges_only_once_usable_and_can_check_after_helper_finalizes(
             assert!(Instant::now() < deadline, "missing launch acknowledgement");
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(dir.join(staged(ARTIFACT)).exists());
+        assert!(dir.join(staged()).exists());
         journal["phase"] = "installed".into();
         fs::write(dir.join(JOURNAL_FILE), journal.to_string()).unwrap();
         drop(lock);
@@ -1638,7 +1643,7 @@ fn candidate_acknowledges_only_once_usable_and_can_check_after_helper_finalizes(
         Some(PreviousHandoff::Mac(Outcome::Installed { .. }))
     ));
     assert_eq!(confirm(), Ok(None));
-    assert!(!probe.dir.join(staged(ARTIFACT)).exists());
+    assert!(!probe.dir.join(staged()).exists());
     let job = app.check().unwrap();
     assert!(matches!(app.finish(job.run()), Event::UpToDate(_)));
 }
@@ -1661,7 +1666,7 @@ fn unresolved_mac_lock_keeps_stage_and_defers_checks_only_until_finalization() {
         .unwrap();
     let lock = File::create(probe.dir.join(LOCK_FILE)).unwrap();
     let lock = StageLock::try_lock(lock).unwrap();
-    fs::write(probe.dir.join(staged(ARTIFACT)), BYTES).unwrap();
+    fs::write(probe.dir.join(staged()), BYTES).unwrap();
     let launch = Updates::assemble(
         admit(
             Some("direct"),
@@ -1681,7 +1686,7 @@ fn unresolved_mac_lock_keeps_stage_and_defers_checks_only_until_finalization() {
     let job = app.check().unwrap();
     assert_eq!(app.finish(job.run()), Event::Refused(Refusal::Busy));
     assert!(server.requests().is_empty());
-    assert_eq!(fs::read(probe.dir.join(staged(ARTIFACT))).unwrap(), BYTES);
+    assert_eq!(fs::read(probe.dir.join(staged())).unwrap(), BYTES);
     drop(lock);
     let job = app.check().unwrap();
     assert!(matches!(app.finish(job.run()), Event::UpToDate(_)));
@@ -1802,7 +1807,7 @@ fn cancelling_a_restart_ends_its_stalled_recheck_and_keeps_the_download() {
     assert!(!app.stopping() && !lock_held(&probe.dir.join(".lock")));
     assert_eq!(app.finish(completion), Event::Stale);
     assert_eq!(
-        fs::read(probe.dir.join(staged(ARTIFACT))).unwrap(),
+        fs::read(probe.dir.join(staged())).unwrap(),
         BYTES,
         "a cancelled restart must not discard the update"
     );
@@ -1944,9 +1949,7 @@ fn cancel_check_aborts_in_flight_download_and_removes_partial() {
     let left = fs::read_dir(&probe.dir).unwrap();
     let left: Vec<_> = left.map(|it| it.unwrap().file_name()).collect();
     assert!(
-        !left
-            .iter()
-            .any(|it| it.to_string_lossy().contains(ARTIFACT)),
+        !left.iter().any(|it| it.to_string_lossy().contains("setup")),
         "a cancelled download must leave nothing: {left:?}"
     );
     probe.uncharged();
@@ -2779,6 +2782,7 @@ fn windows_start(
                 install: probe.root.path().join("install"),
                 store: probe.store(),
                 rights: |_| None,
+                repair: |_, _| None,
                 installation,
                 setup_runs: || false,
                 by_hand: None,
@@ -3169,6 +3173,7 @@ fn nothing_is_staged_or_handed_over_beside_a_windows_setup() {
                 install,
                 store: probe.store(),
                 rights: |_| None,
+                repair: |_, _| None,
                 installation: |_| Installation::Whole,
                 setup_runs: || RUNS.load(Ordering::SeqCst),
                 by_hand: None,
@@ -3194,7 +3199,7 @@ fn nothing_is_staged_or_handed_over_beside_a_windows_setup() {
     let job = app.download(|_| {}).unwrap();
     runs(true);
     assert_eq!(app.finish(job.run()), Event::Refused(Refusal::Busy));
-    assert!(!probe.dir.join(staged(ARTIFACT)).exists());
+    assert!(!probe.dir.join(staged()).exists());
 
     // It starts after the download.
     runs(false);
@@ -3206,6 +3211,50 @@ fn nothing_is_staged_or_handed_over_beside_a_windows_setup() {
     let blocked = app.finish(job.run());
     assert!(
         matches!(blocked, Event::InstallBlocked(Problem::Busy, _)),
+        "{blocked:?}"
+    );
+    assert!(!probe.dir.join(HANDOFF_FILE).exists());
+    assert!(matches!(app.state(), State::Ready(_)));
+}
+
+/// The path of the setup is known only now, and without a repair setup changes nothing.
+#[test]
+fn a_setup_that_cannot_repair_itself_does_not_close_the_app() {
+    let (probe, server) = (Probe::new(), feed());
+    let install = probe.root.path().join("install");
+    fs::create_dir(&install).unwrap();
+    fs::write(install.join(LAUNCHER_EXECUTABLE), BYTES).unwrap();
+    let launch = Updates::assemble(
+        admit(Some("direct"), ReleaseTag::parse_version("0.1.630")),
+        probe.settings(),
+        || updater(&server),
+        || {
+            Ok(Arc::new(windows::Windows {
+                dir: probe.dir.clone(),
+                install,
+                store: probe.store(),
+                rights: |_| None,
+                repair: |_, setup| {
+                    assert!(setup.ends_with(staged()), "{}", setup.display());
+                    Some(Blocked::new(Problem::ByHand, "too long"))
+                },
+                installation: |_| Installation::Whole,
+                setup_runs: || false,
+                by_hand: None,
+                patience: Duration::ZERO,
+                doubted: OnceLock::new(),
+            }))
+        },
+    );
+    let Launch::Run(mut app) = launch else {
+        panic!("unexpected yield")
+    };
+    ready(&mut app);
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    let blocked = app.finish(job.run());
+    assert!(
+        matches!(blocked, Event::InstallBlocked(Problem::ByHand, _)),
         "{blocked:?}"
     );
     assert!(!probe.dir.join(HANDOFF_FILE).exists());
@@ -3233,6 +3282,7 @@ fn a_path_that_no_setup_can_use_leaves_the_update_to_the_user() {
                     install: probe.root.path().join("install"),
                     store: probe.store(),
                     rights: |_| None,
+                    repair: |_, _| None,
                     installation: |_| Installation::Whole,
                     setup_runs: || false,
                     by_hand: by_hand.map(str::to_owned),

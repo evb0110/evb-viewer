@@ -46,7 +46,7 @@ pub(crate) mod successor;
 pub mod sys;
 
 #[cfg(windows)]
-pub use rights::{installation, obstacle, setup_runs};
+pub use rights::{installation, obstacle, repair_obstacle, setup_runs};
 #[cfg(windows)]
 pub use successor::setup_unfinished;
 
@@ -409,6 +409,17 @@ pub(crate) fn free_space(dir: &Path) -> io::Result<u64> {
         return Err(io::Error::last_os_error());
     }
     Ok(free)
+}
+
+/// What setup writes for the next sign-in, if it fits: Windows ignores 260 characters or
+/// more. The other command of a repair is as long as this one (`build/installer.nsh`).
+#[cfg(any(windows, test))]
+fn repair_command(setup: &Path) -> Option<String> {
+    let command = format!(
+        "\"{}\" --evb-repair --updated /S /currentuser",
+        setup.display()
+    );
+    (command.encode_utf16().count() < 260).then_some(command)
 }
 
 /// The program that an entry for the next sign-in starts, as setup writes it.
@@ -1281,7 +1292,7 @@ impl Launcher<'_> {
 mod tests {
     use std::path::Path;
 
-    use super::entry_program;
+    use super::{entry_program, repair_command};
 
     #[test]
     fn an_entry_names_its_program_in_quotes() {
@@ -1293,5 +1304,15 @@ mod tests {
         for unknown in ["", "setup.exe /S", r#""setup.exe"#, r#""" /S"#] {
             assert_eq!(entry_program(unknown), None, "{unknown}");
         }
+    }
+
+    #[test]
+    fn a_repair_needs_a_command_that_windows_starts() {
+        let setup = |length: usize| format!(r"C:\{}", "ж".repeat(length - 3));
+        let longest = setup(218);
+        let command = repair_command(Path::new(&longest)).unwrap();
+        assert_eq!(command.encode_utf16().count(), 259);
+        assert_eq!(entry_program(&command), Some(Path::new(&longest)));
+        assert_eq!(repair_command(Path::new(&setup(219))), None);
     }
 }

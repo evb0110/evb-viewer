@@ -1,10 +1,11 @@
 //! Whether this user can get a setup past the question for an administrator.
 
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
 use std::fs;
 use std::io;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError,
@@ -13,6 +14,7 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS,
     TOKEN_QUERY, TokenElevation, TokenElevationType, TokenElevationTypeLimited,
 };
+use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
 };
@@ -32,6 +34,37 @@ pub fn obstacle(install_dir: &Path) -> Option<Blocked> {
         Ok(Scope::ThisUser) => None,
         Ok(Scope::AllUsers) => refused(),
         Err(blocked) => Some(blocked),
+    }
+}
+
+/// What keeps `setup` from repairing itself after a cut. A setup for this user writes its
+/// command for the next sign-in and changes nothing without it, so it must fit before the
+/// app closes. One for all users is started by a person.
+pub fn repair_obstacle(install_dir: &Path, setup: &Path) -> Option<Blocked> {
+    if matches!(scope(install_dir), Ok(Scope::AllUsers)) {
+        return None;
+    }
+    let fits = |path: &Path| super::repair_command(path).is_some();
+    if fits(setup) || short_path(setup).is_ok_and(|short| fits(&short)) {
+        return None;
+    }
+    Some(Blocked::new(
+        Problem::ByHand,
+        format!("the path is too long for a repair: {}", setup.display()),
+    ))
+}
+
+/// As setup asks for it. A drive without short names gives the same path.
+fn short_path(path: &Path) -> io::Result<PathBuf> {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut short = vec![0u16; 1024];
+    // SAFETY: a NUL-terminated name and a writable buffer of the stated size.
+    let length =
+        unsafe { GetShortPathNameW(wide.as_ptr(), short.as_mut_ptr(), short.len() as u32) };
+    match length as usize {
+        0 => Err(io::Error::last_os_error()),
+        length if length < short.len() => Ok(OsString::from_wide(&short[..length]).into()),
+        _ => Err(io::ErrorKind::InvalidFilename.into()),
     }
 }
 
@@ -113,7 +146,7 @@ enum Record {
 /// scope, because only an administrator may change the one for all users. Setups up to
 /// 0.2.0 write no `Id`, only times, and a clock can be set back. So their time counts
 /// only in the own record, and any other proof for this folder leaves doubt. So does an
-/// answer that names only the time of a record, or `*`, any record.
+/// answer that names only the time of a record, or with `*` any record.
 fn record(install_dir: &Path, root: HKEY, other: HKEY, key: &str) -> io::Result<Record> {
     let Some(folder) = registry_value(root, key, "Folder")? else {
         return Ok(Record::Settled);
@@ -171,7 +204,8 @@ fn record(install_dir: &Path, root: HKEY, other: HKEY, key: &str) -> io::Result<
         // As long as nothing is proven it is the `Id` of that record.
         whole != text(other, "Id")? && names_it(&whole)?
     };
-    let doubt = named || answer == "*" || answer.strip_prefix('?') == Some(&since) || about_here;
+    let doubt =
+        named || answer.starts_with('*') || answer.strip_prefix('?') == Some(&since) || about_here;
     Ok(if doubt {
         Record::Doubtful
     } else {
