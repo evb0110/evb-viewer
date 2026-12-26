@@ -502,6 +502,7 @@ export default {
         completedTitle: 'Scanbereinigung abgeschlossen',
         completedPartialTitle: 'Ausgewählte Seiten bereinigt',
         choicesNotStored: {
+            close: 'Beim Schließen von „{name}“ gehen die nicht gespeicherten Bereinigungseinstellungen verloren.',
             title: 'Diese Bereinigungseinstellungen werden nicht gespeichert',
             fileChanged: 'Die Datei wurde nach dem Öffnen geändert. Ihre Einstellungen gelten, bis Sie die Datei schließen.',
             tooManyPages:

@@ -499,6 +499,7 @@ export default {
         completedTitle: 'Limpeza de digitalizações concluída',
         completedPartialTitle: 'Páginas selecionadas limpas',
         choicesNotStored: {
+            close: 'Ao fechar «{name}», perderá as definições de limpeza não guardadas.',
             title: 'Estas definições de limpeza não são guardadas',
             fileChanged: 'O ficheiro foi alterado depois de aberto. As suas definições aplicam-se até o fechar.',
             tooManyPages: 'Não é possível guardar definições para mais de {max} páginas. Aplicam-se até fechar o ficheiro.',

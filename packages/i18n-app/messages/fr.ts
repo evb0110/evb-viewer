@@ -496,6 +496,7 @@ export default {
         completedTitle: 'Nettoyage des scans terminé',
         completedPartialTitle: 'Pages sélectionnées nettoyées',
         choicesNotStored: {
+            close: 'Si vous fermez « {name} », les réglages de nettoyage non enregistrés seront perdus.',
             title: 'Ces réglages de nettoyage ne sont pas enregistrés',
             fileChanged: 'Le fichier a été modifié après son ouverture. Vos réglages s’appliquent jusqu’à sa fermeture.',
             tooManyPages:

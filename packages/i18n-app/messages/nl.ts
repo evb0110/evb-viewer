@@ -500,6 +500,7 @@ export default {
         completedTitle: 'Scanopschoning voltooid',
         completedPartialTitle: 'Geselecteerde pagina’s opgeschoond',
         choicesNotStored: {
+            close: 'Als u ‘{name}’ sluit, gaan de niet-opgeslagen instellingen voor opschonen verloren.',
             title: 'Deze opschooninstellingen worden niet opgeslagen',
             fileChanged: 'Het bestand is na het openen gewijzigd. Uw instellingen gelden totdat u het sluit.',
             tooManyPages: 'Instellingen voor meer dan {max} pagina’s kunnen niet worden opgeslagen. Ze gelden totdat u het bestand sluit.',

@@ -224,7 +224,7 @@ impl Viewer {
         let held = self.scan_stage_held(cx);
         let Some(shown) = self
             .scan_current_preview(cx)
-            .filter(|shown| !held && shown.rotation == page.rotation_degrees)
+            .filter(|_| !held && self.scan_geometry_matches(&page, cx))
             .filter(|_| !self.scan_awaits_detection(cx))
         else {
             return places;
@@ -278,12 +278,13 @@ impl Viewer {
         let zones = (0..page.manual_zones.picture.len())
             .map(|index| (ZoneKind::Picture, index))
             .chain((0..page.manual_zones.fill.len()).map(|index| (ZoneKind::Fill, index)));
+        let selected = self.scan_selected_zone(cx);
         for (kind, index) in zones {
             let Some(area) = zone_area(page, kind, index) else {
                 continue;
             };
             places.push((Target::Zone(kind, index), Place::Over(0, area)));
-            if self.scan.selected_zone == Some((kind, index)) {
+            if selected == Some((kind, index)) {
                 places.extend(ZONE_CORNERS.map(|(corner, _)| {
                     (
                         Target::ZoneCorner(corner),
@@ -300,6 +301,16 @@ impl Viewer {
         if !self.scan_options(cx).match_page_size {
             self.scan.active_placement = None;
             self.scan.placement_drag = None;
+        }
+        if self.scan.selected_zone.is_some() && self.scan_selected_zone(cx).is_none() {
+            self.scan.selected_zone = None;
+            self.scan.zone_drag = None;
+            if matches!(
+                self.scan_focused_handle(window),
+                Some(Target::Zone(..) | Target::ZoneCorner(_))
+            ) {
+                self.scan_focus_workspace(window, cx);
+            }
         }
         let places = self.scan_handle_places(cx);
         // Also when a new preview moves it, some frames after the key.
@@ -414,6 +425,11 @@ impl Viewer {
         let Some(target) = self.scan_focused_handle(window) else {
             return false;
         };
+        if self.scan_stage_held(cx)
+            || !self.scan_geometry_matches(&self.scan_options(cx).page(self.scan.page), cx)
+        {
+            return false;
+        }
         let step = if coarse { COARSE_STEP } else { STEP };
         let (dx, dy) = match key {
             "left" => (-step, 0.0),
@@ -438,7 +454,7 @@ impl Viewer {
             Target::Placement(_) => return false,
             Target::Zone(kind, index) => self.scan_nudge_zone(kind, index, Grip::Move, dx, dy, cx),
             Target::ZoneCorner(corner) => {
-                if let Some((kind, index)) = self.scan.selected_zone {
+                if let Some((kind, index)) = self.scan_selected_zone(cx) {
                     self.scan_nudge_zone(kind, index, corner.grip(), dx, dy, cx);
                 }
             }
@@ -517,7 +533,7 @@ impl Viewer {
         cx: &App,
     ) -> AnyElement {
         let strings = &cx.global::<Settings>().active.strings;
-        let selected = self.scan.selected_zone;
+        let selected = self.scan_selected_zone(cx);
         let handles: Vec<_> = self
             .scan
             .handles

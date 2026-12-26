@@ -497,6 +497,7 @@ export default {
         completedTitle: 'Limpieza del escaneo completada',
         completedPartialTitle: 'Páginas seleccionadas limpiadas',
         choicesNotStored: {
+            close: 'Al cerrar «{name}» se perderán los ajustes de limpieza sin guardar.',
             title: 'Estos ajustes de limpieza no se guardan',
             fileChanged: 'El archivo cambió después de abrirlo. Tus ajustes se aplican hasta que lo cierres.',
             tooManyPages: 'No se pueden guardar ajustes para más de {max} páginas. Se aplican hasta que cierres el archivo.',

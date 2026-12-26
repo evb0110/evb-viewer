@@ -19,10 +19,7 @@ use crate::{
     ocr::session::fill,
     scan::{
         findings, job,
-        settings::{
-            Half, LayoutMode, Options, OutputMode, PageLayout, PageOverride, PictureZoneLayer,
-            ReadingOrder,
-        },
+        settings::{Half, Options, OutputMode, PageOverride, PictureZoneLayer, ReadingOrder},
     },
     shell::{
         settings::Settings,
@@ -427,12 +424,13 @@ impl Rendered {
             .as_ref()
             .map(|o| o.page(key.page).margins_mm.unwrap_or(o.margins_mm));
         let old_matched = old_options.as_ref().is_some_and(|o| o.match_page_size);
-        let layout_chosen = old_options.as_ref().is_some_and(|o| {
-            let page = o.page(key.page);
-            o.layout_mode != LayoutMode::Auto
-                || page.layout_override != PageLayout::Auto
-                || page.manual_split.is_some()
-        });
+        let layout = old_options
+            .as_ref()
+            .map(|o| {
+                let page = o.page(key.page);
+                (o.layout_mode, page.layout_override, page.manual_split)
+            })
+            .unwrap_or_default();
         let outputs = outputs
             .into_iter()
             .filter_map(|output| {
@@ -476,7 +474,10 @@ impl Rendered {
             rotation,
             outputs,
             detected,
-            layout_known: detected || layout_chosen || job::layout_proven(page_metadata),
+            layout_known: detected
+                || layout != Default::default()
+                || job::layout_proven(page_metadata),
+            layout,
         }
     }
 }
@@ -661,7 +662,12 @@ pub(super) fn detail_tile_geometry(
 impl Viewer {
     /// Whether the stage shows the source page: chosen, held for comparison, or all there is.
     pub(super) fn scan_showing_original(&self, options: &Options) -> bool {
-        options.preserve_original_quality
+        if let Some(drag) = &self.scan.cutter_drag {
+            return drag.original;
+        }
+        self.scan.drag.is_some()
+            || self.scan.zone_drag.is_some()
+            || options.preserve_original_quality
             || self.scan.compare_original_held
             || self.scan.preview_view_mode == PreviewViewMode::Original
     }
@@ -1297,7 +1303,7 @@ impl Viewer {
             strings.text("scanCleanup.preview.page"),
             &[("page", page.to_string()), ("total", total.to_string())],
         );
-        let effective_view_mode = if self.scan.compare_original_held {
+        let effective_view_mode = if self.scan_showing_original(options) {
             PreviewViewMode::Original
         } else {
             self.scan.preview_view_mode
@@ -1480,6 +1486,7 @@ impl Viewer {
                         )
                         .on_change(move |mode, _, cx| {
                             mode_entity.update(cx, |viewer, cx| {
+                                viewer.scan_cancel_drag();
                                 viewer.scan.preview_view_mode = mode;
                                 viewer.scan.crop_focus = None;
                                 if mode == PreviewViewMode::Original {
@@ -1543,7 +1550,8 @@ impl Viewer {
             ZoneToolMode::Fill => ZoneToolMode::Fill,
             ZoneToolMode::Picture | ZoneToolMode::Off => ZoneToolMode::Picture,
         };
-        let selected_picture_layer = match self.scan.selected_zone {
+        let selected = self.scan_selected_zone(cx);
+        let selected_picture_layer = match selected {
             Some((ZoneKind::Picture, idx)) => own.manual_zones.picture.get(idx).map(|z| z.layer),
             _ => None,
         };
@@ -1619,7 +1627,9 @@ impl Viewer {
                             .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                                 let next = next_picture_layer(active_layer);
                                 viewer.scan.zone_layer = next;
-                                if let Some((ZoneKind::Picture, idx)) = viewer.scan.selected_zone {
+                                if let Some((ZoneKind::Picture, idx)) =
+                                    viewer.scan_selected_zone(cx)
+                                {
                                     let current_page = viewer.scan.page;
                                     viewer.scan_edit(
                                         |o| {
@@ -1633,6 +1643,7 @@ impl Viewer {
                                         },
                                         cx,
                                     );
+                                    viewer.scan_select_zone(ZoneKind::Picture, idx, cx);
                                 }
                                 cx.notify();
                             }))
@@ -1654,7 +1665,7 @@ impl Viewer {
             .flex_none()
             .items_center()
             .gap(px(tokens::SPACE_SM * scale));
-        if self.scan.selected_zone.is_some() {
+        if selected.is_some() {
             let del_entity = entity.clone();
             right_controls = right_controls.child(
                 IconButton::new(
@@ -2084,7 +2095,7 @@ impl Viewer {
                     })
                     .collect();
                 let current_record = self.scan_page_record(cx);
-                let rotation_matches = self.scan_rotation_matches(&own, cx);
+                let rotation_matches = self.scan_geometry_matches(&own, cx);
                 let cutter_paint = (rotation_matches && !awaits_detection)
                     .then(|| {
                         let state = CutterState {
@@ -2096,6 +2107,7 @@ impl Viewer {
                             .map(|x| (x, state))
                     })
                     .flatten();
+                let selected = self.scan_selected_zone(cx);
                 let live_zone_area = |kind: ZoneKind, idx: usize, fallback: Area| {
                     self.scan
                         .zone_drag
@@ -2131,7 +2143,7 @@ impl Viewer {
                                 ),
                                 kind: ZoneKind::Picture,
                                 is_eraser: zone.layer != PictureZoneLayer::Painter2,
-                                selected: self.scan.selected_zone == Some((ZoneKind::Picture, idx)),
+                                selected: selected == Some((ZoneKind::Picture, idx)),
                                 draft: false,
                             });
                         }
@@ -2154,7 +2166,7 @@ impl Viewer {
                                 ),
                                 kind: ZoneKind::Fill,
                                 is_eraser: false,
-                                selected: self.scan.selected_zone == Some((ZoneKind::Fill, idx)),
+                                selected: selected == Some((ZoneKind::Fill, idx)),
                                 draft: false,
                             });
                         }
@@ -2389,7 +2401,7 @@ impl Viewer {
 
                 let cleaned_label = labels.join(" / ");
                 let margin_guide = shown_matches_page
-                    && self.scan_rotation_matches(&own, cx)
+                    && self.scan_geometry_matches(&own, cx)
                     && options.crop
                     && !options.preserve_original_quality
                     && !self.scan.zone_editing
