@@ -1814,6 +1814,93 @@ fn copied(edits: &PilotEdit) -> bool {
         .is_some_and(|directory| directory.baseline_copy().is_some())
 }
 
+#[test]
+fn two_fitting_copies_do_not_pay_for_allocated_bytes_twice() {
+    fn room(dir: &Path, requested: u64) -> bool {
+        let used: u64 = ["one", "two"]
+            .iter()
+            .filter_map(|name| dir.join(name).metadata().ok())
+            .map(|meta| meta.len())
+            .sum();
+        used + requested <= 41 << 20
+    }
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("document");
+    std::fs::create_dir(&dir).unwrap();
+    let source = dir.join("source");
+    File::create_new(&source)
+        .unwrap()
+        .set_len(20 << 20)
+        .unwrap();
+    let fact = store::witness::path_fact(&source).unwrap().unwrap();
+    let one = dir.join("one");
+    let two = dir.join("two");
+    let first = copy_version(&source, &fact, &one, room, || {
+        if one.metadata().unwrap().len() == 8 << 20 {
+            assert_eq!(
+                copy_version(&source, &fact, &two, room, || true).unwrap(),
+                CopyAttempt::Copied
+            );
+        }
+        true
+    })
+    .unwrap();
+    assert_eq!(first, CopyAttempt::Copied);
+    for target in [one, two] {
+        assert_eq!(target.metadata().unwrap().len(), 20 << 20);
+    }
+}
+
+#[test]
+fn a_private_copy_stops_if_another_writer_uses_the_reserve() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("book.pdf");
+    let target = root.path().join("private.pdf");
+    let length = 18 << 20;
+    File::create_new(&source).unwrap().set_len(length).unwrap();
+    let baseline = store::witness::path_fact(&source).unwrap().unwrap();
+    // Another writer consumes the spare space as soon as this copy starts.
+    let copied = copy_version(
+        &source,
+        &baseline,
+        &target,
+        |dir, _| !dir.join("private.pdf").exists(),
+        || true,
+    )
+    .unwrap();
+    assert_eq!(copied, CopyAttempt::Stopped);
+    assert!(target.metadata().unwrap().len() < length);
+}
+
+#[test]
+fn a_private_copy_stops_if_two_files_would_spend_the_same_space() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("one-document");
+    let other = root.path().join("another-document");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let source = dir.join("book.pdf");
+    std::fs::write(&source, b"123456").unwrap();
+    let baseline = store::witness::path_fact(&source).unwrap().unwrap();
+    let room = |_: &Path, bytes| bytes <= 10;
+    let second = || copy_version(&source, &baseline, &other.join("two"), room, || true).unwrap();
+    let first = copy_version(&source, &baseline, &dir.join("one"), room, || {
+        assert_eq!(
+            second(),
+            CopyAttempt::NoRoom,
+            "both copies consumed the same free space"
+        );
+        false
+    })
+    .unwrap();
+    assert_eq!(first, CopyAttempt::Stopped);
+    assert_eq!(
+        second(),
+        CopyAttempt::Copied,
+        "cancellation must return the space"
+    );
+}
+
 /// How the first edit's private copy came to be.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Copy {
@@ -1825,9 +1912,13 @@ enum Copy {
 
 /// A document with one stored note, and the store directory it is in.
 fn with_stored_note(root: &Path, copy: Copy) -> (PathBuf, Store, PilotEdit) {
+    stored_note_on(root, copy, b"%PDF-1.7\nthe opened version\n")
+}
+
+fn stored_note_on(root: &Path, copy: Copy, bytes: &[u8]) -> (PathBuf, Store, PilotEdit) {
     crate::store::fsio::NO_CLONE.set(copy != Copy::Cloned);
     let source = root.join("open.pdf");
-    std::fs::write(&source, b"%PDF-1.7\nthe opened version\n").unwrap();
+    std::fs::write(&source, bytes).unwrap();
     let store = Store::open(&root.join("store")).unwrap();
     let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
     let revision = engine::file_revision(&source).unwrap();
@@ -1866,6 +1957,344 @@ fn clones(root: &Path) -> bool {
     let from = root.join("clone-from");
     std::fs::write(&from, b"bytes").unwrap();
     crate::store::fsio::clone_new_working(&from, &root.join("clone-to")).is_ok()
+}
+
+#[test]
+fn an_open_tab_can_finish_its_private_copy_after_space_returns() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, _, edits) = with_stored_note(root.path(), Copy::Absent);
+    store::fsio::NO_CLONE.set(true);
+    edits.keep_copy_with(&mut CopyProgress::default(), |_, _| false, |_| None);
+    assert!(!copied(&edits));
+    edits.keep_copy_with(&mut CopyProgress::default(), |_, _| true, |_| None);
+    store::fsio::NO_CLONE.set(false);
+    let guard = edits.document.directory.lock().unwrap();
+    let copy = guard
+        .as_ref()
+        .unwrap()
+        .baseline_copy()
+        .expect("the open tab must regain its copy");
+    assert_eq!(
+        std::fs::read(&copy.path).unwrap(),
+        std::fs::read(source).unwrap()
+    );
+}
+
+#[test]
+fn a_copy_retry_cannot_adopt_an_outside_edit_with_the_old_time() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, _, edits) = with_stored_note(root.path(), Copy::Absent);
+    store::fsio::NO_CLONE.set(true);
+    edits.keep_copy_with(
+        &mut CopyProgress::default(),
+        |_, _| false,
+        |n| (n < 2).then(page),
+    );
+    let mut file = File::options().write(true).open(&source).unwrap();
+    let modified = file.metadata().unwrap().modified().unwrap();
+    std::io::Write::write_all(&mut file, b"OTHER").unwrap();
+    file.set_modified(modified).unwrap();
+    drop(file);
+    let finished = edits.keep_copy_with(&mut CopyProgress::default(), |_, _| true, |_| None);
+    store::fsio::NO_CLONE.set(false);
+    assert!(finished, "do not copy the wrong file again");
+    assert!(!copied(&edits));
+    assert!(std::fs::read(source).unwrap().starts_with(b"OTHER"));
+}
+
+#[test]
+fn a_copy_retry_without_a_whole_hash_cannot_adopt_a_renumbered_pdf() {
+    use store::drill::testing;
+    let root = tempfile::tempdir().unwrap();
+    let original = std::fs::read("tests/fixtures/print/marked-two-page.pdf").unwrap();
+    let (source, store, edits) = stored_note_on(root.path(), Copy::Absent, &original);
+    edits.remember_sample(0);
+    let id = edits.directory_id().unwrap();
+    let mut progress = CopyProgress::default();
+    testing::on("whole-read", || Err(std::io::ErrorKind::Interrupted.into()));
+    assert!(!edits.keep_copy_with(&mut progress, |_, _| false, |_| None));
+    testing::clear();
+    let next = root.path().join("replacement.pdf");
+    let mut other = other_program_pdf();
+    other.truncate(original.len());
+    assert_ne!(other, original);
+    std::fs::write(&next, &other).unwrap();
+    File::options()
+        .write(true)
+        .open(&next)
+        .unwrap()
+        .set_modified(source.metadata().unwrap().modified().unwrap())
+        .unwrap();
+    std::fs::rename(&next, &source).unwrap();
+    let pages = |i| (i < 2).then(page);
+    let finished = edits.keep_copy_with(&mut progress, |_, _| true, pages);
+    assert!(
+        finished,
+        "do not retry after another file replaced the source"
+    );
+    drop(edits);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let record = directory.snapshot();
+    assert!(record.current.is_none(), "copied the replacement");
+    assert!(record.opened_content().is_none() && record.opened_pages().is_none());
+    assert_eq!(std::fs::read(&source).unwrap(), other);
+    assert_eq!(
+        PilotEdit::recover(source, &store, directory, "tab", pages).map(drop),
+        Err(Unrecovered::OtherPages)
+    );
+}
+
+#[test]
+fn a_no_room_copy_retry_cannot_adopt_an_in_place_rewrite_matching_metadata() {
+    use std::io::Write;
+    let root = tempfile::tempdir().unwrap();
+    let original = std::fs::read("tests/fixtures/print/marked-two-page.pdf").unwrap();
+    let (source, store, edits) = stored_note_on(root.path(), Copy::Absent, &original);
+    edits.remember_sample(0);
+    let id = edits.directory_id().unwrap();
+    let mut other = other_program_pdf();
+    other.truncate(original.len());
+    assert_ne!(other, original);
+    let modified = source.metadata().unwrap().modified().unwrap();
+    let mut file = File::options().write(true).open(&source).unwrap();
+    file.write_all(&other).unwrap();
+    file.set_modified(modified).unwrap();
+    drop(file);
+    let mut progress = CopyProgress::default();
+    let pages = |i| (i < 2).then(page);
+    // Full-disk tick runs remember_content(u64::MAX); it must respect the sample
+    // instead of recording the rewritten bytes as opened_content.
+    let _ = edits.keep_copy_with(&mut progress, |_, _| false, pages);
+    let finished = edits.keep_copy_with(&mut progress, |_, _| true, pages);
+    assert!(
+        finished,
+        "do not retry after an in-place rewrite changed the opened sample"
+    );
+    drop(edits);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let record = directory.snapshot();
+    assert!(record.current.is_none(), "adopted the rewritten PDF");
+    assert!(
+        record.opened_content().is_none() && record.opened_pages().is_none(),
+        "recorded the rewritten PDF as the opened version"
+    );
+    assert_eq!(std::fs::read(&source).unwrap(), other);
+}
+
+#[test]
+fn a_permanent_read_error_cannot_repeat_a_whole_read_on_every_tick() {
+    use store::drill::testing;
+    let root = tempfile::tempdir().unwrap();
+    let (_, _, edits) = with_stored_note(root.path(), Copy::Absent);
+    let mut progress = CopyProgress::default();
+    let attempts = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = attempts.clone();
+    testing::on("whole-read", move || {
+        count.set(count.get() + 1);
+        Err(std::io::ErrorKind::Interrupted.into())
+    });
+    for _ in 0..5 {
+        assert!(!edits.keep_copy_with(&mut progress, |_, _| false, |_| None));
+    }
+    testing::clear();
+    assert_eq!(attempts.get(), 2);
+    assert!(edits.keep_copy_with(&mut progress, |_, _| true, |_| None));
+    assert!(copied(&edits));
+}
+
+#[test]
+fn a_failed_page_record_does_not_reread_the_pdf_on_every_tick() {
+    use store::drill::testing;
+    let root = tempfile::tempdir().unwrap();
+    let (source, _, edits) = with_stored_note(root.path(), Copy::Absent);
+    edits.remember_content(u64::MAX);
+    let length = source.metadata().unwrap().len();
+    testing::on("manifest-temp-written", || {
+        Err(std::io::ErrorKind::StorageFull.into())
+    });
+    testing::take_read();
+    let mut progress = CopyProgress::default();
+    for _ in 0..5 {
+        assert!(!edits.keep_copy_with(&mut progress, |_, _| false, |i| (i < 2).then(page)));
+    }
+    let read = testing::take_read();
+    testing::clear();
+    assert_eq!(
+        read, length,
+        "a verified page description only needs a write retry"
+    );
+    edits.keep_copy_with(&mut progress, |_, _| false, |_| None);
+    let guard = edits.document.directory.lock().unwrap();
+    assert!(guard.as_ref().unwrap().snapshot().opened_pages().is_some());
+}
+
+#[test]
+fn copy_retry_handles_unlink_refusal_no_links_close_and_save_winning() {
+    use crate::store::directory::{Change, Mutation, Source};
+    use store::drill::testing;
+
+    let tmp_count = |dir: &Path| {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .count()
+    };
+
+    // 1. No links: private sibling rename adopts r1.pdf without a second copy.
+    {
+        let root = tempfile::tempdir().unwrap();
+        let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
+        let id = edits.directory_id().unwrap();
+        let dir = store.root().join("documents").join(&id);
+        testing::on("move-hard-link", || {
+            Err(std::io::ErrorKind::Unsupported.into())
+        });
+        assert!(edits.keep_copy_with(&mut CopyProgress::default(), |_, _| true, |_| None));
+        testing::clear();
+        assert!(copied(&edits));
+        assert_eq!(tmp_count(&dir), 0);
+        assert_eq!(
+            std::fs::read(dir.join("r1.pdf")).unwrap(),
+            std::fs::read(source).unwrap()
+        );
+    }
+
+    // 2. Unlink refusal after link: fails terminally, cleans up both names, no retry loop.
+    {
+        let root = tempfile::tempdir().unwrap();
+        let (_, store, edits) = with_stored_note(root.path(), Copy::Absent);
+        let id = edits.directory_id().unwrap();
+        let dir = store.root().join("documents").join(&id);
+        testing::on("move-linked", || {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        });
+        assert!(edits.keep_copy_with(&mut CopyProgress::default(), |_, _| true, |_| None));
+        testing::clear();
+        assert!(!copied(&edits));
+        assert!(!dir.join("r1.pdf").exists());
+        assert_eq!(tmp_count(&dir), 0);
+    }
+
+    // 3. Late close during a large copy: stops at next check and leaves no directory or temp.
+    {
+        let root = tempfile::tempdir().unwrap();
+        let big = vec![0u8; 18 << 20];
+        let (_, store, edits) = stored_note_on(root.path(), Copy::Absent, &big);
+        let id = edits.directory_id().unwrap();
+        let dir = store.root().join("documents").join(&id);
+        let closing = edits.clone();
+        let retired = std::rc::Rc::new(std::cell::Cell::new(false));
+        let done_retire = retired.clone();
+        testing::on("full-sync", move || {
+            if !done_retire.replace(true) {
+                closing.retire(true).unwrap();
+            }
+            Ok(())
+        });
+        assert!(edits.keep_copy_with(&mut CopyProgress::default(), |_, _| true, |_| None));
+        testing::clear();
+        assert!(retired.get());
+        assert!(!dir.exists());
+    }
+
+    // 4. Save winning during a large copy: stops without overwriting Save's revision.
+    {
+        let root = tempfile::tempdir().unwrap();
+        let big = vec![0u8; 18 << 20];
+        let (_, store, edits) = stored_note_on(root.path(), Copy::Absent, &big);
+        let id = edits.directory_id().unwrap();
+        let dir = store.root().join("documents").join(&id);
+        let winner = edits.clone();
+        let saved = std::rc::Rc::new(std::cell::Cell::new(false));
+        let did_save = saved.clone();
+        testing::on("full-sync", move || {
+            if !did_save.replace(true) {
+                let mut slot = winner.document.directory.lock().unwrap();
+                slot.as_mut()
+                    .unwrap()
+                    .mutate(
+                        None,
+                        Mutation::new(Change::Rewrite {
+                            source: Source::Bytes(b"%PDF-1.7\nsaved\n"),
+                            imported: false,
+                            open_only: false,
+                            destination: None,
+                        }),
+                    )
+                    .unwrap();
+            }
+            Ok(())
+        });
+        assert!(edits.keep_copy_with(&mut CopyProgress::default(), |_, _| true, |_| None));
+        testing::clear();
+        assert!(saved.get());
+        assert_eq!(tmp_count(&dir), 0);
+        let guard = edits.document.directory.lock().unwrap();
+        let lease = guard.as_ref().unwrap().lease_current().unwrap();
+        assert_eq!(std::fs::read(&lease.path).unwrap(), b"%PDF-1.7\nsaved\n");
+    }
+}
+
+#[test]
+fn a_later_page_read_cannot_lend_the_wrong_pdf_to_a_draft() {
+    let original = std::fs::read("tests/fixtures/print/marked-two-page.pdf").unwrap();
+    let mut other = other_program_pdf();
+    other.truncate(original.len());
+    assert_ne!(original, other);
+    for room in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        store::drill::testing::on(
+            "change-time",
+            || Err(std::io::ErrorKind::Unsupported.into()),
+        );
+        let (source, store, edits) = stored_note_on(root.path(), Copy::Absent, &original);
+        store::fsio::NO_CLONE.set(true);
+        edits.keep_copy_with(&mut CopyProgress::default(), |_, _| false, |_| None);
+        let id = edits.directory_id().unwrap();
+        let modified = source.metadata().unwrap().modified().unwrap();
+        std::fs::write(&source, &other).unwrap();
+        File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let capacity: fn(&Path, u64) -> bool = if room { |_, _| true } else { |_, _| false };
+        let pages = |i| (i < 2).then(page);
+        edits.keep_copy_with(&mut CopyProgress::default(), capacity, pages);
+        store::fsio::NO_CLONE.set(false);
+        store::drill::testing::clear();
+        drop(edits);
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let record = directory.snapshot();
+        assert!(record.opened_content().is_some());
+        assert!(
+            record.current.is_none()
+                && record.opened_pages().is_none()
+                && record.opened_marks().is_none(),
+            "room {room}"
+        );
+        assert_eq!(
+            PilotEdit::recover(source, &store, directory, "tab", pages).map(drop),
+            Err(Unrecovered::OtherPages)
+        );
+    }
+}
+
+#[test]
+fn an_open_tab_retries_a_missing_page_proof_without_room_for_a_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let (_, _, edits) = with_stored_note(root.path(), Copy::Absent);
+    store::fsio::NO_CLONE.set(true);
+    let mut progress = CopyProgress::default();
+    edits.keep_copy_with(&mut progress, |_, _| false, |_| None);
+    edits.keep_copy_with(&mut progress, |_, _| false, |n| (n < 2).then(page));
+    store::fsio::NO_CLONE.set(false);
+    let guard = edits.document.directory.lock().unwrap();
+    let record = guard.as_ref().unwrap().snapshot();
+    assert!(record.opened_pages().is_some());
+    assert!(record.current.is_none());
 }
 
 /// Leaves the record as versions wrote it that did not describe the opened file.
@@ -2153,11 +2582,11 @@ fn a_start_without_a_copy_judges_the_file_by_its_content_and_pages() {
         std::fs::create_dir(&dir).unwrap();
         let (source, store, edits) = with_stored_note(&dir, Copy::Absent);
         crate::store::fsio::NO_CLONE.set(true);
-        edits
-            .document
-            .copied
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-        edits.keep_copy_with(|_, _| false, page(own, 792., 3));
+        edits.keep_copy_with(
+            &mut CopyProgress::default(),
+            |_, _| false,
+            page(own, 792., 3),
+        );
         crate::store::fsio::NO_CLONE.set(false);
         assert!(!copied(&edits), "{case}");
         let id = edits.directory_id().unwrap();
@@ -2301,11 +2730,11 @@ fn with_known_bytes(root: &Path, copy: Copy) -> (PathBuf, Store, String) {
     let (source, store, edits) = with_stored_note(root, copy);
     if copy == Copy::Absent {
         crate::store::fsio::NO_CLONE.set(true);
-        edits
-            .document
-            .copied
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-        edits.keep_copy_with(|_, _| false, |index| (index < 3).then(page));
+        edits.keep_copy_with(
+            &mut CopyProgress::default(),
+            |_, _| false,
+            |index| (index < 3).then(page),
+        );
         crate::store::fsio::NO_CLONE.set(false);
     }
     let id = edits.directory_id().unwrap();
@@ -2493,11 +2922,7 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
         let (source, store, edits) = with_stored_note(root.path(), copy);
         if known == Known::Content {
             crate::store::fsio::NO_CLONE.set(true);
-            edits
-                .document
-                .copied
-                .store(false, std::sync::atomic::Ordering::Relaxed);
-            edits.keep_copy_with(|_, _| false, page);
+            edits.keep_copy_with(&mut CopyProgress::default(), |_, _| false, page);
             crate::store::fsio::NO_CLONE.set(false);
         }
         if known == Known::Baseline {
@@ -2560,7 +2985,7 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
             assert!(edits.dirty(), "{case}");
             // As the session does once the document is open and edited.
             edits.remember_content(u64::MAX);
-            edits.keep_copy_with(|_, _| true, page);
+            edits.keep_copy_with(&mut CopyProgress::default(), |_, _| true, page);
             let proven = same && known != Known::Older;
             assert_eq!(
                 edits.changed_since_crash(),
@@ -3027,12 +3452,9 @@ fn pages_of_another_file_never_describe_the_opened_one() {
         }
         // The file at the path changes while its pages are read: to the other one, or back to the opened one.
         let is_swapped = std::cell::Cell::new(false);
-        edits
-            .document
-            .copied
-            .store(false, std::sync::atomic::Ordering::Relaxed);
         crate::store::fsio::NO_CLONE.set(true);
         edits.keep_copy_with(
+            &mut CopyProgress::default(),
             |_, _| false,
             |index| {
                 if !is_swapped.replace(true) {
@@ -3084,11 +3506,7 @@ fn a_renumbered_file_is_the_opened_one_only_with_its_known_bytes() {
         let (source, store, edits) = with_stored_note(&dir, copy);
         if copy == Copy::Absent {
             crate::store::fsio::NO_CLONE.set(true);
-            edits
-                .document
-                .copied
-                .store(false, std::sync::atomic::Ordering::Relaxed);
-            edits.keep_copy_with(|_, _| false, page);
+            edits.keep_copy_with(&mut CopyProgress::default(), |_, _| false, page);
             crate::store::fsio::NO_CLONE.set(false);
         }
         let id = edits.directory_id().unwrap();

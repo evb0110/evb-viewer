@@ -2872,10 +2872,16 @@ fn move_into_store(file: &Path, target: &Path) -> io::Result<()> {
     };
     #[cfg(not(unix))]
     let private = !fs::metadata(file)?.permissions().readonly();
-    if !(private && fs::hard_link(file, target).is_ok()) {
-        fsio::copy_new_working(file, target)?;
+    if private && file.parent() == target.parent() {
+        // A private copy already lives in this directory. Where hard
+        // links are unavailable, rename it rather than copying it again.
+        fsio::move_to_missing(file, target, false)?;
+    } else {
+        if !(private && fs::hard_link(file, target).is_ok()) {
+            fsio::copy_new_working(file, target)?;
+        }
+        fsio::remove(file)?;
     }
-    fsio::remove(file)?;
     fsio::sync_file(&open_rw(target)?)?;
     fsio::sync_parent(target);
     Ok(())

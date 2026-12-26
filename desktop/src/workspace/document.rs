@@ -220,6 +220,8 @@ struct Drafts {
     failure: Option<Error>,
     /// Tries a failed write again, so that protection comes back without another edit.
     retry: Option<gpui::Task<()>>,
+    /// One private-copy worker per draft generation. Reset cancels its next attempt.
+    copy: Option<gpui::Task<()>>,
     /// What the directory holds.
     stored: Option<Drafting>,
     /// The latest state on its way to the disk while a Save runs.
@@ -1354,10 +1356,21 @@ impl SharedDocument {
                 self.drafts.stored = Some(wanted);
                 self.drafts.failure = None;
                 self.drafts.retry = None;
-                if let Some(edits) = self.edits.clone() {
-                    cx.background_executor()
-                        .spawn(async move { edits.keep_copy() })
-                        .detach();
+                if self.directory.is_some() && self.drafts.copy.is_none() {
+                    self.drafts.copy = Some(cx.spawn(async move |this, cx| {
+                        let mut progress = Default::default();
+                        while let Ok(Some(edits)) = this.read_with(cx, |doc, _| doc.edits.clone()) {
+                            let (done, next) = cx
+                                .background_executor()
+                                .spawn(async move { (edits.keep_copy(&mut progress), progress) })
+                                .await;
+                            if done {
+                                break;
+                            }
+                            progress = next;
+                            cx.background_executor().timer(DRAFTS_RETRY).await;
+                        }
+                    }));
                 }
             }
             Err(error) => self.draft_refused(error, cx),
