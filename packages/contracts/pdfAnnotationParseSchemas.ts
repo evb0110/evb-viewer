@@ -361,6 +361,18 @@ const pageIndicesSchema = v.pipe(
     ),
 );
 export { pageIndicesSchema as PDF_ANNOTATION_PARSE_PAGE_INDICES_SCHEMA };
+const unreadablePagesSchema = v.pipe(
+    v.array(nonNegativeInteger('annotation parse unreadablePages')),
+    v.minLength(1, 'annotation parse unreadablePages must not be empty'),
+    v.check(
+        (indices) => indices.every((index, position) => position === 0 || index > indices[position - 1]!),
+        'annotation parse unreadablePages must ascend without repeats',
+    ),
+);
+function validUnreadablePages(result: { pageCount: number; unreadablePages?: number[] | undefined }) {
+    return result.unreadablePages?.every((index) => index < result.pageCount) ?? true;
+}
+
 export const PDF_ANNOTATION_PARSE_OPTIONS_SCHEMA = v.pipe(
     v.unknown(),
     v.check((value) => isRecord(value) && typeof value.expectedDocumentRevisionToken === 'string', 'invalid document revision options'),
@@ -388,6 +400,8 @@ const parseResultShapeSchema = v.strictObject(
         pageCount: nonNegativeInteger('annotation parse result pageCount'),
         /** Present when the parse read only these pages. */
         pageIndices: v.optional(pageIndicesSchema),
+        /** Zero-based page indices whose annotations could not be read. */
+        unreadablePages: v.optional(unreadablePagesSchema),
         entities: v.pipe(v.array(PDF_ANNOTATION_PARSE_ENTITY_SCHEMA), v.maxLength(PDF_ANNOTATION_PARSE_MAX_ENTRIES)),
         foreign: v.pipe(v.array(foreignSchema), v.maxLength(PDF_ANNOTATION_PARSE_MAX_ENTRIES)),
     },
@@ -404,6 +418,7 @@ export const PDF_ANNOTATION_PARSE_RESULT_SCHEMA = v.pipe(
         `annotation parse result contains more than ${PDF_ANNOTATION_PARSE_MAX_ENTRIES} entries`,
     ),
     parseResultShapeSchema,
+    v.check((result) => validUnreadablePages(result), 'annotation parse unreadable page outside document'),
 );
 
 export type IPdfAnnotationParseEntry = v.InferOutput<typeof PDF_ANNOTATION_PARSE_ENTRY_SCHEMA>;
@@ -426,13 +441,19 @@ const parsePdfAnnotationsArgs = v.strictTuple([documentRefSchema, PDF_ANNOTATION
 export { pdfAnnotationParseResult, parsePdfAnnotationsArgs };
 
 /** The first line of `evb-pdf-page-ops parse-annotations` JSONL output. */
-export const PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA = v.strictObject({
+const parseHeaderSchema = v.strictObject({
     format: v.literal('evb-pdf-annotation-parse'),
     schemaVersion: v.literal(1),
     pageCount: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
     chunkBytes: v.pipe(v.number(), v.safeInteger(), v.minValue(64), v.maxValue(PDF_ANNOTATION_PARSE_MAX_LINE_BYTES)),
     pageIndices: v.optional(pageIndicesSchema),
+    unreadablePages: v.optional(unreadablePagesSchema),
 });
+
+export const PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA = v.pipe(
+    parseHeaderSchema,
+    v.check((result) => validUnreadablePages(result), 'annotation parse unreadable page outside document'),
+);
 
 /** The first line of `evb-pdf-page-ops annotation-index` JSONL output. */
 export const PDF_ANNOTATION_INDEX_SIDECAR_HEADER_SCHEMA = v.strictObject({

@@ -1127,6 +1127,9 @@ export default {
         inventoryIncompleteDocumentParseFailure: 'Impossibile leggere le annotazioni esistenti da questo PDF.',
         inventoryIncompleteUnreadablePages:
             'Alcune pagine non sono state lette, quindi le loro annotazioni non compaiono in questo elenco.',
+        incompleteThread: 'Impossibile eliminare il commento perché potrebbero mancare alcune risposte.',
+        inventoryIncompleteUnreadablePageAt: 'Impossibile leggere alcune annotazioni a pagina {pages}.',
+        inventoryIncompleteUnreadablePagesAt: 'Impossibile leggere alcune annotazioni alle pagine {pages}.',
         inventoryIncompleteScanLimit:
             'Questo documento è troppo grande per essere analizzato per intero, quindi alcune annotazioni non compaiono in questo elenco.',
         noAnnotationsFound: 'Nessuna annotazione trovata.',

@@ -304,11 +304,11 @@ impl SharedDocument {
         let result = edits.finish_pages(done);
         // The operation may have created the document's directory, even when it then failed.
         let projection = edits.projection();
-        let movement = matches!(
+        let changed = matches!(
             result,
             Ok(Paged::Done { .. } | Paged::Equalized { changed: true, .. })
-        )
-        .then(|| (edits.moved(), edits.moved_checkpoint()));
+        );
+        let movement = changed.then(|| (edits.moved(), edits.moved_checkpoint()));
         self.adopt_projection(projection);
         if let Some((moved, checkpoint)) = movement {
             self.advance_generation(moved.as_deref());

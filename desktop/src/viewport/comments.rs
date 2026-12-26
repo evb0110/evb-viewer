@@ -516,6 +516,50 @@ impl super::Document {
     }
 }
 
+/// Compact one-based page list for the incomplete-inventory notice (e.g. `2, 4–6`).
+fn format_unreadable_pages(pages: &[u32], compact: bool) -> String {
+    let mut sorted: Vec<u32> = pages.iter().map(|page| page.saturating_add(1)).collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < sorted.len() {
+        let start = sorted[i];
+        let mut end = start;
+        while i + 1 < sorted.len() && sorted[i + 1] == end.saturating_add(1) {
+            i += 1;
+            end = sorted[i];
+        }
+        runs.push(if start == end {
+            start.to_string()
+        } else {
+            format!("{start}\u{2013}{end}")
+        });
+        i += 1;
+    }
+    if compact && runs.len() > 8 {
+        return format!("{} … ({})", runs[..8].join(", "), sorted.len());
+    }
+    runs.join(", ")
+}
+
+pub(super) fn unreadable_pages_detail(pages: &[u32], strings: &Strings, compact: bool) -> String {
+    if pages.is_empty() {
+        return strings
+            .text("annotations.inventoryIncompleteUnreadablePages")
+            .to_owned();
+    }
+    let key = if pages.len() == 1 {
+        "annotations.inventoryIncompleteUnreadablePageAt"
+    } else {
+        "annotations.inventoryIncompleteUnreadablePagesAt"
+    };
+    let formatted = format_unreadable_pages(pages, compact);
+    strings
+        .text(key)
+        .replace("{pages}", &format!("\u{2068}{formatted}\u{2069}"))
+}
+
 impl super::tab::Sidebar {
     pub(super) fn notes_filter(
         &mut self,
@@ -679,7 +723,11 @@ impl Viewer {
             !filter.read(cx).text(cx).trim().is_empty()
         });
         let strings = cx.global::<Settings>().active.strings.clone();
-        let copy = if filtered {
+        let copy = if filtered
+            || self
+                .shared()
+                .is_some_and(|doc| doc.read(cx).inventory().is_some_and(|read| !read.complete))
+        {
             strings.count("annotations.copyShown", count)
         } else {
             strings.text("annotations.copyAll").to_owned()
@@ -987,19 +1035,33 @@ impl Viewer {
         }
         if let Some(inv) = inventory {
             let capped = inv.omissions.contains(&InventoryOmission::RecordCap);
-            let detail = if capped {
-                format!(
-                    "{} ({}/{})",
-                    strings.text("annotations.inventoryIncompleteScanLimit"),
-                    crate::pilot_edit::MAX_ANNOTATION_RECORDS,
-                    inv.total_records
-                )
-            } else if inv.omissions.contains(&InventoryOmission::Cancelled) {
-                strings.text("annotations.replyStatus.cancelled").to_owned()
-            } else {
-                strings
-                    .text("annotations.inventoryIncompleteDocumentParseFailure")
-                    .to_owned()
+            let unreadable = inv.omissions.contains(&InventoryOmission::UnreadablePages);
+            let detail = |compact| {
+                let mut message = Vec::new();
+                if unreadable {
+                    message.push(unreadable_pages_detail(
+                        &inv.unreadable_pages,
+                        &strings,
+                        compact,
+                    ));
+                }
+                if capped {
+                    message.push(format!(
+                        "{} ({}/{})",
+                        strings.text("annotations.inventoryIncompleteScanLimit"),
+                        crate::pilot_edit::MAX_ANNOTATION_RECORDS,
+                        inv.total_records
+                    ));
+                }
+                if message.is_empty() {
+                    let key = if inv.omissions.contains(&InventoryOmission::Cancelled) {
+                        "annotations.replyStatus.cancelled"
+                    } else {
+                        "annotations.inventoryIncompleteDocumentParseFailure"
+                    };
+                    return strings.text(key).to_owned();
+                }
+                message.join(" ")
             };
             panel = panel.child(
                 div()
@@ -1025,8 +1087,9 @@ impl Viewer {
                             .message(
                                 Voice::Status,
                                 format!(
-                                    "{} · {detail}",
-                                    strings.text("annotations.inventoryIncompleteTitle")
+                                    "{} · {}",
+                                    strings.text("annotations.inventoryIncompleteTitle"),
+                                    detail(false)
                                 ),
                             )
                             .flex_1()
@@ -1041,9 +1104,9 @@ impl Viewer {
                                         .to_owned(),
                                 ),
                             )
-                            .child(div().text_color(theme.muted).child(detail)),
+                            .child(div().text_color(theme.muted).child(detail(true))),
                     )
-                    .when(!capped, |d| {
+                    .when(!capped && !unreadable, |d| {
                         d.child(
                             ui::IconButton::new(
                                 "notes-retry",
@@ -2260,6 +2323,7 @@ mod tests {
                         total_page_count: 2280,
                         scanned_page_count: 2280,
                         total_records: 10001,
+                        unreadable_pages: Vec::new(),
                     });
                 });
                 for action in ["annotation.list", "annotation.list_notes"] {
@@ -2292,6 +2356,7 @@ mod tests {
                         total_page_count: 2280,
                         scanned_page_count: 2280,
                         total_records: 10001,
+                        unreadable_pages: Vec::new(),
                     });
                     cx.notify();
                 });
@@ -2901,6 +2966,158 @@ mod tests {
             frames[0][0] && frames.last().unwrap()[0],
             "expected Comments filter control present across every frame: {frames:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn unreadable_page_still_lists_other_pages_enables_editing_and_names_the_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let stream = concat!(
+            "{\"format\":\"evb-pdf-annotation-parse\",\"schemaVersion\":1,\"unreadablePages\":[1]}\n",
+            "{\"entries\":[{\"kind\":\"note\",\"objectNumber\":5,\"generationNumber\":0,\"name\":\"good-page-note\",\"pageIndex\":0,\"contents\":\"Readable note on page one\",\"position\":{\"x\":0.1,\"y\":0.2},\"color\":\"#ffeb3b\",\"open\":false}]}\n",
+        );
+        let (entities, inventory) = crate::pilot_edit::kinds::parse_bounded_stream(
+            std::io::Cursor::new(stream.as_bytes()),
+            2,
+            crate::pilot_edit::MAX_ANNOTATION_RECORDS,
+            &crate::jobs::Stop::default(),
+        )
+        .expect("partial stream must succeed when only page 2 is unreadable");
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0].identity.id, "good-page-note");
+        assert!(!inventory.complete);
+        assert_eq!(
+            inventory.omissions,
+            vec![InventoryOmission::UnreadablePages]
+        );
+        assert_eq!(inventory.unreadable_pages, vec![1]);
+        assert_eq!(inventory.scanned_page_count, 1);
+
+        let (_tab_dir, view, cx) = crate::viewport::tab::tests::editable_tab("unreadable-ui", cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.import(entities.clone(), "rev-partial").unwrap();
+                edits.set_inventory(inventory.clone());
+                let before = edits.generation();
+                assert!(edits.remove("good-page-note").is_err());
+                assert!(
+                    edits
+                        .change_selection([(
+                            "good-page-note",
+                            crate::pilot_edit::AnnotationEdit::Delete
+                        )])
+                        .is_err()
+                );
+                assert_eq!(edits.generation(), before);
+                assert!(edits.get("good-page-note").is_some());
+                viewer.commit_edits(edits, cx);
+                let request = json!({"stableKey": "good-page-note"});
+                assert!(
+                    viewer
+                        .agent_action(
+                            "annotation.delete",
+                            request.as_object().unwrap(),
+                            false,
+                            window,
+                            cx
+                        )
+                        .is_err()
+                );
+                assert!(
+                    viewer
+                        .document
+                        .as_ref()
+                        .unwrap()
+                        .edits
+                        .as_ref()
+                        .unwrap()
+                        .ready()
+                );
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains("notes-inventory-incomplete"), "{tree}");
+            assert!(
+                !tree.contains("notes-retry")
+                    && tree.contains("page \u{2068}2\u{2069} could not be read"),
+                "expected unreadable page number in notice: {tree}"
+            );
+            assert!(
+                tree.contains("Readable note on page one"),
+                "other readable page's comment must still be listed: {tree}"
+            );
+        });
+        let many = [0, 2, 4, 6, 8, 10, 12, 14, 16];
+        assert_eq!(
+            format_unreadable_pages(&many, true),
+            "1, 3, 5, 7, 9, 11, 13, 15 … (9)"
+        );
+        assert!(format_unreadable_pages(&many, false).ends_with(", 17"));
+        assert_eq!(
+            format_unreadable_pages(&[1, 3, 4, 5], true),
+            "2, 4\u{2013}6"
+        );
+        let _ = std::fs::remove_dir_all(_tab_dir);
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn unreadable_page_reads_partial_inventory_through_real_engine() {
+        let dir = crate::store::testing::scratch("unreadable-page-engine");
+        let path = dir.join("partial.pdf");
+        // Page 1 has a readable note; page 2 has an unreadable /Annots value.
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        let objects = [
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>\nendobj\n",
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>\nendobj\n",
+            "4 0 obj\n<< /Type /Page /Parent 2 0 R /Annots 42 >>\nendobj\n",
+            "5 0 obj\n<< /Type /Annot /Subtype /Text /Rect [20 20 40 40] /NM (good-page-note) /Contents (Readable note on page one) >>\nendobj\n",
+        ];
+        for obj in objects {
+            offsets.push(pdf.len());
+            pdf.push_str(obj);
+        }
+        let xref = pdf.len();
+        pdf.push_str(&format!(
+            "xref\n0 {}\n0000000000 65535 f \n",
+            objects.len() + 1
+        ));
+        for offset in offsets {
+            pdf.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        ));
+        std::fs::write(&path, pdf.as_bytes()).unwrap();
+
+        let (entities, inventory, _metadata) = crate::pilot_edit::kinds::read_inventory(
+            &path,
+            2,
+            1,
+            &crate::jobs::Stop::default(),
+            crate::pilot_edit::MAX_ANNOTATION_RECORDS,
+        )
+        .expect("partial read must succeed when only page 2 is unreadable");
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0].identity.id, "good-page-note");
+        assert!(!inventory.complete);
+        assert_eq!(
+            inventory.omissions,
+            vec![InventoryOmission::UnreadablePages]
+        );
+        assert_eq!(inventory.unreadable_pages, vec![1]);
+        assert_eq!(inventory.scanned_page_count, 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

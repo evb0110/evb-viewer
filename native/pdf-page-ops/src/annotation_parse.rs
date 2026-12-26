@@ -5,7 +5,8 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 pub(crate) const ANNOTATION_PARSE_FORMAT: &str = "evb-pdf-annotation-parse";
 pub(crate) const ANNOTATION_PARSE_SCHEMA_VERSION: u64 = 1;
 pub(crate) const ANNOTATION_PARSE_CHUNK_BYTES: usize = 4 * 1024 * 1024;
-const MAX_PAGE_ANNOTATIONS: usize = 100_000;
+pub(crate) const MAX_PAGE_ANNOTATIONS: usize = 100_000;
+const TOLERANT_PAGE_TREE_DEPTH_LIMIT: usize = 64;
 const MAX_ANNOTATION_REPLIES: usize = 4_096;
 const MAX_HIGHLIGHT_QUADS: usize = 4_096;
 const MAX_STAMP_IMAGE_GRAPH_NODES: usize = 32;
@@ -230,55 +231,158 @@ pub(crate) enum PdfAnnotationParseEntry {
 pub(crate) struct AnnotationParseScan {
     pub(crate) page_count: u64,
     pub(crate) entry_count: u64,
+    pub(crate) unreadable_pages: Vec<u64>,
 }
 
-/// The pages one parse reads, in page order: every page of the document, or
-/// the pages a page-local load located.
-enum ParsePages<'a> {
-    All(PageTreeResolver),
-    Located(&'a LocatedPages),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TolerantPageSlot {
+    Readable(ObjectId),
+    Unreadable,
 }
 
-impl<'a> ParsePages<'a> {
-    fn new(document: &impl PdfObjectSource, scope: Option<&'a LocatedPages>) -> Result<Self> {
-        Ok(match scope {
-            Some(located) => Self::Located(located),
-            None => Self::All(PageTreeResolver::new(document)?),
-        })
+/// Walks the document's `/Pages` tree tolerantly for read-only annotation
+/// parsing: the root `/Catalog` and root `/Pages` node must be readable, while
+/// individual broken `/Kids` leaves or subtrees yield `Unreadable` slots so
+/// readable pages still parse.
+pub(crate) fn for_each_tolerant_page(
+    document: &impl PdfObjectSource,
+    mut visit: impl FnMut(u64, TolerantPageSlot) -> Result<()>,
+) -> Result<u64> {
+    let catalog = document.dictionary(document.root_id()?)?;
+    let root_pages_id = catalog
+        .get(b"Pages")?
+        .as_reference()
+        .map_err(|_| "PDF catalog /Pages must be an indirect reference")?;
+    let root_pages = document.dictionary(root_pages_id)?;
+    let root_type = root_pages
+        .get(b"Type")
+        .ok()
+        .and_then(|value| document.resolved(value).ok())
+        .and_then(|value| value.as_name().ok());
+    if root_type != Some(b"Pages") {
+        return Err("PDF catalog /Pages must reference a /Pages node".into());
     }
+    let root_kids = root_pages
+        .get(b"Kids")
+        .ok()
+        .and_then(|value| document.resolved(value).ok())
+        .and_then(|value| value.as_array().ok())
+        .ok_or("PDF root /Pages node is missing a readable /Kids array")?;
 
-    fn page_count(&self) -> u32 {
-        match self {
-            Self::All(resolver) => resolver.page_count(),
-            Self::Located(located) => located.count,
+    let mut uncertain = false;
+    let mut visited = HashSet::from([root_pages_id]);
+    let mut stack: Vec<(&[Object], usize)> = vec![(root_kids.as_slice(), 0)];
+    let mut page_index = 0_u64;
+
+    let emit_unreadable_span = |count: u64,
+                                page_index: &mut u64,
+                                visit: &mut dyn FnMut(u64, TolerantPageSlot) -> Result<()>|
+     -> Result<()> {
+        for _ in 0..count {
+            let next_total = page_index
+                .checked_add(1)
+                .ok_or("PDF annotation parse page index overflow")?;
+            check_page_count_ceiling(usize::try_from(next_total).unwrap_or(usize::MAX))?;
+            visit(*page_index, TolerantPageSlot::Unreadable)?;
+            *page_index = next_total;
         }
-    }
+        Ok(())
+    };
 
-    /// Visits each page with its index; returns the document's page count.
-    fn for_each(
-        &self,
-        document: &impl PdfObjectSource,
-        mut visit: impl FnMut(u64, ObjectId) -> Result<()>,
-    ) -> Result<u64> {
-        match self {
-            Self::All(resolver) => {
-                let mut page_index = 0_u64;
-                resolver.for_each_page_id_with_count(document, |page_id| {
-                    visit(page_index, page_id)?;
-                    page_index = page_index
-                        .checked_add(1)
-                        .ok_or("PDF annotation parse page index overflow")?;
-                    Ok(())
-                })
+    while let Some((kids, next)) = stack.last_mut() {
+        if *next >= kids.len() {
+            stack.pop();
+            continue;
+        }
+        let kid = &kids[*next];
+        *next += 1;
+        let Ok(kid_id) = kid.as_reference() else {
+            uncertain = true;
+            emit_unreadable_span(1, &mut page_index, &mut visit)?;
+            continue;
+        };
+        if !visited.insert(kid_id) {
+            uncertain = true;
+            emit_unreadable_span(1, &mut page_index, &mut visit)?;
+            continue;
+        }
+        let Ok(dict) = document.dictionary(kid_id) else {
+            uncertain = true;
+            emit_unreadable_span(1, &mut page_index, &mut visit)?;
+            continue;
+        };
+        let node_type = dict
+            .get(b"Type")
+            .ok()
+            .and_then(|value| document.resolved(value).ok())
+            .and_then(|value| value.as_name().ok());
+        match node_type {
+            Some(b"Page") => {
+                let next_total = page_index
+                    .checked_add(1)
+                    .ok_or("PDF annotation parse page index overflow")?;
+                check_page_count_ceiling(usize::try_from(next_total).unwrap_or(usize::MAX))?;
+                visit(page_index, TolerantPageSlot::Readable(kid_id))?;
+                page_index = next_total;
             }
-            Self::Located(located) => {
-                for (page_index, page_id) in &located.ids {
-                    visit(u64::from(*page_index), *page_id)?;
+            Some(b"Pages") => {
+                let declared_count = dict
+                    .get(b"Count")
+                    .ok()
+                    .and_then(|value| document.resolved(value).ok())
+                    .and_then(|value| value.as_i64().ok())
+                    .and_then(|count| u64::try_from(count).ok());
+                let kids_array = (stack.len() < TOLERANT_PAGE_TREE_DEPTH_LIMIT)
+                    .then(|| {
+                        dict.get(b"Kids")
+                            .ok()
+                            .and_then(|value| document.resolved(value).ok())
+                            .and_then(|value| value.as_array().ok())
+                    })
+                    .flatten();
+                if let Some(child_kids) = kids_array {
+                    stack.push((child_kids.as_slice(), 0));
+                } else {
+                    uncertain = true;
+                    emit_unreadable_span(
+                        declared_count.ok_or("Unknown damaged page subtree size")?,
+                        &mut page_index,
+                        &mut visit,
+                    )?;
                 }
-                Ok(u64::from(located.count))
+            }
+            _ => {
+                uncertain = true;
+                emit_unreadable_span(1, &mut page_index, &mut visit)?;
             }
         }
     }
+    if uncertain
+        && root_pages
+            .get(b"Count")
+            .ok()
+            .and_then(|count| document.resolved(count).ok())
+            .and_then(|count| count.as_i64().ok())
+            != Some(page_index as i64)
+    {
+        return Err("Cannot determine page numbers in a damaged PDF page tree".into());
+    }
+    Ok(page_index)
+}
+
+struct ReadablePage {
+    page_index: u64,
+    page_id: ObjectId,
+    page_view: PdfRect,
+    page_rotation: i64,
+}
+
+struct PreparedAnnotationParseScan {
+    page_count: u64,
+    readable_pages: Vec<ReadablePage>,
+    relationship_index: ParsedRelationshipIndex,
+    unreadable_annotations: HashSet<ObjectId>,
+    unreadable_pages: BTreeSet<u64>,
 }
 
 struct ParsedRelationshipIndex {
@@ -295,52 +399,74 @@ struct ParsedRelationshipIndex {
     relationship_records: Vec<(ObjectId, ObjectId, u64)>,
 }
 
-/// Scan the document one page at a time. The callback receives only the
-/// current entry, so callers can stream a large document without retaining its
-/// entity set in the renderer or native process. A scope reads only its pages:
-/// replies and names then come from those pages alone.
-pub(crate) fn scan_parsed_annotations<F>(
+fn prepare_annotation_parse_scan(
     document: &impl PdfObjectSource,
-    _modified_at: &str,
     scope: Option<&LocatedPages>,
-    mut on_entry: F,
-) -> Result<AnnotationParseScan>
-where
-    F: FnMut(PdfAnnotationParseEntry) -> Result<()>,
-{
-    let pages = ParsePages::new(document, scope)?;
-    let mut scan = AnnotationParseScan::default();
-    let mut existing_names = HashSet::new();
+    initial_unreadable_pages: &BTreeSet<u64>,
+) -> Result<PreparedAnnotationParseScan> {
+    let mut unreadable_pages = initial_unreadable_pages.clone();
+    let mut readable_pages = Vec::new();
     let mut relationship_index = ParsedRelationshipIndex {
         reply_children: HashMap::new(),
         group_primaries: HashSet::new(),
         relationships: HashMap::new(),
         relationship_records: Vec::new(),
     };
+    let mut unreadable_annotations = HashSet::new();
     let mut relationship_count = 0usize;
-    pages.for_each(document, |page_index, page_id| {
-        let annots = get_page_annots(document, page_id)?;
+
+    let mut visit_page = |page_index: u64, slot: TolerantPageSlot| -> Result<()> {
+        let TolerantPageSlot::Readable(page_id) = slot else {
+            unreadable_pages.insert(page_index);
+            return Ok(());
+        };
+        let (Ok(page_view), Ok(page_rotation), Ok(annots)) = (
+            resolve_page_view(document, page_id),
+            resolve_page_rotation(document, page_id),
+            document
+                .dictionary(page_id)
+                .and_then(|page| page_annotation_array(document, page)),
+        ) else {
+            unreadable_pages.insert(page_index);
+            return Ok(());
+        };
         if annots.len() > MAX_PAGE_ANNOTATIONS {
-            return Err(domain_error(
-                NativeErrorCode::TooLarge,
-                "PDF page annotation array exceeds the admission ceiling",
-            ));
+            unreadable_pages.insert(page_index);
+            return Ok(());
         }
-        for object in &annots {
+        readable_pages.push(ReadablePage {
+            page_index,
+            page_id,
+            page_view,
+            page_rotation,
+        });
+        for object in annots {
             let Ok(listed_id) = object.as_reference() else {
+                if !matches!(object, Object::Dictionary(_) | Object::Null)
+                    || matches!(object, Object::Dictionary(dict) if dict.has(b"IRT"))
+                {
+                    unreadable_pages.insert(page_index);
+                }
                 continue;
             };
-            if listed_id.0 == 0 {
-                continue;
-            }
             let Ok(dict) = document.dictionary(listed_id) else {
+                unreadable_pages.insert(page_index);
                 continue;
             };
             if annotation_subtype_name(document, dict).eq_ignore_ascii_case("Popup") {
                 continue;
             }
-            let Some(relationship) = classify_annotation_relationship(document, dict)? else {
-                continue;
+            let relationship = match classify_annotation_relationship(document, dict) {
+                Ok(Some(relationship)) => relationship,
+                Ok(None) => continue,
+                Err(_) => {
+                    unreadable_pages.insert(page_index);
+                    unreadable_annotations.insert(listed_id);
+                    if let Some(canonical_id) = canonical_indirect_id(document, listed_id) {
+                        unreadable_annotations.insert(canonical_id);
+                    }
+                    continue;
+                }
             };
             let canonical_id = canonical_indirect_id(document, listed_id).unwrap_or(listed_id);
             if relationship_index.relationships.contains_key(&canonical_id) {
@@ -374,7 +500,51 @@ where
                 .push((listed_id, canonical_id, page_index));
         }
         Ok(())
-    })?;
+    };
+
+    let page_count = match scope {
+        Some(located) => {
+            for (&page_index, &page_id) in &located.ids {
+                visit_page(u64::from(page_index), TolerantPageSlot::Readable(page_id))?;
+            }
+            u64::from(located.count)
+        }
+        None => for_each_tolerant_page(document, visit_page)?,
+    };
+
+    // The header precedes the streamed entries. Verify indexed replies before
+    // publishing it, including a reply that became unavailable after indexing.
+    for &(listed, _, page) in &relationship_index.relationship_records {
+        if document.dictionary(listed).is_err() {
+            unreadable_pages.insert(page);
+        }
+    }
+    Ok(PreparedAnnotationParseScan {
+        page_count,
+        readable_pages,
+        relationship_index,
+        unreadable_annotations,
+        unreadable_pages,
+    })
+}
+
+fn emit_parsed_annotations<F>(
+    document: &impl PdfObjectSource,
+    prepared: PreparedAnnotationParseScan,
+    mut on_entry: F,
+) -> Result<AnnotationParseScan>
+where
+    F: FnMut(PdfAnnotationParseEntry) -> Result<()>,
+{
+    let PreparedAnnotationParseScan {
+        page_count,
+        readable_pages,
+        relationship_index,
+        unreadable_annotations,
+        mut unreadable_pages,
+    } = prepared;
+    let mut entry_count = 0_u64;
+    let mut existing_names = HashSet::new();
     // One document scan shares the existing raw graph cap (hex output is twice that size).
     let mut remaining_recovery_bytes = MAX_RECOVERY_BYTES;
     let mut emit = |mut entry| {
@@ -391,36 +561,81 @@ where
         on_entry(entry)
     };
     let mut visited_replies = HashSet::new();
-    scan.page_count = pages.for_each(document, |page_index, page_id| {
+    for page in &readable_pages {
         scan_page_annotations(
             document,
-            page_id,
-            page_index,
+            page,
             &mut emit,
-            &mut scan.entry_count,
+            &mut entry_count,
             &mut existing_names,
             &relationship_index,
+            &unreadable_annotations,
+            &mut unreadable_pages,
             &mut visited_replies,
-        )
-    })?;
+        )?;
+    }
     emit_unvisited_relationships(
         document,
         &relationship_index,
         &visited_replies,
         &mut existing_names,
         &mut emit,
-        &mut scan.entry_count,
+        &mut entry_count,
     )?;
-    Ok(scan)
+    Ok(AnnotationParseScan {
+        page_count,
+        entry_count,
+        unreadable_pages: unreadable_pages.into_iter().collect(),
+    })
+}
+
+/// Scan the document one page at a time. The callback receives only the
+/// current entry, so callers can stream a large document without retaining its
+/// entity set in the renderer or native process. A scope reads only its pages:
+/// replies and names then come from those pages alone.
+#[cfg(test)]
+pub(crate) fn scan_parsed_annotations<F>(
+    document: &impl PdfObjectSource,
+    _modified_at: &str,
+    scope: Option<&LocatedPages>,
+    on_entry: F,
+) -> Result<AnnotationParseScan>
+where
+    F: FnMut(PdfAnnotationParseEntry) -> Result<()>,
+{
+    let prepared = prepare_annotation_parse_scan(document, scope, &BTreeSet::new())?;
+    emit_parsed_annotations(document, prepared, on_entry)
 }
 
 /// Write the parse result as the same bounded JSONL envelope used by the
 /// existing annotation sidecars. `sink` is called for each header or chunk and
 /// owns the destination-specific byte limit.
+#[cfg(test)]
 pub(crate) fn write_annotation_parse_stream<F>(
     document: &impl PdfObjectSource,
     modified_at: &str,
     scope: Option<&LocatedPages>,
+    chunk_limit: usize,
+    sink: F,
+) -> Result<AnnotationParseScan>
+where
+    F: FnMut(&[u8]) -> Result<()>,
+{
+    write_annotation_parse_stream_with_unreadable(
+        document,
+        modified_at,
+        scope,
+        &BTreeSet::new(),
+        chunk_limit,
+        sink,
+    )
+}
+
+fn write_annotation_parse_stream_with_unreadable<F>(
+    document: &impl PdfObjectSource,
+    _modified_at: &str,
+    scope: Option<&LocatedPages>,
+    initial_unreadable_pages: &BTreeSet<u64>,
     chunk_limit: usize,
     mut sink: F,
 ) -> Result<AnnotationParseScan>
@@ -433,7 +648,8 @@ where
             "Annotation parse chunk limit must fit its JSON envelope and stay within 4 MiB",
         ));
     }
-    let page_count = ParsePages::new(document, scope)?.page_count();
+    let prepared = prepare_annotation_parse_scan(document, scope, initial_unreadable_pages)?;
+    let page_count = prepared.page_count;
     // A scoped parse names its pages; the reader replaces only theirs.
     let page_indices = scope
         .map(|located| {
@@ -442,14 +658,20 @@ where
         })
         .transpose()?
         .unwrap_or_default();
+    let unreadable_pages = if prepared.unreadable_pages.is_empty() {
+        String::new()
+    } else {
+        let encoded = serde_json::to_string(&prepared.unreadable_pages)?;
+        format!(",\"unreadablePages\":{encoded}")
+    };
     let header = format!(
-        "{{\"format\":\"{ANNOTATION_PARSE_FORMAT}\",\"schemaVersion\":{ANNOTATION_PARSE_SCHEMA_VERSION},\"pageCount\":{page_count},\"chunkBytes\":{chunk_limit}{page_indices}}}\n"
+        "{{\"format\":\"{ANNOTATION_PARSE_FORMAT}\",\"schemaVersion\":{ANNOTATION_PARSE_SCHEMA_VERSION},\"pageCount\":{page_count},\"chunkBytes\":{chunk_limit}{page_indices}{unreadable_pages}}}\n"
     );
     sink(header.as_bytes())?;
 
     let mut chunk = AnnotationParseChunk::new(0);
     let mut next_chunk_index = 0_u64;
-    let scan = scan_parsed_annotations(document, modified_at, scope, |entry| {
+    let scan = emit_parsed_annotations(document, prepared, |entry| {
         let encoded_entry = serde_json::to_vec(&entry)?;
         if !chunk.try_push(&encoded_entry, chunk_limit) {
             if chunk.entry_count == 0 {
@@ -487,17 +709,25 @@ fn annotation_parse_base<S: ByteSource>(
     len: u64,
     indexes: Option<&BTreeSet<u32>>,
 ) -> Result<IncrementalDocument> {
-    annotation_parse_base_of(
-        SourcePdf::open_for_annotations(source, len, indexes)?,
-        indexes,
-    )
+    let (pdf, unreadable_pages) = SourcePdf::open_for_annotations_tolerant(source, len, indexes)?;
+    annotation_parse_base_of_with_unreadable(pdf, indexes, unreadable_pages)
 }
 
+#[cfg(test)]
 fn annotation_parse_base_of<S: ByteSource>(
-    mut source: SourcePdf<S>,
+    source: SourcePdf<S>,
     indexes: Option<&BTreeSet<u32>>,
 ) -> Result<IncrementalDocument> {
-    let mut incremental = source.take_append_base()?;
+    annotation_parse_base_of_with_unreadable(source, indexes, BTreeSet::new())
+}
+
+fn annotation_parse_base_of_with_unreadable<S: ByteSource>(
+    mut source: SourcePdf<S>,
+    indexes: Option<&BTreeSet<u32>>,
+    unreadable_pages: BTreeSet<u64>,
+) -> Result<IncrementalDocument> {
+    let mut incremental = source.take_append_base_unchecked()?;
+    incremental.unreadable_annotation_pages = unreadable_pages;
     if let Some(indexes) = indexes {
         incremental.located_pages = Some(LocatedPages::resolve(&incremental, indexes)?);
     }
@@ -512,11 +742,36 @@ pub(crate) fn annotation_parse_from_source<S: ByteSource>(
     len: u64,
     max_bytes: usize,
 ) -> Result<Vec<u8>> {
-    serialize_annotation_parse(
-        &annotation_parse_base(source, len, None)?,
+    let incremental = annotation_parse_base(source, len, None)?;
+    let mut output = Vec::new();
+    write_annotation_parse_stream_with_unreadable(
+        &incremental,
         "D:19700101000000Z",
-        max_bytes,
-    )
+        incremental.located_pages.as_ref(),
+        &incremental.unreadable_annotation_pages,
+        ANNOTATION_PARSE_CHUNK_BYTES,
+        |bytes| {
+            let next_len = output
+                .len()
+                .checked_add(bytes.len())
+                .ok_or("Annotation parse output length overflow")?;
+            if next_len > max_bytes {
+                return Err(domain_error(
+                    NativeErrorCode::TooLarge,
+                    "Annotation parse WASM output exceeds the admission ceiling",
+                ));
+            }
+            output.try_reserve(bytes.len()).map_err(|_| {
+                domain_error(
+                    NativeErrorCode::TooLarge,
+                    "Annotation parse WASM output exceeds the admission ceiling",
+                )
+            })?;
+            output.extend_from_slice(bytes);
+            Ok(())
+        },
+    )?;
+    Ok(output)
 }
 
 /// Streams the JSONL annotation parse of `source` into `write_chunk`, optionally
@@ -536,13 +791,12 @@ pub(crate) fn write_annotation_parse_from_source<S: ByteSource>(
     });
     let incremental = annotation_parse_base(source, len, indexes.as_ref())
         .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    let page_count = u32::try_from(incremental.get_prev_documents().get_pages().len())
-        .map_err(|_| "PDF page count exceeds the WASM response range")?;
     let mut total_bytes = 0_u64;
-    write_annotation_parse_stream(
+    let scan = write_annotation_parse_stream_with_unreadable(
         &incremental,
         modified_at,
         incremental.located_pages.as_ref(),
+        &incremental.unreadable_annotation_pages,
         ANNOTATION_PARSE_CHUNK_BYTES,
         |bytes| {
             let next_total = total_bytes
@@ -559,7 +813,8 @@ pub(crate) fn write_annotation_parse_from_source<S: ByteSource>(
             Ok(())
         },
     )?;
-    Ok(page_count)
+    u32::try_from(scan.page_count)
+        .map_err(|_| "PDF page count exceeds the WASM response range".into())
 }
 
 #[cfg(test)]
@@ -614,20 +869,31 @@ pub(crate) fn collect_parsed_annotations(
 #[allow(clippy::too_many_arguments)]
 fn scan_page_annotations<F>(
     document: &impl PdfObjectSource,
-    page_id: ObjectId,
-    page_index: u64,
+    page: &ReadablePage,
     on_entry: &mut F,
     entry_count: &mut u64,
     existing_names: &mut HashSet<String>,
     relationship_index: &ParsedRelationshipIndex,
+    unreadable_annotations: &HashSet<ObjectId>,
+    unreadable_pages: &mut BTreeSet<u64>,
     visited_replies: &mut HashSet<ObjectId>,
 ) -> Result<()>
 where
     F: FnMut(PdfAnnotationParseEntry) -> Result<()>,
 {
-    let page_view = resolve_page_view(document, page_id)?;
-    let page_rotation = resolve_page_rotation(document, page_id)?;
-    let annots = get_page_annots(document, page_id)?;
+    let ReadablePage {
+        page_index,
+        page_id,
+        page_view,
+        page_rotation,
+    } = *page;
+    let Ok(annots) = document
+        .dictionary(page_id)
+        .and_then(|page| page_annotation_array(document, page))
+    else {
+        unreadable_pages.insert(page_index);
+        return Ok(());
+    };
     for (slot_index, object) in annots.iter().enumerate() {
         // Inline /Annots dictionaries have display identity only (never 0R0)
         // and go straight to the foreign path before subtype/relationship dispatch.
@@ -667,6 +933,11 @@ where
             continue;
         };
         let canonical_id = canonical_indirect_id(document, object_id).unwrap_or(object_id);
+        if unreadable_annotations.contains(&object_id)
+            || unreadable_annotations.contains(&canonical_id)
+        {
+            continue;
+        }
         let subtype = annotation_subtype_name(document, dict);
         // Popups are auxiliary; annotations with /IRT are handled under their
         // editable parent's reply thread or in the post-root foreign pass.
@@ -785,6 +1056,7 @@ where
                 &mut reply_refs,
                 &mut reply_canonical_ids,
                 &mut unreadable_replies,
+                unreadable_pages,
             )?
         } else {
             Ok(Vec::new())
@@ -814,7 +1086,10 @@ where
                 // Only after the parent succeeds (parse, reply cap, and recovery),
                 // emit individual unreadable replies and mark the thread visited.
                 for (reply_id, reply_page_index, reason) in unreadable_replies {
-                    let reply_dict = document.dictionary(reply_id)?;
+                    let Ok(reply_dict) = document.dictionary(reply_id) else {
+                        unreadable_pages.insert(reply_page_index);
+                        continue;
+                    };
                     let reply_subtype = annotation_subtype_name(document, reply_dict);
                     let reply_name = resolve_or_mint_name(
                         reply_dict,
@@ -1879,6 +2154,7 @@ fn parse_replies(
     reply_refs: &mut BTreeMap<ObjectId, u64>,
     reply_canonical_ids: &mut Vec<ObjectId>,
     unreadable_replies: &mut Vec<(ObjectId, u64, String)>,
+    unreadable_pages: &mut BTreeSet<u64>,
 ) -> Result<std::result::Result<Vec<PdfAnnotationParseReply>, String>> {
     let mut replies = Vec::new();
     let mut seen_canonical = HashSet::new();
@@ -1901,6 +2177,10 @@ fn parse_replies(
         if !seen_canonical.insert(canonical_reply_id) {
             continue;
         }
+        let Ok(dict) = document.dictionary(reply_id) else {
+            unreadable_pages.insert(page_index);
+            continue;
+        };
         reply_refs.insert(reply_id, page_index);
         reply_canonical_ids.push(canonical_reply_id);
         if reply_refs.len() > MAX_ANNOTATION_REPLIES {
@@ -1908,7 +2188,6 @@ fn parse_replies(
                 "Annotation reply chain exceeds the admission ceiling".to_string()
             ));
         }
-        let dict = document.dictionary(reply_id)?;
         let reply: std::result::Result<_, String> = (|| {
             Ok(PdfAnnotationParseReply {
                 object_number: u64::from(reply_id.0),
@@ -3796,23 +4075,135 @@ mod tests {
                 .contains("injected read error")
         );
 
-        // Injected read error on /IRT must propagate out of the document scan.
+        // Injected read error on /IRT fails classify_annotation_relationship,
+        // and the document scan records the page as unreadable while keeping
+        // readable annotations on the same page instead of aborting.
+        let good_note_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "NM" => text("good-sibling"),
+            "Contents" => text("Sibling survives"),
+            "Rect" => rect(50.0, 20.0, 70.0, 40.0),
+        });
         let note_id = document.add_object(dictionary! {
             "Type" => "Annot",
             "Subtype" => "Text",
             "Rect" => rect(10.0, 20.0, 30.0, 40.0),
             "IRT" => Object::Reference(failing_id),
         });
-        document
-            .get_dictionary_mut(page_id)
-            .unwrap()
-            .set("Annots", vec![Object::Reference(note_id)]);
+        document.get_dictionary_mut(page_id).unwrap().set(
+            "Annots",
+            vec![Object::Reference(note_id), Object::Reference(good_note_id)],
+        );
         let failing_scan_source = FailingSource {
             document,
             fail_id: failing_id,
         };
-        let error = collect_parsed_annotations(&failing_scan_source, "").unwrap_err();
+        let note_dict = failing_scan_source.dictionary(note_id).unwrap();
+        let error = classify_annotation_relationship(&failing_scan_source, note_dict).unwrap_err();
         assert!(error.to_string().contains("injected read error"), "{error}");
+
+        let mut entries = Vec::new();
+        let scan = scan_parsed_annotations(&failing_scan_source, "", None, |entry| {
+            entries.push(entry);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(scan.unreadable_pages, vec![0]);
+        assert!(entries.iter().any(|entry| matches!(
+            entry,
+            PdfAnnotationParseEntry::Note(note) if note.name == "good-sibling"
+        )));
+    }
+
+    #[test]
+    fn missing_reply_object_in_pass_two_skips_reply_and_reports_page() {
+        struct DropOnSecondRead {
+            document: Document,
+            drop_id: ObjectId,
+            reads: std::cell::Cell<usize>,
+        }
+        impl PdfObjectSource for DropOnSecondRead {
+            fn stored_object(&self, object_id: ObjectId) -> Option<&Object> {
+                if object_id == self.drop_id {
+                    let count = self.reads.get();
+                    self.reads.set(count + 1);
+                    if count >= 1 {
+                        return None;
+                    }
+                }
+                self.document.stored_object(object_id)
+            }
+            fn page_ids(&self) -> BTreeMap<u32, ObjectId> {
+                self.document.page_ids()
+            }
+            fn root_id(&self) -> Result<ObjectId> {
+                self.document.root_id()
+            }
+            fn object(&self, object_id: ObjectId) -> Result<&Object> {
+                if object_id == self.drop_id {
+                    let count = self.reads.get();
+                    self.reads.set(count + 1);
+                    if count >= 1 {
+                        return Err("missing reply object".into());
+                    }
+                }
+                self.document.object(object_id)
+            }
+            fn resolved<'a>(&'a self, object: &'a Object) -> Result<&'a Object> {
+                match object {
+                    Object::Reference(id) if *id == self.drop_id => self.object(*id),
+                    _ => self.document.resolved(object),
+                }
+            }
+        }
+
+        let (mut document, page_id) = single_page_writer_document();
+        let parent_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "NM" => text("parent-note"),
+            "Contents" => text("Parent text"),
+            "Rect" => rect(10.0, 20.0, 30.0, 40.0),
+        });
+        let reply_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "NM" => text("vanishing-reply"),
+            "Contents" => text("Reply text"),
+            "Rect" => rect(10.0, 20.0, 30.0, 40.0),
+            "IRT" => Object::Reference(parent_id),
+        });
+        document.get_dictionary_mut(page_id).unwrap().set(
+            "Annots",
+            vec![Object::Reference(parent_id), Object::Reference(reply_id)],
+        );
+        let source = DropOnSecondRead {
+            document,
+            drop_id: reply_id,
+            reads: std::cell::Cell::new(0),
+        };
+        let mut wire = Vec::new();
+        write_annotation_parse_stream(&source, "", None, ANNOTATION_PARSE_CHUNK_BYTES, |chunk| {
+            wire.extend_from_slice(chunk);
+            Ok(())
+        })
+        .unwrap();
+        let header: serde_json::Value =
+            serde_json::from_slice(wire.split(|b| *b == b'\n').next().unwrap()).unwrap();
+        assert_eq!(header["unreadablePages"], serde_json::json!([0]));
+        source.reads.set(0);
+        let mut entries = Vec::new();
+        let scan = scan_parsed_annotations(&source, "", None, |entry| {
+            entries.push(entry);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(scan.unreadable_pages, vec![0]);
+        assert!(entries.iter().any(|entry| matches!(
+            entry,
+            PdfAnnotationParseEntry::Note(note) if note.name == "parent-note"
+        )));
     }
 
     #[test]
@@ -3855,6 +4246,68 @@ mod tests {
             0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x01, 0x00, 0x01, 0x03, 0x01, 0x11,
             0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00, 0xFF, 0xD9,
         ]
+    }
+
+    #[test]
+    fn damaged_list_never_becomes_empty_and_an_unknown_reply_prevents_deletion() {
+        let (mut doc, page) = single_page_writer_document();
+        let note = dictionary! { "Subtype" => "Text", "Contents" => text("sentinel"), "Rect" => rect(10.,10.,30.,30.) };
+        let parent = doc.add_object(note.clone());
+        for malformed in [
+            Object::Dictionary(note.clone()),
+            Object::Reference((998, 0)),
+        ] {
+            doc.get_dictionary_mut(page)
+                .unwrap()
+                .set("Annots", malformed);
+            assert!(get_page_annots(&doc, page).is_err());
+            assert!(crate::split_navigation::source_annotation_entries(&doc, page).is_err());
+        }
+        let page_two = doc.add_object(doc.get_dictionary(page).unwrap().clone());
+        let pages = doc
+            .get_dictionary(page)
+            .unwrap()
+            .get(b"Parent")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let root = doc.get_dictionary_mut(pages).unwrap();
+        root.set(
+            "Kids",
+            vec![Object::Reference(page), Object::Reference(page_two)],
+        );
+        root.set("Count", 2);
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(parent)]);
+        let reply = doc.add_object(
+            dictionary! {"Subtype" => "Text", "IRT" => parent, "Contents" => text("kept")},
+        );
+        let mut list = vec![Object::Reference(reply)];
+        list.resize(MAX_PAGE_ANNOTATIONS + 1, Object::Null);
+        doc.get_dictionary_mut(page_two)
+            .unwrap()
+            .set("Annots", list);
+        let listing = AnnotationListing::new(&doc);
+        let error =
+            collect_annotation_delete_batch(&doc, &listing, parent, &mut DeleteBatch::default())
+                .unwrap_err();
+        assert!(error.to_string().contains("replies"), "{error}");
+        assert_eq!(
+            get_page_annots(&doc, page_two).unwrap()[0],
+            Object::Reference(reply)
+        );
+        doc.get_dictionary_mut(page_two)
+            .unwrap()
+            .set("Annots", Object::Null);
+        assert!(get_page_annots(&doc, page_two).unwrap().is_empty());
+        collect_annotation_delete_batch(
+            &doc,
+            &AnnotationListing::new(&doc),
+            parent,
+            &mut DeleteBatch::default(),
+        )
+        .unwrap();
     }
 
     fn single_page_writer_document() -> (Document, ObjectId) {

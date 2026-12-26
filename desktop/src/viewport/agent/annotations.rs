@@ -392,7 +392,10 @@ impl Viewer {
             "inventoryTotalPageCount".into(),
             inventory.map_or(total, |i| i.total_page_count).into(),
         );
-        out.insert("inventoryFailedPageCount".into(), 0.into());
+        out.insert(
+            "inventoryFailedPageCount".into(),
+            inventory.map_or(0, |i| i.unreadable_pages.len()).into(),
+        );
         out.insert(key.into(), items.into());
         Value::Object(out)
     }

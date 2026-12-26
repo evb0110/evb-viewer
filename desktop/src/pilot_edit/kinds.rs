@@ -54,6 +54,7 @@ pub const MAX_ANNOTATION_RECORDS: usize = 10_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InventoryOmission {
     RecordCap,
+    UnreadablePages,
     DocumentParseFailure,
     Cancelled,
 }
@@ -62,6 +63,7 @@ impl InventoryOmission {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::RecordCap => "record-cap",
+            Self::UnreadablePages => "unreadable-pages",
             Self::DocumentParseFailure => "document-parse-failure",
             Self::Cancelled => "cancelled",
         }
@@ -76,6 +78,8 @@ pub struct AnnotationInventory {
     pub scanned_page_count: usize,
     pub total_page_count: usize,
     pub total_records: usize,
+    /// Zero-based page indices whose annotations could not be read.
+    pub unreadable_pages: Vec<u32>,
 }
 
 impl AnnotationInventory {
@@ -86,31 +90,48 @@ impl AnnotationInventory {
             scanned_page_count: 0,
             total_records: 0,
             total_page_count,
+            unreadable_pages: Vec::new(),
         }
     }
 
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut value = json!({
             "complete": self.complete,
             "omissions": self.omissions.iter().map(|o| o.as_str()).collect::<Vec<_>>(),
             "scannedPageCount": self.scanned_page_count,
             "totalPageCount": self.total_page_count,
             "totalRecords": self.total_records,
-        })
+        });
+        if !self.unreadable_pages.is_empty() {
+            value["unreadablePages"] = json!(self.unreadable_pages);
+        }
+        value
     }
 }
 
 /// Every annotation the bytes at `path` hold that an editor can take, in page order. Foreign records
 /// (widgets, links, unsupported subtypes) are not read; the writers leave them as they are.
 pub(super) fn read(path: &Path, stop: &Stop) -> Result<Vec<Entity>, Error> {
+    read_with_inventory(path, 0, stop).map(|(entities, _)| entities)
+}
+
+pub(super) fn read_with_inventory(
+    path: &Path,
+    total_pages: usize,
+    stop: &Stop,
+) -> Result<(Vec<Entity>, AnnotationInventory), Error> {
     let scratch = Scratch::create()?;
     let stopped = || stop.stopped();
     let result = engine::run_cancellable(&[path], &scratch, annotation_job(), &stopped, |_, _| {})?;
     let output = result
         .output
         .ok_or_else(|| Error::new("protocol", "Missing annotation parse"))?;
-    parse_bounded_stream(BufReader::new(File::open(output)?), 0, usize::MAX, stop)
-        .map(|(entities, _)| entities)
+    parse_bounded_stream(
+        BufReader::new(File::open(output)?),
+        total_pages,
+        usize::MAX,
+        stop,
+    )
 }
 
 fn annotation_job() -> Value {
@@ -136,6 +157,7 @@ pub(crate) fn blank_inventory(pages: usize) -> Inventoried {
             scanned_page_count: pages,
             total_page_count: pages,
             total_records: 0,
+            unreadable_pages: Vec::new(),
         },
         Metadata::from_catalog(&catalog, pages as u32),
     )
@@ -199,7 +221,7 @@ pub(crate) fn read_inventory_in(
     Ok((entities, inventory, metadata))
 }
 
-fn parse_bounded_stream(
+pub(crate) fn parse_bounded_stream(
     reader: impl BufRead,
     total_page_count: usize,
     max_records: usize,
@@ -214,6 +236,22 @@ fn parse_bounded_stream(
     if header["format"] != "evb-pdf-annotation-parse" || header["schemaVersion"] != 1 {
         return Err(Error::new("protocol", "Unknown annotation parse format"));
     }
+    let mut unreadable_pages: Vec<u32> = header
+        .get("unreadablePages")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(|e| Error::new("protocol", e))?
+        .unwrap_or_default();
+    let count = header["pageCount"]
+        .as_u64()
+        .unwrap_or(total_page_count as u64);
+    if unreadable_pages.iter().any(|&page| {
+        u64::from(page) >= count || (total_page_count != 0 && page as usize >= total_page_count)
+    }) {
+        return Err(Error::new("protocol", "Invalid unreadable page index"));
+    }
+    unreadable_pages.sort_unstable();
+    unreadable_pages.dedup();
     let mut entities = Vec::new();
     let mut total_records = 0;
     for line in lines {
@@ -231,17 +269,22 @@ fn parse_bounded_stream(
             }
         }
     }
-    let complete = total_records <= max_records;
+    let mut omissions = Vec::new();
+    if !unreadable_pages.is_empty() {
+        omissions.push(InventoryOmission::UnreadablePages);
+    }
+    if total_records > max_records {
+        omissions.push(InventoryOmission::RecordCap);
+    }
+    let complete = omissions.is_empty();
+    let scanned_page_count = total_page_count.saturating_sub(unreadable_pages.len());
     let inventory = AnnotationInventory {
         complete,
-        omissions: if complete {
-            Vec::new()
-        } else {
-            vec![InventoryOmission::RecordCap]
-        },
-        scanned_page_count: total_page_count,
+        omissions,
+        scanned_page_count,
         total_page_count,
         total_records,
+        unreadable_pages,
     };
     Ok((entities, inventory))
 }

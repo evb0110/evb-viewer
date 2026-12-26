@@ -1133,6 +1133,9 @@ export default {
         inventoryIncompleteTitle: 'Liste d’annotations incomplète',
         inventoryIncompleteDocumentParseFailure: 'Les annotations existantes n’ont pas pu être lues dans ce PDF.',
         inventoryIncompleteUnreadablePages: 'Certaines pages n’ont pas pu être lues, leurs annotations sont donc absentes de cette liste.',
+        incompleteThread: 'Impossible de supprimer ce commentaire car des réponses pourraient manquer.',
+        inventoryIncompleteUnreadablePageAt: 'Certaines annotations de la page {pages} n’ont pas pu être lues.',
+        inventoryIncompleteUnreadablePagesAt: 'Certaines annotations des pages {pages} n’ont pas pu être lues.',
         inventoryIncompleteScanLimit:
             'Ce document est trop volumineux pour être analysé entièrement, certaines annotations sont donc absentes de cette liste.',
         noAnnotationsFound: 'Aucune annotation trouvée.',
