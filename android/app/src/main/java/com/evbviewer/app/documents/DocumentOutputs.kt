@@ -94,7 +94,7 @@ internal interface DownloadsMediaStore {
     fun createPending(name: String, mime: String): Pair<String, DownloadsOutputHandle>
     fun publishPending(uri: String)
     fun rename(uri: String, displayName: String)
-    fun delete(uri: String)
+    fun delete(uri: String): Boolean
 }
 
 internal sealed class BeginDownloadsResult {
@@ -136,6 +136,9 @@ internal class DownloadsPublication(private val store: DownloadsMediaStore) {
         var targetName = name
         if (targetUri != null) {
             val existingWitness = runCatching { store.openPublishedInput(targetUri)?.use(::contentWitnessV2) }.getOrNull()
+            if (existingWitness == null && expectedWitness != null) {
+                return BeginDownloadsResult.Conflict
+            }
             if (existingWitness != null) {
                 if (expectedWitness != null && existingWitness != expectedWitness) {
                     return BeginDownloadsResult.Conflict
@@ -148,7 +151,7 @@ internal class DownloadsPublication(private val store: DownloadsMediaStore) {
         val (created, handle) = store.createPending(targetName, mime)
         return BeginDownloadsResult.Started(
             created,
-            PendingDownload(created, replaceUri, replaceExpectedWitness, targetName, size, handle, store::delete),
+            PendingDownload(created, replaceUri, replaceExpectedWitness, targetName, size, handle) { store.delete(it) },
         )
     }
 
@@ -167,8 +170,10 @@ internal class DownloadsPublication(private val store: DownloadsMediaStore) {
         store.publishPending(pending.uri)
         pending.published = true
         if (replaceUri != null) {
-            pending.replaced = runCatching { store.delete(replaceUri) }.isSuccess
-            runCatching { store.rename(pending.uri, pending.targetName) }
+            pending.replaced = runCatching { store.delete(replaceUri) }.getOrDefault(false)
+            if (pending.replaced) {
+                runCatching { store.rename(pending.uri, pending.targetName) }
+            }
         }
         return pending.uri to (store.displayName(pending.uri) ?: pending.targetName)
     }
@@ -292,9 +297,8 @@ internal class DocumentOutputs(
             )
         }
 
-        override fun delete(uri: String) {
-            resolver.delete(Uri.parse(uri), null, null)
-        }
+        override fun delete(uri: String): Boolean =
+            resolver.delete(Uri.parse(uri), null, null) > 0
     })
 
     init {
@@ -475,6 +479,7 @@ internal class DocumentOutputs(
                 }
                 transfer.output.flush()
                 if (transfer.spec.purpose == "engine") (transfer.output as FileOutputStream).fd.sync()
+                else if (transfer.spec.purpose == "save") runCatching { (transfer.output as? FileOutputStream)?.fd?.sync() }
                 transfer.output.close()
                 val input = transfer.uri?.let { activity.contentResolver.openInputStream(it) } ?: transfer.file?.inputStream()
                 requireNotNull(input).use(transfer.writer::verify)
@@ -498,7 +503,10 @@ internal class DocumentOutputs(
                 }
                 activity.runOnUiThread {
                     try {
-                        transfer.file?.let { present(it, transfer.spec) }
+                        transfer.file?.let {
+                            check(!activity.isFinishing && !activity.isDestroyed)
+                            present(it, transfer.spec)
+                        }
                         call.resolve(result)
                     } catch (_: Exception) {
                         transfer.abort()

@@ -921,8 +921,10 @@ pub enum StartupNotice {
     /// A corrupt or newer-version file was quarantined (with the quarantine path when the rename
     /// succeeded) and defaults were restored.
     Recovered(Option<PathBuf>),
-    /// The file could not be read due to an I/O or permission error and was left untouched.
+    /// The system refused access to the file, which was left untouched.
     StorageUnavailable,
+    /// The file could not be used for another reason, such as its size, and was left untouched.
+    FileUnusable,
 }
 
 /// What the user refused and no file holds yet.
@@ -1046,15 +1048,22 @@ impl Settings {
             Err(error) => {
                 let detail = format!("{}: {error}", file.display());
                 crate::app_log::error(&format!("cannot read settings: {detail}"));
+                let (key, notice) = match error.kind() {
+                    io::ErrorKind::PermissionDenied => (
+                        "errors.settings.storageUnavailable",
+                        StartupNotice::StorageUnavailable,
+                    ),
+                    _ => ("errors.settings.fileUnusable", StartupNotice::FileUnusable),
+                };
                 // Leave the file untouched on transient I/O or permission errors (W24).
                 return Self::from_state(
                     profile,
                     path,
                     unreadable(),
                     None,
-                    Some("errors.settings.storageUnavailable"),
+                    Some(key),
                     Some(detail),
-                    Some(StartupNotice::StorageUnavailable),
+                    Some(notice),
                     false,
                 );
             }
@@ -1274,6 +1283,7 @@ impl Settings {
             StartupNotice::StorageUnavailable => strings
                 .text("errors.settings.storageUnavailable")
                 .to_owned(),
+            StartupNotice::FileUnusable => strings.text("errors.settings.fileUnusable").to_owned(),
         })
     }
 
@@ -1939,11 +1949,8 @@ mod tests {
         assert!(!unreadable.active.usage_count, "no consent can be read");
         assert!(!crate::assistant::usage::State::from_settings(&unreadable.data).enabled);
         assert_eq!(unreadable.active.error_reports, Consent::Denied);
-        assert_eq!(unreadable.error, Some("errors.settings.storageUnavailable"));
-        assert_eq!(
-            unreadable.startup_notice,
-            Some(StartupNotice::StorageUnavailable)
-        );
+        assert_eq!(unreadable.error, Some("errors.settings.fileUnusable"));
+        assert_eq!(unreadable.startup_notice, Some(StartupNotice::FileUnusable));
         assert!(file.is_dir());
         fs::remove_dir(&file).unwrap();
         assert_eq!(
@@ -2493,7 +2500,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("settings.json")).unwrap();
         let initial = Settings::load(Some(dir.path()));
         assert!(!initial.writable);
-        assert_eq!(initial.error, Some("errors.settings.storageUnavailable"));
+        assert_eq!(initial.error, Some("errors.settings.fileUnusable"));
 
         cx.update(|cx| {
             cx.set_global(initial);
@@ -2502,7 +2509,7 @@ mod tests {
             Settings::set_preference(PreferenceEdit::Dark(!was_dark), cx);
             let store = cx.global::<Settings>();
             assert_eq!(store.active.dark, was_dark);
-            assert_eq!(store.error, Some("errors.settings.storageUnavailable"));
+            assert_eq!(store.error, Some("errors.settings.fileUnusable"));
         });
 
         // A non-writable store with no prior error sets errors.settings.save.
@@ -2527,7 +2534,7 @@ mod tests {
         fs::create_dir(&file).unwrap();
         let initial = Settings::load(Some(dir.path()));
         assert!(!initial.writable);
-        assert_eq!(initial.error, Some("errors.settings.storageUnavailable"));
+        assert_eq!(initial.error, Some("errors.settings.fileUnusable"));
 
         let notifications = Arc::new(AtomicUsize::new(0));
         let notifications_clone = notifications.clone();
@@ -2615,12 +2622,12 @@ mod tests {
             assert_eq!(unreadable.active.error_reports, Consent::Denied, "{case}");
             assert_eq!(
                 unreadable.error,
-                Some("errors.settings.storageUnavailable"),
+                Some("errors.settings.fileUnusable"),
                 "{case}"
             );
             assert_eq!(
                 unreadable.startup_notice,
-                Some(StartupNotice::StorageUnavailable),
+                Some(StartupNotice::FileUnusable),
                 "{case}"
             );
             assert!(!file.exists(), "{case}");
