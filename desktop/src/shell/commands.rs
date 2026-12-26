@@ -546,6 +546,7 @@ impl Action {
             Action::Quit => mod_key(false, "Q"),
             Reader(OpenFile) => mod_key(false, "O"),
             Reader(Print) => mod_key(false, "P"),
+            Reader(PageNavigation) if is_mac => "⌥⌘G".into(),
             Reader(PageNavigation) => mod_key(false, "G"),
             Action::PreviousPage => "PageUp".into(),
             Action::NextPage => "PageDown".into(),
@@ -1354,12 +1355,20 @@ fn install_key_bindings(cx: &mut App) {
         load_binding(secondary!("\\"), NewPaneRight, context, cx),
         load_binding(secondary!("q"), Quit, context, cx),
         load_binding("f11", Fullscreen, context, cx),
+        // Before F3 / Shift+F3, so macOS menus and the shortcut reference show Cmd+G / Shift+Cmd+G.
+        #[cfg(target_os = "macos")]
+        load_binding("cmd-g", field::NextMatch, context, cx),
+        #[cfg(target_os = "macos")]
+        load_binding("cmd-shift-g", field::PreviousMatch, context, cx),
         load_binding("f3", field::NextMatch, context, cx),
         load_binding("shift-f3", field::PreviousMatch, context, cx),
         load_binding("f10", AppMenu, context, cx),
         load_binding(secondary!("o"), Open, context, cx),
         load_binding(secondary!("p"), Print, context, cx),
-        load_binding(secondary!("g"), PageNavigation, context, cx),
+        #[cfg(target_os = "macos")]
+        load_binding("cmd-alt-g", PageNavigation, context, cx),
+        #[cfg(not(target_os = "macos"))]
+        load_binding("ctrl-g", PageNavigation, context, cx),
         load_binding(secondary!(","), Preferences, context, cx),
         load_binding(secondary!("s"), Save, context, cx),
         load_binding(secondary!("shift-s"), SaveAs, context, cx),
@@ -1767,7 +1776,14 @@ mod tests {
                 (secondary!("s"), Action::Reader(Command::Save)),
                 (secondary!("shift-s"), Action::Reader(Command::SaveAs)),
                 (secondary!("p"), Action::Reader(Command::Print)),
-                (secondary!("g"), Action::Reader(Command::PageNavigation)),
+                (
+                    if cfg!(target_os = "macos") {
+                        "cmd-alt-g"
+                    } else {
+                        "ctrl-g"
+                    },
+                    Action::Reader(Command::PageNavigation),
+                ),
                 (secondary!(","), Action::Reader(Command::Settings)),
                 (secondary!("b"), Action::Reader(Command::ToggleSidebar)),
                 (secondary!("f"), Action::Find),
@@ -1824,6 +1840,18 @@ mod tests {
                 assert!(bindings[0].action().partial_eq(expected), "{keys}");
             }
             if cfg!(target_os = "macos") {
+                for (keys, expected) in [
+                    ("cmd-g", &field::NextMatch as &dyn gpui::Action),
+                    ("cmd-shift-g", &field::PreviousMatch),
+                ] {
+                    let stroke = Keystroke::parse(keys).unwrap();
+                    let (bindings, _) = cx
+                        .key_bindings()
+                        .borrow()
+                        .bindings_for_input(&[stroke], &workspace);
+                    assert_eq!(bindings.len(), 1, "{keys} is bound once");
+                    assert!(bindings[0].action().partial_eq(expected), "{keys}");
+                }
                 assert_eq!(
                     resolve("cmd-ctrl-f", &workspace),
                     Some(Action::Reader(Command::Fullscreen))
@@ -1916,7 +1944,6 @@ mod tests {
                 ("t", "е", Action::NewTab),
                 ("z", "я", Action::Reader(Command::Undo)),
                 ("p", "з", Action::Reader(Command::Print)),
-                ("g", "п", Action::Reader(Command::PageNavigation)),
             ] {
                 let stroke = Keystroke {
                     modifiers: primary,
@@ -1934,6 +1961,63 @@ mod tests {
                     resolved,
                     Some(expected),
                     "Russian physical key {physical} ({cyrillic})"
+                );
+            }
+            // Physical G ("п") on Russian layout: Cmd+G / Shift+Cmd+G step matches
+            // and Option+Cmd+G opens Go to Page on macOS; Ctrl+G opens Go to Page elsewhere.
+            if cfg!(target_os = "macos") {
+                for (modifiers, expected) in [
+                    (primary, &field::NextMatch as &dyn gpui::Action),
+                    (
+                        Modifiers {
+                            platform: true,
+                            shift: true,
+                            ..Default::default()
+                        },
+                        &field::PreviousMatch,
+                    ),
+                    (
+                        Modifiers {
+                            platform: true,
+                            alt: true,
+                            ..Default::default()
+                        },
+                        &PageNavigation,
+                    ),
+                ] {
+                    let stroke = Keystroke {
+                        modifiers,
+                        key: "g".into(),
+                        key_char: Some("п".into()),
+                    };
+                    let (bindings, _) = cx
+                        .key_bindings()
+                        .borrow()
+                        .bindings_for_input(&[stroke], &workspace);
+                    assert!(
+                        bindings
+                            .last()
+                            .is_some_and(|binding| binding.action().partial_eq(expected)),
+                        "Russian physical key g (п) with {modifiers:?}"
+                    );
+                }
+            } else {
+                let stroke = Keystroke {
+                    modifiers: primary,
+                    key: "g".into(),
+                    key_char: Some("п".into()),
+                };
+                let (bindings, _) = cx
+                    .key_bindings()
+                    .borrow()
+                    .bindings_for_input(&[stroke], &workspace);
+                let resolved = bindings
+                    .last()
+                    .and_then(|binding| Action::from_gpui_action(binding.action()));
+                assert_eq!(
+                    resolved,
+                    Some(Action::Reader(Command::PageNavigation)),
+                    "Russian physical key g (п)"
                 );
             }
         });
@@ -2292,13 +2376,17 @@ mod tests {
                 Some(format!("{primary}+F"))
             );
             assert_eq!(find_keys("zoom.actualSize"), Some(format!("{primary}+0")));
-            assert_eq!(find_keys("menu.goToPage"), Some(format!("{primary}+G")));
-            assert_eq!(find_keys("search.nextMatch"), Some("F3".to_owned()));
-            assert_eq!(
-                find_keys("search.previousMatch"),
-                Some(format!("{shift}+F3"))
-            );
-            if !cfg!(target_os = "macos") {
+            if cfg!(target_os = "macos") {
+                assert_eq!(find_keys("menu.goToPage"), Some("⌥+⌘+G".to_owned()));
+                assert_eq!(find_keys("search.nextMatch"), Some("⌘+G".to_owned()));
+                assert_eq!(find_keys("search.previousMatch"), Some("⇧+⌘+G".to_owned()));
+            } else {
+                assert_eq!(find_keys("menu.goToPage"), Some(format!("{primary}+G")));
+                assert_eq!(find_keys("search.nextMatch"), Some("F3".to_owned()));
+                assert_eq!(
+                    find_keys("search.previousMatch"),
+                    Some(format!("{shift}+F3"))
+                );
                 assert_eq!(
                     find_keys("menu.closeWindow"),
                     Some(format!("{primary}+{shift}+W"))
@@ -2306,6 +2394,18 @@ mod tests {
                 assert_eq!(find_keys("menu.guide"), Some("F1".to_owned()));
             }
         });
+    }
+
+    #[test]
+    fn go_to_page_hint_uses_option_cmd_g_on_macos_and_ctrl_g_elsewhere() {
+        assert_eq!(
+            Action::Reader(Command::PageNavigation).hint_for_platform(true),
+            "⌥⌘G"
+        );
+        assert_eq!(
+            Action::Reader(Command::PageNavigation).hint_for_platform(false),
+            "Ctrl+G"
+        );
     }
 
     #[test]

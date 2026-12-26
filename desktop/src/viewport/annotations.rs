@@ -1779,7 +1779,13 @@ fn paint_entity(
                 })
                 .collect();
             fill(window, &circle, note_theme.pin_bg.opacity(alpha));
-            stroke_path(window, &circle, 1.0, true, note_theme.border.opacity(alpha));
+            stroke_path(
+                window,
+                &circle,
+                1.0,
+                true,
+                note_theme.pin_border.opacity(alpha),
+            );
             let _ = window.paint_svg(
                 Bounds::centered_at(center, gpui::size(px(10.), px(10.))),
                 "ph:chat-circle-text".into(),

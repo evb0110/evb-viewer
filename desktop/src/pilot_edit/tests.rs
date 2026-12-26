@@ -4362,3 +4362,112 @@ fn a_removal_whose_name_another_annotation_shares_is_found_by_its_object() {
     let single = serde_json::json!([entry("shared", 1, 7), entry("shared", 2, 8)]);
     assert_eq!(find(single, Some("7 0 R")), Ok(vec![8]));
 }
+
+#[test]
+fn deleting_note_with_locked_reply_refuses_whole_batch() {
+    let mut edit = PilotEdit::new(PathBuf::from("/tmp/locked-reply.pdf"), None);
+    let unlocked = kinds::from_parse(&json!({
+        "kind": "note",
+        "pageIndex": 0,
+        "objectNumber": 10,
+        "generationNumber": 0,
+        "name": "note-unlocked",
+        "contents": "Unlocked note",
+        "author": "Reader",
+        "createdAt": null,
+        "modifiedAt": null,
+        "position": { "left": 0.1, "top": 0.1, "width": 0.05, "height": 0.05 },
+        "color": "#f59e0b",
+        "open": false,
+        "replies": []
+    }))
+    .unwrap();
+    let with_locked_reply = kinds::from_parse(&json!({
+        "kind": "note",
+        "pageIndex": 0,
+        "objectNumber": 11,
+        "generationNumber": 0,
+        "name": "note-locked-reply",
+        "contents": "Parent note",
+        "author": "Reader",
+        "createdAt": null,
+        "modifiedAt": null,
+        "position": { "left": 0.2, "top": 0.2, "width": 0.05, "height": 0.05 },
+        "color": "#f59e0b",
+        "open": false,
+        "replies": [{
+            "objectNumber": 12,
+            "generationNumber": 0,
+            "contents": "Locked reviewer reply",
+            "author": "Reviewer",
+            "createdAt": null,
+            "modifiedAt": null
+        }]
+    }))
+    .unwrap();
+    let unlocked_id = unlocked.identity.id.clone();
+    let parent_id = with_locked_reply.identity.id.clone();
+    edit.import(vec![unlocked, with_locked_reply], "rev-1")
+        .unwrap();
+    edit.set_locked_reply_refs(std::collections::BTreeSet::from(["11 0 R".to_owned()]));
+
+    let batch_err = edit
+        .change_selection([
+            (unlocked_id.as_str(), AnnotationEdit::Delete),
+            (parent_id.as_str(), AnnotationEdit::Delete),
+        ])
+        .expect_err("deleting a batch containing a locked reply must fail");
+    assert_eq!(batch_err.code, "read-only");
+    assert_eq!(
+        batch_err.user_reason,
+        Some(crate::engine::UserReason::LockedReply)
+    );
+    assert!(
+        edit.get(&unlocked_id).is_some(),
+        "unlocked sibling must not be partially deleted"
+    );
+    assert!(edit.get(&parent_id).is_some(), "parent note must remain");
+    let remove_err = edit
+        .remove(&parent_id)
+        .expect_err("Assistant remove must also refuse deleting a note with a locked reply");
+    assert_eq!(
+        remove_err.user_reason,
+        Some(crate::engine::UserReason::LockedReply)
+    );
+    assert!(edit.get(&parent_id).is_some());
+
+    // Editing the unlocked parent note itself must still work.
+    let mut patch = serde_json::Map::new();
+    patch.insert("contents".into(), json!("Updated parent note"));
+    edit.update(&parent_id, patch)
+        .expect("editing unlocked parent note with a locked reply remains allowed");
+
+    // A partial read also protects unrelated file annotations. Both reasons survive Undo.
+    edit.set_inventory(AnnotationInventory::interrupted(
+        1,
+        InventoryOmission::UnreadablePages,
+    ));
+    assert_eq!(
+        edit.change_selection([(unlocked_id.as_str(), AnnotationEdit::Delete)])
+            .unwrap_err()
+            .user_reason,
+        Some(crate::engine::UserReason::IncompleteThread)
+    );
+    // Undo after a page operation restores locked-reply knowledge on the previous side.
+    edit.apply_pages_for_test(crate::history::pages::PageMap::identity(1), Vec::new());
+    assert!(edit.get(&parent_id).is_none());
+    // The synthetic checkpoint has no files on disk. Undo its in-memory history.
+    assert!(Arc::make_mut(&mut edit.history).undo());
+    assert_eq!(
+        edit.remove(&unlocked_id).unwrap_err().user_reason,
+        Some(crate::engine::UserReason::IncompleteThread)
+    );
+    assert!(
+        edit.has_locked_reply_id(&parent_id),
+        "undoing a page operation must restore locked-reply refs for the restored side"
+    );
+    assert_eq!(
+        edit.remove(&parent_id).unwrap_err().user_reason,
+        Some(crate::engine::UserReason::LockedReply)
+    );
+}
