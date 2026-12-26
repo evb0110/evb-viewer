@@ -268,6 +268,17 @@ pub(crate) fn for_each_tolerant_page(
     document: &impl PdfObjectSource,
     mut visit: impl FnMut(u64, TolerantPageSlot) -> Result<()>,
 ) -> Result<u64> {
+    for_each_tolerant_page_with_state(document, |page_index, slot, _| visit(page_index, slot))
+}
+
+fn for_each_tolerant_page_with_state(
+    document: &impl PdfObjectSource,
+    mut visit: impl FnMut(
+        u64,
+        TolerantPageSlot,
+        Option<crate::page_geometry::PageTreeInheritedState>,
+    ) -> Result<()>,
+) -> Result<u64> {
     let catalog = document.dictionary(document.root_id()?)?;
     let root_pages_id = catalog
         .get(b"Pages")?
@@ -291,29 +302,41 @@ pub(crate) fn for_each_tolerant_page(
 
     let mut uncertain = false;
     let mut visited = HashSet::from([root_pages_id]);
-    let mut stack: Vec<(&[Object], usize)> = vec![(root_kids.as_slice(), 0)];
+    let root_state = crate::page_geometry::PageTreeInheritedState::root(document, root_pages_id);
+    let mut stack: Vec<(
+        ObjectId,
+        &[Object],
+        usize,
+        crate::page_geometry::PageTreeInheritedState,
+    )> = vec![(root_pages_id, root_kids.as_slice(), 0, root_state)];
     let mut page_index = 0_u64;
 
     let emit_unreadable_span = |count: u64,
                                 page_index: &mut u64,
-                                visit: &mut dyn FnMut(u64, TolerantPageSlot) -> Result<()>|
+                                visit: &mut dyn FnMut(
+        u64,
+        TolerantPageSlot,
+        Option<crate::page_geometry::PageTreeInheritedState>,
+    ) -> Result<()>|
      -> Result<()> {
         for _ in 0..count {
             let next_total = page_index
                 .checked_add(1)
                 .ok_or("PDF annotation parse page index overflow")?;
             check_page_count_ceiling(usize::try_from(next_total).unwrap_or(usize::MAX))?;
-            visit(*page_index, TolerantPageSlot::Unreadable)?;
+            visit(*page_index, TolerantPageSlot::Unreadable, None)?;
             *page_index = next_total;
         }
         Ok(())
     };
 
-    while let Some((kids, next)) = stack.last_mut() {
+    while let Some((parent_id, kids, next, parent_state)) = stack.last_mut() {
         if *next >= kids.len() {
             stack.pop();
             continue;
         }
+        let parent_id = *parent_id;
+        let parent_state = *parent_state;
         let kid = &kids[*next];
         *next += 1;
         let Ok(kid_id) = kid.as_reference() else {
@@ -342,7 +365,12 @@ pub(crate) fn for_each_tolerant_page(
                     .checked_add(1)
                     .ok_or("PDF annotation parse page index overflow")?;
                 check_page_count_ceiling(usize::try_from(next_total).unwrap_or(usize::MAX))?;
-                visit(page_index, TolerantPageSlot::Readable(kid_id))?;
+                let page_state = parent_state.advance(document, Some(parent_id), kid_id, None);
+                visit(
+                    page_index,
+                    TolerantPageSlot::Readable(kid_id),
+                    Some(page_state),
+                )?;
                 page_index = next_total;
             }
             Some(b"Pages") => {
@@ -361,7 +389,8 @@ pub(crate) fn for_each_tolerant_page(
                     })
                     .flatten();
                 if let Some(child_kids) = kids_array {
-                    stack.push((child_kids.as_slice(), 0));
+                    let child_state = parent_state.advance(document, Some(parent_id), kid_id, None);
+                    stack.push((kid_id, child_kids.as_slice(), 0, child_state));
                 } else {
                     uncertain = true;
                     emit_unreadable_span(
@@ -434,15 +463,31 @@ fn prepare_annotation_parse_scan(
     };
     let mut unreadable_annotations = HashSet::new();
     let mut relationship_count = 0usize;
+    let mut geometry_cache = crate::page_geometry::PageGeometryCache::default();
 
-    let mut visit_page = |page_index: u64, slot: TolerantPageSlot| -> Result<()> {
+    let mut visit_page = |page_index: u64,
+                          slot: TolerantPageSlot,
+                          state: Option<crate::page_geometry::PageTreeInheritedState>|
+     -> Result<()> {
         let TolerantPageSlot::Readable(page_id) = slot else {
             unreadable_pages.insert(page_index);
             return Ok(());
         };
+        let (page_view_res, page_rotation_res) = match state {
+            Some(state) => (
+                geometry_cache
+                    .resolve_page_boxes(document, page_id, state)
+                    .map(|(_, _, view)| view),
+                geometry_cache.resolve_rotation(document, page_id, state, false),
+            ),
+            None => (
+                resolve_page_view(document, page_id),
+                resolve_page_rotation(document, page_id),
+            ),
+        };
         let (Ok(page_view), Ok(page_rotation), Ok(annots)) = (
-            resolve_page_view(document, page_id),
-            resolve_page_rotation(document, page_id),
+            page_view_res,
+            page_rotation_res,
             document
                 .dictionary(page_id)
                 .and_then(|page| page_annotation_array(document, page)),
@@ -525,11 +570,15 @@ fn prepare_annotation_parse_scan(
     let page_count = match scope {
         Some(located) => {
             for (&page_index, &page_id) in &located.ids {
-                visit_page(u64::from(page_index), TolerantPageSlot::Readable(page_id))?;
+                visit_page(
+                    u64::from(page_index),
+                    TolerantPageSlot::Readable(page_id),
+                    None,
+                )?;
             }
             u64::from(located.count)
         }
-        None => for_each_tolerant_page(document, visit_page)?,
+        None => for_each_tolerant_page_with_state(document, visit_page)?,
     };
 
     // The header precedes the streamed entries. Verify indexed replies before

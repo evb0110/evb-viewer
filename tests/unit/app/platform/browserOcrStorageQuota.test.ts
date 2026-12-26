@@ -70,8 +70,15 @@ function mockOcrEngineAndStore(
         neededModels?: string[];
         optionalModels?: string[];
         runEngineError?: () => unknown;
+        storeError?: () => unknown;
+        outcome?: string;
+        /** Runs while the job stores the finished result. */
+        onStoring?: () => Promise<unknown>;
+        revisionError?: () => unknown;
     } = {},
 ) {
+    const events: string[] = [];
+    const hold = { release: async () => void events.push('release'), keep: () => void events.push('keep') };
     const runBrowserEngine = vi.fn(async (job: { kind: string; options: { selectOnly?: boolean } }) => {
         if (job.options.selectOnly) {
             return {
@@ -93,9 +100,10 @@ function mockOcrEngineAndStore(
             throw options.runEngineError();
         }
         return {
+            hold,
             output: new Blob([new Uint8Array(120)]),
             report: {
-                outcome: 'written',
+                outcome: options.outcome ?? 'written',
                 pageCount: options.pageCount ?? 1,
                 requestedPages: 1,
                 recognizedPages: 1,
@@ -114,7 +122,11 @@ function mockOcrEngineAndStore(
         getBrowserDocumentFileName: () => 'in.pdf',
         browserDocumentStore: {
             keepsFiles: async () => true,
-            assertDocumentRevisionCurrent: async () => undefined,
+            assertDocumentRevisionCurrent: async () => {
+                if (runBrowserEngine.mock.calls.some(([job]) => !job.options.selectOnly) && options.revisionError) {
+                    throw options.revisionError();
+                }
+            },
             readableRevision: async () => ({
                 token: 'drt1:browser:doc:1',
                 blob: new Blob([new Uint8Array(100)]),
@@ -123,11 +135,18 @@ function mockOcrEngineAndStore(
             }),
             stageAppend: vi.fn(async () => null),
             discardAppend: vi.fn(async () => undefined),
-            createStoredDocument: vi.fn(async () => requireDocumentRef('browser://documents/staged/out.pdf')),
+            createStoredDocument: vi.fn(async () => {
+                if (options.storeError) {
+                    throw options.storeError();
+                }
+                await options.onStoring?.();
+                events.push('stored');
+                return requireDocumentRef('browser://documents/staged/out.pdf');
+            }),
             remove: vi.fn(async () => undefined),
         },
     }));
-    return { runBrowserEngine };
+    return { runBrowserEngine, events };
 }
 
 async function runOcrRequest(
@@ -219,6 +238,45 @@ describe('browser OCR with full site storage', () => {
         mockOcrEngineAndStore({ runEngineError: storeError });
 
         expectStorageFullEnd(await runOcrRequest('ocr-engine-quota'));
+    });
+
+    it('leaves a finished result with its host while it is only staged, or cannot be', async () => {
+        pinModelsToTestBytes();
+        stubModelCache({ cached: ['eng'] });
+        const stored = mockOcrEngineAndStore();
+        expect((await runOcrRequest('ocr-stored')).success).toBe(true);
+        expect(stored.events).toEqual(['stored']);
+
+        vi.resetModules();
+        const full = mockOcrEngineAndStore({ storeError: () => new DOMException('full', 'QuotaExceededError') });
+        expectStorageFullEnd(await runOcrRequest('ocr-not-stored'));
+        expect(full.events[0]).toBe('keep');
+    });
+
+    it('leaves a finished result with its host when the document changed before it was staged', async () => {
+        pinModelsToTestBytes();
+        stubModelCache({ cached: ['eng'] });
+        const { events } = mockOcrEngineAndStore({ revisionError: () => new Error('The document changed') });
+        expect((await runOcrRequest('ocr-outdated')).success).toBe(false);
+        expect(events).toEqual(['keep']);
+    });
+
+    it('releases a finished result its reader cancelled, and one without text', async () => {
+        pinModelsToTestBytes();
+        stubModelCache({ cached: ['eng'] });
+        const cancelled = mockOcrEngineAndStore({
+            onStoring: async () =>
+                (await import('@app/platform/browser-api/browserOcrCapability')).browserOcrCapability.cancel(
+                    requireRequestId('ocr-cancelled'),
+                ),
+        });
+        expect((await runOcrRequest('ocr-cancelled')).errors).toEqual(['OCR was canceled']);
+        expect(cancelled.events).toEqual(['stored', 'release']);
+
+        vi.resetModules();
+        const empty = mockOcrEngineAndStore({ outcome: 'no-text-recognized' });
+        expect((await runOcrRequest('ocr-no-text')).success).toBe(false);
+        expect(empty.events).toEqual(['release']);
     });
 
     it('prepares the full 4-language closure (including ell -> grc) and maps Safari/Cache Storage QuotaExceededError to non-retryable OCR_STORAGE_QUOTA_EXCEEDED', async () => {

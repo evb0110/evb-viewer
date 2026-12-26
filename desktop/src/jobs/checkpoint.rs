@@ -67,7 +67,15 @@ pub fn key(job: &Value, inputs: &[PathBuf]) -> String {
     hash.update(canonical(job).as_bytes());
     hash.update(b"\0");
     for input in inputs {
-        sample(&mut hash, input);
+        // A completed scan may be reused across sessions. Never populate it from an
+        // interrupted scan of a different book with the same first and last pages.
+        if job["kind"] == "scan-detect"
+            && let Ok(content) = crate::preview_cache::hash_file(input)
+        {
+            hash.update(content.as_bytes());
+        } else {
+            sample(&mut hash, input);
+        }
     }
     hash.finalize()
         .iter()
@@ -396,6 +404,19 @@ mod tests {
             a
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_checkpoints_distinguish_changed_middle_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = [dir.path().join("book.pdf")];
+        let mut bytes = vec![0; 200_000];
+        fs::write(&inputs[0], &bytes).unwrap();
+        let job = json!({"kind": "scan-detect"});
+        let first = key(&job, &inputs);
+        bytes[100_000] = 1;
+        fs::write(&inputs[0], bytes).unwrap();
+        assert_ne!(first, key(&job, &inputs));
     }
 
     #[test]

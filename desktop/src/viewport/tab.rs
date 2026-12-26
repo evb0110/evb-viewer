@@ -13,7 +13,7 @@ use crate::{
     field::{self, Field},
     layout::{Anchor, ViewMode},
     ledger::Tier,
-    pilot_edit::{NoteDraft, combine::LostText},
+    pilot_edit::{NoteDraft, combine::FileLoss},
     shell::{
         commands::{Action, Origin},
         settings::{PreferenceEdit, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings},
@@ -359,10 +359,10 @@ pub enum TabEvent {
     /// An explicit command such as Combine opens its result in front.
     OpenDocument {
         document: Entity<SharedDocument>,
-        text_lost: Vec<LostText>,
+        losses: Vec<FileLoss>,
     },
     /// A committed Insert converted a DjVu whose text was not kept in full.
-    DjvuTextLost(Vec<LostText>),
+    InsertLost(Vec<FileLoss>),
     /// Another view of this tab's document opens beside it, at `view`'s place.
     OpenView {
         document: Option<Entity<SharedDocument>>,
@@ -483,6 +483,7 @@ pub(super) struct Tab {
     from_disk: bool,
     attached: bool,
     _observe: Option<Subscription>,
+    _scan_progress: Option<Subscription>,
     generation: u64,
     reopening: bool,
     /// An explicit open that Recent Files has not recorded yet: `commit_open` does.
@@ -1252,8 +1253,13 @@ impl Viewer {
             });
         }
         self.tab._observe = Some(cx.observe(&shared, |viewer, _, cx| viewer.shared_changed(cx)));
+        self.tab._scan_progress = Some(cx.subscribe(
+            &shared,
+            |viewer, _, _: &document::ScanProgressChanged, cx| viewer.scan_progress_changed(cx),
+        ));
         self.tab.shared = Some(shared);
         self.tab.attached = true;
+        crate::assistant::runtime::schedule_retire_documents(cx);
     }
 
     /// Joins the opened document to its shared owner and applies the view it starts at: the seed's (a
@@ -1432,6 +1438,9 @@ impl Viewer {
     }
 
     fn shared_changed(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        self.shared_changed_count
+            .set(self.shared_changed_count.get() + 1);
         self.sync_whiteboard_flow(cx);
         let Some(shared) = self.shared().cloned() else {
             return;
@@ -1532,6 +1541,21 @@ impl Viewer {
         self.sync_loading_delays(cx);
         self.scan_take_output(cx);
         cx.notify();
+    }
+
+    /// Repaints only when this view is visible and actually displaying scan progress (either in
+    /// the Scan Cleanup workspace or in a close-confirmation prompt naming the running job).
+    fn scan_progress_changed(&mut self, cx: &mut Context<Self>) {
+        if self.pane_visible
+            && (self.scan_open()
+                || self.controls.closing.is_some()
+                || self.controls.confirming_close())
+        {
+            #[cfg(test)]
+            self.scan_progress_notify_count
+                .set(self.scan_progress_notify_count.get() + 1);
+            cx.notify();
+        }
     }
 
     /// The generation of the document's bytes this view shows. It moves when the view has read new bytes,
@@ -1760,6 +1784,7 @@ impl Viewer {
             return;
         }
         self.tab._observe = None;
+        self.tab._scan_progress = None;
         if let Some(shared) = self.tab.shared.take() {
             let view = cx.weak_entity();
             shared.update(cx, |shared, cx| {
@@ -1771,6 +1796,7 @@ impl Viewer {
         self.tab.sidebar = None;
         self.tab.settle_mark = None;
         self.tab.settle_task = None;
+        crate::assistant::runtime::schedule_retire_documents(cx);
     }
 
     pub(super) fn remember(&self, cx: &gpui::App) {
@@ -2776,6 +2802,10 @@ pub(super) mod tests {
         let (client, _rx) = reader.subscribe();
         let mut viewer = Viewer::new(test_options(), id.into(), window, cx);
         viewer.tab._observe = Some(cx.observe(&shared, |viewer, _, cx| viewer.shared_changed(cx)));
+        viewer.tab._scan_progress = Some(cx.subscribe(
+            &shared,
+            |viewer, _, _: &document::ScanProgressChanged, cx| viewer.scan_progress_changed(cx),
+        ));
         let edits = shared.read(cx).edits.clone();
         shared.update(cx, |shared, _| {
             shared.attach();
@@ -2814,6 +2844,7 @@ pub(super) mod tests {
             preview_cached_jpegs: std::collections::HashMap::new(),
             preview_cached_jpeg_bytes: 0,
             preview_loading_pages: std::collections::HashSet::new(),
+            preview_refused_bytes: std::collections::HashMap::new(),
             preview_writing_pages: std::collections::HashSet::new(),
             preview_warm_failed_pages: std::collections::HashSet::new(),
             idle_preview_in_flight: None,
@@ -3944,6 +3975,7 @@ pub(super) mod tests {
                     preview_cached_jpegs: std::collections::HashMap::new(),
                     preview_cached_jpeg_bytes: 0,
                     preview_loading_pages: std::collections::HashSet::new(),
+                    preview_refused_bytes: std::collections::HashMap::new(),
                     preview_writing_pages: std::collections::HashSet::new(),
                     preview_warm_failed_pages: std::collections::HashSet::new(),
                     idle_preview_in_flight: None,

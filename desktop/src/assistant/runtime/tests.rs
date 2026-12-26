@@ -986,3 +986,52 @@ fn external_mcp_rebinds_after_close_while_sibling_threads_spawn_processes(
         "sibling threads must spawn child processes during the rebind loop"
     );
 }
+
+#[gpui::test]
+fn idle_assistant_does_not_poll_and_retires_document_state_reactively(
+    cx: &mut gpui::TestAppContext,
+) {
+    let profile = tempfile::tempdir().unwrap();
+    profile_with(profile.path(), false, false);
+    let (reserved, _port) = reserve_port();
+    cx.update(|cx| {
+        cx.set_global(Settings::load(Some(profile.path())));
+        install_with_reserved_listener(
+            Some(profile.path().to_owned()),
+            false,
+            Vec::new(),
+            reserved,
+            cx,
+        );
+        let owner = DocumentTab {
+            tab: "closed-tab".into(),
+            document: None,
+        };
+        let assistant = cx.global_mut::<Assistant>();
+        assistant
+            .tab_choices
+            .insert((owner, "codex".into()), models::Choice::default());
+    });
+    cx.run_until_parked();
+
+    // Advancing the clock while nothing changes must not wake a background poller.
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let assistant = cx.global::<Assistant>();
+        assert_eq!(
+            assistant.tab_choices.len(),
+            1,
+            "idle clock advance should not poll retire_documents"
+        );
+    });
+
+    // Reactive retirement clears dead document state immediately with zero timer wait.
+    cx.update(schedule_retire_documents);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let assistant = cx.global::<Assistant>();
+        assert!(assistant.tab_choices.is_empty());
+    });
+    cx.update(shutdown);
+}

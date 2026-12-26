@@ -274,12 +274,13 @@ pub fn parse_index<R: Read + Seek>(
     if revision != expected_revision.as_bytes() {
         return Ok(None);
     }
+    // `record_count` was bounded by the file's own length above.
+    let mut table = vec![0; record_count * RECORD_SIZE];
+    data.read_exact(&mut table)?;
     let mut records = Vec::with_capacity(record_count);
-    let mut offset = HEADER_SIZE + revision_len + record_count * RECORD_SIZE;
+    let mut offset = HEADER_SIZE + revision_len + table.len();
     let mut previous_page = 0;
-    for _ in 0..record_count {
-        let mut bytes = [0u8; RECORD_SIZE];
-        data.read_exact(&mut bytes)?;
+    for bytes in table.chunks_exact(RECORD_SIZE) {
         let page_number = u32::from_le_bytes(bytes[..4].try_into().unwrap());
         let byte_len = u32::from_le_bytes(bytes[4..].try_into().unwrap()) as usize;
         if page_number <= previous_page

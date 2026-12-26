@@ -419,7 +419,13 @@ impl Viewer {
             .strings
             .text("annotations.emptyNote");
         let label = SharedString::from(format_note_tooltip_text(contents, empty_label));
-        ui::note_tooltip_overlay(label, marker_bounds, window.viewport_size().width, cx)
+        ui::note_tooltip_overlay(
+            "note-marker-tooltip",
+            label,
+            marker_bounds,
+            window.viewport_size().width,
+            cx,
+        )
     }
 
     pub(in crate::viewport) fn delete_open_note(
@@ -849,6 +855,14 @@ impl Viewer {
                 .child(resize_grip)
                 .into_any_element(),
         )
+    }
+
+    /// Lets go of a held note window. It stays where it is shown.
+    pub(in crate::viewport) fn release_note_window(&mut self) {
+        if let Some(draft) = &mut self.editor.draft {
+            draft.window.grab = None;
+            draft.window.resize = None;
+        }
     }
 
     fn drag_note_window(
@@ -1473,7 +1487,7 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
             assert_eq!(
-                cx.read(|cx| view.read(cx).page_cursor_at(pin)),
+                cx.read(|cx| view.read(cx).page_cursor_at(pin, cx)),
                 CursorStyle::PointingHand,
                 "hand={hand} cursor over note marker must be PointingHand"
             );
@@ -1779,7 +1793,7 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
             assert_eq!(
-                cx.read(|cx| view.read(cx).page_cursor_at(pt)),
+                cx.read(|cx| view.read(cx).page_cursor_at(pt, cx)),
                 CursorStyle::OpenHand,
                 "Hand mode cursor over {name} must stay OpenHand"
             );
@@ -2164,6 +2178,22 @@ mod tests {
             "shrinking must clamp to minimum size, got {:?}",
             shrunk.size
         );
+
+        // 4. A grip held while the window loses activation is let go: the box stays as shown.
+        let grip4 = cx.debug_bounds("note-resize-grip").unwrap().center();
+        let held_to = grip4 + point(px(60.), px(40.));
+        cx.simulate_mouse_down(grip4, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(held_to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let held = cx.debug_bounds("note-window").unwrap();
+        assert!(held.size.width > shrunk.size.width);
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_mouse_move(held_to + point(px(90.), px(90.)), None, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.debug_bounds("note-window").unwrap(), held);
 
         let _ = fs::remove_dir_all(dir);
     }

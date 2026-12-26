@@ -8,7 +8,7 @@
 //     // chance-ok: the operating system gives no event for this
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -17,9 +17,12 @@ import { fileURLToPath } from 'node:url';
 export const CHANCE_TEST_FILE_PATTERN =
     /^(?!tests\/unit\/scripts\/chanceTests\.test\.ts$)(?:tests\/.*\.(?:[cm]?[jt]s|vue)|(?!.*\/vendor\/)(?:desktop|native|scripts)\/.*\.(?:rs|test\.[cm]?[jt]s))$/u;
 
+export const RUST_SLEEP_ALLOWLIST_URL = new URL('./rust-test-sleep-allowlist.json', import.meta.url);
+
 const REASON = /(?:\/\/|\/\*|#)\s*chance-ok:\s*\S/u;
-const LOOP = /^\s*(?:let [^=]+=\s*)?(?:'\w+:\s*)?(?:while|loop|for|do)\b/u;
 const WAITING_LOOP = /^\s*(?:let [^=]+=\s*)?(?:'\w+:\s*)?(?:while|loop|do)\b/u;
+const RUST_TEST_ATTR = /^\s*#\[(?:cfg\((?:test|all\(.*\btest\b.*\))\)|(?:[\w:]+::)?test\b)/u;
+const RUST_SKIPPED_DIRS = new Set(['vendor', 'target', 'node_modules', '.git']);
 const ASSERTION = /\b(?:expect|assert(?:_eq|_ne)?!?)\s*(?:\(|$)/u;
 // An upper limit fails on a busy machine and "now" is another moment by the time
 // it is compared. A lower limit holds on every machine.
@@ -59,15 +62,36 @@ function rustTestLines(file, lines) {
     /** @type {Array<[number, number]>} */
     const ranges = [];
     for (let index = 0; index < lines.length; index += 1) {
-        if (!/^\s*#\[cfg\((?:test|all\(.*\btest\b.*\))\)\]/u.test(lines[index] ?? '')) {
+        if (!RUST_TEST_ATTR.test(lines[index] ?? '')) {
             continue;
         }
-        let open = index + 1;
-        while (/^\s*#\[/u.test(lines[open] ?? '')) {
-            open += 1;
+        let open = index;
+        while (open < lines.length) {
+            const trimmed = (lines[open] ?? '').trim();
+            if (trimmed.startsWith('#[')) {
+                let depth = 0;
+                do {
+                    for (const ch of lines[open] ?? '') {
+                        if (ch === '[') {
+                            depth += 1;
+                        } else if (ch === ']') {
+                            depth -= 1;
+                        }
+                    }
+                    open += 1;
+                } while (depth > 0 && open < lines.length);
+                continue;
+            }
+            if (trimmed === '' || trimmed.startsWith('///')) {
+                open += 1;
+                continue;
+            }
+            break;
         }
         const header = lines[open] ?? '';
-        if (!/\bmod\s+\w+\s*\{$/u.test(header)) {
+        const isMod = /\bmod\s+\w+\s*\{$/u.test(header);
+        const isFn = /\bfn\s+\w+/u.test(header);
+        if (!isMod && !isFn) {
             continue;
         }
         const closing = `${' '.repeat(indentation(header))}}`;
@@ -116,9 +140,12 @@ function statementFrom(lines, start) {
     return { end, text: lines.slice(start, end + 1).join('\n') };
 }
 
-/** @param {string} line */
-function sleeps(line) {
-    if (/\bthread::sleep\(/u.test(line)) {
+/** @param {string} line @param {boolean} [bareSleep] */
+function sleeps(line, bareSleep = false) {
+    if (/\b(?:thread::sleep|tokio::time::sleep|(?:smol::)?Timer::after)\(/u.test(line)) {
+        return true;
+    }
+    if (bareSleep && /(?<![.\w:])sleep\s*\(/u.test(line)) {
         return true;
     }
     if (/\.waitForTimeout\(/u.test(line)) {
@@ -159,7 +186,9 @@ function sharesTemporaryFolder(text) {
  */
 export function findChanceTests(file, source) {
     const lines = source.split(/\r?\n/u);
-    const inTest = file.endsWith('.rs') ? rustTestLines(file, lines) : () => true;
+    const isRust = file.endsWith('.rs');
+    const inTest = isRust ? rustTestLines(file, lines) : () => true;
+    const bareSleep = isRust && /\buse\s+(?:std::thread|tokio::time)::(?:sleep\b|\{[^}]*\bsleep\b)/u.test(source);
     /** @type {IChanceFinding[]} */
     const findings = [];
     lines.forEach((line, index) => {
@@ -170,7 +199,7 @@ export function findChanceTests(file, source) {
         const report = (kind, end = index) => {
             findings.push({ line: index + 1, end: end + 1, kind, advice: ADVICE[kind], text: line.trim() });
         };
-        if (sleeps(line) && !repeatsInLoop(lines, index, LOOP)) {
+        if (sleeps(line, bareSleep) && !repeatsInLoop(lines, index, WAITING_LOOP)) {
             report('sleep');
         }
         if (usesFixedPort(line)) {
@@ -248,21 +277,116 @@ export function findNewChanceTests(base, cwd = process.cwd()) {
         );
 }
 
+/**
+ * Collects all `.rs` files under `desktop/` and `native/`, skipping `vendor/` and `target/`.
+ *
+ * @param {string} cwd
+ */
+function listRustFiles(cwd) {
+    /** @type {string[]} */
+    const found = [];
+    /** @param {string} absDir @param {string} relPrefix */
+    const walk = (absDir, relPrefix) => {
+        for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+            if (entry.isSymbolicLink()) {
+                continue;
+            }
+            const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+            if (entry.isDirectory()) {
+                if (!RUST_SKIPPED_DIRS.has(entry.name)) {
+                    walk(path.join(absDir, entry.name), rel);
+                }
+            } else if (entry.isFile() && entry.name.endsWith('.rs')) {
+                found.push(rel);
+            }
+        }
+    };
+    for (const root of ['desktop', 'native']) {
+        const abs = path.join(cwd, root);
+        if (existsSync(abs)) {
+            walk(abs, root);
+        }
+    }
+    return found.sort();
+}
+
+/**
+ * Counts remaining fixed sleeps in Rust tests across `desktop/` and `native/`.
+ *
+ * @param {string} [cwd]
+ */
+export function collectRustTestSleeps(cwd = process.cwd()) {
+    /** @type {Map<string, IChanceFinding[]>} */
+    const byFile = new Map();
+    for (const file of listRustFiles(cwd)) {
+        const sleepFindings = findChanceTests(file, readFileSync(path.join(cwd, file), 'utf8')).filter(
+            (finding) => finding.kind === 'sleep',
+        );
+        if (sleepFindings.length > 0) {
+            byFile.set(file, sleepFindings);
+        }
+    }
+    return byFile;
+}
+
+/**
+ * Compares all Rust test fixed sleeps against the allow-list. New unlisted files
+ * or counts above the allow-list fail; shrinking below the allow-list passes.
+ *
+ * @param {string} [cwd]
+ * @param {Record<string, number>} [allowlist]
+ */
+export function findRustSleepAllowlistViolations(
+    cwd = process.cwd(),
+    allowlist = /** @type {Record<string, number>} */ (JSON.parse(readFileSync(RUST_SLEEP_ALLOWLIST_URL, 'utf8'))),
+) {
+    /** @type {Array<{ file: string, allowed: number, actual: number, findings: IChanceFinding[] }>} */
+    const violations = [];
+    for (const [file, findings] of collectRustTestSleeps(cwd)) {
+        const allowed = Object.hasOwn(allowlist, file) ? (allowlist[file] ?? 0) : 0;
+        if (findings.length > allowed) {
+            violations.push({ file, allowed, actual: findings.length, findings });
+        }
+    }
+    return violations;
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-    const base = process.argv[2];
-    if (!base) {
-        console.error('Usage: node scripts/check-chance-tests.mjs <base revision>');
+    const arg = process.argv[2];
+    if (!arg) {
+        console.error('Usage: node scripts/check-chance-tests.mjs <base revision | --rust-sleeps>');
         process.exit(2);
     }
-    const findings = findNewChanceTests(base);
-    for (const { file, line, kind, advice, text } of findings) {
-        console.error(`${file}:${line}  ${kind}: ${text}\n    Instead: ${advice}.`);
+    let failed = false;
+    if (arg !== '--rust-sleeps') {
+        const findings = findNewChanceTests(arg);
+        for (const { file, line, kind, advice, text } of findings) {
+            console.error(`${file}:${line}  ${kind}: ${text}\n    Instead: ${advice}.`);
+        }
+        if (findings.length > 0) {
+            console.error(
+                `\n${findings.length} new test line(s) can pass or fail by chance. Repair them, or say why it has to be so in a comment` +
+                    ' on the line or directly above it: // chance-ok: <reason>',
+            );
+            failed = true;
+        }
     }
-    if (findings.length > 0) {
+    const sleepViolations = findRustSleepAllowlistViolations();
+    for (const { file, allowed, actual, findings } of sleepViolations) {
+        const lines = findings.map(({ line }) => line).join(', ');
         console.error(
-            `\n${findings.length} new test line(s) can pass or fail by chance. Repair them, or say why it has to be so in a comment` +
-                ' on the line or directly above it: // chance-ok: <reason>',
+            `${file}  rust-sleep-allowlist: ${actual} fixed sleep(s) in tests (allowed ${allowed}; lines ${lines})\n` +
+                `    Instead: ${ADVICE.sleep}.`,
         );
+    }
+    if (sleepViolations.length > 0) {
+        console.error(
+            `\n${sleepViolations.length} Rust test file(s) exceed scripts/rust-test-sleep-allowlist.json. ` +
+                'Wait on an event or deadline loop, or annotate with // chance-ok: <reason>.',
+        );
+        failed = true;
+    }
+    if (failed) {
         process.exit(1);
     }
 }

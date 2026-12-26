@@ -16,15 +16,26 @@ pub(super) struct PointHit {
 }
 
 impl Viewer {
+    /// Ends every pointer gesture of this tab without committing it. Its release can go
+    /// to another window or to the lock screen, and a later click must not finish it.
+    /// Panel edges end their own drag (`ui::Sash`).
     pub(super) fn cancel_pointer(&mut self, cx: &mut Context<Self>) {
         self.release_held_picture(cx);
+        self.form_press = None;
         self.cancel_capture(cx);
+        self.cancel_crop_drag();
+        self.link_tab_press = None;
         self.cancel_annotation();
         self.editor.pen_hover = None;
         self.drag = None;
         if let Some(doc) = &mut self.document {
             doc.text.end();
         }
+        self.scan_cancel_pointer();
+        self.rail.cancel_drag();
+        self.cancel_bookmark_drag(cx);
+        self.cancel_combine_drag();
+        self.release_note_window();
         cx.notify();
     }
 
@@ -184,31 +195,46 @@ impl Viewer {
                 {
                     return;
                 }
+                let sample = evb_pointer::current();
+                let source = sample.source;
+                // A pen can supersede a tentative finger mark. Every other
+                // press waits for the current annotation to end.
+                if viewer.editor.annotation_button().is_some() {
+                    if viewer.editor.pointer == Pointer::Touch
+                        && source == Pointer::Pen
+                        && event.button == MouseButton::Left
+                    {
+                        viewer.cancel_annotation();
+                    } else {
+                        return;
+                    }
+                }
                 if viewer.deciding_close().is_none() {
                     crate::workspace::session::call_off_close(window, cx);
                 }
                 // This press can change the selection a typed value belongs to.
                 viewer.commit_inline_editors(window, cx);
-                let sample = evb_pointer::current();
-                let source = sample.source;
-                if viewer.editor.eraser.is_some()
-                    || (viewer.editor.pen_down() && source != viewer.editor.pointer)
-                {
-                    return;
-                }
                 if let Some(Drag::HeldPage(button)) = viewer.drag {
                     if event.button != button {
                         return;
                     }
                     viewer.drag = None;
                 }
+                viewer.form_press = None;
+                viewer.take_in_hand(source, cx);
+                if matches!(source, Pointer::Pen | Pointer::Eraser)
+                    && viewer
+                        .document
+                        .as_ref()
+                        .is_some_and(|doc| doc.text.pdf_point(event.position).is_some())
+                {
+                    viewer.pen_touched(cx);
+                }
+                let tool = viewer.tool_for(source, cx);
                 let tablet = cx.global::<Settings>().active.pen_tablet_mode;
                 let draw = tablet
                     && source == Pointer::Pen
-                    && matches!(
-                        viewer.editor.tool,
-                        Some(editor::Tool::Draw | editor::Tool::Shape(_))
-                    );
+                    && matches!(tool, Some(editor::Tool::Draw | editor::Tool::Shape(_)));
                 // Xwayland can report the pen barrel as a middle click.
                 if (tablet && source == Pointer::Eraser)
                     || (draw && matches!(event.button, MouseButton::Right | MouseButton::Middle))
@@ -220,6 +246,9 @@ impl Viewer {
                     window.focus(&viewer.focus, cx);
                     if viewer.finish_image(true, cx) {
                         viewer.begin_eraser(event.position, event.button, &sample);
+                        if viewer.editor.eraser.is_some() {
+                            viewer.wheel.fence();
+                        }
                     }
                     cx.notify();
                     return;
@@ -234,7 +263,7 @@ impl Viewer {
                         && modifier
                         && !event.modifiers.shift
                         && !viewer.hand
-                        && viewer.editor.tool.is_none());
+                        && tool.is_none());
                 viewer.link_tab_press = viewer
                     .document
                     .as_ref()
@@ -267,9 +296,6 @@ impl Viewer {
                     }
                     return;
                 }
-                if source == Pointer::Pen && viewer.editor.pointer == Pointer::Touch {
-                    viewer.cancel_annotation();
-                }
                 viewer.editor.pointer = source;
                 if let Some(doc) = &mut viewer.document
                     && doc.text.leave_link().is_some()
@@ -297,8 +323,8 @@ impl Viewer {
                     cx.notify();
                     return;
                 }
-                let select = tablet && source == Pointer::Mouse && !viewer.editor.composing();
-                if !select && viewer.note_pointer(event.position, event.modifiers.shift, window, cx)
+                if (tool.is_some() || viewer.editor.composing())
+                    && viewer.note_pointer(event.position, event.modifiers.shift, window, cx)
                 {
                     // The reader's focusable ancestor receives this mouse-down
                     // next. Let the newly opened field keep keyboard focus.
@@ -306,13 +332,29 @@ impl Viewer {
                     return;
                 }
                 window.focus(&viewer.focus, cx);
-                let on_note_marker = !viewer.editor.tool.is_some_and(editor::Tool::markup)
+                let on_note_marker = !tool.is_some_and(editor::Tool::markup)
                     && viewer
                         .document
                         .as_ref()
                         .and_then(|doc| doc.note_entity_at(event.position))
                         .is_some();
                 let placing = viewer.editor.image.is_some();
+                let form_press = viewer
+                    .document
+                    .as_ref()
+                    .filter(|doc| {
+                        tool.is_none()
+                            && !placing
+                            && !viewer.area_armed
+                            && !modifier
+                            && !event.modifiers.shift
+                            && doc.text.form_field_at(event.position)
+                            && doc.text.target_at(event.position).is_none()
+                            && doc
+                                .entity_at_with_selection(event.position, &viewer.editor.selected)
+                                .is_none()
+                    })
+                    .map(|doc| (doc.id, event.position));
                 // The wheel's zoom modifier drags out an area (#2510).
                 if !viewer.area_armed
                     && (placing || (!draw && !viewer.hand))
@@ -338,21 +380,26 @@ impl Viewer {
                 {
                     viewer.input("annotation-carry", json!({}));
                 } else if viewer.hand {
+                    viewer.form_press = form_press;
                     viewer.dismiss_note_tooltip(cx);
                     viewer.wheel.fence();
                     viewer.input("pan-start", json!({}));
                     viewer.drag =
                         Some(Drag::Pan(event.position, MouseButton::Left, event.position));
-                } else if !select && viewer.sketch_from(event.position) {
+                } else if tool.is_some() && viewer.sketch_from(event.position) {
                     viewer.input("sketch-start", json!({}));
-                } else if !select && viewer.stroke_from(event.position) {
+                } else if tool.is_some() && viewer.stroke_from(event.position) {
                     viewer.input("stroke-start", json!({}));
-                } else if !viewer.editor.tool.is_some_and(editor::Tool::markup)
+                } else if !tool.is_some_and(editor::Tool::markup)
                     && viewer.annotation_pointer(event.position, event.click_count, window, cx)
                 {
                     viewer.input("annotation-carry", json!({}));
                 } else {
+                    viewer.form_press = form_press;
                     viewer.press_text(event, cx);
+                }
+                if viewer.editor.drawing() {
+                    viewer.wheel.fence();
                 }
                 cx.notify();
             }))
@@ -364,7 +411,10 @@ impl Viewer {
                     return;
                 }
                 let sample = evb_pointer::current();
-                if viewer.editor.pen_down() && sample.source != viewer.editor.pointer {
+                if viewer
+                    .editor
+                    .foreign_annotation_event(sample.source, event.pressed_button)
+                {
                     return;
                 }
                 if viewer.editor.eraser.is_some() {
@@ -458,6 +508,7 @@ impl Viewer {
             }))
             .on_mouse_exit(cx.listener(|viewer, _: &gpui::MouseExitEvent, _, cx| {
                 viewer.note_tooltip_leave(cx);
+                viewer.link_tip_leave(cx);
                 if matches!(
                     evb_pointer::current().source,
                     Pointer::Pen | Pointer::Eraser
@@ -488,6 +539,7 @@ impl Viewer {
     }
 
     fn press_text(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.link_tip.close();
         if self.log.is_some()
             && let Some(hit) = self.point_hit(event.position)
         {
@@ -511,6 +563,9 @@ impl Viewer {
     }
 
     pub(super) fn release_text(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let marks = self
+            .tool_for(self.editor.pointer, cx)
+            .is_some_and(editor::Tool::markup);
         let Some(doc) = &mut self.document else {
             return;
         };
@@ -518,7 +573,7 @@ impl Viewer {
             return;
         }
         let link = doc.text.release(position);
-        if self.editor.tool.is_some_and(editor::Tool::markup) {
+        if marks {
             self.apply_armed_markup(cx);
         } else if let Some(key) = link
             && let Some(target) = doc.text.link_target(key)
@@ -528,7 +583,11 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn page_cursor_at(&self, position: Point<Pixels>) -> gpui::CursorStyle {
+    pub(super) fn page_cursor_at(
+        &self,
+        position: Point<Pixels>,
+        cx: &gpui::App,
+    ) -> gpui::CursorStyle {
         if let Some(cursor) = self.gesture_cursor() {
             return cursor;
         }
@@ -542,28 +601,27 @@ impl Viewer {
         if self.scrollbar_at(position).is_some() {
             return gpui::CursorStyle::Arrow;
         }
+        let tool = self.tool_in_hand(cx);
         // The same order as a press: the frame first, then a note's marker.
         // A hovering pen draws over a frame.
         let inks = self.editor.pen_hover.is_some()
-            && matches!(
-                self.editor.tool,
-                Some(editor::Tool::Draw | editor::Tool::Shape(_))
-            );
+            && matches!(tool, Some(editor::Tool::Draw | editor::Tool::Shape(_)));
         if (self.editor.image.is_some() || (!self.hand && !inks))
             && let Some(cursor) = self.frame_cursor(position)
         {
             return cursor;
         }
-        if !self.editor.tool.is_some_and(editor::Tool::markup)
-            && doc.note_entity_at(position).is_some()
-        {
+        if !tool.is_some_and(editor::Tool::markup) && doc.note_entity_at(position).is_some() {
             return gpui::CursorStyle::PointingHand;
         }
         if self.hand {
             return gpui::CursorStyle::OpenHand;
         }
-        if let Some(tool) = self.editor.tool {
-            return if doc.text.pdf_point(position).is_some() {
+        if let Some(tool) = tool {
+            // A press beside an open note or text box ends or keeps that one and places nothing.
+            return if self.editor.composing() || self.editor.busy() {
+                gpui::CursorStyle::Arrow
+            } else if doc.text.pdf_point(position).is_some() {
                 tool.cursor()
             } else {
                 doc.text.cursor(position)
@@ -585,7 +643,12 @@ impl Viewer {
 
     /// Page elements only get moves inside their bounds. Watch the window
     /// for text drags, note-marker hover tooltips, cursor changes and pen hover crossing the edge.
-    pub(super) fn text_pointer(&self, window: &mut Window, entity: &gpui::Entity<Self>) {
+    pub(super) fn text_pointer(
+        &self,
+        window: &mut Window,
+        entity: &gpui::Entity<Self>,
+        cx: &gpui::App,
+    ) {
         let Some(area) = &self.page_hitbox else {
             return;
         };
@@ -595,12 +658,14 @@ impl Viewer {
         if self.document.is_none()
             || self.capture.active()
             || self.area_armed
-            || self.drag.is_some()
+            || (self.drag.is_some() && self.form_press.is_none())
         {
             return;
         }
-        let cursor = self.page_cursor_at(window.mouse_position());
-        window.set_cursor_style(cursor, area);
+        let cursor = self.page_cursor_at(window.mouse_position(), cx);
+        if self.drag.is_none() {
+            window.set_cursor_style(cursor, area);
+        }
         let bounds = area.bounds;
         let viewer = entity.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
@@ -608,14 +673,28 @@ impl Viewer {
                 return;
             }
             viewer.update(cx, |viewer, cx| {
+                if let Some((_, start)) = viewer.form_press {
+                    let moved = event.position - start;
+                    if event.pressed_button != Some(MouseButton::Left)
+                        || f32::from(moved.x).hypot(f32::from(moved.y)) >= annotations::DRAG_START
+                    {
+                        viewer.form_press = None;
+                    }
+                }
+                if viewer.drag.is_some() {
+                    return;
+                }
+                viewer.take_in_hand(evb_pointer::current().source, cx);
                 let inside = bounds.contains(&event.position);
                 if !inside {
                     viewer.note_tooltip_leave(cx);
+                    viewer.link_tip_leave(cx);
                     if viewer.editor.pen_hover.take().is_some() {
                         cx.notify();
                     }
                 } else {
                     viewer.note_tooltip_hover(event.position, cx);
+                    viewer.link_tip_hover(event.position, event.dragging(), cx);
                 }
                 let dragging_text = viewer
                     .document
@@ -630,7 +709,7 @@ impl Viewer {
                         }
                     }
                     cx.notify();
-                } else if inside && viewer.page_cursor_at(event.position) != cursor {
+                } else if inside && viewer.page_cursor_at(event.position, cx) != cursor {
                     cx.notify();
                 }
             });
@@ -680,6 +759,150 @@ mod pointer_tests {
                 [110., 130.].map(|u| point(px((a * u + x) as f32), px((d * 700. + y) as f32)))
             })
         })
+    }
+
+    #[gpui::test]
+    fn a_pan_back_to_the_field_or_escape_during_a_press_is_not_a_click(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("form-drag", cx);
+        let [start, away] = mount(&view, cx, false);
+        view.update(cx, |viewer, cx| {
+            viewer.hand = true;
+            let doc = viewer.document.as_mut().unwrap();
+            let place = doc.text.placement(1).unwrap();
+            doc.text = linked_page(
+                json!([{"subtype":"Widget","fieldType":"Tx","rect":[100,680,150,720]}]),
+            );
+            doc.text.place(std::iter::once(place));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for escape in [false, true] {
+            cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+            assert!(view.read_with(cx, |viewer, _| viewer.form_press.is_some()));
+            if escape {
+                cx.simulate_keystrokes("escape");
+            } else {
+                cx.simulate_mouse_move(away, MouseButton::Left, Modifiers::none());
+                cx.simulate_mouse_move(start, MouseButton::Left, Modifiers::none());
+            }
+            cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+            assert!(view.read_with(cx, |viewer, _| viewer.controls.form_notice.is_none()));
+        }
+        cx.simulate_click(start, Modifiers::none());
+        assert!(view.read_with(cx, |viewer, _| viewer.controls.form_notice.is_some()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn switching_tools_retires_only_that_panes_form_offer_and_its_action(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::editor::Tool;
+        let dir = tempfile::tempdir().unwrap();
+        let (_, mut cx, (_, tab, view), (_, other_tab, other)) =
+            crate::workspace::session::tests::two_pane_pdf_split(dir.path(), cx);
+        for pane in [&view, &other] {
+            pane.update(&mut cx, |viewer, cx| viewer.tell_form(cx));
+        }
+        let notice = |view: &Entity<Viewer>, tab: &str, cx: &mut VisualTestContext| {
+            cx.read(|cx| {
+                view.read(cx)
+                    .collect_toasts(tab, view, cx)
+                    .into_iter()
+                    .find(|item| item.id.starts_with("viewer-form-"))
+            })
+        };
+        let action = notice(&view, &tab, &mut cx).unwrap().actions[0]
+            .on_click
+            .clone();
+        view.update(&mut cx, |viewer, cx| viewer.arm(Tool::Draw, cx));
+        cx.run_until_parked();
+        assert!(notice(&view, &tab, &mut cx).is_none());
+        assert!(notice(&other, &other_tab, &mut cx).is_some());
+        cx.update(|window, cx| action(window, cx));
+        view.update(&mut cx, |viewer, cx| {
+            assert_eq!(viewer.editor.tool, Some(Tool::Draw));
+            viewer.arm(Tool::Draw, cx);
+            viewer.tell_form(cx);
+        });
+        assert!(notice(&view, &tab, &mut cx).is_none());
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_form_field_says_once_that_it_cannot_be_filled_in(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::editor::Tool;
+        for hand in [false, true] {
+            let (dir, view, cx) = editable_tab("form-field", cx);
+            let [on_field, _] = mount(&view, cx, false);
+            // A page of `fields`, and whether a click on the first of them is answered.
+            let click = |fields: serde_json::Value, cx: &mut VisualTestContext| {
+                view.update(cx, |viewer, cx| {
+                    let doc = viewer.document.as_mut().unwrap();
+                    let place = doc.text.placement(1).unwrap();
+                    doc.text = linked_page(fields);
+                    doc.text.place(std::iter::once(place));
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                cx.simulate_click(on_field, Modifiers::none());
+                cx.run_until_parked();
+                cx.read(|cx| view.read(cx).controls.form_notice.is_some())
+            };
+            let field = |kind: &str, more: serde_json::Value| {
+                let mut field = json!({"subtype":"Widget","id":"f","rect":[100,680,150,720],
+                    "fieldType":kind});
+                field
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(more.as_object().unwrap().clone());
+                json!([field])
+            };
+            view.update(cx, |viewer, _| viewer.hand = hand);
+            assert!(!click(json!([]), cx), "the empty page");
+            for (kind, more) in [
+                ("Tx", json!({"readOnly": true})),
+                ("Tx", json!({"password": true})),
+                ("Btn", json!({"pushButton": true})),
+                ("Sig", json!({})),
+            ] {
+                assert!(!click(field(kind, more), cx), "{kind} is not filled in");
+            }
+            // With a tool on, the click is the tool's.
+            view.update_in(cx, |viewer, _, cx| viewer.arm(Tool::Highlight, cx));
+            assert!(!click(field("Tx", json!({})), cx));
+            view.update_in(cx, |viewer, _, cx| viewer.arm(Tool::Highlight, cx));
+
+            assert!(click(field("Tx", json!({})), cx), "hand: {hand}");
+            let id = view.read_with(cx, |viewer, _| {
+                format!("viewer-form-tab-{}", viewer.document.as_ref().unwrap().id)
+            });
+            let shown = |cx: &mut VisualTestContext| {
+                cx.update(|_, cx| {
+                    let items = view.read(cx).collect_toasts("tab", &view, cx);
+                    items.into_iter().find(|item| item.id == id.as_str())
+                })
+            };
+            let notice = shown(cx).expect("the notice");
+            // Its button turns the text box on and puts the notice away.
+            let action = notice.actions.first().expect("a button").on_click.clone();
+            cx.update(|window, cx| action(window, cx));
+            cx.run_until_parked();
+            assert!(shown(cx).is_none());
+            view.update_in(cx, |viewer, _, cx| {
+                assert_eq!(viewer.editor.tool, Some(Tool::Text));
+                viewer.arm(Tool::Text, cx);
+            });
+            // A delayed activation of the dismissed notice cannot arm a tool again.
+            cx.update(|window, cx| action(window, cx));
+            assert!(view.read_with(cx, |viewer, _| viewer.editor.tool.is_none()));
+            assert!(!click(field("Ch", json!({})), cx), "once per document");
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[gpui::test]
@@ -1067,6 +1290,17 @@ mod pointer_tests {
             })
         });
         let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.simulate_mouse_down(start, MouseButton::Middle, Modifiers::none());
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.simulate_mouse_up(start, MouseButton::Middle, Modifiers::none());
+        assert!(
+            opened.borrow().is_empty(),
+            "an abandoned press cannot open a tab"
+        );
         cx.simulate_mouse_down(start, MouseButton::Middle, Modifiers::none());
         cx.simulate_mouse_up(start, MouseButton::Middle, Modifiers::none());
         cx.simulate_click(start, secondary);

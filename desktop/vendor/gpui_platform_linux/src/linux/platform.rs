@@ -385,6 +385,11 @@ impl LinuxPlatform {
         }
     }
 
+    #[cfg(all(test, feature = "x11"))]
+    pub(crate) fn loop_handle(&self) -> LoopHandle<'static, ()> {
+        self.loop_handle.clone()
+    }
+
     /// Connects in the initial mode, before the app finishes launching.
     ///
     /// # Panics

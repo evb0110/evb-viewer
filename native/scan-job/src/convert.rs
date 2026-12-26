@@ -2,13 +2,18 @@ use crate::{
     detect, export, policy::*, source::*, ConvertOptions, PreviewStage, Report, Result, Summary,
     WINDOW,
 };
-use evb_native_support::{job::Host, NativeError, NativeErrorEnvelope};
+use evb_native_support::{
+    batch::{decoded_batch_budget, run_ordered_stream, BatchOutput, BatchStep},
+    job::Host,
+    NativeError,
+};
 use evb_pdf_page_ops::ScanSource;
 use evb_scan_cleanup::{
     ink_consistency::PageInkConsistencyContext,
     io::{png, raster::decode_image_bytes},
-    job::{self, Page, Rasters},
+    job::{self, sendable, Page, Rasters},
     protocol::manifest_v3::DocumentCanvas,
+    LayoutMode,
 };
 use serde_json::{json, Value as V};
 use std::collections::BTreeSet;
@@ -72,8 +77,8 @@ fn trusted_mask(
 
 struct PageRasters {
     analysis_dpi: u32,
-    input: Vec<u8>,
-    canonical: Option<Vec<u8>>,
+    input: PageRaster,
+    canonical: Option<PageRaster>,
     layers: Option<(Vec<u8>, Vec<u8>)>,
 }
 
@@ -87,18 +92,31 @@ struct PreparedPage<'a> {
 }
 
 struct RenderedPageOutput {
+    page_pos: usize,
     key: String,
     receipt: V,
     leaf_files: Vec<(String, Vec<u8>)>,
     diagnostic_masks: Vec<(usize, Vec<u8>)>,
 }
 
-enum BatchWork<'a> {
-    Ready { key: String, receipt: V },
-    Render(PreparedPage<'a>),
+struct ReadyPageOutput {
+    page_pos: usize,
+    key: String,
+    receipt: V,
 }
 
 type TrustedMask = Option<(Vec<u8>, usize)>;
+
+fn page_working_set_bytes(width_px: u64, height_px: u64, dewarp: bool) -> u64 {
+    let mut weight = width_px
+        .saturating_mul(height_px)
+        .saturating_mul(8)
+        .max(24 * 1024 * 1024);
+    if dewarp {
+        weight = weight.saturating_mul(2);
+    }
+    weight
+}
 
 fn fetch_page_rasters(
     source: &mut ScanSource<'_>,
@@ -111,19 +129,16 @@ fn fetch_page_rasters(
     let n = (p.index + 1) as u32;
     let view = s.view(media);
     let analysis_dpi = analysis(physical(view), s.dpi);
-    let input = raster(
+    let secondary = (p.options.dpi != analysis_dpi as f64).then_some((analysis_dpi, ANALYSIS));
+    let (input, canonical) = raster_pair(
         source,
         s,
         n,
         p.options.dpi as u32,
         media,
         p.options.max_pixels,
+        secondary,
     )?;
-    let canonical = if p.options.dpi != analysis_dpi as f64 {
-        Some(raster(source, s, n, analysis_dpi, media, ANALYSIS)?)
-    } else {
-        None
-    };
     let mask = match cached_mask {
         Some(already) => already,
         None => trusted_mask(source, s, p, settings)?,
@@ -142,20 +157,20 @@ fn fetch_page_rasters(
     })
 }
 
-/// Page workers run on other threads, so their errors must be `Send`. Keep
-/// each error's native code, such as `invalid-request` or `too-large`, which
-/// the engine envelope reads from the error type.
-fn sendable(error: Box<dyn std::error::Error>) -> NativeError {
-    let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
-    NativeError::new(code, message)
+/// Whether the user chose to leave one half of the sheet out. Every other cut is
+/// automatic or keeps both halves, so it may lose no comment.
+fn keeps_one_half(layout: &LayoutMode) -> bool {
+    matches!(layout, LayoutMode::KeepLeft | LayoutMode::KeepRight)
 }
-
 fn render_and_export_page(
+    page_pos: usize,
     work: PreparedPage<'_>,
     options: &ConvertOptions,
     canvas: Option<DocumentCanvas>,
     export_workers: usize,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> std::result::Result<RenderedPageOutput, NativeError> {
+    static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let PreparedPage {
         page: p,
         sheet: s,
@@ -174,19 +189,25 @@ fn render_and_export_page(
     let n = index + 1;
     let key = format!("page-{n}");
     let settings = &options.settings;
+    let input = input.pixels_cancellable(cancel).map_err(sendable)?;
+    let canonical = canonical
+        .map(|r| r.pixels_cancellable(cancel))
+        .transpose()
+        .map_err(sendable)?;
     let rasters = Rasters {
         input: &input,
         analysis: Some(canonical.as_deref().unwrap_or(&input)),
         mask: layers.as_ref().map(|l| l.0.as_slice()),
         background: layers.as_ref().map(|l| l.1.as_slice()),
     };
-    let (page, mut outputs) = job::render(
+    let (page, mut outputs) = job::render_cancellable(
         p,
         rasters,
         Some(analysis_dpi as f64),
         canvas,
         ink,
         job::Destination::Pdf,
+        cancel.unwrap_or(&RUNNING),
     )
     .map_err(sendable)?;
     // Release full-resolution source rasters immediately before PDF encoding.
@@ -203,6 +224,7 @@ fn render_and_export_page(
     if settings["readingOrder"] == "rtl" {
         outputs.reverse();
     }
+    let sole_output = outputs.len() == 1 && !keeps_one_half(&p.options.layout);
     let mut leaves = Vec::with_capacity(outputs.len());
     let mut leaf_files = Vec::new();
     let mut diagnostic_masks = Vec::new();
@@ -309,9 +331,17 @@ fn render_and_export_page(
                 .map_err(sendable)?;
             leaf["overlay"] = export::link(index, placement);
         } else {
+            if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                return Err(sendable(
+                    std::io::Error::from(std::io::ErrorKind::Interrupted).into(),
+                ));
+            }
             let (pdf, size) = export::write(&o, export_workers).map_err(sendable)?;
             leaf["overlay"] =
                 export::overlay(index, view, s.annotated, m, &size).map_err(sendable)?;
+            if sole_output && !leaf["overlay"]["sourceRegion"].is_null() {
+                leaf["overlay"]["sourceRegion"]["soleOutput"] = json!(true);
+            }
             let file = format!("leaf-{n}-{ordinal}.pdf");
             leaf["file"] = json!(file);
             leaf_files.push((file, pdf));
@@ -320,6 +350,7 @@ fn render_and_export_page(
     }
     receipt["outputs"] = V::Array(leaves);
     Ok(RenderedPageOutput {
+        page_pos,
         key,
         receipt,
         leaf_files,
@@ -355,7 +386,8 @@ impl<H: Host> Conversion<'_, '_, H> {
             p.options.dpi as u32,
             media,
             p.options.max_pixels,
-        )?;
+        )?
+        .pixels()?;
         if self.options.preview_stage == Some(PreviewStage::Raw) {
             let raw = decode_image_bytes(&input, ANALYSIS, EDGE as u32)?;
             let bytes = png::encode_rgb(&raw.rgb)?;
@@ -372,7 +404,7 @@ impl<H: Host> Conversion<'_, '_, H> {
             }));
         }
         let canonical = if p.options.dpi != a as f64 {
-            Some(raster(&mut self.source, s, n as u32, a, media, ANALYSIS)?)
+            Some(raster(&mut self.source, s, n as u32, a, media, ANALYSIS)?.pixels()?)
         } else {
             None
         };
@@ -417,7 +449,7 @@ impl<H: Host> Conversion<'_, '_, H> {
                 if let Some(tile) = job::detail(p, base, &input, viewport, dpi, |geometry| {
                     let r = &geometry.source_crop;
                     region(
-                        &self.source,
+                        &mut self.source,
                         n as u32,
                         view,
                         (
@@ -431,7 +463,8 @@ impl<H: Host> Conversion<'_, '_, H> {
                             r.height_px as u64,
                         ),
                         media && s.media.is_some(),
-                    )
+                    )?
+                    .draw()
                 })? {
                     *base = tile;
                 }
@@ -457,11 +490,18 @@ impl<H: Host> Conversion<'_, '_, H> {
             json!({"pageNumber":n,"totalPages":self.sheets.len(),"rawWidthPx":raw.rgb.width(),"rawHeightPx":raw.rgb.height(),"rawLength":raw_len,"pageMetadata":page,"outputs":descriptors}),
         )
     }
-    fn assemble(&self, leaves: &[V], summary: &mut Summary, stamp: &str) -> Result<Vec<u8>> {
+    fn assemble_to_scratch(
+        &self,
+        leaves: &[V],
+        summary: &mut Summary,
+        stamp: &str,
+        output_name: &str,
+    ) -> Result<()> {
         if leaves.is_empty() {
             return Err("Scan cleanup produced no output pages".into());
         }
-        let mut parts = vec![];
+        let mut part_names: Vec<String> = vec![];
+        let mut temp_files: Vec<String> = vec![];
         let mut overlays = vec![];
         let mut omitted = BTreeSet::new();
         let all_preserved = leaves.iter().all(|l| l.get("split").is_some());
@@ -480,68 +520,89 @@ impl<H: Host> Conversion<'_, '_, H> {
             }
             Ok(())
         };
+        let cleanup_temps = |temps: &[String]| {
+            for name in temps {
+                let _ = self.host.remove(name);
+            }
+        };
         let flush_split = |split_pages: &mut Vec<V>,
-                           parts: &mut Vec<Vec<u8>>,
+                           part_names: &mut Vec<String>,
+                           temp_files: &mut Vec<String>,
                            summary: &mut Summary|
          -> Result<()> {
             if split_pages.is_empty() {
                 return Ok(());
             }
-            let (pdf, report) = self.source.split(&serde_json::to_vec(
-                &json!({"catalog":"assembly","pages": split_pages}),
-            )?)?;
+            let name = format!("split-{}.pdf", temp_files.len());
+            temp_files.push(name.clone());
+            let report = self.source.split_to_scratch(
+                self.host,
+                &serde_json::to_vec(&json!({"catalog":"assembly","pages": split_pages}))?,
+                &name,
+            )?;
             if serde_json::from_slice::<V>(&report)?["accessibilityTagsRemoved"] == true {
                 summary.accessibility_tags_removed = Some(true);
             }
-            parts.push(pdf);
+            part_names.push(name);
             split_pages.clear();
             Ok(())
         };
-        for (idx, leaf) in leaves.iter().enumerate() {
-            if let Some(split) = leaf.get("split") {
-                push_split(&mut split_pages, split)?;
-                if all_preserved {
-                    continue;
+        let build = (|| -> Result<Vec<u8>> {
+            for (idx, leaf) in leaves.iter().enumerate() {
+                if let Some(split) = leaf.get("split") {
+                    push_split(&mut split_pages, split)?;
+                    if all_preserved {
+                        continue;
+                    }
+                } else {
+                    flush_split(&mut split_pages, &mut part_names, &mut temp_files, summary)?;
+                    let file = leaf["file"]
+                        .as_str()
+                        .ok_or("Missing page checkpoint name")?;
+                    if self.host.scratch_len(file)?.is_none() {
+                        return Err("Missing scan output checkpoint".into());
+                    }
+                    part_names.push(file.to_owned());
                 }
+                let mut overlay = leaf["overlay"].clone();
+                overlay["outputPageIndex"] = json!(idx);
+                if overlay["unmappedGeometry"] == true {
+                    omitted.insert(num(&overlay["sourcePageIndex"]) as u32 + 1);
+                }
+                overlays.push(overlay);
+            }
+            if all_preserved {
+                let report = self.source.split_to_scratch(
+                    self.host,
+                    &serde_json::to_vec(&json!({"pages":split_pages,"provenanceStampHex":stamp}))?,
+                    output_name,
+                )?;
+                summary.accessibility_tags_removed =
+                    (serde_json::from_slice::<V>(&report)?["accessibilityTagsRemoved"] == true)
+                        .then_some(true);
+                return Ok(Vec::new());
+            }
+            flush_split(&mut split_pages, &mut part_names, &mut temp_files, summary)?;
+            let combined_name = if part_names.len() == 1 {
+                part_names[0].clone()
             } else {
-                flush_split(&mut split_pages, &mut parts, summary)?;
-                parts.push(
-                    self.host
-                        .scratch(
-                            leaf["file"]
-                                .as_str()
-                                .ok_or("Missing page checkpoint name")?,
-                        )?
-                        .ok_or("Missing scan output checkpoint")?,
-                );
-            }
-            let mut overlay = leaf["overlay"].clone();
-            overlay["outputPageIndex"] = json!(idx);
-            if overlay["unmappedGeometry"] == true {
-                omitted.insert(num(&overlay["sourcePageIndex"]) as u32 + 1);
-            }
-            overlays.push(overlay);
-        }
+                let name = "assembled.pdf".to_string();
+                temp_files.push(name.clone());
+                ScanSource::join_scratch(self.host, &part_names, &name)?;
+                name
+            };
+            self.source.overlay_scratch(
+                self.host,
+                &combined_name,
+                &serde_json::to_vec(&json!({"pages":overlays,"provenanceStampHex":stamp}))?,
+                output_name,
+            )
+        })();
+        cleanup_temps(&temp_files);
+        let report = build?;
         if all_preserved {
-            let (pdf, report) = self.source.split(&serde_json::to_vec(
-                &json!({"pages":split_pages,"provenanceStampHex":stamp}),
-            )?)?;
-            summary.accessibility_tags_removed =
-                (serde_json::from_slice::<V>(&report)?["accessibilityTagsRemoved"] == true)
-                    .then_some(true);
-            return Ok(pdf);
+            return Ok(());
         }
-        flush_split(&mut split_pages, &mut parts, summary)?;
-        let combined = if parts.len() == 1 {
-            parts.remove(0)
-        } else {
-            ScanSource::join(&parts)?
-        };
-        drop(parts);
-        let (output, report) = self.source.overlay(
-            &combined,
-            &serde_json::to_vec(&json!({"pages":overlays,"provenanceStampHex":stamp}))?,
-        )?;
         let report: V = if report.is_empty() {
             V::Null
         } else {
@@ -581,7 +642,7 @@ impl<H: Host> Conversion<'_, '_, H> {
                 );
             }
         }
-        Ok(output)
+        Ok(())
     }
 }
 
@@ -919,9 +980,12 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     let mut warnings = crate::warnings::Warnings::default();
     let mut done = 0;
     let mut analyzed = 0u32;
-    let mut pool = job::PagePool::default();
+    let budget = decoded_batch_budget(host.memory_mb());
+    let mask_cache_budget = (budget / 8) as usize;
+    let cancel = host.cancel_flag();
     for window in pages.chunks(WINDOW) {
         let plans = if lossless {
+            let cancel_for_analyze = cancel.clone();
             let plans = job::analyze(
                 host,
                 window,
@@ -935,6 +999,9 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                         conversion.records[p.index]["alternateView"] == true,
                         ANALYSIS,
                     )
+                },
+                move |page_raster: PageRaster| {
+                    page_raster.pixels_cancellable(cancel_for_analyze.as_deref())
                 },
                 |c| {
                     Ok(host.progress_detail(analyzed + c as u32, total, Some("analyzing"), None)?)
@@ -950,6 +1017,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         };
         let mut samples = Vec::with_capacity(window.len());
         let mut cached_masks: Vec<Option<TrustedMask>> = Vec::with_capacity(window.len());
+        let mut cached_mask_bytes = 0usize;
         for p in window {
             let (sample, cached_mask) = if !lossless
                 && !raw_only
@@ -969,7 +1037,13 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                     Some((mask, width)) => job::sample(&p.options, mask, *width)?,
                     None => None,
                 };
-                (sample, Some(fetched))
+                let mask_len = fetched.as_ref().map_or(0, |(mask, _)| mask.len());
+                if cached_mask_bytes.saturating_add(mask_len) <= mask_cache_budget {
+                    cached_mask_bytes = cached_mask_bytes.saturating_add(mask_len);
+                    (sample, Some(fetched))
+                } else {
+                    (sample, None)
+                }
             } else {
                 (None, None)
             };
@@ -1030,10 +1104,22 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                     let mut outputs = vec![];
                     for out in plan["outputs"].as_array().into_iter().flatten() {
                         let placement = &out["pdfPlacement"];
+                        let mut split = export::split(
+                            p.index,
+                            &out["half"],
+                            &plan["rotationDegrees"],
+                            placement,
+                        )?;
+                        if keeps_one_half(&p.options.layout) {
+                            let media = conversion.records[p.index]["alternateView"] == true;
+                            let view = conversion.sheets[p.index].view(media);
+                            split["keptRegion"] =
+                                export::region(view, out, &plan["rotationDegrees"]);
+                        }
                         let mut leaf = json!({
                             "half": out["half"],
                             "rotationDegrees": plan["rotationDegrees"],
-                            "split": export::split(p.index, &out["half"], &plan["rotationDegrees"], placement)?,
+                            "split": split,
                             "overlay": export::link(p.index, placement),
                             "lossless": true,
                             "scaledRaster": placement["contentScaled"] == true && conversion.sheets[p.index].detected,
@@ -1081,91 +1167,128 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                 record_receipt(p, &receipt, &[])?;
             }
         } else {
-            // Bounded page-level parallelism: keep ScanSource and Host on the
+            // Streaming page-level parallelism: keep ScanSource and Host on the
             // calling thread while overlapping full-page render + PDF export
-            // across pages within a pixel-aware memory budget.
-            let mut pos = 0usize;
-            while pos < window.len() {
-                let workers = host.workers().clamp(1, 4);
-                let mut batch = Vec::with_capacity(workers);
-                let mut batch_limit = workers;
-                let mut render_count = 0usize;
-                for idx in pos..(pos + workers).min(window.len()) {
+            // across pages within a pixel-aware memory budget (including 600 dpi
+            // pages) without wave barriers.
+            let batch_canvas = conversion.canvas;
+            let sheets_ref = &conversion.sheets;
+            let records_ref = &conversion.records;
+            let source_ref = &mut conversion.source;
+            let cancel_ref = cancel.as_deref();
+            run_ordered_stream(
+                0..window.len(),
+                || host.workers(),
+                budget,
+                cancel_ref,
+                |idx| -> Result<BatchStep<(usize, PreparedPage<'_>, usize), ReadyPageOutput>> {
+                    if cancel_ref
+                        .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+                    {
+                        return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+                    }
                     let p = &window[idx];
                     let index = p.index;
-                    let s = &conversion.sheets[index];
-                    let media = conversion.records[index]["alternateView"] == true;
-                    // A low-resolution cover can precede large or dewarped pages.
-                    let (pw, ph) = dimensions(physical(s.view(media)), p.options.dpi as u32);
-                    if pw.saturating_mul(ph) > 16_000_000 {
-                        batch_limit = 1;
-                    } else if p.options.dewarp.is_some() || p.options.experimental.auto_dewarp {
-                        batch_limit = batch_limit.min(2);
-                    }
-                    if batch.len() >= batch_limit {
-                        break;
-                    }
+                    let s = &sheets_ref[index];
+                    let media = records_ref[index]["alternateView"] == true;
                     let key = format!("page-{}", index + 1);
                     let cached_mask = cached_masks[idx].take();
                     if let Some(bytes) = host.scratch(&key)? {
-                        batch.push(BatchWork::Ready {
+                        return Ok(BatchStep::Ready(ReadyPageOutput {
+                            page_pos: idx,
                             key: String::new(),
                             receipt: serde_json::from_slice(&bytes)?,
-                        });
-                    } else if p.options.excluded {
-                        batch.push(BatchWork::Ready {
-                            key,
-                            receipt: json!({"outputs":[],"excluded":true}),
-                        });
-                    } else {
-                        let rasters = fetch_page_rasters(
-                            &mut conversion.source,
-                            s,
-                            p,
-                            &options.settings,
-                            media,
-                            cached_mask,
-                        )?;
-                        render_count += 1;
-                        batch.push(BatchWork::Render(PreparedPage {
-                            page: p,
-                            sheet: s,
-                            view: s.view(media),
-                            record: &conversion.records[index],
-                            rasters,
-                            ink: ink_contexts[idx],
                         }));
                     }
-                }
-                let batch_end = pos + batch.len();
-                let export_workers = if render_count > 1 { 1 } else { workers };
-                let batch_canvas = conversion.canvas;
-                let single_worker = workers == 1 && render_count > 0;
-                let outcomes = pool
-                    .map(batch, single_worker, |item| match item {
-                        BatchWork::Ready { key, receipt } => Ok(RenderedPageOutput {
+                    if p.options.excluded {
+                        return Ok(BatchStep::Ready(ReadyPageOutput {
+                            page_pos: idx,
                             key,
-                            receipt,
-                            leaf_files: Vec::new(),
-                            diagnostic_masks: Vec::new(),
-                        }),
-                        BatchWork::Render(prepared) => {
-                            render_and_export_page(prepared, options, batch_canvas, export_workers)
+                            receipt: json!({"outputs":[],"excluded":true}),
+                        }));
+                    }
+                    let (pw, ph) = dimensions(physical(s.view(media)), p.options.dpi as u32);
+                    let weight = page_working_set_bytes(
+                        pw,
+                        ph,
+                        p.options.dewarp.is_some() || p.options.experimental.auto_dewarp,
+                    );
+                    let rasters = fetch_page_rasters(
+                        source_ref,
+                        s,
+                        p,
+                        &options.settings,
+                        media,
+                        cached_mask,
+                    )?;
+                    let solo_workers = host.workers().max(1);
+                    Ok(BatchStep::Work {
+                        input: (
+                            idx,
+                            PreparedPage {
+                                page: p,
+                                sheet: s,
+                                view: s.view(media),
+                                record: &records_ref[index],
+                                rasters,
+                                ink: ink_contexts[idx],
+                            },
+                            solo_workers,
+                        ),
+                        weight,
+                    })
+                },
+                |(idx, prepared, solo_workers), in_parallel| {
+                    let export_workers = if in_parallel { 1 } else { solo_workers };
+                    render_and_export_page(
+                        idx,
+                        prepared,
+                        options,
+                        batch_canvas,
+                        export_workers,
+                        cancel_ref,
+                    )
+                },
+                |outcome| {
+                    let leaf_bytes: u64 = outcome
+                        .leaf_files
+                        .iter()
+                        .map(|(_, pdf)| pdf.len() as u64)
+                        .sum();
+                    let mask_bytes: u64 = outcome
+                        .diagnostic_masks
+                        .iter()
+                        .map(|(_, mask)| mask.len() as u64)
+                        .sum();
+                    leaf_bytes.saturating_add(mask_bytes)
+                },
+                |outcome| -> Result<()> {
+                    match outcome {
+                        BatchOutput::Ready(ready) => {
+                            if !ready.key.is_empty() {
+                                host.checkpoint(&ready.key, &serde_json::to_vec(&ready.receipt)?)?;
+                            }
+                            record_receipt(&window[ready.page_pos], &ready.receipt, &[])
                         }
-                    })?
-                    .into_iter()
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
-                for (p, outcome) in window[pos..batch_end].iter().zip(outcomes) {
-                    for (file, pdf) in outcome.leaf_files {
-                        host.checkpoint(&file, &pdf)?;
+                        BatchOutput::Worked(worked) => {
+                            for (file, pdf) in worked.leaf_files {
+                                host.checkpoint(&file, &pdf)?;
+                            }
+                            if !worked.key.is_empty() {
+                                host.checkpoint(
+                                    &worked.key,
+                                    &serde_json::to_vec(&worked.receipt)?,
+                                )?;
+                            }
+                            record_receipt(
+                                &window[worked.page_pos],
+                                &worked.receipt,
+                                &worked.diagnostic_masks,
+                            )
+                        }
                     }
-                    if !outcome.key.is_empty() {
-                        host.checkpoint(&outcome.key, &serde_json::to_vec(&outcome.receipt)?)?;
-                    }
-                    record_receipt(p, &outcome.receipt, &outcome.diagnostic_masks)?;
-                }
-                pos = batch_end;
-            }
+                },
+            )?;
         }
     }
     warnings.finish(&mut summary);
@@ -1175,15 +1298,21 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     drop(pages);
     conversion.records.clear();
     conversion.records.shrink_to_fit();
-    let pdf = conversion.assemble(&leaves, &mut summary, &stamp)?;
-    if ScanSource::open(&pdf)?.page_count() != summary.output_pages {
+    let staged_output = "assembled-out.pdf";
+    if let Err(err) = conversion.assemble_to_scratch(&leaves, &mut summary, &stamp, staged_output) {
+        let _ = host.remove(staged_output);
+        return Err(err);
+    }
+    if ScanSource::scratch_page_count(host, staged_output)? != summary.output_pages {
+        let _ = host.remove(staged_output);
         return Err("Scan PDF page count mismatch".into());
     }
     // A job stopped while the file was assembled writes nothing.
-    host.progress_detail(done, included_total, Some("converting"), None)?;
-    let mut file = host.create("output")?;
-    file.write_all(&pdf)?;
-    file.flush()?;
+    if let Err(err) = host.progress_detail(done, included_total, Some("converting"), None) {
+        let _ = host.remove(staged_output);
+        return Err(err.into());
+    }
+    host.rename(staged_output, "output")?;
     Ok(Report {
         page_count: count,
         summary: Some(summary),
@@ -1192,4 +1321,28 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         per_page_stream_sizes,
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn high_dpi_pages_overlap_within_budget_and_stay_serial_on_small_memory() {
+        // 600 dpi A5 page (3500x4958 = 17.35 MP > old 16 MP serial cliff).
+        let weight_600 = page_working_set_bytes(3500, 4958, false);
+        let budget_4g = decoded_batch_budget(Some(4096));
+        assert!(
+            weight_600 * 4 <= budget_4g,
+            "600 dpi A5 pages should allow 4 concurrent workers on 4 GiB: weight={weight_600}, budget={budget_4g}"
+        );
+        // On a 512 MiB host, the same 600 dpi page exceeds the batch budget and must run solo.
+        let budget_512m = decoded_batch_budget(Some(512));
+        assert!(
+            weight_600 >= budget_512m,
+            "600 dpi page must run solo on 512 MiB: weight={weight_600}, budget={budget_512m}"
+        );
+        // Dewarp doubles working-set weight so concurrent pages stay bounded.
+        assert_eq!(page_working_set_bytes(3500, 4958, true), weight_600 * 2);
+    }
 }
