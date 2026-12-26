@@ -1,0 +1,9 @@
+desktop/src/store/place.rs
+  ai_agent 129
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "9904c6dad4321bb863fd39ad7f5df75bf05c4d6c",
+  "prompts": {}
+}
