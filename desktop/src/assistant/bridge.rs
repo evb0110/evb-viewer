@@ -17,7 +17,7 @@ use crate::{
     pilot_edit::Commit,
     viewport::{
         AgentSaveAnswer,
-        agent::{Poll, Run, Wait, saved_in_part},
+        agent::{Poll, Run, Wait, saved_in_part, saved_with_later_changes},
     },
     workspace::{session, window::WorkspaceHandle},
 };
@@ -48,8 +48,9 @@ enum Follow {
     Save {
         window: u64,
         tab: String,
-        /// `TabView::partial_saves` before it.
+        /// `TabView::partial_saves` and `TabView::saves` before it.
         partial_saves: u64,
+        saves: u64,
     },
     /// An action that runs on: polled until it answers.
     Wait(Started, Wait),
@@ -195,6 +196,7 @@ pub fn view_of(handle: WorkspaceHandle, cx: &App) -> Result<(WorkspaceView, Read
             dirty: state.dirty,
             saving: state.saving,
             partial_saves: state.partial_saves,
+            saves: state.saves,
             opening: state.opening,
             open_error: state.failed,
             current_page: state.current_page,
@@ -427,6 +429,7 @@ fn run(
                     window: workspace,
                     tab: id,
                     partial_saves: tab.partial_saves,
+                    saves: tab.saves,
                 }),
             ))
         }
@@ -487,12 +490,12 @@ impl Bridge {
     }
 }
 
-/// What a Save that began at `partial_saves` answers, once `tab` shows that it ended. `stopped`: it was
+/// What a Save that began at `partial_saves` and `saves` answers, once `tab` shows that it ended. `stopped`: it was
 /// seen running, or had time to start.
 fn save_ended(
     saved: &Value,
     tab: &TabView,
-    partial_saves: u64,
+    (partial_saves, saves): (u64, u64),
     stopped: bool,
 ) -> Option<Result<Value, String>> {
     if tab.saving {
@@ -501,6 +504,8 @@ fn save_ended(
         Some(Ok(saved_in_part(saved.clone())))
     } else if !tab.dirty {
         Some(Ok(saved.clone()))
+    } else if tab.saves != saves {
+        Some(Ok(saved_with_later_changes(saved.clone())))
     } else {
         stopped.then(|| {
             Err("The Save did not complete; re-read the document before reporting it saved.".into())
@@ -565,14 +570,15 @@ impl Workspace for Bridge {
             }
             std::thread::sleep(Duration::from_millis(50));
         };
-        let (window, tab, partial_saves) = match follow {
+        let (window, tab, before) = match follow {
             None => return Ok(outcome),
             Some(Follow::Ask(..)) => unreachable!("answered above"),
             Some(Follow::Save {
                 window,
                 tab,
                 partial_saves,
-            }) => (window, tab, partial_saves),
+                saves,
+            }) => (window, tab, (partial_saves, saves)),
             Some(Follow::Wait(started, wait)) => {
                 let answer = self.wait(
                     started.window,
@@ -590,7 +596,8 @@ impl Workspace for Bridge {
         };
         // A Save runs on its own, and changes nothing the document says.
         // Clean and idle: it landed. One more partial Save: it landed without the recovered metadata,
-        // which leaves the document dirty. Still dirty once it stopped (or after a
+        // which leaves the document dirty. One more Save, and dirty: it landed, and the document was edited
+        // meanwhile. Still dirty once it stopped (or after a
         // second without starting): it was refused or failed.
         let deadline = Instant::now() + SAVE_TIMEOUT;
         let begun = Instant::now();
@@ -604,7 +611,7 @@ impl Workspace for Bridge {
                 .ok_or("The saved tab closed before its Save finished.")?;
             seen_saving |= current.saving;
             let stopped = seen_saving || begun.elapsed() > Duration::from_secs(1);
-            if let Some(result) = save_ended(&outcome.result, &current, partial_saves, stopped) {
+            if let Some(result) = save_ended(&outcome.result, &current, before, stopped) {
                 return Ok(Outcome {
                     result: result?,
                     successor: None,
@@ -973,20 +980,32 @@ mod tests {
         let saved = json!({"ok": true, "saved": true});
         let mut tab = crate::assistant::workspace::double::tab("tab-a", "a.pdf", "r1");
         (tab.dirty, tab.saving) = (true, true);
-        assert_eq!(save_ended(&saved, &tab, 0, true), None);
+        assert_eq!(save_ended(&saved, &tab, (0, 0), true), None);
         tab.saving = false;
-        assert_eq!(save_ended(&saved, &tab, 0, false), None);
-        assert!(save_ended(&saved, &tab, 0, true).unwrap().is_err());
+        assert_eq!(save_ended(&saved, &tab, (0, 0), false), None);
+        assert!(save_ended(&saved, &tab, (0, 0), true).unwrap().is_err());
         // Written in part, and too quick for this caller to see it running.
-        tab.partial_saves = 1;
-        let part = save_ended(&saved, &tab, 0, false).unwrap().unwrap();
+        (tab.partial_saves, tab.saves) = (1, 1);
+        let part = save_ended(&saved, &tab, (0, 0), false).unwrap().unwrap();
         assert_eq!(part["saved"], true);
         assert_eq!(part["pendingChangesAfterSave"], true);
         assert_eq!(part["recoveredChangesNotWritten"], true);
         // A later Save that fails does not count as that one.
-        assert!(save_ended(&saved, &tab, 1, true).unwrap().is_err());
+        assert!(save_ended(&saved, &tab, (1, 1), true).unwrap().is_err());
         tab.dirty = false;
-        assert_eq!(save_ended(&saved, &tab, 1, true), Some(Ok(saved)));
+        assert_eq!(save_ended(&saved, &tab, (1, 1), true), Some(Ok(saved)));
+    }
+
+    #[test]
+    fn a_save_with_changes_made_meanwhile_is_no_failure() {
+        let saved = json!({"ok": true, "saved": true});
+        let mut tab = crate::assistant::workspace::double::tab("tab-a", "a.pdf", "r1");
+        (tab.dirty, tab.saves) = (true, 1);
+        // Too quick for this caller to see it running.
+        let answer = save_ended(&saved, &tab, (0, 0), false).unwrap().unwrap();
+        assert_eq!(answer["saved"], true);
+        assert_eq!(answer["pendingChangesAfterSave"], true);
+        assert!(answer.get("recoveredChangesNotWritten").is_none());
     }
 
     #[test]

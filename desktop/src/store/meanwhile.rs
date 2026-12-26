@@ -1,6 +1,9 @@
 //! Unsaved work written while a Save holds the document's directory. The manifest cannot name it then, so
-//! its file names the revision it belongs to: `drafts-meanwhile-<n>-r<revision>.json`. The next start takes it for
-//! the drafts of that revision, unless the manifest says that later drafts ended the numbers up to `n`.
+//! `drafts-meanwhile-<n>.json` holds it once for each revision a start may find: the one the Save began with
+//! and the one it makes. Both come with one replacement, so whichever is current, it has the latest state that
+//! reached the disk. The next start takes it for the drafts of that revision, unless the manifest says that
+//! later drafts ended the numbers up to `n`. Version 0.2.0 wrote a file for each revision,
+//! `drafts-meanwhile-<n>-r<revision>.json`, which is still read.
 use super::{
     fsio,
     manifest::{self, MANIFEST_NAME, Manifest},
@@ -28,18 +31,22 @@ impl Meanwhile {
         }
     }
 
-    /// The whole unsaved state over `revision`; `null` where nothing is unsaved.
-    pub fn write(&self, revision: u64, drafts: &Value) -> io::Result<()> {
-        let name = format!("drafts-meanwhile-{}-r{revision}.json", self.number);
-        fsio::write_atomic(&self.dir.join(name), &serde_json::to_vec(drafts)?)
+    /// The whole unsaved state over each of these revisions; `null` where nothing is unsaved.
+    pub fn write(&self, states: &[(u64, Value)]) -> io::Result<()> {
+        let states: serde_json::Map<_, _> = states
+            .iter()
+            .map(|(revision, drafts)| (revision.to_string(), drafts.clone()))
+            .collect();
+        let name = format!("{PREFIX}{}{SUFFIX}", self.number);
+        fsio::write_atomic(&self.dir.join(name), &serde_json::to_vec(&states)?)
     }
 
-    /// Removes the files that are not over yet up to this number, but not those over the revision `keep`.
-    pub fn remove(&self, keep: Option<u64>) -> io::Result<()> {
+    /// Removes the files up to this number that are not over yet.
+    pub fn remove(&self) -> io::Result<()> {
         for name in fsio::list(&self.dir)? {
-            if parse(&name).is_some_and(|(number, of)| {
-                (self.ended + 1..=self.number).contains(&number) && Some(of) != keep
-            }) {
+            if parse(&name)
+                .is_some_and(|(number, _)| (self.ended + 1..=self.number).contains(&number))
+            {
                 fsio::remove(&self.dir.join(name))?;
             }
         }
@@ -47,13 +54,25 @@ impl Meanwhile {
     }
 }
 
-/// The number and revision a file name gives.
-fn parse(name: &str) -> Option<(u64, u64)> {
-    let (number, revision) = name
-        .strip_prefix("drafts-meanwhile-")?
-        .strip_suffix(".json")?
-        .split_once("-r")?;
-    Some((number.parse().ok()?, revision.parse().ok()?))
+const PREFIX: &str = "drafts-meanwhile-";
+const SUFFIX: &str = ".json";
+
+/// The number a file name gives, and the revision where the file is of one alone.
+fn parse(name: &str) -> Option<(u64, Option<u64>)> {
+    let name = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
+    let (number, revision) = match name.split_once("-r") {
+        Some((number, revision)) => (number, Some(revision.parse().ok()?)),
+        None => (name, None),
+    };
+    Some((number.parse().ok()?, revision))
+}
+
+/// What the next open makes of a document whose last Save did not end.
+pub struct Adopted {
+    /// Names the file as the drafts, if it holds any.
+    pub manifest: Manifest,
+    /// Those drafts, where the file holds them among others: the open writes them to a file of their own.
+    pub drafts: Option<Value>,
 }
 
 /// The manifest of a document that nobody has open, as the next open takes it. Whether such a document holds
@@ -62,7 +81,7 @@ pub fn read_manifest(dir: &Path) -> io::Result<Manifest> {
     let bytes = fs::read(dir.join(MANIFEST_NAME))?;
     let manifest = manifest::decode_bytes(&bytes).map_err(fsio::invalid)?;
     let adopted = adopted(dir, &fsio::list(dir)?, &manifest)?;
-    Ok(adopted.unwrap_or(manifest))
+    Ok(adopted.map_or(manifest, |adopted| adopted.manifest))
 }
 
 /// `manifest` with what was written during a Save that the last session did not finish as its drafts, if that
@@ -71,40 +90,47 @@ pub(super) fn adopted(
     dir: &Path,
     names: &[String],
     manifest: &Manifest,
-) -> io::Result<Option<Manifest>> {
+) -> io::Result<Option<Adopted>> {
     let revision = manifest.current.as_ref().map_or(1, |current| current.id);
     let ended = manifest.meanwhile_ended();
-    let Some((number, name)) = latest(names.iter().cloned(), revision, ended) else {
-        return Ok(None);
-    };
-    let drafts = fs::read(dir.join(&name)).map_err(|error| {
-        // It was listed, so it must not pass for a document that is gone.
-        if fsio::is_missing(&error) {
-            io::Error::other(error)
-        } else {
-            error
-        }
-    })?;
-    // Bytes that no draft can have stay the document's drafts, whose reader refuses them.
-    let mut next = Manifest {
-        drafts: (drafts != b"null").then_some(name),
-        ..manifest.clone()
-    };
-    next.end_meanwhile(number);
-    Ok(Some(next))
-}
-
-/// The number and name of the latest file over `revision` that later drafts did not end.
-fn latest(
-    names: impl IntoIterator<Item = String>,
-    revision: u64,
-    ended: u64,
-) -> Option<(u64, String)> {
-    names
-        .into_iter()
-        .filter_map(|name| {
-            let (number, of) = parse(&name)?;
-            (of == revision && number > ended).then_some((number, name))
-        })
-        .max()
+    let mut files: Vec<_> = names
+        .iter()
+        .filter_map(|name| parse(name).map(|(number, of)| (number, of, name)))
+        .filter(|(number, of, _)| *number > ended && of.is_none_or(|of| of == revision))
+        .collect();
+    files.sort_unstable();
+    // The latest file that knows this revision.
+    for (number, of, name) in files.into_iter().rev() {
+        let bytes = fs::read(dir.join(name)).map_err(|error| {
+            // It was listed, so it must not pass for a document that is gone.
+            if fsio::is_missing(&error) {
+                io::Error::other(error)
+            } else {
+                error
+            }
+        })?;
+        let states = match of {
+            Some(_) => None,
+            None => crate::bounded_json::from_slice::<serde_json::Map<String, Value>>(&bytes).ok(),
+        };
+        let drafts = match states {
+            Some(mut states) => match states.remove(&revision.to_string()) {
+                Some(drafts) => Some(drafts),
+                None => continue,
+            },
+            None => None,
+        };
+        let is_nothing = drafts.as_ref().map_or(bytes == b"null", Value::is_null);
+        // Bytes that no draft can have stay the document's drafts, whose reader refuses them.
+        let mut next = Manifest {
+            drafts: (!is_nothing).then(|| name.clone()),
+            ..manifest.clone()
+        };
+        next.end_meanwhile(number);
+        return Ok(Some(Adopted {
+            manifest: next,
+            drafts: drafts.filter(|_| !is_nothing),
+        }));
+    }
+    Ok(None)
 }

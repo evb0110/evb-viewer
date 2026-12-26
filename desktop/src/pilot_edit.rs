@@ -50,7 +50,7 @@ mod late_edits;
 mod ocr;
 pub mod optimize;
 mod original_labels;
-pub use during_save::DuringSave;
+pub use during_save::{DuringSave, SideWrite};
 pub use kinds::{AnnotationInventory, InventoryOmission, MAX_ANNOTATION_RECORDS};
 pub use ocr::{Adopted, OcrBasis};
 mod metadata;
@@ -3305,8 +3305,8 @@ impl SaveTicket {
                     during.begin(files.clone(), directory.id(), revision);
                     let removed = match earlier {
                         // A full disk may leave the earlier file as the only copy of the latest words.
-                        Some(earlier) if during.write_anew() => earlier.remove(None),
-                        Some(earlier) => earlier.remove(Some(revision)),
+                        Some(earlier) if during.write_anew() => earlier.remove(),
+                        Some(_) => Ok(()),
                         None => {
                             during.write();
                             Ok(())
