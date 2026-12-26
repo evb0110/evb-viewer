@@ -2493,6 +2493,31 @@ fn tabs_drag_onto_pane_edges_and_across_panes(cx: &mut gpui::TestAppContext) {
             .unwrap()
     };
 
+    // A release after switching away cannot accept the split preview.
+    let pane = pane_of(&mut view, gamma);
+    let content = bounds(&mut view, format!("content-{pane}"));
+    let from = bounds(&mut view, format!("tab-{gamma}")).center();
+    let edge = gpui::point(content.right() - gpui::px(10.), content.center().y);
+    view.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    view.simulate_mouse_move(
+        content.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.simulate_mouse_move(edge, gpui::MouseButton::Left, gpui::Modifiers::none());
+    let preview: &'static str = Box::leak(format!("drop-preview-{pane}").into_boxed_str());
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(view.debug_bounds(preview).is_some());
+    view.deactivate_window();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(view.debug_bounds(preview).is_none());
+    assert!(!view.read(|cx| cx.has_active_drag()));
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    view.simulate_mouse_up(edge, gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert_eq!(panes(handle, &mut view), [tabs.clone()]);
+
     // Beta is not shown: on its own pane's right edge it moves into a new pane there.
     let first = pane_of(&mut view, beta);
     let content = bounds(&mut view, format!("content-{first}"));

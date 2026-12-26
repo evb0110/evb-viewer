@@ -22,6 +22,8 @@ impl Viewer {
     pub(super) fn cancel_pointer(&mut self, cx: &mut Context<Self>) {
         self.release_held_picture(cx);
         self.cancel_capture(cx);
+        self.cancel_crop_drag();
+        self.link_tab_press = None;
         self.cancel_annotation();
         self.editor.pen_hover = None;
         self.drag = None;
@@ -1075,6 +1077,15 @@ mod pointer_tests {
             })
         });
         let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+        cx.simulate_mouse_down(start, MouseButton::Middle, Modifiers::none());
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.simulate_mouse_up(start, MouseButton::Middle, Modifiers::none());
+        assert!(
+            opened.borrow().is_empty(),
+            "an abandoned press cannot open a tab"
+        );
         cx.simulate_mouse_down(start, MouseButton::Middle, Modifiers::none());
         cx.simulate_mouse_up(start, MouseButton::Middle, Modifiers::none());
         cx.simulate_click(start, secondary);
