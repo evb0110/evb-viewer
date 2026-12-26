@@ -215,6 +215,7 @@ enum Status {
 
 struct Document {
     grant: Grant,
+    lease: Option<Arc<crate::store::lease::ReadLease>>,
     id: u64,
     name: String,
     /// The file the search worker reads (M16).
@@ -448,6 +449,7 @@ fn page_boxes_from_sizes(sizes: &engine::PageSizes) -> Vec<PageBox> {
 
 pub struct Opened {
     grant: Grant,
+    lease: Option<Arc<crate::store::lease::ReadLease>>,
     path: PathBuf,
     revision: String,
     pages: Vec<PageBox>,
@@ -455,9 +457,23 @@ pub struct Opened {
     source: Source,
 }
 
+impl Document {
+    /// The grant and working read lease of the exact revision this view opened.
+    pub(super) fn revision_authority(
+        &self,
+    ) -> (Grant, Option<Arc<crate::store::lease::ReadLease>>) {
+        (self.grant.clone(), self.lease.clone())
+    }
+}
+
 impl Opened {
     pub fn grant(&self) -> &Grant {
         &self.grant
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lease(&self) -> Option<&Arc<crate::store::lease::ReadLease>> {
+        self.lease.as_ref()
     }
 
     pub(crate) fn open(
@@ -475,6 +491,11 @@ impl Opened {
         readers: Readers,
         lease: Option<Arc<crate::store::lease::ReadLease>>,
     ) -> Result<Self, Error> {
+        if let Some(lease) = &lease
+            && lease.path != grant.path
+        {
+            return Err(Error::new("revision", "The working revision changed"));
+        }
         let path = grant.path.clone();
         if grant.is_empty() && !grant.is_djvu() {
             return Err(Error::new("empty-pdf", "PDF is empty"));
@@ -492,8 +513,9 @@ impl Opened {
                 serde_json::from_slice(&bytes).map_err(|error| Error::new("edits", error))?
             }
         };
-        let reader = if let Some(reader) = readers.find(&grant, &revision) {
-            reader
+        let (reader, lease) = if let Some(reader) = readers.find(&grant, &revision) {
+            let lease = lease.or_else(|| reader.lease().filter(|held| held.path == grant.path));
+            (reader, lease)
         } else {
             let (djvu, pages, viewport_pages, catalog, session) = if grant.is_djvu() {
                 let opened = djvu::open(path.clone(), revision.clone(), Duration::from_secs(60))?;
@@ -545,7 +567,7 @@ impl Opened {
                 (None, pages, viewport_pages, catalog, session)
             };
             grant.recheck()?;
-            readers.register(
+            let reader = readers.register(
                 grant.clone(),
                 revision.clone(),
                 pages,
@@ -553,14 +575,16 @@ impl Opened {
                 catalog,
                 djvu,
                 session,
-                lease,
-            )?
+                lease.clone(),
+            )?;
+            (reader, lease)
         };
         grant.recheck()?;
         let source = reader.djvu.clone().map_or(Source::Pdf(slice), Source::Djvu);
         let pages = reader.pages();
         Ok(Self {
             grant,
+            lease,
             path,
             revision,
             pages,
@@ -1348,7 +1372,9 @@ impl Viewer {
             .global::<crate::workspace::session::Session>()
             .readers
             .clone();
-        let lease = self.owner().and_then(|owner| owner.read(cx).lease());
+        let lease = self
+            .owner()
+            .and_then(|owner| owner.read(cx).lease_for(&path));
         let task = cx
             .background_executor()
             .spawn(async move { Opened::open(path, edits, readers, lease) });
@@ -1366,6 +1392,7 @@ impl Viewer {
         }
         let Opened {
             grant,
+            lease,
             path,
             revision,
             pages,
@@ -1499,6 +1526,7 @@ impl Viewer {
         self.link_tip = Default::default();
         self.document = Some(Document {
             grant,
+            lease,
             id,
             name,
             path: search_path,
@@ -4953,6 +4981,7 @@ impl Viewer {
         let doc = self.document.as_ref()?;
         Some(Opened {
             grant: doc.grant.clone(),
+            lease: doc.lease.clone(),
             path: doc.path.clone(),
             revision: doc.revision.to_string(),
             pages: doc.pages.clone(),

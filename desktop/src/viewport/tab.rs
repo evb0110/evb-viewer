@@ -1411,12 +1411,18 @@ impl Viewer {
                 self.tab.record_recent = true;
             }
         }
-        let edits = self
-            .tab
-            .shared
-            .as_ref()
-            .and_then(|shared| shared.read(cx).edits.clone());
+        let (edits, lease) = self.tab.shared.as_ref().map_or((None, None), |shared| {
+            let shared = shared.read(cx);
+            let lease = self
+                .document
+                .as_ref()
+                .and_then(|doc| shared.lease_for(&doc.grant.path));
+            (shared.edits.clone(), lease)
+        });
         if let Some(document) = &mut self.document {
+            if document.lease.is_none() {
+                document.lease = lease;
+            }
             document.project(edits);
         }
         self.hide_edited_label();
@@ -1532,7 +1538,7 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return;
         };
-        let (edits, generation, path, moved) = {
+        let (edits, generation, (path, lease), moved) = {
             let shared = shared.read(cx);
             if shared.directory().is_some() {
                 // The tab has work of its own now; the lost work is offered beside it.
@@ -1552,7 +1558,7 @@ impl Viewer {
                 self.cancel_annotation();
                 None
             };
-            (edits, shared.generation, shared.view_path(), moved)
+            (edits, shared.generation, shared.view_source(), moved)
         };
         self.end_dropped_commit(cx);
         self.invalidate_optimize(cx);
@@ -1625,7 +1631,7 @@ impl Viewer {
                 self.start_open(path, cx);
             } else {
                 self.invalidate_all_search_entry(cx);
-                self.reopen(path, generation, moved, cx);
+                self.reopen(path, lease, generation, moved, cx);
             }
             self.refresh_review(cx);
         }
@@ -1684,6 +1690,7 @@ impl Viewer {
     fn reopen(
         &mut self,
         path: PathBuf,
+        lease: Option<std::sync::Arc<crate::store::lease::ReadLease>>,
         generation: u64,
         moved: Result<Option<crate::history::pages::PageMap>, document::Forgotten>,
         cx: &mut Context<Self>,
@@ -1706,7 +1713,6 @@ impl Viewer {
             self.scan_drop_gestures();
         }
         let readers = cx.global::<session::Session>().readers.clone();
-        let lease = self.owner().and_then(|owner| owner.read(cx).lease());
         #[cfg(test)]
         let gate = readers.take_open_gate();
         let task = cx.background_executor().spawn(async move {
@@ -2906,7 +2912,10 @@ pub(super) mod tests {
             &shared,
             |viewer, _, _: &document::ScanProgressChanged, cx| viewer.scan_progress_changed(cx),
         ));
-        let edits = shared.read(cx).edits.clone();
+        let (edits, lease) = {
+            let shared = shared.read(cx);
+            (shared.edits.clone(), shared.lease_for(&grant.path))
+        };
         shared.update(cx, |shared, _| {
             shared.attach();
             shared.set_pages(pages.clone().into());
@@ -2917,6 +2926,7 @@ pub(super) mod tests {
         viewer.rested = true;
         viewer.document = Some(Document {
             grant: grant.clone(),
+            lease,
             id: 1,
             name: "sample.pdf".into(),
             path: grant.path.clone(),
@@ -4048,6 +4058,7 @@ pub(super) mod tests {
                 viewer.rested = false;
                 viewer.document = Some(Document {
                     grant: grant.clone(),
+                    lease: None,
                     id: 1,
                     name: "sample.pdf".into(),
                     path: path.clone(),
@@ -5176,7 +5187,7 @@ pub(super) mod tests {
                 found.searching = running;
                 found.cancelled = cancelled;
                 found.error = error.clone();
-                viewer.reopen(dir.join("pages.pdf"), 0, Ok(None), cx);
+                viewer.reopen(dir.join("pages.pdf"), None, 0, Ok(None), cx);
             });
             cx.run_until_parked();
             cx.read(|cx| {
