@@ -471,13 +471,9 @@ fn keep_beside(
         if found.is_ok() {
             match fsio::is_proved_same_file(&kept, source) {
                 Ok(true) => fsio::remove_file(source)?,
-                // A retry after a failed flush may see the link we just made.
-                // Matching bytes alone allow neither unlink nor claiming this name.
-                Err(error)
-                    if retained_sources.is_some() && error.kind() == io::ErrorKind::Unsupported =>
-                {
-                    return Ok(source.to_owned());
-                }
+                // A failed unlink can leave both names with different bytes.
+                // Neither name is ours to remove or duplicate on a retry.
+                _ if fsio::lacks_identity(source) => return Ok(source.to_owned()),
                 _ => continue,
             }
         } else if let Some(retained) = retained_sources {
@@ -806,7 +802,7 @@ pub fn publish(
     }
     // A retained name is still occupied. Never reuse it as this Save's backup.
     if kept_originals.contains(&displaced) {
-        return Err(replace::changed().into());
+        return Err(StoreError::NameTaken);
     }
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;

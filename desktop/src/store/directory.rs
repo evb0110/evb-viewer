@@ -1921,11 +1921,12 @@ impl DocumentDirectory {
                 &mut kept_originals,
             )
         };
-        self.kept_originals.extend(
-            kept_originals
-                .into_iter()
-                .map(|kept| KeptOriginal::new(&destination, kept, KeptCause::FailedSave)),
-        );
+        for kept in kept_originals {
+            let notice = KeptOriginal::new(&destination, kept, KeptCause::FailedSave);
+            if !self.kept_originals.contains(&notice) {
+                self.kept_originals.push(notice);
+            }
+        }
         let Progress {
             own,
             attempted,
@@ -1945,6 +1946,8 @@ impl DocumentDirectory {
         });
         let published = match published {
             Ok(published) => published,
+            // The notice names the occupied backup. Offer a different destination.
+            Err(StoreError::NameTaken) if !staged => return Ok(SaveResult::NeedsSaveAs),
             Err(error) => {
                 if !staged {
                     // A publish that failed before staging its bytes left the destination as it was.

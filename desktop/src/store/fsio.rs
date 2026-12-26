@@ -271,6 +271,12 @@ fn own(target: &Path) -> io::Result<()> {
 /// id to several, so the same bytes are asked for too. A link is not the file it leads to. An error where nothing
 /// tells: a file cannot be read or changes meanwhile, or (`Unsupported`) the volume does not show every change.
 pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
+    compare_names(left, right, false)
+}
+
+// Only an exclusive hard link we just created permits the full byte comparison
+// to stand in for a change time. Pre-existing names still need both proofs.
+fn compare_names(left: &Path, right: &Path, just_linked: bool) -> io::Result<bool> {
     use super::witness::{approval, path_stat, proves_unchanged, read_approved, same_as_file};
     let read = |path| -> io::Result<_> {
         match entry(path) {
@@ -305,7 +311,8 @@ pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
     let (Some((same, _)), (Some(one), Some(two)), true) = (same, &before, seen()? == before) else {
         return Err(changed());
     };
-    if same && !(proves_unchanged(one, one) && proves_unchanged(two, two)) {
+    let reliable = proves_unchanged(one, one) && proves_unchanged(two, two);
+    if same && !just_linked && !reliable {
         return Err(io::ErrorKind::Unsupported.into());
     }
     // The reads follow a link that took one of the names meanwhile.
@@ -395,17 +402,15 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
     }
 }
 
-/// Move into a vacant name. When the source must go but its identity cannot
-/// be proved, try exclusive rename before hard linking. Only a volume that
-/// refuses both can need the last, checked plain rename. A successful link
-/// never falls through to a rename, even if removal of the source fails.
+/// Try a hard link before falling back to rename. Once the link succeeds
+/// an unlink failure must never start another move.
 ///
 /// Calls with `keep_source_on_error` accept a link whose source remains.
 ///
 /// Windows starts with a rename it is asked to write through: after a link or a plain rename, a loss of power
 /// could take the new name back although the old version is already removed.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
-    match move_entry(source, target, !keep_source_on_error)? {
+    match move_entry(source, target)? {
         Some(error) if !keep_source_on_error => Err(error),
         _ => Ok(()),
     }
@@ -413,7 +418,13 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
 
 /// A kept version is in place even if its old name cannot be removed.
 pub fn move_for_keep(source: &Path, target: &Path) -> io::Result<Option<PathBuf>> {
-    Ok(move_entry(source, target, true)?.map(|_| source.to_owned()))
+    Ok(move_entry(source, target)?.map(|_| source.to_owned()))
+}
+
+pub(super) fn lacks_identity(path: &Path) -> bool {
+    matches!(super::witness::approval(path), Ok(Some(fact))
+        if super::witness::file_id(&fact).is_none()
+            && !super::witness::proves_unchanged(&fact, &fact))
 }
 
 // FAT and network filesystems can refuse links even within one folder.
@@ -439,7 +450,7 @@ fn links_unsupported(error: &io::Error) -> bool {
 }
 
 /// An unlink error after a successful link is separate from a failed installation.
-fn move_entry(source: &Path, target: &Path, prefer_move: bool) -> io::Result<Option<io::Error>> {
+fn move_entry(source: &Path, target: &Path) -> io::Result<Option<io::Error>> {
     #[cfg(test)]
     super::drill::testing::takes_name(target)?;
     // The inner result is final: a share can answer with an error after it moved the file.
@@ -459,35 +470,21 @@ fn move_entry(source: &Path, target: &Path, prefer_move: bool) -> io::Result<Opt
     }) {
         return settled.map(|()| None);
     }
-    // Without an id or change time a link cannot prove its source safe to
-    // unlink. Prefer an exclusive rename, but never skip exclusive creation.
-    let rename_first = prefer_move
-        && matches!(super::witness::approval(source), Ok(Some(fact))
-            if super::witness::file_id(&fact).is_none()
-                && !super::witness::proves_unchanged(&fact, &fact));
-    let exclusive = || {
-        super::drill::point("move-exclusive-rename")
-            .and_then(|()| rename_to_missing(source, target))
-    };
-    if rename_first {
-        match retry_windows(exclusive) {
-            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {}
-            result => return result.map(|()| None),
-        }
-    }
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
     match linked {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
-        Err(error) if rename_first && !links_unsupported(&error) => return Err(error),
-        Err(_) => {
+        Err(link_error) => {
             return retry_windows(|| {
-                if !rename_first {
-                    match exclusive() {
-                        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {}
-                        result => return result,
-                    }
+                let exclusive = super::drill::point("move-exclusive-rename")
+                    .and_then(|()| rename_to_missing(source, target));
+                match exclusive {
+                    Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {}
+                    result => return result,
+                }
+                if !links_unsupported(&link_error) && lacks_identity(source) {
+                    return Err(io::Error::new(link_error.kind(), link_error.to_string()));
                 }
                 match fs::symlink_metadata(target) {
                     Ok(_) => Err(io::Error::new(
@@ -558,7 +555,7 @@ fn unlink_link_source(source: &Path, target: &Path, point: &str) -> io::Result<(
         {
             return Err(replace::changed());
         }
-        if witness::file_id(&linked).is_none() && !is_proved_same_file(source, target)? {
+        if witness::file_id(&linked).is_none() && !compare_names(source, target, true)? {
             return Err(replace::changed());
         }
         Ok(())

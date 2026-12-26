@@ -773,64 +773,126 @@ fn moving_a_missing_file_reports_it_missing() {
     assert!(!target.exists());
 }
 
-/// With no file ids or change times a link can still refuse a late arrival,
-/// even though the source of a successful link must stay.
+fn weak_link_volume() {
+    hooks::no_file_ids();
+    for point in ["change-time", "move-write-through", "move-exclusive-rename"] {
+        hooks::on(point, || Err(io::ErrorKind::Unsupported.into()));
+    }
+}
+
+/// Even without file ids or change times the exclusive link refuses a late arrival.
 #[test]
 fn weak_identity_moves_never_replace_a_late_arrival_when_links_work() {
     for restore in [false, true] {
-        for occupied in [false, true] {
-            let fixture = Fixture::new("weak-link");
-            let book = fixture.files.join("Book.pdf");
-            let source = publication::displaced_path(&book);
-            fs::write(&source, ORIGINAL).unwrap();
-            let beside = fixture.files.join("Book (original).pdf");
-            let target = if restore { &book } else { &beside };
-            hooks::no_file_ids();
-            for point in ["change-time", "move-write-through"] {
-                hooks::on(point, || Err(io::ErrorKind::Unsupported.into()));
-            }
-            let arrival = target.clone();
-            hooks::on("move-exclusive-rename", move || {
-                // Only race the operation after the exclusive rename was refused.
-                if occupied {
-                    for point in ["move-hard-link", "move-plain-rename"] {
-                        let arriving = arrival.clone();
-                        hooks::on(point, move || {
-                            if !arriving.exists() {
-                                fs::write(&arriving, EXTERNAL)?;
-                            }
-                            Ok(())
-                        });
-                    }
+        let fixture = Fixture::new("weak-link");
+        let book = fixture.files.join("Book.pdf");
+        let source = publication::displaced_path(&book);
+        fs::write(&source, ORIGINAL).unwrap();
+        let beside = fixture.files.join("Book (original).pdf");
+        let target = if restore { &book } else { &beside };
+        weak_link_volume();
+        for point in ["move-hard-link", "move-plain-rename"] {
+            let arriving = target.clone();
+            hooks::on(point, move || {
+                if !arriving.exists() {
+                    fs::write(&arriving, EXTERNAL)?;
                 }
-                Err(io::ErrorKind::Unsupported.into())
+                Ok(())
             });
-            if restore {
-                let record = manifest::PendingPublish {
-                    destination: resolved(&book),
-                    ..Default::default()
-                };
-                let settled = publication::settle(&record, None).unwrap();
-                assert!(settled.kept_originals.contains(&source));
-                if occupied {
-                    assert_eq!(fs::read(&beside).unwrap(), ORIGINAL);
-                }
-            } else {
-                let result = publication::keep_original_beside(&source, &book);
-                if occupied {
-                    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
-                } else {
-                    assert_eq!(result.unwrap(), source);
-                }
-            }
-            hooks::clear();
-            assert_eq!(
-                fs::read(target).unwrap(),
-                if occupied { EXTERNAL } else { ORIGINAL }
-            );
-            assert_eq!(fs::read(source).unwrap(), ORIGINAL);
         }
+        if restore {
+            let record = manifest::PendingPublish {
+                destination: resolved(&book),
+                ..Default::default()
+            };
+            let settled = publication::settle(&record, None).unwrap();
+            assert_eq!(settled.kept_originals, std::slice::from_ref(&beside));
+            assert_eq!(fs::read(&beside).unwrap(), ORIGINAL);
+            assert!(!source.exists());
+        } else {
+            let error = publication::keep_original_beside(&source, &book).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(&source).unwrap(), ORIGINAL);
+        }
+        hooks::clear();
+        assert_eq!(fs::read(target).unwrap(), EXTERNAL);
     }
+}
+
+#[test]
+fn two_saves_after_restoring_and_keeping_on_a_share_without_file_ids() {
+    let fixture = Fixture::new("weak-repeat");
+    let book = fixture.files.join("Book.pdf");
+    let hidden = publication::displaced_path(&book);
+    weak_link_volume();
+    fs::write(&hidden, ORIGINAL).unwrap();
+    let record = manifest::PendingPublish {
+        destination: resolved(&book),
+        ..Default::default()
+    };
+    assert!(
+        publication::settle(&record, None)
+            .unwrap()
+            .kept_originals
+            .is_empty()
+    );
+    assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+    assert!(!hidden.exists());
+    let mut doc = fixture.open_from(&book);
+    fs::write(&hidden, EXTERNAL).unwrap();
+    for edit in [EDIT_A, EDIT_B] {
+        append(&mut doc, edit);
+        assert_saved(&save(&mut doc));
+        assert_eq!(fixture.beside(), ["Book (original).pdf", "Book.pdf"]);
+    }
+    hooks::clear();
+    assert_eq!(
+        fs::read(&book).unwrap(),
+        concat(&[ORIGINAL, EDIT_A, EDIT_B])
+    );
+    assert_eq!(
+        fs::read(fixture.files.join("Book (original).pdf")).unwrap(),
+        EXTERNAL
+    );
+}
+
+#[test]
+fn a_changed_link_source_blocks_save_without_making_another_copy() {
+    let fixture = Fixture::new("weak-source-changed");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    weak_link_volume();
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    let hidden = publication::displaced_path(&book);
+    fs::write(&hidden, EXTERNAL).unwrap();
+    let changed = vec![b'x'; EXTERNAL.len()];
+    let incoming = fixture.file("incoming", &changed);
+    let old = hidden.clone();
+    hooks::on("move-linked", move || {
+        let time = fs::metadata(&old)?.modified()?;
+        fs::rename(&incoming, &old)?;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&old)?
+            .set_modified(time)
+    });
+    assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
+    let names = fixture.beside();
+    assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
+    assert_eq!(fixture.beside(), names);
+    let notices = doc.take_kept_originals();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].kept, hidden);
+    assert_eq!(fs::read(hidden).unwrap(), changed);
+    assert_eq!(
+        fs::read(fixture.files.join("Book (original).pdf")).unwrap(),
+        EXTERNAL
+    );
+    assert_eq!(fs::read(book).unwrap(), ORIGINAL);
+    hooks::clear();
+    let copy = fixture.files.join("Copy.pdf");
+    assert_saved(&save_as(&mut doc, &copy).unwrap());
+    assert_eq!(fs::read(copy).unwrap(), concat(&[ORIGINAL, EDIT_A]));
 }
 
 #[test]
@@ -1520,8 +1582,7 @@ fn an_id_that_a_volume_repeats_does_not_make_two_files_one() {
     assert!(!longer.unwrap() && !other.unwrap() && itself.unwrap());
 }
 
-/// Without ids and without the time of the last change nothing proves that two names are one file. The record
-/// ends after an exclusive keep, even if its hidden source cannot be unlinked.
+/// Only the new link to the visible copy permits the hidden name to go.
 #[test]
 fn a_staging_name_nothing_can_prove_is_kept_beside_the_file() {
     for failed_flush in [false, true] {
@@ -1552,13 +1613,11 @@ fn a_staging_name_nothing_can_prove_is_kept_beside_the_file() {
         assert_eq!(doc.snapshot().unsettled.is_some(), failed_flush);
         let kept = fixture.files.join("Scan (original).pdf");
         let notices = doc.take_kept_originals();
-        assert_eq!(notices.len(), 2);
-        for path in [&stage, &kept] {
-            assert!(notices.iter().any(|notice| &notice.kept == path));
-            assert_eq!(fs::read(path).unwrap(), ORIGINAL);
-        }
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kept, kept);
+        assert!(!stage.exists());
         let names = fixture.beside();
-        assert_eq!(names.len(), 3);
+        assert_eq!(names, ["Scan (original).pdf", "Scan.pdf"]);
         drop(doc);
         hooks::on("settle-sync", || Ok(()));
         let mut doc = fixture.reopen();
@@ -1572,7 +1631,7 @@ fn a_staging_name_nothing_can_prove_is_kept_beside_the_file() {
         hooks::clear();
         assert_eq!(fs::read(&suggested).unwrap(), concat(&[ORIGINAL, EDIT_A]));
         assert_eq!(fs::read(kept).unwrap(), ORIGINAL);
-        assert_eq!(fs::read(stage).unwrap(), ORIGINAL);
+        assert!(!stage.exists());
     }
 }
 
