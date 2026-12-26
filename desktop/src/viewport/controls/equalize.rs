@@ -17,8 +17,9 @@
 
 use super::{AfterOcr, Dialog, Panel, Targets, Viewer};
 use crate::{
+    jobs::Stop,
     layout::PageBox,
-    pilot_edit::{EqualizeOutcome, EqualizePage, PageOp, Paged},
+    pilot_edit::{EqualizeOutcome, EqualizePage, PageOp, PageProgress, Paged},
     shell::{catalog::LANGUAGES, settings::Settings, theme::Theme},
     ui::{
         self, DialogButton, Disclosure, NumberField, NumberFieldConfig, ProgressBar, SegmentOption,
@@ -36,7 +37,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
 };
 
@@ -257,7 +258,7 @@ pub(crate) struct CategoryGroup {
 enum State {
     Choosing,
     Running {
-        stop: Arc<AtomicBool>,
+        stop: Stop,
         completed: u32,
         total: u32,
     },
@@ -725,7 +726,7 @@ impl EqualizeDialog {
 
     pub(super) fn stop(&self) {
         if let State::Running { stop, .. } = &self.state {
-            stop.store(true, Ordering::Relaxed);
+            stop.stop();
         }
     }
 
@@ -1035,7 +1036,7 @@ impl Viewer {
             pages: touched.clone(),
             instructions,
         };
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Stop::default();
         let progress_shared = Arc::new(std::sync::Mutex::new((0u32, total)));
         let progress_writer = progress_shared.clone();
         let started = shared.update(cx, |shared, cx| {
@@ -1044,8 +1045,10 @@ impl Viewer {
                 pages,
                 generation,
                 stop.clone(),
-                move |completed, tot| {
-                    if let Ok(mut guard) = progress_writer.lock() {
+                move |at| {
+                    if let PageProgress::Steps(completed, tot) = at
+                        && let Ok(mut guard) = progress_writer.lock()
+                    {
                         *guard = (completed, tot.max(1));
                     }
                 },
