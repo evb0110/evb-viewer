@@ -1,7 +1,7 @@
 //! Publication to files on this computer: `electron/file-access/documentPublication.ts`.
 //!
-//! The revision is copied beside the destination under a name the pending publish records before the file
-//! exists. The journal uses the copy's metadata as the witness a rename keeps. Before replacement, the
+//! The revision is copied beside the destination under a name the pending publish records before copying
+//! any bytes. The journal uses the copy's metadata as the witness a rename keeps. Before replacement, the
 //! copy's bytes are checked against the revision. A Save checks the destination against the baseline
 //! as close to the replacement as it can and moves the replaced file aside. That file is deleted only
 //! when it holds the bytes the document knows (`Original`). Size, time and file id can survive a change,
@@ -14,7 +14,7 @@ use super::{StoreError, access, attributes, drill, fsio, witness};
 use crate::bounded_json::is_place;
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 pub(crate) const MAX_PATH_COMPONENT_BYTES: usize = 255;
@@ -280,10 +280,11 @@ pub struct Source<'a> {
     pub length: u64,
 }
 
-/// What the publish records in the manifest before it changes anything: `reserve` names the staging file
-/// before it exists, `stage` the witness the destination is about to have.
+pub(super) const RESERVED: &str = "evbReservedFile";
+
+/// Reserve the empty file by name and identity, then record the witness before replacement.
 pub struct Journal<'a> {
-    pub reserve: &'a mut dyn FnMut(&Path) -> Result<(), StoreError>,
+    pub reserve: &'a mut dyn FnMut(&Path, &str) -> Result<(), StoreError>,
     pub stage: &'a mut dyn FnMut(&str) -> Result<(), StoreError>,
 }
 
@@ -492,7 +493,9 @@ pub fn settle(
     let folder = || match destination.parent() {
         // Windows also reports an unreachable share or drive as "not found". While the folder is away, a
         // missing file says nothing, and a staged save may have moved the original aside.
-        Some(folder) if published.is_some() => fs::metadata(folder).map(drop),
+        Some(folder) if published.is_some() || record.temp.is_some() => {
+            fs::metadata(folder).map(drop)
+        }
         _ => Ok(()),
     };
     folder()?;
@@ -527,7 +530,11 @@ pub fn settle(
             // Its content decides where that is known: it can have changed with its size and time as they were.
             let found = witness::path_fact(temp)?.ok_or_else(replace::changed)?;
             let is_staged = match &mut expected {
-                _ if published.is_none() => true,
+                _ if published.is_none() => {
+                    // A reservation without a matching file id has no claim on the name.
+                    let reserved = record.extra.get(RESERVED).and_then(|v| v.as_str());
+                    reserved.is_some_and(|fact| owns_reservation(fact, &found))
+                }
                 None => witness::same(Some(&found), published),
                 Some(expected) => {
                     witness::same_version(Some(&found), published)
@@ -539,7 +546,7 @@ pub fn settle(
             if is_staged {
                 // Another program may still hold it: that must not keep the original under its hidden name.
                 staging_removed = fsio::remove_file(temp);
-            } else {
+            } else if published.is_some() {
                 // An exchange left the version it displaced at the staging name: keep it, never delete it.
                 match fsio::move_to_missing(temp, &displaced_path(destination), false) {
                     Ok(()) => {}
@@ -598,14 +605,8 @@ pub fn assert_writable(destination: &Path) -> io::Result<()> {
     }
 }
 
-/// Copies exactly the revision's bytes to the absent staging path.
-fn copy_revision(source: &Source<'_>, temp: &Path) -> io::Result<()> {
-    fsio::copy_new(source.path, temp)?;
-    let file = OpenOptions::new().write(true).open(temp)?;
-    if file.metadata()?.len() != source.length {
-        file.set_len(source.length)?;
-    }
-    Ok(())
+fn owns_reservation(reserved: &str, found: &str) -> bool {
+    witness::file_id(reserved).is_some_and(|id| Some(id) == witness::file_id(found))
 }
 
 /// A same-size write can leave the timestamp unchanged. Compare the full logical revision, which
@@ -662,16 +663,31 @@ pub fn publish(
         assert_writable(destination)?;
     }
     let temp = replace::sibling_temp(destination);
-    (journal.reserve)(&temp)?;
-    drill::point("s3-reserved")?;
+    let mut file =
+        fsio::private_file(OpenOptions::new().write(true).create_new(true)).open(&temp)?;
+    let reserved = witness::metadata_fact(&file)?;
     let mut staged: Option<String> = None;
     let result = (|| -> Result<Outcome, StoreError> {
-        copy_revision(&source, &temp)?;
+        (journal.reserve)(&temp, &reserved)?;
+        drill::point("s3-reserved")?;
+        let mut input = fs::File::open(source.path)?.take(source.length);
+        if io::copy(&mut input, &mut file)? != source.length {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+        }
+        drop(file);
+        if witness::file_id(&reserved).is_some()
+            && !witness::path_fact(&temp)?.is_some_and(|found| owns_reservation(&reserved, &found))
+        {
+            return Err(replace::changed().into());
+        }
         let kept = existing
             .is_some()
             .then(|| attributes::keep(destination, &temp));
         drill::point("s3-copied")?;
         let fact = witness::path_fact(&temp)?.ok_or_else(|| fsio::invalid("staging vanished"))?;
+        if witness::file_id(&reserved).is_some() && !owns_reservation(&reserved, &fact) {
+            return Err(replace::changed().into());
+        }
         staged = Some(fact.clone());
         (journal.stage)(&fact)?;
         drill::point("s3-staged")?;
@@ -750,22 +766,25 @@ pub fn publish(
     }
     // What is left at the staging name, a displaced version or a copy that cannot be removed now, stays for
     // `settle`: the caller keeps its record while there is something.
-    let is_staged =
-        |found: &str| {
-            staged.as_deref().is_none_or(|staged| {
+    let is_staged = |found: &str| {
+        staged.as_deref().map_or_else(
+            || owns_reservation(&reserved, found),
+            |staged| {
                 found == staged
                     && witness::read_unchanged(&temp, |file, length| {
                         Ok(length == source.length
                             && witness::same_as_file(source.path, file, length)?)
                     })
                     .is_ok_and(|same| same == Some(true))
-            })
-        };
+            },
+        )
+    };
     if fsio::regular_file(&temp).unwrap_or(false)
         && fsio::regular_file(destination).is_ok()
+        && drill::point("staged-removal").is_ok()
         && witness::path_fact(&temp).is_ok_and(|fact| fact.as_deref().is_some_and(is_staged))
     {
-        let _ = drill::point("staged-removal").and_then(|()| fsio::remove_file(&temp));
+        let _ = fsio::remove_file(&temp);
     }
     result
 }

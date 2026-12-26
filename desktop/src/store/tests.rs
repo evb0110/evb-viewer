@@ -2210,6 +2210,108 @@ fn interrupted_staging_never_reaches_the_destination() {
     }
 }
 
+fn recorded_temp(dir: &Path) -> PathBuf {
+    let bytes = fs::read(dir.join(manifest::MANIFEST_NAME)).unwrap();
+    let record = manifest::decode_bytes(&bytes)
+        .unwrap()
+        .pending_publish
+        .unwrap();
+    PathBuf::from(record.temp.unwrap())
+}
+
+#[test]
+fn a_regular_file_replacing_a_reservation_survives_recovery() {
+    let (fixture, book) = drill("reserved-file", "save", "s3-reserved");
+    let temp = recorded_temp(&fixture.doc_dir());
+    fs::rename(fixture.file("incoming", EXTERNAL), &temp).unwrap();
+    let doc = fixture.reopen();
+    assert!(doc.snapshot().pending_publish.is_none());
+    assert_eq!(fs::read(temp).ok().as_deref(), Some(EXTERNAL));
+    assert_eq!(fs::read(book).unwrap(), ORIGINAL);
+}
+
+#[test]
+fn a_failed_copy_leaves_the_file_that_took_its_name() {
+    let fixture = Fixture::new("occupied-copy");
+    let target = fixture.files.join("Scan.pdf");
+    let mut doc = new_document_of_the_old_app(&fixture, &target);
+    let dir = fixture.doc_dir();
+    let incoming = fixture.file("incoming", EXTERNAL);
+    hooks::on("s3-reserved", move || {
+        let temp = recorded_temp(&dir);
+        if temp.exists() {
+            fs::rename(&temp, temp.with_extension("moved"))?;
+        }
+        fs::rename(&incoming, temp)
+    });
+    let result = save_as(&mut doc, &target);
+    hooks::clear();
+    assert!(result.is_err());
+    assert!(!target.exists());
+    assert!(doc.snapshot().pending_publish.is_some());
+    let temp = recorded_temp(&fixture.doc_dir());
+    assert_eq!(fs::read(&temp).unwrap(), EXTERNAL);
+    drop(doc);
+    assert!(fixture.reopen().snapshot().pending_publish.is_none());
+    assert_eq!(fs::read(temp).unwrap(), EXTERNAL);
+}
+
+#[test]
+fn an_unreachable_folder_keeps_a_reservation_until_the_copy_is_found() {
+    let (fixture, _) = drill("reserved-away", "save", "s3-copied");
+    let temp = recorded_temp(&fixture.doc_dir());
+    let away = fixture.base.join("away");
+    fs::rename(&fixture.files, &away).unwrap();
+    let doc = fixture.reopen();
+    assert!(doc.snapshot().pending_publish.is_some());
+    drop(doc);
+    fs::rename(away, &fixture.files).unwrap();
+    assert!(temp.is_file());
+    assert!(fixture.reopen().snapshot().pending_publish.is_none());
+    assert!(!temp.exists());
+}
+
+#[test]
+fn a_file_removed_just_before_unlink_is_gone_only_on_a_reachable_drive() {
+    for disconnected in [false, true] {
+        let fixture = Fixture::new("unlink-gone");
+        let path = fixture.file("staged", ORIGINAL);
+        let other = path.clone();
+        hooks::on("before-file-unlink", move || {
+            if disconnected {
+                let parent = other.parent().unwrap();
+                fs::rename(parent, parent.with_file_name("away"))
+            } else {
+                fs::remove_file(&other)
+            }
+        });
+        let result = fsio::remove_file(&path);
+        hooks::clear();
+        assert_eq!(result.is_err(), disconnected);
+        assert!(!path.exists());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn an_unlink_retry_leaves_a_replacement_alone() {
+    let fixture = Fixture::new("unlink-retry");
+    let path = fixture.file("staged", ORIGINAL);
+    let other = path.clone();
+    let incoming = fixture.file("incoming", EXTERNAL);
+    hooks::on("before-file-unlink", move || {
+        if incoming.exists() {
+            fs::rename(&incoming, &other)?;
+            return Err(io::Error::from_raw_os_error(32));
+        }
+        Ok(())
+    });
+    let result = fsio::remove_file(&path);
+    hooks::clear();
+    assert!(result.is_err());
+    assert_eq!(fs::read(path).unwrap(), EXTERNAL);
+}
+
 #[test]
 fn a_directory_at_a_reserved_or_staged_name_survives_recovery() {
     for point in ["s3-reserved", "s3-staged"] {

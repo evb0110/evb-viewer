@@ -482,17 +482,49 @@ pub fn regular_file(path: &Path) -> io::Result<bool> {
     match entry(path) {
         Ok(entry) if entry.is_file() => Ok(true),
         Ok(_) => Err(invalid("expected a regular file")),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // A disconnected drive can answer NotFound for every name.
+            let parent = path.parent().ok_or_else(|| invalid("file has no parent"))?;
+            if !fs::metadata(parent)?.is_dir() {
+                return Err(invalid("expected a directory"));
+            }
+            Ok(false)
+        }
         Err(error) => Err(error),
     }
 }
 
 /// A directory can take the name even after the check. Never descend into it.
 pub fn remove_file(path: &Path) -> io::Result<()> {
-    if regular_file(path)? {
-        retry_windows(|| fs::remove_file(path))?;
+    use super::{replace, witness};
+    if !regular_file(path)? {
+        return Ok(());
     }
-    Ok(())
+    // Pin the version before retrying. A failed probe must not let a later occupant become the baseline.
+    let before = if cfg!(windows) {
+        witness::approval(path)?
+    } else {
+        None
+    };
+    let mut attempted = false;
+    retry_windows(|| {
+        if attempted {
+            if !regular_file(path)? {
+                return Ok(());
+            }
+            let prior = before.as_deref().ok_or_else(replace::changed)?;
+            let now = witness::approval(path)?.ok_or_else(replace::changed)?;
+            if witness::file_id(prior).is_none() || !witness::proves_unchanged(prior, &now) {
+                return Err(replace::changed());
+            }
+        }
+        attempted = true;
+        super::drill::point("before-file-unlink")?;
+        match fs::remove_file(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !regular_file(path)? => Ok(()),
+            result => result,
+        }
+    })
 }
 
 /// Removes a file or a directory tree; a missing path is not an error.

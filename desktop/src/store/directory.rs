@@ -1821,11 +1821,14 @@ impl DocumentDirectory {
                 &expected,
                 original.as_ref(),
                 publication::Journal {
-                    reserve: &mut |temp| {
+                    reserve: &mut |temp, reserved| {
                         record(
                             PendingPublish {
                                 destination: destination_text.clone(),
                                 temp: Some(temp.to_string_lossy().into_owned()),
+                                extra: [(publication::RESERVED.into(), Value::from(reserved))]
+                                    .into_iter()
+                                    .collect(),
                                 baseline: expected.version().map(str::to_owned),
                                 ..PendingPublish::default()
                             },
@@ -1833,7 +1836,8 @@ impl DocumentDirectory {
                         )
                     },
                     stage: &mut |staged| {
-                        let own = progress.borrow().own.clone().unwrap_or_default();
+                        let mut own = progress.borrow().own.clone().unwrap_or_default();
+                        own.extra.remove(publication::RESERVED);
                         record(
                             PendingPublish {
                                 destination: destination_text.clone(),

@@ -26,7 +26,7 @@ fn replace(destination: &Path, expected: &Expected) -> bool {
         expected,
         None,
         Journal {
-            reserve: &mut |_| Ok(()),
+            reserve: &mut |_, _| Ok(()),
             stage: &mut |_| Ok(()),
         },
         &mut Vec::new(),
