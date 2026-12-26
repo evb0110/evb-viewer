@@ -1,0 +1,499 @@
+desktop/assets/phosphor/text-t-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/assets/phosphor/magnifying-glass-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/assets/phosphor/text-aa-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/assistant/panel/tests.rs
+  s_90bbe477b3f723::t_8c616293741d84 1578-1992
+desktop/src/history/tests.rs
+  s_90bbe477b3f723::t_8c616293741d84 44,51,302-381
+desktop/assets/phosphor/arrow-left-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/viewport/annotations.rs
+  s_90bbe477b3f723::t_8c616293741d84 27-30,36-37,46-47,91-92,258-259,290,442,475,602,643,645-647,735-736,738-741,744-753,755-761,764,768,770,777-779,781-783,970-973,1115-1116,1122-1123,1153-1154,1161-1162,1210-1212,1597-1598
+desktop/Cargo.lock
+  ai_agent 2498,2741
+desktop/src/viewport.rs
+  s_90bbe477b3f723::t_8c616293741d84 78,516-521,524-529,615-616,767-768,980-981,1145,1210-1211,1228,1959,2004,2031-2032,2830,3276,4348,4379,5173,5332,5393-5395,9778
+desktop/assets/phosphor/sidebar-simple-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/assets/phosphor/lock-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/assets/phosphor/cursor-text-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+native/evb-ocr-inference/src/gemm_neon.rs
+  s_90bbe477b3f723::t_8c616293741d84 45-50,53,55-63,68-73,76,78-86
+desktop/src/selection/tests.rs
+  s_90bbe477b3f723::t_8c616293741d84 2561-2576
+desktop/src/viewport/thumbnails.rs
+  s_90bbe477b3f723::t_8c616293741d84 15,494-495,700,703-704,893,906,1194-1195,1394,1421,1676-1682,1684-1685,1788-1792,1844,1940,1969-1971,1992-1994,2143-2151,2370-2372,2406-2408,2415-2418,2434,2888,2897,2914,2916,2924
+desktop/assets/phosphor/note-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/ui/menu.rs
+  s_90bbe477b3f723::t_8c616293741d84 13,604,695,1586,1588,1620-1622,1763,1862,2928-2930
+desktop/src/application/grant.rs
+  s_90bbe477b3f723::t_8c616293741d84 52-53,107-113
+desktop/assets/phosphor/arrow-down-left-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/store/fsio.rs
+  s_90bbe477b3f723::t_8c616293741d84 6,247,254-293
+desktop/assets/phosphor/dot-outline-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/assets/phosphor/files-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/output/publication.rs
+  s_90bbe477b3f723::t_8c616293741d84 26,111
+desktop/src/selection.rs
+  s_90bbe477b3f723::t_8c616293741d84 388-425
+desktop/src/ui/state.rs
+  s_90bbe477b3f723::t_8c616293741d84 1-517
+desktop/assets/phosphor/arrows-out-line-horizontal-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/workspace/close.rs
+  s_90bbe477b3f723::t_8c616293741d84 44-45,57,66,77-79,93-95,110-113,120,136
+desktop/src/shell/icons.rs
+  s_90bbe477b3f723::t_8c616293741d84 160-240,245-311
+desktop/src/ui/dialog.rs
+  s_90bbe477b3f723::t_8c616293741d84 15,549,628-634
+desktop/assets/phosphor/pen-nib-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+packages/i18n-app/messages/de.ts
+  s_90bbe477b3f723::t_8c616293741d84 2056-2060,2119
+desktop/assets/phosphor/sparkle-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/viewport/health.rs
+  s_90bbe477b3f723::t_8c616293741d84 418-419
+desktop/src/viewport/quiet.rs
+  s_90bbe477b3f723::t_8c616293741d84 519-546,760
+desktop/src/viewport/scan/foot.rs
+  s_90bbe477b3f723::t_8c616293741d84 19,66,95,101-109,114-119,123,149,221,458,504
+desktop/src/main.rs
+  s_90bbe477b3f723::t_8c616293741d84 96
+desktop/src/viewport/controls/status_bar.rs
+  s_90bbe477b3f723::t_8c616293741d84 7,263,383,467-470
+native/scan-cleanup/src/mode_select.rs
+  s_90bbe477b3f723::t_8c616293741d84 2735-2781
+desktop/src/viewport/reader.rs
+  s_90bbe477b3f723::t_8c616293741d84 1601,1615-1619,1637-1648,1915-1916,1919
+desktop/src/scan/job.rs
+  s_90bbe477b3f723::t_8c616293741d84 10-11,16,21,23,150,211,321-404,449-451,477-490,502,507-524,526-527,608-612,960-970,1100,1109-1117,1145-1252,1648-1709
+desktop/src/field.rs
+  s_90bbe477b3f723::t_8c616293741d84 347-354,362-366,3044,3360-3377
+desktop/src/workspace/session/tests/ahead.rs
+  s_90bbe477b3f723::t_8c616293741d84 96-97
+desktop/src/ocr/review.rs
+  s_90bbe477b3f723::t_8c616293741d84 9,12,15-16,29,738,740,745-748,752-762,767-770,800-825,827-858,865,923-931,933-937,939-941,943-947,949-963,1085-1098,1100-1102
+desktop/assets/phosphor/corners-out-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/assets/phosphor/tree-view-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/assets/phosphor/eye-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+native/scan-cleanup/src/engine/render/source_cleanup_tests.rs
+  s_90bbe477b3f723::t_8c616293741d84 369-378,382-392,394,396,402,422-424,445-446,450,452-454,468-478,481,483
+tests/unit/scripts/desktopTokens.test.ts
+  s_90bbe477b3f723::t_8c616293741d84 33
+desktop/src/ui/mod.rs
+  s_90bbe477b3f723::t_8c616293741d84 28,56-58,83,360,363,373,376,379-380
+desktop/src/viewport/annotations/eraser.rs
+  s_90bbe477b3f723::t_8c616293741d84 211-212
+desktop/src/viewport/controls/view.rs
+  s_90bbe477b3f723::t_8c616293741d84 14,470-472,479-480,609,1096,1162-1163,1190,1287-1289,1291-1292,1319,1346-1355,1361,1383,1409-1411,1413-1414,1637-1647,1652,1662,1668,1717,2634-2635,2643-2647,2657,2934,2959,3020,3234,3268,3311,3875-3880,3892-3897,4251,4281-4283,4286,4298,4302,4311
+desktop/src/pilot_edit/ocr.rs
+  s_90bbe477b3f723::t_8c616293741d84 159,162,165,178-182
+desktop/src/assistant/chat.rs
+  s_90bbe477b3f723::t_8c616293741d84 30,461-467,469,779,785-788,869-872,877-878,1188,1290-1304,1306-1307
+desktop/src/pilot_edit/tests.rs
+  s_90bbe477b3f723::t_8c616293741d84 629
+desktop/updater/src/macos/opening.rs
+  s_90bbe477b3f723::t_8c616293741d84 29-31,50-53,59-60,284-316
+packages/i18n-app/messages/ru.ts
+  s_90bbe477b3f723::t_8c616293741d84 2094-2098,2160
+desktop/src/assistant/proxy.rs
+  s_90bbe477b3f723::t_8c616293741d84 20,304,313-315,317-333,427-428,533,595-631
+desktop/assets/phosphor/file-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/search/mod.rs
+  s_90bbe477b3f723::t_8c616293741d84 20,890-891,893-895
+desktop/src/viewport/tab.rs
+  s_90bbe477b3f723::t_8c616293741d84 10,221-222,287,302,769,1038-1043,1121,1250-1253,1429-1433,1496-1498,1865-1868,2122-2162,2345,2865-2883,3484-3746
+desktop/assets/phosphor/link-simple-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/viewport/annotations/multiply.rs
+  s_90bbe477b3f723::t_8c616293741d84 1-408
+desktop/assets/phosphor/circle-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/output/tests.rs
+  s_90bbe477b3f723::t_8c616293741d84 361-365
+native/scan-cleanup/src/mode_select/chroma.rs
+  s_90bbe477b3f723::t_8c616293741d84 69,71,411-412,633,720,770,941,972-996,1034-1038,1074
+desktop/src/ui/search_field.rs
+  s_90bbe477b3f723::t_8c616293741d84 22,446
+desktop/src/viewport/editor.rs
+  s_90bbe477b3f723::t_8c616293741d84 732,735-736,740,767,778,784,799,806-812,834,1397,1915-1922,1942-1944,1946-1950,1952,2248,2259,2262,2268-2270,2281,2283,2286,2291-2292,2305,2386-2387,2391-2393,2404-2452
+desktop/assets/phosphor/arrow-right-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/workspace/session.rs
+  s_90bbe477b3f723::t_8c616293741d84 260,265,275-278,1042,1045,1380,1386,1398,2420,2643,2751-2755,2769-2770
+desktop/assets/phosphor/bounding-box-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/ocr/process_tests.rs
+  s_90bbe477b3f723::t_8c616293741d84 446,448,450-452,454,466-471
+desktop/src/viewport/controls/crop/selection.rs
+  s_90bbe477b3f723::t_8c616293741d84 6,607
+desktop/src/ui/select.rs
+  s_90bbe477b3f723::t_8c616293741d84 15,21,427,459,496,661,664,703
+desktop/src/viewport/annotations_panel.rs
+  s_90bbe477b3f723::t_8c616293741d84 17,482,547,797,1150-1152
+desktop/assets/phosphor/info-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/viewport/export/annotations.rs
+  s_90bbe477b3f723::t_8c616293741d84 238,240-251
+desktop/src/history/ledger.rs
+  s_90bbe477b3f723::t_8c616293741d84 17,98-99,117-121,129-130,136,146,157-159,192-194,208,210,285,301,320,348,358-403
+packages/contracts/scan-cleanup/scanCleanupMatchedSizeReview.ts
+  s_90bbe477b3f723::t_8c616293741d84 88
+desktop/assets/phosphor/rectangle-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/output/log_file.rs
+  s_90bbe477b3f723::t_8c616293741d84 14,26-37
+desktop/src/viewport/editor/note.rs
+  s_90bbe477b3f723::t_8c616293741d84 509,566,585,689
+desktop/assets/phosphor/bookmark-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/ui/color_picker.rs
+  s_90bbe477b3f723::t_8c616293741d84 13,672,689-691
+desktop/src/ui/checkbox.rs
+  s_90bbe477b3f723::t_8c616293741d84 16,320,324-328,330-331
+desktop/assets/phosphor/arrow-down-right-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/viewport/export.rs
+  s_90bbe477b3f723::t_8c616293741d84 6,32,296,299,301-318,325-327,336,862,889,1138,1141-1157,1162,1174-1175,1595-1642
+desktop/src/workspace/window/first_frame.rs
+  s_90bbe477b3f723::t_8c616293741d84 834
+desktop/src/workspace/window.rs
+  s_90bbe477b3f723::t_8c616293741d84 31,3835,3846-3849,3911,3951,3955-3957,4872,4875,4980,5064,5117,5146-5148
+desktop/src/ui/toast.rs
+  s_90bbe477b3f723::t_8c616293741d84 16,1110,1216,1218,1223,1268,1312,1397,1547
+desktop/src/store/installed/left_out.rs
+  s_90bbe477b3f723::t_8c616293741d84 797-798,800
+desktop/src/ui/tokens.rs
+  s_90bbe477b3f723::t_8c616293741d84 73,105-120,243-244,248,251-253,257,259,283-298,303,305,364,371-372,415-416,420,423-425,429,436,455-470,475,477,536,543-544
+desktop/src/viewport/controls/more_tools.rs
+  s_90bbe477b3f723::t_8c616293741d84 9,1496-1497,1524-1526,1532
+desktop/src/pilot_edit.rs
+  s_90bbe477b3f723::t_8c616293741d84 72,105,140-146,174-187,816,1018-1019,1689,2059,2549-2550,2554-2566,2608-2618,3096-3109,3144,3152,3191,3244-3245,3502,3504-3508,3521-3528
+native/scan-job/tests/scan.rs
+  s_90bbe477b3f723::t_8c616293741d84 1824-2065
+desktop/src/shell/menus.rs
+  s_90bbe477b3f723::t_8c616293741d84 429-440,902-934
+desktop/src/page_labels.rs
+  s_90bbe477b3f723::t_8c616293741d84 402-407
+desktop/src/viewport/controls/ocr.rs
+  s_90bbe477b3f723::t_8c616293741d84 8,31,1010,1080,1162,1832,1865,1969
+desktop/src/workspace/session/tests/assistant_save.rs
+  s_90bbe477b3f723::t_8c616293741d84 128-129,152-153
+desktop/src/viewport/scan/rail.rs
+  s_90bbe477b3f723::t_8c616293741d84 6,58,736,790,1065,1131,1373,1382-1387
+desktop/src/viewport/controls/crop.rs
+  s_90bbe477b3f723::t_8c616293741d84 934
+desktop/src/ui/icon_button.rs
+  s_90bbe477b3f723::t_8c616293741d84 12,17,59-60,121-122,248-256,311-312,314-315,375,403,406,412,424-427
+desktop/src/viewport/context_menu.rs
+  s_90bbe477b3f723::t_8c616293741d84 16,76,110,439-447,710-712,1038,1148-1177
+desktop/src/jobs/shutdown.rs
+  s_90bbe477b3f723::t_8c616293741d84 535,553-597,599-632,646-657,659-669,720-722,724-725,753,765-767,773,775,824-829,835,837,839,901-903,905,909-912,915,921,932-937,939,945,947,971
+desktop/src/viewport/annotations/settling.rs
+  s_90bbe477b3f723::t_8c616293741d84 43-46,48-62,65-75,86,103-112,129,219-250
+desktop/tests/roundtrip/writer.rs
+  s_90bbe477b3f723::t_8c616293741d84 258
+desktop/ARCHITECTURE.md
+  s_90bbe477b3f723::t_8c616293741d84 57,82,94
+desktop/assets/phosphor/chat-circle-text-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/assets/phosphor/cursor-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/assets/phosphor/selection-plus-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/assistant/panel/picker.rs
+  s_90bbe477b3f723::t_8c616293741d84 12,787,925,989,992-996,998-1002,1021,1055,1084,1338-1339,1392,1462-1463,1580,1746,1920-1921,1946-1947,1956
+desktop/src/viewport/controls/combine.rs
+  s_90bbe477b3f723::t_8c616293741d84 12,28,54-55,104-105,200-207,245-247,249,253,255,264-267,273,283-312,317,486,490,494,497-530,725-727,968,970,972,1116,1228-1230,1250,1381,1595,1924-1933,1935-1936,1961-2039
+native/scan-cleanup/src/auto_dewarp.rs
+  s_90bbe477b3f723::t_8c616293741d84 1-4,49-51,145-152,196-200,207,1121-1126,1131,1154,1159,1171-1176,1178,1186,1461-1495
+desktop/src/assistant/panel/header.rs
+  s_90bbe477b3f723::t_8c616293741d84 5,206,216,340,395,417
+desktop/assets/phosphor/image-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+native/evb-ocr-inference/src/result/iter.rs
+  s_90bbe477b3f723::t_8c616293741d84 454,484,584-587,609-610,640,643-653,655-656,815,818-823,826-828,832,897,915-917,1048,1120,1122-1127,1131-1133,1144-1146,1244-1247,1250,1254-1262,1264-1308,1344,1370,1386-1389
+desktop/src/viewport/controls/task_manager_page.rs
+  s_90bbe477b3f723::t_8c616293741d84 7,780,1073-1076,1080-1081,1131,1451
+desktop/src/assistant/panel/timeline.rs
+  s_90bbe477b3f723::t_8c616293741d84 5,24-29,178-184,189,194-258,391,402,431,438-439,445-446,451-461,464-475,482,492,494,505,636,638-645,673,691,922,1091-1092,1123,1255,2051-2292
+desktop/src/output/extract.rs
+  s_90bbe477b3f723::t_8c616293741d84 12,38-46
+desktop/src/viewport/controls/stop_ocr.rs
+  s_90bbe477b3f723::t_8c616293741d84 20,151-153
+desktop/assets/phosphor/wave-sine-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+native/evb-ocr-inference/src/gemm.rs
+  s_90bbe477b3f723::t_8c616293741d84 182-188,193-203,205,220-230,235-238,241-242,246-253,629-635,639,642-649,655-662,2668-2865
+packages/i18n-app/messages/es.ts
+  s_90bbe477b3f723::t_8c616293741d84 2033-2037,2096
+desktop/src/viewport/review.rs
+  s_90bbe477b3f723::t_8c616293741d84 4,12,113-127,593-596,767,800,864,866-880,897,909,928-937,960-1013,1016-1027,1041,1047-1055,1094,1272,1309-1311,1318,1623,1851,1930,2086,3310-3321,3329-3364,3452-3635,3747,3784
+desktop/vendor/gpui_platform_macos/src/window.rs
+  ai_agent 1118,1123-1124
+desktop/src/viewport/results.rs
+  s_90bbe477b3f723::t_8c616293741d84 7,305-322,348,450-452,454-455,457-488,524,540-541,543,545-567,594-598,763,766,863-864,954,1120-1132
+desktop/src/viewport/agent.rs
+  s_90bbe477b3f723::t_8c616293741d84 511-514
+desktop/assets/phosphor/arrow-up-left-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+native/scan-cleanup/src/coherent_edges.rs
+  s_90bbe477b3f723::t_8c616293741d84 114,145-153,381-398
+native/evb-engine/src/ocr/mod.rs
+  s_90bbe477b3f723::t_8c616293741d84 68,97-134,738-746,748-749,751-798,801,803-809
+desktop/assets/phosphor/chat-circle-dots-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+native/evb-ocr-inference/src/page/par.rs
+  s_90bbe477b3f723::t_8c616293741d84 66-68,150-168
+desktop/src/viewport/comments.rs
+  s_90bbe477b3f723::t_8c616293741d84 16,31,270,274,278-279,291,295,297,500-502,920,1100,1270,1297-1310,1316,1320-1330,1337-1342,1396,1419,1436,1468,1475,1509,1512,1586-1598,2433,2440-2442,2448,2459-2462,2467-2512,3424,3430-3434
+desktop/src/viewport/annotations/label_pictures.rs
+  s_90bbe477b3f723::t_8c616293741d84 1-476
+desktop/src/store/tests/foreign.rs
+  s_90bbe477b3f723::t_8c616293741d84 854,875,1334
+desktop/src/store/name_locks.rs
+  s_90bbe477b3f723::t_8c616293741d84 21,26,32,38-40,87-96,99-100,106-107,113-127,129-136,138,140-141,144,152-156,165,175,274-292
+desktop/src/workspace/document_pages.rs
+  s_90bbe477b3f723::t_8c616293741d84 94,105,110-139,159-161,267,270-277,286-287,310,312-316,329-332,339,354,360-362,382-383,387,395-398,402,432,627,948,989,1038-1069,1111-1113,1121,1136-1141,1158-1159
+desktop/assets/phosphor/arrow-up-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/application/instance/predecessor.rs
+  s_90bbe477b3f723::t_8c616293741d84 629-631,637-638,644,648,651-658,670-685
+desktop/src/scan/review.rs
+  s_90bbe477b3f723::t_8c616293741d84 42-43,61-62,80-82,116,123-129,131-135,138,1026-1027,1242-1246,1261-1271,1286,1334-1335,1448-1469
+desktop/src/scan/process_tests.rs
+  s_90bbe477b3f723::t_8c616293741d84 320-412
+desktop/assets/phosphor/line-segment-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/viewport/scan/mod.rs
+  s_90bbe477b3f723::t_8c616293741d84 16,156-158,387-389,524-590,593-594,1254,1966-1967,1969-1970,1996,1998-1999,2723,2730-2731,3643,4572,4577,4699,5519-5717
+desktop/src/viewport/find.rs
+  s_90bbe477b3f723::t_8c616293741d84 15,20,811-874,926-1272,1598-1603,1606-1608,1643-1645,1648-1649,1738-1747,1792,1914-1972,2069,2147-2158,2184-2213,2231,2239,2272,2317-2322,2325-2328,2362,2398,2670,2757-2759
+desktop/assets/phosphor/crosshair-simple-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/viewport/controls/optimize.rs
+  s_90bbe477b3f723::t_8c616293741d84 14,18,51,1241,1244-1245,1644,1646,1655,1661,1689-1696,1729,1731,1739-1755,3010,3014-3015,3017,3678,3742,4219,4334,4338-4339,4355,4378,4382-4383,4401,4420,4432,4458,4487,4500,4856-4861,4871-4876,4892,4911,4931,4951
+packages/i18n-app/messages/pt.ts
+  s_90bbe477b3f723::t_8c616293741d84 2039-2043,2102
+desktop/Cargo.toml
+  s_90bbe477b3f723::t_8c616293741d84 125
+desktop/src/session.rs
+  s_90bbe477b3f723::t_8c616293741d84 63-65,98-99,122,126-130,303-306,516
+desktop/assets/phosphor/arrows-out-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/assets/phosphor/scissors-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/vendor/gpui_platform_macos/src/display.rs
+  ai_agent 27-29,39,45
+desktop/src/viewport/annotations/placement.rs
+  s_90bbe477b3f723::t_8c616293741d84 8,140,145
+native/evb-ocr-inference/src/forward.rs
+  s_90bbe477b3f723::t_8c616293741d84 137-140,143-154,163-168,176,179-183,185,192-203,206-211,217-222,302-303,308,322,325,331-332,343-345,363-364,366,368,375,386
+desktop/assets/phosphor/arrow-down-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/assets/phosphor/arrow-up-right-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/ui/contrast.rs
+  s_90bbe477b3f723::t_8c616293741d84 5,33-47,110,146-154,156-161,184,211-226,333-335,343,408-413,417-425
+desktop/src/viewport/controls/settings_assistant.rs
+  s_90bbe477b3f723::t_8c616293741d84 13,348,433,672,674,676,717,723,1001,1151,1653,2366,2644-2645
+desktop/src/assistant/panel/mod.rs
+  s_90bbe477b3f723::t_8c616293741d84 24,265,296
+packages/i18n-app/messages/it.ts
+  s_90bbe477b3f723::t_8c616293741d84 2042-2046,2104
+desktop/src/viewport/annotations/page_tests.rs
+  s_90bbe477b3f723::t_8c616293741d84 1-321
+packages/i18n-app/messages/nl.ts
+  s_90bbe477b3f723::t_8c616293741d84 2043-2047,2106
+desktop/src/history/pages.rs
+  s_90bbe477b3f723::t_8c616293741d84 160-169
+desktop/src/viewport/agent/jobs.rs
+  s_90bbe477b3f723::t_8c616293741d84 277-287,296,850-919
+desktop/src/pilot_edit/recovery.rs
+  s_90bbe477b3f723::t_8c616293741d84 466,736-772,774,1471,1475-1486,1510,1545
+desktop/src/viewport/editor/save_tests.rs
+  s_90bbe477b3f723::t_8c616293741d84 2199-2256,2471,3562-3563,3607,3609-3613,3616-3618,3620-3621,3630,3638,3645-3648,3656,3747-3893
+desktop/assets/phosphor/corners-in-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/assets/phosphor/text-align-center-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/assistant/chat/tests.rs
+  s_90bbe477b3f723::t_8c616293741d84 117-135,423,1439,1441-1442,1861-1882
+desktop/src/ui/markdown.rs
+  s_90bbe477b3f723::t_8c616293741d84 9,20,23,26,41-188,739,1118,1365,1390-1396,1430-1431,1441-1479,1571,1580-1591,1668,1736,1806,1844-2170,2198
+desktop/assets/phosphor/lock-open-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/store/directory.rs
+  s_90bbe477b3f723::t_8c616293741d84 902-910,913,921,923,934,1060-1062,1074,1139-1141,1691
+desktop/src/viewport/scan/preview.rs
+  s_90bbe477b3f723::t_8c616293741d84 16,406-422,428,430-431,436,1007-1009,1049-1057,1059-1060,1073-1088,1090,1097,1099,1105,1120,1144,1146-1147,1450,1661,1791,1858,1924,2029,2752,2898
+native/pdf-page-ops/src/ocr_job.rs
+  s_90bbe477b3f723::t_8c616293741d84 542,544,546,592-709,1009-1049
+desktop/assets/phosphor/rows-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/ui/README.md
+  s_90bbe477b3f723::t_8c616293741d84 12,23,33-37
+desktop/src/viewport/controls/protected.rs
+  s_90bbe477b3f723::t_8c616293741d84 89-90,103,108,123-128,711,726,758-762,764-769,773,861
+packages/i18n-app/messages/en.ts
+  s_90bbe477b3f723::t_8c616293741d84 2015-2019,2077
+desktop/vendor/gpui_platform_macos/src/platform.rs
+  ai_agent 754
+native/scan-cleanup/src/engine/render/region_rendering.rs
+  s_90bbe477b3f723::t_8c616293741d84 88,99-106,138-143,152,270,992-996,1088-1091
+native/ocr-policy/src/fusion/placement.rs
+  s_90bbe477b3f723::t_8c616293741d84 171-364,366,371,373,377-379,382-383,385-392,394-397,529,541-544,590-738
+desktop/src/assistant/panel/guide.rs
+  s_90bbe477b3f723::t_8c616293741d84 3,60,378
+desktop/src/updates/tests/linux.rs
+  s_90bbe477b3f723::t_8c616293741d84 229-232,333-347,356-379
+desktop/assets/phosphor/book-open-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/viewport/scan/controls.rs
+  s_90bbe477b3f723::t_8c616293741d84 28-33,1201,1336,1397,1455,1467-1468,3632,3703,3859,4399,4508-4509,4576-4583,4650,4682,4736,5552
+app/assets/css/main.css
+  s_90bbe477b3f723::t_8c616293741d84 270-271,275,278-280,292-293,297,300-302,425,612-632,770-771,785,791,805-821
+desktop/assets/phosphor/pencil-simple-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/worker.rs
+  s_90bbe477b3f723::t_8c616293741d84 1-129
+desktop/src/history/annotations.rs
+  s_90bbe477b3f723::t_8c616293741d84 324-333,337-341,346,368-370,559,563-592,627-635,644,652-653,660-661,670,672-673,710,729,734,777,801,821,855,927,1078-1079,1166,1177-1180,1185-1187,1189,1195,1239-1240,1243,1264,1308,1336,1395-1396,1597
+desktop/src/store/replace.rs
+  s_90bbe477b3f723::t_8c616293741d84 744,768-769
+desktop/assets/phosphor/arrows-out-line-vertical-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/workspace/document.rs
+  s_90bbe477b3f723::t_8c616293741d84 76-80,207,248-253,255,287-292,329-332,683,687-693,696,1046,1049,1125-1138,1140-1153,1164-1167,1292,1328,1523
+desktop/assets/phosphor/hand-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/store/lease.rs
+  s_90bbe477b3f723::t_8c616293741d84 15,19,29-32,98-117,139-140,153,161-165,240-241,248,282-283
+desktop/src/output/pdf_copy.rs
+  s_90bbe477b3f723::t_8c616293741d84 15,34-47
+desktop/src/viewport/bookmarks.rs
+  s_90bbe477b3f723::t_8c616293741d84 21,3496,3827-3828,3896,3956-3957,3959,3961,4150,4154,6805,6824,6827
+desktop/src/viewport/controls/equalize.rs
+  s_90bbe477b3f723::t_8c616293741d84 1047-1048,1054
+desktop/assets/phosphor/chat-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/assets/phosphor/square-split-horizontal-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+packages/i18n-app/messages/fr.ts
+  s_90bbe477b3f723::t_8c616293741d84 2049-2053,2112
+desktop/assets/phosphor/text-underline-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+native/scan-job/src/source.rs
+  s_90bbe477b3f723::t_8c616293741d84 660,1002-1008,1015-1016,1030,1062,1069-1070,1072,1098,1105-1107,1109,1111-1112,1117,1138-1142,1180-1182,1189-1195,1301-1307,1309,1313-1323
+desktop/src/pilot_edit/pages.rs
+  s_90bbe477b3f723::t_8c616293741d84 140,154-155,286,301,630-636,678-680,793-803,811,818-821,824-827
+desktop/src/store/witness.rs
+  s_90bbe477b3f723::t_8c616293741d84 113,304,587-599
+desktop/src/shell/commands.rs
+  s_90bbe477b3f723::t_8c616293741d84 2424-2444
+desktop/assets/phosphor/clipboard-text-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/workspace/session/tests.rs
+  s_90bbe477b3f723::t_8c616293741d84 46-47,540,543-546,4921,4924-4927,13379-13465
+desktop/src/ui/number_field.rs
+  s_90bbe477b3f723::t_8c616293741d84 24,855
+native/evb-ocr-inference/tests/result_iter_perf_equiv.rs
+  s_90bbe477b3f723::t_8c616293741d84 1-184
+native/scan-job/src/convert.rs
+  s_90bbe477b3f723::t_8c616293741d84 643-664,757-763,780-785,794,823-825,835-837,842
+desktop/assets/phosphor/scan-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/assistant/http.rs
+  s_90bbe477b3f723::t_8c616293741d84 405-406,408-416,574-575
+desktop/assets/phosphor/scroll-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/assets/phosphor/text-columns-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/viewport/controls.rs
+  s_90bbe477b3f723::t_8c616293741d84 656-657,1105-1110,1151,1643-1645,2688-2689,2734,2984-2986,3493-3494
+desktop/src/workspace/document_ocr.rs
+  s_90bbe477b3f723::t_8c616293741d84 133-134,189,196-197,205,216-217
+desktop/src/ui/segmented.rs
+  s_90bbe477b3f723::t_8c616293741d84 14,244,246-247,249,277,321-323,381,409-411,472-507
+desktop/src/pilot_edit/step.rs
+  s_90bbe477b3f723::t_8c616293741d84 9,35,124,174-197,213,249-263,269,280
+desktop/src/store/tests.rs
+  s_90bbe477b3f723::t_8c616293741d84 347,364-365,2509-2510,3775,3876,3973-4036,4204-4257
+desktop/src/viewport/controls/settings_page.rs
+  s_90bbe477b3f723::t_8c616293741d84 14,617,895-897,900-904
+desktop/src/pilot_edit/recovery/tests.rs
+  s_90bbe477b3f723::t_8c616293741d84 39-206
+desktop/src/viewport/pages.rs
+  s_90bbe477b3f723::t_8c616293741d84 9,13,35,353,357-359,433,436,448,781,852-854,969,972-984,991-992,996,1194-1198
+desktop/assets/phosphor/text-strikethrough-bold.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/assistant/runtime.rs
+  s_90bbe477b3f723::t_8c616293741d84 1670,1679-1686,1697
+desktop/assets/phosphor/pencil-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/assets/phosphor/highlighter-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+native/scan-job/src/detect.rs
+  s_90bbe477b3f723::t_8c616293741d84 205,214,217
+desktop/src/ui/chrome.rs
+  s_90bbe477b3f723::t_8c616293741d84 11,261,336
+desktop/src/application.rs
+  s_90bbe477b3f723::t_8c616293741d84 303-327,329,415-430,780,819,823-824,826-829,1146-1149
+desktop/src/shell/theme.rs
+  s_90bbe477b3f723::t_8c616293741d84 3,7-8,19-23,60-67,80,144-147,154,186,208-219,268,275,277,280,308
+desktop/src/ui/choice.rs
+  s_90bbe477b3f723::t_8c616293741d84 10,91,100,104,129,134,138-150,509,513,586-589,832,888,900-901,1121-1123,1142-1150,1152-1155,1157,1159-1171
+desktop/src/output.rs
+  s_90bbe477b3f723::t_8c616293741d84 23,244-253,397-398
+desktop/src/viewport/controls/output.rs
+  s_90bbe477b3f723::t_8c616293741d84 5,1358
+desktop/src/assistant/panel/composer.rs
+  s_90bbe477b3f723::t_8c616293741d84 8,123,131,157,165-167,370,459-462,514-515,517-519,623,851,879,931
+desktop/src/viewport/controls/extract.rs
+  s_90bbe477b3f723::t_8c616293741d84 457-459,482-488
+desktop/assets/phosphor/eye-slash-fill.svg
+  s_90bbe477b3f723::t_8c616293741d84 1
+desktop/src/viewport/figures.rs
+  s_90bbe477b3f723::t_8c616293741d84 111-112,228,305-306,325,337,369-377,382,386-411,422,430,440-453,484,501-504,1264-1271,1283-1287,1299-1353,1390,1402,1409,1415-1419,1466-1471
+packages/i18n-app/messages/ptBr.ts
+  s_90bbe477b3f723::t_8c616293741d84 2035-2039,2097
+desktop/src/selection/layer.rs
+  s_90bbe477b3f723::t_8c616293741d84 50-69,821-825,1350-1374
+desktop/src/pilot_edit/page_process_tests.rs
+  s_90bbe477b3f723::t_8c616293741d84 68,250,258,292,300,438,446,1035,5409,5414,5421-5423,5426-5435,5437-5495,5988-5992,6020-6022
+native/scan-cleanup/src/engine/render.rs
+  s_90bbe477b3f723::t_8c616293741d84 671,688-704
+desktop/src/workspace/session/tests/recovery.rs
+  s_90bbe477b3f723::t_8c616293741d84 966-1365
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "88961a4d190b8deb0c2917a7c77747d9efd51bd0",
+  "prompts": {},
+  "sessions": {
+    "s_90bbe477b3f723": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bc573630-bd02-4374-ab23-f2c1275d5af4",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
