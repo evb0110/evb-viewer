@@ -273,7 +273,11 @@ function Reset-Old {
     Assert (Test-Path -LiteralPath (Join-Path $app 'evb-engine.exe')) 'the new version is not in place before the next step'
     Invoke-Setup (Join-Path $app 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$app"
     Assert-UserFiles $app 'The removal before the next step'
-    Remove-Item -LiteralPath $app -Recurse -Force
+    # Windows can hold a program for a moment after it has ended.
+    for ($try = 1; Test-Path -LiteralPath $app; $try++) {
+        Remove-Item -LiteralPath $app -Recurse -Force -ErrorAction ($try -lt 10 ? 'SilentlyContinue' : 'Stop')
+        if (Test-Path -LiteralPath $app) { Start-Sleep -Seconds 1 }
+    }
     Invoke-Setup $old "/S /currentuser /D=$app"
     Add-UserFiles $app
 }
