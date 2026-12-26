@@ -22,7 +22,9 @@ use crate::{
         status::{Message as _, Voice},
         theme::Theme,
     },
-    ui::{self, ControlStates as _, SegmentOption, SegmentedControl, tokens, tooltip::TooltipExt as _},
+    ui::{
+        self, ControlStates as _, SegmentOption, SegmentedControl, tokens, tooltip::TooltipExt as _,
+    },
     workspace::{document::SharedDocument, navigation::History, session},
 };
 use futures::StreamExt;
@@ -1644,6 +1646,16 @@ impl Viewer {
         all
     }
 
+    /// Leave the shared list without submitting the field. The caller chooses the new query.
+    pub(super) fn leave_all_search(&mut self, cx: &mut Context<Self>) {
+        if let Some(sidebar) = &mut self.tab.sidebar {
+            sidebar.search_scope = SearchScope::Current;
+            sidebar.all_search_obs = None;
+            sidebar.all_reveal = false;
+            AllSearch::reconcile_consumers(cx);
+        }
+    }
+
     /// Switches between "This document" and "All open" search scopes.
     pub(in crate::viewport) fn set_search_scope(
         &mut self,
@@ -1661,10 +1673,10 @@ impl Viewer {
         if let Some(query) = &sidebar.query {
             sidebar.text = query.read(cx).text().to_owned();
         }
-        sidebar.search_scope = scope;
         let text = sidebar.text.clone();
         match scope {
             SearchScope::All => {
+                sidebar.search_scope = scope;
                 let current_flags = sidebar
                     .found
                     .as_ref()
@@ -1712,9 +1724,7 @@ impl Viewer {
                 }
             }
             SearchScope::Current => {
-                sidebar.all_search_obs = None;
-                sidebar.all_reveal = false;
-                AllSearch::reconcile_consumers(cx);
+                self.leave_all_search(cx);
                 let resolved = resolve(&text);
                 let needs_run = self.found().map_or(!resolved.is_empty(), |found| {
                     found.query.text != resolved || found.error.is_some()

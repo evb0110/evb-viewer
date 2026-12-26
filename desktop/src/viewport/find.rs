@@ -1044,6 +1044,120 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn selected_words_leave_all_open_only_in_the_invoking_pane(cx: &mut gpui::TestAppContext) {
+        use super::super::search_all::{AllSearch, SearchScope};
+        use gpui::{point, px};
+        let (linked, cx) = super::super::tab::tests::linked(cx, "selected-after-all");
+        let (a, b, dir, requests) = cx.update(|window, cx| {
+            let pair = linked.read(cx);
+            let (a, b, dir, shared) = (
+                pair.a.clone(),
+                pair.b.clone(),
+                pair.dir.clone(),
+                pair.shared.clone(),
+            );
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests("rev-1"));
+            a.update(cx, |v, cx| {
+                v.focus_search(window, cx);
+                v.set_search_scope(SearchScope::All, window, cx);
+                for option in 0..3 {
+                    v.toggle_option(option, cx);
+                }
+                v.run_search("old", cx);
+            });
+            b.update(cx, |v, cx| {
+                v.sync_all_search_panel("old", false, window, cx)
+            });
+            (a, b, dir, requests)
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            AllSearch::try_entity(cx).unwrap().update(cx, |all, cx| {
+                let generation = all.generation;
+                all.on_event(
+                    generation,
+                    all.entries[0].key,
+                    super::Event::Results {
+                        generation,
+                        provisional: false,
+                        elapsed: Default::default(),
+                        window: super::search::Window {
+                            results: vec![hit(1, 0, 0, "old")],
+                            truncated: false,
+                            page_count: 4,
+                            coverage: None,
+                        },
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        while requests().is_some() {}
+        for from_page in [true, false] {
+            cx.update(|window, cx| {
+                a.update(cx, |v, cx| {
+                    if !from_page {
+                        v.sync_all_search_panel("old", false, window, cx);
+                    }
+                    window.focus(&v.focus, cx);
+                    let mut layer = lines(&["Row", "Row", "Row"]);
+                    layer.begin(point(px(22.), px(97.)), 2);
+                    v.document.as_mut().unwrap().text = layer;
+                    if from_page {
+                        v.find(window, cx);
+                    } else {
+                        v.search_phrase(v.selected_phrase().unwrap(), window, cx);
+                    }
+                    assert_eq!(v.search_scope(), SearchScope::Current);
+                    let query = &v.found().unwrap().query;
+                    assert!(query.match_case && query.whole_word && !query.use_regex);
+                    assert_eq!(
+                        v.tab
+                            .sidebar
+                            .as_ref()
+                            .unwrap()
+                            .query
+                            .as_ref()
+                            .unwrap()
+                            .read(cx)
+                            .text(),
+                        "Row"
+                    );
+                })
+            });
+            cx.run_until_parked();
+            assert!(requests().is_some());
+            assert!(
+                requests().is_none(),
+                "only the selected phrase is submitted"
+            );
+            three_matches(&a, cx, false);
+            assert_eq!(state(&a, cx), ("Row".into(), Some(1), 3));
+            cx.read(|cx| {
+                let other = b.read(cx);
+                assert!(other.in_all_search());
+                assert_eq!(
+                    other
+                        .tab
+                        .sidebar
+                        .as_ref()
+                        .unwrap()
+                        .query
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .text(),
+                    "old"
+                );
+                let all = AllSearch::try_entity(cx).unwrap();
+                assert_eq!(all.read(cx).entries[0].results[0].excerpt.matched, "old");
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn edit_find_keeps_the_unsubmitted_query_and_options(cx: &mut gpui::TestAppContext) {
         use gpui::Focusable;
         let (dir, view, cx) = super::super::tab::tests::editable_tab("find-menu-query", cx);
@@ -2225,6 +2339,16 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         self.focus_search(window, cx);
+        // A selected position belongs to this document. Keep the visible options,
+        // but do not submit the old All open field on the way to the literal query.
+        let options = if self.in_all_search() {
+            let all = super::search_all::AllSearch::try_entity(cx);
+            self.leave_all_search(cx);
+            all.map(|all| all.read(cx).query.clone())
+        } else {
+            self.found().map(|found| found.query.clone())
+        }
+        .unwrap_or_default();
         let Some(sidebar) = &mut self.tab.sidebar else {
             return;
         };
@@ -2236,10 +2360,6 @@ impl Viewer {
                 field.select_everything(window, cx);
             });
         }
-        let options = self
-            .found()
-            .map(|found| found.query.clone())
-            .unwrap_or_default();
         self.search_from(
             Query {
                 text: phrase.text,
