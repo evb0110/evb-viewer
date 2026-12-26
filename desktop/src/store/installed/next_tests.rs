@@ -1210,14 +1210,14 @@ fn a_cut_export_of_next_waits_for_its_drive_in_the_folder_that_is_set_aside() {
 /// Next has ended for its user, and a Save of it still waits in its drive.
 #[cfg(unix)]
 #[test]
-fn a_file_that_next_can_still_change_stays_claimed_after_its_work_moved() {
-    use crate::store::{claims, lease};
+fn a_file_that_next_can_still_change_stays_locked_after_its_work_moved() {
+    use crate::store::{lease, name_locks};
     let pair = Pair::filled();
     let file = pair.base.join("own.pdf");
-    let left = claims::testing::left(&pair.state, &file);
+    let left = name_locks::testing::left(&pair.state, &file);
     for _ in 0..2 {
         // Each time as another start.
-        claims::begin(&pair.state);
+        name_locks::begin(&pair.state);
         let _ = pair.run().unwrap();
         assert!(!pair.next.exists());
         assert!(lease::is_left_locked(&file));
@@ -1225,29 +1225,24 @@ fn a_file_that_next_can_still_change_stays_claimed_after_its_work_moved() {
         lease::lock_destination(&pair.base.join("else.pdf")).unwrap();
     }
     drop(left);
-    assert!(
-        fsio::list(&pair.state.join(claims::FOLDER))
-            .unwrap()
-            .is_empty()
-    );
     lease::lock_destination(&file).unwrap();
 }
 
 /// A Save or another export of Next can still replace the file, so the takeover puts nothing back there yet.
 #[test]
 fn a_cut_export_of_next_waits_while_next_can_still_change_its_file() {
-    use crate::store::claims;
+    use crate::store::name_locks;
     let pair = Pair::filled();
     let cut = Cut::new(
         pair.base.join("out"),
         &pair.next.join("document-store"),
         "export-installed",
     );
-    let left = claims::testing::left(&pair.state, &pair.base.join("out/old.tif"));
+    let left = name_locks::testing::left(&pair.state, &pair.base.join("out/old.tif"));
     let before = cut.files();
     // In its own folder and then in the one that is set aside.
     for _ in 0..2 {
-        claims::begin(&pair.state);
+        name_locks::begin(&pair.state);
         let mut exports = Recovered::default();
         pair.run_exports(plenty, &mut exports).unwrap();
         acknowledge(&pair.profile);
@@ -1257,7 +1252,7 @@ fn a_cut_export_of_next_waits_while_next_can_still_change_its_file() {
         assert_eq!(cut.files(), before);
     }
     drop(left);
-    claims::begin(&pair.state);
+    name_locks::begin(&pair.state);
     let mut exports = Recovered::default();
     pair.run_exports(plenty, &mut exports).unwrap();
     assert!(exports.problems.is_empty(), "{:?}", exports.problems);

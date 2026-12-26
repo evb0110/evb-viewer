@@ -2695,8 +2695,6 @@ export default {
                 'Dieses PDF ist schreibgeschützt oder gesperrt, daher konnte EVB Viewer es nicht speichern. Heben Sie den Schreibschutz oder die Sperre der Datei auf und speichern Sie erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen als neue Datei zu speichern.',
             takesLong:
                 'Das Speichern von {fileName} dauert lange. Das Laufwerk antwortet vielleicht nicht. Bis dahin kann dieser Tab nicht speichern, auch nicht unter einem anderen Namen. Beenden Sie die App und starten Sie sie neu, um weiterzuarbeiten: Ihre Änderungen sind auf diesem Computer gesichert und kommen zurück.',
-            takesLongAndHoldsApp:
-                'Das Speichern von {fileName} dauert lange. Das Laufwerk antwortet vielleicht nicht. Bis dahin kann dieser Tab nicht speichern, auch nicht unter einem anderen Namen, und nach dem Beenden kann die App nicht wieder starten. Speichern Sie zuerst Ihre anderen Dokumente. Wenn das Laufwerk nicht zurückkommt, starten Sie den Computer neu: Ihre Änderungen sind dort gesichert und kommen zurück.',
             driveSilent:
                 'Das Laufwerk dieser Datei antwortet nicht, daher wurde nichts geschrieben. Ihre Änderungen sind noch geöffnet. Versuchen Sie es erneut, wenn es antwortet, oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
             fileBusy:
@@ -2706,7 +2704,7 @@ export default {
             appDiskFull:
                 'Der Datenträger mit den eigenen Daten der App ist voll. Die App kann Ihre Änderungen daher weder speichern noch schützen. Lassen Sie das Dokument geöffnet, geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und versuchen Sie es erneut: {path}',
             otherUnknown:
-                'Nicht gespeichert: Ein anderer, noch nicht beendeter Speichervorgang lässt sich nicht zuordnen und könnte diese Datei noch ändern. Ihre Änderungen sind weiterhin geöffnet. Versuchen Sie es erneut, starten Sie die App neu oder speichern Sie eine Kopie unter neuem Namen in einem Ordner Ihrer Wahl. Danach kann das Dokument trotzdem noch als nicht gespeichert gelten. Bleibt es dabei, prüfen Sie Ihre Zugriffsrechte auf diesen Ordner: {path}',
+                'Nicht gespeichert: Die App kann nicht prüfen, ob ein anderer Speichervorgang diese Datei noch ändern kann. Ihre Änderungen sind weiterhin geöffnet. Versuchen Sie es erneut oder speichern Sie eine Kopie unter neuem Namen in einem Ordner Ihrer Wahl. Danach kann das Dokument trotzdem noch als nicht gespeichert gelten. Bleibt es dabei, prüfen Sie Ihre Zugriffsrechte auf diesen Ordner: {path}',
             temporaryDiskFull:
                 'Der Datenträger mit den temporären Dateien der App ist voll, daher konnte das Speichern nicht abgeschlossen werden. Ihre Datei ist unverändert und Ihre Änderungen sind weiterhin geöffnet. Geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und speichern Sie erneut: {path}',
             writeFailed:

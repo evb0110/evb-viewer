@@ -117,7 +117,7 @@ fn unsettled() -> MutexGuard<'static, BTreeMap<PathBuf, BTreeSet<String>>> {
 /// A name to compare without asking the drive, unlike `lease::lookup_key`.
 fn spelling(path: &Path) -> String {
     // The volume may fold case and accents even on Linux. This comparison never asks it.
-    crate::store::any_case(&path.to_string_lossy())
+    crate::store::folded(&path.to_string_lossy())
 }
 
 #[derive(Debug)]
@@ -301,7 +301,7 @@ impl Destination {
         for target in &targets {
             assert_settled(&target.path)?;
         }
-        let _locks = lock_in_order(targets.iter().map(|target| target.path.as_path()))?;
+        let _locks = lease::lock_destinations(targets.iter().map(|target| target.path.as_path()))?;
         // A failed export can have registered a plan while we were waiting for its locks.
         for target in &targets {
             assert_settled(&target.path)?;
@@ -334,17 +334,6 @@ impl Destination {
         }
         result
     }
-}
-
-// Lock in lookup-key order across windows, including case-insensitive volumes.
-fn lock_in_order<'a>(
-    targets: impl IntoIterator<Item = &'a Path>,
-) -> io::Result<lease::DestinationLock> {
-    let targets = targets
-        .into_iter()
-        .map(|target| (lease::lookup_key(target), target))
-        .collect::<BTreeMap<_, _>>();
-    lease::lock_destinations(targets.into_values())
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -777,7 +766,10 @@ fn restore(
         }
         let copy = publication::keep_beside(path, target, |copy, linked| {
             reach::still_wanted()?;
-            let _lock = lease::lock_destination(copy)?;
+            if awaits_settling(copy) {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            let _lock = lease::beside(copy)?;
             if let Some(folder) = journal {
                 // Name the copy durably before moving the last proof of the original volume.
                 let fact = witness::path_fact(path)?.ok_or_else(replace::changed)?;
@@ -1491,7 +1483,7 @@ fn settle_record(
     // An earlier Save or export can still have a call under way to one of them, also of a process that has ended
     // for its user. It would hit what this puts back.
     let targets = files.iter().map(|file| file.target.as_path());
-    let _locks = lock_in_order(targets).map_err(|error| Problem {
+    let _locks = lease::lock_destinations(targets).map_err(|error| Problem {
         is_told,
         ..error.into()
     })?;

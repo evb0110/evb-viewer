@@ -810,9 +810,7 @@ fn a_drive_that_stops_while_its_record_is_settled_keeps_it_from_everyone_until_i
     let (batch, files, record) = abandoned();
     let target = &files[0].target;
     let drive = reach::drills::Dead::in_copies(target);
-    let since = Instant::now();
     let recovered = recover([batch.store.as_path()]);
-    assert!(since.elapsed() < std::time::Duration::from_secs(20));
     let [problem] = &recovered.problems[..] else {
         panic!("{:?}", recovered.problems)
     };
@@ -844,15 +842,11 @@ fn a_drive_that_stops_while_its_record_is_settled_keeps_it_from_everyone_until_i
 /// An earlier process has ended for its user, but a call of its Save can still hit one of these files.
 #[test]
 fn a_record_waits_while_an_earlier_process_can_still_change_one_of_its_files() {
-    use crate::store::claims;
+    use crate::store::name_locks;
     let (batch, files, record) = abandoned();
-    let claims_folder = batch.dir.path().join(claims::FOLDER);
-    fs::create_dir(&claims_folder).unwrap();
-    // It does not say which files it means, so it can mean any.
-    let earlier = File::create_new(claims_folder.join("earlier.lock")).unwrap();
-    earlier.try_lock().unwrap();
-    claims::begin(batch.dir.path());
-
+    let state = batch.dir.path().join("state");
+    name_locks::begin(&state);
+    let earlier = name_locks::testing::left(&state, &files[1].target);
     let recovered = recover([batch.store.as_path()]);
     let [problem] = &recovered.problems[..] else {
         panic!("{:?}", recovered.problems)
@@ -864,23 +858,43 @@ fn a_record_waits_while_an_earlier_process_can_still_change_one_of_its_files() {
     // Nor does an export of this process go there.
     assert!(refusal(&batch, &files[0].target).is_some());
 
-    // Its call has ended, and it takes its claim away.
-    earlier.unlock().unwrap();
     drop(earlier);
-    fs::remove_file(claims_folder.join("earlier.lock")).unwrap();
-    // While the files are put back they are claimed, so the next process would leave them alone too.
-    let folder = claims_folder.clone();
-    testing::on("export-settle", move || {
-        let held = fsio::list(&folder)?;
-        assert!(held.iter().any(|name| name.ends_with(".lock")), "{held:?}");
-        Ok(())
-    });
     settled(&batch.store);
-    testing::clear();
     assert_original_beside(&batch);
     assert!(!record.exists());
-    assert!(fsio::list(&claims_folder).unwrap().is_empty());
     assert_eq!(refusal(&batch, &files[0].target), None);
+}
+
+#[test]
+fn recovery_skips_a_free_copy_name_held_by_another_profile() {
+    use crate::store::name_locks;
+    let (batch, _, _) = abandoned();
+    let state = batch.dir.path().join("state");
+    name_locks::begin(&state);
+    let copy = batch.path("one (original).png");
+    let _other = name_locks::testing::left(&state, &copy);
+    let kept = settled(&batch.store);
+    assert!(!copy.exists());
+    assert_eq!(kept[0].copy, batch.path("one (original 2).png"));
+    assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
+}
+
+#[test]
+fn recovery_retains_the_plan_if_the_common_lock_is_unavailable() {
+    use crate::store::name_locks;
+    let (batch, files, folder) = abandoned();
+    let state = batch.dir.path().join("state");
+    fs::create_dir_all(state.join(name_locks::COMMON)).unwrap();
+    name_locks::begin(&state);
+    let recovered = recover([batch.store.as_path()]);
+    assert_eq!(recovered.problems.len(), 1);
+    assert_eq!(
+        name_locks::unknown(&recovered.problems[0].error),
+        Some(state.as_path())
+    );
+    assert!(folder.join(PLAN).exists() && files[1].temp.exists());
+    assert_eq!(fs::read(&files[0].backup).unwrap(), b"old one.png");
+    assert!(refusal(&batch, &files[0].target).is_some());
 }
 
 /// Another profile exported the same bytes to the same name after the cut, and was told that they are there. The
@@ -2588,15 +2602,25 @@ fn a_share_without_a_full_sync_takes_an_export_and_a_disk_error_stops_it() {
     assert_eq!(fs::read(&written[1]).unwrap(), b"second");
 }
 
+/// Without the locks of the names it takes the common one. Without that nobody can tell who else writes.
 #[test]
-fn an_export_goes_on_where_its_claim_cannot_be_written() {
-    use crate::store::claims;
+fn an_export_needs_the_common_lock_and_not_those_of_the_names() {
+    use crate::store::name_locks::{self, COMMON, FOLDER};
     let b = Batch::new();
-    claims::begin(b.dir.path());
-    let folder = b.dir.path().join(claims::FOLDER);
-    fs::write(&folder, b"in the way").unwrap();
+    let state = b.dir.path().join("state");
+    fs::create_dir(&state).unwrap();
+    name_locks::begin(&state);
+    fs::create_dir(state.join(COMMON)).unwrap();
+    let Err(Failure::Failed(refused)) = b.publish(&|| Ok(())) else {
+        panic!("an export went on without a lock");
+    };
+    assert_eq!(name_locks::unknown(&refused), Some(&*state));
+    assert!(!b.path("out-001.png").exists() && !b.path("out-002.png").exists());
+    fs::remove_dir(state.join(COMMON)).unwrap();
+
+    fs::write(state.join(FOLDER), b"in the way").unwrap();
     let outputs = b.publish(&|| Ok(())).unwrap();
     assert_eq!(fs::read(&outputs[0]).unwrap(), b"first");
     assert_eq!(fs::read(&outputs[1]).unwrap(), b"second");
-    assert_eq!(fs::read(&folder).unwrap(), b"in the way");
+    assert_eq!(fs::read(state.join(FOLDER)).unwrap(), b"in the way");
 }

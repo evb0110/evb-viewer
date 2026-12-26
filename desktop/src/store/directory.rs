@@ -1571,9 +1571,18 @@ impl DocumentDirectory {
         } = options;
         // S0: refusals that need no effect come first, so a refused Save leaves the edits where they were.
         let mut creates = false;
+        let asked = save_as.and_then(Path::file_name);
         let resolved_target = match save_as {
             Some(target) => {
                 Self::check_save_as_target(&self.manifest.ext, target)?;
+                let made_up;
+                let target = match save_as_expected {
+                    publication::Expected::Fresh(_) => {
+                        made_up = lease::new_name(target)?;
+                        &made_up
+                    }
+                    _ => target,
+                };
                 self.check_reserved_target(target)?;
                 creates = self.names_unproved_original(target);
                 Some(fsio::resolve_destination(target)?)
@@ -1682,9 +1691,14 @@ impl DocumentDirectory {
                 pending_publish: None,
             });
         }
-        let destination = PathBuf::from(destination);
+        let mut destination = PathBuf::from(destination);
         let expected = if creates {
             publication::Expected::New
+        } else if let (publication::Expected::Fresh(_), Some(name)) = (&save_as_expected, asked) {
+            creates = true;
+            let lock;
+            (destination, lock) = lease::fresh(&destination.with_file_name(name))?;
+            publication::Expected::Fresh(lock)
         } else if save_as.is_some() {
             save_as_expected
         } else {
@@ -1697,6 +1711,7 @@ impl DocumentDirectory {
             .then(|| self.original())
             .flatten();
         self.keep_destination_revision()?;
+        let created = destination.clone();
         let result =
             self.publish_revision(current, destination, expected, original, save_as.is_some());
         if save_as.is_some() && matches!(result, Ok(SaveResult::Saved { .. })) {
@@ -1712,8 +1727,8 @@ impl DocumentDirectory {
                 })
             )
         {
-            return Err(match save_as.map(fsio::entry) {
-                Some(Err(error)) if fsio::is_missing(&error) => StoreError::ReservedTarget(
+            return Err(match fsio::entry(&created) {
+                Err(error) if fsio::is_missing(&error) => StoreError::ReservedTarget(
                     "the volume cannot create a file without replacing one".into(),
                 ),
                 _ => StoreError::NameTaken,

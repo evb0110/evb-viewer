@@ -2664,8 +2664,6 @@ export default {
                 'Questo PDF è di sola lettura o bloccato, quindi EVB Viewer non è riuscito a salvarlo. Togli al file l’attributo di sola lettura o il blocco e salva di nuovo, oppure scegli «Salva con nome» per salvare le modifiche in un nuovo file.',
             takesLong:
                 'Il salvataggio di {fileName} sta richiedendo molto tempo. Forse la sua unità non risponde. Fino ad allora questa scheda non può salvare, nemmeno con un altro nome. Per continuare, chiudi l’app e riavviala: le tue modifiche sono conservate su questo computer e torneranno.',
-            takesLongAndHoldsApp:
-                'Il salvataggio di {fileName} sta richiedendo molto tempo. Forse la sua unità non risponde. Fino ad allora questa scheda non può salvare, nemmeno con un altro nome, e se chiudi l’app non potrà riavviarsi. Salva prima gli altri documenti. Se l’unità non torna, riavvia il computer: le tue modifiche sono conservate lì e torneranno.',
             driveSilent:
                 'L’unità di questo file non risponde, quindi non è stato scritto nulla. Le modifiche sono ancora aperte. Riprova quando risponde o usa «Salva con nome» su un altro disco.',
             fileBusy:
@@ -2674,7 +2672,7 @@ export default {
             appDiskFull:
                 'Il disco con i dati dell’app è pieno, quindi l’app non può salvare né proteggere le modifiche. Lascia aperto il documento, libera spazio sul disco che contiene questa cartella e riprova: {path}',
             otherUnknown:
-                'Non salvato: un altro salvataggio non terminato non può essere identificato e potrebbe ancora modificare questo file. Le modifiche sono ancora aperte. Riprova, riavvia l’app o salva una copia con un nuovo nome in una cartella a tua scelta. In seguito il documento può risultare ancora non salvato. Se il problema resta, controlla i tuoi diritti di accesso a questa cartella: {path}',
+                'Non salvato: l’app non può verificare se un altro salvataggio può ancora modificare questo file. Le modifiche sono ancora aperte. Riprova o salva una copia con un nuovo nome in una cartella a tua scelta. In seguito il documento può risultare ancora non salvato. Se il problema resta, controlla i tuoi diritti di accesso a questa cartella: {path}',
             temporaryDiskFull:
                 'Il disco con i file temporanei dell’app è pieno, quindi non è stato possibile completare il salvataggio. Il file è invariato e le modifiche sono ancora aperte. Libera spazio sul disco che contiene questa cartella e salva di nuovo: {path}',
             writeFailed: 'Impossibile scrivere il file. Controlla i permessi di scrittura e lo spazio libero, oppure salvalo altrove.',

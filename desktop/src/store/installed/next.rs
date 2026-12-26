@@ -15,7 +15,7 @@ use crate::{
     store::{
         drill, fsio, kept_notices, lease,
         manifest::{self, DOCUMENTS_DIR},
-        reach, replace, signed, witness,
+        place, reach, replace, signed, witness,
     },
     whiteboard::WHITEBOARD_DIRECTORY_NAME,
     workspace::{checkpoint::WORKSPACES_DIR, recent},
@@ -50,8 +50,6 @@ const PART: &str = ".evb-next-import.tmp";
 const EXPORTS: &str = "export-recovery";
 /// What a copy must leave free on the disk.
 const RESERVE: u64 = 64 << 20;
-const JOURNAL: &str = ".evb-atomic-replace.json";
-const DISPLACED: &str = ".evb-replaced";
 const PREVIEWS: &str = "preview-cache";
 /// What Next keeps for itself: locks, marks of one run and caches. Whatever is at the top of its
 /// profile and neither here nor carried over may be the user's, so it is left and named.
@@ -354,7 +352,7 @@ fn is_board_here(path: &Path) -> bool {
 /// The whiteboard that `path` belongs to, or `path` itself.
 fn board_of(path: &Path) -> PathBuf {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    path.with_file_name(subject(&name))
+    path.with_file_name(place::subject(&name))
 }
 
 /// Whether the store and the profile hold every document, window and whiteboard of this work,
@@ -1414,23 +1412,6 @@ fn is_leftover(name: &str) -> bool {
         })
 }
 
-/// The file whose save an interruption left `name` beside, or `name` itself.
-fn subject(name: &str) -> &str {
-    if let Some(name) = name.strip_suffix(JOURNAL) {
-        return name;
-    }
-    if let Some(name) = name
-        .strip_prefix('.')
-        .and_then(|name| name.strip_suffix(DISPLACED))
-    {
-        return name;
-    }
-    match name.rsplit_once(".bak-") {
-        Some((name, hex)) if hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()) => name,
-        _ => name,
-    }
-}
-
 /// `name`, then `name (2)` and so on, counting on from a number the name already has.
 pub(super) fn numbered(name: &str, step: usize) -> String {
     if step == 0 {
@@ -1634,7 +1615,7 @@ fn fits(from: &Path, to: &Path, names: &Names) -> io::Result<bool> {
 }
 
 fn is_journal(path: &Path) -> bool {
-    path.to_string_lossy().ends_with(JOURNAL)
+    path.to_string_lossy().ends_with(place::JOURNAL)
 }
 
 /// Copies the whiteboards into this profile and names the copies in `made`. Never a link: a
@@ -1672,7 +1653,7 @@ pub(super) fn carry_files(
             }
             if kind.is_file() {
                 groups
-                    .entry(subject(&name).to_owned())
+                    .entry(place::subject(&name).to_owned())
                     .or_default()
                     .push(name);
             } else if kind.is_dir() {

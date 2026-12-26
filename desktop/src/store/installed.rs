@@ -252,19 +252,6 @@ impl Chosen {
         Ok(Self { root, aside, lock })
     }
 
-    pub(crate) fn namespace(&self) -> &Path {
-        self.root
-            .parent()
-            .expect("namespace contains document-store")
-    }
-
-    /// The folder that all stores and both apps of this user have in common.
-    pub(crate) fn state(&self) -> &Path {
-        self.namespace()
-            .parent()
-            .expect("the state folder contains the namespace")
-    }
-
     /// Makes the folder of the store if needed, keeps other users out of it and locks it.
     fn own(&mut self) -> io::Result<()> {
         let namespace = self
