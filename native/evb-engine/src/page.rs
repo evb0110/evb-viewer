@@ -56,6 +56,7 @@ struct Stage<'a> {
     writer: RefCell<Option<Box<dyn Write + 'a>>>,
     position: Cell<u64>,
     appended: Cell<bool>,
+    partial: Cell<bool>,
 }
 
 impl Stage<'_> {
@@ -73,9 +74,9 @@ impl FileRequestIo for &Stage<'_> {
         self.host.files.tile_source()
     }
 
-    // Tile jobs draw the pages and the Optimize previews of the web and
-    // Electron apps. Neither can say yet that rows are missing.
+    // As in the view session, keep the readable rows and tell the caller.
     fn shows_partial_tile(&self) -> bool {
+        self.partial.set(true);
         true
     }
 
@@ -141,6 +142,7 @@ pub(super) fn execute(
         writer: RefCell::new(None),
         position: Cell::new(0),
         appended: Cell::new(false),
+        partial: Cell::new(false),
     };
     let runner = FileRequestRunner::new(&stage);
     let text;
@@ -168,12 +170,16 @@ pub(super) fn execute(
         page_count: report.page_count,
         bytes: stage.position.get(),
         appended: stage.appended.get(),
-        data: if report.data.is_empty() {
-            None
-        } else {
+        data: if !report.data.is_empty() {
             Some(serde_json::value::RawValue::from_string(
                 String::from_utf8(report.data)?,
             )?)
+        } else if stage.partial.get() {
+            Some(serde_json::value::to_raw_value(
+                &serde_json::json!({"partial": true}),
+            )?)
+        } else {
+            None
         },
     })
 }

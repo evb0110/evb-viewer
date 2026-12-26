@@ -1156,6 +1156,9 @@ export default {
         inventoryIncompleteDocumentParseFailure: 'Impossibile leggere le annotazioni esistenti da questo PDF.',
         inventoryIncompleteUnreadablePages:
             'Alcune pagine non sono state lette, quindi le loro annotazioni non compaiono in questo elenco.',
+        incompleteThread: 'Impossibile eliminare il commento perché potrebbero mancare alcune risposte.',
+        inventoryIncompleteUnreadablePageAt: 'Impossibile leggere alcune annotazioni a pagina {pages}.',
+        inventoryIncompleteUnreadablePagesAt: 'Impossibile leggere alcune annotazioni alle pagine {pages}.',
         inventoryIncompleteScanLimit:
             'Questo documento è troppo grande per essere analizzato per intero, quindi alcune annotazioni non compaiono in questo elenco.',
         noAnnotationsFound: 'Nessuna annotazione trovata.',
@@ -2036,7 +2039,11 @@ export default {
             other: '{count} risultati',
         }),
         forQuery: 'per «{query}»',
-        showingRange: 'Corrispondenze {start}–{end}. Continua con Successivo o Precedente.',
+        showingRange: 'Corrispondenze {start}–{end}. Continua con «Corrispondenza successiva» o «Corrispondenza precedente».',
+        position: '{current} di {total}',
+        positionPartial: '{current} di {total}+',
+        wrappedToFirst: 'Si riprende dal primo risultato',
+        wrappedToLast: 'Si riprende dall’ultimo risultato',
         page: 'Pagina {page}',
         pageWithCount: plural({
             one: 'Pagina {page} ({count} corrispondenza)',
@@ -2094,6 +2101,7 @@ export default {
         citedPage: '(p. {page})',
         citedPages: '(pp. {first}–{last})',
         copySelectionToClipboard: 'Copia selezione negli appunti',
+        searchInDocument: 'Cerca nel documento',
         markupSelection: 'Annota selezione',
         highlight: 'Evidenzia',
         underline: 'Sottolinea',
@@ -2218,6 +2226,8 @@ export default {
         unsavedChanges: 'Modifiche non salvate: fai clic per salvare',
         allSaved: 'Tutte le modifiche salvate',
         saveFailed: 'Salvataggio non riuscito',
+        retryCopy: 'Riprova a salvare una copia…',
+        saveOriginal: 'Salva in {name}',
         saveChanges: 'Salva modifiche',
         savingChanges: 'Salvataggio modifiche',
         fileSizeUnknown: 'Dimensione: -',
@@ -2276,6 +2286,17 @@ export default {
         canceled: 'Operazione sulle pagine annullata. Il documento non è stato modificato.',
         elapsed: '{time} trascorsi',
         exportPages: 'Esporta pagine',
+        extractUnknown: 'Impossibile verificare allegati e metadati. Scegli cosa escludere.',
+        extractPageItems: 'Gli elementi delle singole pagine vengono conservati.',
+        extractShared: 'Una pagina o un altro elemento usa ancora i dati da escludere. Nessun PDF creato.',
+        extractIncludesBoth:
+            'Gli allegati dell’intero documento e i metadati del documento restano nel nuovo PDF, a meno che non scelga di escluderli.',
+        extractIncludesAttachments: 'Gli allegati dell’intero documento restano nel nuovo PDF, a meno che non scelga di escluderli.',
+        extractIncludesMetadata:
+            'I metadati del documento (come titolo, autore e date) restano nel nuovo PDF, a meno che non scelga di escluderli.',
+        extractOmitAttachments: 'Escludi gli allegati dell’intero documento',
+        extractOmitMetadata: 'Escludi i metadati del documento',
+        extractAction: 'Estrai…',
     },
     activity: {
         regionLabel: 'Attività in corso',
@@ -2308,6 +2329,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Avvisi di terze parti',
         privacyPolicyLinkLabel: 'Informativa sulla privacy',
         backToViewer: 'Torna al visualizzatore',
+        backTo: 'Torna a «{name}»',
     },
     settings: {
         search: 'Cerca nelle impostazioni',
@@ -2590,6 +2612,11 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull: 'Il disco in cui EVB Viewer salva i propri dati è pieno. Libera spazio e riprova.',
+            full: 'Spazio su disco o quota insufficiente per completare questa operazione. Libera spazio e riprova.',
+            temporaryFull: 'Il disco per i file temporanei è pieno. Libera spazio e riprova.',
+        },
         capture: {
             smallerPixels: 'Seleziona un’area più piccola (al massimo {limit} pixel per lato).',
             smallerFile: 'Seleziona un’area più piccola (al massimo {limit} MiB in formato PNG).',
@@ -2638,6 +2665,8 @@ export default {
                 other: 'Hai selezionato {count} file, superando il limite di {limit}. Nessun file è stato aperto.',
             }),
             openNotFound: 'Impossibile aprire «{name}». Il file potrebbe essere stato spostato o eliminato.',
+            onlineOnly: 'Questo file è archiviato solo online e non è stato possibile scaricarlo. Controlla la connessione e riprova.',
+            partDownloadFailed: 'Non è stato possibile scaricare una parte di questo documento. Controlla la connessione e riprova.',
             passwordPromptTitle: 'Password richiesta',
             passwordPromptDescription: 'Inserisci la password di «{name}» per aprire questo PDF.',
             passwordPromptLabel: 'Password',
@@ -2912,6 +2941,7 @@ export default {
                 'Non è stato possibile recuperare un documento di una sessione precedente. I suoi file sono conservati in {path}.',
             documentExposed:
                 'Non è stato possibile recuperare un documento di una sessione precedente. I suoi file si trovano in {path}. Non avviare una versione precedente di EVB Viewer finché questi file non sono stati spostati in un’altra cartella, perché li eliminerebbe.',
+            earlierDraftMissing: 'La bozza precedente non è presente in {path}. È stato possibile recuperare solo le modifiche leggibili.',
             changesLeftOut:
                 'Non è stato possibile leggere alcune modifiche non salvate. Le altre sono aperte e una copia completa è conservata in {path}.',
             windowLeftOut:

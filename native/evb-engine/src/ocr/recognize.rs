@@ -341,23 +341,12 @@ pub(crate) fn recognize_page_cpu(
     rendered_raster.compact_grayscale();
 
     let mut page_diagnostics = initial_diagnostics;
-    let mut detected_turn: Option<u16> = None;
-    let mut rotated_raster: Option<OcrRaster> = None;
-
-    if attempt == 0 {
-        let prediction = rendered_raster.detect_orientation();
-        if let Some(turn) = raster::detected_turn(&prediction) {
-            if let Some(rotated) = rendered_raster.turned(turn) {
-                detected_turn = Some(turn);
-                rotated_raster = Some(rotated);
-            }
-        }
-    } else if let Some(turn) = inherited_turn {
-        if let Some(rotated) = rendered_raster.turned(turn) {
-            detected_turn = Some(turn);
-            rotated_raster = Some(rotated);
-        }
-    }
+    let turn = if attempt == 0 {
+        raster::detected_turn(&rendered_raster.detect_orientation())
+    } else {
+        inherited_turn
+    };
+    let mut rotated = turn.and_then(|turn| rendered_raster.turned(turn).map(|image| (turn, image)));
 
     let is_syriac_latin =
         plan.passes.len() == 2 && plan.passes.iter().any(|p| p.script == Script::Latin);
@@ -373,42 +362,57 @@ pub(crate) fn recognize_page_cpu(
             config.quality,
             false,
         )?;
-        let active_raster = rotated_raster.as_ref().unwrap_or(&rendered_raster);
-        let mut recognized = vec![
+        let read = |image: &OcrRaster| {
             recognizer
-                .recognize_page_borrowed_with_threads(active_raster.as_ocr_image(), page_threads)?
-                .page,
-        ];
+                .recognize_page_borrowed_with_threads(image.as_ocr_image(), page_threads)
+                .map(|reading| vec![reading.page])
+        };
+        let mut recognized = read(
+            rotated
+                .as_ref()
+                .map_or(&rendered_raster, |(_, image)| image),
+        )?;
 
-        // Verify orientation turn against upright recognition when not clearly readable.
-        if attempt == 0 && pass_idx == 0 && detected_turn.is_some() {
-            let rotated_score = raster::readability(&recognized);
-            if !rotated_score.clearly_readable() {
-                let upright = vec![
-                    recognizer
-                        .recognize_page_borrowed_with_threads(
-                            rendered_raster.as_ocr_image(),
-                            page_threads,
-                        )?
-                        .page,
-                ];
-                let upright_score = raster::readability(&upright);
-                if !rotated_score.beats(&upright_score) {
-                    detected_turn = None;
-                    rotated_raster = None;
+        if attempt == 0 && pass_idx == 0 {
+            let first = raster::readability(&recognized);
+            if rotated.is_some() && !first.clearly_readable() {
+                let upright = read(&rendered_raster)?;
+                if !first.beats(&raster::readability(&upright)) {
+                    rotated = None;
                     recognized = upright;
+                }
+            } else if rotated.is_none() && plan.passes.len() == 1 && first.may_be_upside_down() {
+                // Sparse print can fall outside both orientation crops. Only
+                // retry a single script, as the first may be a minority here.
+                if models.is_cancelled() {
+                    return Err("the job was cancelled".into());
+                }
+                if let Some(turned) = rendered_raster.turned(180) {
+                    match read(&turned) {
+                        Ok(other) => {
+                            let score = raster::readability(&other);
+                            if score.clearly_readable() && score.beats(&first) {
+                                rotated = Some((180, turned));
+                                recognized = other;
+                            }
+                        }
+                        Err(error) if models.is_cancelled() => return Err(error),
+                        Err(_) => {}
+                    }
                 }
             }
         }
 
-        let active_raster = rotated_raster.as_ref().unwrap_or(&rendered_raster);
+        let active_raster = rotated
+            .as_ref()
+            .map_or(&rendered_raster, |(_, image)| image);
         if attempt == 0 && pass_idx == 0 {
             if let Some(lifted_dpi) =
                 raster::upsample_dpi(dpi, &active_raster.policy_raster(), &recognized)
             {
                 return Ok(PageCpuOutcome::NeedsUpsample {
                     lifted_dpi,
-                    detected_turn,
+                    detected_turn: rotated.as_ref().map(|(degrees, _)| *degrees),
                 });
             }
         }
@@ -425,7 +429,7 @@ pub(crate) fn recognize_page_cpu(
         pass_pages.push(recognized);
     }
 
-    let active_raster = rotated_raster.unwrap_or(rendered_raster);
+    let active_raster = rotated.map_or(rendered_raster, |(_, image)| image);
     let mut pages: Vec<Page>;
     let mut edits = Edits::new();
 

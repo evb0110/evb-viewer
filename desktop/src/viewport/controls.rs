@@ -36,6 +36,7 @@ mod agent_save;
 mod combine;
 mod crop;
 mod equalize;
+mod extract;
 mod more_tools;
 pub(in crate::viewport) mod numbering;
 mod ocr;
@@ -43,11 +44,13 @@ mod optimize;
 mod output;
 mod protected;
 mod settings_page;
+pub(crate) use settings_page::AboutFrom;
 mod status_bar;
 mod stop_ocr;
 mod task_manager_page;
 mod view;
 pub(crate) use agent_save::AgentSaveAnswer;
+pub(super) use protected::Saving;
 pub(super) use stop_ocr::AfterOcr;
 
 /// Stable's Annotate dropdown, also reachable through More when the toolbar folds.
@@ -132,6 +135,24 @@ pub(crate) struct ChoiceRow {
     pub section: u8,
 }
 
+/// Keep the choices stable while a close question is on screen.
+enum CloseSave {
+    Current,
+    Copy { original: Option<PathBuf> },
+}
+
+impl CloseSave {
+    fn discard_row(&self, changes: &Changes) -> usize {
+        if changes.without_save() {
+            1
+        } else if matches!(self, Self::Copy { original: Some(_) }) {
+            3
+        } else {
+            2
+        }
+    }
+}
+
 enum Panel {
     ClearRecent,
     Updates {
@@ -140,6 +161,7 @@ enum Panel {
         selected: Option<update::DialogAction>,
     },
     ConfirmClose {
+        save: CloseSave,
         target: u64,
         scope: Scope,
         changes: Changes,
@@ -150,6 +172,8 @@ enum Panel {
     StopOcr(stop_ocr::StopOcrDialog),
     /// A03 (M18): crop margins and the pages they apply to.
     Crop(crop::CropDialog),
+    /// Extract Pages options when document-wide attachments or metadata are present (#3578).
+    Extract(extract::ExtractDialog),
     /// D49 (Next only): Make Pages the Same Size.
     Equalize(Box<equalize::EqualizeDialog>),
     Output(Box<output::OutputDialog>),
@@ -364,6 +388,7 @@ impl Controls {
         Some(match &self.dialog.as_ref()?.panel {
             Panel::Ocr(_) => "ocr",
             Panel::Crop(_) => "crop",
+            Panel::Extract(_) => "extract",
             Panel::Equalize(_) => "equalize",
             Panel::Output(_) => "output",
             Panel::Unprotected(_) => "unprotected",
@@ -626,6 +651,8 @@ impl Viewer {
     ) {
         match page.0 {
             Tool::Combine(page) => {
+                // Reads already in flight answer the old viewer.
+                self.read_combine_sizes(page.pending_sizes(), 0, cx);
                 self.controls.combine_page = Some(*page);
                 self.open_combine_page(window, cx);
             }
@@ -1062,6 +1089,12 @@ impl Viewer {
             self.dismiss(window, cx);
         }
         let changes = Changes {
+            review: self.shared().filter(|_| !survives).and_then(|shared| {
+                let document = shared.read(cx);
+                let generation = document.review.pending()?;
+                (scope != Scope::UpdateRestart || !document.unsaved_work_proven())
+                    .then_some((document.key, generation))
+            }),
             scan: self.shared().filter(|_| !survives).and_then(|shared| {
                 let document = shared.read(cx);
                 document
@@ -1095,8 +1128,13 @@ impl Viewer {
         // `Session.closing`, `Session.restarting`) alive while the save runs, so
         // `settle_close` finishes the close or cancels cleanly. If `save_guarded`
         // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
-        if self.is_managed_board(cx)
+        let unresolved = self
+            .shared()
+            .is_some_and(|shared| shared.read(cx).unresolved_copy);
+        if !unresolved
+            && self.is_managed_board(cx)
             && changes.document.is_some()
+            && changes.review.is_none()
             && changes.scan.is_none()
             && changes.note.is_none()
             && changes.jobs.is_empty()
@@ -1114,6 +1152,13 @@ impl Viewer {
         }
         self.show_panel(
             Panel::ConfirmClose {
+                save: if unresolved {
+                    CloseSave::Copy {
+                        original: self.file(cx),
+                    }
+                } else {
+                    CloseSave::Current
+                },
                 target: self.next_document,
                 scope,
                 changes,
@@ -1157,6 +1202,7 @@ impl Viewer {
                 Panel::Ocr(_)
                 | Panel::ClearRecent
                 | Panel::Crop(_)
+                | Panel::Extract(_)
                 | Panel::Output(_)
                 | Panel::PrintConfirm { .. }
                 | Panel::Unprotected(_)
@@ -1164,10 +1210,6 @@ impl Viewer {
                 | Panel::StopOcr(_)
                 | Panel::MoreTools(_) => false,
             }
-    }
-
-    pub(super) fn save_for_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_guarded(protected::Saving::Save, window, cx);
     }
 
     pub(super) fn confirm_print(
@@ -1578,10 +1620,9 @@ impl Viewer {
                 target,
                 pages,
             } => {
-                // Return focus to the reading surface before running the command so
-                // tool/view choices immediately restore reading keys, while commands
-                // that open a dialog, field, or workspace view override focus cleanly.
-                if self.document.is_some() {
+                // Find needs to know if the query field had focus before the menu.
+                // Other document commands return to the reading surface first.
+                if self.document.is_some() && action != Action::Find {
                     window.focus(&self.focus, cx);
                 } else if let Some(previous) = previous {
                     window.focus(&previous, cx);
@@ -2163,6 +2204,7 @@ impl Viewer {
         let (kind, rows): (&str, Vec<String>) = match &dialog.panel {
             Panel::Ocr(_) => ("ocr", self.ocr_row_ids(cx)),
             Panel::Crop(_) => ("crop", Vec::new()),
+            Panel::Extract(state) => ("extract", state.rows()),
             Panel::Equalize(_) => ("equalize", self.equalize_rows()),
             Panel::Output(dialog) => ("output", dialog.ids()),
             Panel::Password(_) => ("password", self.password_rows(cx)),
@@ -2448,6 +2490,10 @@ impl Viewer {
     ) {
         use Action::*;
         use Command::*;
+        // Capture the clicked attempt before any note or picture can defer this command.
+        let retry = (source == Origin::StatusBar)
+            .then(|| self.shared()?.read(cx).failed_save)
+            .flatten();
         let receipt = if matches!(action, Reader(SaveAs) | RepairAndSave) {
             self.editor.pending_agent_save.take()
         } else {
@@ -2619,7 +2665,8 @@ impl Viewer {
                     self.input("select-all", json!({}));
                 }
             }
-            Find => self.focus_search(window, cx),
+            Find if source == Origin::Agent => self.focus_search(window, cx),
+            Find => self.find(window, cx),
             ZoomToArea => self.area_armed = !self.area_armed,
             Reader(Zoom) | ZoomOut => {
                 let delta = if action == ZoomOut { -1 } else { 1 };
@@ -2664,17 +2711,24 @@ impl Viewer {
             }
             Reader(Undo | Redo) => {
                 // The Assistant's step does not take the reader away from the page.
-                self.step_history(action == Reader(Redo), source != Origin::Agent, None, cx)
+                self.step_history(action == Reader(Redo), source == Origin::Agent, None, cx)
             }
-            Reader(Save) => self.keep_note_open_then(window, cx, |viewer, window, cx| {
-                viewer.save_guarded(protected::Saving::Save, window, cx);
-            }),
-            Reader(SaveAs) => self.keep_note_open_then(window, cx, move |viewer, window, cx| {
-                viewer.save_guarded_with_receipt(protected::Saving::SaveAs, receipt, window, cx);
-            }),
-            RepairAndSave => self.keep_note_open_then(window, cx, move |viewer, window, cx| {
-                viewer.save_guarded_with_receipt(protected::Saving::Repair, receipt, window, cx);
-            }),
+            Reader(Save | SaveAs) | RepairAndSave => {
+                use protected::Saving;
+                let saving = if action == Reader(SaveAs) {
+                    self.disarm_save_retry(cx);
+                    Saving::SaveAs
+                } else if let Some(failure) = retry {
+                    Saving::Retry(failure)
+                } else if action == RepairAndSave {
+                    Saving::Repair
+                } else {
+                    Saving::Save
+                };
+                self.keep_note_open_then(window, cx, move |viewer, window, cx| {
+                    viewer.save_guarded_with_receipt(saving, receipt, window, cx);
+                });
+            }
             Edit => {
                 if !focus.sidebar {
                     self.toggle_sidebar(window, cx);
@@ -2772,7 +2826,7 @@ impl Viewer {
             ExtractPages => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 if !targets.pages.is_empty() {
-                    self.extract_pages(targets, None, cx);
+                    self.request_extract_pages(targets, None, window, cx);
                 }
             }
             AddWhiteboardPage => {
@@ -2872,6 +2926,16 @@ impl Viewer {
             }
             Panel::Ocr(_) | Panel::Output(_) => {}
             Panel::Crop(_) => return self.crop_row(index, delta, window, cx),
+            Panel::Extract(state) if index == state.count() + 1 => {
+                return self.confirm_extract_dialog(window, cx);
+            }
+            Panel::Extract(state) if index == state.count() => return self.dismiss(window, cx),
+            Panel::Extract(_) => {
+                if let Panel::Extract(state) = &mut dialog.panel {
+                    state.toggle(index);
+                    cx.notify();
+                }
+            }
             Panel::Equalize(_) => return,
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
@@ -2884,17 +2948,25 @@ impl Viewer {
                 target,
                 scope,
                 changes,
+                save,
             } => {
                 let current = self.next_document == *target;
-                // When there is nothing to save, the second button closes the tab.
-                let close = if changes.without_save() { 1 } else { 2 };
-                if index == 1 && close != 1 && current {
-                    // Save, then close: commit any open note draft first, then save before closing.
-                    let (scope, changes) = (*scope, changes.clone());
+                let close = save.discard_row(changes);
+                if (1..close).contains(&index) && current {
+                    let saving = match save {
+                        CloseSave::Current => protected::Saving::Save,
+                        CloseSave::Copy {
+                            original: Some(path),
+                        } if index == 2 => protected::Saving::Original(path.clone()),
+                        CloseSave::Copy { .. } => protected::Saving::SaveAs,
+                    };
+                    let (scope, mut changes) = (*scope, changes.clone());
+                    // Saving the PDF never confirms discarding its separate review draft.
+                    changes.review = None;
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);
                     }
-                    self.save_and_close(scope, changes, window, cx);
+                    self.save_and_close(scope, changes, saving, window, cx);
                 } else if index == close && current {
                     let event = super::TabEvent::Discarded {
                         scope: *scope,
@@ -2947,9 +3019,9 @@ impl Viewer {
             let len = match &dialog.panel {
                 Panel::Updates { .. } => return self.updates_key(event, window, cx),
                 Panel::ClearRecent | Panel::AgentSave(_) | Panel::StopOcr(_) => 2,
+                Panel::Extract(state) => state.count() + 2,
                 Panel::PrintConfirm { .. } => return self.print_confirm_key(event, window, cx),
-                Panel::ConfirmClose { changes, .. } if changes.without_save() => 2,
-                Panel::ConfirmClose { .. } => 3,
+                Panel::ConfirmClose { save, changes, .. } => save.discard_row(changes) + 1,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
                 Panel::Equalize(_) => {
                     if key == "escape" && !m.modified() && !event.is_held {
@@ -3029,7 +3101,9 @@ impl Viewer {
                 return true;
             }
             if self.controls.settings_page.is_some() {
-                self.close_settings_page(window, cx);
+                if !self.leave_about(window, cx) {
+                    self.close_settings_page(window, cx);
+                }
                 return true;
             }
         }
@@ -3395,7 +3469,8 @@ fn the_text_of_a_djvu_is_copied_from_its_page_menu(cx: &mut gpui::TestAppContext
             [
                 "copy-selection",
                 "copy-selection-paragraphs",
-                "copy-selection-with-page"
+                "copy-selection-with-page",
+                "search-selection"
             ]
         );
     });

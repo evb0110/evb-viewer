@@ -7,7 +7,8 @@
 //! `--view-check FILE LOG` runs the view-session checks without a window.
 //! M05: `[--log LOG] [--tile N] [--size WxH] [--edits SLICE]
 //! [--script STEPS] [--pause MS] [--cycles N] FILE` reads a PDF or DjVu in the
-//! viewport. M15 adds `[--memory-mib MIB]`: the section 5.5 tier of a host
+//! viewport. On macOS LOG.frames beside LOG tells what a scroll did to each frame, for
+//! `scripts/scroll-report.mjs`. M15 adds `[--memory-mib MIB]`: the section 5.5 tier of a host
 //! with that much memory (also `EVB_MEMORY_MIB`). M06: `--djvu-check FIXTURES LOG` runs workloads P05 and P06
 //! without a window.
 //! M10: `--reader-teardown N --log LOG FILE_A FILE_B` keeps A open while
@@ -92,6 +93,7 @@ mod viewport_djvu;
 mod whiteboard;
 #[cfg(windows)]
 mod windows_job;
+mod worker;
 mod workspace;
 
 use evb_desktop::version;
