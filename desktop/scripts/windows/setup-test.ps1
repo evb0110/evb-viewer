@@ -570,6 +570,14 @@ function Test-AnotherFolder {
     Write-Host 'ok: another folder'
 }
 
+function Set-Damaged {
+    [Scanner]::Start($engine, (Join-Path $app 'vcruntime140.dll'), '', '')
+    Invoke-Setup $Setup '--updated /S /currentuser' 2
+    Close-Notice 'A held version' 'notice-second-try'
+    Assert ([Scanner]::Taken -and [Scanner]::Held) 'the damaged version was not held'
+    Assert-OneWhole $whole $app 'a setup whose damaged version was held'
+}
+
 # The old version is back in $app, where $whole and $oldSize were taken from it.
 function Assert-Old($when) {
     foreach ($name in 'EVB Viewer.exe', 'ffmpeg.dll', 'resources\app.asar', 'Uninstall EVB Viewer.exe') {
@@ -695,6 +703,8 @@ switch ($Part) {
         # new one is held open, and somebody else takes the name at the moment it is free.
         Invoke-Setup $old "/S /currentuser /D=$app"
         Add-UserFiles $app
+        $oldSize = Value "HKCU:\$uninstall" EstimatedSize
+        $engine = Join-Path $app 'evb-engine.exe'
         $whole = Get-Whole $app
         $process = Start-Setup $Setup '--updated /S /currentuser'
         $null = $process.Handle
@@ -733,6 +743,43 @@ switch ($Part) {
         Assert (Test-Path -LiteralPath "$app\intruder.txt") 'the setup deleted a file of somebody else'
         Remove-Item -LiteralPath "$app\intruder.txt"
         Write-Host 'ok: neither folder could take the place of the app'
+
+        # The second setup cannot move the damaged version either, and perhaps cannot read
+        # a file of the old one. The third one is damaged at once, and still brings the
+        # old version back.
+        # Or it cannot even ask what is in a folder of the old one.
+        foreach ($unreadable in 'nothing', 'a file', 'a folder') {
+            Reset-Old
+            Set-Damaged
+            $aside = Value "HKCU:\$record" Aside
+            $known = Value "HKCU:\$record" OldApp
+            Assert $known 'the first try recorded nothing that proves the old version'
+            $lock = if ($unreadable -eq 'a file') { [IO.File]::Open((Join-Path $aside 'ffmpeg.dll'), 'Open', 'Read', 'None') }
+            if ($unreadable -eq 'a folder') {
+                icacls.exe (Join-Path $aside 'resources') /deny "*${person}:(OI)(CI)(RX)" | Out-Null
+                Assert ($LASTEXITCODE -eq 0) 'the folder was not denied'
+                Assert (-not [IO.File]::Exists((Join-Path $aside 'resources\app.asar'))) 'the denied folder can be read'
+            }
+            Invoke-Setup $Setup '--updated /S /currentuser' 32
+            if ($lock) { $lock.Dispose() }
+            if ($unreadable -eq 'a folder') {
+                icacls.exe (Join-Path $aside 'resources') /remove:d "*$person" | Out-Null
+                Assert ($LASTEXITCODE -eq 0) 'the folder stayed denied'
+            }
+            [Scanner]::End()
+            Close-Notice 'A second try' 'notice-second-try'
+            Assert ((Value "HKCU:\$record" Aside) -eq $aside) 'the second try forgot the old version'
+            Assert ((Value "HKCU:\$record" OldApp) -eq $known) 'the second try forgot what proves the old version'
+            Assert-OneWhole $whole $app 'a second try'
+            [Scanner]::Start($engine, '', '', '')
+            Invoke-Setup $Setup '--updated /S /currentuser' 2
+            [Scanner]::End()
+            Assert-Old 'The third try'
+            Invoke-Setup $Setup '--updated /S /currentuser'
+            Assert-Installed $app 'The setup after three tries'
+            Assert-UserFiles $app 'The setup after three tries'
+            Write-Host "ok: the old version returns after a second try, unreadable: $unreadable"
+        }
 
         # An older folder that could not be cleared: its record outlives the new one, and
         # a user file whose name is taken stays there.
@@ -1445,13 +1492,6 @@ switch ($Part) {
         $whole = Get-Whole $app
         $oldSize = Value "HKCU:\$uninstall" EstimatedSize
         $engine = Join-Path $app 'evb-engine.exe'
-        function Set-Damaged {
-            [Scanner]::Start($engine, (Join-Path $app 'vcruntime140.dll'), '', '')
-            Invoke-Setup $Setup '--updated /S /currentuser' 2
-            Close-Notice 'A held version' 'notice-second-try'
-            Assert ([Scanner]::Taken -and [Scanner]::Held) 'the damaged version was not held'
-            Assert-OneWhole $whole $app 'a setup whose damaged version was held'
-        }
         # Starts the app of a folder, runs a setup beside it, and ends it.
         function Invoke-BesideApp($folder, $when) {
             $aside = Value "HKCU:\$record" Aside
@@ -1480,43 +1520,6 @@ switch ($Part) {
         Invoke-Setup $Setup '--updated /S /currentuser'
         Assert-Installed $app 'The setup after the app was closed'
         Assert-UserFiles $app 'The setup after the app was closed'
-
-        # The second setup cannot move the damaged version either, and perhaps cannot read
-        # a file of the old one. The third one is damaged at once, and still brings the
-        # old version back.
-        # Or it cannot even ask what is in a folder of the old one.
-        foreach ($unreadable in 'nothing', 'a file', 'a folder') {
-            Reset-Old
-            Set-Damaged
-            $aside = Value "HKCU:\$record" Aside
-            $known = Value "HKCU:\$record" OldApp
-            Assert $known 'the first try recorded nothing that proves the old version'
-            $lock = if ($unreadable -eq 'a file') { [IO.File]::Open((Join-Path $aside 'ffmpeg.dll'), 'Open', 'Read', 'None') }
-            if ($unreadable -eq 'a folder') {
-                icacls.exe (Join-Path $aside 'resources') /deny "*${person}:(OI)(CI)(RX)" | Out-Null
-                Assert ($LASTEXITCODE -eq 0) 'the folder was not denied'
-                Assert (-not [IO.File]::Exists((Join-Path $aside 'resources\app.asar'))) 'the denied folder can be read'
-            }
-            Invoke-Setup $Setup '--updated /S /currentuser' 32
-            if ($lock) { $lock.Dispose() }
-            if ($unreadable -eq 'a folder') {
-                icacls.exe (Join-Path $aside 'resources') /remove:d "*$person" | Out-Null
-                Assert ($LASTEXITCODE -eq 0) 'the folder stayed denied'
-            }
-            [Scanner]::End()
-            Close-Notice 'A second try' 'notice-second-try'
-            Assert ((Value "HKCU:\$record" Aside) -eq $aside) 'the second try forgot the old version'
-            Assert ((Value "HKCU:\$record" OldApp) -eq $known) 'the second try forgot what proves the old version'
-            Assert-OneWhole $whole $app 'a second try'
-            [Scanner]::Start($engine, '', '', '')
-            Invoke-Setup $Setup '--updated /S /currentuser' 2
-            [Scanner]::End()
-            Assert-Old 'The third try'
-            Invoke-Setup $Setup '--updated /S /currentuser'
-            Assert-Installed $app 'The setup after three tries'
-            Assert-UserFiles $app 'The setup after three tries'
-            Write-Host "ok: the old version returns after a second try, unreadable: $unreadable"
-        }
 
         # The damaged version has moved away, but the old one is held and cannot return.
         # Somebody opens the damaged one where it is: it is not moved under the open app.
