@@ -298,6 +298,12 @@ fn load_for_mutations<S: ByteSource + ?Sized>(
     }
     if let Some(path) = plan.bookmarks_continuation_path {
         target.load_outlines_continuation_path(path)?;
+    } else if mutations
+        .bookmarks
+        .as_ref()
+        .is_some_and(|bookmarks| !bookmarks.items.is_empty())
+    {
+        load_existing_outlines_for_preservation(target)?;
     }
 
     let mut touched_located_ids = BTreeMap::new();
@@ -581,6 +587,112 @@ impl<'a> MutationLoadPlan<'a> {
             restored_images,
         }
     }
+}
+
+fn resolve_outline_best_effort<S: ByteSource + ?Sized>(
+    target: &mut TargetedLoader<'_, '_, S>,
+    object: Object,
+) -> Result<Option<Object>> {
+    match target.ensure_resolved_object(object) {
+        Ok(resolved) => Ok(Some(resolved)),
+        Err(error) if error.downcast_ref::<crate::NativeError>().is_some() => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+fn load_outline_keys_best_effort<S: ByteSource + ?Sized>(
+    target: &mut TargetedLoader<'_, '_, S>,
+    dict: &lopdf::Dictionary,
+    keys: &[&[u8]],
+) -> Result<()> {
+    match target.load_dict_keys_shallow(dict, keys) {
+        Ok(()) => Ok(()),
+        Err(error) if error.downcast_ref::<crate::NativeError>().is_some() => Err(error),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Loads the existing `/Outlines` tree shallowly so replacing bookmarks can
+/// preserve each matched item's collapsed `/Count` sign and untouched keys
+/// (such as `/SE`) without following `/SE` into `/StructTreeRoot` or loading
+/// unrelated document graphs.
+fn load_existing_outlines_for_preservation<S: ByteSource + ?Sized>(
+    target: &mut TargetedLoader<'_, '_, S>,
+) -> Result<()> {
+    use crate::catalog::{CATALOG_WALK_DEPTH_LIMIT, CATALOG_WALK_NODE_LIMIT};
+
+    let Some(outlines_raw) = target
+        .document
+        .catalog()
+        .ok()
+        .and_then(|catalog| catalog.get(b"Outlines").ok())
+        .cloned()
+    else {
+        return Ok(());
+    };
+    let Some(Object::Dictionary(outlines)) = resolve_outline_best_effort(target, outlines_raw)?
+    else {
+        return Ok(());
+    };
+    let Ok(first) = outlines.get(b"First").cloned() else {
+        return Ok(());
+    };
+
+    let mut stack = vec![(first, 0_usize)];
+    let mut seen_ids = HashSet::new();
+    let mut visited_nodes = 0_usize;
+
+    while let Some((mut current, depth)) = stack.pop() {
+        if depth >= CATALOG_WALK_DEPTH_LIMIT {
+            continue;
+        }
+        loop {
+            if visited_nodes >= CATALOG_WALK_NODE_LIMIT {
+                return Ok(());
+            }
+            if let Ok(id) = current.as_reference() {
+                if !seen_ids.insert(id) {
+                    break;
+                }
+            }
+            visited_nodes += 1;
+            let Some(Object::Dictionary(dict)) = resolve_outline_best_effort(target, current)?
+            else {
+                break;
+            };
+            load_outline_keys_best_effort(
+                target,
+                &dict,
+                &[b"Title", b"Count", b"F", b"C", b"Dest"],
+            )?;
+            if let Ok(action_raw) = dict.get(b"A").cloned() {
+                if let Some(Object::Dictionary(action_dict)) =
+                    resolve_outline_best_effort(target, action_raw)?
+                {
+                    load_outline_keys_best_effort(
+                        target,
+                        &action_dict,
+                        &[b"S", b"D", b"URI", b"F", b"N", b"NewWindow", b"JS"],
+                    )?;
+                    if let Ok(filespec_raw) = action_dict.get(b"F").cloned() {
+                        if let Some(Object::Dictionary(filespec)) =
+                            resolve_outline_best_effort(target, filespec_raw)?
+                        {
+                            load_outline_keys_best_effort(target, &filespec, &[b"UF", b"F"])?;
+                        }
+                    }
+                }
+            }
+            if let Ok(first_child) = dict.get(b"First").cloned() {
+                stack.push((first_child, depth + 1));
+            }
+            match dict.get(b"Next").cloned() {
+                Ok(next) => current = next,
+                Err(_) => break,
+            }
+        }
+    }
+    Ok(())
 }
 
 fn collect_bookmark_load_targets(
