@@ -318,10 +318,12 @@ pub(super) fn insert(lines: &mut Vec<Line>, number: &Number, bbox: BBox) {
         return;
     }
     // Another cell or column stands at this height, so the order is open.
-    let (true, Some(first)) = (level.is_empty(), lines.first()) else {
+    // A line can be empty: the model saw a line there but read no sign.
+    let first = lines.iter().flat_map(|l| &l.words).next();
+    let (true, Some(first)) = (level.is_empty(), first) else {
         return;
     };
-    let language = first.words[0].language.clone();
+    let language = first.language.clone();
     let new = |value: fn(&Line) -> usize| lines.iter().map(value).max().unwrap_or(0) + 1;
     let line = Line {
         kind: BlockKind::FlowingText,

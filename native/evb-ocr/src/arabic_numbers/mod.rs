@@ -625,6 +625,24 @@ mod tests {
     }
 
     #[test]
+    fn a_line_without_words_does_not_stop_the_page() {
+        let lines = |empty: usize| {
+            let mut lines = vec![line(1, 100, &[("اول", 350)]), line(2, 200, &[("ثان", 350)])];
+            let words = std::mem::take(&mut lines[empty].words);
+            assert_eq!(words.len(), 1);
+            lines
+        };
+        let new = |top| vec![number("12", 250, top)];
+        assert_eq!(after(lines(0), new(20)), "١٢\n\nثان");
+        assert_eq!(after(lines(1), new(300)), "اول\n\n١٢");
+        // Beside the empty line.
+        assert_eq!(after(lines(0), new(100)), "\nثان");
+        let mut none = lines(0);
+        none[1].words.clear();
+        assert_eq!(after(none, new(20)), "\n");
+    }
+
+    #[test]
     fn a_page_in_another_script_gets_no_numbers() {
         let french = Script {
             words: 7,
