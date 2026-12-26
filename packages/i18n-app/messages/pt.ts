@@ -463,6 +463,8 @@ export default {
             panic: 'O motor nativo de limpeza da digitalização falhou inesperadamente.',
             nativeFailure: 'O motor nativo de limpeza da digitalização não conseguiu concluir a operação.',
             toolsUnavailable: 'As ferramentas necessárias para a limpeza da digitalização não estão disponíveis neste sistema.',
+            temporaryFolderUnavailable:
+                'Não é possível usar a pasta de ficheiros temporários. Verifique o espaço livre e o seu acesso a essa pasta e tente novamente.',
             sourceMissing: 'O PDF de origem já não está disponível. Pode ter sido movido ou eliminado.',
             canceled: 'A limpeza da digitalização foi cancelada.',
             detectionResultsUnavailable:
@@ -1101,6 +1103,8 @@ export default {
         penTabletMode: 'Modo de mesa digitalizadora',
         penTabletModeDescription:
             'As ferramentas ficam ativas após cada traço. A caneta usa a ferramenta escolhida, o rato seleciona e move anotações, e o botão lateral ou a borracha da caneta apaga traços.',
+        penTabletModeHelp:
+            'As ferramentas ficam ativas após cada marca. Assim que usar uma caneta, ela desenha e o rato seleciona e move. Escolha uma ferramenta com o rato para a usar com o rato. O botão lateral ou a borracha da caneta apaga traços.',
         draw: 'Desenhar',
         text: 'Texto',
         highlight: 'Realce',
@@ -1130,6 +1134,10 @@ export default {
         createNotes: 'Adicionar nota',
         stickyDescription: 'Coloque uma nota adesiva na página.',
         placeHint: 'Clique dentro do documento para colocar uma nota adesiva.',
+        pressAgainToStop: 'Prima novamente para parar.',
+        formFieldTitle: 'Este formulário ainda não pode ser preenchido aqui.',
+        formFieldDescription: 'Em alternativa, pode colocar uma caixa de texto.',
+        formFieldAction: 'Colocar uma caixa de texto',
         page: 'Página',
         annotations: 'Anotações',
         select: 'Selecionar',
@@ -2037,7 +2045,11 @@ export default {
             other: '{count} resultados',
         }),
         forQuery: 'para «{query}»',
-        showingRange: 'Correspondências {start}–{end}. Continue com Seguinte ou Anterior.',
+        showingRange: 'Correspondências {start}–{end}. Continue com «Próxima correspondência» ou «Correspondência anterior».',
+        position: '{current} de {total}',
+        positionPartial: '{current} de {total}+',
+        wrappedToFirst: 'Continuação a partir do primeiro resultado',
+        wrappedToLast: 'Continuação a partir do último resultado',
         page: 'Página {page}',
         pageWithCount: plural({
             one: 'Página {page} ({count} correspondência)',
@@ -2096,6 +2108,7 @@ export default {
         citedPage: '(p. {page})',
         citedPages: '(pp. {first}–{last})',
         copySelectionToClipboard: 'Copiar Seleção para a Área de Transferência',
+        searchInDocument: 'Localizar no Documento',
         markupSelection: 'Anotar Seleção',
         highlight: 'Realce',
         underline: 'Sublinhado',
@@ -2220,6 +2233,8 @@ export default {
         unsavedChanges: 'Alterações por guardar: clique para guardar',
         allSaved: 'Todas as alterações guardadas',
         saveFailed: 'Falha ao guardar',
+        retryCopy: 'Tentar guardar uma cópia de novo…',
+        saveOriginal: 'Guardar em {name}',
         saveChanges: 'Guardar alterações',
         savingChanges: 'A guardar alterações',
         fileSizeUnknown: 'Tamanho: -',
@@ -2248,6 +2263,19 @@ export default {
         justNow: 'Agora mesmo',
     },
     pageOps: {
+        attachmentsDamaged: 'A lista de ficheiros anexados está danificada. Os ficheiros ilegíveis não foram mantidos.',
+        calculationDisabled: 'Alguns cálculos do formulário foram desativados. Verifique os valores guardados.',
+        formattingDisabled: 'A formatação de alguns campos foi desativada.',
+        validationDisabled: 'A validação de alguns campos foi desativada. Verifique os dados introduzidos.',
+        submitDisabled: 'Algumas ações de envio do formulário foram desativadas.',
+        resetDisabled: 'Algumas ações de reposição do formulário foram desativadas.',
+        buttonDisabled: 'Algumas ações dos botões do formulário foram desativadas.',
+        signatureRemoved: 'As assinaturas digitais foram removidas. Verifique os originais.',
+        xfaRemoved: 'O XFA foi removido. Verifique os campos restantes do formulário.',
+        scriptDisabled: 'Alguns scripts do documento foram desativados.',
+        visibilityDisabled: 'Algumas ações de visibilidade de campos foram desativadas.',
+        keystrokeDisabled: 'Alguns filtros de introdução de dados foram desativados.',
+        importDisabled: 'A importação de dados de formulário foi desativada.',
         deletePages: 'Eliminar páginas',
         extractPages: 'Extrair para um novo PDF',
         rotateCw: 'Rodar no sentido horário',
@@ -2322,6 +2350,25 @@ export default {
         privacyPolicyLinkLabel: 'Política de privacidade',
         backToViewer: 'Voltar ao visualizador',
         backTo: 'Voltar para «{name}»',
+        copyright: 'Copyright © 2026 Eugene Barsky',
+    },
+    saveLog: {
+        title: 'Guardar registo',
+        periodLabel: 'Período',
+        sinceStart: 'Desde o início da aplicação',
+        last24Hours: 'Últimas 24 horas',
+        last7Days: 'Últimos 7 dias',
+        everythingKept: 'Tudo o que está guardado',
+        everythingKeptHint: 'Todos os ficheiros de registo guardados',
+        newest20Mb: 'Os 20 MB mais recentes',
+        sinceDate: 'Desde {date}',
+        fromDate: 'A partir de {date}',
+        limitNote: 'Apenas os 20 MB mais recentes serão escritos.',
+        limitNoteFrom: 'Apenas os 20 MB mais recentes serão escritos, a partir de {date}.',
+        privacyNotice:
+            'O registo pode incluir caminhos de ficheiros, nomes de contas e dados da aplicação e do sistema. Reveja-o antes de o partilhar. Para uma falha anterior a esta sessão, escolha um período mais longo.',
+        calculatingSize: 'A calcular…',
+        saveAction: 'Guardar registo',
     },
     settings: {
         search: 'Pesquisar nas definições',
@@ -2607,6 +2654,11 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull: 'O disco onde o EVB Viewer guarda os seus dados está cheio. Liberte espaço e tente novamente.',
+            full: 'Não há espaço livre em disco nem quota suficiente para concluir esta operação. Liberte espaço e tente novamente.',
+            temporaryFull: 'O disco para ficheiros temporários está cheio. Liberte espaço e tente novamente.',
+        },
         capture: {
             smallerPixels: 'Selecione uma área mais pequena (no máximo {limit} píxeis por lado).',
             smallerFile: 'Selecione uma área mais pequena (no máximo {limit} MiB em formato PNG).',
@@ -2654,6 +2706,8 @@ export default {
                 other: 'Selecionou {count} ficheiros, o que excede o limite de {limit}. Não foi aberto nenhum ficheiro.',
             }),
             openNotFound: 'Não foi possível abrir «{name}». O ficheiro pode ter sido movido ou eliminado.',
+            onlineOnly: 'Este ficheiro está guardado apenas online e não foi possível transferi-lo. Verifique a ligação e tente novamente.',
+            partDownloadFailed: 'Não foi possível transferir uma parte deste documento. Verifique a ligação e tente novamente.',
             passwordPromptTitle: 'Palavra-passe necessária',
             passwordPromptDescription: 'Introduza a palavra-passe de «{name}» para abrir este PDF.',
             passwordPromptLabel: 'Palavra-passe',
@@ -2775,7 +2829,9 @@ export default {
             writeFailed: 'Não foi possível escrever os ficheiros. Verifique a pasta e o espaço livre e exporte novamente.',
             originalKept: '{file} foi alterado durante a exportação, por isso foi mantido. A versão anterior está ao lado como {kept}.',
             restoredOnNextStart:
-                'Alguns ficheiros substituídos pela exportação ainda não puderam ser repostos. O EVB Viewer repõe-nos no próximo arranque.',
+                'O EVB Viewer não conseguiu acabar de verificar os ficheiros de uma exportação incompleta. Certifique-se de que a pasta deles está acessível e reinicie o EVB Viewer. Até lá, conserve as cópias deixadas ao lado dos seus ficheiros.',
+            nameTaken:
+                'Já existe um ficheiro com este nome, que não foi substituído. Escolha outro nome ou selecione esse ficheiro para o substituir.',
             stillHidden:
                 'Uma exportação interrompida deixou versões anteriores dos seus ficheiros com nomes ocultos em {folder}: {files}. O EVB Viewer tenta de novo em cada arranque. Também pode devolver-lhes o nome.',
             settledOnStart: 'Uma exportação interrompida foi agora resolvida. Não precisa de fazer nada.',
@@ -2812,8 +2868,9 @@ export default {
             start: 'Não foi possível iniciar o OCR',
             noPdfData: 'Sem dados ou caminho de PDF na resposta',
             createSearchablePdf: 'Não foi possível criar o PDF pesquisável',
-            changedReload:
-                'Os resultados de OCR não foram aplicados porque o documento mudou. Recarregue o ficheiro e execute OCR novamente.',
+            documentChanged: 'O documento mudou durante o OCR, por isso os resultados não foram aplicados. Execute OCR novamente.',
+            fileChanged:
+                'O EVB Viewer não conseguiu confirmar que o ficheiro no disco continua a ser o mesmo, por isso os resultados do OCR não foram aplicados. Se tiver alterações não guardadas, conserve-as com «Guardar como». Depois recarregue o ficheiro e execute OCR novamente.',
             noText: 'Nenhum texto OCR encontrado. Execute o OCR primeiro.',
             exportDocx: 'Não foi possível exportar o DOCX',
             cancel: 'Não foi possível cancelar o OCR',
@@ -2940,6 +2997,8 @@ export default {
                 'Não é possível ler os segredos do assistente guardados pela versão anterior. Introduza-os novamente nas definições para: {accounts}.',
             graphicsDriverFailed:
                 'O controlador gráfico falhou e a aplicação desenha agora sem ele. Os seus documentos não são afetados, mas o deslocamento pode ser mais lento. Atualizar o controlador gráfico costuma ajudar.',
+            graphicsStartUnfinished:
+                'O arranque anterior não terminou, por isso, por agora, a aplicação desenha sem o controlador gráfico. Os seus documentos não são afetados, mas o deslocamento pode ser mais lento.',
             documentNotReopenedTitle: 'Documento não reaberto',
             pagesMissingDescription:
                 '{fileName} está danificado ou incompleto. Está aberta uma cópia reparada, na qual podem faltar páginas. Guarde-a com um novo nome. O ficheiro original não será alterado.',
@@ -2967,6 +3026,8 @@ export default {
             quitAnyway: 'Sair mesmo assim',
             storageFull: 'O armazenamento está cheio. Liberte espaço e tente novamente.',
             storageUnavailable: 'O acesso ao armazenamento está bloqueado. Permita o acesso e tente novamente.',
+            fileUnusable:
+                'Não foi possível usar o ficheiro de definições. Não foi alterado e, por agora, aplicam-se as definições predefinidas. Verifique o ficheiro e reinicie o EVB Viewer.',
             recovered:
                 'Não foi possível usar as definições guardadas, por isso foram restaurados os valores predefinidos. O ficheiro anterior foi guardado como cópia de recuperação quando possível.',
             recoveredWithPath:
@@ -3215,9 +3276,18 @@ export default {
             '{path} conduz a uma pasta usada por ambas as aplicações. Nada foi transferido e o seu trabalho continua no EVB Viewer Next. Dê a cada aplicação a sua própria pasta e inicie novamente o EVB Viewer.',
         linkedDescription:
             'A pasta de dados do EVB Viewer Next, {path}, é uma ligação. Nada foi transferido. Coloque a pasta real no lugar da ligação e inicie novamente o EVB Viewer.',
-        appKeptTitle: 'O EVB Viewer Next ainda está instalado',
-        appKeptDescription:
-            'A pasta {path} também contém ficheiros que não fazem parte da aplicação, por isso nada foi eliminado nela. Mova os seus ficheiros para outro local e o EVB Viewer remove a aplicação antiga num arranque posterior.',
+        completeTitle: 'O seu trabalho do EVB Viewer Next está agora no EVB Viewer.',
+        completeDescription: 'Pode eliminar o EVB Viewer Next.',
+        checkPersonalFiles: 'Antes de eliminar a aplicação, verifique se contém ficheiros pessoais.',
+        checkFolder:
+            'A pasta {path} contém itens que não fazem parte da aplicação. Mova os seus ficheiros para outra pasta antes de desinstalar o EVB Viewer Next.',
+        unreadable:
+            'Não foi possível verificar todo o conteúdo da pasta {path}. Mova os seus ficheiros para outra pasta antes de desinstalar o EVB Viewer Next.',
+        hiddenCopy: 'Uma atualização anterior deixou uma cópia oculta do EVB Viewer Next em {path}.',
+        openFolder: 'Abrir pasta',
+        showOldFolder: 'Mostrar pasta anterior',
+        showInFinder: 'Mostrar no Finder',
+        installedApps: 'Aplicações instaladas',
         unfinishedDescription:
             'Parte do seu trabalho do EVB Viewer Next não chegou. A pasta {path} contém tudo. Se a pasta não existir, reponha-a a partir de uma cópia de segurança. Depois inicie novamente o EVB Viewer.',
     },

@@ -1,7 +1,7 @@
 //! The app's half against real pipes and processes. `/bin/sh` stands in for
 //! pkexec and for the user's half of the helper.
 use super::*;
-use crate::updates::linux::{Handoff, Linux, packaged, send};
+use crate::updates::linux::{Handoff, Linux, from_package, packaged, packaged_helper, send};
 use evb_updater::Identity;
 use evb_updater::linux::{Request, Work};
 use std::time::{Duration, Instant};
@@ -44,6 +44,7 @@ fn start_with(probe: &Probe, server: &Server, script: &str, relaunch: &str) -> B
     };
     let installer = Arc::new(Linux {
         dir: probe.dir.clone(),
+        packaged: true,
         handoff: Some(Handoff {
             install: sh("install.sh", script),
             relaunch: sh("relaunch.sh", relaunch),
@@ -225,8 +226,10 @@ head -c 7 >> "$1/commit"
     let root = probe.root.path();
     ended(&probe);
     assert_eq!(fs::read(root.join("commit")).unwrap(), b"");
-    // A living waiter would write this right after the installer's end.
-    std::thread::sleep(Duration::from_millis(300));
+    // A living waiter would still hold the handoff lock and write answers after the installer ends.
+    eventually("the waiter stayed", || {
+        !lock_held(&probe.dir.join("handoff.lock"))
+    });
     assert!(!root.join("answers").exists());
     probe.uncharged();
 }
@@ -327,7 +330,21 @@ fn cancelling_ends_the_password_dialog_and_never_commits() {
 fn cancelling_lets_go_of_an_installer_that_does_not_read() {
     use std::io::Read as _;
     use std::process::{Command, Stdio};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    };
+    struct CountingReader<R> {
+        inner: R,
+        reads: Arc<AtomicUsize>,
+    }
+    impl<R: std::io::Read> std::io::Read for CountingReader<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let count = self.inner.read(buf)?;
+            self.reads.fetch_add(1, Ordering::AcqRel);
+            Ok(count)
+        }
+    }
     let mut installer = Command::new("sleep")
         .arg("60")
         .stdin(Stdio::piped())
@@ -336,10 +353,30 @@ fn cancelling_lets_go_of_an_installer_that_does_not_read() {
     let pipe = installer.stdin.take().unwrap();
     let cancelled = Arc::new(AtomicBool::new(false));
     let asked = cancelled.clone();
-    let more_than_fits = std::io::repeat(0).take(4 * 1024 * 1024);
-    let sending =
-        std::thread::spawn(move || send(pipe, more_than_fits, || asked.load(Ordering::Relaxed)));
-    std::thread::sleep(Duration::from_millis(200));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let seen_reads = reads.clone();
+    let (stalled_tx, stalled_rx) = mpsc::channel();
+    let last_reads = AtomicUsize::new(usize::MAX);
+    let stalled_once = AtomicBool::new(false);
+    let more_than_fits = CountingReader {
+        inner: std::io::repeat(0).take(4 * 1024 * 1024),
+        reads,
+    };
+    let sending = std::thread::spawn(move || {
+        send(pipe, more_than_fits, || {
+            let current = seen_reads.load(Ordering::Acquire);
+            if current > 0
+                && last_reads.swap(current, Ordering::AcqRel) == current
+                && !stalled_once.swap(true, Ordering::AcqRel)
+            {
+                let _ = stalled_tx.send(());
+            }
+            asked.load(Ordering::Relaxed)
+        })
+    });
+    stalled_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("send never blocked on the full pipe");
     assert!(!sending.is_finished());
     cancelled.store(true, Ordering::Relaxed);
     eventually("the pipe stayed open", || sending.is_finished());
@@ -393,6 +430,16 @@ impl Desk {
     }
 
     fn start(&self, version: &str, work: fn() -> Work, complete: Complete) -> Launch {
+        self.start_as(version, true, work, complete)
+    }
+
+    fn start_as(
+        &self,
+        version: &str,
+        packaged: bool,
+        work: fn() -> Work,
+        complete: Complete,
+    ) -> Launch {
         Updates::assemble(
             admit(Some("direct"), ReleaseTag::parse_version(version)),
             self.probe.settings(),
@@ -400,6 +447,7 @@ impl Desk {
             || {
                 Ok(Arc::new(Linux {
                     dir: self.probe.dir.clone(),
+                    packaged,
                     handoff: None,
                     work,
                     complete,
@@ -534,6 +582,57 @@ fn a_version_that_runs_counts_as_installed_once_dpkg_has_finished() {
 }
 
 #[test]
+fn a_manual_package_install_is_not_interrupted_while_apt_or_dpkg_holds_its_lock() {
+    let desk = Desk::new();
+    let report = || says(desk.start(VERSION, || Work::Ended, || Some(false)));
+    for name in ["lock", "lock-frontend"] {
+        let path = desk.probe.root.path().join(name);
+        let lock = File::create(&path).unwrap();
+        lock.try_lock().unwrap();
+        assert_eq!(report(), None, "{name} is held");
+        drop(lock);
+        assert_eq!(report(), Some(Problem::Incomplete), "{name} is idle");
+    }
+}
+
+/// A power cut during a manual `.deb` installation leaves no native handoff
+/// record or traces, yet a positively identified packaged copy still warns.
+#[test]
+fn an_interrupted_manual_package_install_is_reported_without_a_handoff_record() {
+    let ended = || Work::Ended;
+    assert_eq!(
+        says(Desk::new().start_as(VERSION, true, ended, || Some(false))),
+        Some(Problem::Incomplete)
+    );
+
+    let desk = Desk::new();
+    let _commit = desk.probe.store().commit_install(VERSION).unwrap();
+    let Launch::Run(app) = desk.start_as(VERSION, true, ended, || Some(false)) else {
+        panic!("the app stays closed");
+    };
+    let report = app.startup_report().unwrap();
+    let previous = report.previous_handoff.as_ref().unwrap();
+    assert_eq!(previous.problem(), Some(Problem::Incomplete));
+    assert!(!desk.probe.store().legacy_marker_path().exists());
+
+    // Complete or unknown dpkg status reports nothing without a handoff trace.
+    assert_eq!(
+        says(Desk::new().start_as(VERSION, true, ended, || Some(true))),
+        None
+    );
+    assert_eq!(
+        says(Desk::new().start_as(VERSION, true, ended, || None)),
+        None
+    );
+
+    // An unpacked copy that did not come from our package does not warn.
+    assert_eq!(
+        says(Desk::new().start_as(VERSION, false, ended, || Some(false))),
+        None
+    );
+}
+
+#[test]
 fn only_somebody_elses_lock_counts_as_held() {
     use std::fs::TryLockError;
     use std::os::unix::fs::PermissionsExt as _;
@@ -584,6 +683,7 @@ fn only_the_installed_package_updates_itself() {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, "/opt\n/opt/EVB Viewer/evb-viewer\n").unwrap();
     }
+    assert!(from_package(identity, &exe, root));
     assert!(!packaged(identity, &exe, root), "without systemd");
     fs::create_dir_all(root.join("run/systemd/system")).unwrap();
     assert!(packaged(identity, &exe, root));
@@ -597,4 +697,53 @@ fn only_the_installed_package_updates_itself() {
     }
     fs::write(&list, "/opt/EVB Viewer/other\n").unwrap();
     assert!(!packaged(identity, &exe, root));
+}
+
+#[test]
+fn a_symlinked_opt_still_counts_as_our_installed_package() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let identity = Identity::Stable;
+    let real_opt = root.join("real-opt");
+    let exe = real_opt.join("EVB Viewer/evb-viewer");
+    let helper = exe.with_file_name("evb-update-helper");
+    let list = root.join("var/lib/dpkg/info/evb-viewer.list");
+    for file in [
+        exe.clone(),
+        helper.clone(),
+        root.join("usr/share/polkit-1/actions/com.evb.viewer.update.policy"),
+        root.join("usr/bin/pkexec"),
+        list.clone(),
+    ] {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "/opt\n/opt/EVB Viewer/evb-viewer\n").unwrap();
+    }
+    std::os::unix::fs::symlink(&real_opt, root.join("opt")).unwrap();
+    fs::create_dir_all(root.join("run/systemd/system")).unwrap();
+
+    // `current_exe()` resolves through `/opt` to `real-opt`, yet the binary is
+    // the exact same file by device/inode.
+    assert!(from_package(identity, &exe, root));
+    assert!(packaged(identity, &exe, root));
+    assert_eq!(
+        packaged_helper(identity),
+        Path::new("/opt/EVB Viewer/evb-update-helper")
+    );
+
+    // dpkg replaces directory entries. A tree of hard links would keep the
+    // old version even though both files have the same inodes today.
+    let linked = root.join("linked/evb-viewer");
+    fs::create_dir_all(linked.parent().unwrap()).unwrap();
+    fs::hard_link(&exe, &linked).unwrap();
+    fs::hard_link(&helper, linked.with_file_name("evb-update-helper")).unwrap();
+    assert!(!from_package(identity, &linked, root));
+    assert!(!packaged(identity, &linked, root));
+
+    // A separate copy with identical contents still has a different inode.
+    let copy = root.join("copy/evb-viewer");
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::copy(&exe, &copy).unwrap();
+    fs::copy(&helper, copy.with_file_name("evb-update-helper")).unwrap();
+    assert!(!from_package(identity, &copy, root));
+    assert!(!packaged(identity, &copy, root));
 }

@@ -17,7 +17,7 @@ use crate::{
     field::Field,
     layout::{Affinity, Anchor},
     search::{self, Event, Hit, Offset, Query, Request, Search},
-    selection::layer::Mark,
+    selection::layer::{Mark, Phrase},
     shell::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
@@ -809,6 +809,70 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn split_and_moved_tabs_keep_the_submitted_search_and_reading_place(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::{
+            Viewer,
+            tab::tests::{editable_tab, test_options},
+        };
+        use gpui::AppContext;
+
+        let (dir, view, cx) = editable_tab("search-split", cx);
+        let _requests = cx.update(|window, cx| {
+            let shared = view.read(cx).shared().unwrap().clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests("rev-1"));
+            view.update(cx, |viewer, cx| {
+                viewer.focus_search(window, cx);
+                viewer.toggle_option(0, cx);
+            });
+            requests
+        });
+        cx.simulate_input("Row");
+        cx.simulate_keystrokes("enter");
+        three_matches(&view, cx, false);
+        cx.simulate_keystrokes("enter");
+        let copies = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                // Both seeds share this reader. Use the linked-pane fixture so
+                // opening either tab skips the OS thread on GPUI's test scheduler.
+                let doc = viewer.document.as_mut().unwrap();
+                doc.reader = cx
+                    .global::<crate::workspace::session::Session>()
+                    .readers
+                    .inert_pdf_pages(doc.path.clone(), doc.pages.clone())
+                    .reader;
+                doc.session = doc.reader.subscribe().0;
+                viewer.jump(4);
+            });
+            let viewer = view.read(cx);
+            [
+                viewer.linked_seed(cx).unwrap(),
+                viewer.snapshot(cx).unwrap(),
+            ]
+            .map(|seed| cx.new(|cx| Viewer::tab(test_options(), seed, window, cx)))
+        });
+        for copy in copies {
+            cx.read(|cx| {
+                let found = copy
+                    .read(cx)
+                    .found()
+                    .expect("the copied query has a search");
+                assert!(found.query.match_case);
+            });
+            three_matches(&copy, cx, false);
+            assert_eq!(state(&copy, cx), ("Row".into(), Some(1), 3));
+            cx.update(|_, cx| {
+                assert_eq!(copy.read(cx).page, 4);
+                copy.update(cx, |viewer, cx| viewer.step_match(true, cx));
+            });
+            assert_eq!(state(&copy, cx), ("Row".into(), Some(2), 3));
+            assert_eq!(state(&view, cx), ("Row".into(), Some(1), 3));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn enter_steps_an_unchanged_query_and_runs_a_changed_one(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = super::super::tab::tests::editable_tab("search-enter", cx);
         // Stand in for the index thread: the fixture is no real PDF.
@@ -856,6 +920,353 @@ pub(super) mod tests {
             assert_eq!((current, held), (None, 0));
             three_matches(&view, cx, false);
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A placed page whose items each stand on a line of their own.
+    pub(crate) fn lines(texts: &[&str]) -> crate::selection::layer::Layer {
+        use crate::selection::{
+            Inventory,
+            layer::{Layer, PageData, Placement},
+        };
+        use gpui::{point, px, size};
+        use serde_json::json;
+
+        let items: Vec<_> = texts
+            .iter()
+            .enumerate()
+            .map(|(line, text)| {
+                json!({"str": text, "dir": "ltr", "fontName": "f1", "hasEOL": true,
+                    "transform": [12., 0., 0., 12., 20., 250. - 50. * line as f64],
+                    "width": 60., "height": 12.})
+            })
+            .collect();
+        let page = Inventory::from_data(json!({"kind": "text", "content": {"items": items,
+            "styles": {"f1": {"ascent": 0.8, "descent": -0.2}}}}))
+        .unwrap();
+        let mut layer = Layer::default();
+        layer.place(std::iter::once(Placement {
+            number: 1,
+            bounds: gpui::Bounds::new(point(px(0.), px(0.)), size(px(200.), px(300.))),
+            matrix: [1., 0., 0., -1., 0., 300.],
+            view: [0., 0., 200., 300.],
+        }));
+        assert!(layer.request(1, 1).is_some());
+        assert_eq!(layer.receive(1, Some(PageData::Text(page))), Some(1));
+        layer
+    }
+
+    /// What the panel's summary line says.
+    fn summary(cx: &mut gpui::VisualTestContext) -> String {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            crate::ui::a11y_nodes(window)
+                .values()
+                .filter(|node| node["aria"]["role"] == "Status")
+                .filter_map(|node| node["aria"]["label"].as_str())
+                .find(|label| label.contains("for \u{201c}"))
+                .expect("a summary")
+                .to_owned()
+        })
+    }
+
+    #[test]
+    fn a_selection_becomes_one_short_line_of_query() {
+        let phrase = |texts: &[&str]| {
+            let mut layer = lines(texts);
+            assert!(layer.select_all());
+            layer.selected_phrase().map(|phrase| phrase.text)
+        };
+        assert_eq!(phrase(&["two", "words"]).as_deref(), Some("two words"));
+        assert_eq!(phrase(&["exam-", "ple"]).as_deref(), Some("example"));
+        assert_eq!(phrase(&[&"a".repeat(100)]), Some("a".repeat(100)));
+        assert_eq!(phrase(&[&"a".repeat(101)]), None);
+        assert_eq!(phrase(&["  "]), None);
+        assert!(lines(&["nothing selected"]).selected_phrase().is_none());
+    }
+
+    #[gpui::test]
+    fn find_takes_the_selected_words_and_starts_at_their_place(cx: &mut gpui::TestAppContext) {
+        use gpui::{point, px};
+
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("search-selected", cx);
+        cx.simulate_accessibility_activation();
+        // Stand in for the index thread: the fixture is no real PDF.
+        let _requests = cx.update(|window, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            let revision = view.read(cx).document.as_ref().unwrap().revision.clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
+            view.update(cx, |viewer, cx| {
+                viewer.focus_search(window, cx);
+                viewer.toggle_option(2, cx);
+                window.focus(&viewer.focus, cx);
+                let mut text = lines(&["Row", "Row", "Row"]);
+                // A double click on the second line.
+                text.begin(point(px(22.), px(97.)), 2);
+                viewer.document.as_mut().unwrap().text = text;
+                viewer.find(window, cx);
+                let query = &viewer.found().unwrap().query;
+                assert_eq!((query.text.as_str(), query.use_regex), ("Row", false));
+                let field = viewer.tab.sidebar.as_ref().unwrap().query.clone().unwrap();
+                assert_eq!(field.read(cx).text(), "Row");
+                assert!(gpui::Focusable::focus_handle(field.read(cx), cx).is_focused(window));
+            });
+            requests
+        });
+        three_matches(&view, cx, false);
+        assert_eq!(state(&view, cx), ("Row".into(), Some(1), 3));
+        let row = "for \u{201c}\u{2068}Row\u{2069}\u{201d}";
+        assert_eq!(summary(cx), format!("2 of 3 {row}"));
+        assert!(cx.debug_bounds("search-wrapped").is_none());
+
+        // Past either end the panel says where the search went on.
+        cx.simulate_keystrokes("enter enter");
+        let first = format!("1 of 3 {row}. Continued from the first result");
+        assert_eq!(summary(cx), first);
+        assert!(cx.debug_bounds("search-wrapped").is_some());
+        cx.simulate_keystrokes("shift-enter");
+        let last = format!("3 of 3 {row}. Continued from the last result");
+        assert_eq!(summary(cx), last);
+        cx.simulate_keystrokes("shift-enter");
+        assert_eq!(summary(cx), format!("2 of 3 {row}"));
+
+        // A query being typed is not replaced.
+        cx.simulate_keystrokes("end");
+        cx.simulate_input("s");
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.find(window, cx)));
+        let field = cx.update(|_, cx| {
+            let sidebar = view.read(cx).tab.sidebar.as_ref().unwrap();
+            sidebar.query.as_ref().unwrap().read(cx).text().to_owned()
+        });
+        assert_eq!(field, "Rows");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn edit_find_keeps_the_unsubmitted_query_and_options(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable;
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("find-menu-query", cx);
+        let (requests, field) = cx.update(|window, cx| {
+            window.activate_window();
+            let shared = view.read(cx).shared().unwrap().clone();
+            let revision = view.read(cx).document.as_ref().unwrap().revision.clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
+            let field = view.update(cx, |viewer, cx| {
+                let mut text = lines(&["Selected"]);
+                assert!(text.select_all());
+                viewer.document.as_mut().unwrap().text = text;
+                window.focus(&viewer.focus, cx);
+                viewer.find(window, cx);
+                viewer.toggle_option(2, cx);
+                viewer.tab.sidebar.as_ref().unwrap().query.clone().unwrap()
+            });
+            (requests, field)
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| field.read(cx).text().to_owned()), "Selected");
+        cx.simulate_input("other.*");
+        cx.run_until_parked();
+        let before = cx.read(|cx| view.read(cx).found().unwrap().query.clone());
+        assert!(before.use_regex);
+        // Discard warm-up and the two searches started before typing.
+        while requests().is_some() {}
+        view.update_in(cx, |viewer, window, cx| {
+            assert!(field.read(cx).focus_handle(cx).is_focused(window));
+            assert!(viewer.selected_phrase().is_some());
+            assert!(
+                viewer
+                    .choose_app_menu_label("Edit", "Find...", window, cx)
+                    .is_some()
+            );
+        });
+        cx.run_until_parked();
+        let check = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                assert!(field.read(cx).focus_handle(cx).is_focused(window));
+                assert_eq!(field.read(cx).text(), "other.*");
+                assert_eq!(view.read(cx).found().unwrap().query, before);
+                assert!(requests().is_none(), "no replacement search");
+            });
+        };
+        check(cx);
+        // Merely opening the panel must not search an old page selection either.
+        view.update_in(cx, |viewer, window, cx| {
+            window.focus(&viewer.focus, cx);
+            let input = serde_json::json!({"tab": "search"});
+            viewer
+                .agent_action(
+                    "ui.open_sidebar_tab",
+                    input.as_object().unwrap(),
+                    false,
+                    window,
+                    cx,
+                )
+                .unwrap();
+        });
+        cx.run_until_parked();
+        check(cx);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_selected_words_are_the_current_match_under_every_option(cx: &mut gpui::TestAppContext) {
+        use super::{Event, search};
+        use gpui::{point, px};
+
+        // The option, the lines, the clicked one, and where the engine finds the word.
+        type Case = (
+            Option<usize>,
+            &'static [&'static str],
+            usize,
+            &'static [usize],
+        );
+
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("search-options", cx);
+        // A line the option rules out or a joined hyphen shifts any count.
+        let cases: [Case; 4] = [
+            (Some(0), &["ROW", "row", "row"], 1, &[4, 8]),
+            (Some(1), &["rows", "row", "row"], 1, &[5, 9]),
+            (None, &["exam-", "ple", "row", "row"], 2, &[8, 12]),
+            (None, &["row", "row", "row"], 2, &[0, 4, 8]),
+        ];
+        for (option, texts, line, starts) in cases {
+            let _requests = cx.update(|window, cx| {
+                let shared = view.read(cx).shared().expect("shared").clone();
+                let revision = view.read(cx).document.as_ref().unwrap().revision.clone();
+                let requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
+                view.update(cx, |viewer, cx| {
+                    viewer.focus_search(window, cx);
+                    if let Some(option) = option {
+                        viewer.toggle_option(option, cx);
+                    }
+                    window.focus(&viewer.focus, cx);
+                    let mut text = lines(texts);
+                    text.begin(point(px(22.), px(47. + 50. * line as f32)), 2);
+                    viewer.document.as_mut().unwrap().text = text;
+                    viewer.find(window, cx);
+                    let found = viewer.found().unwrap();
+                    assert_eq!(found.query.text, "row");
+                    let results: Vec<_> = starts
+                        .iter()
+                        .enumerate()
+                        .map(|(ordinal, &start)| hit(1, ordinal, start, "row"))
+                        .collect();
+                    let document = found.document;
+                    let generation = found.generation;
+                    let answer = |results, provisional| Event::Results {
+                        generation,
+                        window: search::Window {
+                            results,
+                            truncated: false,
+                            page_count: 1,
+                            coverage: None,
+                        },
+                        elapsed: Default::default(),
+                        provisional,
+                    };
+                    let own = starts.len() - (texts.len() - line);
+                    // An earlier match may be missing from the provisional list.
+                    // Keep the selected place as its ordinal changes.
+                    if own > 0 {
+                        viewer.search_event(
+                            document,
+                            answer(vec![hit(1, 0, starts[own], "row")], true),
+                            cx,
+                        );
+                        assert_eq!(viewer.found().unwrap().current, Some(0));
+                    }
+                    viewer.search_event(document, answer(results, false), cx);
+                    assert_eq!(viewer.found().unwrap().current, Some(own), "{texts:?}");
+                    if let Some(option) = option {
+                        viewer.toggle_option(option, cx);
+                    }
+                });
+                requests
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn selected_quotation_marks_are_searched_for(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("search-quotes", cx);
+        let _requests = cx.update(|window, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            let revision = view.read(cx).document.as_ref().unwrap().revision.clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
+            view.update(cx, |viewer, cx| {
+                let mut text = lines(&["\"Row\""]);
+                assert!(text.select_all());
+                viewer.document.as_mut().unwrap().text = text;
+                viewer.find(window, cx);
+            });
+            requests
+        });
+        three_matches(&view, cx, false);
+        assert_eq!(state(&view, cx), ("\"Row\"".into(), Some(0), 3));
+        // Enter in the field goes on with the same query, and so does an option.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(state(&view, cx), ("\"Row\"".into(), Some(1), 3));
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.toggle_option(0, cx)));
+        assert_eq!(state(&view, cx).0, "\"Row\"");
+        for text in ["Row", "\"", "\"\"", "\"a\" and \"b\"", "say \"Row\""] {
+            assert_eq!(super::resolve(&super::literal(text)), text);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn selected_words_past_the_first_window_are_reached(cx: &mut gpui::TestAppContext) {
+        use super::{Event, Offset, Viewer, search};
+        use crate::selection::layer::Phrase;
+
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("search-far", cx);
+        cx.simulate_accessibility_activation();
+        let answer = |viewer: &mut Viewer,
+                      hits: [(u32, usize, usize); 2],
+                      cx: &mut gpui::Context<Viewer>| {
+            let found = viewer.found().unwrap();
+            let results = hits.map(|(page, on_page, ordinal)| super::Hit {
+                page_match_index: on_page,
+                ..hit(page, ordinal, 4 * on_page, "Row")
+            });
+            let event = Event::Results {
+                generation: found.generation,
+                window: search::Window {
+                    results: results.into(),
+                    truncated: true,
+                    page_count: 9,
+                    coverage: None,
+                },
+                elapsed: Default::default(),
+                provisional: false,
+            };
+            viewer.search_event(found.document, event, cx);
+        };
+        let _requests = cx.update(|window, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            let revision = view.read(cx).document.as_ref().unwrap().revision.clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
+            view.update(cx, |viewer, cx| {
+                let phrase = Phrase {
+                    text: "Row".into(),
+                    page: 3,
+                    at: 4,
+                };
+                viewer.search_phrase(phrase, window, cx);
+                answer(viewer, [(1, 0, 0), (3, 0, 1)], cx);
+                let found = viewer.found().unwrap();
+                assert!(found.searching && found.current.is_none());
+                assert_eq!(found.offset, Offset::At(2));
+                answer(viewer, [(3, 1, 2), (4, 0, 3)], cx);
+                assert_eq!(viewer.found().unwrap().current, Some(0));
+                assert_eq!(viewer.page, 3);
+            });
+            requests
+        });
+        // More matches follow, so the total is open.
+        assert!(summary(cx).starts_with("3 of 4+ "));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1184,7 +1595,16 @@ enum Want {
     First,
     Last,
     Ordinal(usize),
+    /// The selected words themselves, by where they start in the page's text.
+    /// Which match that is depends on the search options, so it is not counted.
+    Selected {
+        page: u32,
+        at: usize,
+    },
 }
+
+/// How many matches are passed over to reach the selected words.
+const SELECTED_REACH: usize = 20 * search::RESULT_LIMIT;
 
 /// One search of one document, as this tab shows it.
 pub(super) struct Found {
@@ -1220,9 +1640,13 @@ pub(super) struct Found {
     /// The page header the list's keyboard cursor is on, rather than on the
     /// current match.
     pub(super) header: Option<u32>,
+    /// The last step went past an end: forwards to the first match, or
+    /// backwards to the last one.
+    pub(super) wrapped: Option<bool>,
 }
 
-/// A search that runs again because the document's bytes changed, not because the reader asked.
+/// A submitted search to run again on a new view or revision.
+#[derive(Clone)]
 pub(super) struct Repeat {
     query: Query,
     ordinal: Option<usize>,
@@ -1311,6 +1735,16 @@ fn resolve(text: &str) -> String {
     }
 }
 
+/// What the query field holds so that `resolve` gives back exactly `text`:
+/// words that stand in quotation marks get a pair around them.
+fn literal(text: &str) -> String {
+    if resolve(text) == text {
+        text.to_owned()
+    } else {
+        format!("\"{text}\"")
+    }
+}
+
 /// `goToResult`: where a step past the window goes.
 fn step_beyond(found: &Found, forward: bool) -> Option<(Offset, Want)> {
     let first = found.results.first()?.match_index;
@@ -1355,6 +1789,7 @@ impl Viewer {
         };
         found.searching = false;
         found.cancelled = true;
+        found.wrapped = None;
         if let Some((worker, _)) = self.document.as_ref().and_then(|doc| doc.search.as_ref()) {
             worker.cancel();
         }
@@ -1476,6 +1911,65 @@ impl Viewer {
         );
     }
 
+    /// Ctrl+F: words selected on the page become the query. Without them, or
+    /// from the query field itself, the query stays as it is.
+    pub(super) fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typing = self
+            .tab
+            .sidebar
+            .as_ref()
+            .and_then(|sidebar| sidebar.query.as_ref())
+            .is_some_and(|query| query.read(cx).focus_handle(cx).is_focused(window));
+        match self.selected_phrase().filter(|_| !typing) {
+            Some(phrase) => self.search_phrase(phrase, window, cx),
+            None => self.focus_search(window, cx),
+        }
+    }
+
+    pub(super) fn selected_phrase(&self) -> Option<Phrase> {
+        self.document.as_ref()?.text.selected_phrase()
+    }
+
+    /// Searches for selected words literally and starts at their own place.
+    pub(super) fn search_phrase(
+        &mut self,
+        phrase: Phrase,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_search(window, cx);
+        let Some(sidebar) = &mut self.tab.sidebar else {
+            return;
+        };
+        let typed = literal(&phrase.text);
+        sidebar.text = typed.clone();
+        if let Some(query) = sidebar.query.clone() {
+            query.update(cx, |field, cx| {
+                field.set_text(&typed, window, cx);
+                field.select_everything(window, cx);
+            });
+        }
+        let options = self
+            .found()
+            .map(|found| found.query.clone())
+            .unwrap_or_default();
+        self.search_from(
+            Query {
+                text: phrase.text,
+                use_regex: false,
+                ..options
+            },
+            None,
+            cx,
+        );
+        if let Some(found) = self.found_mut() {
+            found.want = Want::Selected {
+                page: phrase.page,
+                at: phrase.at,
+            };
+        }
+    }
+
     /// The query field of the panel. An emptied one clears the results at once; other
     /// edits wait for Enter or a step.
     pub(super) fn new_query_field(
@@ -1572,6 +2066,7 @@ impl Viewer {
             provisional: false,
             folded: Default::default(),
             header: None,
+            wrapped: None,
         };
         let searching = found.searching;
         if let Some(sidebar) = &mut self.tab.sidebar {
@@ -1631,7 +2126,8 @@ impl Viewer {
                 message,
             } if generation == found.generation => {
                 found.searching = false;
-                crate::app_log::error(&format!("search failed: {message}"));
+                // Parser diagnostics can echo the reader’s search expression.
+                crate::app_log::error(&format!("search failed: {}", message.code));
                 found.error = failure;
             }
             Event::Results {
@@ -1648,6 +2144,18 @@ impl Viewer {
                     let want = found.want;
                     found.searching = false;
                     return self.request_match_window(Offset::Last, want, cx);
+                }
+                // The selected words lie past this window.
+                if !provisional
+                    && window.truncated
+                    && let Want::Selected { page, at } = found.want
+                    && let Some(last) = window.results.last()
+                    && (last.page_number, last.start_offset) < (page, at)
+                    && last.match_index < SELECTED_REACH
+                {
+                    let (next, want) = (Offset::At(last.match_index + 1), found.want);
+                    found.searching = false;
+                    return self.request_match_window(next, want, cx);
                 }
                 found.searching = provisional;
                 found.truncated = window.truncated;
@@ -1674,6 +2182,36 @@ impl Viewer {
                         .iter()
                         .position(|hit| hit.match_index == ordinal)
                         .or(found.results.len().checked_sub(1)),
+                    Want::Selected { page, at } => {
+                        let on_page = |hit: &Hit| hit.page_number == page;
+                        let exact = found
+                            .results
+                            .iter()
+                            .position(|hit| on_page(hit) && hit.start_offset == at);
+                        // Until the search ends its page may still be read. After that
+                        // the nearest match stands in for one the index reads otherwise.
+                        exact.or_else(|| {
+                            let last = found
+                                .results
+                                .len()
+                                .checked_sub(1)
+                                .filter(|_| !provisional)?;
+                            let near = |hit: &Hit| hit.start_offset.abs_diff(at);
+                            Some(
+                                found
+                                    .results
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, hit)| on_page(hit))
+                                    .min_by_key(|(_, hit)| near(hit))
+                                    .map(|(index, _)| index)
+                                    .or_else(|| {
+                                        found.results.iter().position(|hit| hit.page_number > page)
+                                    })
+                                    .unwrap_or(last),
+                            )
+                        })
+                    }
                 };
                 let current = if kept.is_some() || (provisional && found.current.is_some()) {
                     None
@@ -1691,6 +2229,7 @@ impl Viewer {
                     found.results.first().map(|hit| hit.match_index),
                     "ms": elapsed.as_secs_f64() * 1000.0,
                     "sinceQueryMs": found.started.elapsed().as_secs_f64() * 1000.0});
+                let wrapped = found.wrapped;
                 self.record(line);
                 if !quiet {
                     if let Some(index) = current {
@@ -1698,6 +2237,7 @@ impl Viewer {
                         // The reader chose nothing, so the final answer still decides.
                         if let Some(found) = self.found_mut() {
                             found.want = want;
+                            found.wrapped = wrapped;
                         }
                     }
                 } else if let Some(found) = self.found_mut()
@@ -1730,6 +2270,7 @@ impl Viewer {
         found.reveal = true;
         found.quiet = false;
         found.header = None;
+        found.wrapped = None;
         found.folded.remove(&hit_page);
         self.wheel.fence();
         // The painted match moved: the next rest reports it.
@@ -1774,10 +2315,18 @@ impl Viewer {
             return self.select_match(next, cx);
         }
         let Some((offset, want)) = step_beyond(found, forward) else {
-            let wrap = if forward { 0 } else { found.results.len() - 1 };
-            return self.select_match(wrap, cx);
+            let count = found.results.len();
+            self.select_match(if forward { 0 } else { count - 1 }, cx);
+            if let Some(found) = self.found_mut().filter(|_| count > 1) {
+                found.wrapped = Some(forward);
+            }
+            return;
         };
         self.request_match_window(offset, want, cx);
+        let wraps = offset == Offset::Last || (forward && offset == Offset::At(0));
+        if let Some(found) = self.found_mut().filter(|_| wraps) {
+            found.wrapped = Some(forward);
+        }
     }
 
     /// The newest search, to run again once the document's changed bytes are open.
@@ -1811,6 +2360,7 @@ impl Viewer {
         found.searching = true;
         found.error = None;
         found.provisional = false;
+        found.wrapped = None;
         let request = found.request();
         if let Some(worker) = self.search_worker(cx) {
             worker.query(request);
@@ -1846,6 +2396,7 @@ impl Viewer {
             provisional: false,
             folded: Default::default(),
             header: None,
+            wrapped: None,
         });
         let flag = match option {
             0 => &mut found.query.match_case,
@@ -2329,5 +2880,38 @@ fn engine_search_failure_has_localized_reopen_advice(cx: &mut gpui::TestAppConte
             viewer.found().unwrap().error.as_deref(),
             Some(strings.text("errors.search.reopen"))
         );
+    });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn failed_regex_search_exports_only_the_error_code(cx: &mut gpui::TestAppContext) {
+    crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+        let query = Query {
+            text: "(?x)SEARCH_PRIVATE_MARKER#end".into(),
+            whole_word: true,
+            use_regex: true,
+            match_case: true,
+        };
+        query.admissible().unwrap();
+        // A trailing extended-mode comment can swallow the engine's whole-word suffix.
+        let diagnostic = regex::Regex::new(&format!(r"\b({})\b", query.text)).unwrap_err();
+        assert!(diagnostic.to_string().contains("SEARCH_PRIVATE_MARKER"));
+        viewer.toggle_sidebar(window, cx);
+        viewer.run_search("", cx);
+        let found = viewer.found().unwrap();
+        let (document, generation) = (found.document, found.generation);
+        let exported = crate::app_log::capture_export(|| {
+            viewer.search_event(
+                document,
+                Event::Failed {
+                    generation,
+                    message: crate::engine::Error::new("invalid-request", diagnostic),
+                },
+                cx,
+            );
+        });
+        assert!(exported.contains("search failed: invalid-request"));
+        assert!(!exported.contains("SEARCH_PRIVATE_MARKER"));
     });
 }

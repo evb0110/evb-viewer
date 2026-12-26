@@ -497,14 +497,10 @@ impl super::Document {
         let Some(edits) = &self.edits else {
             return Vec::new();
         };
-        edits
-            .live()
+        self.text
+            .placed_pages()
+            .flat_map(|number| edits.on_page(number as u32 - 1))
             .filter(|entity| entity.kind != Kind::TextBox)
-            .filter(|entity| {
-                self.text
-                    .placement(entity.page_index as usize + 1)
-                    .is_some()
-            })
             .filter_map(|entity| {
                 let number = entity.page_index as usize + 1;
                 let page = *self.pages.get(entity.page_index as usize)?;
@@ -3425,12 +3421,17 @@ mod tests {
         let (_tab_dir, view, cx) = crate::viewport::tab::tests::editable_tab("inline-ui", cx);
         cx.simulate_accessibility_activation();
         let id = inline.identity.id.clone();
+        let page_index = inline.page_index;
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let (_, mut edits) = viewer.edit_snapshot().unwrap();
                 edits.import(entities.clone(), "rev-inline").unwrap();
                 assert_eq!(edits.saved_count(), 1);
-                assert!(edits.note_icons().any(|note| note.identity.id == id));
+                assert!(
+                    edits
+                        .note_icons_on(page_index)
+                        .any(|note| note.identity.id == id)
+                );
                 assert_eq!(
                     edits
                         .update(

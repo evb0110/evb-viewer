@@ -467,6 +467,8 @@ export default {
             panic: 'Die native Scanbereinigungs-Engine ist unerwartet fehlgeschlagen.',
             nativeFailure: 'Die native Scanbereinigungs-Engine konnte den Vorgang nicht abschließen.',
             toolsUnavailable: 'Die für die Scanbereinigung benötigten Werkzeuge sind auf diesem System nicht verfügbar.',
+            temporaryFolderUnavailable:
+                'Der Ordner für temporäre Dateien kann nicht verwendet werden. Prüfen Sie den freien Speicherplatz und Ihren Zugriff auf diesen Ordner und versuchen Sie es erneut.',
             sourceMissing: 'Die Quell-PDF ist nicht mehr verfügbar. Sie wurde möglicherweise verschoben oder gelöscht.',
             canceled: 'Die Scanbereinigung wurde abgebrochen.',
             detectionResultsUnavailable: 'Die Ergebnisse der Seitenprüfung sind nicht mehr verfügbar. Prüfen Sie die Seiten erneut.',
@@ -1107,6 +1109,8 @@ export default {
         penTabletMode: 'Grafiktablett-Modus',
         penTabletModeDescription:
             'Werkzeuge bleiben nach jeder Markierung aktiv. Der Stift nutzt das gewählte Werkzeug, die Maus wählt und verschiebt Anmerkungen, und die Seitentaste oder der Radierer des Stifts entfernt Striche.',
+        penTabletModeHelp:
+            'Werkzeuge bleiben nach jeder Markierung aktiv. Sobald Sie einen Stift benutzen, zeichnet er, und die Maus wählt und verschiebt. Wählen Sie ein Werkzeug mit der Maus, um es mit der Maus zu benutzen. Die Seitentaste oder der Radierer des Stifts entfernt Striche.',
         draw: 'Zeichnen',
         text: 'Text',
         highlight: 'Hervorheben',
@@ -1137,6 +1141,10 @@ export default {
         createNotes: 'Notiz hinzufügen',
         stickyDescription: 'Platzieren Sie eine Haftnotiz auf der Seite.',
         placeHint: 'Klicken Sie in das Dokument, um eine Haftnotiz zu platzieren.',
+        pressAgainToStop: 'Zum Beenden erneut drücken.',
+        formFieldTitle: 'Dieses Formular lässt sich hier noch nicht ausfüllen.',
+        formFieldDescription: 'Sie können stattdessen ein Textfeld platzieren.',
+        formFieldAction: 'Textfeld platzieren',
         page: 'Seite',
         annotations: 'Anmerkungen',
         select: 'Zeichnung auswählen',
@@ -2055,7 +2063,11 @@ export default {
             other: '{count} Ergebnisse',
         }),
         forQuery: 'für „{query}“',
-        showingRange: 'Treffer {start}–{end}. Mit Weiter oder Zurück fortsetzen.',
+        showingRange: 'Treffer {start}–{end}. Mit „Nächster Treffer“ oder „Vorheriger Treffer“ fortsetzen.',
+        position: '{current} von {total}',
+        positionPartial: '{current} von {total}+',
+        wrappedToFirst: 'Weiter beim ersten Ergebnis',
+        wrappedToLast: 'Weiter beim letzten Ergebnis',
         page: 'Seite {page}',
         pageWithCount: plural({
             one: 'Seite {page} ({count} Treffer)',
@@ -2114,6 +2126,7 @@ export default {
         citedPage: '(S. {page})',
         citedPages: '(S. {first}–{last})',
         copySelectionToClipboard: 'Auswahl in Zwischenablage kopieren',
+        searchInDocument: 'Im Dokument suchen',
         markupSelection: 'Auswahl markieren',
         highlight: 'Hervorheben',
         underline: 'Unterstreichen',
@@ -2238,6 +2251,8 @@ export default {
         unsavedChanges: 'Ungespeicherte Änderungen – zum Speichern klicken',
         allSaved: 'Alle Änderungen gespeichert',
         saveFailed: 'Speichern fehlgeschlagen',
+        retryCopy: 'Kopie erneut speichern…',
+        saveOriginal: 'In {name} speichern',
         saveChanges: 'Änderungen speichern',
         savingChanges: 'Änderungen werden gespeichert',
         fileSizeUnknown: 'Größe: -',
@@ -2266,6 +2281,19 @@ export default {
         justNow: 'Gerade eben',
     },
     pageOps: {
+        attachmentsDamaged: 'Die Liste der angehängten Dateien ist beschädigt. Nicht lesbare Dateien wurden nicht übernommen.',
+        calculationDisabled: 'Einige Formularberechnungen wurden deaktiviert. Prüfen Sie die gespeicherten Werte.',
+        formattingDisabled: 'Die Formatierung einiger Felder wurde deaktiviert.',
+        validationDisabled: 'Die Prüfung einiger Felder wurde deaktiviert. Prüfen Sie die Eingaben.',
+        submitDisabled: 'Einige Aktionen zum Senden des Formulars wurden deaktiviert.',
+        resetDisabled: 'Einige Aktionen zum Zurücksetzen des Formulars wurden deaktiviert.',
+        buttonDisabled: 'Einige Schaltflächenaktionen im Formular wurden deaktiviert.',
+        signatureRemoved: 'Digitale Signaturen wurden entfernt. Prüfen Sie die Originale.',
+        xfaRemoved: 'XFA wurde entfernt. Prüfen Sie die verbleibenden Formularfelder.',
+        scriptDisabled: 'Einige Dokumentskripte wurden deaktiviert.',
+        visibilityDisabled: 'Einige Aktionen zur Feldsichtbarkeit wurden deaktiviert.',
+        keystrokeDisabled: 'Einige Eingabefilter wurden deaktiviert.',
+        importDisabled: 'Der Formulardatenimport wurde deaktiviert.',
         deletePages: 'Seiten löschen',
         extractPages: 'In neues PDF extrahieren',
         rotateCw: 'Im Uhrzeigersinn drehen',
@@ -2339,6 +2367,25 @@ export default {
         privacyPolicyLinkLabel: 'Datenschutzrichtlinie',
         backToViewer: 'Zurück zum Viewer',
         backTo: 'Zurück zu „{name}“',
+        copyright: 'Copyright © 2026 Eugene Barsky',
+    },
+    saveLog: {
+        title: 'Protokoll speichern',
+        periodLabel: 'Zeitraum',
+        sinceStart: 'Seit dem App-Start',
+        last24Hours: 'Letzte 24 Stunden',
+        last7Days: 'Letzte 7 Tage',
+        everythingKept: 'Alles Gespeicherte',
+        everythingKeptHint: 'Alle gespeicherten Protokolldateien',
+        newest20Mb: 'Neueste 20 MB',
+        sinceDate: 'Seit {date}',
+        fromDate: 'Ab {date}',
+        limitNote: 'Es werden nur die neuesten 20 MB geschrieben.',
+        limitNoteFrom: 'Es werden nur die neuesten 20 MB ab {date} geschrieben.',
+        privacyNotice:
+            'Das Protokoll kann Dateipfade, Kontonamen sowie App- und Systemdaten enthalten. Prüfen Sie es vor dem Teilen. Wählen Sie für einen früheren Absturz einen längeren Zeitraum.',
+        calculatingSize: 'Wird berechnet…',
+        saveAction: 'Protokoll speichern',
     },
     settings: {
         search: 'Einstellungen durchsuchen',
@@ -2628,6 +2675,12 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull:
+                'Der Datenträger, auf dem EVB Viewer seine Daten speichert, ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
+            full: 'Nicht genügend freier Speicherplatz oder Kontingent, um diesen Vorgang abzuschließen. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
+            temporaryFull: 'Der Datenträger für temporäre Dateien ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
+        },
         capture: {
             smallerPixels: 'Wählen Sie einen kleineren Bereich (höchstens {limit} Pixel pro Seite).',
             smallerFile: 'Wählen Sie einen kleineren Bereich (höchstens {limit} MiB als PNG).',
@@ -2680,6 +2733,10 @@ export default {
                 other: 'Sie haben {count} Dateien ausgewählt. Das überschreitet das Limit von {limit} Dateien. Es wurde keine Datei geöffnet.',
             }),
             openNotFound: '„{name}“ konnte nicht geöffnet werden. Die Datei wurde möglicherweise verschoben oder gelöscht.',
+            onlineOnly:
+                'Diese Datei ist nur online gespeichert und konnte nicht heruntergeladen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.',
+            partDownloadFailed:
+                'Ein Teil dieses Dokuments konnte nicht heruntergeladen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.',
             passwordPromptTitle: 'Passwort erforderlich',
             passwordPromptDescription: 'Geben Sie das Passwort für „{name}“ ein, um dieses PDF zu öffnen.',
             passwordPromptLabel: 'Passwort',
@@ -2812,7 +2869,9 @@ export default {
             originalKept:
                 '{file} wurde während des Exports geändert und deshalb beibehalten. Die frühere Version liegt daneben als {kept}.',
             restoredOnNextStart:
-                'Einige vom Export ersetzte Dateien konnten noch nicht wiederhergestellt werden. EVB Viewer stellt sie beim nächsten Start wieder her.',
+                'EVB Viewer konnte die Dateien eines nicht abgeschlossenen Exports nicht zu Ende prüfen. Stellen Sie sicher, dass ihr Ordner erreichbar ist, und starten Sie EVB Viewer dann neu. Behalten Sie bis dahin alle Kopien, die neben Ihren Dateien liegen.',
+            nameTaken:
+                'Eine Datei mit diesem Namen ist bereits vorhanden und wurde nicht ersetzt. Wählen Sie einen anderen Namen oder wählen Sie diese Datei aus, um sie zu ersetzen.',
             stillHidden:
                 'Ein unterbrochener Export hat frühere Versionen Ihrer Dateien unter versteckten Namen in {folder} hinterlassen: {files}. EVB Viewer versucht es bei jedem Start erneut. Sie können sie auch selbst zurückbenennen.',
             settledOnStart: 'Ein unterbrochener Export wurde jetzt bereinigt. Sie müssen nichts tun.',
@@ -2850,8 +2909,10 @@ export default {
             start: 'OCR konnte nicht gestartet werden',
             noPdfData: 'Keine PDF-Daten oder kein Pfad in der Antwort',
             createSearchablePdf: 'Durchsuchbares PDF konnte nicht erstellt werden',
-            changedReload:
-                'OCR-Ergebnisse wurden nicht angewendet, weil das Dokument geändert wurde. Laden Sie die Datei neu und führen Sie OCR erneut aus.',
+            documentChanged:
+                'Das Dokument wurde während der OCR geändert, daher wurden die Ergebnisse nicht angewendet. Führen Sie OCR erneut aus.',
+            fileChanged:
+                'EVB Viewer konnte nicht bestätigen, dass die Datei auf dem Datenträger noch dieselbe ist. Daher wurden die OCR-Ergebnisse nicht angewendet. Sichern Sie nicht gespeicherte Änderungen mit „Speichern unter“. Laden Sie die Datei dann neu und führen Sie OCR erneut aus.',
             noText: 'Kein OCR-Text gefunden. Führen Sie zuerst OCR aus.',
             exportDocx: 'DOCX konnte nicht exportiert werden',
             cancel: 'OCR konnte nicht abgebrochen werden',
@@ -2987,6 +3048,8 @@ export default {
                 'Die von der früheren Version gespeicherten Geheimnisse des Assistenten können nicht gelesen werden. Geben Sie sie in den Einstellungen erneut ein für: {accounts}.',
             graphicsDriverFailed:
                 'Der Grafiktreiber ist ausgefallen, deshalb arbeitet die App jetzt ohne ihn. Ihre Dokumente sind nicht betroffen, das Scrollen kann aber langsamer sein. Oft hilft es, den Grafiktreiber zu aktualisieren.',
+            graphicsStartUnfinished:
+                'Der vorherige Start wurde nicht abgeschlossen, deshalb arbeitet die App vorerst ohne den Grafiktreiber. Ihre Dokumente sind nicht betroffen, das Scrollen kann aber langsamer sein.',
             documentNotReopenedTitle: 'Dokument nicht wieder geöffnet',
             pagesMissingDescription:
                 '{fileName} ist beschädigt oder unvollständig. Geöffnet ist eine reparierte Kopie, in der Seiten fehlen können. Speichern Sie sie unter einem neuen Namen. Die Originaldatei bleibt unverändert.',
@@ -3014,6 +3077,8 @@ export default {
             quitAnyway: 'Trotzdem beenden',
             storageFull: 'Der Speicher ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
             storageUnavailable: 'Der Speicherzugriff ist blockiert. Erlauben Sie den Zugriff und versuchen Sie es erneut.',
+            fileUnusable:
+                'Die Einstellungsdatei konnte nicht verwendet werden. Sie wurde nicht verändert, und vorerst gelten die Standardeinstellungen. Prüfen Sie die Datei und starten Sie EVB Viewer dann neu.',
             recovered:
                 'Die gespeicherten Einstellungen konnten nicht verwendet werden. Die Standardeinstellungen wurden wiederhergestellt. Die vorherige Datei wurde, wenn möglich, als Wiederherstellungskopie behalten.',
             recoveredWithPath:
@@ -3264,9 +3329,18 @@ export default {
             '{path} führt zu einem Ordner, den beide Apps verwenden. Es wurde nichts übernommen, Ihre Arbeit ist weiterhin in EVB Viewer Next. Geben Sie jeder App einen eigenen Ordner und starten Sie EVB Viewer erneut.',
         linkedDescription:
             'Der Datenordner von EVB Viewer Next, {path}, ist eine Verknüpfung. Es wurde nichts übernommen. Legen Sie den echten Ordner an die Stelle der Verknüpfung und starten Sie EVB Viewer erneut.',
-        appKeptTitle: 'EVB Viewer Next ist noch installiert',
-        appKeptDescription:
-            'Der Ordner {path} enthält auch Dateien, die nicht zur App gehören. Deshalb wurde dort nichts gelöscht. Verschieben Sie Ihre Dateien an einen anderen Ort, dann entfernt EVB Viewer die alte App bei einem späteren Start.',
+        completeTitle: 'Ihre Arbeit aus EVB Viewer Next ist jetzt in EVB Viewer.',
+        completeDescription: 'Sie können EVB Viewer Next löschen.',
+        checkPersonalFiles: 'Prüfen Sie vor dem Löschen, ob die App eigene Dateien von Ihnen enthält.',
+        checkFolder:
+            'Der Ordner {path} enthält Einträge, die nicht zur App gehören. Verschieben Sie Ihre Dateien vor der Deinstallation von EVB Viewer Next in einen anderen Ordner.',
+        unreadable:
+            'Der Ordner {path} konnte nicht vollständig geprüft werden. Verschieben Sie Ihre Dateien vor der Deinstallation von EVB Viewer Next in einen anderen Ordner.',
+        hiddenCopy: 'Ein früheres Update hat eine versteckte Kopie von EVB Viewer Next unter {path} hinterlassen.',
+        openFolder: 'Ordner öffnen',
+        showOldFolder: 'Alten Ordner anzeigen',
+        showInFinder: 'Im Finder anzeigen',
+        installedApps: 'Installierte Apps',
         unfinishedDescription:
             'Ein Teil Ihrer Arbeit aus EVB Viewer Next ist nicht angekommen. Der Ordner {path} enthält alles. Fehlt der Ordner, stellen Sie ihn aus einer Sicherung wieder her. Starten Sie dann EVB Viewer erneut.',
     },
