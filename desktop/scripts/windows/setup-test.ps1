@@ -1884,7 +1884,12 @@ switch ($Part) {
             @{ Name = 'beside an unknown version'; Do = { [IO.File]::WriteAllBytes($engine, [byte[]]::new($bytes.Length + 1)) }; Undo = { [IO.File]::WriteAllBytes($engine, $bytes) } },
             @{ Name = 'of another record'; Do = { Set-ItemProperty -LiteralPath $mine -Name Repair -Value '5-0123456789ABCDEF' }; Undo = { Set-ItemProperty -LiteralPath $mine -Name Repair -Value $token } },
             @{ Name = 'beside a version registered elsewhere'; Do = { Set-ItemProperty -LiteralPath "HKCU:\Software\$id" -Name InstallLocation -Value $elsewhere }; Undo = { Set-ItemProperty -LiteralPath "HKCU:\Software\$id" -Name InstallLocation -Value $location } },
-            @{ Name = 'beside another setup'; Do = { $null = $busy.WaitOne() }; Undo = { $busy.ReleaseMutex() } }
+            @{ Name = 'beside another setup'; Do = {
+                # Invoke-LastRepair confirmed the previous repair exited. Our handle
+                # kept its mutex alive, so Windows can give us an abandoned mutex.
+                try { Assert ($busy.WaitOne(0)) 'the previous repair still holds the mutex' }
+                catch [Threading.AbandonedMutexException] { Write-Host 'acquired the mutex left by the previous repair' }
+            }; Undo = { $busy.ReleaseMutex() } }
         )) {
             & $scene.Do
             $before = Get-Item -LiteralPath $mine | ForEach-Object { $key = $_; $key.GetValueNames() | ForEach-Object { "$_=$($key.GetValue($_))" } }
@@ -1897,7 +1902,7 @@ switch ($Part) {
             Write-Host "ok: a repair $($scene.Name) changes nothing"
         }
         # Nor does the uninstaller act beside another setup.
-        $null = $busy.WaitOne()
+        Assert ($busy.WaitOne(0)) 'the repair took the mutex from the other setup'
         Invoke-Setup (Join-Path $shared 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$shared" 32
         $busy.ReleaseMutex()
         $busy.Dispose()
