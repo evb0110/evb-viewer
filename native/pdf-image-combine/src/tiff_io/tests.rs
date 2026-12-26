@@ -3213,6 +3213,97 @@ fn bounded_tiff_lzw_rows_preserve_samples_and_reject_early_end() {
     )
     .is_err());
 }
+
+/// A one-pixel BigTIFF with only one stored byte. A damaged directory can
+/// advertise a much larger tile or array without supplying the actual data.
+fn padded_palette(tile_width: u32, oversized: Option<Tag>, second: bool) -> Vec<u8> {
+    let mut out = Cursor::new(Vec::new());
+    let mut encoder = TiffEncoder::new_big(&mut out).unwrap();
+    if second {
+        encoder
+            .write_image::<colortype::Gray8>(1, 1, &[42])
+            .unwrap();
+    }
+    let mut dir = encoder.image_directory().unwrap();
+    let off = dir.write_data(&[0u8][..]).unwrap();
+    dir.write_tag(Tag::ImageWidth, 1u32).unwrap();
+    dir.write_tag(Tag::ImageLength, 1u32).unwrap();
+    dir.write_tag(Tag::BitsPerSample, 8u16).unwrap();
+    dir.write_tag(Tag::PhotometricInterpretation, 3u16).unwrap();
+    dir.write_tag(Tag::TileWidth, tile_width).unwrap();
+    dir.write_tag(Tag::TileLength, 16u32).unwrap();
+    dir.write_tag(Tag::TileOffsets, off).unwrap();
+    dir.write_tag(Tag::TileByteCounts, 1u64).unwrap();
+    dir.write_tag(Tag::ColorMap, &[0u16; 768][..]).unwrap();
+    if let Some(tag) = oversized {
+        let kind = if tag == Tag::ColorMap {
+            Type::SHORT
+        } else {
+            Type::LONG8
+        };
+        let entry = tiff::decoder::ifd::Entry::new_u64(kind, 4_000_000, [0; 8]);
+        dir.extend_from(&[(tag, entry)].into_iter().collect());
+    }
+    dir.finish().unwrap();
+    out.into_inner()
+}
+
+#[test]
+fn one_visible_pixel_still_needs_the_full_stored_palette_row() {
+    let bytes = padded_palette(1 << 27, None, false);
+    let probe = |budget| {
+        probe_tiff_frames(
+            Cursor::new(&bytes),
+            "tile.tif",
+            1,
+            1,
+            budget,
+            |_| {},
+            || Ok(()),
+        )
+    };
+    let error = probe(64 << 20).err().expect("128 MiB row must not fit");
+    assert_eq!(
+        error.downcast_ref::<crate::NativeError>().unwrap().code,
+        crate::NativeErrorCode::TooLarge
+    );
+    assert!(error.to_string().contains("palette row"));
+    // Only probe the metadata. No tile bytes are decoded in either case.
+    let frames = probe(256 << 20).unwrap();
+    assert!(frames[0].estimated_peak_bytes > 128 << 20);
+}
+
+#[test]
+fn palette_tag_counts_are_checked_before_reading_the_values() {
+    for tag in [Tag::TileOffsets, Tag::TileByteCounts, Tag::ColorMap] {
+        for second in [false, true] {
+            let bytes = padded_palette(16, Some(tag), second);
+            let mut page = 0;
+            let error = probe_tiff_frames(
+                Cursor::new(&bytes),
+                "tile.tif",
+                1000,
+                2,
+                64 << 20,
+                |index| page = index + 1,
+                || Ok(()),
+            )
+            .err()
+            .expect("impossible count");
+            assert_eq!(page, if second { 2 } else { 1 });
+            if tag == Tag::ColorMap {
+                assert!(error.to_string().contains("palette length"), "{error}");
+            } else {
+                assert_eq!(
+                    error.downcast_ref::<crate::NativeError>().unwrap().code,
+                    crate::NativeErrorCode::TooLarge
+                );
+                assert!(error.to_string().contains("tag values"), "{error}");
+            }
+        }
+    }
+}
+
 #[test]
 fn streamed_tiled_palette_lzw_preserves_visible_indices() {
     let (w, h, tile) = (19u32, 17u32, 16u32);

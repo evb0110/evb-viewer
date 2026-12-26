@@ -50,7 +50,7 @@ pub(crate) struct TiffReader<R> {
 }
 
 impl<R: Read + Seek> TiffReader<R> {
-    pub(crate) fn new(mut inner: R) -> std::io::Result<Self> {
+    fn new(mut inner: R) -> std::io::Result<Self> {
         let len = inner.seek(SeekFrom::End(0))?;
         Ok(Self {
             inner,
@@ -125,6 +125,150 @@ impl<R: Read + Seek> Seek for TiffReader<R> {
     }
 }
 
+/// TIFF 0.11 reads the first directory's values in Decoder::new, before
+/// with_limits is available. Inspect the counts in the same read window first.
+struct TiffHeader {
+    little: bool,
+    big: bool,
+    first: u64,
+}
+
+impl TiffHeader {
+    fn read(reader: &mut impl Read) -> Result<Self> {
+        let mut order = [0; 2];
+        reader.read_exact(&mut order)?;
+        let mut header = Self {
+            little: match &order {
+                b"II" => true,
+                b"MM" => false,
+                _ => return Err("Invalid TIFF byte order".into()),
+            },
+            big: false,
+            first: 0,
+        };
+        match header.number(reader, 2)? {
+            42 => (),
+            43 if header.number(reader, 2)? == 8 && header.number(reader, 2)? == 0 => {
+                header.big = true
+            }
+            _ => return Err("Invalid TIFF header".into()),
+        }
+        let (_, _, offset_size) = header.sizes();
+        header.first = header.number(reader, offset_size)?;
+        Ok(header)
+    }
+
+    fn sizes(&self) -> (usize, u64, usize) {
+        // Directory count, entry and offset, in bytes.
+        if self.big {
+            (8, 20, 8)
+        } else {
+            (2, 12, 4)
+        }
+    }
+
+    fn number(&self, reader: &mut impl Read, size: usize) -> std::io::Result<u64> {
+        let mut buf = [0; 8];
+        if self.little {
+            reader.read_exact(&mut buf[..size])?;
+            Ok(u64::from_le_bytes(buf))
+        } else {
+            reader.read_exact(&mut buf[8 - size..])?;
+            Ok(u64::from_be_bytes(buf))
+        }
+    }
+
+    fn check_tags(&self, reader: &mut (impl Read + Seek), offset: u64, limit: u64) -> Result<u64> {
+        reader.seek(SeekFrom::Start(offset))?;
+        let (count_size, _, offset_size) = self.sizes();
+        let count = self.number(reader, count_size)?;
+        // Reserve a quarter for each of the old and new directory trees
+        // and their decoded arrays (at most u64 per item). The other half
+        // covers the temporary Vec<Value> used to read one tag at a time.
+        let mut retained = count.saturating_mul(128);
+        let mut scratch = 0;
+        if retained > limit / 4 {
+            return Err(crate::too_large_error(
+                "TIFF directory exceeds memory budget",
+            ));
+        }
+        for _ in 0..count {
+            let tag = Tag::from_u16_exhaustive(self.number(reader, 2)? as u16);
+            let kind = self.number(reader, 2)? as u16;
+            if self.big && Type::from_u16(kind).is_none() {
+                // The decoder skips a classic 12-byte entry for an unknown type.
+                return Err("Unknown BigTIFF field type".into());
+            }
+            let values = self.number(reader, offset_size)?;
+            self.number(reader, offset_size)?;
+            match tag {
+                Tag::StripOffsets
+                | Tag::StripByteCounts
+                | Tag::TileOffsets
+                | Tag::TileByteCounts
+                | Tag::ImageWidth
+                | Tag::ImageLength
+                | Tag::TileWidth
+                | Tag::TileLength
+                | Tag::RowsPerStrip
+                | Tag::Compression
+                | Tag::PhotometricInterpretation
+                | Tag::SamplesPerPixel
+                | Tag::ExtraSamples
+                | Tag::BitsPerSample
+                | Tag::SampleFormat
+                | Tag::Predictor
+                | Tag::PlanarConfiguration
+                | Tag::ChromaSubsampling
+                | Tag::JPEGTables
+                | Tag::FillOrder
+                | Tag::Orientation
+                | Tag::XResolution
+                | Tag::YResolution
+                | Tag::ResolutionUnit => {
+                    retained = retained.saturating_add(values.saturating_mul(8));
+                    scratch = scratch
+                        .max(values.saturating_mul(std::mem::size_of::<TiffIfdValue>() as u64));
+                    if retained > limit / 4 || scratch > limit / 2 {
+                        return Err(crate::too_large_error(
+                            "TIFF tag values exceed memory budget",
+                        ));
+                    }
+                }
+                _ => (),
+            }
+        }
+        Ok((retained * 4).max(scratch * 2))
+    }
+}
+
+pub(crate) fn job_tiff_limits(limit: u64) -> Limits {
+    let mut limits = Limits::default();
+    let bytes = usize::try_from(limit).unwrap_or(usize::MAX);
+    limits.decoding_buffer_size = limits.decoding_buffer_size.min(bytes);
+    limits.intermediate_buffer_size = limits.intermediate_buffer_size.min(bytes);
+    limits
+}
+
+fn checked_tiff_input<R: Read + Seek>(
+    reader: R,
+    limit: u64,
+) -> Result<(TiffHeader, TiffReader<R>, u64)> {
+    let mut input = TiffReader::new(reader)?;
+    let header = TiffHeader::read(&mut input)?;
+    let first_peak = header.check_tags(&mut input, header.first, limit)?;
+    input.rewind()?;
+    Ok((header, input, first_peak))
+}
+
+pub(crate) fn job_tiff_decoder<R: Read + Seek>(
+    reader: R,
+    limit: u64,
+) -> Result<Decoder<TiffReader<R>>> {
+    let (_, input, _) = checked_tiff_input(reader, limit)?;
+    Ok(Decoder::new(input)?)
+}
+
 /// Walks the TIFF/BigTIFF IFD offset chain before decoding to reject cyclic IFDs
 /// immediately and enforce `max_tiff_frames` without decoding a single frame.
 fn verify_tiff_ifd_chain<R: Read + Seek>(
@@ -152,60 +296,12 @@ fn verify_tiff_ifd_chain_progress<R: Read + Seek>(
 ) -> Result<()> {
     let file_len = reader.seek(SeekFrom::End(0))?;
     reader.seek(SeekFrom::Start(0))?;
-    let mut header = [0u8; 8];
-    if reader.read_exact(&mut header).is_err() {
-        reader.seek(SeekFrom::Start(0))?;
+    let Ok(header) = TiffHeader::read(reader) else {
+        reader.rewind()?;
         return Ok(());
-    }
-    let little_endian = match &header[0..2] {
-        b"II" => true,
-        b"MM" => false,
-        _ => {
-            reader.seek(SeekFrom::Start(0))?;
-            return Ok(());
-        }
     };
-    let read_u16 = |b: [u8; 2]| {
-        if little_endian {
-            u16::from_le_bytes(b)
-        } else {
-            u16::from_be_bytes(b)
-        }
-    };
-    let read_u32 = |b: [u8; 4]| {
-        if little_endian {
-            u32::from_le_bytes(b)
-        } else {
-            u32::from_be_bytes(b)
-        }
-    };
-    let read_u64 = |b: [u8; 8]| {
-        if little_endian {
-            u64::from_le_bytes(b)
-        } else {
-            u64::from_be_bytes(b)
-        }
-    };
-    let version = read_u16([header[2], header[3]]);
-    let (big_tiff, mut next_ifd) = match version {
-        42 => (
-            false,
-            u64::from(read_u32([header[4], header[5], header[6], header[7]])),
-        ),
-        43 => {
-            let mut ext = [0u8; 8];
-            if reader.read_exact(&mut ext).is_err() {
-                reader.seek(SeekFrom::Start(0))?;
-                return Ok(());
-            }
-            (true, read_u64(ext))
-        }
-        _ => {
-            reader.seek(SeekFrom::Start(0))?;
-            return Ok(());
-        }
-    };
-
+    let (count_size, entry_size, offset_size) = header.sizes();
+    let mut next_ifd = header.first;
     let mut seen = std::collections::HashSet::new();
     let mut frames = 0usize;
     // Legacy direct readers still let their decoder diagnose a truncated
@@ -236,49 +332,23 @@ fn verify_tiff_ifd_chain_progress<R: Read + Seek>(
         if next_ifd >= file_len || reader.seek(SeekFrom::Start(next_ifd)).is_err() {
             malformed_ifd!();
         }
-        if big_tiff {
-            let mut count_buf = [0u8; 8];
-            if reader.read_exact(&mut count_buf).is_err() {
-                malformed_ifd!();
-            }
-            let entry_count = read_u64(count_buf);
-            let Some(entries_bytes) = entry_count.checked_mul(20) else {
-                malformed_ifd!();
-            };
-            let Some(next_pos) = next_ifd
-                .checked_add(8)
-                .and_then(|pos| pos.checked_add(entries_bytes))
-            else {
-                malformed_ifd!();
-            };
-            if next_pos.saturating_add(8) > file_len
-                || reader.seek(SeekFrom::Start(next_pos)).is_err()
-            {
-                malformed_ifd!();
-            }
-            let mut off_buf = [0u8; 8];
-            if reader.read_exact(&mut off_buf).is_err() {
-                malformed_ifd!();
-            }
-            next_ifd = read_u64(off_buf);
-        } else {
-            let mut count_buf = [0u8; 2];
-            if reader.read_exact(&mut count_buf).is_err() {
-                malformed_ifd!();
-            }
-            let entry_count = u64::from(read_u16(count_buf));
-            let next_pos = next_ifd + 2 + entry_count * 12;
-            if next_pos.saturating_add(4) > file_len
-                || reader.seek(SeekFrom::Start(next_pos)).is_err()
-            {
-                malformed_ifd!();
-            }
-            let mut off_buf = [0u8; 4];
-            if reader.read_exact(&mut off_buf).is_err() {
-                malformed_ifd!();
-            }
-            next_ifd = u64::from(read_u32(off_buf));
+        let Ok(count) = header.number(reader, count_size) else {
+            malformed_ifd!();
+        };
+        let Some(next_pos) = count
+            .checked_mul(entry_size)
+            .and_then(|bytes| next_ifd.checked_add(bytes))
+            .and_then(|pos| pos.checked_add(count_size as u64))
+        else {
+            malformed_ifd!();
+        };
+        if next_pos >= file_len || reader.seek(SeekFrom::Start(next_pos)).is_err() {
+            malformed_ifd!();
         }
+        let Ok(offset) = header.number(reader, offset_size) else {
+            malformed_ifd!();
+        };
+        next_ifd = offset;
     }
     reader.seek(SeekFrom::Start(0))?;
     Ok(())
@@ -2649,8 +2719,10 @@ pub(crate) fn probe_tiff_frames<R: Read + Seek>(
     cancel()?;
     on_frame(0);
     cancel()?;
-    let mut decoder = match Decoder::new(TiffReader::new(&mut reader)?) {
-        Ok(decoder) => decoder,
+    let (header, input, first_peak) = checked_tiff_input(&mut reader, limit)?;
+    let mut directory_peak = first_peak;
+    let mut decoder = match Decoder::new(input) {
+        Ok(decoder) => decoder.with_limits(job_tiff_limits(limit)),
         Err(error) => {
             verify_tiff_ifd_chain_progress(
                 &mut reader,
@@ -2711,16 +2783,18 @@ pub(crate) fn probe_tiff_frames<R: Read + Seek>(
                 false,
             )
         };
+        // A fresh worker opens the first directory even when its assigned
+        // page is later. Include both reads in that page's reservation.
         frames.push(TiffFrameDescriptor {
             index: frames.len(),
-            estimated_peak_bytes,
+            estimated_peak_bytes: estimated_peak_bytes.max(first_peak).max(directory_peak),
             streamed,
             raw_spill_bytes,
             tiny_ram_spill,
         });
-        if !decoder.more_images() {
+        let Some(pointer) = decoder.image_ifd().directory().next() else {
             break;
-        }
+        };
         let next = frames.len();
         on_frame(next);
         cancel()?;
@@ -2729,6 +2803,7 @@ pub(crate) fn probe_tiff_frames<R: Read + Seek>(
                 format!("TIFF frame count is capped at {max_frames}: {source_label}").into(),
             );
         }
+        directory_peak = header.check_tags(decoder.inner(), pointer.0, limit)?;
         if let Err(error) = decoder.next_image() {
             drop(decoder);
             verify_tiff_ifd_chain_progress(
@@ -4281,6 +4356,7 @@ struct PaletteStreamPlan {
     big_endian: bool,
     strips: bool,
     chunk_width: u32,
+    stored_stride: usize,
     across: u32,
     offsets: Vec<u64>,
     counts: Vec<u64>,
@@ -4347,10 +4423,17 @@ fn palette_stream_plan<R: BufRead + Seek>(
         .div_ceil(rows)
         .checked_mul(across)
         .ok_or("TIFF palette chunk count overflow")?;
+    // Even a one-pixel crop consumes a full padded tile row. Keep the exact
+    // admitted stride for decoding, independent of the visible band width.
+    let stored_stride = (u64::from(chunk_width) * u64::from(bits)).div_ceil(8);
+    let map_len = entries * 3;
+    // get_tag_u16_vec holds the expanded tag and the converted colors together.
+    let map_bytes = map_len * (std::mem::size_of::<TiffIfdValue>() + std::mem::size_of::<u16>());
     let mut peak = u64::from(width)
         .saturating_mul(32)
         .saturating_add(u64::from(chunks).saturating_mul(64))
-        .saturating_add(entries as u64 * 16)
+        .saturating_add(stored_stride)
+        .saturating_add(map_bytes as u64)
         .saturating_add(tiff_profile_len(decoder))
         .saturating_add(2 * 1024 * 1024);
     if !strips {
@@ -4360,15 +4443,19 @@ fn palette_stream_plan<R: BufRead + Seek>(
                 .saturating_mul(u64::from(rows)),
         );
     }
-    if peak > limit {
+    if peak > limit || stored_stride > isize::MAX as u64 {
         return Err(crate::too_large_error(
-            "TIFF palette row exceeds memory budget".to_owned(),
+            "TIFF palette row exceeds memory budget",
         ));
     }
-    let mut colors = decoder.get_tag_u16_vec(Tag::ColorMap)?;
-    if colors.len() != entries * 3 {
+    if decoder
+        .image_ifd()
+        .find_entry(Tag::ColorMap)
+        .is_none_or(|map| map.count() != map_len as u64)
+    {
         return Err("TIFF palette length does not match index depth".into());
     }
+    let mut colors = decoder.get_tag_u16_vec(Tag::ColorMap)?;
     // Exception to the TIFF rule that a map holds 16-bit values. Old writers stored
     // 8-bit colours there. Like libtiff (`checkcmap` in `tif_getimage.c`), a map
     // with no entry above 255 in any of the three channels is read as 8-bit. A map
@@ -4438,6 +4525,7 @@ fn palette_stream_plan<R: BufRead + Seek>(
         big_endian,
         strips,
         chunk_width,
+        stored_stride: usize::try_from(stored_stride)?,
         across,
         offsets,
         counts,
@@ -4451,12 +4539,10 @@ fn palette_chunk_rows<R: BufRead + Seek>(
     decoder: &mut Decoder<R>,
     plan: &PaletteStreamPlan,
     index: usize,
-    width: u32,
     rows: u32,
     mut emit: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<bool> {
-    let stride = usize::try_from((u64::from(width) * u64::from(plan.bits)).div_ceil(8))?;
-    let mut row = vec![0u8; stride];
+    let mut row = vec![0u8; plan.stored_stride];
     let consume = |row: &mut [u8]| -> Result<()> {
         if plan.bits == 16 {
             for index in 0..row.len() / 2 {
@@ -4508,7 +4594,7 @@ fn stream_palette_rows<R: BufRead + Seek>(
                 .checked_mul(plan.rows)
                 .ok_or("TIFF palette row overflow")?;
             let rows = plan.rows.min(plan.height - y);
-            exact &= palette_chunk_rows(decoder, plan, index, plan.width, rows, |row| {
+            exact &= palette_chunk_rows(decoder, plan, index, rows, |row| {
                 emitted += 1;
                 if emitted.is_multiple_of(256) {
                     cancel()?;
@@ -4538,7 +4624,6 @@ fn stream_palette_rows<R: BufRead + Seek>(
                 decoder,
                 plan,
                 (band * plan.across + col) as usize,
-                plan.chunk_width,
                 plan.rows,
                 |row| {
                     if y < h {
