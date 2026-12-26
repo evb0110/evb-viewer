@@ -1567,12 +1567,12 @@ export default {
         taskManager: 'Gestionnaire de tâches',
         showLog: 'Afficher le journal',
         saveLog: 'Enregistrer le journal…',
-        logFileName: 'Journal EVB Viewer Next',
+        logFileName: 'Journal {app}',
         guide: 'Guide d’EVB Viewer',
         reportProblem: 'Signaler un problème…',
         troubleshooting: 'Dépannage',
         services: 'Services',
-        hideApp: 'Masquer EVB Viewer Next',
+        hideApp: 'Masquer {app}',
         hideOthers: 'Masquer les autres',
         showAll: 'Tout afficher',
         zoomWindow: 'Réduire/agrandir',
@@ -1600,11 +1600,11 @@ export default {
         defaultViewer: {
             title: 'Visionneuse par défaut',
             message: 'Souhaitez-vous définir EVB Viewer comme application par défaut pour les fichiers PDF et DjVu ?',
-            messageNext: 'Souhaitez-vous définir EVB Viewer Next comme application par défaut pour les fichiers PDF et DjVu ?',
+            messageNext: 'Souhaitez-vous définir {app} comme application par défaut pour les fichiers PDF et DjVu ?',
             setDefault: 'Définir par défaut',
             notNow: 'Pas maintenant',
             dontAskAgain: 'Ne plus demander',
-            setFailed: 'Impossible de définir EVB Viewer Next comme application par défaut.',
+            setFailed: 'Impossible de définir {app} comme application par défaut.',
             instructionsTitle: 'Comment définir par défaut',
             instructionsMac:
                 '1. Faites un clic droit sur un fichier PDF dans le Finder\n2. Sélectionnez « Lire les informations »\n3. Sous « Ouvrir avec », sélectionnez EVB Viewer\n4. Cliquez sur « Tout modifier »\n\nRépétez pour les fichiers .djvu si nécessaire.',
@@ -2303,8 +2303,8 @@ export default {
         language: 'Langue',
         systemTitleBar: 'Utiliser la barre de titre du système pour les nouvelles fenêtres',
         defaultViewer: 'Application par défaut',
-        defaultViewerDescription: 'Ouvrir par défaut les fichiers PDF et DjVu dans EVB Viewer Next.',
-        defaultViewerAlreadyDefault: 'EVB Viewer Next est votre application par défaut pour PDF et DjVu.',
+        defaultViewerDescription: 'Ouvrir par défaut les fichiers PDF et DjVu dans {app}.',
+        defaultViewerAlreadyDefault: '{app} est votre application par défaut pour PDF et DjVu.',
         uiScale: 'Taille de l’interface',
         uiScaleDescription:
             'Auto s’adapte aux écrans Windows mis à l’échelle au-delà de 100 %. Choisissez un préréglage pour passer outre.',
@@ -2378,6 +2378,8 @@ export default {
         agentMcpStatusStarting: 'Vérification de l’état',
         agentMcpStatusError: 'État indisponible',
         agentMcpEntryLeft: 'Le MCP externe est désactivé, mais son entrée figure toujours dans les réglages de Codex : {error}',
+        agentMcpEntryKept:
+            'Le MCP externe est désactivé, mais l’entrée « {name} » des réglages de Codex n’est plus telle qu’EVB Viewer l’a créée ; elle y figure donc toujours.',
         agentMcpServerName: 'Serveur',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configuration automatique de Codex',
@@ -2646,6 +2648,7 @@ export default {
             applyingOperation: 'Une opération applique encore des modifications. Réessayez d’enregistrer dans un instant.',
             signedOriginal: 'Ce fichier est un original signé. Choisissez un autre nom.',
             incompleteOriginal: 'Ce fichier est endommagé et contient peut-être encore des pages absentes ici. Choisissez un autre nom.',
+            nameTaken: 'Un fichier portant ce nom existe déjà à cet endroit. Choisissez un autre nom.',
             reservedTarget: 'Le fichier ne peut pas être enregistré à cet emplacement. Choisissez un autre dossier.',
             chooseName: 'Choisissez un nouveau nom de fichier pour enregistrer une copie.',
             noPendingEdits: 'Aucune modification en attente d’enregistrement.',
@@ -2680,6 +2683,10 @@ export default {
             fileBusy:
                 'Le fichier est utilisé par un autre programme, il n’a donc pas pu être écrit. Fermez ce programme et réessayez, ou choisissez « Enregistrer sous » pour enregistrer vos modifications ailleurs.',
             diskFull: 'Le disque est plein. Libérez de l’espace ou utilisez « Enregistrer sous » sur un autre disque.',
+            appDiskFull:
+                'Le disque qui contient les données de l’application est plein. L’application ne peut donc ni enregistrer ni protéger vos modifications. Gardez le document ouvert, libérez de l’espace sur le disque où se trouve ce dossier, puis réessayez : {path}',
+            temporaryDiskFull:
+                'Le disque qui contient les fichiers temporaires de l’application est plein. L’enregistrement n’a donc pas pu se terminer. Votre fichier est inchangé et vos modifications sont toujours ouvertes. Libérez de l’espace sur le disque où se trouve ce dossier, puis enregistrez à nouveau : {path}',
             writeFailed:
                 'Le fichier n’a pas pu être écrit. Vérifiez les autorisations d’écriture et l’espace libre, ou enregistrez-le ailleurs.',
             tooLarge: 'Ce PDF est trop volumineux pour qu’EVB Viewer puisse l’écrire.',
@@ -2842,6 +2849,11 @@ export default {
             convert: 'Échec de la conversion',
         },
         workspace: {
+            openTabsTitle: 'Les onglets ouverts n’ont pas pu être mémorisés',
+            openTabsDiskFull:
+                'Vos documents et leurs modifications sont en sécurité. L’application n’a pas pu mémoriser les onglets ouverts ou vos derniers réglages, car le disque qui contient ses propres données est plein. Libérez de l’espace sur le disque où se trouve ce dossier, puis quittez à nouveau. Si vous quittez maintenant, vos onglets ne se rouvriront peut-être pas la prochaine fois : {path}',
+            openTabsNotWritten:
+                'Vos documents et leurs modifications sont en sécurité. L’application n’a pas pu mémoriser les onglets ouverts ou vos derniers réglages. Essayez de quitter à nouveau. Si vous quittez maintenant, vos onglets ne se rouvriront peut-être pas la prochaine fois.',
             recoveryNoteTooLong: 'La note ouverte est trop longue pour être récupérée.',
             recoveryProtectionHint:
                 'Enregistrez {fileName} pour protéger ses dernières modifications. La copie de récupération n’a pas pu être créée.',
@@ -2861,6 +2873,8 @@ export default {
                 'Les onglets de votre dernière session n’ont pas pu être rouverts. Leurs données de récupération ont été conservées.',
             hearNoMore: 'Ne plus me le signaler',
             documentLeftOut: 'Un document d’une session précédente n’a pas pu être repris. Ses fichiers sont conservés dans {path}.',
+            documentExposed:
+                'Un document d’une session précédente n’a pas pu être repris. Ses fichiers se trouvent dans {path}. Ne lancez pas une version antérieure d’EVB Viewer avant que ces fichiers aient été déplacés dans un autre dossier, car elle les supprimerait.',
             changesLeftOut:
                 'Certaines modifications non enregistrées n’ont pas pu être lues. Les autres sont ouvertes et une copie complète est conservée dans {path}.',
             windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',

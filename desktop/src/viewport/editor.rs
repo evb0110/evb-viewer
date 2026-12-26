@@ -1699,6 +1699,11 @@ impl Viewer {
     }
 
     #[cfg(test)]
+    pub(crate) fn editor_notice_for_test(&self) -> String {
+        self.editor.notice_json().to_string()
+    }
+
+    #[cfg(test)]
     pub(crate) fn has_editor_feedback_for_test(&self) -> bool {
         !self.editor.notice_json().is_null()
     }
@@ -1786,6 +1791,7 @@ impl Viewer {
             }
             "signed-original" => "errors.save.signedOriginal",
             "incomplete-original" => "errors.save.incompleteOriginal",
+            "name-taken" => "errors.save.nameTaken",
             "reserved-target" => "errors.save.reservedTarget",
             "save-as" => "errors.save.chooseName",
             "unchanged" => "errors.save.noPendingEdits",

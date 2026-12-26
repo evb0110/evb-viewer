@@ -1,6 +1,9 @@
 //! A single settings writer for every window. The reader projects only the
 //! preferences it implements, retaining the rest of the Electron object intact.
-use super::catalog::{LANGUAGES, Strings, language};
+use super::{
+    catalog::{LANGUAGES, Strings, language},
+    unprotected_notice::{self, Silenced},
+};
 use crate::{
     assistant::consent,
     crash_report::{self, Consent},
@@ -562,10 +565,8 @@ pub struct Preferences {
     pub assistant: bool,
     /// `agentMcpEnabled`: the external MCP server (M23).
     pub agent_mcp: bool,
-    /// `suppressUnencryptedSaveNotice`: skip confirmation before saving decrypted PDFs (M18).
-    pub suppress_unencrypted_save_notice: bool,
-    /// `suppressUnencryptedCopyNotice`: the same for a save that leaves the protected PDF alone.
-    pub suppress_unencrypted_copy_notice: bool,
+    /// The saves of a protected PDF that do not ask first (M18).
+    pub unprotected_silenced: Silenced,
     /// `usageCountEnabled`: the anonymous daily count of `assistant::usage`, on by default.
     pub usage_count: bool,
     /// `clientDiagnosticsPreference`: what the user answered about `crash_report`.
@@ -678,8 +679,7 @@ impl Preferences {
             optimize_pdf_on_save_as: data["optimizePdfOnSaveAs"] == true,
             assistant: data["assistantPanelEnabled"] == true,
             agent_mcp: consent::given(data),
-            suppress_unencrypted_save_notice: data["suppressUnencryptedSaveNotice"] == true,
-            suppress_unencrypted_copy_notice: data["suppressUnencryptedCopyNotice"] == true,
+            unprotected_silenced: unprotected_notice::read(data, consent::is_next()),
             usage_count: crate::assistant::usage::State::from_settings(data).enabled,
             error_reports: Consent::from_settings(data),
             suppress_default_viewer_prompt: data["suppressDefaultViewerPrompt"] == true,
@@ -1319,8 +1319,8 @@ impl Settings {
     /// Whether a save of a protected PDF does not ask first (M18). `copy`: it writes another file and
     /// leaves the protected one alone.
     pub fn suppresses_unencrypted_notice(&self, copy: bool) -> bool {
-        self.active.suppress_unencrypted_save_notice
-            || copy && self.active.suppress_unencrypted_copy_notice
+        let silenced = self.active.unprotected_silenced;
+        silenced.original || copy && silenced.copy
     }
 
     /// The reader asked not to see the unencrypted-save notice again, for a `copy` only if that is what
@@ -1332,15 +1332,17 @@ impl Settings {
             return;
         }
         Preferences::migrate(&mut store.data);
-        if copy {
-            store.active.suppress_unencrypted_copy_notice = true;
-            store.data["suppressUnencryptedCopyNotice"] = true.into();
-        } else {
-            store.active.suppress_unencrypted_save_notice = true;
-            store.data["suppressUnencryptedSaveNotice"] = true.into();
-        }
+        store.silence_unprotected(Silenced {
+            original: !copy,
+            copy: copy || store.active.unprotected_silenced.copy,
+        });
         store.pending = true;
         Self::flush(cx);
+    }
+
+    fn silence_unprotected(&mut self, silenced: Silenced) {
+        self.active.unprotected_silenced = silenced;
+        unprotected_notice::write(&mut self.data, silenced, consent::is_next());
     }
 
     /// The languages of an OCR that started: the next file starts with them.
@@ -1459,11 +1461,11 @@ impl Settings {
                 store.data["assistantPanelEnabled"] = enabled.into();
             }
             PreferenceEdit::SuppressUnencryptedSaveNotice(suppress) => {
-                store.active.suppress_unencrypted_save_notice = suppress;
-                store.data["suppressUnencryptedSaveNotice"] = suppress.into();
                 // The switch speaks for every save, so an answer for copies alone ends here.
-                store.active.suppress_unencrypted_copy_notice = false;
-                store.data["suppressUnencryptedCopyNotice"] = false.into();
+                store.silence_unprotected(Silenced {
+                    original: suppress,
+                    copy: false,
+                });
             }
             PreferenceEdit::UsageCount(enabled) => {
                 store.active.usage_count = enabled;
@@ -2208,7 +2210,7 @@ mod tests {
                 Preferences::from_json(&json!({})).pen_pressure,
                 PenPressure::Normal
             );
-            assert!(!defaults.suppress_unencrypted_save_notice);
+            assert!(!defaults.unprotected_silenced.original);
             assert!(!defaults.usage_count, "a choice made in Electron stays");
             assert!(Preferences::from_json(&json!({})).usage_count);
 
@@ -2248,7 +2250,7 @@ mod tests {
         assert!(active.pen_tablet_mode);
         assert!(active.annotation_keep_active);
         assert_eq!(active.pen_pressure, PenPressure::Strong);
-        assert!(active.suppress_unencrypted_save_notice);
+        assert!(active.unprotected_silenced.original);
 
         // Verify exact Stable JSON key names and preservation of excluded/foreign keys.
         assert_eq!(reloaded.data["defaultViewMode"], "facing-first-single");

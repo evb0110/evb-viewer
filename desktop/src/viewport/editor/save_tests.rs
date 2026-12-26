@@ -427,6 +427,7 @@ fn a_failed_save_speaks_of_open_edits_only_where_there_are_some(cx: &mut gpui::T
                     "uncertain",
                     "signed-original",
                     "incomplete-original",
+                    "name-taken",
                     "reserved-target",
                     "native-failure",
                     "too-large",

@@ -319,11 +319,17 @@ pub struct Stat {
 impl Stat {
     /// `metadataFact`: size, modification time in nanoseconds, device and file id.
     pub fn fact(&self) -> String {
+        let ino = self.told_ino();
+        format!("file-v2:{}:{}:{}:{ino}", self.size, self.mtime_ns, self.dev)
+    }
+
+    /// 0 on a volume that gives its files no id.
+    pub fn told_ino(&self) -> u64 {
         #[cfg(not(test))]
         let ino = self.ino;
         #[cfg(test)]
         let ino = super::drill::testing::file_id(self.ino);
-        format!("file-v2:{}:{}:{}:{ino}", self.size, self.mtime_ns, self.dev)
+        ino
     }
 }
 
