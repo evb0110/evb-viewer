@@ -546,6 +546,28 @@ impl DefaultFileTypes {
         self.pdf || self.djvu || self.djvu_multipage || self.djv
     }
 
+    pub const fn any_djvu(self) -> bool {
+        self.djvu || self.djvu_multipage || self.djv
+    }
+
+    pub const fn union(self, other: Self) -> Self {
+        Self {
+            pdf: self.pdf || other.pdf,
+            djvu: self.djvu || other.djvu,
+            djvu_multipage: self.djvu_multipage || other.djvu_multipage,
+            djv: self.djv || other.djv,
+        }
+    }
+
+    pub const fn subtract(self, other: Self) -> Self {
+        Self {
+            pdf: self.pdf && !other.pdf,
+            djvu: self.djvu && !other.djvu,
+            djvu_multipage: self.djvu_multipage && !other.djvu_multipage,
+            djv: self.djv && !other.djv,
+        }
+    }
+
     pub fn from_json(value: &Value) -> Self {
         let mut out = Self::default();
         for item in value
@@ -582,6 +604,9 @@ impl DefaultFileTypes {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DefaultAppTransferState {
     pub observed_default_types: DefaultFileTypes,
+    pub next_observed_default_types: DefaultFileTypes,
+    pub next_transfer_settled: DefaultFileTypes,
+    pub next_transfer_offer: DefaultFileTypes,
 }
 
 impl DefaultAppTransferState {
@@ -589,20 +614,29 @@ impl DefaultAppTransferState {
         let Some(obj) = value.as_object() else {
             return Self::default();
         };
-        Self {
-            observed_default_types: obj
-                .get("observedDefaultTypes")
+        let types = |key| {
+            obj.get(key)
                 .map(DefaultFileTypes::from_json)
-                .unwrap_or_default(),
+                .unwrap_or_default()
+        };
+        Self {
+            observed_default_types: types("observedDefaultTypes"),
+            next_observed_default_types: types("nextObservedDefaultTypes"),
+            next_transfer_settled: types("nextTransferSettled"),
+            next_transfer_offer: types("nextTransferOfferTypes"),
         }
     }
 
     fn write_into(self, obj: &mut serde_json::Map<String, Value>) {
-        if self.observed_default_types.any() {
-            obj.insert(
-                "observedDefaultTypes".to_owned(),
-                self.observed_default_types.to_json(),
-            );
+        for (key, value) in [
+            ("observedDefaultTypes", self.observed_default_types),
+            ("nextObservedDefaultTypes", self.next_observed_default_types),
+            ("nextTransferSettled", self.next_transfer_settled),
+            ("nextTransferOfferTypes", self.next_transfer_offer),
+        ] {
+            if value.any() {
+                obj.insert(key.to_owned(), value.to_json());
+            }
         }
     }
 }

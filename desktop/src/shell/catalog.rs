@@ -619,6 +619,9 @@ mod tests {
                 }
                 // These are about both apps, whichever of them shows them.
                 for key in [
+                    "dialogs.defaultViewer.transferPdf",
+                    "dialogs.defaultViewer.transferDjvu",
+                    "dialogs.defaultViewer.transferBoth",
                     "nextImport.movedTitle",
                     "nextImport.completeTitle",
                     "nextImport.sharedDescription",

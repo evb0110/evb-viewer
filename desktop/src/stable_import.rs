@@ -586,6 +586,22 @@ fn import_next_settings(from: &Path, profile: &Path) -> StepResult {
             changed = true;
         }
     }
+    let observed = crate::shell::settings::DefaultFileTypes::from_json(
+        &source["defaultViewerPrompt"]["observedDefaultTypes"],
+    );
+    if observed.any() {
+        if !settings["defaultViewerPrompt"].is_object() {
+            settings["defaultViewerPrompt"] = json!({});
+        }
+        let existing = crate::shell::settings::DefaultFileTypes::from_json(
+            &settings["defaultViewerPrompt"]["nextObservedDefaultTypes"],
+        );
+        let merged = existing.union(observed);
+        if merged != existing {
+            settings["defaultViewerPrompt"]["nextObservedDefaultTypes"] = merged.to_json();
+            changed = true;
+        }
+    }
     if !changed {
         return StepResult::Done { copied: false };
     }

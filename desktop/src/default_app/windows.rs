@@ -1,29 +1,48 @@
-//! Windows default-app queries via `AssocQueryStringW` and opening Windows Default Apps settings.
+//! Windows default-app queries via `AssocQueryStringW`, Store AUMID handling,
+//! one-time ProgID transfer from EVB Viewer Next, and opening Windows Default Apps settings.
 
-use super::MakeDefaultOutcome;
+use super::{
+    MakeDefaultOutcome,
+    transfer::{
+        self, ChoiceOwner, SingleTransfer, TransferOutcome, WindowsExt, WindowsProgIdTarget,
+    },
+};
 use crate::{shell::settings::DefaultFileTypes, version::Identity};
 use std::{
     env,
-    path::Path,
+    path::{Path, PathBuf},
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_SUCCESS, S_FALSE, S_OK},
+    Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, S_FALSE, S_OK},
     System::{
         Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize},
+        LibraryLoader::{GetModuleHandleW, GetProcAddress},
         Registry::{
-            HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_SZ,
-            RegCloseKey, RegDeleteTreeW, RegOpenKeyExW, RegQueryValueExW,
+            HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_EXPAND_SZ,
+            REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW,
+            RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
         },
     },
     UI::{
-        Shell::{ASSOCSTR, ASSOCSTR_EXECUTABLE, AssocQueryStringW, ShellExecuteW},
+        Shell::{
+            ASSOCSTR, ASSOCSTR_APPID, ASSOCSTR_EXECUTABLE, ASSOCSTR_PROGID, AssocQueryStringW,
+            SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, ShellExecuteW,
+        },
         WindowsAndMessaging::SW_SHOWNORMAL,
     },
 };
 
+pub(super) const ALL_TYPES: DefaultFileTypes = DefaultFileTypes {
+    pdf: true,
+    djvu: true,
+    djvu_multipage: false,
+    djv: true,
+};
 const REGISTERED_APP_NAME: &str = Identity::THIS_BUILD.product_name();
 const REGISTERED_APPLICATIONS_KEY: &str = r"Software\RegisteredApplications";
+const PREVIOUS_NEXT_EXE_VALUE: &str = "EVBPreviousNextExe";
+const PREVIOUS_NEXT_CMD_VALUE: &str = "EVBPreviousNextCommand";
 /// EVB Viewer's program IDs are the bare extensions: Electron's installer named
 /// them so, and the defaults people chose point at them.
 const FILE_TYPES: &[(&str, &str)] = match Identity::THIS_BUILD {
@@ -89,6 +108,239 @@ fn read_reg_string(root: HKEY, subkey: &str, value_name: Option<&str>) -> Option
     }
     let used_units = (read_bytes as usize / 2).min(buf.len());
     Some(from_wide(&buf[..used_units]))
+}
+
+fn write_reg_string(
+    root: HKEY,
+    subkey: &str,
+    value_name: Option<&str>,
+    value: &str,
+    options: u32,
+) -> Result<(), u32> {
+    let mut hkey: HKEY = null_mut();
+    // SAFETY: `subkey` wide buffer is NUL-terminated; `hkey` is closed before returning.
+    let status = unsafe {
+        RegCreateKeyExW(
+            root,
+            wide(subkey).as_ptr(),
+            0,
+            null(),
+            options,
+            KEY_WRITE,
+            null(),
+            &mut hkey,
+            null_mut(),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(status);
+    }
+    let name_w = value_name.map(wide);
+    let data = wide(value);
+    // SAFETY: Buffers are NUL-terminated and live across the call; `hkey` is closed right after.
+    let status = unsafe {
+        RegSetValueExW(
+            hkey,
+            name_w.as_ref().map_or(null(), |w| w.as_ptr()),
+            0,
+            REG_SZ,
+            data.as_ptr().cast::<u8>(),
+            (data.len() * 2) as u32,
+        )
+    };
+    // SAFETY: `hkey` was opened above.
+    unsafe { RegCloseKey(hkey) };
+    (status == ERROR_SUCCESS).then_some(()).ok_or(status)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Registration {
+    Desktop(&'static str),
+    Store(String),
+}
+
+fn current_aumid() -> Option<String> {
+    type GetCurrentAumidFn = unsafe extern "system" fn(*mut u32, *mut u16) -> i32;
+    // SAFETY: kernel32 stays loaded for the process lifetime and symbol matches Win32 signature.
+    let get_aumid = unsafe {
+        let module = GetModuleHandleW(wide("kernel32.dll").as_ptr());
+        if module.is_null() {
+            return None;
+        }
+        let proc = GetProcAddress(module, c"GetCurrentApplicationUserModelId".as_ptr().cast())?;
+        std::mem::transmute::<unsafe extern "system" fn() -> isize, GetCurrentAumidFn>(proc)
+    };
+    let mut len: u32 = 0;
+    // SAFETY: Sizing query with null output buffer.
+    if unsafe { get_aumid(&mut len, null_mut()) } as u32 != ERROR_INSUFFICIENT_BUFFER || len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; len as usize];
+    // SAFETY: `buf` has capacity `len` UTF-16 code units.
+    if unsafe { get_aumid(&mut len, buf.as_mut_ptr()) } as u32 != ERROR_SUCCESS {
+        return None;
+    }
+    let text = from_wide(&buf);
+    (!text.is_empty()).then_some(text)
+}
+
+impl Registration {
+    fn current(current_exe: &Path) -> Option<Self> {
+        if Identity::THIS_BUILD == Identity::Store {
+            current_aumid().map(Self::Store)
+        } else {
+            registered_scope(SCOPES, current_exe).map(Self::Desktop)
+        }
+    }
+
+    fn is_ext_default(
+        &self,
+        current_exe: &Path,
+        ext: &str,
+        query: impl Fn(ASSOCSTR, &str) -> Option<String>,
+    ) -> bool {
+        match self {
+            Self::Desktop(_) => query(ASSOCSTR_EXECUTABLE, ext)
+                .is_some_and(|exe| windows_paths_equal(Path::new(&exe), current_exe)),
+            Self::Store(aumid) => {
+                query(ASSOCSTR_APPID, ext).is_some_and(|id| id.eq_ignore_ascii_case(aumid))
+            }
+        }
+    }
+
+    fn settings_uri(&self) -> String {
+        match self {
+            Self::Desktop(scope) => format!(
+                "ms-settings:defaultapps?{scope}={}",
+                transfer::percent_encode_uri_component(REGISTERED_APP_NAME)
+            ),
+            Self::Store(aumid) => format!(
+                "ms-settings:defaultapps?registeredAUMID={}",
+                transfer::percent_encode_uri_component(aumid)
+            ),
+        }
+    }
+}
+
+fn read_user_choice_prog_id(root: HKEY, ext: &str) -> Option<String> {
+    let base = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{ext}");
+    [r"UserChoiceLatest\ProgId", "UserChoiceLatest", "UserChoice"]
+        .into_iter()
+        .find_map(|suffix| {
+            read_reg_string(root, &format!(r"{base}\{suffix}"), Some("ProgId"))
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        })
+}
+
+fn next_installed_in_roots(roots: &[HKEY], path_exists: impl Fn(&Path) -> bool) -> bool {
+    let (_, pdf_prog_id, _, _) = WindowsExt::Pdf.info();
+    let base = format!(r"Software\Classes\{pdf_prog_id}");
+    let command_key = format!(r"{base}\shell\open\command");
+    roots.iter().any(|&root| {
+        let from_cmd = read_reg_string(root, &command_key, None)
+            .and_then(|cmd| split_command(&cmd).map(|(exe, _)| PathBuf::from(exe)));
+        let from_prev =
+            read_reg_string(root, &base, Some(PREVIOUS_NEXT_EXE_VALUE)).map(PathBuf::from);
+        [from_cmd, from_prev]
+            .into_iter()
+            .flatten()
+            .any(|exe| transfer::is_next_executable_path(&exe) && path_exists(&exe))
+    })
+}
+
+fn next_app_installed() -> bool {
+    next_installed_in_roots(&[HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE], |p| p.is_file())
+}
+
+fn read_ext_choice(
+    reg: &Registration,
+    current_exe: &Path,
+    ext: WindowsExt,
+    read_user_choice: impl Fn(&str) -> Option<String>,
+    query_assoc: impl Fn(ASSOCSTR, &str) -> Option<String>,
+) -> ChoiceOwner {
+    let (dot, next_prog_id, _, _) = ext.info();
+    if reg.is_ext_default(current_exe, dot, &query_assoc) {
+        return ChoiceOwner::Stable;
+    }
+    if let Some(prog_id) = read_user_choice(dot) {
+        return if prog_id.eq_ignore_ascii_case(next_prog_id) {
+            ChoiceOwner::Next
+        } else {
+            ChoiceOwner::ExplicitOther
+        };
+    }
+    match query_assoc(ASSOCSTR_PROGID, dot) {
+        Some(prog_id) if prog_id.eq_ignore_ascii_case(next_prog_id) => ChoiceOwner::Next,
+        Some(_) => ChoiceOwner::ExplicitOther,
+        None => ChoiceOwner::Unknown,
+    }
+}
+
+fn redirect_next_prog_id_in(
+    user: HKEY,
+    machine: HKEY,
+    ext: WindowsExt,
+    stable_exe: &Path,
+    options: u32,
+    path_exists: impl Fn(&Path) -> bool,
+) -> Result<SingleTransfer, u32> {
+    let (_, prog_id, friendly, _) = ext.info();
+    let base = format!(r"Software\Classes\{prog_id}");
+    let cmd_key = format!(r"{base}\shell\open\command");
+    let hkcu_cmd = read_reg_string(user, &cmd_key, None);
+    let hklm_cmd = read_reg_string(machine, &cmd_key, None);
+    let previous_hkcu_next = match transfer::decide_windows_progid_redirect(
+        hkcu_cmd.as_deref(),
+        hklm_cmd.as_deref(),
+        stable_exe,
+        split_command,
+        windows_paths_equal,
+        path_exists,
+    ) {
+        WindowsProgIdTarget::KeepExisting => return Ok(SingleTransfer::SettledNoChange),
+        WindowsProgIdTarget::Redirect { previous_hkcu_next } => previous_hkcu_next,
+    };
+    if let Some((prev_exe, prev_cmd)) = previous_hkcu_next {
+        write_reg_string(
+            user,
+            &base,
+            Some(PREVIOUS_NEXT_EXE_VALUE),
+            &prev_exe,
+            options,
+        )?;
+        write_reg_string(
+            user,
+            &base,
+            Some(PREVIOUS_NEXT_CMD_VALUE),
+            &prev_cmd,
+            options,
+        )?;
+    }
+    let exe =
+        evb_updater::windows::plain_form(stable_exe).unwrap_or_else(|_| stable_exe.to_path_buf());
+    let exe = exe.to_string_lossy();
+    let (app_key, icon_key) = (
+        format!(r"{base}\Application"),
+        format!(r"{base}\DefaultIcon"),
+    );
+    let (icon, command) = (format!("{exe},0"), format!("\"{exe}\" \"%1\""));
+    for (subkey, name, val) in [
+        (&base, None, friendly),
+        (&base, Some("FriendlyAppName"), REGISTERED_APP_NAME),
+        (&app_key, Some("ApplicationName"), REGISTERED_APP_NAME),
+        (&icon_key, None, icon.as_str()),
+        (&cmd_key, None, command.as_str()),
+    ] {
+        write_reg_string(user, subkey, name, val, options)?;
+    }
+    Ok(SingleTransfer::Transferred)
+}
+
+fn notify_assoc_changed() {
+    // SAFETY: Standard Shell notification with null item pointers.
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, null(), null()) };
 }
 
 /// The program of a shell command and everything after it.
@@ -209,11 +461,8 @@ fn assoc_query_string(assoc_str: ASSOCSTR, ext: &str) -> Option<String> {
 
 pub(super) fn status() -> Option<DefaultFileTypes> {
     let current_exe = env::current_exe().ok()?;
-    registered_scope(SCOPES, &current_exe)?;
-    let owns = |ext| {
-        assoc_query_string(ASSOCSTR_EXECUTABLE, ext)
-            .is_some_and(|exe| windows_paths_equal(Path::new(&exe), &current_exe))
-    };
+    let reg = Registration::current(&current_exe)?;
+    let owns = |ext| reg.is_ext_default(&current_exe, ext, assoc_query_string);
     Some(DefaultFileTypes {
         pdf: owns(".pdf"),
         djvu: owns(".djvu"),
@@ -225,10 +474,10 @@ pub(super) fn status() -> Option<DefaultFileTypes> {
 /// Whether a double click on every file type starts `current_exe`, by what `query` finds for it.
 #[cfg(test)]
 fn is_default(current_exe: &Path, query: impl Fn(ASSOCSTR, &str) -> Option<String>) -> bool {
-    FILE_TYPES.iter().all(|&(ext, _)| {
-        query(ASSOCSTR_EXECUTABLE, ext)
-            .is_some_and(|exe| windows_paths_equal(Path::new(&exe), current_exe))
-    })
+    let reg = Registration::Desktop("registeredAppUser");
+    FILE_TYPES
+        .iter()
+        .all(|&(ext, _)| reg.is_ext_default(current_exe, ext, &query))
 }
 
 struct ComGuard(bool);
@@ -246,7 +495,7 @@ pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {
     let Ok(current_exe) = env::current_exe() else {
         return Err("cannot determine current executable".to_owned());
     };
-    let Some(scope) = registered_scope(SCOPES, &current_exe) else {
+    let Some(reg) = Registration::current(&current_exe) else {
         return Err(format!(
             "{REGISTERED_APP_NAME} is not registered in Windows Default Apps"
         ));
@@ -261,10 +510,7 @@ pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {
     let _com = ComGuard(com_hr >= 0);
 
     let verb = wide("open");
-    let uri = wide(&format!(
-        "ms-settings:defaultapps?{scope}={}",
-        REGISTERED_APP_NAME.replace(' ', "%20")
-    ));
+    let uri = wide(&reg.settings_uri());
     // SAFETY: Both strings are NUL-terminated and live through the ShellExecuteW call.
     let result = unsafe {
         ShellExecuteW(
@@ -285,13 +531,102 @@ pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {
     Ok(MakeDefaultOutcome::Done)
 }
 
+pub(super) fn set_default_for_transfer(
+    _due: DefaultFileTypes,
+) -> Result<MakeDefaultOutcome, String> {
+    make_default()
+}
+
+fn run_transfer_for_reg(
+    reg: &Registration,
+    exe: &Path,
+    settled: DefaultFileTypes,
+    next_installed: bool,
+    next_observed: DefaultFileTypes,
+) -> TransferOutcome {
+    let outcome = transfer::run_windows_transfer(
+        matches!(reg, Registration::Desktop(_)),
+        settled,
+        next_installed,
+        next_observed,
+        |ext| {
+            read_ext_choice(
+                reg,
+                exe,
+                ext,
+                |dot| read_user_choice_prog_id(HKEY_CURRENT_USER, dot),
+                assoc_query_string,
+            )
+        },
+        |ext| {
+            redirect_next_prog_id_in(
+                HKEY_CURRENT_USER,
+                HKEY_LOCAL_MACHINE,
+                ext,
+                exe,
+                REG_OPTION_NON_VOLATILE,
+                |p| p.is_file(),
+            )
+            .unwrap_or_else(|code| {
+                crate::app_log::warn(&format!("cannot redirect {}: error {code}", ext.info().1));
+                SingleTransfer::RetryLater
+            })
+        },
+    );
+    if outcome.changed {
+        notify_assoc_changed();
+    }
+    outcome
+}
+
+pub(super) fn transfer_from_next(
+    has_receipt: bool,
+    next_exists: bool,
+    settled: DefaultFileTypes,
+    next_observed: DefaultFileTypes,
+) -> TransferOutcome {
+    let next_installed = next_app_installed();
+    if !has_receipt && (next_installed || next_exists) {
+        return TransferOutcome::default();
+    }
+    let Ok(exe) = env::current_exe() else {
+        return TransferOutcome::default();
+    };
+    let Some(reg) = Registration::current(&exe) else {
+        return TransferOutcome::default();
+    };
+    let outcome = run_transfer_for_reg(&reg, &exe, settled, next_installed, next_observed);
+    if has_receipt || outcome.changed || outcome.offer.any() {
+        outcome
+    } else {
+        TransferOutcome::default()
+    }
+}
+
+/// On Windows Store, offers once when Next is gone and `UserChoice` still points at `EVBViewerNext.*`.
+pub(super) fn store_removed_next_transfer(settled: DefaultFileTypes) -> TransferOutcome {
+    if next_app_installed() {
+        return TransferOutcome::default();
+    }
+    let Ok(exe) = env::current_exe() else {
+        return TransferOutcome::default();
+    };
+    let Some(reg @ Registration::Store(_)) = Registration::current(&exe) else {
+        return TransferOutcome::default();
+    };
+    let outcome = run_transfer_for_reg(&reg, &exe, settled, false, DefaultFileTypes::default());
+    if outcome.offer.any() {
+        outcome
+    } else {
+        TransferOutcome::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
-    use windows_sys::Win32::System::Registry::{
-        KEY_ALL_ACCESS, REG_OPTION_VOLATILE, RegCreateKeyExW, RegSetValueExW,
-    };
+    use windows_sys::Win32::System::Registry::{KEY_ALL_ACCESS, REG_OPTION_VOLATILE};
 
     /// Stands in for one of the two registry roots.
     struct Scratch(HKEY, Vec<u16>);
@@ -493,5 +828,86 @@ mod tests {
             Some((r"C:\work\evb-viewer-next.exe", "%1"))
         );
         assert_eq!(split_command(r#""C:\cut"#), None);
+    }
+
+    #[test]
+    fn redirect_saves_hkcu_next_command_and_never_overwrites_other_existing_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let (stable_exe, other_exe, next_exe) = (
+            dir.path().join("EVB Viewer.exe"),
+            dir.path().join("EVB Viewer AllUsers.exe"),
+            dir.path().join("evb-viewer-next.exe"),
+        );
+        for f in [&stable_exe, &other_exe, &next_exe] {
+            std::fs::write(f, "").unwrap();
+        }
+        let next_cmd = format!(r#""{}" "%1""#, next_exe.display());
+        let other_cmd = format!(r#""{}" "%1""#, other_exe.display());
+        let (user, machine) = (Scratch::new("redir-u"), Scratch::new("redir-m"));
+        let redir = |ext| {
+            redirect_next_prog_id_in(
+                user.0,
+                machine.0,
+                ext,
+                &stable_exe,
+                REG_OPTION_VOLATILE,
+                |p| p.is_file(),
+            )
+        };
+
+        let pdf_base = r"Software\Classes\EVBViewerNext.pdf";
+        let pdf_cmd = format!(r"{pdf_base}\shell\open\command");
+        set(user.0, &pdf_cmd, "", &next_cmd);
+        assert_eq!(redir(WindowsExt::Pdf), Ok(SingleTransfer::Transferred));
+        assert_eq!(
+            read_reg_string(user.0, pdf_base, Some(PREVIOUS_NEXT_EXE_VALUE)).as_deref(),
+            next_exe.to_str()
+        );
+        assert_eq!(
+            read_reg_string(user.0, pdf_base, Some(PREVIOUS_NEXT_CMD_VALUE)).as_deref(),
+            Some(next_cmd.as_str())
+        );
+        let expected_exe =
+            evb_updater::windows::plain_form(&stable_exe).unwrap_or_else(|_| stable_exe.clone());
+        assert_eq!(
+            read_reg_string(user.0, &pdf_cmd, None).as_deref(),
+            Some(format!(r#""{}" "%1""#, expected_exe.display()).as_str())
+        );
+        assert_eq!(redir(WindowsExt::Pdf), Ok(SingleTransfer::SettledNoChange));
+
+        let djvu_cmd = r"Software\Classes\EVBViewerNext.djvu\shell\open\command";
+        set(user.0, djvu_cmd, "", &other_cmd);
+        assert_eq!(redir(WindowsExt::DjVu), Ok(SingleTransfer::SettledNoChange));
+        assert_eq!(
+            read_reg_string(user.0, djvu_cmd, None).as_deref(),
+            Some(other_cmd.as_str())
+        );
+
+        let djv_base = r"Software\Classes\EVBViewerNext.djv";
+        let djv_cmd = format!(r"{djv_base}\shell\open\command");
+        set(machine.0, &djv_cmd, "", &next_cmd);
+        assert_eq!(redir(WindowsExt::Djv), Ok(SingleTransfer::Transferred));
+        assert_eq!(
+            read_reg_string(user.0, djv_base, Some(PREVIOUS_NEXT_EXE_VALUE)),
+            None
+        );
+        assert_eq!(
+            read_reg_string(machine.0, &djv_cmd, None).as_deref(),
+            Some(next_cmd.as_str())
+        );
+    }
+
+    #[test]
+    fn store_registration_checks_aumid_and_builds_registered_aumid_uri() {
+        let reg = Registration::Store("EvbViewer_12345!App".to_owned());
+        assert_eq!(
+            reg.settings_uri(),
+            "ms-settings:defaultapps?registeredAUMID=EvbViewer_12345%21App"
+        );
+        assert!(
+            reg.is_ext_default(Path::new(r"C:\app\EVB Viewer.exe"), ".pdf", |what, _| {
+                (what == ASSOCSTR_APPID).then(|| "evbviewer_12345!app".to_owned())
+            })
+        );
     }
 }

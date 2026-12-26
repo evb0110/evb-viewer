@@ -13,6 +13,7 @@ use linux as platform;
 mod macos;
 #[cfg(target_os = "macos")]
 use macos as platform;
+mod transfer;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -24,7 +25,11 @@ use crate::{
     workspace::session,
 };
 use gpui::{App, Global};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use transfer::TransferOutcome;
 
 pub(crate) const OFFER_TOAST_ID: &str = "default-app-offer";
 
@@ -86,6 +91,7 @@ pub struct OfferContext {
 pub struct PromptPolicyState {
     pub suppressed: bool,
     pub prompt: DefaultViewerPromptState,
+    pub transfer_offer: DefaultFileTypes,
 }
 
 impl PromptPolicyState {
@@ -105,9 +111,15 @@ impl PromptPolicyState {
         if ctx.diagnostic
             || !ctx.writable_settings
             || ctx.offered_this_session
-            || ctx.status != Status::NotDefault
             || !ctx.has_rested_document
             || ctx.has_other_notice_or_dialog
+        {
+            return false;
+        }
+        if self.transfer_offer.any() {
+            return ctx.status != Status::Unknown;
+        }
+        if ctx.status != Status::NotDefault
             || self.suppressed
             || self.prompt.starts < MIN_STARTS_FOR_OFFER
             || self.prompt.dismissals >= MAX_DISMISSALS_BEFORE_STOP
@@ -166,6 +178,7 @@ pub struct DefaultApp {
     setting: bool,
     requested_make_default_this_session: bool,
     offered_this_session: bool,
+    transfer_checked: bool,
     #[cfg(test)]
     pinned_for_test: bool,
     #[cfg(test)]
@@ -184,6 +197,7 @@ impl DefaultApp {
             setting: false,
             requested_make_default_this_session: false,
             offered_this_session: false,
+            transfer_checked: false,
             #[cfg(test)]
             pinned_for_test: false,
             #[cfg(test)]
@@ -206,9 +220,14 @@ fn policy_from_settings(cx: &App) -> (PromptPolicyState, bool) {
         PromptPolicyState {
             suppressed: settings.active.suppress_default_viewer_prompt,
             prompt: settings.active.default_viewer_prompt,
+            transfer_offer: settings.active.default_app_transfer.next_transfer_offer,
         },
         settings.can_persist(),
     )
+}
+
+pub(crate) fn transfer_offer_message_key(due: DefaultFileTypes) -> &'static str {
+    transfer::transfer_offer_message_key(due)
 }
 
 /// Installs the global default-app owner once during application startup.
@@ -226,9 +245,126 @@ pub fn install(interactive: bool, cx: &mut App) {
     #[cfg(target_os = "macos")]
     spawn_macos_unregister_other_copies(cx);
     #[cfg(windows)]
-    let _ = std::thread::Builder::new()
-        .name("evb-old-combine".into())
-        .spawn(windows::remove_old_combine_command);
+    {
+        let _ = std::thread::Builder::new()
+            .name("evb-old-combine".into())
+            .spawn(windows::remove_old_combine_command);
+        if Identity::THIS_BUILD == Identity::Store {
+            spawn_store_removed_next_check(cx);
+        }
+    }
+}
+
+/// Runs the one-time per-type default-app transfer from EVB Viewer Next after the join.
+pub fn transfer_from_next_if_joined(profile: PathBuf, next_ready_this_start: bool, cx: &mut App) {
+    if !next_ready_this_start
+        || !cx
+            .try_global::<DefaultApp>()
+            .is_some_and(|s| s.interactive && !s.transfer_checked)
+    {
+        return;
+    }
+    cx.global_mut::<DefaultApp>().transfer_checked = true;
+    let Some(t) = cx
+        .try_global::<Settings>()
+        .filter(|s| s.can_persist())
+        .map(|s| s.active.default_app_transfer)
+    else {
+        return;
+    };
+    if !platform::ALL_TYPES.subtract(t.next_transfer_settled).any() {
+        return;
+    }
+    let next_profile = profile
+        .parent()
+        .map(|p| p.join(Identity::Next.product_name()));
+    spawn_transfer_task(
+        "evb-default-app-transfer",
+        move || {
+            let has_receipt = next_profile.as_deref().is_some_and(|next| {
+                transfer::has_placed_next_receipt(&profile, next, next_ready_this_start)
+            });
+            let next_exists = next_profile
+                .as_deref()
+                .is_some_and(|next| next.symlink_metadata().is_ok());
+            platform::transfer_from_next(
+                has_receipt,
+                next_exists,
+                t.next_transfer_settled,
+                t.next_observed_default_types,
+            )
+        },
+        cx,
+    );
+}
+
+#[cfg(windows)]
+fn spawn_store_removed_next_check(cx: &mut App) {
+    let Some(settled) = cx
+        .try_global::<Settings>()
+        .filter(|s| s.can_persist())
+        .map(|s| s.active.default_app_transfer.next_transfer_settled)
+    else {
+        return;
+    };
+    if !windows::ALL_TYPES.subtract(settled).any() {
+        return;
+    }
+    spawn_transfer_task(
+        "evb-store-default-transfer",
+        move || windows::store_removed_next_transfer(settled),
+        cx,
+    );
+}
+
+fn spawn_transfer_task(
+    name: &'static str,
+    work: impl FnOnce() -> TransferOutcome + Send + 'static,
+    cx: &mut App,
+) {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    if let Err(error) = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+                .unwrap_or_else(|_| {
+                    crate::app_log::error(&format!("{name} panicked"));
+                    TransferOutcome::default()
+                });
+            let _ = tx.send(outcome);
+        })
+    {
+        crate::app_log::warn(&format!("cannot spawn {name}: {error}"));
+        return;
+    }
+    cx.spawn(async move |cx| {
+        if let Ok(outcome) = rx.await {
+            cx.update(|cx| apply_transfer_outcome(outcome, cx));
+        }
+    })
+    .detach();
+}
+
+fn apply_transfer_outcome(outcome: TransferOutcome, cx: &mut App) {
+    let mut updated_offer = false;
+    if let Some(settings) = cx.try_global::<Settings>()
+        && settings.can_persist()
+    {
+        let mut t = settings.active.default_app_transfer;
+        let settled = t.next_transfer_settled.union(outcome.settled);
+        let offer = t.next_transfer_offer.union(outcome.offer);
+        if settled != t.next_transfer_settled || offer != t.next_transfer_offer {
+            updated_offer = offer.any();
+            t.next_transfer_settled = settled;
+            t.next_transfer_offer = offer;
+            Settings::set_preference(PreferenceEdit::DefaultAppTransfer(t), cx);
+        }
+    }
+    if outcome.changed {
+        refresh_status(cx);
+    } else if updated_offer {
+        maybe_show_offer(cx);
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -306,17 +442,31 @@ pub fn refresh_status(cx: &mut App) {
                 let recheck = std::mem::take(&mut state.pending_recheck);
                 (changed, recheck)
             };
-            if Identity::THIS_BUILD == Identity::Next
-                && let Some(types) = observed
+            if let Some(types) = observed
                 && let Some(settings) = cx.try_global::<Settings>()
                 && settings.can_persist()
-                && settings.active.default_app_transfer.observed_default_types != types
             {
                 let mut transfer = settings.active.default_app_transfer;
-                transfer.observed_default_types = types;
-                Settings::set_preference(PreferenceEdit::DefaultAppTransfer(transfer), cx);
+                if Identity::THIS_BUILD == Identity::Next {
+                    if transfer.observed_default_types != types {
+                        transfer.observed_default_types = types;
+                        Settings::set_preference(PreferenceEdit::DefaultAppTransfer(transfer), cx);
+                    }
+                } else if transfer.next_transfer_offer.any() {
+                    let remaining = transfer.next_transfer_offer.subtract(types);
+                    if remaining != transfer.next_transfer_offer {
+                        transfer.next_transfer_offer = remaining;
+                        Settings::set_preference(PreferenceEdit::DefaultAppTransfer(transfer), cx);
+                        if !remaining.any() {
+                            session::remove_default_app_offer(cx);
+                        }
+                    }
+                }
             }
-            if new_status == Status::Default {
+            let has_transfer_offer = cx
+                .try_global::<Settings>()
+                .is_some_and(|s| s.active.default_app_transfer.next_transfer_offer.any());
+            if new_status == Status::Default && !has_transfer_offer {
                 session::remove_default_app_offer(cx);
             }
             if changed {
@@ -360,10 +510,14 @@ pub fn maybe_show_offer(cx: &mut App) {
     else {
         return;
     };
-    if !interactive || offered_this_session || current_status != Status::NotDefault {
+    if !interactive || offered_this_session {
         return;
     }
     let (policy, writable) = policy_from_settings(cx);
+    let transfer_offer = policy.transfer_offer.any().then_some(policy.transfer_offer);
+    if transfer_offer.is_none() && current_status != Status::NotDefault {
+        return;
+    }
     let Some((target, has_rested_document, has_other_notice_or_dialog)) =
         session::default_app_offer_target(cx)
     else {
@@ -383,8 +537,26 @@ pub fn maybe_show_offer(cx: &mut App) {
     }
     cx.global_mut::<DefaultApp>().offered_this_session = true;
     let _ = target.update(cx, |workspace, _, cx| {
-        workspace.show_default_app_offer(cx);
+        workspace.show_default_app_offer(transfer_offer, cx);
     });
+}
+
+pub fn answer_transfer_offer(accept: bool, due: DefaultFileTypes, cx: &mut App) {
+    if let Some(settings) = cx.try_global::<Settings>()
+        && settings.can_persist()
+        && settings
+            .active
+            .default_app_transfer
+            .next_transfer_offer
+            .any()
+    {
+        let mut t = settings.active.default_app_transfer;
+        t.next_transfer_offer = DefaultFileTypes::default();
+        Settings::set_preference(PreferenceEdit::DefaultAppTransfer(t), cx);
+    }
+    if accept {
+        request_make_default_with(move || platform::set_default_for_transfer(due), cx);
+    }
 }
 
 /// Records the user's answer from the offer toast and runs `make_default` when chosen.
@@ -412,6 +584,13 @@ pub fn answer_offer(answer: OfferAnswer, cx: &mut App) {
 /// Invoked by Settings > General "Set as Default" button (always available regardless of
 /// previous toast answers) and by the offer toast's primary button.
 pub fn request_make_default(cx: &mut App) {
+    request_make_default_with(platform_make_default, cx);
+}
+
+fn request_make_default_with(
+    action: impl FnOnce() -> Result<MakeDefaultOutcome, String> + Send + 'static,
+    cx: &mut App,
+) {
     if !cx.has_global::<DefaultApp>() {
         return;
     }
@@ -433,7 +612,7 @@ pub fn request_make_default(cx: &mut App) {
     let spawn_result = std::thread::Builder::new()
         .name("evb-default-app-set".into())
         .spawn(move || {
-            let result = std::panic::catch_unwind(platform_make_default)
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(action))
                 .unwrap_or_else(|_| Err("default-app registration panicked".to_owned()));
             let _ = tx.send(result);
         });
@@ -620,6 +799,7 @@ mod tests {
                 dismissals: 0,
                 last_dismissed_at_ms: None,
             },
+            transfer_offer: DefaultFileTypes::default(),
         };
 
         // Initial offer -> X (Not Now).
@@ -663,6 +843,7 @@ mod tests {
                     dismissals: 0,
                     last_dismissed_at_ms: None,
                 },
+                transfer_offer: DefaultFileTypes::default(),
             };
             assert!(policy.should_offer(base_ctx(t0)));
             policy.apply_answer(answer, t0);
@@ -709,6 +890,7 @@ mod tests {
         let mut policy = PromptPolicyState {
             suppressed: loaded.active.suppress_default_viewer_prompt,
             prompt: loaded.active.default_viewer_prompt,
+            transfer_offer: DefaultFileTypes::default(),
         };
         assert!(policy.record_start());
         assert!(!policy.should_offer(base_ctx(1_760_000_000_000)));

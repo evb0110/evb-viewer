@@ -2262,49 +2262,64 @@ impl WorkspaceWindow {
         (has_rested_document, has_other_notice_or_dialog)
     }
 
-    /// Shows the non-intrusive default-app offer toast with Set as Default (primary),
-    /// Don't Ask Again, and X = Not Now.
-    pub(crate) fn show_default_app_offer(&mut self, cx: &mut Context<Self>) {
+    /// Shows the non-intrusive default-app offer toast. When `transfer_due` is `Some`,
+    /// shows the one-time calm transfer offer from EVB Viewer Next (Set as Default + Not Now).
+    pub(crate) fn show_default_app_offer(
+        &mut self,
+        transfer_due: Option<crate::shell::settings::DefaultFileTypes>,
+        cx: &mut Context<Self>,
+    ) {
         let strings = &cx.global::<Settings>().active.strings;
         let title = strings.text("dialogs.defaultViewer.title").to_owned();
-        let description = strings.text("dialogs.defaultViewer.messageNext").to_owned();
         let set_label = strings.text("dialogs.defaultViewer.setDefault").to_owned();
-        let dont_ask_label = strings
-            .text("dialogs.defaultViewer.dontAskAgain")
-            .to_owned();
+        let (desc_key, sec_id, sec_key) = match transfer_due {
+            Some(due) => (
+                crate::default_app::transfer_offer_message_key(due),
+                "not-now",
+                "dialogs.defaultViewer.notNow",
+            ),
+            None => (
+                "dialogs.defaultViewer.messageNext",
+                "dont-ask-again",
+                "dialogs.defaultViewer.dontAskAgain",
+            ),
+        };
+        let description = strings.text(desc_key).to_owned();
+        let sec_label = strings.text(sec_key).to_owned();
         let toast_id = crate::default_app::OFFER_TOAST_ID;
-        let toasts_set = self.toasts.downgrade();
-        let toasts_dont_ask = self.toasts.downgrade();
+        let toasts_primary = self.toasts.downgrade();
+        let toasts_secondary = self.toasts.downgrade();
         let item = ui::ToastItem::new(toast_id, ui::ToastTone::Info, title)
             .description(description)
             .lifetime(ui::ToastLifetime::Persistent)
             .action(
                 ui::ToastAction::new("set-default", set_label, move |_, cx| {
-                    let _ = toasts_set.update(cx, |host, cx| {
-                        host.remove(toast_id, cx);
-                    });
-                    crate::default_app::answer_offer(
-                        crate::default_app::OfferAnswer::SetAsDefault,
-                        cx,
-                    );
+                    let _ = toasts_primary.update(cx, |host, cx| host.remove(toast_id, cx));
+                    match transfer_due {
+                        Some(due) => crate::default_app::answer_transfer_offer(true, due, cx),
+                        None => crate::default_app::answer_offer(
+                            crate::default_app::OfferAnswer::SetAsDefault,
+                            cx,
+                        ),
+                    }
                 })
                 .primary(),
             )
-            .action(ui::ToastAction::new(
-                "dont-ask-again",
-                dont_ask_label,
-                move |_, cx| {
-                    let _ = toasts_dont_ask.update(cx, |host, cx| {
-                        host.remove(toast_id, cx);
-                    });
-                    crate::default_app::answer_offer(
+            .action(ui::ToastAction::new(sec_id, sec_label, move |_, cx| {
+                let _ = toasts_secondary.update(cx, |host, cx| host.remove(toast_id, cx));
+                match transfer_due {
+                    Some(due) => crate::default_app::answer_transfer_offer(false, due, cx),
+                    None => crate::default_app::answer_offer(
                         crate::default_app::OfferAnswer::DontAskAgain,
                         cx,
-                    );
-                },
-            ))
-            .on_dismiss(move |_, cx| {
-                crate::default_app::answer_offer(crate::default_app::OfferAnswer::NotNow, cx);
+                    ),
+                }
+            }))
+            .on_dismiss(move |_, cx| match transfer_due {
+                Some(due) => crate::default_app::answer_transfer_offer(false, due, cx),
+                None => {
+                    crate::default_app::answer_offer(crate::default_app::OfferAnswer::NotNow, cx)
+                }
             });
         self.toasts.update(cx, |host, cx| host.push(item, cx));
         cx.notify();
