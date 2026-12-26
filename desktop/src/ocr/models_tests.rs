@@ -38,6 +38,7 @@ struct Server {
     url: String,
     gets: Arc<AtomicUsize>,
     heads: Arc<AtomicUsize>,
+    stalled: Arc<AtomicUsize>,
     release: Arc<(Mutex<bool>, Condvar)>,
 }
 
@@ -57,19 +58,27 @@ fn serve(head_status: u16, replies: Vec<Reply>) -> Server {
     );
     let gets = Arc::new(AtomicUsize::new(0));
     let heads = Arc::new(AtomicUsize::new(0));
+    let stalled = Arc::new(AtomicUsize::new(0));
     let release = Arc::new((Mutex::new(false), Condvar::new()));
-    let (g, h, r) = (gets.clone(), heads.clone(), release.clone());
+    let (g, h, s, r) = (
+        gets.clone(),
+        heads.clone(),
+        stalled.clone(),
+        release.clone(),
+    );
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { return };
-            let (g, h, r, replies) = (g.clone(), h.clone(), r.clone(), replies.clone());
-            thread::spawn(move || respond(stream, head_status, &replies, &g, &h, &r));
+            let (g, h, s, r, replies) =
+                (g.clone(), h.clone(), s.clone(), r.clone(), replies.clone());
+            thread::spawn(move || respond(stream, head_status, &replies, &g, &h, &s, &r));
         }
     });
     Server {
         url,
         gets,
         heads,
+        stalled,
         release,
     }
 }
@@ -80,6 +89,7 @@ fn respond(
     replies: &[Reply],
     gets: &AtomicUsize,
     heads: &AtomicUsize,
+    stalled: &AtomicUsize,
     release: &(Mutex<bool>, Condvar),
 ) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -118,12 +128,20 @@ fn respond(
             }
             Reply::Status(status) => head(&mut stream, status, 0),
             Reply::Stall(body, at) => {
+                struct StallGuard<'a>(&'a AtomicUsize);
+                impl Drop for StallGuard<'_> {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                stalled.fetch_add(1, Ordering::SeqCst);
+                let _guard = StallGuard(stalled);
                 head(&mut stream, 200, body.len());
                 let _ = stream.write_all(&body[..at]);
                 let _ = stream.flush();
                 let (lock, cv) = release;
                 let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                let _ = cv.wait_timeout_while(guard, Duration::from_secs(60), |done| !*done);
+                let _ = cv.wait_timeout_while(guard, Duration::from_secs(360), |done| !*done);
             }
             Reply::Drop(body, at) => {
                 head(&mut stream, 200, body.len());
@@ -163,6 +181,27 @@ fn models_with(dir: &Path, url: &str, bytes: &[u8], timing: Timing) -> Models {
         Box::new(move |code| registry::model(code).map(|_| pin.clone())),
         timing,
         3,
+    )
+}
+
+fn models_with_clock(
+    dir: &Path,
+    url: &str,
+    bytes: &[u8],
+    timing: Timing,
+    clock: Arc<TestClock>,
+) -> Models {
+    let pin = Pin {
+        url: url.to_owned(),
+        sha256: digest(bytes),
+        bytes: bytes.len() as u64,
+    };
+    Models::with_clock(
+        dir.to_owned(),
+        Box::new(move |code| registry::model(code).map(|_| pin.clone())),
+        timing,
+        3,
+        clock,
     )
 }
 
@@ -293,8 +332,10 @@ fn a_transient_failure_and_an_interrupted_body_retry() {
 fn a_stalled_body_times_out_after_three_attempts() {
     let dir = tempfile::tempdir().unwrap();
     let body = traineddata(7);
-    let server = serve(200, vec![Reply::Stall(body.clone(), 100)]);
-    let store = models_with(
+    let prefix = 100;
+    let server = serve(200, vec![Reply::Stall(body.clone(), prefix)]);
+    let clock = TestClock::new();
+    let store = models_with_clock(
         dir.path(),
         &server.url,
         &body,
@@ -303,8 +344,62 @@ fn a_stalled_body_times_out_after_three_attempts() {
             precheck: Duration::from_secs(30),
             retry_delay: Duration::ZERO,
         },
+        clock.clone(),
     );
-    let error = ensure(&store, "eng").0.unwrap_err();
+    let (done_tx, done_rx) = mpsc::channel();
+    let worker = {
+        let store = store.clone();
+        thread::spawn(move || {
+            let result = ensure(&store, "eng").0;
+            let _ = done_tx.send(result);
+        })
+    };
+
+    for attempt in 1..=3usize {
+        // Wait until this attempt has received its stalled prefix and entered the body stall poll.
+        assert!(
+            clock.wait_for(Duration::from_secs(30), |state| {
+                server.gets.load(Ordering::SeqCst) >= attempt
+                    && state.body_timeouts == attempt - 1
+                    && state.stalled_bytes == prefix as u64
+            }),
+            "attempt {attempt} never polled after consuming the full stalled prefix"
+        );
+        // 199 ms is below the 200 ms stall clock: this attempt must stay alive.
+        let almost = clock.advance(Duration::from_millis(199));
+        assert!(
+            clock.wait_for(Duration::from_secs(30), |state| {
+                state.body_timeouts >= attempt || state.last_body_stall_at >= Some(almost)
+            }),
+            "attempt {attempt} stopped polling before 200 ms"
+        );
+        assert_eq!(
+            clock.body_timeouts(),
+            attempt - 1,
+            "attempt {attempt} timed out before reaching the 200 ms stall"
+        );
+        assert_eq!(server.gets.load(Ordering::SeqCst), attempt);
+
+        // +1 ms reaches the 200 ms stall: the next poll must time out instead of continuing to wait.
+        let expired = clock.advance(Duration::from_millis(1));
+        assert!(
+            clock.wait_for(Duration::from_secs(30), |state| {
+                state.body_timeouts >= attempt || state.last_body_stall_at >= Some(expired)
+            }),
+            "attempt {attempt} hung at the 200 ms stall boundary"
+        );
+        assert_eq!(
+            clock.body_timeouts(),
+            attempt,
+            "attempt {attempt} stayed alive past the configured 200 ms stall"
+        );
+    }
+
+    let error = done_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("three timed-out attempts must finish within watchdog")
+        .unwrap_err();
+    worker.join().unwrap();
     assert_eq!(
         (error.code.as_str(), error.retryable),
         ("DOWNLOAD_TIMEOUT", true)
@@ -330,18 +425,82 @@ fn a_final_status_stops_at_the_precheck() {
 fn a_cancel_ends_the_download_and_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let body = traineddata(9);
-    // The server holds after the first chunk so the download can only end by cancelling.
+    // The server holds for 360 s and the stall clock is 300 s (and frozen at 0 ms on TestClock),
+    // so only cancellation can wake the caller or end the worker before the 30 s watchdog.
     let server = serve(200, vec![Reply::Stall(body.clone(), 256)]);
-    let store = models(dir.path(), &server.url, &body);
+    let clock = TestClock::new();
+    let store = models_with_clock(
+        dir.path(),
+        &server.url,
+        &body,
+        Timing {
+            stall: Duration::from_secs(300),
+            precheck: Duration::from_secs(30),
+            retry_delay: Duration::from_secs(60),
+        },
+        clock.clone(),
+    );
     let cancel = Cancel::default();
-    let stopper = cancel.clone();
-    let result = store.ensure(&["eng"], &cancel, &mut |p| {
-        if p.received > 0 {
-            stopper.cancel();
-        }
-    });
+    let (progress_tx, progress_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let caller = {
+        let store = store.clone();
+        let cancel = cancel.clone();
+        thread::spawn(move || {
+            let mut notified = false;
+            let result = store.ensure(&["eng"], &cancel, &mut |p| {
+                if p.received > 0 && !notified {
+                    notified = true;
+                    let _ = progress_tx.send(());
+                }
+            });
+            let _ = done_tx.send(result);
+        })
+    };
+
+    // Wait until the partial file exists on disk and both loops are parked in their real polls.
+    progress_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("progress should report the stalled prefix");
+    assert_eq!(
+        leftovers(dir.path()).len(),
+        1,
+        "stalled download must have an in-progress partial file before cancel"
+    );
+    assert!(
+        clock.wait_for(Duration::from_secs(30), |state| {
+            state.wait_polls > 0 && state.stalled_bytes > 0
+        }),
+        "caller and worker must enter their real poll loops before cancel"
+    );
+    assert_eq!(
+        server.stalled.load(Ordering::SeqCst),
+        1,
+        "server response must remain stalled when cancel is issued"
+    );
+    cancel.cancel();
+
+    let result = done_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("cancelled caller did not return within watchdog");
+    caller.join().unwrap();
     assert!(result.unwrap_err().cancelled());
-    // Wait for the worker to release its permit after deleting its partial file.
+    // Step/order check outside the polled loops: `ensure` must detach the task before returning,
+    // without waiting on the stalled HTTP response or retry delay.
+    assert_ne!(
+        store.state("eng"),
+        State::Downloading,
+        "cancelled ensure must detach the task before returning"
+    );
+    assert_eq!(
+        server.stalled.load(Ordering::SeqCst),
+        1,
+        "cancelled caller must return while the stalled HTTP response is still open"
+    );
+
+    // Wait for the worker to release its concurrency permit and verify while holding the store
+    // lock that the partial file was already deleted before the permit dropped (and without
+    // waiting on the stalled HTTP response).
     let inner = store.shared.lock();
     let (inner, _) = store
         .shared
@@ -349,10 +508,62 @@ fn a_cancel_ends_the_download_and_leaves_nothing() {
         .wait_timeout_while(inner, Duration::from_secs(30), |inner| inner.active > 0)
         .unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(inner.active, 0, "aborted worker did not settle");
-    drop(inner);
-    assert!(leftovers(dir.path()).is_empty());
+    assert!(
+        leftovers(dir.path()).is_empty(),
+        "partial file must be removed before the worker releases its permit"
+    );
     assert!(!store.path("eng").exists());
+    assert_eq!(
+        server.stalled.load(Ordering::SeqCst),
+        1,
+        "worker cleanup must finish while the stalled HTTP response is still open"
+    );
+    drop(inner);
+
+    // Poll-loop checks: verify the wait_changed / recv_poll step sizes and post-cancel iterations.
+    let (wait_while_cancelled, recv_while_aborted, max_wait_bound, max_recv_bound) =
+        clock.snapshot();
+    assert!(
+        max_wait_bound <= Duration::from_millis(100),
+        "caller wait_changed poll step {max_wait_bound:?} exceeds 100 ms"
+    );
+    assert!(
+        max_recv_bound <= Duration::from_millis(100),
+        "worker recv_poll step {max_recv_bound:?} exceeds 100 ms"
+    );
+    assert!(
+        wait_while_cancelled <= 1,
+        "caller kept polling wait_changed after cancel ({wait_while_cancelled})"
+    );
+    assert!(
+        recv_while_aborted <= 1,
+        "worker kept polling recv_poll after abort ({recv_while_aborted})"
+    );
+    assert_eq!(clock.body_timeouts(), 0);
     assert_eq!(server.gets.load(Ordering::SeqCst), 1);
+    drop(server);
+}
+
+#[test]
+fn unwinding_the_last_model_waiter_allows_a_fresh_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = traineddata(9);
+    let server = serve(
+        200,
+        vec![Reply::Stall(body.clone(), 256), Reply::Body(body.clone())],
+    );
+    let store = models(dir.path(), &server.url, &body);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        store.ensure(&["eng"], &Cancel::default(), &mut |progress| {
+            if progress.received > 0 {
+                panic!("model progress failed");
+            }
+        })
+    }));
+    assert!(result.is_err());
+    assert!(store.shared.lock().tasks.is_empty());
+    assert_eq!(ensure(&store, "eng").0, Ok(()));
+    assert_eq!(server.gets.load(Ordering::SeqCst), 2);
 }
 
 #[test]
@@ -632,7 +843,8 @@ print(json.dumps({"type":"result","result":{"kind":"ocr","report":report}}))
     let (tx, rx) = mpsc::channel();
     let _handle = crate::ocr::run::start(request, store.clone(), supervisor, move |ev| {
         tx.send(ev).unwrap();
-    });
+    })
+    .unwrap();
     let mut phases = Vec::new();
     loop {
         match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
@@ -738,7 +950,8 @@ print(json.dumps({{"type":"result","result":{{"kind":"ocr","report":report}}}}))
     let (tx, rx) = mpsc::channel();
     let _handle = crate::ocr::run::start(request, store.clone(), supervisor, move |ev| {
         tx.send(ev).unwrap();
-    });
+    })
+    .unwrap();
     loop {
         match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
             Event::Phase(_) => {}
@@ -867,4 +1080,31 @@ fn ocr_p10_repair_real_pinned_model_and_recognize_generated_pdf() {
         text.contains("ANNUAL ARCHIVE") && text.contains("THIRTY PRINTED MAPS"),
         "{text}"
     );
+}
+
+#[test]
+fn disk_write_full_maps_to_non_retryable_disk_full_not_download_failed() {
+    let full = disk_error("eng", &io::Error::from(io::ErrorKind::StorageFull));
+    assert_eq!((full.code.as_str(), full.retryable), ("DISK_FULL", false));
+    let quota = disk_error("eng", &io::Error::from(io::ErrorKind::QuotaExceeded));
+    assert_eq!((quota.code.as_str(), quota.retryable), ("DISK_FULL", false));
+    let denied = disk_error("eng", &io::Error::from(io::ErrorKind::PermissionDenied));
+    assert_eq!(
+        (denied.code.as_str(), denied.retryable),
+        ("DOWNLOAD_FAILED", true)
+    );
+}
+
+#[test]
+fn model_download_creates_missing_folder_and_relies_on_os_write_not_precheck_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let models_dir = dir.path().join("nested").join("tessdata");
+    let body = traineddata(43);
+    let server = serve(200, vec![Reply::Body(body.clone())]);
+    let store = models(&models_dir, &server.url, &body);
+
+    assert_eq!(ensure(&store, "eng").0, Ok(()));
+    assert_eq!(server.gets.load(Ordering::SeqCst), 1);
+    assert_eq!(fs::read(store.path("eng")).unwrap(), body);
+    assert!(leftovers(&models_dir).is_empty());
 }

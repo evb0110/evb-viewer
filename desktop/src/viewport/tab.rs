@@ -381,8 +381,12 @@ pub enum TabEvent {
         path: Option<PathBuf>,
         view: Box<ViewState>,
     },
+    /// The PDF that Extract to New PDF wrote here opens in a new tab beside this one.
+    PagesExtracted(crate::output::pdf_copy::Written),
     /// A recent file opens in a new tab and this one stays.
     OpenInNewTab(PathBuf),
+    /// What became of files dropped on the page list, when not all of them went in.
+    DropNotice(String),
     /// A finished cleanup follows its source tab without interrupting another reader.
     ScanOutput {
         document: Entity<SharedDocument>,
@@ -500,6 +504,9 @@ pub(super) struct Tab {
     pub history: History,
     pending_view: Option<ViewState>,
     pub(super) whiteboard_append: Option<(u64, u32)>,
+    /// What the reader's last Undo or Redo changed, until this view shows that generation of the bytes
+    /// and has gone there.
+    pub(super) changed_places: Option<(u64, Vec<crate::pilot_edit::Place>)>,
     pending_note: Option<NoteDraft>,
     /// The anchor the first layout of an opened document scrolls to.
     pub anchor: Option<Anchor>,
@@ -913,6 +920,7 @@ impl Viewer {
     pub(super) fn set_owner(&mut self, shared: Entity<SharedDocument>) {
         if self.tab.shared.as_ref().map(|owner| owner.entity_id()) != Some(shared.entity_id()) {
             self.tab.whiteboard_append = None;
+            self.tab.changed_places = None;
         }
         self.tab.shared = Some(shared);
     }
@@ -920,6 +928,10 @@ impl Viewer {
     pub fn shows(&self, grant: &crate::application::grant::Grant, cx: &gpui::App) -> bool {
         if let Some(shared) = self.owner() {
             return shared.read(cx).shows(grant);
+        }
+        // What this tab will read or bring back is not known yet.
+        if grant.written().is_some() {
+            return false;
         }
         if let Some(cold) = &self.tab.cold {
             return grant.names(&cold.path, None);
@@ -1548,6 +1560,15 @@ impl Viewer {
             }
             document.project(edits);
         }
+        if let Some(super::controls::Choice::Bookmark(target, _)) =
+            self.controls.menu_choice_matching(
+                |choice| matches!(choice, super::controls::Choice::Bookmark(..)),
+                cx,
+            )
+            && self.bookmark_target_path(&target, cx).is_none()
+        {
+            self.controls.mark_menu_stale();
+        }
         if matches!(moved, Ok(None)) {
             self.follow_note_draft(None, cx);
         } else {
@@ -1831,13 +1852,18 @@ impl Viewer {
     /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.
     pub(super) fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
         self.tab.whiteboard_append = None;
+        self.tab.changed_places = None;
         self.controls.mark_menu_stale();
         if !std::mem::take(&mut self.tab.attached) {
             return;
         }
         self.tab._observe = None;
         if let Some(shared) = self.tab.shared.take() {
-            shared.update(cx, |shared, cx| shared.detach(discarded, cx));
+            let view = cx.weak_entity();
+            shared.update(cx, |shared, cx| {
+                shared.leave_scan(&view, cx);
+                shared.detach(discarded, cx);
+            });
         }
         self.tab.history = History::default();
         self.tab.sidebar = None;
@@ -2048,13 +2074,18 @@ impl Viewer {
 
     /// A link's destination: an explicit jump that Back returns from (AT02).
     pub(super) fn follow_link(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.explicit_jump(page, cx);
+        cx.notify();
+    }
+
+    /// A jump to the top of `page` that Back returns from.
+    pub(super) fn explicit_jump(&mut self, page: usize, cx: &gpui::App) {
         if let Some(key) = self.history_key(cx) {
             let live = self.live_anchor();
             let rows = self.navigation_rows();
             self.tab.history.explicit_jump(key, live, rows);
         }
         self.jump(page);
-        cx.notify();
     }
 
     /// Opens the sidebar on the Search tab with its query focused and selected (Ctrl+F).
@@ -2474,7 +2505,7 @@ impl Viewer {
             (
                 query,
                 self.search_step_buttons(cx),
-                self.results_element(ring, cx),
+                self.results_element(ring, window, cx),
             )
         });
         let notes = (panel == Panel::Annotations).then(|| {

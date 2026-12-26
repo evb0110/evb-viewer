@@ -26,6 +26,8 @@ enum Request {
     Reload,
     Clear,
     Flush(oneshot::Sender<()>),
+    #[cfg(test)]
+    Barrier(oneshot::Sender<()>),
 }
 
 enum Update {
@@ -36,6 +38,8 @@ enum Update {
     Error(&'static str, Option<PathBuf>),
     /// Whether gone files were just removed and Undo can bring them back.
     CanRestore(bool),
+    #[cfg(test)]
+    Barrier(oneshot::Sender<()>),
 }
 
 pub(super) struct History {
@@ -197,6 +201,11 @@ impl History {
                             let _ = done.send(());
                             break;
                         }
+                        #[cfg(test)]
+                        Request::Barrier(done) => {
+                            let _ = updates.unbounded_send(Update::Barrier(done));
+                            continue;
+                        }
                     }
                     publish(&recent);
                 }
@@ -238,6 +247,10 @@ impl History {
                     }
                     Update::Error(key, path) => super::show_error(key, path, cx),
                     Update::CanRestore(can) => super::offer_recent_restore(can, cx),
+                    #[cfg(test)]
+                    Update::Barrier(done) => {
+                        let _ = done.send(());
+                    }
                 })
             }
         })
@@ -334,6 +347,18 @@ fn choose(path: PathBuf, new_tab: bool, cx: &App) {
 pub(super) fn stop_writer_for_test(cx: &App) {
     let (done, _) = oneshot::channel();
     enqueue(Request::Flush(done), cx);
+}
+
+/// Waits until every previously queued history request has run and published to the UI state.
+#[cfg(test)]
+pub(super) fn drain_recent_for_test(cx: &mut gpui::TestAppContext) {
+    let (tx, mut rx) = oneshot::channel();
+    cx.update(|cx| enqueue(Request::Barrier(tx), cx));
+    cx.run_until_parked();
+    assert!(
+        matches!(rx.try_recv(), Ok(Some(()))),
+        "recent history worker did not settle"
+    );
 }
 
 pub fn clear_recent(cx: &App) {

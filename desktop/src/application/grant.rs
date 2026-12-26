@@ -22,6 +22,10 @@ pub struct Grant {
     real: PathBuf,
     /// The `witness::approval` of the file as it was granted.
     version: String,
+    /// The `content-v2` fact of the bytes, if this app has just written the file. Nothing that is already
+    /// open serves such a grant: it can hold other bytes, and no name, size, time or file id proves that it
+    /// does not. A later open of the name has an ordinary grant and joins the last reader again.
+    written: Option<Arc<str>>,
 }
 
 impl Grant {
@@ -39,10 +43,13 @@ impl Grant {
                 format!("The place of this file is unknown: {shown}"),
             ));
         }
-        if !fs::metadata(&path).map_err(acquire_error)?.is_file() {
+        if !fs::metadata(&path)
+            .map_err(|error| acquire_error(&path, error))?
+            .is_file()
+        {
             return Err(Error::new("invalid-source", "Choose a document file"));
         }
-        let handle = File::open(&path).map_err(acquire_error)?;
+        let handle = File::open(&path).map_err(|error| acquire_error(&path, error))?;
         let source = witness::stat(&handle)?;
         let version = witness::approval_of(&handle, &source);
         let real = fsio::resolve_destination(&path)?;
@@ -52,7 +59,18 @@ impl Grant {
             handle: Arc::new(held::held(handle)),
             source,
             version,
+            written: None,
         })
+    }
+
+    /// This app has just written the file, with the bytes `content` names.
+    pub(crate) fn just_written(mut self, content: &str) -> Self {
+        self.written = Some(content.into());
+        self
+    }
+
+    pub(crate) fn written(&self) -> Option<&str> {
+        self.written.as_deref()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -68,10 +86,11 @@ impl Grant {
     }
 
     pub fn same_document(&self, other: &Grant) -> bool {
-        if self.source.ino == 0 || other.source.ino == 0 {
+        let (own, new) = (self.source.told_ino(), other.source.told_ino());
+        if own == 0 || new == 0 {
             return self.path == other.path;
         }
-        (self.source.dev, self.source.ino) == (other.source.dev, other.source.ino)
+        (self.source.dev, own) == (other.source.dev, new)
     }
 
     /// Whether this file is the one an unpinned document at `path` has in `version`. The window thread
@@ -116,10 +135,23 @@ pub(crate) fn one_file(
 
 // Classify only failures to acquire the selected file. A missing helper
 // or an unreadable scratch directory must not blame that file.
-fn acquire_error(error: io::Error) -> Error {
+fn acquire_error(path: &Path, error: io::Error) -> Error {
+    use crate::application::online;
+    if matches!(
+        error.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    ) {
+        return Error::new("disk-full", error);
+    }
+    if online::cloud_io_code(&error) == Some("permission-denied") {
+        return Error::new("permission-denied", error);
+    }
+    if online::is_online_only_failure(path, &error) {
+        return Error::new("online-only", error);
+    }
     let code = match error.kind() {
         io::ErrorKind::NotFound => "not-found",
-        io::ErrorKind::PermissionDenied => "permission-denied",
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => "permission-denied",
         _ => return error.into(),
     };
     Error::new(code, error)
@@ -132,15 +164,58 @@ mod tests {
     #[test]
     fn a_missing_selected_file_is_distinct_from_other_io_failures() {
         let dir = tempfile::tempdir().unwrap();
-        let error = Grant::acquire(dir.path().join("missing.pdf"))
-            .err()
-            .unwrap();
+        let missing = dir.path().join("missing.pdf");
+        let error = Grant::acquire(missing.clone()).err().unwrap();
         assert_eq!(error.code, "not-found");
         assert_eq!(
-            acquire_error(io::ErrorKind::PermissionDenied.into()).code,
+            acquire_error(&missing, io::ErrorKind::PermissionDenied.into()).code,
             "permission-denied"
         );
-        assert_eq!(acquire_error(io::ErrorKind::Other.into()).code, "io");
+        assert_eq!(
+            acquire_error(&missing, io::ErrorKind::Other.into()).code,
+            "io"
+        );
+    }
+
+    #[test]
+    fn an_online_only_file_failure_is_reported_as_online_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("placeholder.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let _online = crate::application::online::FakeOnline::mark(&path);
+        assert_eq!(
+            acquire_error(&path, io::ErrorKind::TimedOut.into()).code,
+            "online-only"
+        );
+        assert_eq!(acquire_error(&path, io::ErrorKind::Other.into()).code, "io");
+        assert_eq!(
+            acquire_error(&path, io::ErrorKind::NotFound.into()).code,
+            "not-found"
+        );
+    }
+
+    #[test]
+    fn online_only_file_hitting_storage_full_readonly_or_permission_denied_is_not_online_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("placeholder.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let _online = crate::application::online::FakeOnline::mark(&path);
+        assert_eq!(
+            acquire_error(&path, io::ErrorKind::StorageFull.into()).code,
+            "disk-full"
+        );
+        assert_eq!(
+            acquire_error(&path, io::ErrorKind::QuotaExceeded.into()).code,
+            "disk-full"
+        );
+        assert_ne!(
+            acquire_error(&path, io::ErrorKind::ReadOnlyFilesystem.into()).code,
+            "online-only"
+        );
+        assert_eq!(
+            acquire_error(&path, io::ErrorKind::PermissionDenied.into()).code,
+            "permission-denied"
+        );
     }
 
     #[test]

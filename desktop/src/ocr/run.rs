@@ -235,13 +235,23 @@ thread_local! {
     pub static HOLD_UNTIL_CANCELLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+thread_local! {
+    static RECOVERING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The process hook runs before unwinding. Only this worker has a catcher
+/// that can turn a panic into a terminal OCR result.
+pub(crate) fn can_unwind() -> bool {
+    RECOVERING.try_with(|flag| flag.get()).unwrap_or(false)
+}
+
 /// Starts the run on its own thread; `events` hears its phases and then exactly one `Finished`.
 pub fn start(
     request: Request,
     models: Models,
     supervisor: Supervisor,
     events: impl Fn(Event) + Send + 'static,
-) -> Handle {
+) -> std::io::Result<Handle> {
     let handle = Handle {
         cancel: Cancel::default(),
         job: jobs::Stop::default(),
@@ -249,20 +259,27 @@ pub fn start(
     let run = handle.clone();
     #[cfg(test)]
     let held = HOLD_UNTIL_CANCELLED.take();
-    thread::spawn(move || {
-        #[cfg(test)]
-        while held && !run.cancelled() {
-            thread::sleep(std::time::Duration::from_millis(1));
-        }
-        let finish = recognize(&request, &models, &supervisor, &run, &events);
-        let finish = if run.cancelled() {
-            Finish::Cancelled
-        } else {
-            finish
-        };
-        events(Event::Finished(finish));
-    });
-    handle
+    thread::Builder::new()
+        .name("evb-ocr".into())
+        .spawn(move || {
+            #[cfg(test)]
+            while held && !run.cancelled() {
+                thread::sleep(std::time::Duration::from_millis(1));
+            }
+            RECOVERING.set(true);
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                recognize(&request, &models, &supervisor, &run, &events)
+            }));
+            RECOVERING.set(false);
+            let finish = outcome.unwrap_or_else(|_| failed("worker-crashed", Outline::default()));
+            let finish = if run.cancelled() {
+                Finish::Cancelled
+            } else {
+                finish
+            };
+            events(Event::Finished(finish));
+        })?;
+    Ok(handle)
 }
 
 /// An engine refusal or crash, as the reader sees it: its code and message, never a path.
@@ -321,6 +338,9 @@ fn recognize(
     let report = match preflight {
         Ok((_, report)) => report,
         Err(_) if handle.cancelled() => return Finish::Cancelled,
+        Err(Some(error)) if crate::pilot_edit::is_full_disk(&error.message) => {
+            return failed("disk-full", engine_outline(Some(error)));
+        }
         Err(error) => return failed("start", engine_outline(error)),
     };
     let outline = Outline::from_report(&report);
@@ -416,6 +436,9 @@ fn recognize(
     let (output, report) = match run {
         Ok(result) => result,
         Err(_) if handle.cancelled() => return Finish::Cancelled,
+        Err(Some(error)) if crate::pilot_edit::is_full_disk(&error.message) => {
+            return failed("disk-full", engine_outline(Some(error)));
+        }
         Err(error) => return failed("engine", engine_outline(error)),
     };
     let outline = Outline::from_report(&report);

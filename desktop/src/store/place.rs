@@ -85,14 +85,22 @@ fn is_id(text: &str) -> bool {
 }
 
 /// What a drive can take for equal is equal here. NTFS, APFS and exFAT each fold names in their own way, and
-/// Windows drops dots and spaces at the end.
+/// Windows drops dots and spaces at the end. A folded name stays as it is when it is folded again, as that of a
+/// document is inside the name of a helper: a capital sharp s needs two rounds.
 fn folded(name: &str) -> String {
     let normal = DecomposingNormalizerBorrowed::new_nfd();
-    let folded = normal
-        .normalize(name.trim_end_matches(['.', ' ']))
-        .to_uppercase()
-        .to_lowercase();
-    normal.normalize(&folded).into_owned()
+    let mut name = name.to_owned();
+    loop {
+        let folded = normal
+            .normalize(name.trim_end_matches(['.', ' ']))
+            .to_uppercase()
+            .to_lowercase();
+        let folded = normal.normalize(&folded).into_owned();
+        if folded == name {
+            return name;
+        }
+        name = folded;
+    }
 }
 
 /// The names in each folder that was asked, folded.
@@ -185,7 +193,10 @@ mod tests {
             (&["Report.pdf", "REPORT.PDF", "report.pdf. "][..], 0x646),
             (&["E\u{301}t\u{e9}.PDF", "\u{e9}T\u{c9}.pdf"], 0x9ee),
             (&["\u{3a3}\u{391}\u{3a3}", "\u{3c3}\u{3b1}\u{3c2}"], 0x15d),
-            (&["stra\u{df}e.pdf", "STRASSE.pdf"], 0xb03),
+            (
+                &["stra\u{df}e.pdf", "STRASSE.pdf", "STRA\u{1e9e}E.pdf"],
+                0xb03,
+            ),
             (&["BOOK~1.PDF"], 0xca4),
         ] {
             for name in names {
@@ -199,7 +210,12 @@ mod tests {
     fn a_helper_has_the_slot_of_its_document_or_none() {
         const ID: &str = "0123456789abcdef";
         // The last one ends differently alone than before a suffix.
-        for document in ["Book.pdf", ".hidden", "\u{3a3}\u{391}\u{3a3}"] {
+        for document in [
+            "Book.pdf",
+            ".hidden",
+            "\u{3a3}\u{391}\u{3a3}",
+            "Stra\u{1e9e}e example.pdf",
+        ] {
             for helper in [
                 format!(".{document}.evb-replaced"),
                 format!("{document}.evb-atomic-replace.json"),
@@ -222,6 +238,25 @@ mod tests {
         for other in others {
             assert_ne!(slot(other), slot("Book.pdf"), "{other}");
         }
+    }
+
+    /// Whatever letters a name has, also at its end and before a suffix.
+    #[test]
+    fn a_folded_name_stays_the_same_and_a_helper_has_the_slot_of_any_document() {
+        let mut changed = 0;
+        for letter in ('\u{80}'..'\u{30000}').filter(|c| !c.is_control()) {
+            let once = folded(&letter.to_string());
+            if once.chars().eq([letter]) {
+                continue;
+            }
+            changed += 1;
+            assert_eq!(folded(&once), once, "{letter:?}");
+            for document in [format!("a{letter}"), format!("{letter}b.pdf")] {
+                let helper = format!(".{document}.evb-replaced");
+                assert_eq!(slot(&helper), slot(&document), "{document:?}");
+            }
+        }
+        assert!(changed > 10_000, "{changed}");
     }
 
     #[test]

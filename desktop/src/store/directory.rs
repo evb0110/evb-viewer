@@ -233,6 +233,13 @@ struct Created {
     witness: Option<String>,
 }
 
+/// A combined record stays beside the previous drafts until the page reader accepts its contents.
+struct OpeningDrafts {
+    name: String,
+    number: u64,
+    value: Value,
+}
+
 pub struct DocumentDirectory {
     id: String,
     root: PathBuf,
@@ -250,6 +257,7 @@ pub struct DocumentDirectory {
     kept_originals: Vec<KeptOriginal>,
     /// What the last Save left written of the work done meanwhile, until drafts replace it.
     meanwhile: Option<Meanwhile>,
+    opening: Option<OpeningDrafts>,
     /// The number under which a running Save writes that work.
     running: Option<u64>,
     /// The drafts file this process wrote or read last, by name, and the hash of its bytes.
@@ -296,6 +304,7 @@ impl DocumentDirectory {
             leases: Leases::default(),
             kept_originals: Vec::new(),
             meanwhile: None,
+            opening: None,
             running: None,
             drafts_seen: None,
             files_seen: BTreeMap::new(),
@@ -341,18 +350,35 @@ impl DocumentDirectory {
         }
     }
 
-    /// The name of the drafts a start would take now, those written during a Save included.
-    pub fn next_drafts(&self) -> io::Result<Option<String>> {
-        let adopted = meanwhile::adopted(&self.dir, &fsio::list(&self.dir)?, &self.manifest)?;
-        Ok(adopted.map_or_else(|| self.manifest.drafts.clone(), |next| next.drafts))
+    /// The drafts a start would take now, those written during a Save included, and the file they are in.
+    pub fn next_drafts(&self) -> io::Result<Option<(String, serde_json::Value)>> {
+        let found = meanwhile::adopted(&self.dir, &fsio::list(&self.dir)?, &self.manifest)?;
+        let (name, drafts) = found.map_or((self.manifest.drafts.clone(), None), |found| {
+            (found.manifest.drafts, found.drafts)
+        });
+        let Some(name) = name else { return Ok(None) };
+        let drafts = match drafts {
+            Some(drafts) => drafts,
+            None => crate::bounded_json::from_slice(&fs::read(self.dir.join(&name))?)?,
+        };
+        Ok(Some((name, drafts)))
     }
 
     /// Takes what was written during a Save the last session did not finish as the drafts, if it is of the
     /// revision that is current now.
-    fn adopt_meanwhile(&mut self, names: &[String]) -> Result<(), StoreError> {
-        let Some(next) = meanwhile::adopted(&self.dir, names, &self.manifest)? else {
+    fn adopt_meanwhile(&mut self, found: Option<meanwhile::Adopted>) -> Result<(), StoreError> {
+        let Some(found) = found else {
             return Ok(());
         };
+        let next = found.manifest;
+        if let Some(value) = found.drafts {
+            self.opening = Some(OpeningDrafts {
+                number: next.meanwhile_ended(),
+                name: next.drafts.expect("the file holding the drafts"),
+                value,
+            });
+            return Ok(());
+        }
         self.check_drafts(&next)?;
         // This file was there before, as the only copy of that work: a commit that fails leaves it.
         let adopted = next.drafts.clone();
@@ -591,6 +617,8 @@ impl DocumentDirectory {
     }
 
     fn recover(&mut self, names: &[String]) -> Result<(), StoreError> {
+        // A record that is refused leaves every file as it is.
+        let found = meanwhile::adopted(&self.dir, names, &self.manifest)?;
         // 1. Cut an unfinished append. A redo revision can name the same file further than `current`.
         if let Some(current) = &self.manifest.current {
             let named = std::iter::once(current)
@@ -615,7 +643,16 @@ impl DocumentDirectory {
         self.see_new_files();
         // 2. Delete what the manifest does not name, including drafts and temporary files of unfinished commits.
         // The copy of a takeover that was under way stays: it can be the only one.
-        self.adopt_meanwhile(names)?;
+        self.adopt_meanwhile(found)?;
+        if self.opening.is_none() {
+            self.retire_unused(names)?;
+            self.drafts_seen = self.check_drafts(&self.manifest)?;
+        }
+        // 3. Settle a publish that was under way.
+        self.resolve_pending()
+    }
+
+    fn retire_unused(&mut self, names: &[String]) -> Result<(), StoreError> {
         let mut keep = self.manifest.named_files();
         keep.extend(self.manifest.taken_file());
         for name in names {
@@ -624,9 +661,30 @@ impl DocumentDirectory {
             }
         }
         self.leases.retire(keep, Vec::new());
-        self.drafts_seen = self.check_drafts(&self.manifest)?;
-        // 3. Settle a publish that was under way.
-        self.resolve_pending()
+        Ok(())
+    }
+
+    /// Only after decoding, checking the pages and keeping any unread changes may the earlier
+    /// drafts go. A publish or a destination check may have updated the manifest in the meantime.
+    pub fn finish_recovery(&mut self) -> Result<(), StoreError> {
+        let Some(opening) = self.opening.take() else {
+            return Ok(());
+        };
+        let names = fsio::list(&self.dir)?;
+        let mut next = self.manifest.clone();
+        next.end_meanwhile(opening.number);
+        next.drafts = self.write_drafts(DraftsAfter::Replace(opening.value))?;
+        self.commit(next)?;
+        self.retire_unused(&names)
+    }
+
+    /// The draft being opened first, then the previous one if a Save interrupted it.
+    /// A partial recovery must keep both before the new draft replaces them.
+    pub fn draft_files(&self) -> impl Iterator<Item = &str> {
+        self.opening
+            .iter()
+            .map(|opening| opening.name.as_str())
+            .chain(self.manifest.drafts.as_deref())
     }
 
     pub fn id(&self) -> &str {
@@ -641,13 +699,21 @@ impl DocumentDirectory {
         &self.manifest
     }
 
-    /// The unsaved state on the disk. It can be large, and only a recovery needs it: nothing keeps it.
+    #[cfg(test)]
     pub fn drafts(&self) -> Result<Option<Value>, StoreError> {
+        Ok(self.recovery_drafts()?.map(std::borrow::Cow::into_owned))
+    }
+
+    /// Borrow the state already read from a combined record. An ordinary draft is read only here.
+    pub fn recovery_drafts(&self) -> Result<Option<std::borrow::Cow<'_, Value>>, StoreError> {
+        if let Some(opening) = &self.opening {
+            return Ok(Some(std::borrow::Cow::Borrowed(&opening.value)));
+        }
         let Some(name) = &self.manifest.drafts else {
             return Ok(None);
         };
         crate::bounded_json::from_slice(&fs::read(self.dir.join(name))?)
-            .map(Some)
+            .map(|value| Some(std::borrow::Cow::Owned(value)))
             .map_err(unreadable_drafts)
     }
 
@@ -762,7 +828,7 @@ impl DocumentDirectory {
             } else {
                 manifest.current_text_identity()
             },
-            dirty: self.damaged || manifest.is_dirty(),
+            dirty: self.damaged || self.opening.is_some() || manifest.is_dirty(),
             damaged: self.damaged,
             protected_original: self.protected.clone(),
         }
@@ -2721,7 +2787,7 @@ impl DocumentDirectory {
         if let Some(left) = self
             .meanwhile
             .take_if(|left| left.number <= self.manifest.meanwhile_ended())
-            && let Err(error) = left.remove(None)
+            && let Err(error) = left.remove()
         {
             // The manifest tells the next start that these are over.
             log::warn!("Cannot remove unsaved edits that were replaced: {error}");

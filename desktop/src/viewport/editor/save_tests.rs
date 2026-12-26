@@ -2,6 +2,7 @@ use super::{Action, Command, FailedSave, NoteDraft, PilotEdit, Tool, Viewer};
 use crate::pilot_edit::Saved;
 use crate::shell::commands::Origin;
 use crate::viewport::tab::tests::{PAGE, editable_tab, linked};
+use crate::workspace::document::SaveKind;
 use std::fs;
 
 #[gpui::test]
@@ -313,7 +314,7 @@ fn save_as_answer_survives_the_same_document_reopening(cx: &mut gpui::TestAppCon
     let (dir, view, cx) = editable_tab("save-as-after-reopen", cx);
     let path = dir.join("copy.pdf");
     for choice in [None, Some(path.clone())] {
-        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
         cx.run_until_parked();
         assert!(cx.did_prompt_for_new_path());
         cx.update(|_, cx| view.update(cx, |viewer, _| viewer.document.as_mut().unwrap().id += 1));
@@ -440,7 +441,7 @@ fn a_failed_save_speaks_of_open_edits_only_where_there_are_some(cx: &mut gpui::T
                             .with_reason(UserReason::PublicationUncertain),
                         code => Error::new(code, ""),
                     };
-                    viewer.save_refused_intent(error, FailedSave::Repair, cx);
+                    viewer.save_refused_intent(error, SaveKind::Repair, cx);
                     let toast = viewer
                         .collect_toasts("t", &cx.entity(), cx)
                         .into_iter()
@@ -486,6 +487,125 @@ fn an_unexplained_save_failure_says_the_changes_are_safe_and_offers_save_as(
     let _ = fs::remove_dir_all(dir);
 }
 
+fn click_save_status(cx: &mut gpui::VisualTestContext) {
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let button = cx.debug_bounds("status-save-state").unwrap();
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn status_click_cannot_switch_to_another_panes_save(cx: &mut gpui::TestAppContext) {
+    use crate::viewport::tab::tests::test_tab;
+    use gpui::AppContext as _;
+    let (dir, view, cx) = editable_tab("stale-status-save", cx);
+    let source = dir.join("sample.pdf");
+    let original = fs::read(&source).unwrap();
+    let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
+    let other = cx.update(|window, cx| {
+        let shared = view.read(cx).shared().unwrap().clone();
+        cx.new(|cx| test_tab("other", shared, &grant, window, cx))
+    });
+    cx.update(|_, cx| view.update(cx, leave_open_edit));
+    for next in [SaveKind::Save, SaveKind::SaveAs] {
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.save_as_choice_failed(
+                    crate::engine::Error::new("dialog", "failed"),
+                    None,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let button = cx.debug_bounds("status-save-state").unwrap();
+        let at = gpui::point(button.right() - gpui::px(8.), button.center().y);
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.update(|window, cx| {
+            other.update(cx, |viewer, cx| {
+                viewer.save_refused_intent(crate::engine::Error::new("io", "other"), next, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_new_path());
+        // The red dot is shared. Even a fresh click here must not retry the other pane's command.
+        click_save_status(cx);
+        assert!(!cx.did_prompt_for_new_path());
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(
+                viewer.editor.feedback_state().map(|n| n.key()),
+                Some("status.saveFailed")
+            );
+            assert_eq!(viewer.editor.last_publish_target, None);
+            assert!(viewer.edit_snapshot().unwrap().1.dirty());
+        });
+        assert_eq!(fs::read(&source).unwrap(), original);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn failed_save_as_dialog_or_probe_asks_again_without_writing(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("save-as-choice-failed", cx);
+    let source = dir.join("sample.pdf");
+    let original = fs::read(&source).unwrap();
+    cx.update(|_, cx| view.update(cx, leave_open_edit));
+    for dialog in [true, false] {
+        if dialog {
+            // The test platform's picker only returns Ok. Supply the other outcome here.
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.save_as_choice_failed(
+                        crate::engine::Error::new("dialog", "picker unavailable"),
+                        None,
+                        cx,
+                    );
+                })
+            });
+        } else {
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
+            cx.run_until_parked();
+            // An invalid path fails the actual witness probe before publication.
+            cx.simulate_new_path_selection(|_| Some(dir.join("bad\0name.pdf")));
+        }
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(
+                viewer
+                    .shared()
+                    .unwrap()
+                    .read(cx)
+                    .failed_save
+                    .map(|failure| failure.kind),
+                Some(SaveKind::SaveAs)
+            );
+            let toast = viewer
+                .collect_toasts("t", &view, cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            assert_eq!(toast.actions.len(), 1);
+            assert_eq!(toast.actions[0].id.as_ref(), "save-refusal-as");
+        });
+        click_save_status(cx);
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.edit_snapshot().unwrap().1.dirty());
+            assert_eq!(viewer.editor.last_publish_target, None);
+        });
+        assert_eq!(fs::read(&source).unwrap(), original);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// A Save As that failed leaves the document with its own file: the next Save writes that one, whatever the
 /// failure was, and touches nothing at the other name.
 #[gpui::test]
@@ -516,6 +636,12 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
     // The last one fails after the copy is in place: nobody can tell the reader whether it was written.
     for (case, folder, fault, copied) in [
         ("refused", &root, None, false),
+        (
+            "ordinary-retry",
+            &dir,
+            Some(("s3-copied", disk_full)),
+            false,
+        ),
         ("disk-full", &dir, Some(("s3-copied", disk_full)), false),
         ("uncertain", &dir, Some(("s4-replaced", interrupted)), true),
     ] {
@@ -534,8 +660,9 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
             .unwrap();
         drop(directory);
         let directory = DocumentDirectory::open(&store, case).unwrap();
-        let (edits, notes) =
+        let (mut edits, notes) =
             PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
+        edits.import(vec![], "").unwrap();
         let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
         let (host, cx) = cx.add_window_view(|window, cx| {
             let shared = document::recovered(source.clone(), edits, notes, cx);
@@ -554,9 +681,13 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
         if let Some((point, error)) = fault {
             hooks::on(point, move || Err(error()));
         }
-        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
-        cx.run_until_parked();
-        cx.simulate_new_path_selection(|_| Some(copy.clone()));
+        if case == "ordinary-retry" {
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save(cx)));
+        } else {
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
+            cx.run_until_parked();
+            cx.simulate_new_path_selection(|_| Some(copy.clone()));
+        }
         cx.run_until_parked();
         hooks::clear();
         cx.read(|cx| {
@@ -567,8 +698,21 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
         assert_eq!(fs::read(&source).unwrap(), original, "{case}");
         assert_eq!(copy.exists(), copied, "{case}");
 
-        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save(cx)));
-        cx.run_until_parked();
+        if case == "ordinary-retry" {
+            click_save_status(cx);
+        } else {
+            if case == "refused" {
+                click_save_status(cx);
+                assert!(cx.did_prompt_for_new_path());
+                cx.simulate_new_path_selection(|_| None);
+                cx.run_until_parked();
+                assert_eq!(fs::read(&source).unwrap(), original);
+                assert!(!copy.exists());
+            }
+            // Explicit Save still publishes to the original.
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save(cx)));
+            cx.run_until_parked();
+        }
         assert!(!cx.did_prompt_for_new_path(), "{case}");
         assert_eq!(fs::read(&source).unwrap(), edited, "{case}");
         assert_eq!(copy.exists(), copied, "{case}");
@@ -593,7 +737,7 @@ fn a_save_after_a_failed_save_as_of_an_unchanged_document_writes_nothing(
     let (dir, view, cx) = editable_tab("failed-save-as-unchanged", cx);
     let path = dir.join("copy.pdf");
     for another_program in [false, true] {
-        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
         cx.run_until_parked();
         cx.simulate_new_path_selection(|_| Some(path.clone()));
         cx.run_until_parked();
@@ -643,8 +787,8 @@ fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::Tes
         let settings = cx.global_mut::<crate::shell::settings::Settings>();
         settings.active.optimize_pdf_on_save_as = false;
     });
-    for moves in [false, true] {
-        let copy = dir.join(format!("copy-{moves}.pdf"));
+    for (moves, cancel) in [(false, false), (true, true), (true, false)] {
+        let copy = dir.join(format!("copy-{moves}-{cancel}.pdf"));
         fs::write(&copy, b"approved").unwrap();
         let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
         let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
@@ -676,13 +820,33 @@ fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::Tes
             let file = fs::File::options().write(true).open(&target)?;
             file.set_modified(file.metadata()?.modified()?)
         });
-        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
         cx.run_until_parked();
         cx.simulate_new_path_selection(|_| Some(copy.clone()));
         cx.run_until_parked();
         assert_eq!(cx.did_prompt_for_new_path(), moves);
         if moves {
             assert_eq!(fs::read(&copy).unwrap(), b"approved");
+            if cancel {
+                hooks::clear();
+                cx.simulate_new_path_selection(|_| None);
+                cx.run_until_parked();
+                cx.read(|cx| {
+                    let viewer = view.read(cx);
+                    let shared = viewer.shared().unwrap().read(cx);
+                    assert_eq!(
+                        shared.failed_save.map(|failure| failure.kind),
+                        Some(SaveKind::SaveAs)
+                    );
+                    assert_eq!(shared.destination(), source);
+                    assert!(viewer.editor.notice.is_none());
+                });
+                assert_eq!(fs::read(&source).unwrap(), original);
+                assert_eq!(fs::read(&copy).unwrap(), b"approved");
+                let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+                cx.run_until_parked();
+                continue;
+            }
             cx.simulate_new_path_selection(|_| Some(copy.clone()));
             cx.run_until_parked();
             assert!(!cx.did_prompt_for_new_path());
@@ -825,13 +989,9 @@ fn close_after_a_save_that_left_bookmarks(
     };
     // Before any Save the reader is asked.
     assert_eq!(ask(cx), Decision::Prompted);
-    let before = cx.read(|cx| a.read(cx).agent_tab(cx));
-    assert!(
-        cx.read(|cx| a.read(cx).agent_repaired(&before, cx))
-            .is_err()
-    );
-    cx.update(|_, cx| a.update(cx, |viewer, cx| viewer.save(cx)));
+    let mut wait = cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.agent_save(window, cx)));
     cx.run_until_parked();
+    let answer = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap();
     cx.read(|cx| {
         let viewer = a.read(cx);
         let told = viewer.editor.feedback_state().map(|n| n.key());
@@ -841,9 +1001,8 @@ fn close_after_a_save_that_left_bookmarks(
         let shown = |id: &str| toasts.iter().any(|toast| toast.id.as_ref() == id);
         assert!(shown("viewer-recovered-tab-1"));
         assert_eq!(shown("viewer-editor-tab-1"), other.is_some());
-        // An assistant that waits for a repair Save learns the same.
+        // An assistant that waits for this Save learns the same.
         assert!(viewer.agent_tab(cx).dirty);
-        let answer = viewer.agent_repaired(&before, cx).unwrap();
         assert_eq!(answer["recoveredChangesNotWritten"], true);
     });
     assert_eq!(ask(cx), Decision::Ready);
@@ -3054,6 +3213,125 @@ fn an_unrecognized_picture_uses_localized_format_help(cx: &mut gpui::TestAppCont
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[gpui::test]
+fn online_only_save_as_always_requires_a_fresh_choice_after_another_pane_fails(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (views, cx) = linked(cx, "online-save-as");
+    let (a, b, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (views.a.clone(), views.b.clone(), views.dir.clone())
+    });
+    let original = fs::read(dir.join("pages.pdf")).unwrap();
+    let copy = dir.join("copy.pdf");
+    let choose = cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            viewer.edit_draft(sticky("unsaved text"), window, cx);
+            viewer.save_refused_intent(
+                crate::engine::Error::new("online-only", "offline"),
+                SaveKind::SaveAs,
+                cx,
+            );
+            let toast = viewer
+                .collect_toasts("a", &cx.entity(), cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-editor-a")
+                .unwrap();
+            let strings = &cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .strings;
+            assert!(
+                toast
+                    .title
+                    .as_ref()
+                    .starts_with(strings.text("errors.file.onlineOnly"))
+            );
+            assert_eq!(toast.actions.len(), 1);
+            let action = toast.actions.into_iter().next().unwrap();
+            assert_eq!(action.label.as_ref(), strings.text("toolbar.saveAs"));
+            action.on_click
+        })
+    });
+    cx.update(|window, cx| {
+        b.update(cx, |viewer, cx| {
+            viewer.save_refused_intent(
+                crate::engine::Error::new("online-only", "offline"),
+                SaveKind::Save,
+                cx,
+            );
+        });
+        choose(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = a.read(cx);
+        assert!(viewer.edit_snapshot().unwrap().1.live().any(|e| {
+            e.fields
+                .get("contents")
+                .is_some_and(|v| v == "unsaved text")
+        }));
+        assert!(viewer.edit_snapshot().unwrap().1.dirty());
+        assert_eq!(viewer.editor.last_publish_target, None);
+    });
+    assert_eq!(fs::read(dir.join("pages.pdf")).unwrap(), original);
+    assert!(!copy.exists() && !dir.join("other.pdf").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn save_as_witness_error_classifies_online_only_and_offers_save_as_without_retry(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("save-as-witness-online", cx);
+    let target = dir.join("remote-copy.pdf");
+    fs::write(&target, b"%PDF-1.4\n").unwrap();
+    {
+        let _online = crate::application::online::FakeOnline::mark(&target);
+        assert_eq!(
+            super::classify_save_as_choice_error(&target, std::io::ErrorKind::TimedOut.into()).code,
+            "online-only"
+        );
+        assert_eq!(
+            super::classify_save_as_choice_error(&target, std::io::ErrorKind::StorageFull.into())
+                .code,
+            "disk-full"
+        );
+        assert_eq!(
+            super::classify_save_as_choice_error(
+                &target,
+                std::io::ErrorKind::PermissionDenied.into()
+            )
+            .code,
+            "permission-denied"
+        );
+    }
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.save_refused_intent(
+                crate::engine::Error::new("online-only", "remote-copy offline"),
+                SaveKind::SaveAs,
+                cx,
+            );
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            let action_ids: Vec<&str> = toast.actions.iter().map(|a| a.id.as_ref()).collect();
+            assert_eq!(
+                action_ids,
+                vec!["save-refusal-as"],
+                "witness failure without an approved destination fact must offer Save As only, not Retry"
+            );
+        });
+    });
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// No lock can be used, so no known name is written, neither the document's own nor the one that was picked. The
 /// notice offers a copy under a name of its own, and Retry asks for the picked name again: it never writes the
 /// document's own file.
@@ -3133,7 +3411,7 @@ fn a_save_without_a_lock_offers_a_copy_and_retry_repeats_what_failed(
         fs::create_dir_all(&common).unwrap();
         name_locks::begin(&state);
         let picked = dir.join(format!("{case}-picked.pdf"));
-        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
         cx.run_until_parked();
         cx.simulate_new_path_selection(|_| Some(picked.clone()));
         cx.run_until_parked();
@@ -3142,14 +3420,24 @@ fn a_save_without_a_lock_offers_a_copy_and_retry_repeats_what_failed(
         let written = if takes_a_copy {
             let copies = dir.join("copies");
             fs::create_dir(&copies).unwrap();
-            for chosen in [None, Some(copies.clone())] {
-                click(0, cx);
+            for (action, chosen) in [(0, None), (1, Some(copies.clone()))] {
+                click(action, cx);
                 assert!(cx.did_prompt_for_paths());
                 cx.simulate_path_prompt_response(move |options| {
                     assert!(options.directories && !options.files);
                     chosen.map(|folder| vec![folder])
                 });
                 cx.run_until_parked();
+                if action == 0 {
+                    // Now the folder dialog itself fails. Retry still asks for a folder.
+                    cx.update(|_, cx| {
+                        view.update(cx, |viewer, cx| {
+                            let error = crate::engine::Error::new("dialog", "no dialog");
+                            viewer.new_copy_folder_chosen(Err(error), "Copy.pdf".into(), cx);
+                        })
+                    });
+                    cx.run_until_parked();
+                }
             }
             let copy = fs::read_dir(&copies)
                 .unwrap()
@@ -3166,7 +3454,7 @@ fn a_save_without_a_lock_offers_a_copy_and_retry_repeats_what_failed(
             cx.simulate_new_path_selection(|_| None);
             cx.run_until_parked();
             assert_eq!(fs::read(&source).unwrap(), original);
-            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
             cx.run_until_parked();
             cx.simulate_new_path_selection(|_| Some(picked.clone()));
             cx.run_until_parked();
@@ -3189,4 +3477,97 @@ fn a_save_without_a_lock_offers_a_copy_and_retry_repeats_what_failed(
         cx.run_until_parked();
     }
     let _ = fs::remove_dir_all(dir);
+}
+
+/// Two views of one document, each with the notice of its own failed Save. Retry repeats what its notice tells
+/// of. When the other view has saved or been refused since, a Save writes nothing, and a Save As or a copy still
+/// only asks where to go.
+#[gpui::test]
+fn retry_belongs_to_the_save_its_notice_tells_of(cx: &mut gpui::TestAppContext) {
+    let refused = || {
+        crate::engine::Error::new("publication", "no lock")
+            .with_reason(crate::engine::UserReason::SaveUnknown("/state".into()))
+    };
+    let (views, cx) = linked(cx, "retry-of-its-own-save");
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        let (a, b) = (views.a.clone(), views.b.clone());
+        (a, b, views.shared.clone(), views.dir.clone())
+    });
+    cx.update(|_, cx| {
+        a.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits
+                .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+        });
+    });
+    cx.run_until_parked();
+    enum Since {
+        Nothing,
+        Refused(SaveKind),
+        Saved,
+    }
+    let cases = [
+        ("alone", SaveKind::Save, Since::Nothing),
+        (
+            "Save As since",
+            SaveKind::Save,
+            Since::Refused(SaveKind::SaveAs),
+        ),
+        ("Save since", SaveKind::Save, Since::Refused(SaveKind::Save)),
+        (
+            "copy since",
+            SaveKind::Save,
+            Since::Refused(SaveKind::NewCopy),
+        ),
+        ("saved since", SaveKind::Save, Since::Saved),
+        ("Save As", SaveKind::SaveAs, Since::Refused(SaveKind::Save)),
+        ("Save As, saved since", SaveKind::SaveAs, Since::Saved),
+        ("copy", SaveKind::NewCopy, Since::Refused(SaveKind::Save)),
+        ("copy, saved since", SaveKind::NewCopy, Since::Saved),
+    ];
+    for (case, own, since) in cases {
+        let is_alone = matches!(since, Since::Nothing);
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.save_refused_intent(refused(), own, cx);
+                viewer.editor.last_publish_target = None;
+            });
+            match since {
+                Since::Nothing => {}
+                Since::Refused(other) => b.update(cx, |viewer, cx| {
+                    viewer.save_refused_intent(refused(), other, cx);
+                }),
+                Since::Saved => shared.update(cx, |shared, cx| {
+                    shared.failed_save = None;
+                    cx.notify();
+                }),
+            }
+            let toasts = a.read(cx).collect_toasts("tab-a", &a, cx);
+            let action = { toasts }
+                .into_iter()
+                .flat_map(|toast| toast.actions)
+                .find(|action| action.id.as_ref() == "save-again")
+                .expect(case);
+            (action.on_click)(window, cx);
+        });
+        let target = cx.read(|cx| a.read(cx).editor.last_publish_target.clone());
+        cx.run_until_parked();
+        let (new_path, folder) = (cx.did_prompt_for_new_path(), cx.did_prompt_for_paths());
+        assert_eq!(target, is_alone.then_some(None), "{case}");
+        assert_eq!(new_path, own == SaveKind::SaveAs, "{case}");
+        assert_eq!(folder, own == SaveKind::NewCopy, "{case}");
+        if new_path {
+            cx.simulate_new_path_selection(|_| None);
+        }
+        if folder {
+            cx.simulate_path_prompt_response(|_| None);
+        }
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(a.read(cx).editor.last_publish_target.is_some(), is_alone));
+        assert_eq!(fs::read(dir.join("pages.pdf")).unwrap(), b"%PDF-1.4\n");
+    }
+    fs::remove_dir_all(dir).unwrap();
 }

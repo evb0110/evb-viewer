@@ -92,7 +92,7 @@ pub enum Expected {
     /// answers with a conflict.
     New,
     /// As `New`, for a name that this Save makes up (`lease::fresh`), with its lock if there is one. Nobody else can
-    /// know it, so nothing of an earlier Save is looked for there.
+    /// know it before the file is there, and then its Save can be under way. So this one looks for nothing beside it.
     Fresh(#[allow(dead_code, reason = "held, never read")] Option<lease::DestinationLock>),
     Version(String),
 }
@@ -405,6 +405,10 @@ fn keep_beside(
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let mut limit = MAX_PATH_COMPONENT_BYTES;
     let mut lost = 0;
+    let mut get_lost = |error| {
+        lost += 1;
+        if lost > 8 { Err(error) } else { Ok(()) }
+    };
     for copy in 1u32.. {
         let suffix = if copy == 1 {
             " (original)".to_string()
@@ -418,11 +422,18 @@ fn keep_beside(
             kept = target.with_file_name(name_within(limit, &name, &suffix)?);
             found = fsio::entry(&kept);
         }
-        let taken = found.is_ok();
         // One that is not proved to be this file, also because it cannot be read, is another file.
-        if taken && !fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
+        if found.is_ok() && !fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
             continue;
         }
+        // Held until the other name is gone: another Save may take this one as soon as it is there.
+        let _lock = match lease::beside(&kept) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                get_lost(error)?;
+                continue;
+            }
+            lock => lock?,
+        };
         if let Some(cause) = cause {
             let listed = kept_notices::expect(target, source, &kept, cause);
             if listed.is_err() && listed_first {
@@ -431,24 +442,21 @@ fn keep_beside(
             }
             drill::point("kept-listed")?;
         }
-        if !taken {
-            // This Save has no lock for the name, so another one can take it until the last moment.
-            let error = match fsio::move_to_new(source, &kept) {
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => error,
+        if found.is_err() {
+            match fsio::move_to_new(source, &kept) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 moved => return moved.map(|()| kept),
-            };
-            // A share can say so of the file that it has just moved.
-            if !fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
-                kept_notices::take_back(target, &kept);
-                if lost == 8 {
-                    return Err(error);
-                }
-                lost += 1;
-                continue;
             }
         }
-        fsio::remove_on_drive(source)?;
-        return Ok(kept);
+        // Again, now that no other Save can replace it before the other name is gone. A share can also say
+        // that the name is taken of the file that it has just moved.
+        if fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
+            drill::point("kept-proved")?;
+            fsio::remove_on_drive(source)?;
+            return Ok(kept);
+        }
+        kept_notices::take_back(target, &kept);
+        get_lost(io::ErrorKind::AlreadyExists.into())?;
     }
     unreachable!("the copy counter is unbounded")
 }
@@ -598,13 +606,28 @@ pub fn settle(
                 };
             if is_same {
                 staging_removed = fsio::remove_on_drive(temp);
-            } else if fsio::entry(temp).is_ok() {
-                let cause = record.kept_cause();
-                if is_named {
-                    kept_notices::expect(destination, temp, temp, cause)?;
-                    kept_originals.push(temp.to_owned());
-                } else {
-                    kept_originals.push(keep_beside(temp, destination, Some(cause), true)?);
+            } else {
+                drill::point("settle-apart")?;
+                // A recorded name that this volume refuses may still exist on the original drive.
+                let regular_file = |path: &Path| {
+                    fsio::assert_no_symlink(path)?;
+                    match fsio::entry(path) {
+                        Ok(entry) if entry.is_file() => Ok(true),
+                        Ok(_) => Err(replace::changed()),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                        Err(error) => Err(error),
+                    }
+                };
+                if regular_file(temp)? {
+                    let cause = record.kept_cause();
+                    if is_named {
+                        kept_notices::expect(destination, temp, temp, cause)?;
+                        kept_originals.push(temp.to_owned());
+                    } else {
+                        // An absent destination is safe too. A directory or other special entry is not.
+                        regular_file(destination)?;
+                        kept_originals.push(keep_beside(temp, destination, Some(cause), true)?);
+                    }
                 }
             }
         } else if ours {
@@ -772,7 +795,8 @@ pub fn publish(
         let target = match expected {
             Expected::Any => Target::Any,
             Expected::Missing => Target::Missing,
-            Expected::New | Expected::Fresh(_) => Target::New,
+            Expected::New => Target::New,
+            Expected::Fresh(_) => Target::Fresh,
             Expected::Version(_) => {
                 backup = displaced_path(destination);
                 Target::BackUp(&backup)
@@ -810,15 +834,19 @@ pub fn publish(
             stamp,
             compared: None,
         };
-        let kept_original = settle_displaced(
-            destination,
-            expected.version(),
-            Some(&mut installed),
-            original,
-            kept.as_ref(),
-            Some(&temp),
-            true,
-        )?;
+        let kept_original = if is_fresh {
+            None
+        } else {
+            settle_displaced(
+                destination,
+                expected.version(),
+                Some(&mut installed),
+                original,
+                kept.as_ref(),
+                Some(&temp),
+                true,
+            )?
+        };
         Ok(if installed.witness().is_some() {
             Outcome::Published {
                 installed,

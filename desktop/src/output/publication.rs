@@ -110,6 +110,14 @@ impl Destination {
     pub(super) fn select(path: &Path, inputs: &[&Path], store: &Path) -> io::Result<Self> {
         let path = fsio::resolve_destination(path)?;
         check_target(&path, store)?;
+        // The one who asked for an earlier write may have stopped waiting for it, but it can still change
+        // the file until it lets go.
+        if lease::is_held(&path) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "This app is still writing the file",
+            ));
+        }
         // A file that appears after this look is not approved, so nobody checks it.
         let before = witness::choice(&path)?;
         drill::point("export-chosen")?;
@@ -183,22 +191,28 @@ impl Destination {
         )
     }
 
-    /// Stream a single document directly into its guarded staging file.
+    /// Stream a single document directly into its guarded staging file. Answers its content as a
+    /// `content-v2` fact.
     pub(super) fn write(
         self,
         store: &Path,
         check: &dyn Fn() -> io::Result<()>,
         mut write: impl FnMut(&mut File) -> io::Result<()>,
-    ) -> Result<(), Failure> {
+    ) -> Result<String, Failure> {
         publication::assert_writable(&self.path)?;
+        let mut content = None;
         Self::install(
             store,
             vec![self],
             CancelUntil::Replacement,
             check,
-            |entry, _| entry.write(&mut write),
+            |entry, _| {
+                entry.write(&mut write)?;
+                content = entry.exported.clone();
+                Ok(())
+            },
         )?;
-        Ok(())
+        Ok(content.ok_or_else(replace::changed)?)
     }
 
     fn install(
@@ -463,7 +477,7 @@ impl Entry {
             )?;
         } else {
             current()?;
-            fsio::move_to_missing(&self.temp, &self.target, false)?;
+            fsio::move_to_new(&self.temp, &self.target)?;
             fsio::sync_parent(&self.target);
         }
         // A volume that lost the replaced file left no backup. The export is all there is.
@@ -526,7 +540,11 @@ impl Entry {
             } else {
                 self.owns(&stat)
             };
-            never_left = is_staged && stat.nlink == 1;
+            // A move that a crash cut short leaves both names on one file. Without the staged name nothing
+            // tells that file from a copy of another program, so in doubt the target stays.
+            never_left = is_staged
+                && !(stat.nlink > 1
+                    && fsio::is_proved_same_file(&self.temp, &self.target).unwrap_or(false));
             if is_staged || fsio::is_proved_same_file(&self.temp, &self.backup)? {
                 fs::remove_file(&self.temp)?;
             } else if self.staged.is_none() {

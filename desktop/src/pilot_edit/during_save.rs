@@ -1,7 +1,7 @@
 //! The unsaved work of a document while a Save runs. The Save's worker holds the store directory all that
 //! time, so the edits and open notes pass through here: the Save's commit takes the latest ones for the
 //! revision it makes, and what is typed on is written beside the drafts until the Save is over.
-use super::{Error, NoteDrafts, PilotEdit, recovery};
+use super::{Error, NoteDrafts, PilotEdit, StoreError, recovery, store_error};
 use crate::{
     history::{
         annotations::Binding,
@@ -9,6 +9,7 @@ use crate::{
     },
     store::meanwhile::Meanwhile,
 };
+use futures::channel::mpsc;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
@@ -19,7 +20,11 @@ struct Shared {
     latest: Mutex<Latest>,
     /// One writer at a time, so that an older state never replaces a newer one.
     writing: Mutex<()>,
+    receipts: Mutex<Option<mpsc::UnboundedSender<SideWrite>>>,
 }
+
+/// The state a write was of, and whether the disk has it.
+pub type SideWrite = (u64, Result<(), Error>);
 
 struct Latest {
     edits: PilotEdit,
@@ -60,18 +65,35 @@ impl DuringSave {
                 settling: None,
             }),
             writing: Mutex::default(),
+            receipts: Mutex::default(),
         }))
     }
 
-    /// The reader went on. Tells whether the caller has to start a `write` for it: one that waits already
-    /// brings it to the disk too, and on a slow disk each would hold a worker thread.
+    /// How each write from now on ended, until the Save is over. A later state holds all of an earlier one.
+    pub fn receipts(&self) -> mpsc::UnboundedReceiver<SideWrite> {
+        let (sender, receiver) = mpsc::unbounded();
+        *self.0.receipts.lock().unwrap() = Some(sender);
+        receiver
+    }
+
+    fn report(&self, state: u64, result: Result<(), Error>) {
+        if let Some(receipts) = &*self.0.receipts.lock().unwrap() {
+            // A document that closed asks no more.
+            let _ = receipts.unbounded_send((state, result));
+        }
+    }
+
+    /// The reader went on. Gives the number of the state, and whether the caller has to start a `write` for
+    /// it: one that waits already brings it to the disk too, and on a slow disk each would hold a worker
+    /// thread.
     #[must_use]
-    pub fn update(&self, edits: PilotEdit, notes: NoteDrafts) -> bool {
+    pub fn update(&self, edits: PilotEdit, notes: NoteDrafts) -> (u64, bool) {
         let mut latest = self.0.latest.lock().unwrap();
         latest.edits = edits;
         latest.notes = notes;
         latest.state += 1;
-        !std::mem::replace(&mut latest.writer_waits, true)
+        let needs_writer = !std::mem::replace(&mut latest.writer_waits, true);
+        (latest.state, needs_writer)
     }
 
     /// Whether the disk has exactly the present state.
@@ -109,28 +131,36 @@ impl DuringSave {
                     latest.settling.clone(),
                 )
             };
-            // Whichever revision a start after a crash finds, it has a file of its own.
-            let written = record(edits.clone(), &notes, None, &place.document, place.revision)
-                .and_then(|before| Ok(place.files.write(place.revision, &before)?))
-                .and_then(|()| {
-                    let Some(settling) = &settling else {
-                        return Ok(());
-                    };
+            // A start after a crash finds the one revision or the other.
+            let states = || -> Result<_, Error> {
+                let mut states = Vec::new();
+                if let Some(settling) = &settling {
+                    let revision = settling.revision;
                     let after = record(
-                        edits,
+                        edits.clone(),
                         &notes,
                         Some(settling),
                         &place.document,
-                        settling.revision,
+                        revision,
                     )?;
-                    Ok(place.files.write(settling.revision, &after)?)
-                });
+                    states.push((revision, after));
+                }
+                let revision = place.revision;
+                let before = record(edits, &notes, None, &place.document, revision)?;
+                states.push((revision, before));
+                Ok(states)
+            };
+            let written = states().and_then(|states| {
+                let written = place.files.write(&states);
+                written.map_err(|error| store_error(StoreError::Io(error)))
+            });
             if let Err(error) = written {
-                // The end of the Save writes the drafts again, and tells the reader if that fails too.
                 log::warn!("Cannot write what was edited during a Save: {error}");
+                self.report(state, Err(error));
                 return false;
             }
             self.0.latest.lock().unwrap().written = state;
+            self.report(state, Ok(()));
         }
     }
 
@@ -192,6 +222,7 @@ impl DuringSave {
     /// The Save is over: no further write starts here. One that runs has nothing the next drafts lack.
     pub fn end(&self) {
         self.0.latest.lock().unwrap().place = None;
+        *self.0.receipts.lock().unwrap() = None;
     }
 }
 
@@ -224,9 +255,9 @@ mod tests {
         let during = DuringSave::new(edits.clone());
         let type_on = || during.update(edits.clone(), NoteDrafts::new());
         let disk = during.0.writing.lock().unwrap();
-        assert_eq!((0..10).filter(|_| type_on()).count(), 1);
+        assert_eq!((0..10).filter(|_| type_on().1).count(), 1);
         drop(disk);
         during.write();
-        assert!(type_on(), "a writer that has begun may have missed it");
+        assert!(type_on().1, "a writer that has begun may have missed it");
     }
 }
