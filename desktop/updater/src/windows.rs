@@ -46,13 +46,16 @@ pub(crate) mod successor;
 pub mod sys;
 
 #[cfg(windows)]
-pub use rights::obstacle;
+pub use rights::{installation, obstacle, setup_runs};
 #[cfg(windows)]
 pub use successor::setup_unfinished;
 
 /// Executable name the per-user NSIS package installs and its running-app
 /// check looks for (`APP_EXECUTABLE_FILENAME` in electron-builder's template).
 pub const APP_EXECUTABLE: &str = crate::Identity::THIS_BUILD.windows_executable();
+/// The engine beside it, without which the app can show nothing.
+#[cfg(windows)]
+const ENGINE_EXECUTABLE: &str = "evb-engine.exe";
 /// The launcher's name inside the staging directory.
 pub const LAUNCHER_EXECUTABLE: &str = "evb-update-launcher.exe";
 pub const HANDOFF_FILE: &str = "handoff.json";
@@ -181,7 +184,7 @@ pub enum AppExit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallerExit {
     Code(i64),
-    /// Installer exit without a confirmed process tree.
+    /// The installer exited, and nothing is known of the processes it started.
     UntrackedCode(i64),
     /// The installer exited, but its job could not be confirmed empty.
     TreeUnconfirmed(i64),
@@ -299,6 +302,8 @@ pub enum Outcome {
     Busy,
 }
 
+const SAFE: &str = "Your documents and settings are safe.";
+
 impl Outcome {
     pub fn exit_code(&self) -> u8 {
         match self {
@@ -317,7 +322,6 @@ impl Outcome {
     /// What the launcher itself has to say when it leaves the app closed. An app
     /// that runs shows its own notice from the result file.
     fn closed_notice(&self) -> Option<String> {
-        const SAFE: &str = "Your documents and settings are safe.";
         const FRESH: &str = "Download a fresh setup from https://evb-viewer.com/ and run it.";
         match self {
             Self::Installed | Self::Busy => None,
@@ -381,6 +385,19 @@ pub(crate) fn setup_problem(code: i64) -> Problem {
     }
 }
 
+/// What is known of the files of the app that runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Installation {
+    /// Setup can still have to clear up behind it, which is no concern of the user.
+    Whole,
+    /// A setup is at work, so the answer can change.
+    AtWork,
+    /// For certain, and why.
+    Incomplete(String),
+    /// Nobody can say, and why.
+    Unknown(String),
+}
+
 /// Whom an installation is for. The setup asks for an administrator only for
 /// [`Scope::AllUsers`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -409,7 +426,7 @@ pub fn installed_scope(
     let ours = fs::canonicalize(install_dir)
         .map_err(|error| unknown(format!("installation directory: {error}")))?;
     // The launcher asks this too, but only once the app is closed.
-    installer_directory(&ours).map_err(&unknown)?;
+    install_target(&ours).map_err(&unknown)?;
     // This app runs from its folder, so a folder that cannot be opened is another one.
     let is_ours = |recorded: io::Result<Option<String>>| {
         recorded
@@ -441,19 +458,61 @@ pub fn nsis_arguments(install_dir: &str, scope: Scope) -> [String; 4] {
     ]
 }
 
-/// The form of a canonical path NSIS accepts for `/D=`. Strips the `\\?\`
-/// verbatim prefix of a drive path. Network and device paths are refused.
-pub fn installer_directory(canonical: &Path) -> Result<String, String> {
-    let text = canonical
-        .to_str()
-        .ok_or("installation directory is not valid Unicode")?;
-    let not_local = || "installation directory is not on a local drive".to_owned();
+/// A path as setup, Windows and people get it. A canonical path starts with
+/// `\\?\`, which is only good for comparing: Windows never starts such a program
+/// from its RunOnce key, where setup writes how it was started. A path that needs
+/// that form, because it is a device or longer than Windows takes without it, is
+/// refused, and so is one that names something else without it, such as a name
+/// that ends with a dot. So the path must exist.
+pub fn plain_path(path: &Path) -> Result<PathBuf, String> {
+    let plain = plain_form(path)?;
+    if plain != path {
+        let named = |path: &Path| {
+            fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))
+        };
+        if named(&plain)? != named(path)? {
+            return Err(format!(
+                "{} is another path in its plain form",
+                path.display()
+            ));
+        }
+    }
+    Ok(plain)
+}
+
+/// The text of a [`plain_path`], also of one that does not exist yet.
+pub fn plain_form(path: &Path) -> Result<PathBuf, String> {
+    const MAX_PATH: usize = 260;
+    let text = path.to_str().ok_or("the path is not valid Unicode")?;
     let text = match text.strip_prefix(r"\\?\") {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest,
-        Some(_) => return Err(not_local()),
-        None if text.starts_with(r"\\") => return Err(not_local()),
-        None => text,
+        None => text.to_owned(),
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None if rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
+            None => return Err(format!("{text} is no ordinary path")),
+        },
     };
+    // Windows counts the terminating zero too.
+    if text.encode_utf16().count() >= MAX_PATH {
+        return Err(format!("the path is too long: {text}"));
+    }
+    Ok(text.into())
+}
+
+/// The folder of the app as setup gets it.
+fn install_target(canonical: &Path) -> Result<String, String> {
+    plain_path(canonical)?;
+    installer_directory(canonical)
+}
+
+/// The form of a canonical path NSIS accepts for `/D=`: a [`plain_form`] on a
+/// local drive.
+pub fn installer_directory(canonical: &Path) -> Result<String, String> {
+    let plain = plain_form(canonical)?;
+    let text = plain.to_str().ok_or("the path is not valid Unicode")?;
+    if text.starts_with(r"\\") {
+        return Err("installation directory is not on a local drive".to_owned());
+    }
     if text.ends_with(':') || text.ends_with('\\') || text.ends_with('.') || text.ends_with(' ') {
         return Err("installation directory cannot be represented safely by NSIS".to_owned());
     }
@@ -514,9 +573,14 @@ pub fn run_handoff(
         discarded: false,
         relaunched: false,
     };
+    // The app has closed for this update, and nobody can say which one it was.
+    let lost = |reason: String| {
+        platform.notify(&not_started());
+        rejected(reason)
+    };
     let staging = match fs::canonicalize(staging_dir) {
         Ok(path) => path,
-        Err(error) => return rejected(format!("staging directory: {error}")),
+        Err(error) => return lost(format!("staging directory: {error}")),
     };
     // One launcher per staging directory for the whole handoff, so a second
     // one cannot run the same installer again after the first finished.
@@ -527,12 +591,12 @@ pub fn run_handoff(
         .open(staging.join(LOCK_FILE))
     {
         Ok(file) => file,
-        Err(error) => return rejected(format!("launcher lock: {error}")),
+        Err(error) => return lost(format!("launcher lock: {error}")),
     };
     let lock = match crate::StageLock::try_lock(lock) {
         Ok(lock) => lock,
         Err(fs::TryLockError::WouldBlock) => return Outcome::Busy,
-        Err(fs::TryLockError::Error(error)) => return rejected(format!("launcher lock: {error}")),
+        Err(fs::TryLockError::Error(error)) => return lost(format!("launcher lock: {error}")),
     };
     let launcher = Launcher {
         staging,
@@ -559,8 +623,11 @@ pub fn run_handoff(
         outcome.launch_failed(format!("starting the app: {error}"));
         launcher.report(version, &outcome);
     }
-    if let Ok(handoff) = &handoff
-        && let Some(notice) = outcome.closed_notice()
+    let Ok(handoff) = &handoff else {
+        platform.notify(&not_started());
+        return outcome;
+    };
+    if let Some(notice) = outcome.closed_notice()
         && !matches!(
             platform.app_runs(&handoff.install_dir.join(APP_EXECUTABLE)),
             Ok(true)
@@ -569,6 +636,14 @@ pub fn run_handoff(
         platform.notify(&notice);
     }
     outcome
+}
+
+/// The launcher cannot tell which app closed for it, so it starts none.
+fn not_started() -> String {
+    format!(
+        "The update did not start. {SAFE} Open {} again.",
+        crate::Identity::THIS_BUILD.product_name()
+    )
 }
 
 impl Outcome {
@@ -729,7 +804,7 @@ impl Launcher<'_> {
         if self.staging.starts_with(&install_dir) || install_dir.starts_with(&self.staging) {
             return refuse("staging and installation directories overlap".to_owned());
         }
-        let nsis_dir = match installer_directory(&install_dir) {
+        let nsis_dir = match install_target(&install_dir) {
             Ok(dir) => dir,
             Err(reason) => return refuse(reason),
         };
@@ -812,7 +887,8 @@ impl Launcher<'_> {
                     .and_then(|found| self.prepare_launch(&app_exe, found, false)),
             };
             match ready {
-                Ok(file) => *launch = Some((app_exe, file)),
+                // Setup took the folder, so only a very long name can fail here.
+                Ok(file) => *launch = Some((plain_path(&app_exe).unwrap_or(app_exe), file)),
                 Err(reason) => outcome.launch_failed(reason),
             }
         }
@@ -904,6 +980,16 @@ impl Launcher<'_> {
         if stage.version() != handoff.version {
             return reject(format!("{} is staged instead", stage.version()));
         }
+        let program = match plain_path(installer) {
+            Ok(program) => program,
+            Err(reason) => {
+                return Outcome::Deferred {
+                    reason: format!("the staged installer cannot be started: {reason}"),
+                    problem: Problem::ByHand,
+                    relaunched: true,
+                };
+            }
+        };
         if let Err(blocked) = self.wait_for_quiet_installation(install_dir) {
             return Outcome::Deferred {
                 reason: blocked.detail,
@@ -937,14 +1023,12 @@ impl Launcher<'_> {
         let before = files(install_dir);
         let exit = self
             .platform
-            .run_installer(&installer, &args, install_dir, self.timeouts);
+            .run_installer(&program, &args, install_dir, self.timeouts);
         let recovery = |code, attempts, reason: String, trusted: bool| Outcome::RecoveryRequired {
             code,
             attempts,
             reason,
-            installer: trusted.then(|| {
-                installer_directory(&installer).unwrap_or_else(|_| installer.display().to_string())
-            }),
+            installer: trusted.then(|| program.display().to_string()),
         };
         let app = install_dir.join(APP_EXECUTABLE);
         let code = match exit {
@@ -987,8 +1071,17 @@ impl Launcher<'_> {
             }
         };
         if fs::symlink_metadata(&app).is_ok() {
-            // Setup or a child of it may still replace files.
-            if matches!(exit, Ok(InstallerExit::TreeUnconfirmed(_))) {
+            // Setup or a child of it may still replace files. Only a setup that did
+            // not get the rights of an administrator has surely started nothing.
+            let unconfirmed = match exit {
+                Ok(InstallerExit::TreeUnconfirmed(_)) => true,
+                Ok(InstallerExit::UntrackedCode(code)) => !matches!(
+                    setup_problem(code),
+                    Problem::NotAuthorized | Problem::NeedsAdministrator
+                ),
+                _ => false,
+            };
+            if unconfirmed {
                 return Outcome::InstallerStillRunning;
             }
             let replaced = open_image(&app)
@@ -1041,7 +1134,7 @@ impl Launcher<'_> {
         // Exactly one retry; the freshly verified stage stays locked through it.
         match self
             .platform
-            .run_installer(&installer, &args, install_dir, self.timeouts)
+            .run_installer(&program, &args, install_dir, self.timeouts)
         {
             Ok(InstallerExit::Code(0) | InstallerExit::UntrackedCode(0)) => {
                 if image_missing(&app) {

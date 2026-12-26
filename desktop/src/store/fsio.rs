@@ -300,6 +300,11 @@ pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
 }
 
 /// Renames `source` in one step, unless something is at `target`. A volume may have no such call.
+///
+/// Asks Windows to write the rename through to the disk (`MOVEFILE_WRITE_THROUGH`:
+/// <https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-movefileexw>). `FlushFileBuffers` speaks
+/// only of the content. Without `MOVEFILE_REPLACE_EXISTING` it refuses a name that is taken, and without
+/// `MOVEFILE_COPY_ALLOWED` it never copies.
 pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
     #[cfg(unix)]
     let moved = {
@@ -322,12 +327,12 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
     };
     #[cfg(windows)]
     let moved = {
-        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
 
         let from = wide(source)?;
         let to = wide(target)?;
         // SAFETY: both paths are NUL-terminated and outlive the call.
-        unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) != 0 }
+        unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) != 0 }
     };
     if moved {
         Ok(())
@@ -341,9 +346,29 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
 /// different errors, so any failure but an existing entry goes on to the next way. The last one, a plain
 /// rename, checks the target immediately before: it is what moved a replaced file aside, so a Save that got
 /// that far can finish or be undone.
+///
+/// Windows starts with a rename it is asked to write through: after a link or a plain rename, a loss of power
+/// could take the new name back although the old version is already removed.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
     #[cfg(test)]
     super::drill::testing::takes_name(target)?;
+    // The inner result is final: a share can answer with an error after it moved the file.
+    #[cfg(windows)]
+    if let Ok(settled) = retry_windows(|| {
+        let renamed = super::drill::point("move-write-through")
+            .and_then(|()| rename_to_missing(source, target));
+        let Err(error) = renamed else {
+            return Ok(Ok(()));
+        };
+        match (fs::symlink_metadata(source), fs::symlink_metadata(target)) {
+            // Nothing was moved, so another way may be tried.
+            (Ok(_), Err(missing)) if missing.kind() == io::ErrorKind::NotFound => Err(error),
+            (Ok(_), Ok(_)) => Ok(Err(io::Error::new(io::ErrorKind::AlreadyExists, error))),
+            _ => Ok(Err(error)),
+        }
+    }) {
+        return settled;
+    }
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
     match linked {
@@ -423,6 +448,14 @@ pub(crate) fn at(folder: &Path, error: io::Error) -> io::Error {
     }
     let folder = folder.to_owned();
     io::Error::new(error.kind(), Located { folder, error })
+}
+
+/// Tells a full disk under the app's own `folder` from one a file is saved to.
+pub(crate) fn name_full_disk(folder: &Path, error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => at(folder, error),
+        _ => error,
+    }
 }
 
 pub(crate) fn folder_of(error: &io::Error) -> Option<&Path> {

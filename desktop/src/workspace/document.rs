@@ -154,8 +154,8 @@ struct Drafting {
 struct Queued {
     number: u64,
     content: Drafting,
-    /// Why what is written lacks a picture of `content`.
-    left_out: Option<Error>,
+    /// Becomes `Drafts::partial` once it is written.
+    partial: bool,
 }
 
 #[derive(Default)]
@@ -173,6 +173,8 @@ struct Drafts {
     queued: Option<Queued>,
     /// Takes the answers to those writes, until the Save is over.
     receipts: Option<gpui::Task<()>>,
+    /// The last write left out a picture being placed that no page can take. The rest is in `stored`.
+    partial: bool,
     /// The next write must read the unsaved work back, even if `stored` is the latest.
     prove: bool,
     /// The last write read `stored` back from the disk.
@@ -181,25 +183,20 @@ struct Drafts {
     flushes: Vec<futures::channel::oneshot::Sender<bool>>,
 }
 
-/// `edits` as a recovery record holds them: a picture being placed is an image already on its page. With why a
-/// picture is not among them, if one is not.
-fn with_pictures(
-    edits: &PilotEdit,
-    pictures: &[Annotation],
-    cx: &App,
-) -> (PilotEdit, Option<Error>) {
+/// `edits` as a recovery record holds them: a picture being placed is an image already on its page.
+fn with_pictures(edits: &PilotEdit, pictures: &[Annotation], cx: &App) -> (PilotEdit, bool) {
     let mut edits = edits.clone();
-    let mut left_out = None;
+    let mut complete = true;
     if !pictures.is_empty() {
         edits.set_author(crate::shell::settings::Settings::author_name(cx));
         for picture in pictures {
             if let Err(error) = edits.accept_image(picture.clone()) {
+                complete = false;
                 stderr_line!("evb-viewer-next: cannot protect a picture being placed: {error}");
-                left_out = Some(error);
             }
         }
     }
-    (edits, left_out)
+    (edits, complete)
 }
 
 /// How long a refused draft write waits: a full disk may have room again.
@@ -988,6 +985,27 @@ impl SharedDocument {
         self.dirty() || self.has_open_note() || self.placed_pictures().next().is_some()
     }
 
+    /// Unsaved work that is not on the disk, apart from what the reader chose in `answers` not to keep.
+    pub(super) fn at_risk(&self, answers: &super::close::Confirmations) -> bool {
+        let kept = self.edits.as_ref().is_some_and(|edits| {
+            edits.dirty() && !answers.covers_document(self.key, edits.generation())
+        }) || self
+            .notes
+            .iter()
+            .any(|(tab, note)| note.has_local_changes() && !answers.covers_note(tab, note))
+            || self.placed_pictures().next().is_some();
+        // A write that runs can still replace `stored` on the disk. So can the change of the pages, and
+        // the end of a Save.
+        let settled = !self.saving && !self.paging && !self.drafts.writing;
+        let is_stored = settled
+            && !self.drafts.partial
+            && self
+                .edits
+                .as_ref()
+                .is_some_and(|edits| self.drafts.stored.as_ref() == Some(&self.drafting(edits)));
+        kept && !is_stored
+    }
+
     /// Writes the drafts now, if they changed, and resolves once the directory holds the latest
     /// edits and notes: true when they were written, false when the write failed (W42).
     pub fn flush_drafts(
@@ -1078,8 +1096,9 @@ impl SharedDocument {
             return;
         }
         self.drafts.writing = true;
-        let (mut edits, left_out) = with_pictures(edits, &wanted.pictures, cx);
+        let (mut edits, complete) = with_pictures(edits, &wanted.pictures, cx);
         edits.set_removed_by_assistant(wanted.removed_by_agent);
+        self.drafts.partial = !complete;
         let revision = self.revision.clone();
         let notes = wanted.notes.clone();
         let permit = std::sync::Arc::downgrade(&self.drafts.permit);
@@ -1094,7 +1113,7 @@ impl SharedDocument {
         cx.spawn(async move |this, cx| {
             let (result, projection) = task.await;
             let _ = this.update(cx, |document, cx| {
-                let proven = prove && left_out.is_none();
+                let proven = prove && complete;
                 document.settle_draft_receipt(permit, wanted, proven, result, projection, cx);
             });
         })
@@ -1113,13 +1132,13 @@ impl SharedDocument {
         if is_queued || self.drafts.stored.as_ref() == Some(&wanted) {
             return;
         }
-        let (edits, left_out) = with_pictures(edits, &wanted.pictures, cx);
+        let (edits, complete) = with_pictures(edits, &wanted.pictures, cx);
         let (number, needs_writer) = during.update(edits, wanted.notes.clone());
         self.drafts.stored = None;
         self.drafts.queued = Some(Queued {
             number,
             content: wanted,
-            left_out,
+            partial: !complete,
         });
         if needs_writer {
             cx.background_executor()
@@ -1138,10 +1157,11 @@ impl SharedDocument {
         let Some(queued) = self.drafts.queued.take_if(|queued| queued.number <= state) else {
             return;
         };
-        match result.and(queued.left_out.map_or(Ok(()), Err)) {
+        match result {
             Err(error) => self.draft_refused(error, cx),
             Ok(()) => {
                 self.drafts.stored = Some(queued.content);
+                self.drafts.partial = queued.partial;
                 self.drafts.failure = None;
                 self.drafts.retry = None;
             }
@@ -1304,7 +1324,7 @@ impl SharedDocument {
                 let wanted = self.drafting(edits);
                 let during = ticket.during();
                 // The Save's worker writes it as soon as it has the directory.
-                let (edits, left_out) = with_pictures(edits, &wanted.pictures, cx);
+                let (edits, complete) = with_pictures(edits, &wanted.pictures, cx);
                 let (number, _) = during.update(edits, wanted.notes.clone());
                 if stored.as_ref() == Some(&wanted) {
                     during.mark_stored();
@@ -1313,7 +1333,7 @@ impl SharedDocument {
                     self.drafts.queued = Some(Queued {
                         number,
                         content: wanted,
-                        left_out,
+                        partial: !complete,
                     });
                 }
                 let mut receipts = during.receipts();

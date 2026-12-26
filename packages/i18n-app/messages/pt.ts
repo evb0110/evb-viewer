@@ -2374,6 +2374,8 @@ export default {
         agentMcpStatusStarting: 'A verificar estado',
         agentMcpStatusError: 'Estado indisponível',
         agentMcpEntryLeft: 'O MCP externo está desativado, mas a sua entrada continua nas definições do Codex: {error}',
+        agentMcpEntryKept:
+            'O MCP externo está desativado, mas a entrada «{name}» nas definições do Codex já não está como o EVB Viewer a criou, por isso continua lá.',
         agentMcpServerName: 'Servidor',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configuração automática do Codex',
@@ -2451,12 +2453,34 @@ export default {
             'A última atualização não terminou: o seu sistema ainda a está a instalar. Aguarde alguns minutos e abra novamente a aplicação. Se não terminar, reinicie o computador.',
         installIncomplete:
             'A atualização parou a meio, por isso a aplicação pode já não abrir. Se o disco estiver cheio, liberte espaço. Depois abra um terminal e execute “sudo dpkg --configure -a”. Se a aplicação continuar sem abrir, instale-a novamente a partir do site.',
+        setupIncomplete:
+            'A última atualização não foi concluída. Os seus documentos estão seguros. Transfira o instalador a partir do site e execute-o para concluir a atualização.',
         packagesBusy:
             'Outro programa está a instalar software neste momento, mas a sua versão atual continua a funcionar: tente novamente dentro de alguns minutos ou transfira a versão e instale-a manualmente.',
         dependenciesMissing:
             'O sistema não conseguiu fornecer os pacotes de que esta atualização precisa, mas a sua versão atual continua a funcionar: atualize o sistema e tente novamente, ou transfira a versão e instale-a manualmente.',
         installNeedsAdministrator:
             'Só um administrador pode alterar a aplicação nesta pasta, mas a sua versão atual continua a funcionar: peça a um administrador para instalar a atualização, ou transfira a nova versão e coloque-a na pasta Aplicações dentro da sua pasta pessoal, onde se pode atualizar sozinha.',
+        installForMeDescription:
+            'Só um administrador pode alterar a aplicação nesta pasta, mas a sua versão atual continua a funcionar. Pode instalar a atualização apenas para si, sem palavra-passe: fica na pasta Aplicações dentro da sua pasta pessoal e atualiza-se aí sozinha. O ícone na Dock e a aplicação predefinida para ficheiros PDF podem continuar a abrir a cópia antiga.',
+        installForEveryoneDescription: 'Com o nome e a palavra-passe de um administrador, pode antes substituir a aplicação para todos.',
+        installInFolderDescription:
+            'Para atualizar a aplicação para todos, um administrador tem de colocar a nova versão nesta pasta: {folder}',
+        imageNotOpened:
+            'A imagem de disco com a nova versão não abriu, por isso nada foi instalado e a sua versão atual continua a funcionar: procure atualizações e tente novamente. Se não resultar, abra a imagem manualmente. Os detalhes indicam onde está.',
+        installForMeAction: 'Instalar só para mim',
+        installWithAdministratorAction: 'Instalar com um administrador',
+        administratorReadyDescription:
+            'A aplicação fecha, o seu trabalho é mantido e abre-se uma janela com a versão {version}. Arraste a aplicação para a pasta Aplicações e escolha “Substituir”. O Mac pede então o nome e a palavra-passe de um administrador. No fim, volte a abrir a aplicação.',
+        quitAndOpenAction: 'Sair e abrir',
+        newerCopyTitle: 'Há uma versão mais recente instalada para si',
+        newerCopyDescription:
+            'A versão {version} está na pasta Aplicações dentro da sua pasta pessoal. Os documentos abertos e as alterações por guardar passam para ela.',
+        openNewerCopyAction: 'Abri-la',
+        copyNotStartedTitle: 'A versão mais recente não arrancou',
+        copyNotStartedDescription:
+            'A sua versão mais recente {version} foi aberta, mas não chegou a mostrar uma página. A sua versão atual continua a funcionar: abra novamente a mais recente, ou transfira uma versão e instale-a manualmente. A mais recente está nesta pasta: {folder}',
+        openAgainAction: 'Abri-la novamente',
         installNeedsAdministratorWindows:
             'Só um administrador pode alterar esta aplicação, mas a sua versão atual continua a funcionar: peça a um administrador para instalar a atualização, ou transfira a nova versão e instale-a apenas para si.',
         installMisplaced:
@@ -2651,6 +2675,10 @@ export default {
             fileBusy:
                 'O ficheiro está em uso por outro programa, por isso não foi possível escrevê-lo. Feche esse programa e tente novamente, ou escolha «Guardar como» para guardar as alterações noutro local.',
             diskFull: 'O disco está cheio. Liberte espaço ou use «Guardar como» noutro disco.',
+            appDiskFull:
+                'O disco com os dados da aplicação está cheio, por isso não é possível guardar nem proteger as suas alterações. Mantenha o documento aberto, liberte espaço no disco onde está esta pasta e tente novamente: {path}',
+            temporaryDiskFull:
+                'O disco com os ficheiros temporários da aplicação está cheio, por isso não foi possível concluir a gravação. O seu ficheiro não foi alterado e as suas alterações continuam abertas. Liberte espaço no disco onde está esta pasta e guarde novamente: {path}',
             writeFailed:
                 'Não foi possível escrever o ficheiro. Verifique as permissões de escrita e o espaço livre, ou guarde-o noutro local.',
             tooLarge: 'Este PDF é demasiado grande para o EVB Viewer o escrever.',
@@ -2811,6 +2839,11 @@ export default {
             convert: 'Falha na conversão',
         },
         workspace: {
+            openTabsTitle: 'Não foi possível registar os separadores abertos',
+            openTabsDiskFull:
+                'Os seus documentos e as respetivas alterações estão seguros. A aplicação não conseguiu registar os separadores abertos ou as suas definições mais recentes, porque o disco com os dados da aplicação está cheio. Liberte espaço no disco onde está esta pasta e volte a sair. Se sair agora, os separadores podem não reabrir da próxima vez: {path}',
+            openTabsNotWritten:
+                'Os seus documentos e as respetivas alterações estão seguros. A aplicação não conseguiu registar os separadores abertos ou as suas definições mais recentes. Tente sair novamente. Se sair agora, os separadores podem não reabrir da próxima vez.',
             recoveryNoteTooLong: 'A nota aberta é demasiado longa para ser recuperada.',
             recoveryProtectionHint:
                 'Guarde {fileName} para proteger as últimas alterações. Não foi possível criar uma cópia de recuperação.',

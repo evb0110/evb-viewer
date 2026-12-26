@@ -213,10 +213,8 @@ pub fn path(profile: &Path) -> PathBuf {
 /// unreadable file as empty and overwrite saved preferences.
 pub fn load(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
     let file = path(profile);
-    let bytes = match std::fs::read(&file) {
-        Ok(bytes) => bytes,
-        Err(error) if fsio::is_missing(&error) => return Ok(Saved::default()),
-        Err(error) => return Err(error),
+    let Some(bytes) = crate::store::replace::read_recovered(&file, || std::fs::read(&file))? else {
+        return Ok(Saved::default());
     };
     match decode(&bytes) {
         Some(saved) => Ok(saved),
@@ -1625,5 +1623,51 @@ mod tests {
         assert_eq!((full.x_normalized, full.width_normalized), (0.0, 1.0));
         let points = &page.manual_zones.fill[0].points;
         assert_eq!((points[0].y_normalized, points[1].x_normalized), (0.0, 1.0));
+    }
+
+    #[test]
+    fn cut_01637_replace_recovers_scan_preferences_and_refuses_unsettleable_journal() {
+        let now = 1_798_300_000_000.0;
+        // 1. No journal -> defaults.
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(
+            load(empty.path(), now).unwrap().preferences,
+            Options::default()
+        );
+
+        // 2. Cut 0.1.637 replace -> saved preferences restored and journal gone.
+        let recovered = tempfile::tempdir().unwrap();
+        let file = path(recovered.path());
+        let old = br#"{"schemaVersion":2,"settings":{"binarization":"wolf","crop":false},"documentOverrides":{}}"#;
+        let staged = br#"{"schemaVersion":2,"settings":{},"documentOverrides":{}}"#;
+        let (backup, journal) = crate::store::replace::write_cut_01637_replace(&file, old, staged);
+        let loaded = load(recovered.path(), now).unwrap();
+        assert_eq!(loaded.preferences.binarization, Binarization::Wolf);
+        assert!(!loaded.preferences.crop);
+        assert_eq!(std::fs::read(&file).unwrap(), old);
+        assert!(!journal.exists());
+        assert!(!backup.exists());
+
+        // 3. Unsettleable journal -> Err, update writes nothing, journal kept.
+        let blocked = tempfile::tempdir().unwrap();
+        let blocked_file = path(blocked.path());
+        let (backup, journal) =
+            crate::store::replace::write_cut_01637_replace(&blocked_file, old, staged);
+        std::fs::remove_file(&backup).unwrap();
+        let journal_before = std::fs::read(&journal).unwrap();
+        assert!(load(blocked.path(), now).is_err());
+        assert!(
+            update_patch(
+                blocked.path(),
+                &GeneralPatch {
+                    crop: Some(true),
+                    ..Default::default()
+                },
+                now,
+            )
+            .is_err()
+        );
+        assert!(!blocked_file.exists());
+        assert_eq!(std::fs::read(&journal).unwrap(), journal_before);
     }
 }
