@@ -87,16 +87,13 @@ pub(super) fn packaged_helper(identity: Identity) -> PathBuf {
     ))
 }
 
-/// Whether `a` and `b` refer to the same regular file, even when `/opt` or a
-/// parent directory is a symlink to another volume.
+/// Follow a linked /opt, comparing the installation directory as well as
+/// the regular files in it.
 fn same_file(a: &Path, b: &Path) -> bool {
     let (Ok(first), Ok(second)) = (fs::metadata(a), fs::metadata(b)) else {
         return false;
     };
-    first.is_file()
-        && second.is_file()
-        && first.dev() == second.dev()
-        && first.ino() == second.ino()
+    first.dev() == second.dev() && first.ino() == second.ino()
 }
 
 /// Whether `exe` is the binary our Debian package installed.
@@ -104,7 +101,16 @@ pub(super) fn from_package(identity: Identity, exe: &Path, root: &Path) -> bool 
     let package = identity.package_name();
     let path = format!("/opt/{}/{package}", identity.product_name());
     let at = |path: &str| root.join(path.trim_start_matches('/'));
-    same_file(exe, &at(&path))
+    let installed = at(&path);
+    // The package manager replaces the entry in this directory. Hard links
+    // elsewhere would continue to run the old version after replacement.
+    exe.file_name() == installed.file_name()
+        && exe.is_file()
+        && exe
+            .parent()
+            .zip(installed.parent())
+            .is_some_and(|(a, b)| same_file(a, b))
+        && same_file(exe, &installed)
         && fs::read_to_string(at(&format!("/var/lib/dpkg/info/{package}.list")))
             .is_ok_and(|files| files.lines().any(|file| file == path))
 }
@@ -116,6 +122,7 @@ pub(super) fn packaged(identity: Identity, exe: &Path, root: &Path) -> bool {
     let helper = format!("/opt/{}/{HELPER_EXECUTABLE}", identity.product_name());
     let at = |path: &str| root.join(path.trim_start_matches('/'));
     from_package(identity, exe, root)
+        && at(&helper).is_file()
         && same_file(&exe.with_file_name(HELPER_EXECUTABLE), &at(&helper))
         && at(&format!(
             "/usr/share/polkit-1/actions/{}.update.policy",

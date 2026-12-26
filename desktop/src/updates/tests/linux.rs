@@ -694,6 +694,15 @@ fn a_symlinked_opt_still_counts_as_our_installed_package() {
         Path::new("/opt/EVB Viewer/evb-update-helper")
     );
 
+    // dpkg replaces directory entries. A tree of hard links would keep the
+    // old version even though both files have the same inodes today.
+    let linked = root.join("linked/evb-viewer");
+    fs::create_dir_all(linked.parent().unwrap()).unwrap();
+    fs::hard_link(&exe, &linked).unwrap();
+    fs::hard_link(&helper, linked.with_file_name("evb-update-helper")).unwrap();
+    assert!(!from_package(identity, &linked, root));
+    assert!(!packaged(identity, &linked, root));
+
     // A separate copy with identical contents still has a different inode.
     let copy = root.join("copy/evb-viewer");
     fs::create_dir_all(copy.parent().unwrap()).unwrap();
