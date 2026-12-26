@@ -408,6 +408,17 @@ fn word_noise_counts(
             }
         } else if bb.height() as f32 > xh * 2.0 && (!first_word || bi != 0) {
             dot += 2;
+        } else if bb.height() as f64 >= sizelimit * xh as f64
+            && (bb.height() as f32) < xh * 2.0
+            && (bb.width() as f64) < xh as f64 * TEXTORD_WIDTH_LIMIT
+        {
+            // Cursive joined words (e.g. Arabic) can be wider than 2 * xh while
+            // staying within normal letter height and stroke complexity.
+            let thr = size / TEXTORD_NOISE_SIZEFRACTION;
+            let tc = h.ols.blob_count_transitions(&h.cblobs[cb as usize], thr);
+            if tc < TEXTORD_NOISE_TRANSLIMIT {
+                norm += 1;
+            }
         }
     }
     (dot, norm, superc)
@@ -429,7 +440,7 @@ pub fn clean_noise_from_row(h: &Heap, row: u32) -> bool {
         norm += n;
         superc += s;
     }
-    let rejected = dot as f64 > norm as f64 * h.lp.textord_noise_normratio && dot > 2;
+    let rejected = dot as f64 > norm as f64 * h.lp.textord_noise_rowratio && dot > 2;
     superc < TEXTORD_NOISE_SNCOUNT && rejected
 }
 
@@ -595,4 +606,119 @@ pub fn tweak_row_baseline(h: &mut Heap, row: u32, blshift_maxshift: f64, blshift
         .collect();
     h.ocr.rows[row as usize].baseline =
         super::geom::QSpline::from_coeffs(&xstarts[..=dest_index], &cs);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::params::Params;
+
+    fn fill_rect(bin: &mut Bitmap, x0: i32, y0: i32, x1: i32, y1: i32) {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                bin.data[(y * bin.w + x) as usize] = 1;
+            }
+        }
+    }
+
+    fn row_from_bitmap(bin: &Bitmap, lp: &LayoutParams, xheight: f32) -> (Heap, u32) {
+        let (mut h, block, tb) = find_components_lp(bin, false, lp);
+        let bl = h.ocr.blocks[block as usize].rows;
+        let mut all_blobs = Vec::new();
+        for list in [
+            h.to_blocks[tb as usize].blobs,
+            h.to_blocks[tb as usize].small_blobs,
+            h.to_blocks[tb as usize].large_blobs,
+            h.to_blocks[tb as usize].noise_blobs,
+        ] {
+            for b in h.bbl.ids(list) {
+                let cb = h.bb[b as usize].cblob;
+                if cb != NIL {
+                    all_blobs.push(cb);
+                }
+            }
+        }
+        assert!(!all_blobs.is_empty(), "test bitmap produced no blobs");
+        let cblobs = h.cbl.new_list();
+        for cb in all_blobs {
+            h.cbl.push_back(cblobs, cb);
+        }
+        let w = h.new_werd(cblobs, 0);
+        let row = h.push_ocr_row(super::super::ocr::Row {
+            kerning: 0,
+            spacing: 1,
+            xheight,
+            ascrise: xheight * 0.7,
+            descdrop: -xheight * 0.4,
+            bodysize: xheight,
+            baseline: super::super::geom::QSpline::from_coeffs(&[0, bin.w], &[(0.0, 0.0, 20.0)]),
+            bound_box: TBox::new(0, 0, bin.w, bin.h),
+            words: NIL,
+            has_drop_cap: false,
+            lmargin: 0,
+            rmargin: 0,
+            para: NIL,
+        });
+        let wl = h.ocr.rows[row as usize].words;
+        let mut wit = EIt::new(&h.ocr.werdl, wl);
+        wit.add_after_then_move(&mut h.ocr.werdl, w);
+        assert_eq!(h.ocr.werdl.length(wl), 1);
+        let mut rit = EIt::new(&h.ocr.rowl, bl);
+        rit.add_after_then_move(&mut h.ocr.rowl, row);
+        (h, row)
+    }
+
+    #[test]
+    fn clean_noise_from_row_keeps_cursive_words_with_diacritic_dots() {
+        // Wide cursive strokes (width > 2 * xh, normal height 28px < 2 * 18px)
+        // accompanied by 3 small 5x5 nuqta dots each (dot:norm = 3:1).
+        let mut bin = Bitmap::new(600, 100);
+        for i in 0..5 {
+            let x = 20 + i * 110;
+            fill_rect(&mut bin, x, 40, x + 72, 68);
+            fill_rect(&mut bin, x + 10, 28, x + 15, 33);
+            fill_rect(&mut bin, x + 30, 28, x + 35, 33);
+            fill_rect(&mut bin, x + 50, 74, x + 55, 79);
+        }
+        let lp = LayoutParams::default();
+        let (h, row) = row_from_bitmap(&bin, &lp, 18.0);
+        let w0 = h.ocr.werdl.ids(h.ocr.rows[row as usize].words)[0];
+        let (dots, norm, _) = word_noise_counts(&h, w0, 18.0, true, false);
+        assert_eq!((dots, norm), (15, 5));
+        assert!(
+            !clean_noise_from_row(&h, row),
+            "cursive row with wide letter-height strokes and diacritic dots must not be dropped"
+        );
+    }
+
+    #[test]
+    fn clean_noise_from_row_still_drops_pure_dots_and_thin_rules() {
+        let mut dots_only = Bitmap::new(400, 100);
+        for i in 0..8 {
+            let x = 20 + i * 40;
+            fill_rect(&mut dots_only, x, 40, x + 5, 45);
+        }
+        let lp = LayoutParams::default();
+        let (h_dots, row_dots) = row_from_bitmap(&dots_only, &lp, 18.0);
+        assert!(clean_noise_from_row(&h_dots, row_dots));
+
+        // Thin horizontal rule (height 4 < sizelimit * 18) plus stray dots.
+        let mut rule_and_dots = Bitmap::new(400, 100);
+        fill_rect(&mut rule_and_dots, 20, 50, 360, 54);
+        for i in 0..6 {
+            let x = 30 + i * 50;
+            fill_rect(&mut rule_and_dots, x, 35, x + 5, 40);
+        }
+        let (h_rule, row_rule) = row_from_bitmap(&rule_and_dots, &lp, 18.0);
+        assert!(clean_noise_from_row(&h_rule, row_rule));
+    }
+
+    #[test]
+    fn layout_params_inherits_max_textord_noise_rowratio_across_sublangs() {
+        let main = Params::default();
+        let mut sub = Params::default();
+        assert!(sub.set("textord_noise_rowratio", "20.0"));
+        let lp = LayoutParams::from_langs(&main, [&sub]);
+        assert_eq!(lp.textord_noise_rowratio, 20.0);
+    }
 }

@@ -58,6 +58,8 @@ pub struct LayoutParams {
     pub textord_noise_sizelimit: f64,
     /// `textord_noise_normratio`
     pub textord_noise_normratio: f64,
+    /// `textord_noise_rowratio`
+    pub textord_noise_rowratio: f64,
     /// `textord_noise_syfract`
     pub textord_noise_syfract: f64,
     /// `textord_noise_rejwords`
@@ -138,6 +140,7 @@ impl Default for LayoutParams {
             textord_max_noise_size: 7,
             textord_noise_sizelimit: 0.5,
             textord_noise_normratio: 2.0,
+            textord_noise_rowratio: 6.0,
             textord_noise_syfract: 0.2,
             textord_noise_rejwords: true,
             textord_no_rejects: false,
@@ -182,6 +185,7 @@ impl LayoutParams {
             textord_max_noise_size: p.int("textord_max_noise_size"),
             textord_noise_sizelimit: p.double("textord_noise_sizelimit"),
             textord_noise_normratio: p.double("textord_noise_normratio"),
+            textord_noise_rowratio: p.double("textord_noise_rowratio"),
             textord_noise_syfract: p.double("textord_noise_syfract"),
             textord_noise_rejwords: p.bool("textord_noise_rejwords"),
             textord_no_rejects: p.bool("textord_no_rejects"),
@@ -207,6 +211,9 @@ impl LayoutParams {
             lp.ocr_devanagari_split_strategy = lp
                 .ocr_devanagari_split_strategy
                 .max(p.int("ocr_devanagari_split_strategy"));
+            lp.textord_noise_rowratio = lp
+                .textord_noise_rowratio
+                .max(p.double("textord_noise_rowratio"));
         }
         lp
     }
