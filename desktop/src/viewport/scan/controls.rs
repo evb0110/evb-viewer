@@ -2803,16 +2803,10 @@ impl Viewer {
         let stacked_rows = self.scan_narrow() || settings_width < 304.0 * scale;
         let has_doc_overrides = *options != Options::default();
 
-        let matched_size_summary = options
-            .match_page_size
-            .then(|| {
-                let warnings = self.shared().map(|shared| {
-                    let doc = shared.read(cx);
-                    doc.scan.size_warnings(doc.generation)
-                })?;
-                matched_size_summary_from_review(warnings.review.as_ref()?, strings)
-            })
-            .flatten();
+        let matched_size_summary = self.shared().and_then(|shared| {
+            let doc = shared.read(cx);
+            matched_size_summary_from_review(doc.scan.displayed_size(doc.generation)?, strings)
+        });
 
         // --- 1. Output group ---
         let output_info_body = div()
@@ -3281,6 +3275,8 @@ impl Viewer {
         if options.match_page_size {
             if let Some(summary) = matched_size_summary {
                 let mut summary_el = div()
+                    .id("scan-size-summary")
+                    .debug_selector(|| "scan-size-summary".into())
                     .flex()
                     .flex_col()
                     .w_full()

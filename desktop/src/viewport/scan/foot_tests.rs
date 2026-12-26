@@ -554,3 +554,47 @@ fn a_reader_looks_around_while_cleaning_and_edits_only_after_it(cx: &mut TestApp
     assert_ne!(settings(cx), before);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[gpui::test]
+fn the_size_lines_stay_in_place_while_a_crop_is_measured(cx: &mut TestAppContext) {
+    use crate::scan::{
+        job::{MatchedSizeReview, matched_size_signature},
+        settings::Rect,
+    };
+    let (dir, view, cx) = open("scan-size-lines", PAGES, cx);
+    cx.simulate_resize(size(px(1280.), px(2400.)));
+    cx.update(|_, cx| view.update(cx, |viewer, _| viewer.scan.advanced_open = true));
+    let measure = |width, cx: &mut VisualTestContext| {
+        scan(&view, cx, |review, generation| {
+            review.record_matched_size_review(
+                generation,
+                matched_size_signature(&review.options),
+                MatchedSizeReview {
+                    settled: true,
+                    target_width_points: Some(width),
+                    target_height_points: Some(600.0),
+                    ..Default::default()
+                },
+            );
+        });
+    };
+    measure(400.0, cx);
+    let before = cx.debug_bounds("scan-size-summary").unwrap();
+    scan(&view, cx, |review, _| {
+        review.edit(|options| {
+            options.edit_page(1, |page| {
+                page.manual_content_boxes.full = Some(Rect {
+                    rotation_degrees: 0,
+                    x_normalized: 0.1,
+                    y_normalized: 0.1,
+                    width_normalized: 0.8,
+                    height_normalized: 0.8,
+                });
+            })
+        });
+    });
+    assert_eq!(cx.debug_bounds("scan-size-summary"), Some(before));
+    measure(380.0, cx);
+    assert_eq!(cx.debug_bounds("scan-size-summary"), Some(before));
+    let _ = std::fs::remove_dir_all(dir);
+}
