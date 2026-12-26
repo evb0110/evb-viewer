@@ -8,7 +8,11 @@ import { isWorkScenario, type TScenario } from './scenarios';
 import { READ, SAVED, WORK } from './work';
 
 /** An external tool, the native store's test binary or the frozen older Stable. Without one the frozen current Stable runs. */
-export type TAdapter = string | { readonly testBinary: string } | { readonly release: 'older' };
+export type TAdapter =
+    | string
+    | { readonly command: string; readonly args?: readonly string[] }
+    | { readonly testBinary: string }
+    | { readonly release: 'older' };
 
 export const isTestBinary = (adapter?: TAdapter): adapter is { readonly testBinary: string } =>
     typeof adapter === 'object' && 'testBinary' in adapter;
@@ -52,6 +56,9 @@ function run(
     } else if (typeof adapter === 'string') {
         executable = adapter;
         args = [operation, ...flags];
+    } else if (adapter && 'command' in adapter) {
+        executable = adapter.command;
+        args = [...(adapter.args ?? []), operation, ...flags];
     } else {
         if (adapter) {
             env.RT_RELEASE = adapter.release;
