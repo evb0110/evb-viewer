@@ -8,12 +8,8 @@ import { isRecord } from '@contracts/runtimeGuards';
 import type { IAssistantLaunchContext } from '@electron/features/agent/assistantInstances';
 import { sanitizeAssistantProviderText } from '@electron/features/agent/assistantErrorEnvelope';
 import { parseAssistantImageDataUrl } from '@electron/features/agent/assistantOutgoingMessage';
-import {
-    ASSISTANT_IMAGE_ONLY_PROMPT,
-    ASSISTANT_MCP_TOKEN_ENV,
-    ASSISTANT_MCP_TOOLS,
-    ASSISTANT_ROLE_PROMPT,
-} from '@electron/features/agent/codexAssistantConfig';
+import { ASSISTANT_ROLE_PROMPT } from '@contracts/mcp/assistantRolePrompt';
+import { ASSISTANT_IMAGE_ONLY_PROMPT, ASSISTANT_MCP_TOKEN_ENV, ASSISTANT_MCP_TOOLS } from '@electron/features/agent/codexAssistantConfig';
 import { resolveCodexProcessLaunch } from '@electron/features/agent/codexProcessLaunch';
 import { te } from '@electron/te';
 import { createLogger } from '@electron/utils/createLogger';

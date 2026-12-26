@@ -17,14 +17,13 @@ import {
     PDFString,
 } from 'pdf-lib';
 import {
-    afterAll,
     afterEach,
     describe,
     expect,
     it,
 } from 'vitest';
 import { normalizePdfNativeMutationSet } from '@contracts/nativePdfMutations';
-import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
+import { runEngine } from '@scripts/lib/runEngine';
 import { splitPdfNativeMutationSetIntoBoundedChunks } from '@pdf-core/nativePdfMutationPolicy';
 
 const NATIVE_BOOKMARK_TIMEOUT_MS = 180_000;
@@ -57,10 +56,6 @@ describe('native bookmark continuation integration', () => {
         }
     });
 
-    afterAll(async () => {
-        await shutdownDesktopEngine();
-    });
-
     it('saves and reopens 10,001 flat bookmarks through bounded native appends', async () => {
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-native-bookmarks-'));
         const inputPath = join(tempRoot, 'input.pdf');
@@ -91,7 +86,7 @@ describe('native bookmark continuation integration', () => {
         expect(chunks).toHaveLength(3);
 
         for (const chunk of chunks) {
-            const { output, report } = await runDesktopEngine(
+            const { output, report } = await runEngine(
                 {
                     kind: 'pdf-operation',
                     options: {
@@ -109,7 +104,7 @@ describe('native bookmark continuation integration', () => {
             expect(report.appended).toBe(true);
         }
 
-        const structure = await runDesktopEngine({ kind: 'pdf-structure', options: { kind: 'check' } }, [workingPath]);
+        const structure = await runEngine({ kind: 'pdf-structure', options: { kind: 'check' } }, [workingPath]);
         expect(structure.report).toEqual({ pageCount: 1, warnings: [] });
         checkWithExternalQpdf(workingPath);
 

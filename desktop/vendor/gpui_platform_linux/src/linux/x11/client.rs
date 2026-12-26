@@ -168,16 +168,16 @@ pub struct Xdnd {
 enum DroppedList {
     #[default]
     NotAsked,
-    Asked,
+    Asked(xproto::Window, u32),
     Answered,
 }
 
 impl Xdnd {
     /// Whether the list must be asked for now: once for each drag.
-    fn ask(&mut self) -> bool {
+    fn ask(&mut self, window: xproto::Window, time: u32) -> bool {
         let first = self.list == DroppedList::NotAsked;
         if first {
-            self.list = DroppedList::Asked;
+            self.list = DroppedList::Asked(window, time);
         }
         first
     }
@@ -185,13 +185,14 @@ impl Xdnd {
     /// Records the drop. Returns whether it can be handed over, or must wait for the list.
     fn drop_now(&mut self) -> bool {
         self.dropped = true;
-        self.list != DroppedList::Asked
+        !matches!(self.list, DroppedList::Asked(..))
     }
 
     /// Records the source's answer. Returns whether a drop was waiting for it, or `None` when the
     /// drag has left the window in the meantime.
-    fn answer(&mut self) -> Option<bool> {
-        if self.list != DroppedList::Asked {
+    fn answer(&mut self, window: xproto::Window, time: u32) -> Option<bool> {
+        // A late SelectionNotify can belong to a previous drag, even in this same window.
+        if self.list != DroppedList::Asked(window, time) {
             return None;
         }
         self.list = DroppedList::Answered;
@@ -1102,7 +1103,9 @@ impl X11Client {
                             px(pos.dst_y as f32 / state.scale_factor),
                         );
                     }
-                    if state.xdnd_state.drag_type != x11rb::NONE && state.xdnd_state.ask() {
+                    if state.xdnd_state.drag_type != x11rb::NONE
+                        && state.xdnd_state.ask(event.window, arg3)
+                    {
                         check_reply(
                             || "Failed to convert selection for drag and drop",
                             state.xcb_connection.convert_selection(
@@ -1136,12 +1139,16 @@ impl X11Client {
             }
             Event::SelectionNotify(event) => {
                 let window = self.get_window(event.requestor)?;
-                let paths = self.dropped_paths(&event);
                 let mut state = self.0.borrow_mut();
-                let dropped = state.xdnd_state.answer()?;
+                if event.selection != state.atoms.XdndSelection
+                    || event.target != state.xdnd_state.drag_type
+                {
+                    return None;
+                }
+                let dropped = state.xdnd_state.answer(event.requestor, event.time)?;
                 let position = state.xdnd_state.position;
                 drop(state);
-                if let Some(paths) = paths {
+                if let Some(paths) = self.dropped_paths(&event) {
                     window.handle_input(PlatformInput::FileDrop(FileDropEvent::Entered {
                         position,
                         paths: gpui::ExternalPaths(paths),
@@ -3105,19 +3112,25 @@ mod tests {
     fn xdnd_drop_waits_for_the_list_it_asked_for() {
         // The usual order: the list is there before the button is released.
         let mut drag = Xdnd::default();
-        assert!(drag.ask());
-        assert!(!drag.ask(), "asked again while the pointer moved");
-        assert_eq!(drag.answer(), Some(false));
+        assert!(drag.ask(1, 100));
+        assert!(!drag.ask(1, 100), "asked again while the pointer moved");
+        assert_eq!(drag.answer(1, 100), Some(false));
         assert!(drag.drop_now());
 
         // A busy window or a slow source: the drop is first.
         let mut drag = Xdnd::default();
-        assert!(drag.ask());
+        assert!(drag.ask(1, 100));
         assert!(!drag.drop_now(), "handed over without its files");
-        assert_eq!(drag.answer(), Some(true), "the waiting drop was forgotten");
+        assert_eq!(drag.answer(2, 100), None, "another window's list");
+        assert_eq!(drag.answer(1, 99), None, "the last drag's list");
+        assert_eq!(
+            drag.answer(1, 100),
+            Some(true),
+            "the waiting drop was forgotten"
+        );
 
         // The drag left before the source answered: nothing would end the drag it starts.
-        assert_eq!(Xdnd::default().answer(), None);
+        assert_eq!(Xdnd::default().answer(1, 100), None);
     }
 
     #[test]
@@ -3374,6 +3387,26 @@ mod tests {
 
         // Assert pressing the "7" key on a German layout produces "7".
         assert_eq!(key_event_state.key_get_utf8(keycode), "7");
+    }
+
+    #[test]
+    fn ctrl_reaches_the_digits_a_french_layout_types_with_shift() {
+        let keymap = test_keymap("fr");
+        let server_state = xkbc::State::new(&keymap);
+        let key = |name, held| {
+            let keycode = keymap
+                .key_by_name(name)
+                .expect("test key should exist in the keymap");
+            let state = xkb_state_for_key_event(&server_state, held);
+            keystroke_from_xkb(&state, modifiers_from_state(held), keycode).key
+        };
+        let control = xproto::KeyButMask::CONTROL;
+        assert_eq!(key("AE01", control), "1");
+        assert_eq!(key("AE02", control), "2");
+        assert_eq!(key("AE10", control), "0");
+        // Ctrl and minus zooms out, and typing is not changed.
+        assert_eq!(key("AE06", control), "-");
+        assert_eq!(key("AE01", xproto::KeyButMask::default()), "&");
     }
 
     // https://github.com/zed-industries/zed/issues/26468

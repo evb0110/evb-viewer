@@ -9,6 +9,7 @@ use super::plan::{self, Scope};
 use serde_json::{Map, Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
 
 fn goldens() -> (Value, Value) {
     let scenarios = serde_json::from_str(include_str!("goldens/scenarios.json")).unwrap();
@@ -672,6 +673,173 @@ fn undo_while_another_view_saves_a_creation_queues_its_deletion() {
     );
 }
 
+fn picture_ref(name: &str) -> String {
+    format!("{} 0 R", name.as_bytes()[0])
+}
+
+/// A picture read from a file.
+fn saved_picture(name: &str) -> Entity {
+    Entity {
+        kind: Kind::PlacedImage,
+        identity: Identity {
+            id: name.into(),
+            pdf_ref: Some(picture_ref(name)),
+        },
+        page_index: 0,
+        revision: 0,
+        persisted_revision: 0,
+        deleted: false,
+        author: None,
+        materialized: false,
+        image_data: None,
+        fields: Map::from_iter([(
+            "image".to_owned(),
+            json!({"objectNumber": 5, "generationNumber": 0}),
+        )]),
+    }
+}
+
+/// A picture placed in this session, with 100 MiB of its own.
+fn new_picture(name: &str) -> Entity {
+    Entity {
+        identity: Identity {
+            id: name.into(),
+            pdf_ref: None,
+        },
+        persisted_revision: -1,
+        image_data: Some("a".repeat(100 * 1024 * 1024).into()),
+        fields: Map::from_iter([("image".to_owned(), json!({"kind": "raster"}))]),
+        ..saved_picture(name)
+    }
+}
+
+/// A document read with these pictures in it.
+fn with_pictures(names: &[&str]) -> DocumentHistory {
+    let pictures = names.iter().map(|name| saved_picture(name)).collect();
+    let mut history = DocumentHistory::default();
+    history.read(pictures, false, None, &[], false).unwrap();
+    history
+}
+
+/// Deletes a picture, saves that and keeps a copy of 100 MiB, so that the limit holds two.
+fn delete_and_save(history: &mut DocumentHistory, name: &str) -> Arc<str> {
+    let copy: Arc<str> = "a".repeat(100 * 1024 * 1024).into();
+    history.delete(name, 1).unwrap();
+    let save = history.begin_save(None);
+    history.settle(save, Settled::Published(&[])).unwrap();
+    history.keep_pictures(vec![(name.to_owned(), copy.clone())]);
+    copy
+}
+
+fn has_copy(history: &DocumentHistory, name: &str) -> bool {
+    let picture = history.annotations().get(name).unwrap();
+    assert!(!picture.deleted, "{name}");
+    picture.image_data.is_some()
+}
+
+/// The copies Undo keeps of saved picture deletions share one limit for the document, however many
+/// Saves they came from: the oldest go first.
+#[test]
+fn the_copies_of_deleted_pictures_share_one_limit() {
+    let names = ["first", "second", "third"];
+    let mut history = with_pictures(&names);
+    for name in names {
+        delete_and_save(&mut history, name);
+    }
+    while history.undo() {}
+    let kept = names.map(|name| has_copy(&history, name));
+    assert_eq!(kept, [false, true, true]);
+}
+
+/// A copy over the limit is freed also when the picture was restored and deleted again meanwhile, by Redo
+/// or, after another edit, anew. A picture that is shown keeps its copy.
+#[test]
+fn no_deleted_picture_holds_a_copy_outside_the_limit() {
+    let mut held = Vec::new();
+    for case in ["redone", "moved and deleted", "shown"] {
+        let mut history = with_pictures(&["first", "second", "third"]);
+        let copy = delete_and_save(&mut history, "first");
+        assert!(history.undo());
+        assert!(has_copy(&history, "first"));
+        match case {
+            "redone" => assert!(history.redo()),
+            "moved and deleted" => {
+                let patch = Map::from_iter([("rotation".to_owned(), json!(90))]);
+                history.update("first", patch, 2).unwrap();
+                assert!(has_copy(&history, "first"));
+                history.delete("first", 3).unwrap();
+                assert!(history.undo());
+                assert!(has_copy(&history, "first"));
+                assert!(history.redo());
+            }
+            _ => {}
+        }
+        delete_and_save(&mut history, "second");
+        delete_and_save(&mut history, "third");
+        if case == "shown" {
+            assert!(has_copy(&history, "first"));
+            // Deleted again it is the newest copy, and Undo still has it.
+            history.delete("first", 4).unwrap();
+            assert!(history.undo());
+            assert!(has_copy(&history, "first"));
+        } else if Arc::strong_count(&copy) > 1 {
+            held.push(case);
+        }
+    }
+    assert!(held.is_empty(), "copies outside the limit: {held:?}");
+}
+
+/// The bytes of a picture placed in this session count too once its deletion is saved, whether or not the
+/// saved file was read again before. A new picture that is not saved is never dropped.
+#[test]
+fn a_placed_picture_counts_once_its_deletion_is_saved() {
+    let mut held = Vec::new();
+    for read_again in [false, true] {
+        let mut history = with_pictures(&["second", "third"]);
+        let picture = new_picture("first");
+        let bytes = Arc::downgrade(picture.image_data.as_ref().unwrap());
+        history.create(picture).unwrap();
+        let save = history.begin_save(None);
+        let binding = Binding {
+            annotation_id: "first".into(),
+            pdf_ref: picture_ref("first"),
+        };
+        history
+            .settle(save, Settled::Published(&[binding]))
+            .unwrap();
+        if read_again {
+            let read = ["first", "second", "third"].map(saved_picture).into();
+            history.read(read, false, None, &[], false).unwrap();
+            delete_and_save(&mut history, "first");
+        } else {
+            history.delete("first", 1).unwrap();
+            let save = history.begin_save(None);
+            history.settle(save, Settled::Published(&[])).unwrap();
+        }
+        // Below the limit every step still has the picture.
+        assert!(history.undo() && has_copy(&history, "first"));
+        assert!(history.undo() && history.redo());
+        assert!(has_copy(&history, "first"));
+        assert!(history.redo());
+
+        delete_and_save(&mut history, "second");
+        delete_and_save(&mut history, "third");
+        if bytes.upgrade().is_some() {
+            held.push(if read_again {
+                "read again"
+            } else {
+                "not read again"
+            });
+        }
+        history.create(new_picture("new")).unwrap();
+        assert!(history.undo() && history.redo());
+        assert!(has_copy(&history, "new"));
+        history.delete("new", 2).unwrap();
+        assert!(history.undo() && has_copy(&history, "new"));
+    }
+    assert!(held.is_empty(), "bytes outside the limit: {held:?}");
+}
+
 #[test]
 fn a_refused_save_does_not_retain_an_undone_creation() {
     let mut history = DocumentHistory::default();
@@ -685,42 +853,81 @@ fn a_refused_save_does_not_retain_an_undone_creation() {
     assert!(!history.dirty());
 }
 
-/// M20: a file entry is one step of the same timeline; its inverse is the caller's store restore.
+/// M20: a file entry is one step of the same timeline: Undo and Redo name the revision to make current.
 #[test]
-fn file_entries_replay_through_the_store_and_keep_twenty_states() {
+fn file_entries_swap_the_revision_and_keep_twenty_states() {
     use super::document::{DocumentHistory, MAX_FILE_STATES};
-    use super::ledger::{Direction, Outcome};
     let mut history = DocumentHistory::default();
-    history.record_file(1, 2);
-    assert!(history.can_undo());
-    let mut seen = Vec::new();
-    assert!(
-        history.step_with(Direction::Undo, &mut |checkpoint, direction| {
-            seen.push((checkpoint.before, checkpoint.after, direction));
-            Outcome::Done
-        })
-    );
-    assert!(history.can_redo());
-    assert!(
-        history.step_with(Direction::Redo, &mut |checkpoint, direction| {
-            seen.push((checkpoint.before, checkpoint.after, direction));
-            Outcome::Done
-        })
-    );
-    assert_eq!(seen, [(1, 2, Direction::Undo), (1, 2, Direction::Redo)]);
-    // Bytes another change replaced: the entry finds no work and leaves.
-    assert!(!history.step_with(Direction::Undo, &mut |_, _| Outcome::NoWork));
-    assert!(!history.can_undo() && !history.can_redo());
+    assert_eq!(history.revision(), 1);
+    history.record_file(2);
+    assert_eq!(history.revision(), 2);
+    assert!(history.undo());
+    assert_eq!(history.revision(), 1);
+    assert_eq!(history.file_revisions(), BTreeSet::from([2]));
+    assert!(history.redo());
+    assert_eq!(history.revision(), 2);
     // 20 file states at most: the oldest goes, and the store is told what to keep.
-    for after in 2..=30 {
-        history.record_file(after - 1, after);
+    for after in 3..=30 {
+        history.record_file(after);
     }
     let kept = history.file_revisions();
-    assert_eq!(kept.len(), MAX_FILE_STATES);
-    assert_eq!(kept.first(), Some(&11));
-    assert_eq!(kept.last(), Some(&30));
-    // The plain step, which has no store, never replays a file entry.
-    assert!(!history.undo());
+    assert_eq!(kept.len() + 1, MAX_FILE_STATES);
+    assert_eq!((kept.first(), kept.last()), (Some(&11), Some(&29)));
+}
+
+/// An annotation written after new bytes is not on their other side, and a Save of it under a new
+/// revision leaves that side as it was: the step after the Save finds both sides whole.
+#[test]
+fn a_save_under_a_new_revision_changes_only_the_live_side() {
+    use super::pages::PageMap;
+    let mut history = DocumentHistory::default();
+    history
+        .read(
+            vec![on_page("a", 0), on_page("b", 1)],
+            false,
+            None,
+            &[],
+            false,
+        )
+        .unwrap();
+    let mut patch = Map::new();
+    patch.insert("contents".into(), "before".into());
+    history.update("b", patch, 1).unwrap();
+    let mut read = on_page("b", 0);
+    read.fields.insert("contents".into(), "before".into());
+    history
+        .record_pages(
+            2,
+            PageMap::delete(2, &[0]).unwrap(),
+            vec![read],
+            Default::default(),
+            None,
+            &[],
+        )
+        .unwrap();
+    history
+        .create(note(&json!({"id": "later", "contents": "later"}), false))
+        .unwrap();
+    let save = history.begin_save(None);
+    history.settle(save, Settled::Published(&[])).unwrap();
+    history.set_revision(3);
+    assert!(!history.dirty());
+
+    assert!(history.undo() && history.undo());
+    assert_eq!(history.revision(), 1);
+    assert_eq!(pages_of(&history), [("a".into(), 0), ("b".into(), 1)]);
+    assert!(history.dirty());
+    // The published file holds the older edit, but revision 1 does not: redone, it must still be written.
+    assert!(history.undo());
+    assert_eq!(contents_of(&history, "b"), "b");
+    assert!(history.redo());
+    assert!(history.annotations().get("b").unwrap().is_dirty());
+    assert_eq!(history.annotations().pending_changes().len(), 1);
+
+    assert!(history.redo() && history.redo());
+    assert_eq!(history.revision(), 3);
+    assert_eq!(pages_of(&history), [("b".into(), 0), ("later".into(), 0)]);
+    assert!(!history.dirty(), "the file holds exactly this");
 }
 
 fn on_page(id: &str, page_index: u32) -> Entity {
@@ -747,7 +954,6 @@ fn pages_of(history: &DocumentHistory) -> Vec<(String, u32)> {
 #[test]
 fn a_page_operation_swaps_its_sides_and_older_edits_replay_on_their_own_numbering() {
     use super::document::DocumentHistory;
-    use super::ledger::{Direction, Outcome};
     use super::pages::PageMap;
     let mut history = DocumentHistory::default();
     history
@@ -775,7 +981,6 @@ fn a_page_operation_swaps_its_sides_and_older_edits_replay_on_their_own_numberin
     };
     history
         .record_pages(
-            1,
             2,
             map,
             vec![on_page("a", 0), read],
@@ -789,9 +994,8 @@ fn a_page_operation_swaps_its_sides_and_older_edits_replay_on_their_own_numberin
         history.annotations().pending_changes().is_empty(),
         "the result's bytes hold every edit"
     );
-    assert_eq!(history.file_revisions(), BTreeSet::from([1, 2]));
-    let mut restore = |_: &super::document::FileCheckpoint, _| Outcome::Done;
-    assert!(history.step_with(Direction::Undo, &mut restore));
+    assert_eq!(history.file_revisions(), BTreeSet::from([1]));
+    assert!(history.undo());
     assert_eq!(pages_of(&history), [("a".into(), 0), ("b".into(), 2)]);
     assert_eq!(contents_of(&history, "b"), "edited");
     assert!(
@@ -799,14 +1003,10 @@ fn a_page_operation_swaps_its_sides_and_older_edits_replay_on_their_own_numberin
         "unsaved again"
     );
     // The edit before the operation undoes in the numbering it was made in.
-    assert!(history.step_with(Direction::Undo, &mut restore));
+    assert!(history.undo());
     assert_eq!(contents_of(&history, "b"), "b");
-    assert!(history.step_with(Direction::Redo, &mut restore));
-    assert!(history.step_with(Direction::Redo, &mut restore));
-    assert_eq!(pages_of(&history), [("a".into(), 0), ("b".into(), 1)]);
-    // A Save since: the entry finds no work, leaves, and takes the older edit with it.
-    assert!(!history.step_with(Direction::Undo, &mut |_, _| Outcome::NoWork));
-    assert!(!history.can_undo() && !history.can_redo());
+    assert!(history.redo());
+    assert!(history.redo());
     assert_eq!(pages_of(&history), [("a".into(), 0), ("b".into(), 1)]);
 }
 
@@ -830,7 +1030,6 @@ fn the_oldest_page_operation_leaves_with_everything_older() {
     for after in 2..=21 {
         history
             .record_pages(
-                after - 1,
                 after,
                 PageMap::touch(1, &[0]).unwrap(),
                 vec![on_page("a", 0)],
@@ -841,9 +1040,7 @@ fn the_oldest_page_operation_leaves_with_everything_older() {
             .unwrap();
     }
     let mut undone = 0;
-    while history.step_with(super::ledger::Direction::Undo, &mut |_, _| {
-        super::ledger::Outcome::Done
-    }) {
+    while history.undo() {
         undone += 1;
     }
     assert_eq!(undone, 19, "19 page operations, and nothing older");
@@ -877,7 +1074,6 @@ fn saving_a_page_operation_leaves_the_document_clean() {
     };
     history
         .record_pages(
-            1,
             2,
             PageMap::delete(3, &[1]).unwrap(),
             vec![renamed, on_page("b", 1)],
@@ -893,7 +1089,7 @@ fn saving_a_page_operation_leaves_the_document_clean() {
     let save = history.begin_save(Some("r2".into()));
     history.settle(save, Settled::Published(&[])).unwrap();
     assert!(!history.dirty());
-    assert!(history.step_with(Direction::Undo, &mut |_, _| Outcome::Done));
+    assert!(history.undo());
     assert!(
         history.dirty(),
         "Undo after the Save differs from the file again"
@@ -1150,4 +1346,68 @@ fn reconcile_buckets_match_within_page_rounding_without_guessing_ambiguity() {
         .unwrap();
     assert!(dup_store.get("other").is_some());
     assert!(dup_store.get("x1").is_none() && dup_store.get("x2").is_none());
+}
+
+/// Large documents keep fewer states: the oldest file entries go while the files take too much.
+#[test]
+fn file_entries_are_bounded_by_what_their_files_take() {
+    use super::document::{DocumentHistory, MAX_FILE_BYTES};
+    use std::collections::BTreeMap;
+    let quarter = MAX_FILE_BYTES / 4;
+    let sizes = |size: u64| (1..=20).map(|id| (id, size)).collect::<BTreeMap<_, _>>();
+    let mut history = DocumentHistory::default();
+    for after in 2..=9 {
+        history.record_file(after);
+        history.limit_file_bytes(&sizes(quarter));
+    }
+    assert_eq!(history.file_revisions(), BTreeSet::from([5, 6, 7, 8]));
+    assert!((0..4).all(|_| history.undo()) && !history.can_undo());
+    assert_eq!(history.revision(), 5);
+    assert!((0..4).all(|_| history.redo()));
+    // The newest change can always be undone.
+    history.record_file(10);
+    history.limit_file_bytes(&sizes(MAX_FILE_BYTES * 2));
+    assert_eq!(history.file_revisions(), BTreeSet::from([9]));
+    assert!(history.undo());
+}
+
+/// The annotations of the other sides are full states: their estimate is bounded together too.
+#[test]
+fn file_entries_are_bounded_by_what_their_annotations_take() {
+    use super::document::{DocumentHistory, MAX_SIDE_MEMORY};
+    let image: std::sync::Arc<str> = "A".repeat(MAX_SIDE_MEMORY as usize / 4).into();
+    let mut history = DocumentHistory::default();
+    let mut entity = note(&json!({"id": "n", "contents": "new"}), false);
+    entity.image_data = Some(image);
+    history.create(entity).unwrap();
+    for after in 2..=9 {
+        history.record_file(after);
+    }
+    assert_eq!(history.file_revisions(), BTreeSet::from([6, 7, 8]));
+    assert!((0..3).all(|_| history.undo()));
+    assert_eq!(history.revision(), 6);
+}
+
+/// After Undo across a Save the live state equals the saved file while its own bytes lack the edit.
+#[test]
+fn pending_edits_are_measured_against_the_working_bytes() {
+    let mut history = super::document::DocumentHistory::default();
+    history
+        .create(note(&json!({"id": "n", "contents": "new"}), false))
+        .unwrap();
+    history
+        .record_pages(
+            2,
+            super::pages::PageMap::touch(1, &[0]).unwrap(),
+            vec![on_page("n", 0)],
+            Default::default(),
+            None,
+            &[],
+        )
+        .unwrap();
+    let save = history.begin_save(None);
+    history.settle(save, Settled::Published(&[])).unwrap();
+    assert!(!history.dirty() && !history.pending());
+    assert!(history.undo());
+    assert!(history.pending());
 }

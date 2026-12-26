@@ -19,7 +19,7 @@ import {
     type ISearchIndexResponse,
 } from '@contracts/searchIndexWire';
 import { registerMainOperation, runWithMainOperationCancellationSignal } from '@electron/operation-lifecycle/mainOperationLifecycle';
-import type { IPageText } from '@electron/features/search/pageText';
+import type { IPageText } from '@pdf-core/pageText';
 import { getAppTempDir } from '@electron/utils/appTempDir';
 import { createLogger } from '@electron/utils/createLogger';
 import { getErrorMessage } from '@electron/utils/error';

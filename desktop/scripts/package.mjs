@@ -4,13 +4,15 @@
 // publishes, promotes a release, or modifies the input binaries.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { parse as parseYaml } from 'yaml';
 import { linuxFloor, linuxMimeTypes, hostPackagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
+import { polkitPolicy } from './deb/polkit-policy.mjs';
+import { preinst } from './deb/preinst.mjs';
 import { macDmgOptions, prepareMacBundle, verifyMacPackages } from './package-macos.mjs';
 import { checkWindowsPayload, prepareWindowsFiles, verifyWindowsInstaller } from './package-windows.mjs';
 
@@ -26,6 +28,7 @@ const { values } = parseArgs({
         identity: { type: 'string' },
         version: { type: 'string' },
         unsigned: { type: 'boolean', default: false },
+        drill: { type: 'boolean', default: false },
         'check-only': { type: 'boolean', default: false },
         'viewer-only': { type: 'boolean', default: false },
         'allow-debug': { type: 'boolean', default: false },
@@ -33,7 +36,7 @@ const { values } = parseArgs({
 });
 if (!values.bin || !values.out) {
     throw new Error(
-        'usage: package.mjs --bin DIR --out NEW_DIR [--identity next|rehearsal|nightly|stable|store --version V] [--unsigned] [--check-only [--viewer-only] [--allow-debug]]',
+        'usage: package.mjs --bin DIR --out NEW_DIR [--identity next|rehearsal|nightly|native-nightly|stable|store --version V] [--unsigned [--drill]] [--check-only [--viewer-only] [--allow-debug]]',
     );
 }
 const checkOnly = values['check-only'];
@@ -57,7 +60,7 @@ const activePlan = viewerOnly
 const { appId, productName, packageName, version, executable, prefix, identity } = plan;
 const preview = identity === 'next';
 const store = identity === 'store';
-const stable = identity === 'stable';
+const stable = plan.expected.distribution === 'stable';
 const mac = process.platform === 'darwin';
 const windows = process.platform === 'win32';
 const shipping = parseYaml(readFileSync(path.join(root, 'electron-builder.yml'), 'utf8'));
@@ -153,6 +156,8 @@ try {
         const platformPackagerFactory = windows ? await prepareWindowsFiles({ plan, builder, stage, payload, app }) : undefined;
         checkBinaries();
 
+        const policy = process.platform === 'linux' && plan.helper ? polkitPolicy(plan) : undefined;
+
         function debOptions() {
             // The release engine is linked with +crt-static. On ARM64 it has no
             // dynamic symbol table. readelf reports that as an empty set of version
@@ -163,13 +168,23 @@ try {
                 )
                 .join('\n');
             const floor = linuxFloor(versions, preview);
+            const beforeInstall = path.join(stage, 'preinst');
+            writeFileSync(beforeInstall, preinst(plan));
+            const fpm = ['--exclude', '*/resources/apparmor-profile', '--before-install', beforeInstall];
+            if (policy) {
+                const file = path.join(stage, 'update.policy');
+                writeFileSync(file, policy.text);
+                chmodSync(file, 0o644);
+                chmodSync(path.join(payload, plan.helper), 0o755);
+                fpm.push(file + '=' + policy.path);
+            }
             return {
                 packageName,
                 // electron-builder's defaults chmod chrome-sandbox and install a
                 // Chromium user-namespace policy. GPUI ships neither component.
                 afterInstall: path.join(desktop, 'scripts/deb/postinst.tpl'),
                 afterRemove: path.join(desktop, 'scripts/deb/postrm.tpl'),
-                fpm: ['--exclude', '*/resources/apparmor-profile'],
+                fpm,
                 depends: [
                     'libc6 (>= ' + floor + ')',
                     'libxcb1',
@@ -180,7 +195,17 @@ try {
                     'libfontconfig1',
                     'libfreetype6',
                 ],
-                recommends: ['mesa-vulkan-drivers', 'xdg-desktop-portal', 'xdg-desktop-portal-backend'],
+                recommends: [
+                    'mesa-vulkan-drivers',
+                    'xdg-desktop-portal',
+                    'xdg-desktop-portal-backend',
+                    // `lpstat` and `lp` print where no portal answers.
+                    'cups-client',
+                    // Without it the app sends the user to the download page.
+                    ...(policy ? ['pkexec'] : []),
+                    // Its notify-send says that an installation hangs.
+                    ...(policy ? ['libnotify-bin'] : []),
+                ],
             };
         }
 
@@ -279,10 +304,26 @@ try {
             }
             const control = path.join(stage, 'control');
             execFileSync('dpkg-deb', ['--control', file, control]);
+            if (readFileSync(path.join(control, 'preinst'), 'utf8') !== preinst(plan)) {
+                throw new Error('Unexpected Debian preinst');
+            }
             const scripts = ['postinst', 'postrm'].map((name) => readFileSync(path.join(control, name), 'utf8')).join('\n');
             const listing = execFileSync('dpkg-deb', ['--contents', file], { encoding: 'utf8' });
             if (/chrome-sandbox|apparmor-profile|apparmor_parser|userns|\bunshare\b/u.test(scripts + listing)) {
                 throw new Error('Unexpected Chromium sandbox integration in native Debian package');
+            }
+            // Root starts the helper, so nobody else may change it or its policy.
+            const own = policy
+                ? [
+                      ['-rwxr-xr-x', policy.helper],
+                      ['-rw-r--r--', policy.path],
+                  ]
+                : [];
+            for (const [mode, name] of own) {
+                const entry = listing.split('\n').find((line) => line.endsWith(' .' + name)) ?? '';
+                if (!/^(?:0\/0|root\/root) /u.test(entry.replace(mode + ' ', ''))) {
+                    throw new Error('Unexpected updater file in the Debian package: ' + (entry || name));
+                }
             }
         }
         // The Electron DMG notarizer can rewrite its own manifests. Generate

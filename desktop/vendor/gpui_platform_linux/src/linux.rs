@@ -1,5 +1,7 @@
 mod dispatcher;
 mod display_connection;
+#[cfg(any(feature = "wayland", feature = "x11"))]
+mod graphics_fallback;
 mod headless;
 mod keyboard;
 mod platform;

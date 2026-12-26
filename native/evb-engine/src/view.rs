@@ -130,6 +130,8 @@ enum Reply {
         height: u32,
         /// The executor reused the prepared page instead of preparing one.
         reused: bool,
+        /// The page draws a damaged picture. Its last rows are blank.
+        partial: bool,
     },
     Data {
         generation: u64,
@@ -405,12 +407,14 @@ impl View {
                     return Err("The tile does not cover its rectangle".into());
                 }
                 let reused = !host.expanded.get();
+                let partial = host.partial.get();
                 Ok((
                     Reply::Tile {
                         generation,
                         width,
                         height,
                         reused,
+                        partial,
                     },
                     pixels,
                 ))
@@ -567,6 +571,7 @@ struct Host<'a> {
     images: Option<evb_pdf_tile::ImageBudget>,
     pages_bytes: usize,
     expanded: Cell<bool>,
+    partial: Cell<bool>,
 }
 
 impl<'a> Host<'a> {
@@ -584,6 +589,7 @@ impl<'a> Host<'a> {
             images,
             pages_bytes: 0,
             expanded: Cell::new(false),
+            partial: Cell::new(false),
         }
     }
 
@@ -613,6 +619,11 @@ impl FileRequestIo for &Host<'_> {
     }
 
     fn holds_tile_picture(&self) -> bool {
+        true
+    }
+
+    fn shows_partial_tile(&self) -> bool {
+        self.partial.set(true);
         true
     }
 
@@ -683,6 +694,15 @@ enum Incoming {
 
 /// Serves requests from `input` until `close` or end of input.
 pub fn serve(input: impl BufRead + Send, output: impl Write) -> io::Result<()> {
+    serve_with_idle_hook(input, output, || {})
+}
+
+#[doc(hidden)]
+pub fn serve_with_idle_hook(
+    input: impl BufRead + Send,
+    output: impl Write,
+    mut on_idle_release: impl FnMut(),
+) -> io::Result<()> {
     let mut output = io::BufWriter::with_capacity(1 << 16, output);
     let mut view = View::default();
     let cancelled_before = view.cancelled_before.clone();
@@ -738,6 +758,7 @@ pub fn serve(input: impl BufRead + Send, output: impl Write) -> io::Result<()> {
             let incoming = match rx.recv_timeout(PICTURE_HOLD) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     release_held_tile_pictures();
+                    on_idle_release();
                     rx.recv().ok()
                 }
                 incoming => incoming.ok(),

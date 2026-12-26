@@ -15,6 +15,7 @@ import {
     type ILocalHostCapacity,
     type TCommandRunner,
 } from '@scripts/ci/ghaOffload';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -388,6 +389,40 @@ describe('ghaOffload route decisions', () => {
             }).action,
         ).toBe('wait');
     });
+
+    it('does not hold a Windows run back for busy macOS runners', () => {
+        const target = (name: 'win-x64' | 'macos-arm64') =>
+            validateLaneRequest({ lane: 'desktop-build', target: name, suite: 'default', filter: '', runEmulator: false });
+        const concurrency = makeConcurrency({ activeTotalJobs: 12, activeMacosJobs: 8 });
+        const route = (name: 'win-x64' | 'macos-arm64') =>
+            decideOffloadRoute({
+                request: target(name),
+                flags: { benchmark: false, visibleUi: false, privateData: false },
+                localHost: makeLocalHost({ admitHeavy: false, reasons: ['load'] }),
+                fleetPolicy: makeFleetPolicy(),
+                concurrency,
+            }).budgetOk;
+        expect(route('win-x64')).toBe(true);
+        expect(route('macos-arm64')).toBe(false);
+
+        const run = {
+            id: 7,
+            workflow_run_id: 7,
+            status: 'queued',
+            conclusion: null,
+            head_sha: SAMPLE_SHA,
+            html_url: `https://github.com/${CANONICAL_REPOSITORY}/actions/runs/7`,
+        };
+        const dispatch = (name: 'win-x64' | 'macos-arm64') =>
+            dispatchOffloadWorkflow({
+                request: target(name),
+                gitState: { branch: 'topic', headSha: SAMPLE_SHA, remoteSha: SAMPLE_SHA },
+                concurrency,
+                runCommand: () => ({ status: 0, stdout: JSON.stringify(run), stderr: '' }),
+            });
+        expect(dispatch('win-x64').runId).toBe(7);
+        expect(() => dispatch('macos-arm64')).toThrow(/Refusing macOS/u);
+    });
 });
 
 describe('ghaOffload git verification, dispatch, and provenance-checked pull', () => {
@@ -742,6 +777,45 @@ describe('offload.yml and ci.yml structural safety invariants', () => {
 
         const macosRun = offloadDoc.jobs.macos_headless.steps.find((step) => step.run?.includes('macNightlySigningPolicy.test.ts'))?.run;
         expect(macosRun).toContain('--project unit-policy');
+    });
+
+    it.skipIf(process.platform === 'win32').each([
+        ['platform-breakpoint.yml', 2],
+        ['ci.yml', 1],
+    ])('%s runs every desktop test command after a red one, and ends red', (file, steps) => {
+        const workflow = v.parse(
+            v.object({ jobs: v.record(v.string(), v.object({ steps: v.array(v.object({ run: v.optional(v.string()) })) })) }),
+            parse(readFileSync(path.resolve(process.cwd(), '.github/workflows', file), 'utf8')),
+        );
+        const testRuns = Object.values(workflow.jobs)
+            .flatMap((job) => job.steps)
+            .flatMap((step) => (step.run?.includes('needs_desktop_integration') ? [step.run] : []));
+        expect(testRuns).toHaveLength(steps);
+        const run = (script: string, tests: 'red' | 'green', needsIntegration: boolean, crates: string) => {
+            const commands = [
+                `node() { echo ${String(needsIntegration)}; }`,
+                `cargo() { echo "cargo $*"; [ "$1" = build ] || [ ${tests} = green ]; }`,
+                script,
+            ].join('\n');
+            const { status, stdout } = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', commands], {
+                encoding: 'utf8',
+                env: { ...process.env, RUNNER_OS: 'Windows', TARGET: 'x86_64-pc-windows-msvc', DESKTOP_CRATES: crates },
+            });
+            return { status, tests: stdout.split('\n').filter((line) => line.startsWith('cargo test')) };
+        };
+        for (const script of testRuns) {
+            for (const needsIntegration of [false, true]) {
+                for (const crates of ['[]', '["evb-desktop","evb-updater"]']) {
+                    const green = run(script, 'green', needsIntegration, crates);
+                    const red = run(script, 'red', needsIntegration, crates);
+                    expect(green.status).toBe(0);
+                    expect(red.status).toBe(1);
+                    expect(red.tests).toEqual(green.tests);
+                    expect(red.tests.length).toBeGreaterThanOrEqual(needsIntegration ? 1 : 2);
+                    expect(red.tests.filter((line) => !line.includes(' --no-fail-fast'))).toEqual([]);
+                }
+            }
+        }
     });
 });
 

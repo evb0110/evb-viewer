@@ -228,3 +228,147 @@ fn a_recent_file_that_is_gone_leaves_the_list(cx: &mut TestAppContext) {
     assert_eq!(start.shown(), None);
     drop(readers);
 }
+
+#[gpui::test]
+fn remove_unavailable_takes_out_gone_files_and_keeps_offline_ones(cx: &mut TestAppContext) {
+    use crate::workspace::{actions, recent, window::RECENT_RESTORE_TOAST_ID};
+
+    let (mut start, readers) = start(cx);
+    let list = start.files[0].with_file_name("recentFiles.json");
+    let shown = |start: &mut Start| {
+        start.view.update(|window, cx| window.draw(cx).clear(cx));
+        let button = start.view.debug_bounds("recent-remove-unavailable");
+        let in_menu = start.view.read(|cx| {
+            let menu = actions::context(cx, str::to_owned).recent;
+            menu.iter().any(|item| {
+                matches!(item, gpui::MenuItem::Action { name, .. }
+                    if name.as_str() == "menu.removeUnavailableRecentFiles")
+            })
+        });
+        assert_eq!(button.is_some(), in_menu);
+        button
+    };
+    let unavailable = |start: &Start| {
+        start.view.read(|cx| {
+            let entries = recent_entries(cx).iter();
+            entries.filter(|entry| entry.unavailable()).count()
+        })
+    };
+    assert!(shown(&mut start).is_none(), "every file is there");
+
+    let offline = recent::tests::absent_volume()
+        .join("Books")
+        .join("away.pdf");
+    let mut stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
+    let mut away = stored["files"][1].clone();
+    away["originalPath"] = offline.to_string_lossy().into_owned().into();
+    away["fileName"] = "away.pdf".into();
+    away["timestamp"] = 1.into();
+    stored["files"].as_array_mut().unwrap().push(away);
+    std::fs::write(&list, stored.to_string()).unwrap();
+    start.view.update(|_, cx| retry_recent(cx));
+    start.until("the offline file is marked", |start| {
+        unavailable(start) == 1
+    });
+    assert!(shown(&mut start).is_none(), "an offline file is not gone");
+
+    let (first, second) = (start.files[0].clone(), start.files[1].clone());
+    std::fs::remove_file(&second).unwrap();
+    start.view.update(|_, cx| retry_recent(cx));
+    start.until("the gone file is marked", |start| unavailable(start) == 2);
+    let button = shown(&mut start).unwrap().center();
+    start.view.simulate_click(button, Modifiers::default());
+    let kept = [first.clone(), offline.clone()];
+    start.until("the gone file leaves", |start| start.recent() == kept);
+    assert!(shown(&mut start).is_none());
+    let saved = || -> Vec<PathBuf> {
+        let saved = Recent::load(Some(list.parent().unwrap()), false).unwrap();
+        let entries = saved.entries().iter();
+        entries
+            .map(|entry| PathBuf::from(&entry.original_path))
+            .collect()
+    };
+    assert_eq!(saved(), kept);
+    assert!(first.is_file());
+
+    let toasts = start
+        .view
+        .read(|cx| workspaces(cx)[0].read(cx).unwrap().toasts());
+    start.until("Undo is offered", |start| {
+        start.view.read(|cx| {
+            let toasts = toasts.read(cx);
+            toasts.item_for_test(RECENT_RESTORE_TOAST_ID).is_some()
+        })
+    });
+    start.view.update(|window, cx| {
+        let item = toasts.read(cx).item_for_test(RECENT_RESTORE_TOAST_ID);
+        let undo = item.unwrap().actions[0].on_click.clone();
+        undo(window, cx);
+    });
+    let all = [first, second, offline];
+    start.until("Undo brings it back", |start| start.recent() == all);
+    assert_eq!(saved(), all);
+    drop(readers);
+}
+
+/// The header keeps one row at 960 px, and the second click of a double click on "Remove
+/// unavailable" lands on "Clear", which has moved into its place.
+#[gpui::test]
+fn a_double_click_on_remove_unavailable_does_not_ask_to_clear_the_list(cx: &mut TestAppContext) {
+    let (mut start, readers) = start(cx);
+    start.view.simulate_resize(gpui::size(px(960.), px(672.)));
+    std::fs::remove_file(&start.files[1]).unwrap();
+    start.view.update(|_, cx| retry_recent(cx));
+    let draw = |start: &mut Start| {
+        start.view.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    start.until("the gone file is marked", |start| {
+        draw(start);
+        start
+            .view
+            .debug_bounds("recent-remove-unavailable")
+            .is_some()
+    });
+    let middle =
+        |start: &mut Start, name: &'static str| start.view.debug_bounds(name).unwrap().center().y;
+    let remove = middle(&mut start, "recent-remove-unavailable");
+    for name in ["recent-search-box", "clear-history"] {
+        let apart = (middle(&mut start, name) - remove).abs();
+        assert!(apart <= px(1.), "{name} is {apart:?} off the row");
+    }
+
+    let button = start.view.debug_bounds("recent-remove-unavailable");
+    start
+        .view
+        .simulate_click(button.unwrap().center(), Modifiers::default());
+    let kept = [start.files[0].clone()];
+    start.until("the gone file leaves", |start| start.recent() == kept);
+    draw(&mut start);
+    let asks = |start: &Start| {
+        start.view.read(|cx| {
+            let workspace = workspaces(cx)[0].read(cx).unwrap();
+            let viewer = workspace.agent_tabs().1[0].3.clone();
+            viewer.read(cx).dialog_kind().is_some()
+        })
+    };
+    let clear = start.view.debug_bounds("clear-history").unwrap().center();
+    for (click_count, expected) in [(2, false), (1, true)] {
+        start.view.simulate_event(gpui::MouseDownEvent {
+            position: clear,
+            modifiers: Modifiers::default(),
+            button: gpui::MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        });
+        start.view.simulate_event(gpui::MouseUpEvent {
+            position: clear,
+            modifiers: Modifiers::default(),
+            button: gpui::MouseButton::Left,
+            click_count,
+        });
+        start.view.run_until_parked();
+        assert_eq!(asks(&start), expected, "click {click_count}");
+    }
+    drop(readers);
+}

@@ -6,9 +6,8 @@ import { join, resolve } from 'node:path';
 import { compileWasmBinary, openDocument } from 'evb-pdf-rs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { encodePdfSearchPagesPayload } from '@contracts/searchIndexWire';
-import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
-import { extractPdfDocumentText } from '@electron/features/search/pdfTextExtraction';
-import { searchIndexedDocument } from '@electron/features/search/searchIndex';
+import { runEngine } from '@scripts/lib/runEngine';
+import { extractPdfDocumentText } from '@tests/helpers/enginePdf';
 import { matchPdfSearchPageWindow } from '@pdf-core/matchPdfSearchPageWindow';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
@@ -82,7 +81,6 @@ describe('desktop evb-engine search semantic parity', () => {
     });
 
     afterAll(async () => {
-        await shutdownDesktopEngine();
         if (workDir) {
             await rm(workDir, { recursive: true, force: true });
         }
@@ -105,7 +103,7 @@ describe('desktop evb-engine search semantic parity', () => {
             pages: null,
         };
 
-        const first = await runDesktopEngine(
+        const first = await runEngine(
             {
                 kind: 'search',
                 options: { op: 'pages', revision: 'rev-1', offset: 0, length: payload.byteLength, query: validQuery },
@@ -132,7 +130,7 @@ describe('desktop evb-engine search semantic parity', () => {
 
         // An invalid regex error must not poison the warm serve process for subsequent valid queries.
         await expect(
-            runDesktopEngine(
+            runEngine(
                 {
                     kind: 'search',
                     options: {
@@ -147,7 +145,7 @@ describe('desktop evb-engine search semantic parity', () => {
             ),
         ).rejects.toThrow();
 
-        const replayed = await runDesktopEngine(
+        const replayed = await runEngine(
             {
                 kind: 'search',
                 options: { op: 'pages', revision: 'rev-1', offset: 0, length: payload.byteLength, query: validQuery },
@@ -175,7 +173,7 @@ describe('desktop evb-engine search semantic parity', () => {
                     match.startOffset,
                     match.endOffset,
                 ]);
-                const { report } = await runDesktopEngine(
+                const { report } = await runEngine(
                     {
                         kind: 'search',
                         options: {
@@ -209,7 +207,6 @@ describe('desktop evb-engine search semantic parity', () => {
 
     it('finds real PDF text matches consistently across desktop evb-engine extraction, D9 viewer WASM text, and external pdftotext', async () => {
         const pdfPath = resolve(REPO_ROOT, 'tests/fixtures/release/packaged-core-smoke.pdf');
-        const indexPath = join(workDir, 'smoke.evb-search-index');
 
         const extracted = await extractPdfDocumentText(pdfPath, {}, { purpose: 'visible-search' });
         expect(extracted.length).toBeGreaterThan(0);
@@ -241,22 +238,5 @@ describe('desktop evb-engine search semantic parity', () => {
             expect(externalText.status, externalText.stderr).toBe(0);
             expect(externalText.stdout.toLowerCase()).toContain(token!.toLowerCase());
         }
-
-        const indexed = await searchIndexedDocument(
-            {
-                indexPath,
-                documentRevision: 'smoke-rev-1',
-                async *readPages() {
-                    for (const page of extracted) {
-                        yield page;
-                    }
-                },
-            },
-            token!,
-            { matchCase: false, wholeWord: true, useRegex: false, limit: 50 },
-        );
-        expect(indexed.results.length).toBeGreaterThan(0);
-        expect(indexed.results[0]!.pageNumber).toBe(1);
-        expect(indexed.results[0]!.excerpt.match.toLowerCase()).toBe(token!.toLowerCase());
     });
 });

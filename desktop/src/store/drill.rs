@@ -70,7 +70,7 @@ pub use testing::point;
 
 #[cfg(test)]
 pub mod testing {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::io;
     use std::time::Duration;
@@ -84,6 +84,26 @@ pub mod testing {
     thread_local! {
         static HOOKS: RefCell<HashMap<String, Hook>> = RefCell::new(HashMap::new());
         static SEEN: RefCell<HashMap<String, u32>> = RefCell::new(HashMap::new());
+        static CLOCK_STANDS: Cell<bool> = const { Cell::new(false) };
+        static READ: Cell<u64> = const { Cell::new(0) };
+        static FILE_ID: Cell<Option<u64>> = const { Cell::new(None) };
+        static HIDDEN: RefCell<Option<(std::path::PathBuf, io::ErrorKind)>> = const { RefCell::new(None) };
+        static NAME_LIMIT: Cell<usize> = const { Cell::new(usize::MAX) };
+        static RECORD_LIMIT: Cell<Option<u64>> = const { Cell::new(None) };
+        static LATER: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+        static CLOCK_IS_SLOW: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// A volume that answers a swap with success, but renames the staged file over `target`.
+    #[cfg(unix)]
+    pub fn swap_renames_over(target: &std::path::Path) {
+        let target = target.to_owned();
+        on("s4-swap", move || {
+            let staged = std::fs::read_dir(target.parent().unwrap())?
+                .filter_map(|entry| Some(entry.ok()?.path()))
+                .find(|path| path.extension().is_some_and(|kind| kind == "tmp"));
+            std::fs::rename(staged.unwrap(), &target)
+        });
     }
 
     /// Runs `hook` each time this thread reaches `name`, until `clear`.
@@ -91,7 +111,142 @@ pub mod testing {
         HOOKS.with(|hooks| hooks.borrow_mut().insert(name.into(), Box::new(hook)));
     }
 
+    /// The next change of the bytes gets its name at `manifest`, and then the disk shows neither it nor the
+    /// folder, until `clear` and the returned call: access is back, to the change when it `landed`, else to
+    /// the manifest from before.
+    pub fn lose_change(manifest: std::path::PathBuf, landed: bool) -> impl FnOnce() {
+        use crate::store::manifest::decode_bytes;
+        let revision = |bytes: &[u8]| decode_bytes(bytes).unwrap().current.map_or(1, |it| it.id);
+        let mut before = std::fs::read(&manifest).unwrap();
+        let from = revision(&before);
+        let away = manifest.with_extension("away");
+        let (path, hidden) = (manifest.clone(), away.clone());
+        on("atomic-directory-sync", move || {
+            let now = std::fs::read(&path)?;
+            if revision(&now) == from {
+                before = now;
+                return Ok(());
+            }
+            std::fs::write(&hidden, if landed { &now } else { &before })?;
+            std::fs::remove_file(&path)?;
+            Err(io::Error::other(super::Forced))
+        });
+        move || std::fs::rename(away, manifest).unwrap()
+    }
+
+    /// What a share answers that knows no full sync, and a disk that cannot write.
+    #[cfg(unix)]
+    pub const ENOTSUP: i32 = if cfg!(target_vendor = "apple") {
+        45
+    } else {
+        95
+    };
+    #[cfg(unix)]
+    pub const EIO: i32 = 5;
+
+    /// Every full sync of this thread answers `code`.
+    #[cfg(unix)]
+    pub fn full_sync_answers(code: i32) {
+        on("full-sync", move || Err(io::Error::from_raw_os_error(code)));
+    }
+
+    /// Every change of a file falls into one step of the volume's clock, until `clear`.
+    pub fn stop_clock() {
+        CLOCK_STANDS.set(true);
+    }
+
+    /// The volume gives its files no id, until `clear`.
+    pub fn no_file_ids() {
+        FILE_ID.set(Some(0));
+    }
+
+    /// The volume gives all its files one id, until `clear`.
+    pub fn repeat_file_ids() {
+        FILE_ID.set(Some(7));
+    }
+
+    /// The volume takes no name of more bytes, as an encrypted home folder, until `clear`.
+    pub fn names_up_to(bytes: usize) {
+        NAME_LIMIT.set(bytes);
+    }
+
+    /// The largest record of the store has `bytes`, until `clear`.
+    pub fn records_up_to(bytes: u64) {
+        RECORD_LIMIT.set(Some(bytes));
+    }
+
+    pub fn record_limit() -> Option<u64> {
+        RECORD_LIMIT.get()
+    }
+
+    /// The disk refuses to tell what stands at `path`, until `clear`.
+    pub fn hide_entry(path: &std::path::Path, kind: io::ErrorKind) {
+        HIDDEN.with(|hidden| *hidden.borrow_mut() = Some((path.to_owned(), kind)));
+    }
+
+    pub fn takes_name(path: &std::path::Path) -> io::Result<()> {
+        HIDDEN.with_borrow(|hidden| match hidden {
+            Some((name, kind)) if name == path => Err(io::Error::from(*kind)),
+            _ => Ok(()),
+        })?;
+        let name = path.file_name().unwrap_or_default();
+        if name.len() > NAME_LIMIT.get() {
+            return Err(io::ErrorKind::InvalidFilename.into());
+        }
+        Ok(())
+    }
+
+    pub fn file_id(told: u64) -> u64 {
+        FILE_ID.get().unwrap_or(told)
+    }
+
+    /// Every file of this test was last changed at least a minute ago, until `clear`.
+    pub fn let_time_pass() {
+        LATER.set(Duration::from_secs(60));
+    }
+
+    /// How much later it is than the clock says.
+    pub fn later() -> Duration {
+        LATER.get()
+    }
+
+    pub fn count_read(bytes: u64) {
+        READ.set(READ.get() + bytes);
+    }
+
+    /// The bytes of documents this thread has read to judge them, since the last call.
+    pub fn take_read() -> u64 {
+        READ.replace(0)
+    }
+
+    /// The volume's clock moves in steps of 10 ms, until `clear`.
+    pub fn slow_clock() {
+        CLOCK_IS_SLOW.set(true);
+    }
+
+    /// The change time a file shows by this clock.
+    pub fn clock(told: i128) -> i128 {
+        // The system tells the time in units of 100 ns on Windows, of 1 ns elsewhere.
+        const STEP: i128 = if cfg!(windows) { 100_000 } else { 10_000_000 };
+        if CLOCK_STANDS.get() {
+            // No whole second: those stand for a slower clock.
+            1
+        } else if CLOCK_IS_SLOW.get() {
+            // No whole second here either.
+            told - told % STEP + 1
+        } else {
+            told
+        }
+    }
+
     pub fn clear() {
+        CLOCK_STANDS.set(false);
+        FILE_ID.set(None);
+        NAME_LIMIT.set(usize::MAX);
+        RECORD_LIMIT.set(None);
+        LATER.set(Duration::ZERO);
+        CLOCK_IS_SLOW.set(false);
+        HIDDEN.take();
         HOOKS.with(|hooks| hooks.borrow_mut().clear());
         SEEN.with(|seen| seen.borrow_mut().clear());
     }

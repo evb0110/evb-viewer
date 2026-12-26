@@ -1,5 +1,6 @@
 //! One owner for default-app status, setting EVB Viewer Next as default for PDF and DjVu,
-//! the non-intrusive offer toast policy, and (on macOS) unregistering stale app copies.
+//! the non-intrusive offer toast policy, unregistering stale app copies (on macOS) and
+//! removing the Explorer command that an older version left in this account (on Windows).
 //!
 //! All OS probes and registration calls run off the UI thread, never block the first window,
 //! and never panic. Failures are logged to the application log and shown to the user in words.
@@ -207,6 +208,10 @@ pub fn install(interactive: bool, cx: &mut App) {
     refresh_status(cx);
     #[cfg(target_os = "macos")]
     spawn_macos_unregister_other_copies(cx);
+    #[cfg(windows)]
+    let _ = std::thread::Builder::new()
+        .name("evb-old-combine".into())
+        .spawn(windows::remove_old_combine_command);
 }
 
 #[cfg(target_os = "macos")]
@@ -498,81 +503,6 @@ pub fn platform_make_default() -> Result<MakeDefaultOutcome, String> {
     {
         Err("default app registration is not supported on this platform".to_owned())
     }
-}
-
-#[cfg(unix)]
-pub(super) fn run_command_with_timeout(
-    command: &mut std::process::Command,
-    timeout: std::time::Duration,
-) -> Result<std::process::Output, String> {
-    use std::{
-        io::Read,
-        process::Stdio,
-        time::{Duration, Instant},
-    };
-
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("failed to spawn {:?}: {error}", command.get_program()))?;
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
-    let stdout_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stdout_pipe.take() {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let stderr_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stderr_pipe.take() {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = stdout_thread.join();
-                    let _ = stderr_thread.join();
-                    return Err(format!(
-                        "{:?} timed out after {} s",
-                        command.get_program(),
-                        timeout.as_secs()
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = stdout_thread.join();
-                let _ = stderr_thread.join();
-                return Err(format!(
-                    "failed waiting for {:?}: {error}",
-                    command.get_program()
-                ));
-            }
-        }
-    };
-
-    let stdout = stdout_thread.join().unwrap_or_default();
-    let stderr = stderr_thread.join().unwrap_or_default();
-    Ok(std::process::Output {
-        status,
-        stdout,
-        stderr,
-    })
 }
 
 #[cfg(test)]

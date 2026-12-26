@@ -6,11 +6,7 @@ import { join } from 'node:path';
 import { createAbortError } from '@contracts/isAbortError';
 import type { IAgentTabSnapshot } from '@contracts/agent';
 import type { IAssistantSessionScopeBinding } from '@electron/features/agent/assistantMcpSessionScope';
-import type {
-    ILocalMcpServerDescriptor,
-    ILocalMcpServerIdentity,
-    IProcessMcpRequestOptions,
-} from '@electron/features/agent/mcp/mcpServerCore';
+import type { ILocalMcpServerDescriptor, ILocalMcpServerIdentity, IProcessMcpRequestOptions } from '@contracts/mcp/mcpServerCore';
 import { getRegisteredMainWindow, getWindowByIdFromRegistry } from '@electron/window/registry';
 import { requestAgentCommand, requestAgentWorkspaceSnapshot } from '@electron/features/agent/workspaceBridge';
 import {
@@ -30,12 +26,12 @@ import {
 import { inspectAgentDocumentText, readAgentDocumentPages, searchAgentDocument } from '@electron/features/agent/documentText';
 import { createLogger } from '@electron/utils/createLogger';
 import { getErrorMessage } from '@electron/utils/error';
-import { createHttpHandler } from '@electron/features/agent/mcp/createHttpHandler';
+import { createHttpHandler } from '@electron/features/agent/createMcpHttpHandler';
 import { ASSISTANT_MCP_SERVER_NAME, ASSISTANT_MCP_TOKEN_ENV } from '@electron/features/agent/codexAssistantConfig';
 import { ensureSecurePersistentLocalMcpToken } from '@electron/features/agent/localMcpTokenStore';
 import { runtimeConfig } from '@electron/runtimeConfig';
 
-export { processMcpRequest } from '@electron/features/agent/mcp/mcpServerCore';
+export { processMcpRequest } from '@contracts/mcp/mcpServerCore';
 
 const logger = createLogger('agent-mcp');
 const DEFAULT_MCP_HOST = '127.0.0.1';
