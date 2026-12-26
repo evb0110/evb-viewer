@@ -2606,7 +2606,7 @@ fn a_djvu_is_selected_by_whole_words_across_lines() {
 
 #[test]
 fn words_of_a_djvu_are_searched_from_their_place_in_its_search_text() {
-    // Search reads "example\nrow": the joined word moves the ones after it.
+    // Search reads "exam\u{ad}ple\nrow": the joined word keeps BROKEN_LINE and moves the ones after it.
     let mut text = djvu_layer(djvu_page(
         [612, 792],
         "exam-\nple\nrow",
@@ -2618,7 +2618,7 @@ fn words_of_a_djvu_are_searched_from_their_place_in_its_search_text() {
     ));
     text.begin(pointer(75., 162.), 2);
     let phrase = text.selected_phrase().unwrap();
-    assert_eq!((phrase.text.as_str(), phrase.at), ("row", 8));
+    assert_eq!((phrase.text.as_str(), phrase.at), ("row", 9));
 }
 
 #[test]

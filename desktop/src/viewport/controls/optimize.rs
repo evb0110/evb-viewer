@@ -86,6 +86,8 @@ enum PreviewContent {
     Ready {
         before: Arc<RenderImage>,
         after: Arc<RenderImage>,
+        before_partial: bool,
+        after_partial: bool,
         width: u32,
         height: u32,
     },
@@ -1588,8 +1590,8 @@ impl Viewer {
             move |viewer, _, rendered, _| {
                 let event = match &rendered {
                     Ok((before, after)) => json!({"event": "optimize-preview", "page": page,
-                        "width": before.width(), "height": before.height(),
-                        "difference": optimize::difference(before, after)}),
+                        "width": before.image.width(), "height": before.image.height(),
+                        "difference": optimize::difference(&before.image, &after.image)}),
                     Err(error) => {
                         json!({"event": "optimize-preview", "page": page, "error": error.code})
                     }
@@ -1597,10 +1599,12 @@ impl Viewer {
                 viewer.record(event);
                 match rendered {
                     Ok((before, after)) => PreviewContent::Ready {
-                        width: before.width(),
-                        height: before.height(),
-                        before: image_of(before),
-                        after: image_of(after),
+                        width: before.image.width(),
+                        height: before.image.height(),
+                        before_partial: before.partial,
+                        after_partial: after.partial,
+                        before: image_of(before.image),
+                        after: image_of(after.image),
                     },
                     Err(_) => PreviewContent::Unavailable,
                 }
@@ -3304,6 +3308,8 @@ impl Viewer {
             .rounded(s(tokens::CONTROL_RADIUS))
             .bg(rgba(palette.bg_muted));
 
+        // Keep both pictures the same size even if only one needs a warning.
+        let mut damaged = None;
         for (pane_ix, pane) in panes.into_iter().enumerate() {
             let mut figure = div()
                 .flex()
@@ -3314,11 +3320,11 @@ impl Viewer {
                 .h_full()
                 .gap(s(tokens::SPACE_SM));
 
+            let caption_key = match pane {
+                PreviewSide::Before => "optimizePdf.preview.before",
+                PreviewSide::After => "optimizePdf.preview.after",
+            };
             if preview.layout == PreviewLayout::SideBySide {
-                let caption_key = match pane {
-                    PreviewSide::Before => "optimizePdf.preview.before",
-                    PreviewSide::After => "optimizePdf.preview.after",
-                };
                 figure = figure.child(
                     div()
                         .w_full()
@@ -3335,13 +3341,22 @@ impl Viewer {
                 Some(PreviewContent::Ready {
                     before,
                     after,
+                    before_partial,
+                    after_partial,
                     width,
                     height,
                 }) => {
-                    let image = match pane {
-                        PreviewSide::Before => before.clone(),
-                        PreviewSide::After => after.clone(),
+                    let (image, partial) = match pane {
+                        PreviewSide::Before => (before.clone(), *before_partial),
+                        PreviewSide::After => (after.clone(), *after_partial),
                     };
+                    if partial {
+                        damaged = Some(if damaged.is_some() {
+                            "optimizePdf.preview.beforeAfter"
+                        } else {
+                            caption_key
+                        });
+                    }
                     let sel = match pane {
                         PreviewSide::Before => "optimize-preview-image-before",
                         PreviewSide::After => "optimize-preview-image-after",
@@ -3466,6 +3481,23 @@ impl Viewer {
             .gap(s(tokens::SPACE_3XL))
             .pt(s(tokens::SPACE_3XL))
             .child(toolbar)
+            .when_some(damaged, |el, side| {
+                let side = strings.text(side);
+                let notice = strings.text("common.pageImageIncomplete");
+                let message = format!("{side}: {notice}");
+                el.child(
+                    div()
+                        .id("optimize-preview-damage")
+                        .debug_selector(|| "optimize-preview-damage".into())
+                        .message(Voice::Alert, message.clone())
+                        .w_full()
+                        .flex_none()
+                        .text_size(s(tokens::TEXT_SIZE_BODY_SM))
+                        .text_color(theme.strong)
+                        .whitespace_normal()
+                        .child(message),
+                )
+            })
             .child(stage)
             .into_any_element()
     }
@@ -4986,6 +5018,8 @@ mod tests {
                     PreviewContent::Ready {
                         before: img.clone(),
                         after: img,
+                        before_partial: false,
+                        after_partial: true,
                         width: 4,
                         height: 4,
                     },
@@ -5012,6 +5046,26 @@ mod tests {
         });
         for selector in selectors {
             assert!(cx.debug_bounds(selector).is_some(), "{selector} went blank");
+        }
+        // The notice stays with the old image during the next render, and
+        // follows only the damaged side when the reader switches views.
+        let notice = "optimize-preview-damage";
+        assert!(cx.debug_bounds(notice).is_some());
+        for side in [PreviewSide::Before, PreviewSide::After] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let (_, dialog) = viewer.optimize_dialog().unwrap();
+                    let preview = dialog.preview.as_mut().unwrap();
+                    preview.layout = PreviewLayout::BeforeAfter;
+                    preview.side = side;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+            assert_eq!(
+                cx.debug_bounds(notice).is_some(),
+                side == PreviewSide::After
+            );
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -5054,6 +5108,8 @@ mod tests {
                     PreviewContent::Ready {
                         before: img.clone(),
                         after: img,
+                        before_partial: false,
+                        after_partial: false,
                         width: 4,
                         height: 4,
                     },

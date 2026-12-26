@@ -264,16 +264,20 @@ pub struct Window {
 }
 
 /// The engine's account of what an index could not take.
-#[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
+#[derive(Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Coverage {
     pub page_count: u32,
     pub pages_scanned: u32,
+    #[serde(default)]
+    pub pages_written: u32,
     /// The document's text passed the index's total size limit.
     pub truncated: bool,
     /// Some page's text could not be read.
     #[serde(default)]
     pub incomplete_text: bool,
+    #[serde(default)]
+    pub missing_text_page_sample: Vec<u32>,
     /// Every page was read, and none has any text. The worker knows it, not the engine.
     #[serde(skip)]
     pub wordless: bool,
@@ -373,6 +377,16 @@ impl Pool {
             && indexed == revision
         {
             return Ok(Search::attach(sender.clone()));
+        }
+        // Non-ignored tests have no engine unless they stand in with `observe_requests`;
+        // spawning an unmanaged `evb-search` thread lets a late `Event::Failed` wake a
+        // GPUI `TestScheduler` after `end_test()` and abort via `Checked::drop`.
+        #[cfg(test)]
+        if engine.file_name() == Some(std::ffi::OsStr::new(engine::NO_TEST_ENGINE)) {
+            return Err(Error::new(
+                "engine",
+                "search engine is unavailable in non-ignored tests",
+            ));
         }
         let (requests, inbox) = mpsc::channel();
         let index = Index {

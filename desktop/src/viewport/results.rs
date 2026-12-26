@@ -83,11 +83,11 @@ pub(super) fn preview(excerpt: &search::Excerpt) -> (String, Range<usize>) {
     if excerpt.prefix {
         text.push('…');
     }
-    text.push_str(&excerpt.before);
+    text.push_str(&search::text::joined(&excerpt.before));
     let start = text.len();
-    text.push_str(&excerpt.matched);
+    text.push_str(&search::text::joined(&excerpt.matched));
     let matched = start..text.len();
-    text.push_str(&excerpt.after);
+    text.push_str(&search::text::joined(&excerpt.after));
     if excerpt.suffix {
         text.push('…');
     }
@@ -169,7 +169,7 @@ fn preview_element(
 }
 
 /// Stable's warning about a search that could not see the whole document.
-fn incomplete_text(coverage: search::Coverage, strings: &Strings) -> Option<String> {
+fn incomplete_text(coverage: &search::Coverage, strings: &Strings) -> Option<String> {
     let fill = |key: &'static str| {
         strings
             .text(key)
@@ -416,10 +416,11 @@ impl Viewer {
         // Stable says this only once the search is over.
         let incomplete = found
             .coverage
+            .as_ref()
             .filter(|_| !found.searching)
             .and_then(|coverage| incomplete_text(coverage, &strings));
         if !found.searching && !found.cancelled && found.results.is_empty() {
-            let wordless = found.coverage.is_some_and(|coverage| {
+            let wordless = found.coverage.as_ref().is_some_and(|coverage| {
                 coverage.wordless && coverage.pages_scanned == coverage.page_count
             }) && incomplete.is_none()
                 && Action::Reader(Command::Ocr)
@@ -1161,26 +1162,28 @@ mod tests {
             pages_scanned: 1200,
             truncated: true,
             incomplete_text: true,
-            wordless: false,
+            ..Default::default()
         };
         let strings = cx.update(|_, cx| cx.global::<Settings>().active.strings.clone());
         assert_eq!(
-            incomplete_text(coverage, &strings).unwrap(),
+            incomplete_text(&coverage, &strings).unwrap(),
             "Only 1200 of 2000 pages were searched because the text index reached its size \
              limit. To continue, extract pages 1201\u{2013}2000 into a new PDF and search it. \
              Some text could not be read. Search results may be incomplete."
         );
-        let show = |cx: &mut VisualTestContext, coverage, searching: bool| {
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    let found = viewer.found_mut().unwrap();
-                    found.coverage = Some(coverage);
-                    found.searching = searching;
-                    cx.notify();
-                })
-            });
-            cx.run_until_parked();
-        };
+        let show =
+            |cx: &mut VisualTestContext, coverage: &crate::search::Coverage, searching: bool| {
+                let coverage = coverage.clone();
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, cx| {
+                        let found = viewer.found_mut().unwrap();
+                        found.coverage = Some(coverage);
+                        found.searching = searching;
+                        cx.notify();
+                    })
+                });
+                cx.run_until_parked();
+            };
         let status = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let nodes = cx.update(|window, _| crate::ui::a11y_nodes(window));
@@ -1194,10 +1197,10 @@ mod tests {
         };
         cx.simulate_accessibility_activation();
         // Not while the search still runs.
-        show(cx, coverage, true);
+        show(cx, &coverage, true);
         assert!(cx.debug_bounds("search-incomplete").is_none());
         assert!(status(cx).contains("search-status-running"));
-        show(cx, coverage, false);
+        show(cx, &coverage, false);
         // The final count is a new message, so Linux speaks it too.
         let settled = status(cx);
         assert!(settled.contains("search-status") && !settled.contains("running"));
@@ -1209,9 +1212,9 @@ mod tests {
             truncated: false,
             ..coverage
         };
-        show(cx, skipped, false);
+        show(cx, &skipped, false);
         assert_eq!(
-            incomplete_text(skipped, &strings).unwrap(),
+            incomplete_text(&skipped, &strings).unwrap(),
             "Some text could not be read. Search results may be incomplete."
         );
         assert!(cx.debug_bounds("search-incomplete").is_some());
@@ -1234,6 +1237,7 @@ mod tests {
                     truncated: false,
                     incomplete_text,
                     wordless,
+                    ..Default::default()
                 });
                 cx.notify();
             });
