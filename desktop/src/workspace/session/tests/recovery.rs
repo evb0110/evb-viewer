@@ -717,9 +717,8 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
         hung.recv_timeout(Duration::from_secs(60)).expect(case);
         let handle = cx.read(|cx| workspaces(cx)[0]);
         cx.update(|cx| {
-            let tab = handle.read(cx).unwrap().agent_tabs().1[0];
-            tab.3
-                .update(cx, |viewer, _| viewer.wait_for_save_for_test(closing));
+            let viewer = handle.read(cx).unwrap().agent_tabs().1[0].3.clone();
+            viewer.update(cx, |viewer, _| viewer.wait_for_save_for_test(closing));
         });
         // A Save that has only begun is waited for.
         cx.update(quit);
