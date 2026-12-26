@@ -548,6 +548,14 @@ impl Layer {
         );
     }
 
+    /// The read sent with `generation` was withdrawn before its answer. The page still waits, so
+    /// the next request asks again: a withdrawn read never says that a page has no text.
+    pub fn withdrawn(&mut self, generation: u64) {
+        if self.awaits(generation) {
+            self.pending = None;
+        }
+    }
+
     pub fn lost_in_flight(&mut self) {
         // The same page could break the stream again (e.g. an oversized
         // text header). Don't restart the view process in a loop.
@@ -598,10 +606,11 @@ impl Layer {
     /// answer, as asking again would hold back the tiles that scrolled in.
     /// Returns the page whose text arrived.
     pub fn receive(&mut self, generation: u64, data: Option<PageData>) -> Option<usize> {
-        let (sent, number, read) = self.pending.take()?;
-        if sent != generation {
+        // Another read's answer, as from a view process that ended, leaves this one owed.
+        if !self.awaits(generation) {
             return None;
         }
+        let (_, number, read) = self.pending.take()?;
         if matches!(read, Read::Text) && self.missing().any(|missing| missing == number) {
             match data {
                 Some(PageData::Text(text)) => {

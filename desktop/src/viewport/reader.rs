@@ -357,6 +357,7 @@ impl Reader {
                 sender: Arc::new(sender),
                 generation: 0,
                 wanted: true,
+                kind: Kind::Tile,
             },
         );
         let _ = self.wake.try_send(());
@@ -424,6 +425,21 @@ impl Reader {
 pub(super) struct Message {
     pub reply: Result<Reply, Error>,
     pub rejected: Option<String>,
+    /// What was asked. A view numbers its tiles and its text reads apart, so
+    /// only the kind tells whose answer a number is.
+    pub kind: Kind,
+}
+
+/// The kind of request an answer belongs to. The process and the engine's
+/// serial are checked before any answer leaves the worker: the session drops
+/// replies of an older process, and `reply_matches` those of another serial.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    /// A tile, an underlay, a thumbnail or a page read ahead.
+    Tile,
+    /// Text, structure, links or annotations of a page.
+    Text,
+    Release,
 }
 
 pub(super) struct Client {
@@ -435,6 +451,7 @@ struct Interest {
     sender: Arc<mpsc::Sender<Message>>,
     generation: u64,
     wanted: bool,
+    kind: Kind,
 }
 
 enum Work {
@@ -447,6 +464,16 @@ enum Work {
     /// A `djvu-read` task on the open DjVu document (M16 search zones).
     DjvuText(Value),
     Release,
+}
+
+impl Work {
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Pdf(..) | Self::Prepare(..) | Self::Djvu => Kind::Tile,
+            Self::Text(_) | Self::DjvuText(_) => Kind::Text,
+            Self::Release => Kind::Release,
+        }
+    }
 }
 
 struct Demand {
@@ -733,15 +760,16 @@ impl Client {
         if queue.closed {
             return Err(Error::new("ended", "The document reader stopped"));
         }
-        let demand = Demand {
-            key,
-            work,
-            optional_base,
-        };
         let view = Interest {
             sender: self.sender.clone(),
             generation,
             wanted: true,
+            kind: work.kind(),
+        };
+        let demand = Demand {
+            key,
+            work,
+            optional_base,
         };
         if optional_base {
             if !queue.try_submit_base(demand, view) {
@@ -817,6 +845,7 @@ impl Interest {
                 error: Error::new("cancelled", "The view moved away"),
             }),
             rejected: None,
+            kind: self.kind,
         });
     }
 }
@@ -850,6 +879,7 @@ fn deliver(views: Vec<Interest>, reply: Result<Reply, Error>, rejected: Option<S
         let _ = view.sender.send(Message {
             reply,
             rejected: rejected.clone(),
+            kind: view.kind,
         });
     }
 }
@@ -1410,6 +1440,7 @@ mod tests {
                 sender: Arc::new(sender),
                 generation,
                 wanted: true,
+                kind: Kind::Tile,
             },
             receiver,
         )

@@ -694,7 +694,7 @@ fn saved_notes_follow_visible_pages_and_reject_stale_or_repeated_cursors() {
     assert!(text.request(1, 1).is_none());
     text.read_notes = true;
     let first = json!({"kind":"annotations","pageNumber":1,"intent":"display","startIndex":0});
-    assert_eq!(text.request(1, 1), Some(first.clone()));
+    assert_eq!(text.request(1, 1), Some(first));
     assert!(text.request(1, 1).is_none());
     let batch = || {
         layer::PageData::decode(json!({
@@ -706,7 +706,7 @@ fn saved_notes_follow_visible_pages_and_reject_stale_or_repeated_cursors() {
     // An answer to another request is not this one's.
     text.receive(7, batch());
     assert_eq!(text.bytes(), text_bytes);
-    assert_eq!(text.request(1, 1), Some(first));
+    assert!(text.awaits(1), "and leaves this one owed");
     text.receive(1, batch());
     assert!(text.bytes() > text_bytes);
     assert_eq!(text.request(2, 1).unwrap()["startIndex"], 2);
