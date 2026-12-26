@@ -368,18 +368,25 @@ mod tests {
     #[gpui::test]
     fn exports_of_one_document_keep_distinct_alerts(cx: &mut gpui::TestAppContext) {
         let (dir, handle, doc, tab, _) = setup_workspace("export-alerts", cx);
+        handle.update(cx, |workspace, window, cx| {
+            workspace.activate_tab(&tab, window, cx);
+            workspace.choose_split_for_test(crate::workspace::layout::Direction::Right, window, cx);
+        }).unwrap();
+        cx.run_until_parked();
         gpui::VisualTestContext::from_window(handle.window(), cx).deactivate_window();
         cx.run_until_parked();
         cx.update(|cx| {
             let key = doc.read(cx).key;
-            let viewer = handle.read(cx).unwrap().agent_tabs().1.into_iter()
-                .find(|(id, ..)| **id == tab).unwrap().3.clone();
-            viewer.update(cx, |viewer, cx| {
-                for line in ["Images saved", "DOCX saved"] {
+            let views: Vec<_> = handle.read(cx).unwrap().agent_tabs().1.into_iter()
+                .filter(|(_, _, _, viewer)| viewer.read(cx).shared() == Some(&doc))
+                .map(|(_, _, _, viewer)| viewer.clone()).collect();
+            assert_eq!(views.len(), 2);
+            for (view, line) in views.into_iter().zip(["Images saved", "DOCX saved"]) {
+                view.update(cx, |viewer, cx| {
                     viewer.set_export_outcome_for_test(line, cx);
                     viewer.notify_export(key, String::new(), cx);
-                }
-            });
+                });
+            }
         });
         let shown = cx.shown_system_notifications();
         assert_eq!(shown.len(), 2);
