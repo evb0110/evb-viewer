@@ -1330,34 +1330,6 @@ impl Viewer {
         Some(item)
     }
 
-    /// Says that the document's own choices will not be there when it opens again.
-    pub(super) fn scan_choices_toast(&self, cx: &gpui::App) -> Option<crate::ui::ToastItem> {
-        use crate::{
-            scan::preferences::{DOCUMENT_MAX_PAGES, NotStored},
-            ui::{ToastItem, ToastLifetime, ToastTone},
-        };
-        let shared = self.shared()?;
-        let reason = shared.read(cx).scan.not_stored?;
-        let strings = &cx.global::<Settings>().active.strings;
-        let key = match reason {
-            NotStored::FileChanged => "scanCleanup.choicesNotStored.fileChanged",
-            NotStored::TooManyPages => "scanCleanup.choicesNotStored.tooManyPages",
-            NotStored::Failed => "scanCleanup.choicesNotStored.failed",
-        };
-        let max = DOCUMENT_MAX_PAGES.to_string();
-        Some(
-            ToastItem::new(
-                format!("scan-choices-{}", shared.entity_id()),
-                ToastTone::Warning,
-                strings
-                    .text("scanCleanup.choicesNotStored.title")
-                    .to_owned(),
-            )
-            .description(fill(strings.text(key), &[("max", max)]))
-            .lifetime(ToastLifetime::Persistent),
-        )
-    }
-
     /// The view has read text on each of these pages, numbered from one.
     pub(crate) fn shows_text_on(&self, pages: &[u32]) -> bool {
         self.document.as_ref().is_some_and(|document| {
@@ -2180,33 +2152,6 @@ mod tests {
                 assert!(viewer.scan_scope(cx).pages > 0);
             });
         });
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn choices_that_are_not_stored_are_named_until_a_write_stores_them(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::scan::preferences::NotStored;
-        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-not-stored", cx);
-        for (reason, says) in [
-            (NotStored::FileChanged, "changed after it was opened"),
-            (NotStored::TooManyPages, "more than 20000 pages"),
-            (NotStored::Failed, "could not be saved"),
-        ] {
-            cx.update(|_, cx| {
-                let shared = view.read(cx).shared().cloned().unwrap();
-                shared.update(cx, |document, _| document.scan.not_stored = Some(reason));
-                let toasts = view.read(cx).collect_toasts("tab-1", &view, cx);
-                let toast = toasts
-                    .iter()
-                    .find(|toast| toast.id.starts_with("scan-choices-"))
-                    .expect("a notice");
-                assert!(toast.description.as_ref().unwrap().contains(says));
-                shared.update(cx, |document, _| document.scan.not_stored = None);
-                assert!(view.read(cx).scan_choices_toast(cx).is_none());
-            });
-        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -598,3 +598,35 @@ fn the_size_lines_stay_in_place_while_a_crop_is_measured(cx: &mut TestAppContext
     assert_eq!(cx.debug_bounds("scan-size-summary"), Some(before));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[gpui::test]
+fn a_failed_write_is_reported_in_the_foot_until_a_write_succeeds(cx: &mut TestAppContext) {
+    use crate::scan::preferences::NotStored;
+    let (dir, view, cx) = open("scan-not-stored", PAGES, cx);
+    for reason in [
+        NotStored::FileChanged,
+        NotStored::TooManyPages,
+        NotStored::Failed,
+    ] {
+        scan(&view, cx, |review, _| review.not_stored = Some(reason));
+        let foot = cx.debug_bounds("scan-foot").unwrap();
+        let message = cx.debug_bounds("scan-choices-not-saved").unwrap();
+        assert!(foot.contains(&message.center()));
+        assert!(message.top() >= cx.debug_bounds("scan-cleanup").unwrap().bottom());
+        click(cx, "scan-back");
+        assert!(!shown(cx, "scan-choices-not-saved"));
+        cx.read(|cx| {
+            assert!(
+                !view
+                    .read(cx)
+                    .collect_toasts("tab-1", &view, cx)
+                    .iter()
+                    .any(|toast| toast.id.starts_with("scan-choices-"))
+            );
+        });
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        scan(&view, cx, |review, _| review.not_stored = None);
+        assert!(!shown(cx, "scan-choices-not-saved"));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

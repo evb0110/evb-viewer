@@ -6,14 +6,17 @@ use super::{super::Viewer, text};
 use crate::{
     jobs::eta,
     ocr::session::fill,
-    scan::review::{Ended, RunEnd},
+    scan::{
+        preferences::{DOCUMENT_MAX_PAGES, NotStored},
+        review::{Ended, RunEnd},
+    },
     shell::{
         catalog::Strings,
         settings::Settings,
         status::{Message as _, Voice},
         theme::{KeyboardControl as _, Theme},
     },
-    ui::{self, tokens},
+    ui::{self, TooltipExt as _, tokens},
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, Hsla, Modifiers, MouseButton, Role,
@@ -513,6 +516,33 @@ impl Viewer {
                 )
             }
         };
+
+        let lines = lines.when_some(
+            self.shared()
+                .and_then(|shared| shared.read(cx).scan.not_stored),
+            |lines, reason| {
+                let key = match reason {
+                    NotStored::FileChanged => "scanCleanup.choicesNotStored.fileChanged",
+                    NotStored::TooManyPages => "scanCleanup.choicesNotStored.tooManyPages",
+                    NotStored::Failed => "scanCleanup.choicesNotStored.failed",
+                };
+                let detail = fill(
+                    strings.text(key),
+                    &[("max", DOCUMENT_MAX_PAGES.to_string())],
+                );
+                lines.child(
+                    quiet(
+                        "scan-choices-not-saved",
+                        Voice::Status,
+                        theme.muted,
+                        strings
+                            .text("scanCleanup.choicesNotStored.title")
+                            .to_owned(),
+                    )
+                    .app_tooltip(detail, ""),
+                )
+            },
+        );
 
         let lines = div()
             .grid()
