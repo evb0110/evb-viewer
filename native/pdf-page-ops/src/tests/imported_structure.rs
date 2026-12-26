@@ -678,3 +678,92 @@ fn fields_without_widgets_keep_their_own_values_and_reset_targets() {
         }
     }
 }
+
+#[test]
+fn missing_form_fonts_do_not_bind_to_another_inputs_font() {
+    let input = |font: bool, local: bool| {
+        let mut doc = plain_invoice("", SUM);
+        let page = doc.get_pages()[&1];
+        let id = doc
+            .get_dictionary(page)
+            .unwrap()
+            .get(b"Annots")
+            .unwrap()
+            .as_array()
+            .unwrap()[0]
+            .as_reference()
+            .unwrap();
+        let da = Object::string_literal("/Absent 12 Tf 0 g");
+        if local {
+            doc.get_dictionary_mut(id).unwrap().set("DA", da.clone());
+        }
+        let courier = doc.add_object(
+            dictionary! {"Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Courier"},
+        );
+        let form = doc
+            .catalog_mut()
+            .unwrap()
+            .get_mut(b"AcroForm")
+            .unwrap()
+            .as_dict_mut()
+            .unwrap();
+        if !local {
+            form.set("DA", da);
+        }
+        if font {
+            form.get_mut(b"DR")
+                .unwrap()
+                .as_dict_mut()
+                .unwrap()
+                .get_mut(b"Font")
+                .unwrap()
+                .as_dict_mut()
+                .unwrap()
+                .set("Absent", courier);
+        }
+        saved(doc)
+    };
+    for local in [false, true] {
+        for primary in [false, true] {
+            let first = input(primary, local);
+            let second = input(!primary, local);
+            let (_, _, merged) = merged_with_damage(&[&first, &second]);
+            let inserted = insert_browser_pdf_pages(&first, &second, 0).unwrap().data;
+            for bytes in [merged, inserted] {
+                let out = Document::load_mem(&bytes).unwrap();
+                let form = out
+                    .catalog()
+                    .unwrap()
+                    .get_deref(b"AcroForm", &out)
+                    .unwrap()
+                    .as_dict()
+                    .unwrap();
+                let fonts = form
+                    .get_deref(b"DR", &out)
+                    .unwrap()
+                    .as_dict()
+                    .unwrap()
+                    .get_deref(b"Font", &out)
+                    .unwrap()
+                    .as_dict()
+                    .unwrap();
+                for (name, _, da) in form_fields(&out) {
+                    if name != "A" && name != "A+1" {
+                        continue;
+                    }
+                    let key = da
+                        .split_whitespace()
+                        .next()
+                        .unwrap()
+                        .trim_start_matches('/');
+                    let courier = fonts
+                        .get_deref(key.as_bytes(), &out)
+                        .ok()
+                        .and_then(|f| f.as_dict().ok()?.get(b"BaseFont").ok()?.as_name().ok())
+                        == Some(b"Courier");
+                    assert_eq!(courier, (name == "A") == primary, "{name} {da}");
+                }
+            }
+        }
+    }
+}

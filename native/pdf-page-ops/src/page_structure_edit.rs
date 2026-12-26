@@ -1124,7 +1124,6 @@ fn add_imported_fields(
 ) -> Result<Vec<DisabledAction>> {
     let mut roots: Vec<(usize, ObjectId)> = Vec::new();
     let mut seen_roots: HashSet<ObjectId> = HashSet::new();
-    let mut root_nodes: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
     let mut seen_root_nodes: HashSet<(ObjectId, ObjectId)> = HashSet::new();
     let mut retained_widgets: HashSet<ObjectId> = HashSet::new();
     let mut imported_fields: BTreeMap<usize, Vec<(ObjectId, ObjectId)>> = BTreeMap::new();
@@ -1161,13 +1160,11 @@ fn add_imported_fields(
             if widget {
                 retained_widgets.extend(clone_context.object_map.get(&(source_index, id)).copied());
             }
-            let nodes = root_nodes.entry(cloned_root_id).or_default();
             for src_node_id in chain {
                 if let Some(&cloned_node_id) =
                     clone_context.object_map.get(&(source_index, src_node_id))
                 {
                     if seen_root_nodes.insert((cloned_root_id, cloned_node_id)) {
-                        nodes.push(cloned_node_id);
                         fields.push((src_node_id, cloned_node_id));
                     }
                 }
@@ -1225,7 +1222,6 @@ fn add_imported_fields(
     let mut resource_names: HashMap<Vec<u8>, ResourceNames> = HashMap::new();
     let mut font_renames_by_source: HashMap<usize, HashMap<Vec<u8>, Vec<u8>>> = HashMap::new();
     let mut imported_doc_da_by_source: HashMap<usize, Object> = HashMap::new();
-    let mut first_imported_doc_da: Option<Object> = None;
 
     for &source_index in imported_fields.keys() {
         let src_form = {
@@ -1317,58 +1313,90 @@ fn add_imported_fields(
             }
         }
 
-        if let Some(src_da_obj) = {
-            let source = clone_context.source(source_index)?;
-            src_form
-                .get(b"DA")
-                .ok()
-                .and_then(|da| resolve_and_rewrite_da(source, da, &font_renames))
-        } {
-            if first_imported_doc_da.is_none() {
-                first_imported_doc_da = Some(src_da_obj.clone());
-            }
-            imported_doc_da_by_source.insert(source_index, src_da_obj);
-        }
-
         font_renames_by_source.insert(source_index, font_renames);
     }
 
+    // A missing font should still use the reader's fallback. Wait for the final
+    // resource names, since a later input can also capture a primary field's /DA.
+    let fonts: HashSet<_> = action_dictionary(&clone_context.target, &merged_dr, b"Font")
+        .into_iter()
+        .flat_map(|fonts| fonts.iter().map(|(key, _)| key.clone()))
+        .collect();
+    let fallback = (0..)
+        .map(|n| format!("MissingFont_{n}").into_bytes())
+        .find(|key| !fonts.contains(key))
+        .unwrap();
+    for input in std::iter::once(0).chain(imported_fields.keys().copied()) {
+        let source = clone_context.sources[input];
+        let Some(original) = action_dictionary(source, source.catalog()?, b"AcroForm") else {
+            continue;
+        };
+        let original_fonts = action_dictionary(source, original, b"DR")
+            .and_then(|dr| action_dictionary(source, dr, b"Font"));
+        let renames = font_renames_by_source.get(&input);
+        let rename = |name: &[u8]| {
+            if let Some(key) = renames.and_then(|map| map.get(name)) {
+                return Some(key.as_slice());
+            }
+            (fonts.contains(name) && !original_fonts.is_some_and(|dict| dict.has(name)))
+                .then_some(fallback.as_slice())
+        };
+        if let Some(da @ Object::String(..)) = original
+            .get(b"DA")
+            .ok()
+            .and_then(|da| deref_local(source, da))
+        {
+            let rewritten = rewrite_da_if_changed(da, rename);
+            if input == 0 {
+                if let Some(da) = rewritten {
+                    form.set("DA", da);
+                }
+            } else {
+                let da = rewritten.unwrap_or_else(|| da.clone());
+                if !matches!(
+                    form.get(b"DA")
+                        .ok()
+                        .and_then(|da| deref_local(&clone_context.target, da)),
+                    Some(Object::String(..))
+                ) {
+                    form.set("DA", da.clone());
+                }
+                imported_doc_da_by_source.insert(input, da);
+            }
+        }
+        if fonts.len() == original_fonts.map_or(0, Dictionary::len)
+            && renames.is_none_or(HashMap::is_empty)
+        {
+            continue;
+        }
+        let primary;
+        let nodes = if let Some(fields) = imported_fields.get(&input) {
+            fields
+        } else {
+            primary = form_nodes(source, |field, _| field.has(b"DA"))
+                .into_iter()
+                .filter_map(|id| Some((id, *clone_context.object_map.get(&(input, id))?)))
+                .collect();
+            &primary
+        };
+        for &(id, copy) in nodes {
+            let da = source
+                .get_dictionary(id)
+                .ok()
+                .and_then(|field| deref_local(source, field.get(b"DA").ok()?));
+            if let Some(da) = da.and_then(|da| rewrite_da_if_changed(da, rename)) {
+                clone_context.target.get_dictionary_mut(copy)?.set("DA", da);
+            }
+        }
+    }
     if !merged_dr.is_empty() {
         form.set("DR", Object::Dictionary(merged_dr));
-    }
-
-    let primary_has_da = resolved(&clone_context.target, form.get(b"DA").ok())
-        .is_some_and(|obj| matches!(obj, Object::String(_, _)));
-    if !primary_has_da {
-        if let Some(doc_da) = first_imported_doc_da {
-            form.set("DA", doc_da);
-        }
     }
 
     // Names are only added, so every suffix below this one stays taken.
     let mut next_suffix: HashMap<String, u64> = HashMap::new();
 
     for (source_index, copy) in roots {
-        let font_renames = font_renames_by_source.get(&source_index);
-        if let Some(renames) = font_renames.filter(|map| !map.is_empty()) {
-            if let Some(nodes) = root_nodes.get(&copy) {
-                for &node_id in nodes {
-                    let rewritten = clone_context
-                        .target
-                        .get_dictionary(node_id)
-                        .ok()
-                        .and_then(|dict| dict.get(b"DA").ok())
-                        .and_then(|da| rewrite_da_if_changed(&clone_context.target, da, renames));
-                    if let Some(new_da) = rewritten {
-                        clone_context
-                            .target
-                            .get_dictionary_mut(node_id)?
-                            .set("DA", new_da);
-                    }
-                }
-            }
-        }
-
         let name = field_name(&clone_context.target, copy);
         let root_has_da = clone_context
             .target
@@ -1623,49 +1651,19 @@ fn widget_has_stored_appearance(document: &Document, widget_id: ObjectId) -> boo
     }
 }
 
-fn resolve_and_rewrite_da(
-    document: &Document,
+fn rewrite_da_if_changed<'a>(
     object: &Object,
-    font_renames: &HashMap<Vec<u8>, Vec<u8>>,
+    rename: impl Fn(&[u8]) -> Option<&'a [u8]>,
 ) -> Option<Object> {
-    let Object::String(bytes, fmt) = deref_local(document, object)? else {
-        return None;
-    };
-    if font_renames.is_empty() {
-        return Some(Object::String(bytes.clone(), *fmt));
-    }
-    if bytes.starts_with(&[0xFE, 0xFF]) {
-        let decoded = lopdf::decode_text_string(&Object::String(bytes.clone(), *fmt)).ok()?;
-        return Some(
-            match rewrite_da_font_names(decoded.as_bytes(), font_renames) {
-                Some(rewritten) => Object::String(rewritten, StringFormat::Literal),
-                None => Object::String(bytes.clone(), *fmt),
-            },
-        );
-    }
-    Some(match rewrite_da_font_names(bytes, font_renames) {
-        Some(rewritten) => Object::String(rewritten, *fmt),
-        None => Object::String(bytes.clone(), *fmt),
-    })
-}
-
-fn rewrite_da_if_changed(
-    document: &Document,
-    object: &Object,
-    font_renames: &HashMap<Vec<u8>, Vec<u8>>,
-) -> Option<Object> {
-    if font_renames.is_empty() {
-        return None;
-    }
-    let Object::String(bytes, fmt) = deref_local(document, object)? else {
+    let Object::String(bytes, fmt) = object else {
         return None;
     };
     if bytes.starts_with(&[0xFE, 0xFF]) {
-        let decoded = lopdf::decode_text_string(&Object::String(bytes.clone(), *fmt)).ok()?;
-        let rewritten = rewrite_da_font_names(decoded.as_bytes(), font_renames)?;
+        let decoded = lopdf::decode_text_string(object).ok()?;
+        let rewritten = rewrite_da_font_names(decoded.as_bytes(), rename)?;
         return Some(Object::String(rewritten, StringFormat::Literal));
     }
-    let rewritten = rewrite_da_font_names(bytes, font_renames)?;
+    let rewritten = rewrite_da_font_names(bytes, rename)?;
     Some(Object::String(rewritten, *fmt))
 }
 
@@ -1791,16 +1789,13 @@ fn skip_da_compound(bytes: &[u8], mut pos: usize, open: u8) -> usize {
 }
 
 /// Parses default-appearance (`/DA`) PDF content-stream syntax and rewrites
-/// only the font name operand of `Tf` operators whose decoded name appears in
-/// `font_renames`. Escaped `#XX` PDF names are decoded before lookup; all other
-/// operands, string contents, comments, and whitespace are preserved verbatim.
-pub(crate) fn rewrite_da_font_names(
+/// only the font name operand of `Tf` operators. Escaped `#XX` PDF names are
+/// decoded before lookup. All other operands, string contents, comments and
+/// whitespace are preserved verbatim.
+pub(crate) fn rewrite_da_font_names<'a>(
     bytes: &[u8],
-    font_renames: &HashMap<Vec<u8>, Vec<u8>>,
+    rename: impl Fn(&[u8]) -> Option<&'a [u8]>,
 ) -> Option<Vec<u8>> {
-    if font_renames.is_empty() {
-        return None;
-    }
     let mut operands: Vec<DaToken> = Vec::new();
     let mut replacements: Vec<(usize, usize, Vec<u8>)> = Vec::new();
     let mut pos = 0usize;
@@ -1892,7 +1887,7 @@ pub(crate) fn rewrite_da_font_names(
                     Some(DaToken::Number),
                 ) = (operands.get(operands.len() - 2), operands.last())
                 {
-                    if let Some(new_name) = font_renames.get(decoded) {
+                    if let Some(new_name) = rename(decoded) {
                         replacements.push((
                             *name_start,
                             *name_end,

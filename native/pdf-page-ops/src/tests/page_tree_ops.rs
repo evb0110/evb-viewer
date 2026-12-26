@@ -3791,7 +3791,9 @@ fn ws09c_l69_merges_dr_renames_colliding_fonts_rewrites_da_and_sets_need_appeara
         (b"My Font".to_vec(), b"My Font_1".to_vec()),
     ]);
     let da = b"% /Custom 12 Tf\n(/Custom 12 Tf) Tj /My#20Font 10.5 Tf 0 0 1 rg /Custom 12 Tf";
-    let rewritten = crate::page_structure_edit::rewrite_da_font_names(da, &renames).unwrap();
+    let rewritten = crate::page_structure_edit::rewrite_da_font_names(da, |name| {
+        renames.get(name).map(Vec::as_slice)
+    }).unwrap();
     assert_eq!(
         String::from_utf8(rewritten).unwrap(),
         "% /Custom 12 Tf\n(/Custom 12 Tf) Tj /My#20Font_1 10.5 Tf 0 0 1 rg /Custom_1 12 Tf"
