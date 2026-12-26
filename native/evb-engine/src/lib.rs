@@ -55,6 +55,7 @@ struct Context<'a> {
     notify: &'a dyn Fn(Event),
     workers: usize,
     memory_mb: Option<usize>,
+    available_memory_mb: fn() -> Option<usize>,
 }
 
 impl Context<'_> {
@@ -143,10 +144,15 @@ impl Host for Context<'_> {
     }
 
     fn workers(&self) -> usize {
-        match self.control.limit.load(Ordering::Relaxed) {
+        let ceiling = match self.control.limit.load(Ordering::Relaxed) {
             0 => self.workers,
             limit => self.workers.min(limit),
-        }
+        };
+        evb_native_support::batch::live_worker_count(ceiling, (self.available_memory_mb)())
+    }
+
+    fn max_workers(&self) -> usize {
+        self.workers
     }
 
     fn memory_mb(&self) -> Option<usize> {
@@ -207,6 +213,7 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Resu
         notify,
         workers: worker_count(request),
         memory_mb: request.memory_mb,
+        available_memory_mb: evb_native_support::batch::host_available_memory_mb,
     };
     // A range read has no resumable outputs. Hashing the entire document
     // here would turn a one-page query into a full scan.
@@ -426,4 +433,39 @@ fn non_resumable_jobs_skip_input_hash_and_use_result_scratch() {
         Some("result/output"),
         "images-to-pdf must not hash inputs into a content-addressed scratch dir"
     );
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn context_workers_throttles_during_memory_dip_and_recovers_to_max_workers() {
+    static SIMULATED_AVAIL_MB: AtomicUsize = AtomicUsize::new(512);
+    fn simulated_available() -> Option<usize> {
+        Some(SIMULATED_AVAIL_MB.load(Ordering::SeqCst))
+    }
+
+    let control = Control::default();
+    let notify = |_: Event| {};
+    let scratch = std::env::temp_dir().join(format!("evb-ctx-mem-{}", std::process::id()));
+    let host = Context {
+        files: Files::new(&[], scratch.to_str().unwrap()),
+        control: &control,
+        notify: &notify,
+        workers: 4,
+        memory_mb: Some(4096),
+        available_memory_mb: simulated_available,
+    };
+
+    // During a short dip at start of job, live workers drop to 1 while
+    // max_workers retains the job's sustained ceiling so pools can grow back.
+    SIMULATED_AVAIL_MB.store(512, Ordering::SeqCst);
+    assert_eq!(host.max_workers(), 4);
+    assert_eq!(host.workers(), 1);
+
+    // Once the dip ends, subsequent page admissions recover automatically.
+    SIMULATED_AVAIL_MB.store(4096, Ordering::SeqCst);
+    assert_eq!(host.workers(), 4);
+
+    // Explicit control concurrency cap still wins over available memory.
+    control.set_concurrency(2);
+    assert_eq!(host.workers(), 2);
 }

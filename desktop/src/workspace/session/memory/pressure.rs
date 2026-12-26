@@ -160,11 +160,20 @@ mod platform {
     };
 
     const LOW_MEMORY_RESOURCE_NOTIFICATION: u32 = 0;
-    const SIGNAL_REARM_PAUSE_MS: u32 = 5_000;
+    const INITIAL_RECOVERY_WAIT_MS: u32 = 5_000;
+    const MAX_RECOVERY_WAIT_MS: u32 = 120_000;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn CreateMemoryResourceNotification(notification_type: u32) -> HANDLE;
+        fn QueryMemoryResourceNotification(
+            resource_notification_handle: HANDLE,
+            resource_state: *mut i32,
+        ) -> i32;
+    }
+
+    pub(super) fn next_recovery_wait_ms(current_ms: u32) -> u32 {
+        current_ms.saturating_mul(3).min(MAX_RECOVERY_WAIT_MS)
     }
 
     #[derive(Clone, Copy)]
@@ -212,7 +221,7 @@ mod platform {
         let stop = SendHandle(stop_event);
         let spawned = crate::worker::builder("evb-memory-pressure").spawn(move || {
             let handles = [stop.0, mem.0];
-            loop {
+            'outer: loop {
                 // SAFETY: both handles stay valid until after this thread joins.
                 let result = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
                 if result == WAIT_OBJECT_0 {
@@ -222,13 +231,23 @@ mod platform {
                     if matches!(tx.try_send(()), Err(ref err) if err.is_disconnected()) {
                         break;
                     }
-                    // The Windows notification handle stays signaled for as long as the system
-                    // remains in low-memory state; wait on `stop` to avoid hot-spinning.
-                    // SAFETY: `stop` stays valid until this thread exits.
-                    if unsafe { WaitForSingleObject(stop.0, SIGNAL_REARM_PAUSE_MS) }
-                        == WAIT_OBJECT_0
-                    {
-                        break;
+                    // Windows `LowMemoryResourceNotification` is level-triggered:
+                    // it stays signaled for the entire duration of low memory.
+                    // Wait for memory to leave the low state before re-arming so
+                    // lasting pressure never causes a 5-second release/reload loop.
+                    let mut wait_ms = INITIAL_RECOVERY_WAIT_MS;
+                    loop {
+                        // SAFETY: `stop` stays valid until this thread exits.
+                        if unsafe { WaitForSingleObject(stop.0, wait_ms) } == WAIT_OBJECT_0 {
+                            break 'outer;
+                        }
+                        let mut low: i32 = 0;
+                        // SAFETY: `mem.0` is a valid memory resource notification handle.
+                        let ok = unsafe { QueryMemoryResourceNotification(mem.0, &mut low) };
+                        if ok == 0 || low == 0 {
+                            break;
+                        }
+                        wait_ms = next_recovery_wait_ms(wait_ms);
                     }
                     continue;
                 }
@@ -251,6 +270,22 @@ mod platform {
                 }
                 None
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn windows_recovery_wait_backs_off_to_cap() {
+            assert_eq!(next_recovery_wait_ms(INITIAL_RECOVERY_WAIT_MS), 15_000);
+            assert_eq!(next_recovery_wait_ms(15_000), 45_000);
+            assert_eq!(next_recovery_wait_ms(45_000), MAX_RECOVERY_WAIT_MS);
+            assert_eq!(
+                next_recovery_wait_ms(MAX_RECOVERY_WAIT_MS),
+                MAX_RECOVERY_WAIT_MS
+            );
         }
     }
 }

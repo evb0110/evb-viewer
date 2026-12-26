@@ -23,7 +23,8 @@ use windows_sys::Win32::System::JobObjects::{
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
     JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_JOB_MEMORY,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PRIORITY_CLASS,
+    JOB_OBJECT_LIMIT_PROCESS_MEMORY,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateProcessW, GetExitCodeProcess, GetProcessId, GetProcessTimes, OpenProcess,
@@ -255,6 +256,10 @@ fn run_job(
     let job = Arc::new(handle(unsafe { CreateJobObjectW(null(), null()) })?);
     let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if below_normal_priority {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PRIORITY_CLASS;
+        limits.BasicLimitInformation.PriorityClass = BELOW_NORMAL_PRIORITY_CLASS;
+    }
     if let Some(limit_bytes) = memory_limit_bytes {
         let limit = usize::try_from(limit_bytes).unwrap_or(usize::MAX);
         limits.BasicLimitInformation.LimitFlags |=
@@ -809,16 +814,32 @@ mod tests {
     fn job_supervisor_fixture() {
         let pipe = env::var_os("EVB_LAUNCHER_TEST_PIPE").unwrap();
         let target = env::var("EVB_LAUNCHER_TEST_TARGET").unwrap();
-        let (arguments, limit) = match target.as_str() {
-            "0" | "42" => (fixture_arguments("job_exit_fixture").to_vec(), None),
-            "tree" | "eof" => (fixture_arguments("job_tree_fixture").to_vec(), None),
+        let (arguments, limit, below_normal) = match target.as_str() {
+            "0" | "42" => (fixture_arguments("job_exit_fixture").to_vec(), None, false),
+            "tree" | "eof" => (fixture_arguments("job_tree_fixture").to_vec(), None, false),
+            "priority-tree" => (
+                fixture_arguments("job_priority_tree_fixture").to_vec(),
+                None,
+                true,
+            ),
+            "normal-tree" => (
+                fixture_arguments("job_priority_tree_fixture").to_vec(),
+                None,
+                false,
+            ),
             "memory" => (
                 fixture_arguments("job_memory_fixture").to_vec(),
                 Some(MEMORY_LIMIT),
+                false,
+            ),
+            "memory-tree" => (
+                fixture_arguments("job_memory_tree_fixture").to_vec(),
+                Some(MEMORY_LIMIT),
+                false,
             ),
             _ => panic!("unknown fixture target: {target}"),
         };
-        let result = run_job_mode(&pipe, true, limit, false, &arguments);
+        let result = run_job_mode(&pipe, true, limit, below_normal, &arguments);
         if target == "eof" {
             let error = result.unwrap_err();
             assert!(
@@ -862,6 +883,40 @@ mod tests {
     #[ignore = "subprocess fixture"]
     fn job_leaf_fixture() {
         thread::sleep(TIMEOUT);
+        process::exit(77);
+    }
+
+    #[test]
+    #[ignore = "subprocess fixture"]
+    fn job_priority_tree_fixture() {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::NORMAL_PRIORITY_CLASS;
+
+        // Explicitly request NORMAL_PRIORITY_CLASS when spawning the grandchild
+        // to prove the Win32 Job Object's JOB_OBJECT_LIMIT_PRIORITY_CLASS clamps
+        // descendants even if a child tries to raise their priority.
+        let mut descendant = Fixture(
+            fixture_command("job_leaf_fixture")
+                .creation_flags(NORMAL_PRIORITY_CLASS)
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        writeln!(io::stdout().lock(), "descendant={}", descendant.0.id()).unwrap();
+        descendant.exit_code(Instant::now() + TIMEOUT);
+        process::exit(77);
+    }
+
+    #[test]
+    #[ignore = "subprocess fixture"]
+    fn job_memory_tree_fixture() {
+        let mut descendant = Fixture(
+            fixture_command("job_memory_fixture")
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        descendant.exit_code(Instant::now() + TIMEOUT);
         process::exit(77);
     }
 
@@ -1126,5 +1181,91 @@ mod tests {
             unsafe { WaitForSingleObject(process_handle, remaining_ms(deadline)) },
             WAIT_OBJECT_0
         );
+    }
+
+    #[test]
+    fn below_normal_priority_enforces_priority_class_on_root_and_grandchild() {
+        use windows_sys::Win32::System::Threading::{GetPriorityClass, NORMAL_PRIORITY_CLASS};
+
+        let (mut supervisor, mut pipe, deadline) = launch_job_fixture("priority-tree");
+        let root_pid = control_pid(&mut pipe, deadline);
+        let stdout = supervisor.0.stdout.take().unwrap();
+        let (send, receive) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let pid = BufReader::new(stdout).lines().find_map(|line| {
+                line.unwrap()
+                    .split_once("descendant=")
+                    .map(|(_, pid)| pid.parse::<u32>().unwrap())
+            });
+            let _ = send.send(pid);
+        });
+        let grandchild_pid = receive
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap()
+            .unwrap();
+        reader.join().unwrap();
+
+        let root = open_process_query(root_pid, PROCESS_QUERY_LIMITED_INFORMATION).unwrap();
+        let grandchild =
+            open_process_query(grandchild_pid, PROCESS_QUERY_LIMITED_INFORMATION).unwrap();
+        assert_eq!(
+            unsafe { GetPriorityClass(root.as_raw_handle()) },
+            BELOW_NORMAL_PRIORITY_CLASS,
+            "root child must run at BELOW_NORMAL_PRIORITY_CLASS"
+        );
+        assert_eq!(
+            unsafe { GetPriorityClass(grandchild.as_raw_handle()) },
+            BELOW_NORMAL_PRIORITY_CLASS,
+            "grandchild must be clamped to BELOW_NORMAL_PRIORITY_CLASS by the job object even when spawned with NORMAL_PRIORITY_CLASS"
+        );
+        pipe.write_all(b"q").unwrap();
+        assert_eq!(control_message(&mut pipe, deadline), "empty\n");
+        assert_eq!(supervisor.exit_code(deadline), 1);
+
+        // Verify the default launcher contract (without --below-normal-priority)
+        // keeps NORMAL_PRIORITY_CLASS on root and grandchild.
+        let (mut supervisor, mut pipe, deadline) = launch_job_fixture("normal-tree");
+        let root_pid = control_pid(&mut pipe, deadline);
+        let stdout = supervisor.0.stdout.take().unwrap();
+        let (send, receive) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let pid = BufReader::new(stdout).lines().find_map(|line| {
+                line.unwrap()
+                    .split_once("descendant=")
+                    .map(|(_, pid)| pid.parse::<u32>().unwrap())
+            });
+            let _ = send.send(pid);
+        });
+        let grandchild_pid = receive
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap()
+            .unwrap();
+        reader.join().unwrap();
+
+        let root = open_process_query(root_pid, PROCESS_QUERY_LIMITED_INFORMATION).unwrap();
+        let grandchild =
+            open_process_query(grandchild_pid, PROCESS_QUERY_LIMITED_INFORMATION).unwrap();
+        assert_eq!(
+            unsafe { GetPriorityClass(root.as_raw_handle()) },
+            NORMAL_PRIORITY_CLASS
+        );
+        assert_eq!(
+            unsafe { GetPriorityClass(grandchild.as_raw_handle()) },
+            NORMAL_PRIORITY_CLASS
+        );
+        pipe.write_all(b"q").unwrap();
+        assert_eq!(control_message(&mut pipe, deadline), "empty\n");
+        assert_eq!(supervisor.exit_code(deadline), 1);
+    }
+
+    #[test]
+    fn job_memory_limit_enforces_limit_on_grandchild_and_terminates_tree() {
+        let (mut supervisor, mut pipe, deadline) = launch_job_fixture("memory-tree");
+        control_pid(&mut pipe, deadline);
+        let message = control_message(&mut pipe, deadline);
+        let reported: u64 = message_value(&message, "memory_limit=").parse().unwrap();
+        assert!(reported >= MEMORY_LIMIT, "reported peak: {reported}");
+        assert_eq!(control_message(&mut pipe, deadline), "empty\n");
+        assert_eq!(supervisor.exit_code(deadline), 1);
     }
 }

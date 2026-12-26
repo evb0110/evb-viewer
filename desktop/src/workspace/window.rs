@@ -1102,10 +1102,12 @@ impl WorkspaceWindow {
             .iter()
             .map(|(id, viewer)| (viewer.clone(), visible.contains(id.as_str())))
             .collect();
+        let window_visible = self.window_visible;
         for (viewer, shown) in visibility_updates {
             viewer.update(cx, |v, cx| {
                 v.reconcile_search_visibility(shown, cx);
                 v.set_pane_visible(shown);
+                v.set_window_visible(window_visible, cx);
                 v.sync_rest_watch(cx);
                 v.commit_open_if_ready(cx);
             });

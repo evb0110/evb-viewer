@@ -47,25 +47,6 @@ impl Resources {
         }
     }
 
-    /// Effective scheduling memory bounded by what is currently free on the host,
-    /// while respecting `PerformanceMode::Low` and explicit `EVB_MEMORY_MIB` overrides.
-    pub(crate) fn live_scheduling_memory(self, available: Option<u64>) -> Option<u64> {
-        if memory_override().is_some() {
-            return self.scheduling_memory();
-        }
-        let base = self.scheduling_memory();
-        match (base, available) {
-            (Some(b), Some(a)) => Some(b.min(a)),
-            (Some(b), None) => Some(b),
-            (None, Some(a)) => Some(if self.mode == PerformanceMode::Low {
-                a.min(2 * GIB)
-            } else {
-                a
-            }),
-            (None, None) => None,
-        }
-    }
-
     pub(crate) fn worker(self, available: Option<u64>) -> (usize, Option<u64>) {
         if self.mode == PerformanceMode::Low {
             (1, Some(available.map_or(GIB, |free| free.min(GIB))))
@@ -93,27 +74,5 @@ mod tests {
         assert_eq!(low.worker(Some(12 * GIB)), (1, Some(GIB)));
         assert_eq!(low.scheduling_memory(), Some(2 * GIB));
         assert_eq!(low.worker(Some(GIB / 2)), (1, Some(GIB / 2)));
-    }
-
-    #[test]
-    fn live_scheduling_memory_follows_available_ram() {
-        let host = Resources {
-            cpus: 8,
-            total: Some(16 * GIB),
-            mode: PerformanceMode::Auto,
-        };
-        assert_eq!(
-            host.live_scheduling_memory(Some(1536 << 20)),
-            Some(1536 << 20)
-        );
-        assert_eq!(host.live_scheduling_memory(Some(12 * GIB)), Some(12 * GIB));
-        assert_eq!(host.live_scheduling_memory(None), Some(16 * GIB));
-
-        let low = Resources {
-            mode: PerformanceMode::Low,
-            ..host
-        };
-        assert_eq!(low.live_scheduling_memory(Some(12 * GIB)), Some(2 * GIB));
-        assert_eq!(low.live_scheduling_memory(Some(GIB)), Some(GIB));
     }
 }

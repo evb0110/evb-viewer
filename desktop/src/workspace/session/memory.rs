@@ -28,10 +28,21 @@ pub(crate) const HIDDEN_WINDOW_RELEASE_DELAY: Duration = Duration::from_secs(3);
 /// Minimum interval between consecutive automatic low-memory releases.
 pub(crate) const LOW_MEMORY_COOLDOWN: Duration = Duration::from_secs(5);
 
+/// Upper bound for exponential backoff under lasting OS memory pressure.
+pub(crate) const LOW_MEMORY_MAX_COOLDOWN: Duration = Duration::from_secs(120);
+
+/// Quiet interval after which consecutive-pressure backoff resets.
+pub(crate) const LOW_MEMORY_RECOVERY_RESET: Duration = Duration::from_secs(180);
+
+/// Hysteresis margin above the low-memory threshold before resetting backoff.
+const LOW_MEMORY_RECOVERY_HYSTERESIS: u64 = 128 * MIB;
+
 #[derive(Default)]
 pub(crate) struct MemoryReleaser {
     pending_hidden: HashMap<WindowId, gpui::Task<()>>,
     last_low_memory: Option<Instant>,
+    consecutive_low_memory: u32,
+    quit_registered: bool,
     _pressure: Option<(pressure::Watcher, gpui::Task<()>)>,
 }
 
@@ -41,6 +52,7 @@ pub(crate) fn window_became_hidden(window: WindowId, cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
     }
+    set_window_viewers_visible(window, false, cx);
     let task = cx.spawn(async move |cx| {
         cx.background_executor()
             .timer(HIDDEN_WINDOW_RELEASE_DELAY)
@@ -70,6 +82,10 @@ pub(crate) fn window_became_visible(window: WindowId, cx: &mut App) {
             .pending_hidden
             .remove(&window);
     }
+    set_window_viewers_visible(window, true, cx);
+}
+
+fn set_window_viewers_visible(window: WindowId, visible: bool, cx: &mut App) {
     let Some(handle) = workspaces(cx)
         .into_iter()
         .find(|ws| ws.window_id() == window)
@@ -86,7 +102,7 @@ pub(crate) fn window_became_visible(window: WindowId, cx: &mut App) {
         .map(|(_, _, _, viewer)| viewer.clone())
         .collect();
     for viewer in viewers {
-        viewer.update(cx, |v, _| v.set_window_visible(true));
+        viewer.update(cx, |v, cx| v.set_window_visible(visible, cx));
     }
 }
 
@@ -108,10 +124,22 @@ pub(crate) fn notify_low_memory(cx: &mut App) -> u64 {
         return 0;
     }
     let now = cx.background_executor().now();
-    if !should_trigger_low_memory(cx.global::<Session>().memory.last_low_memory, now) {
+    let (last, consecutive) = {
+        let mem = &cx.global::<Session>().memory;
+        (mem.last_low_memory, mem.consecutive_low_memory)
+    };
+    if !should_trigger_low_memory_with_backoff(last, consecutive, now) {
         return 0;
     }
-    cx.global_mut::<Session>().memory.last_low_memory = Some(now);
+    {
+        let mem = &mut cx.global_mut::<Session>().memory;
+        if last.is_some_and(|prev| now.saturating_duration_since(prev) >= LOW_MEMORY_RECOVERY_RESET)
+        {
+            mem.consecutive_low_memory = 0;
+        }
+        mem.last_low_memory = Some(now);
+        mem.consecutive_low_memory = mem.consecutive_low_memory.saturating_add(1);
+    }
     release_all_windows(cx)
 }
 
@@ -164,14 +192,26 @@ pub(crate) fn maybe_release_on_low_available(cx: &mut App) -> u64 {
     if is_memory_low(available, total) {
         notify_low_memory(cx)
     } else {
+        if has_memory_recovered(available, total) {
+            cx.global_mut::<Session>().memory.consecutive_low_memory = 0;
+        }
         0
     }
 }
 
-/// Starts the platform's event-driven OS low-memory pressure watcher.
+/// Starts the platform's event-driven OS low-memory pressure watcher and
+/// registers clean shutdown on app quit.
 pub(crate) fn start_memory_pressure_watcher(cx: &mut App) {
     if !cx.has_global::<Session>() || cx.global::<Session>().memory._pressure.is_some() {
         return;
+    }
+    if !cx.global::<Session>().memory.quit_registered {
+        cx.global_mut::<Session>().memory.quit_registered = true;
+        cx.on_app_quit(|cx| {
+            stop_memory_pressure_watcher(cx);
+            async {}
+        })
+        .detach();
     }
     let (tx, mut rx) = mpsc::channel::<()>(1);
     let Some(watcher) = pressure::Watcher::start(tx) else {
@@ -187,19 +227,67 @@ pub(crate) fn start_memory_pressure_watcher(cx: &mut App) {
     cx.global_mut::<Session>().memory._pressure = Some((watcher, task));
 }
 
+/// Stops the OS low-memory pressure watcher and cancels any pending
+/// hidden-window release timers cleanly on quit.
+pub(crate) fn stop_memory_pressure_watcher(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    let mem = &mut cx.global_mut::<Session>().memory;
+    mem.pending_hidden.clear();
+    mem._pressure = None;
+}
+
+fn low_memory_threshold(total: Option<u64>) -> u64 {
+    total.map_or(256 * MIB, |total| (total / 10).clamp(256 * MIB, 512 * MIB))
+}
+
 /// Whether live `available` host RAM is low enough to trigger immediate cache
 /// shedding (`<= clamp(total / 10, 256 MiB, 512 MiB)`).
 pub(crate) fn is_memory_low(available: Option<u64>, total: Option<u64>) -> bool {
     let Some(avail) = available else {
         return false;
     };
-    let threshold = total.map_or(256 * MIB, |total| (total / 10).clamp(256 * MIB, 512 * MIB));
-    avail <= threshold
+    avail <= low_memory_threshold(total)
+}
+
+fn has_memory_recovered(available: Option<u64>, total: Option<u64>) -> bool {
+    let Some(avail) = available else {
+        return false;
+    };
+    avail >= low_memory_threshold(total).saturating_add(LOW_MEMORY_RECOVERY_HYSTERESIS)
+}
+
+/// Exponential cooldown for consecutive pressure signals under lasting low memory
+/// (`5 s -> 15 s -> 45 s -> 120 s` cap).
+pub(crate) fn low_memory_cooldown(consecutive: u32) -> Duration {
+    match consecutive {
+        0 => Duration::ZERO,
+        1 => LOW_MEMORY_COOLDOWN,
+        2 => Duration::from_secs(15),
+        3 => Duration::from_secs(45),
+        _ => LOW_MEMORY_MAX_COOLDOWN,
+    }
 }
 
 /// Throttles repeated low-memory releases so pressure bursts cannot thrash.
 pub(crate) fn should_trigger_low_memory(last: Option<Instant>, now: Instant) -> bool {
-    last.is_none_or(|previous| now.saturating_duration_since(previous) >= LOW_MEMORY_COOLDOWN)
+    should_trigger_low_memory_with_backoff(last, 1, now)
+}
+
+pub(crate) fn should_trigger_low_memory_with_backoff(
+    last: Option<Instant>,
+    consecutive: u32,
+    now: Instant,
+) -> bool {
+    let Some(previous) = last else {
+        return true;
+    };
+    let elapsed = now.saturating_duration_since(previous);
+    if elapsed >= LOW_MEMORY_RECOVERY_RESET {
+        return true;
+    }
+    elapsed >= low_memory_cooldown(consecutive)
 }
 
 fn release_hidden_window(window_id: WindowId, cx: &mut App) -> u64 {
@@ -235,6 +323,7 @@ fn release_hidden_window(window_id: WindowId, cx: &mut App) -> u64 {
     }
 
     let mut freed = 0u64;
+    let mut released_any_reader = false;
     let mut released_readers = HashSet::new();
     let _ = target.update(cx, |ws, window, cx| {
         if ws.window_is_visible() {
@@ -257,14 +346,17 @@ fn release_hidden_window(window_id: WindowId, cx: &mut App) -> u64 {
                 if let Some(key) = v.reader_key()
                     && !visible_readers.contains(&key)
                     && released_readers.insert(key)
+                    && v.request_engine_release_if_needed()
                 {
-                    v.request_engine_release();
+                    released_any_reader = true;
                 }
                 bytes
             }));
         }
     });
-    tiles::trim_allocator();
+    if freed > 0 || released_any_reader {
+        tiles::trim_allocator();
+    }
     freed
 }
 
@@ -272,6 +364,7 @@ fn release_all_windows(cx: &mut App) -> u64 {
     crate::application::ahead::clear(cx);
     let _ = viewport::refresh_memory_budget(cx);
     let mut freed = 0u64;
+    let mut released_any_reader = false;
     let mut released_readers = HashSet::new();
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |ws, window, cx| {
@@ -292,15 +385,18 @@ fn release_all_windows(cx: &mut App) -> u64 {
                     let bytes = v.release_for_memory(scope, hidden_window, Some(window));
                     if let Some(key) = v.reader_key()
                         && released_readers.insert(key)
+                        && v.request_engine_release_if_needed()
                     {
-                        v.request_engine_release();
+                        released_any_reader = true;
                     }
                     bytes
                 }));
             }
         });
     }
-    tiles::trim_allocator();
+    if freed > 0 || released_any_reader {
+        tiles::trim_allocator();
+    }
     freed
 }
 
@@ -694,5 +790,255 @@ mod tests {
             Some(now - LOW_MEMORY_COOLDOWN - Duration::from_millis(1)),
             now
         ));
+
+        // Exponential backoff under lasting pressure prevents 5-second thrashing.
+        assert_eq!(low_memory_cooldown(0), Duration::ZERO);
+        assert_eq!(low_memory_cooldown(1), LOW_MEMORY_COOLDOWN);
+        assert_eq!(low_memory_cooldown(2), Duration::from_secs(15));
+        assert_eq!(low_memory_cooldown(3), Duration::from_secs(45));
+        assert_eq!(low_memory_cooldown(4), LOW_MEMORY_MAX_COOLDOWN);
+        assert_eq!(low_memory_cooldown(10), LOW_MEMORY_MAX_COOLDOWN);
+        assert!(!should_trigger_low_memory_with_backoff(
+            Some(now - Duration::from_secs(10)),
+            2,
+            now
+        ));
+        assert!(should_trigger_low_memory_with_backoff(
+            Some(now - Duration::from_secs(16)),
+            2,
+            now
+        ));
+        assert!(should_trigger_low_memory_with_backoff(
+            Some(now - LOW_MEMORY_RECOVERY_RESET),
+            10,
+            now
+        ));
+    }
+
+    #[gpui::test]
+    fn hidden_window_incurs_zero_wakes_on_release_reply_and_blocks_preview_warming(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let page = letter_page();
+        let path = dir.path().join("quiet-hidden.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n%quiet\n").unwrap();
+
+        cx.update(|cx| {
+            let options = test_session(cx);
+            let opened = cx
+                .global::<Session>()
+                .readers
+                .inert_pdf_pages(path.clone(), vec![page; 5]);
+            window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+        });
+        cx.run_until_parked();
+        let handle = cx.read(|cx| workspaces(cx)[0]);
+        draw_window(handle.window(), cx);
+        cx.run_until_parked();
+
+        let viewer = cx.read(|cx| handle.read(cx).unwrap().active_viewer().cloned().unwrap());
+        cx.update(|cx| {
+            viewer.update(cx, |v, cx| {
+                v.seed_memory_test_tiles_for_test(&[3, 4], 64 * 1024, cx);
+            });
+        });
+
+        // Hide the window: viewer immediately marks itself hidden, cancels timers,
+        // and blocks preview warming.
+        cx.simulate_window_visibility_change(handle.window(), WindowVisibility::Hidden);
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| viewer.read(cx).window_visible_for_test()));
+        assert!(!cx.read(|cx| viewer.read(cx).has_rest_watch_for_test()));
+        assert!(!cx.read(|cx| viewer.read(cx).has_preview_warm_task_for_test()));
+        assert!(!cx.read(|cx| viewer.read(cx).can_schedule_preview_warm_for_test(cx)));
+
+        // Advance past release delay and deliver Reply::Released while hidden.
+        cx.executor()
+            .advance_clock(HIDDEN_WINDOW_RELEASE_DELAY + Duration::from_millis(500));
+        cx.run_until_parked();
+        let notifies = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let notifies_ref = notifies.clone();
+        let _sub = cx.update(|cx| {
+            cx.observe(&viewer, move |_, _| {
+                notifies_ref.set(notifies_ref.get() + 1);
+            })
+        });
+        let renders_before = cx.read(|cx| viewer.read(cx).render_count_for_test());
+        cx.update(|cx| {
+            viewer.update(cx, |v, cx| v.deliver_release_reply_for_test(cx));
+        });
+        cx.run_until_parked();
+        let renders_after = cx.read(|cx| viewer.read(cx).render_count_for_test());
+        assert_eq!(
+            notifies.get(),
+            0,
+            "Reply::Released must not call cx.notify() on a hidden window"
+        );
+        assert_eq!(
+            renders_after, renders_before,
+            "Reply::Released must not repaint or wake a hidden window"
+        );
+        assert!(!cx.read(|cx| viewer.read(cx).has_rest_watch_for_test()));
+    }
+
+    #[gpui::test]
+    fn hidden_window_mid_transition_preserves_held_frame_and_scroll_state(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let page = letter_page();
+        let path = dir.path().join("transition.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n%transition\n").unwrap();
+
+        cx.update(|cx| {
+            let options = test_session(cx);
+            let opened = cx
+                .global::<Session>()
+                .readers
+                .inert_pdf_pages(path.clone(), vec![page; 5]);
+            window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+        });
+        cx.run_until_parked();
+        let handle = cx.read(|cx| workspaces(cx)[0]);
+        draw_window(handle.window(), cx);
+        cx.run_until_parked();
+
+        let viewer = cx.read(|cx| handle.read(cx).unwrap().active_viewer().cloned().unwrap());
+        cx.update(|cx| {
+            viewer.update(cx, |v, cx| {
+                v.seed_memory_test_tiles_for_test(&[3, 4], 64 * 1024, cx);
+                v.set_scroll_for_test(2, 12.5, 420.0);
+                v.seed_incomplete_transition_for_test();
+            });
+        });
+        assert!(cx.read(|cx| viewer.read(cx).has_last_complete_frame_for_test()));
+
+        cx.simulate_window_visibility_change(handle.window(), WindowVisibility::Hidden);
+        cx.executor()
+            .advance_clock(HIDDEN_WINDOW_RELEASE_DELAY + Duration::from_millis(500));
+        cx.run_until_parked();
+
+        // Transition stand-in must remain intact while the new tiles are incomplete,
+        // and scroll/page place must be untouched across hide + low memory + restore.
+        assert!(
+            cx.read(|cx| viewer.read(cx).has_last_complete_frame_for_test()),
+            "mid-transition hidden release must keep last_complete_frame until sharp tiles land"
+        );
+        let _ = cx.update(notify_low_memory);
+        assert!(cx.read(|cx| viewer.read(cx).has_last_complete_frame_for_test()));
+        assert_eq!(
+            cx.read(|cx| viewer.read(cx).view_state_for_test()),
+            (2, 12.5, 420.0)
+        );
+    }
+
+    #[gpui::test]
+    fn lasting_low_memory_pressure_backs_off_and_skips_redundant_engine_releases(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let page = letter_page();
+        let path1 = dir.path().join("lasting-1.pdf");
+        let path2 = dir.path().join("lasting-2.pdf");
+        std::fs::write(&path1, b"%PDF-1.4\n%l1\n").unwrap();
+        std::fs::write(&path2, b"%PDF-1.4\n%l2\n").unwrap();
+
+        cx.update(|cx| {
+            let options = test_session(cx);
+            let readers = cx.global::<Session>().readers.clone();
+            let opened1 = readers.inert_pdf_pages(path1.clone(), vec![page; 4]);
+            let opened2 = readers.inert_pdf_pages(path2.clone(), vec![page; 4]);
+            window::open(options.clone(), vec![Seed::opened(Ok(opened1))], None, cx);
+            window::open(options, vec![Seed::opened(Ok(opened2))], None, cx);
+        });
+        cx.run_until_parked();
+        let handles = cx.read(workspaces);
+        assert_eq!(handles.len(), 2);
+        for handle in &handles {
+            draw_window(handle.window(), cx);
+        }
+        cx.run_until_parked();
+
+        let viewers: Vec<_> = handles
+            .iter()
+            .map(|h| cx.read(|cx| h.read(cx).unwrap().active_viewer().cloned().unwrap()))
+            .collect();
+        for viewer in &viewers {
+            cx.update(|cx| {
+                viewer.update(cx, |v, cx| {
+                    v.seed_memory_test_tiles_for_test(&[3, 4], 64 * 1024, cx);
+                });
+            });
+        }
+
+        // First pressure signal releases both windows once.
+        let freed1 = cx.update(notify_low_memory);
+        assert!(freed1 > 0);
+        for viewer in &viewers {
+            assert_eq!(
+                cx.read(|cx| viewer.read(cx).reader_release_count_for_test()),
+                1
+            );
+            assert!(cx.read(|cx| viewer.read(cx).current_page_reveal_complete_for_test()));
+        }
+
+        // Repeated pressure signals under lasting low memory must NOT trigger
+        // redundant engine releases while idle (no release/reload loop).
+        for step in [6, 16, 50, 130] {
+            cx.executor().advance_clock(Duration::from_secs(step));
+            let freed_again = cx.update(notify_low_memory);
+            assert_eq!(freed_again, 0);
+            for viewer in &viewers {
+                assert_eq!(
+                    cx.read(|cx| viewer.read(cx).reader_release_count_for_test()),
+                    1,
+                    "idle already-released reader must not receive redundant Work::Release after {step}s"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn pressure_watcher_stops_cleanly_on_quit_and_cancels_pending_hidden_releases(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let page = letter_page();
+        let path = dir.path().join("quit.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n%quit\n").unwrap();
+
+        cx.update(|cx| {
+            let options = test_session(cx);
+            let opened = cx
+                .global::<Session>()
+                .readers
+                .inert_pdf_pages(path.clone(), vec![page; 3]);
+            window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+            start_memory_pressure_watcher(cx);
+        });
+        cx.run_until_parked();
+        let handle = cx.read(|cx| workspaces(cx)[0]);
+        let viewer = cx.read(|cx| handle.read(cx).unwrap().active_viewer().cloned().unwrap());
+
+        assert!(cx.read(|cx| cx.global::<Session>().memory.quit_registered));
+
+        // Hide window (arms pending_hidden timer), then run quit cleanup before delay elapses.
+        cx.simulate_window_visibility_change(handle.window(), WindowVisibility::Hidden);
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| cx.global::<Session>().memory.pending_hidden.is_empty()));
+
+        cx.update(stop_memory_pressure_watcher);
+        assert!(cx.read(|cx| cx.global::<Session>().memory.pending_hidden.is_empty()));
+        assert!(cx.read(|cx| cx.global::<Session>().memory._pressure.is_none()));
+
+        cx.executor()
+            .advance_clock(HIDDEN_WINDOW_RELEASE_DELAY + Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| viewer.read(cx).reader_release_count_for_test()),
+            0,
+            "quit cleanup must cancel pending hidden-window release timers"
+        );
     }
 }

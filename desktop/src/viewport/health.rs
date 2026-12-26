@@ -224,6 +224,14 @@ impl Health {
         self.unrested_since = None;
     }
 
+    pub(super) fn cancel_window_hidden_timers(&mut self) {
+        self.clear_rest_watch();
+        self.starved_since = None;
+        self.probe_task = None;
+        self.release_task = None;
+        self.retry = None;
+    }
+
     pub(super) fn reset_unrested_since(&mut self, now: Instant) {
         self.unrested_since = Some(now);
     }
@@ -389,7 +397,7 @@ impl Viewer {
     /// only while a visible view has an unrested document; drops the timer at rest
     /// or when hidden so idle tabs incur zero wakeups.
     pub(crate) fn sync_rest_watch(&mut self, cx: &mut Context<Self>) {
-        if self.rested || self.document.is_none() || !self.pane_visible {
+        if self.rested || self.document.is_none() || !self.pane_visible || !self.window_visible {
             self.health.clear_rest_watch();
             return;
         }
@@ -480,7 +488,7 @@ impl Viewer {
     /// Schedules a one-shot probe when a multi-window view is blocked on tiles
     /// refused by the shared memory budget, avoiding any idle polling.
     fn note_starvation(&mut self, cx: &mut Context<Self>) {
-        if !self.is_starved() {
+        if !self.window_visible || !self.is_starved() {
             self.health.starved_since = None;
             self.health.probe_task = None;
             return;
@@ -507,7 +515,7 @@ impl Viewer {
     }
 
     fn schedule_hidden_release(&mut self, cx: &mut Context<Self>) {
-        if self.document.is_none() {
+        if self.document.is_none() || !self.window_visible {
             self.health.release_task = None;
             return;
         }
@@ -555,6 +563,11 @@ impl Viewer {
     /// A view that did not render after the last probe is not on screen:
     /// its tiles go back to the pool.
     fn release_if_hidden(&mut self, cx: &mut Context<Self>) {
+        // Hidden windows are owned by `workspace::session::memory` (which keeps
+        // the visible page intact so restoring never flashes blank).
+        if !self.window_visible {
+            return;
+        }
         let Some(wait) = hidden_release_delay(probe(cx), self.health.last_render, Instant::now())
         else {
             return;

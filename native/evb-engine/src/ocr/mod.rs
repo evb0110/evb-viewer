@@ -513,7 +513,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
 
         // Group pages stably by engine recipe key so warm recognizers stay hot.
         let ordered = order_pages_by_recipe(pages_to_recognize);
-        let workers = host.workers().max(1);
+        let max_workers = host.max_workers().max(1);
 
         // Per-page deterministic diagnostics/errors collected by page order so
         // streaming completion order never affects report ordering.
@@ -620,13 +620,13 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         };
 
         #[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
-        let use_streaming_pool = workers > 1 && ordered.len() > 1;
+        let use_streaming_pool = max_workers > 1 && ordered.len() > 1;
         #[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
         let use_streaming_pool = false;
 
         #[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
         if use_streaming_pool {
-            let lane_count = workers.min(ordered.len());
+            let lane_count = max_workers.min(ordered.len());
             // Driver continuations and pages admitted under a one-worker allowance
             // share this budget. Such a page is admitted only when nothing else runs.
             let one_thread = PageThreads::new(1)?;
@@ -843,7 +843,11 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         }
 
         if !use_streaming_pool {
-            let page_threads = PageThreads::new(if ordered.len() == 1 { workers } else { 1 })?;
+            let page_threads = PageThreads::new(if ordered.len() == 1 {
+                host.workers().max(1)
+            } else {
+                1
+            })?;
             for (ord_idx, page) in ordered.iter().enumerate() {
                 host.progress(completed, requested_pages)?;
                 let (page_dpi, init_diags, prepared) = prepare_page(&mut pdf, page);

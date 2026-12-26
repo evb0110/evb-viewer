@@ -49,6 +49,12 @@ pub trait Host {
     }
     fn workers(&self) -> usize;
 
+    /// Sustained maximum worker threads this job may grow back to once a
+    /// transient free-memory dip or thermal throttle passes.
+    fn max_workers(&self) -> usize {
+        self.workers()
+    }
+
     /// The flag that is set when the job is cancelled, for work that runs away
     /// from the thread of the host.
     fn cancel_flag(&self) -> Option<Arc<AtomicBool>> {

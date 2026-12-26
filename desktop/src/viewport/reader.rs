@@ -78,6 +78,8 @@ pub(super) struct Reader {
     restart_requested: Arc<AtomicBool>,
     /// A page was asked for, so none is prepared ahead any more.
     asked: AtomicBool,
+    /// Whether the backing engine may hold decoded/prepared state since the last `Release`.
+    dirty_since_release: AtomicBool,
     #[cfg(test)]
     release_count: AtomicUsize,
 }
@@ -251,6 +253,7 @@ impl Readers {
             pid: pid.clone(),
             restart_requested: restart_requested.clone(),
             asked: AtomicBool::new(false),
+            dirty_since_release: AtomicBool::new(true),
             #[cfg(test)]
             release_count: AtomicUsize::new(0),
         });
@@ -407,6 +410,7 @@ impl Reader {
             pid: Arc::new(AtomicU32::new(0)),
             restart_requested: Arc::new(AtomicBool::new(false)),
             asked: AtomicBool::new(false),
+            dirty_since_release: AtomicBool::new(true),
             release_count: AtomicUsize::new(0),
         })
     }
@@ -740,6 +744,11 @@ impl Client {
         if let Some(key) = &mut key {
             key.document = 0;
         }
+        if !matches!(work, Work::Release) {
+            self.reader
+                .dirty_since_release
+                .store(true, Ordering::Release);
+        }
         self.reader.asked.store(true, Ordering::Release);
         let mut queue = self.reader.queue.lock().unwrap();
         if queue.closed {
@@ -807,9 +816,26 @@ impl Client {
     }
 
     pub fn release(&self) -> Result<(), Error> {
+        self.reader
+            .dirty_since_release
+            .store(false, Ordering::Release);
         #[cfg(test)]
         self.reader.release_count.fetch_add(1, Ordering::Relaxed);
         self.submit(Work::Release, None, 0)
+    }
+
+    pub fn release_if_needed(&self) -> Result<bool, Error> {
+        if !self
+            .reader
+            .dirty_since_release
+            .swap(false, Ordering::AcqRel)
+        {
+            return Ok(false);
+        }
+        #[cfg(test)]
+        self.reader.release_count.fetch_add(1, Ordering::Relaxed);
+        self.submit(Work::Release, None, 0)?;
+        Ok(true)
     }
 }
 

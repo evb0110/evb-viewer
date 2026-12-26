@@ -34,12 +34,6 @@ const TIME: Duration = Duration::from_secs(20);
 #[cfg(not(test))]
 const PATIENCE: Duration = Duration::from_secs(23);
 const MEMORY: u64 = 1 << 30;
-
-/// Memory limit for one `--draw-svg` helper scaled to live available RAM.
-pub(crate) fn memory_limit_for(available: Option<u64>) -> u64 {
-    const MIN_MEMORY: u64 = 128 << 20;
-    available.map_or(MEMORY, |avail| (avail / 2).clamp(MIN_MEMORY, MEMORY))
-}
 /// The child's exit codes for a picture beyond the limits and for one with HTML. Every other failure
 /// is an unreadable one.
 const TOO_LARGE: i32 = 3;
@@ -133,12 +127,11 @@ pub fn drawn(bytes: &[u8]) -> io::Result<Result<Drawn, Refused>> {
 
 /// `--draw-svg`: the child process.
 pub fn main() -> i32 {
-    let limit = memory_limit_for(crate::ledger::host_available_memory());
-    std::thread::spawn(move || {
+    std::thread::spawn(|| {
         let started = Instant::now();
         let own = std::process::id();
         while started.elapsed() < TIME
-            && crate::task_manager::sys::memory(own).is_none_or(|bytes| bytes < limit)
+            && crate::task_manager::sys::memory(own).is_none_or(|bytes| bytes < MEMORY)
         {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -505,13 +498,5 @@ mod tests {
             assert!(!is_svg(bytes));
         }
         assert_eq!(draw(b"<svg").err(), Some(Refused::Unreadable));
-    }
-
-    #[test]
-    fn memory_limit_scales_with_available_memory() {
-        assert_eq!(memory_limit_for(Some(4 << 30)), MEMORY);
-        assert_eq!(memory_limit_for(Some(512 << 20)), 256 << 20);
-        assert_eq!(memory_limit_for(Some(128 << 20)), 128 << 20);
-        assert_eq!(memory_limit_for(None), MEMORY);
     }
 }

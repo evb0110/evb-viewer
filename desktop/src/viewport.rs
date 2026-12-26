@@ -886,6 +886,10 @@ pub struct Viewer {
     /// Standalone views stay `true`; `WorkspaceWindow::reconcile_tab_lifecycle`
     /// keeps workspace tabs in sync so hidden tabs never emit false render stalls.
     pane_visible: bool,
+    /// Whether the host window is currently visible on screen. Hidden windows
+    /// cancel background timers, stop preview warming, and skip `send_requests`
+    /// so they incur zero wakes while hidden.
+    window_visible: bool,
     /// G08: whether the pages on screen came to rest, and why not.
     health: health::Health,
     /// The pane this view fills, set by its host before each render.
@@ -1060,6 +1064,7 @@ impl Viewer {
             released: false,
             tab: tab::Tab::default(),
             pane_visible: true,
+            window_visible: true,
             ahead: Vec::new(),
             near_ahead: 0,
             rail_overscan: Vec::new(),
@@ -1234,10 +1239,37 @@ impl Viewer {
         }
     }
 
-    /// Updates ledger participation when the host window becomes visible again.
-    pub(crate) fn set_window_visible(&mut self, visible: bool) {
-        if visible && self.pane_visible {
+    /// Like [`Self::request_engine_release`], skipping IPC when the backing
+    /// reader has done no engine work since its last release (prevents release
+    /// storms under lasting OS memory pressure).
+    pub(crate) fn request_engine_release_if_needed(&self) -> bool {
+        self.document
+            .as_ref()
+            .is_some_and(|document| document.session.release_if_needed().unwrap_or(false))
+    }
+
+    /// Updates visibility state, background timers, and ledger participation
+    /// when the host window hides or becomes visible again.
+    pub(crate) fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        let changed = self.window_visible != visible;
+        self.window_visible = visible;
+        if !visible {
+            self.health.cancel_window_hidden_timers();
+            self.pause_task_manager_sampling();
+            if let Some(doc) = self.document.as_mut() {
+                doc._preview_warm_task = None;
+                doc.base_retry_task = None;
+            }
+            return;
+        }
+        if self.pane_visible {
             self.ledger.set_hidden(false);
+            if changed && !self.rested {
+                self.last_input = Instant::now();
+                self.health.reset_unrested_since(self.last_input);
+                self.send_requests(cx);
+                self.sync_rest_watch(cx);
+            }
         }
     }
 
@@ -1252,13 +1284,23 @@ impl Viewer {
     ) -> u64 {
         let mut freed = 0u64;
         let mut retired = Vec::new();
-        if let Some(frame) = self.last_complete_frame.take() {
-            retired.extend(frame.images.into_iter().map(|(_, image)| image));
+        // When keeping the visible page while a zoom, rotation, or page turn
+        // has not finished its sharp tiles yet, keep the transition stand-ins
+        // so returning to the window never flashes blank or blurred.
+        let keep_transition_stand_ins = matches!(scope, ReleaseScope::KeepVisiblePage)
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|doc| !doc.tiles.viewport_ready());
+        if !keep_transition_stand_ins {
+            if let Some(frame) = self.last_complete_frame.take() {
+                retired.extend(frame.images.into_iter().map(|(_, image)| image));
+            }
+            if let Some(hold) = self.page_turn_hold.take() {
+                retired.extend(hold.frame.images.into_iter().map(|(_, image)| image));
+            }
+            retired.extend(self.stretched.take_all());
         }
-        if let Some(hold) = self.page_turn_hold.take() {
-            retired.extend(hold.frame.images.into_iter().map(|(_, image)| image));
-        }
-        retired.extend(self.stretched.take_all());
         retired.extend(self.rail.stretched.take_all());
         retired.extend(self.scan.rail.stretched.take_all());
         retired.extend(self.quiet.shown.take_all());
@@ -1275,8 +1317,12 @@ impl Viewer {
 
         if let Some(document) = self.document.as_mut() {
             let before_used = self.ledger.used();
-            retired.extend(document.rotated_stand_ins.drain().map(|(_, image)| image));
+            if !keep_transition_stand_ins {
+                retired.extend(document.rotated_stand_ins.drain().map(|(_, image)| image));
+            }
             retired.append(&mut document.dropped_stand_ins);
+            document._preview_warm_task = None;
+            document.base_retry_task = None;
             match scope {
                 ReleaseScope::DropAll => {
                     retired.extend(document.tiles.release_hidden(&mut self.ledger));
@@ -1318,7 +1364,8 @@ impl Viewer {
                 document.preview_cached_pages.clear();
             }
         }
-        freed = freed.saturating_add(self.scan.clear_caches());
+        let keep_scan_detail = matches!(scope, ReleaseScope::KeepVisiblePage);
+        freed = freed.saturating_add(self.scan.clear_caches_for_scope(keep_scan_detail));
 
         let mut unique: Vec<Arc<RenderImage>> = Vec::with_capacity(retired.len());
         for image in retired {
@@ -1920,7 +1967,9 @@ impl Viewer {
                     view.counters.retained_bytes = 0;
                     self.record(json!({"event":"djvu-released"}));
                 }
-                Ok(())
+                // Release acknowledgements must never wake or repaint a hidden
+                // window or immediately re-dispatch engine requests.
+                return;
             }
             Ok(Reply::Data { generation, .. }) => {
                 if let Some(page) = document.text.receive(generation, text) {
@@ -4069,6 +4118,9 @@ impl Viewer {
     }
 
     fn send_requests(&mut self, cx: &mut Context<Self>) {
+        if !self.window_visible {
+            return;
+        }
         let asks = self.engine_asks(cx);
         if self.retry_delayed() || !asks.pages {
             return;
@@ -4293,7 +4345,9 @@ impl Viewer {
         host_tier: crate::jobs::HostTier,
         cx: &gpui::App,
     ) -> bool {
-        if self.engine_asks(cx).idle.is_none()
+        if !self.window_visible
+            || !self.pane_visible
+            || self.engine_asks(cx).idle.is_none()
             || !self.ledger.policy().read_ahead
             || host_tier == crate::jobs::HostTier::Low
             || !self.options.script.is_empty()
@@ -6199,6 +6253,90 @@ impl Viewer {
         self.document
             .as_ref()
             .map_or(0, |doc| doc.reader.release_count())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn window_visible_for_test(&self) -> bool {
+        self.window_visible
+    }
+
+    #[cfg(test)]
+    pub(crate) fn render_count_for_test(&self) -> usize {
+        self.render_count.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn can_schedule_preview_warm_for_test(&self, cx: &gpui::App) -> bool {
+        self.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::High, cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_preview_warm_task_for_test(&self) -> bool {
+        self.document
+            .as_ref()
+            .is_some_and(|doc| doc._preview_warm_task.is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deliver_release_reply_for_test(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.document.as_ref().map(|doc| doc.id) {
+            self.reply(id, None, Ok(Reply::Released), None, cx);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_incomplete_transition_for_test(&mut self) {
+        let image = page_picture(image::RgbaImage::from_pixel(
+            4,
+            4,
+            image::Rgba([220, 220, 220, 255]),
+        ))
+        .unwrap();
+        if let Some(doc) = self.document.as_mut() {
+            self.last_complete_frame = Some(HeldFrame {
+                document_id: doc.id,
+                zoom: 1.0,
+                places: Vec::new(),
+                pages: Vec::new(),
+                images: vec![(
+                    gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(100.), px(100.))),
+                    image,
+                )],
+            });
+            let mut incomplete_plan = doc.tiles.viewport_plan().to_vec();
+            incomplete_plan.push(TileKey {
+                document: doc.id,
+                revision: doc.revision.clone(),
+                appearance: doc.appearance,
+                page: 2,
+                rotation: 0,
+                scale: 2.0f64.to_bits(),
+                raster: (512, 512),
+                rect: [0, 0, 512, 512],
+            });
+            doc.tiles.plan(incomplete_plan, &mut self.ledger);
+            self.rested = false;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_last_complete_frame_for_test(&self) -> bool {
+        self.last_complete_frame.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn view_state_for_test(&self) -> (usize, f64, f64) {
+        (self.page, self.scroll.left, self.scroll.top)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_scroll_for_test(&mut self, page: usize, left: f64, top: f64) {
+        self.page = page;
+        self.scroll = Scroll {
+            left,
+            top,
+            slack: Default::default(),
+        };
     }
 
     #[cfg(test)]
