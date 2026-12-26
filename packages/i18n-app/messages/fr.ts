@@ -2234,6 +2234,9 @@ export default {
         canceled: 'Opération sur les pages annulée. Le document n’a pas été modifié.',
         elapsed: 'Temps écoulé : {time}',
         exportPages: 'Exporter les pages',
+        extractUnknown: 'Impossible de vérifier les pièces jointes et les métadonnées. Choisissez les éléments à exclure.',
+        extractPageItems: 'Les éléments propres à chaque page sont conservés.',
+        extractShared: 'Une page ou un autre élément utilise les données à exclure. Aucun PDF n’a été créé.',
         extractIncludesBoth:
             'Les pièces jointes du document et ses métadonnées restent dans le nouveau PDF, sauf si vous choisissez de les exclure.',
         extractIncludesAttachments: 'Les pièces jointes du document restent dans le nouveau PDF, sauf si vous choisissez de les exclure.',

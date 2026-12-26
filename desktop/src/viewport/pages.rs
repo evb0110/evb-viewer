@@ -418,6 +418,7 @@ impl Viewer {
                 .editor
                 .feedback_error("errors.annotation.finishPicture", error),
             "revision" => self.editor.feedback_error("errors.pageOps.changed", error),
+            _ if error.message.contains("Cannot omit shared PDF data") => self.editor.feedback_key("pageOps.extractShared"),
             _ if error.message.contains("Cannot delete all pages") => self
                 .editor
                 .feedback_key_with_detail("errors.pageOps.deleteAll", detail),
@@ -789,20 +790,6 @@ impl Viewer {
 
     /// Extract to New PDF: the targets, with the unsaved edits, into a file the picker names. The
     /// document is not changed.
-    pub(super) fn extract_pages(
-        &mut self,
-        targets: Targets,
-        agent: Option<PageReceipt>,
-        cx: &mut Context<Self>,
-    ) {
-        self.extract_pages_with_options(
-            targets,
-            crate::output::ExtractOptions::default(),
-            agent,
-            cx,
-        );
-    }
-
     pub(super) fn extract_pages_with_options(
         &mut self,
         targets: Targets,
@@ -817,6 +804,7 @@ impl Viewer {
             self.page_op_failed("extract", &Error::new("busy", "errors.pageOps.prepare"), cx);
             return;
         };
+        if !self.targets_current(targets.generation, cx) { return; }
         let Targets { pages, generation } = targets;
         let directory = crate::output::folder(&source.destination);
         let name = extract_name(&source.destination, &pages);
@@ -1100,7 +1088,7 @@ mod tests {
                 Some(crate::store::Store::open(&dir.join("store")).unwrap());
             view.update(cx, |viewer, cx| {
                 let targets = viewer.page_targets();
-                viewer.extract_pages(targets, None, cx);
+                viewer.extract_pages_with_options(targets, Default::default(), None, cx);
             })
         });
         let folder = path.clone();

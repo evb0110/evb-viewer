@@ -16,6 +16,8 @@ fn text(cx: &App, key: &'static str) -> String {
 
 pub(super) struct ExtractDialog {
     pub(super) targets: Targets,
+    agent: Option<crate::viewport::agent::PageReceipt>,
+    unknown: bool,
     pub(super) has_attachments: bool,
     pub(super) has_metadata: bool,
     pub(super) omit_attachments: bool,
@@ -30,7 +32,28 @@ impl ExtractDialog {
         }
     }
 
+    pub(super) fn count(&self) -> usize {
+        self.has_attachments as usize + self.has_metadata as usize
+    }
+
+    pub(super) fn rows(&self) -> Vec<String> {
+        let mut rows = Vec::new();
+        if self.has_attachments { rows.push("extract-omit-attachments".into()); }
+        if self.has_metadata { rows.push("extract-omit-metadata".into()); }
+        rows.extend(["cancel".into(), "extract".into()]);
+        rows
+    }
+
+    pub(super) fn toggle(&mut self, index: usize) {
+        if index == 0 && self.has_attachments {
+            self.omit_attachments = !self.omit_attachments;
+        } else if index < self.count() {
+            self.omit_metadata = !self.omit_metadata;
+        }
+    }
+
     fn description_key(&self) -> &'static str {
+        if self.unknown { return "pageOps.extractUnknown"; }
         match (self.has_attachments, self.has_metadata) {
             (true, true) => "pageOps.extractIncludesBoth",
             (true, false) => "pageOps.extractIncludesAttachments",
@@ -43,26 +66,27 @@ impl Viewer {
     /// Entry point for the reader's Extract Pages command: opens the options
     /// dialog when the document carries document-wide attachments or metadata,
     /// otherwise goes straight to the save picker.
-    pub(super) fn request_extract_pages(
+    pub(in crate::viewport) fn request_extract_pages(
         &mut self,
         targets: Targets,
+        agent: Option<crate::viewport::agent::PageReceipt>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.editor.busy() || targets.pages.is_empty() {
             return;
         }
-        let (has_attachments, has_metadata) = self
-            .document
-            .as_ref()
-            .map_or((false, false), |doc| doc.document_extras());
+        let extras = self.document.as_ref().and_then(|doc| doc.document_extras());
+        let (has_attachments, has_metadata) = extras.unwrap_or((true, true));
         if !has_attachments && !has_metadata {
-            self.extract_pages_with_options(targets, ExtractOptions::default(), None, cx);
+            self.extract_pages_with_options(targets, ExtractOptions::default(), agent, cx);
             return;
         }
         self.show_panel(
             Panel::Extract(ExtractDialog {
                 targets,
+                agent,
+                unknown: extras.is_none(),
                 has_attachments,
                 has_metadata,
                 omit_attachments: false,
@@ -82,7 +106,7 @@ impl Viewer {
             return;
         };
         let options = extract.options();
-        self.extract_pages_with_options(extract.targets, options, None, cx);
+        self.extract_pages_with_options(extract.targets, options, extract.agent, cx);
     }
 
     pub(super) fn extract_overlay(
@@ -123,58 +147,32 @@ impl Viewer {
             .flex_col()
             .gap(px(tokens::SPACE_5XL * scale));
 
-        if extract.has_attachments {
+        let keyboard = window.last_input_was_keyboard();
+        for (index, (id, label, checked, _)) in [
+            ("extract-omit-attachments", "pageOps.extractOmitAttachments", extract.omit_attachments, extract.has_attachments),
+            ("extract-omit-metadata", "pageOps.extractOmitMetadata", extract.omit_metadata, extract.has_metadata),
+        ].into_iter().filter(|row| row.3).enumerate() {
             let entity = entity.clone();
             checkboxes = checkboxes.child(
-                div()
-                    .debug_selector(|| "extract-omit-attachments".into())
-                    .child(
-                        Checkbox::new("extract-omit-attachments", extract.omit_attachments)
-                            .label(text(cx, "pageOps.extractOmitAttachments"))
-                            .on_change(move |checked, _, cx| {
-                                entity.update(cx, |viewer, cx| {
-                                    if let Some(Dialog {
-                                        panel: Panel::Extract(state),
-                                        ..
-                                    }) = &mut viewer.controls.dialog
-                                    {
-                                        state.omit_attachments = checked;
-                                        cx.notify();
-                                    }
-                                });
-                            }),
-                    ),
-            );
-        }
-
-        if extract.has_metadata {
-            let entity = entity.clone();
-            checkboxes = checkboxes.child(
-                div()
-                    .debug_selector(|| "extract-omit-metadata".into())
-                    .child(
-                        Checkbox::new("extract-omit-metadata", extract.omit_metadata)
-                            .label(text(cx, "pageOps.extractOmitMetadata"))
-                            .on_change(move |checked, _, cx| {
-                                entity.update(cx, |viewer, cx| {
-                                    if let Some(Dialog {
-                                        panel: Panel::Extract(state),
-                                        ..
-                                    }) = &mut viewer.controls.dialog
-                                    {
-                                        state.omit_metadata = checked;
-                                        cx.notify();
-                                    }
-                                });
-                            }),
-                    ),
+                div().border_1().rounded_sm()
+                    .border_color(if keyboard && dialog.selected == index { crate::shell::theme::Theme::new(settings.active.dark).primary } else { gpui::transparent_black() })
+                    .child(Checkbox::new(id, checked).label(text(cx,label)).on_change(move |_, window, cx| {
+                        entity.update(cx, |viewer,cx| {
+                            if let Some(Dialog {panel:Panel::Extract(state),selected,focus,..}) = &mut viewer.controls.dialog {
+                                *selected = index;
+                                state.toggle(index);
+                                window.focus(focus, cx);
+                                cx.notify();
+                            }
+                        });
+                    })),
             );
         }
 
         ModalDialog::new(&dialog.focus, text(cx, "pageOps.extractPages"))
-            .body_description(text(cx, extract.description_key()))
+            .body_description(format!("{} {}",text(cx, extract.description_key()),text(cx,"pageOps.extractPageItems")))
             .keyboard(false)
-            .selected(window.last_input_was_keyboard().then_some(dialog.selected))
+            .selected(dialog.selected.checked_sub(extract.count()).filter(|_| keyboard))
             .close_ring(false)
             .on_dismiss(text(cx, "common.close"), dismiss.clone())
             .on_bounds(track_bounds)
@@ -290,6 +288,14 @@ mod tests {
             );
         });
 
+        cx.simulate_keystrokes("space tab space");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let Panel::Extract(state) = &view.read(cx).controls.dialog.as_ref().unwrap().panel else { panic!() };
+            assert!(!state.options().include_attachments && !state.options().include_metadata);
+        });
+        cx.simulate_keystrokes("space shift-tab space");
+        cx.run_until_parked();
         // 2. Clicking both checkboxes opts out of attachments and metadata.
         for selector in ["extract-omit-attachments", "extract-omit-metadata"] {
             let at = cx.debug_bounds(selector).expect(selector).center();
@@ -347,6 +353,15 @@ mod tests {
             assert!(tree.contains(strings.text("pageOps.extractOmitMetadata")));
         });
 
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let Panel::Extract(state) = &view.read(cx).controls.dialog.as_ref().unwrap().panel else { panic!() };
+            assert!(state.options().include_attachments && !state.options().include_metadata);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).controls.dialog.is_none() && !view.read(cx).controls.picking()));
         // 4. Plain document with neither attachments nor metadata skips the dialog.
         cx.update(|window, cx| {
             cx.global_mut::<crate::workspace::session::Session>().store =

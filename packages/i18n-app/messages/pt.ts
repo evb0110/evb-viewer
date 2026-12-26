@@ -2222,6 +2222,9 @@ export default {
         canceled: 'Operação de páginas cancelada. O documento não foi alterado.',
         elapsed: '{time} decorrido',
         exportPages: 'Exportar páginas',
+        extractUnknown: 'Não foi possível verificar os anexos ou os metadados. Escolha o que omitir.',
+        extractPageItems: 'Mantêm-se os elementos exclusivos de cada página.',
+        extractShared: 'Uma página ou outro elemento usa os dados a omitir. Não foi criado nenhum PDF.',
         extractIncludesBoth:
             'Os anexos de todo o documento e os metadados do documento mantêm-se no novo PDF, salvo se optar por deixá-los de fora.',
         extractIncludesAttachments: 'Os anexos de todo o documento mantêm-se no novo PDF, salvo se optar por deixá-los de fora.',

@@ -2161,7 +2161,7 @@ impl Viewer {
         let (kind, rows): (&str, Vec<String>) = match &dialog.panel {
             Panel::Ocr(_) => ("ocr", self.ocr_row_ids(cx)),
             Panel::Crop(_) => ("crop", Vec::new()),
-            Panel::Extract(_) => ("extract", vec!["cancel".into(), "extract".into()]),
+            Panel::Extract(state) => ("extract", state.rows()),
             Panel::Equalize(_) => ("equalize", self.equalize_rows()),
             Panel::Output(dialog) => ("output", dialog.ids()),
             Panel::Password(_) => ("password", self.password_rows(cx)),
@@ -2768,7 +2768,7 @@ impl Viewer {
             ExtractPages => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 if !targets.pages.is_empty() {
-                    self.request_extract_pages(targets, window, cx);
+                    self.request_extract_pages(targets, None, window, cx);
                 }
             }
             AddWhiteboardPage => {
@@ -2868,8 +2868,14 @@ impl Viewer {
             }
             Panel::Ocr(_) | Panel::Output(_) => {}
             Panel::Crop(_) => return self.crop_row(index, delta, window, cx),
-            Panel::Extract(_) if index == 1 => return self.confirm_extract_dialog(window, cx),
-            Panel::Extract(_) => return self.dismiss(window, cx),
+            Panel::Extract(state) if index == state.count() + 1 => return self.confirm_extract_dialog(window, cx),
+            Panel::Extract(state) if index == state.count() => return self.dismiss(window, cx),
+            Panel::Extract(_) => {
+                if let Panel::Extract(state) = &mut dialog.panel {
+                    state.toggle(index);
+                    cx.notify();
+                }
+            }
             Panel::Equalize(_) => return,
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
@@ -2946,8 +2952,8 @@ impl Viewer {
                 Panel::Updates { .. } => return self.updates_key(event, window, cx),
                 Panel::ClearRecent
                 | Panel::AgentSave(_)
-                | Panel::StopOcr(_)
-                | Panel::Extract(_) => 2,
+                | Panel::StopOcr(_) => 2,
+                Panel::Extract(state) => state.count() + 2,
                 Panel::PrintConfirm { .. } => return self.print_confirm_key(event, window, cx),
                 Panel::ConfirmClose { changes, .. } if changes.only_jobs() => 2,
                 Panel::ConfirmClose { .. } => 3,

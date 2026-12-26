@@ -600,6 +600,10 @@ fn encrypt_fixture_bytes_with_page_count(password: &str, page_count: usize) -> V
         "Pages" => pages_id,
     });
     document.trailer.set("Root", catalog_id);
+    encrypt_document(document, password)
+}
+
+fn encrypt_document(mut document: Document, password: &str) -> Vec<u8> {
     let encryption_state = EncryptionState::try_from(EncryptionVersion::V2 {
         document: &document,
         owner_password: "test-owner",
@@ -973,6 +977,12 @@ fn extract_pages_reports_and_optionally_omits_document_attachments_and_metadata(
     assert!(plain_json.get("hasMetadata").is_none());
 
     let mut doc = Document::load_mem(&plain_bytes).unwrap();
+    doc.get_dictionary_mut(catalog_id).unwrap().set("Collection",dictionary!{});
+    let mut empty_portfolio = Vec::new();
+    doc.save_to(&mut empty_portfolio).unwrap();
+    assert!(read_catalog(FileOperation::ReadCatalog,&empty_portfolio).get("hasAttachments").is_none());
+    doc.get_dictionary_mut(catalog_id).unwrap().remove(b"Collection");
+    doc.add_object(Object::string_literal("UNUSED_3578"));
     let embedded_stream = doc.add_object(Stream::new(
         dictionary! { "Type" => "EmbeddedFile" },
         b"SECRET_ATTACHMENT_BYTES_3578".to_vec(),
@@ -1006,6 +1016,14 @@ fn extract_pages_reports_and_optionally_omits_document_attachments_and_metadata(
     doc.trailer.set("Info", info_id);
     let mut source_bytes = Vec::new();
     doc.save_to(&mut source_bytes).unwrap();
+    // Mark an earlier revision, then replace the Info object in an incremental update.
+    let old = source_bytes.windows(b"Confidential Report".len()).position(|w| w == b"Confidential Report").unwrap();
+    source_bytes[old..old+19].copy_from_slice(b"OLD_REVISION_3578__");
+    let start = String::from_utf8_lossy(&source_bytes).rsplit("startxref").next().unwrap().split_whitespace().next().unwrap().parse::<usize>().unwrap();
+    let offset = source_bytes.len();
+    source_bytes.extend(format!("\n{} 0 obj\n<< /Title (Confidential Report) >>\nendobj\n",info_id.0).as_bytes());
+    let xref = source_bytes.len();
+    source_bytes.extend(format!("xref\n{} 1\n{:010} 00000 n \ntrailer\n<< /Size {} /Root {} 0 R /Info {} 0 R /Prev {} >>\nstartxref\n{}\n%%EOF\n",info_id.0,offset+1,doc.max_id+1,catalog_id.0,info_id.0,start,xref).as_bytes());
 
     for op in [
         FileOperation::ReadOpeningCatalog,
@@ -1068,4 +1086,63 @@ fn extract_pages_reports_and_optionally_omits_document_attachments_and_metadata(
     assert!(!contains(&stripped_bytes, b"SECRET_ATTACHMENT_BYTES_3578"));
     assert!(!contains(&stripped_bytes, b"SECRET_XMP_METADATA_3578"));
     assert!(!contains(&stripped_bytes, b"Confidential Report"));
+
+    // Walk every xref object loaded by the reader, including unpacked object
+    // stream members and unreachable objects, and decode each stream.
+    fn inspect(bytes: &[u8], files: bool, metadata: bool) {
+        fn append(object: &Object, data: &mut Vec<u8>) {
+            match object {
+                Object::String(s, _) | Object::Name(s) => data.extend(s),
+                Object::Array(a) => a.iter().for_each(|v| append(v,data)),
+                Object::Dictionary(d) => d.iter().for_each(|(_,v)| append(v,data)),
+                Object::Stream(s) => {
+                    s.dict.iter().for_each(|(_,v)| append(v,data));
+                    if s.dict.has(b"Filter") { data.extend(s.decompressed_content().unwrap()); }
+                    else { data.extend(&s.content); }
+                }
+                _ => {}
+            }
+        }
+        let doc = Document::load_mem(bytes).unwrap();
+        assert!(!doc.is_encrypted());
+        let mut decoded = Vec::new();
+        for object in doc.objects.values() { append(object,&mut decoded); }
+        for (marker, expected) in [("SECRET_ATTACHMENT_BYTES_3578",files),("SECRET_XMP_METADATA_3578",metadata),("Confidential Report",metadata),("OLD_REVISION_3578",false),("UNUSED_3578",false)] {
+            assert_eq!(decoded.windows(marker.len()).any(|w|w == marker.as_bytes()), expected, "{marker}");
+            if !expected { assert!(!bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),"{marker}"); }
+        }
+    }
+    inspect(&kept_bytes,true,true);
+    inspect(&no_attach_bytes,false,true);
+    inspect(&no_meta_bytes,true,false);
+    inspect(&stripped_bytes,false,false);
+
+    let mut compressed = doc.clone();
+    compressed.get_object_mut(embedded_stream).unwrap().as_stream_mut().unwrap().content = b"SECRET_ATTACHMENT_BYTES_3578".repeat(200);
+    compressed.compress();
+    assert!(compressed.get_object(embedded_stream).unwrap().as_stream().unwrap().dict.has(b"Filter"));
+    compressed.trailer.set("ID",vec![Object::string_literal("0123456789abcdef"),Object::string_literal("abcdef0123456789")]);
+    let host = MemoryHost::new(vec![encrypt_document(compressed,"example")]);
+    FileRequestRunner::new(host.clone()).execute(FileRequest { operation:FileOperation::DecryptFile,source_count:1,after_page:0,pages:&[],payload:b"example" }).unwrap();
+    let unlocked = host.sink_bytes();
+    inspect(&extract(&unlocked,&[1],b""),true,true);
+    inspect(&extract(&unlocked,&[1],br#"{"includeAttachments":false,"includeMetadata":false}"#),false,false);
+
+    for (key, value, payload) in [
+        ("AF", Object::Array(vec![Object::Reference(filespec)]), br#"{"includeAttachments":false}"#.as_slice()),
+        ("Metadata", Object::Reference(xmp_stream), br#"{"includeMetadata":false}"#.as_slice()),
+        ("Annots",Object::Array(vec![Object::Dictionary(dictionary!{"Subtype"=>"FileAttachment","FS"=>filespec})]),br#"{"includeAttachments":false,"includeMetadata":false}"#.as_slice()),
+        ("Private",Object::Reference(embedded_stream),br#"{"includeAttachments":false}"#.as_slice()),
+    ] {
+        let mut shared = doc.clone();
+        shared.get_dictionary_mut(p1).unwrap().set(key,value);
+        let mut bytes = Vec::new();
+        shared.save_to(&mut bytes).unwrap();
+        let host = MemoryHost::new(vec![bytes.clone()]);
+        let result = FileRequestRunner::new(host.clone()).execute(FileRequest {operation: FileOperation::ExtractPages,source_count:1,after_page:0,pages:&[1],payload});
+        let error = result.err().expect("must refuse a shared object");
+        assert!(error.to_string().contains("Cannot omit shared PDF data"),"{key}: {error}");
+        assert!(host.sink_bytes().is_empty());
+        assert!(!extract(&bytes,&[2],payload).is_empty());
+    }
 }

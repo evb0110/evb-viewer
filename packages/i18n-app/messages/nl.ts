@@ -2227,6 +2227,9 @@ export default {
         canceled: 'Paginabewerking geannuleerd. Het document is niet gewijzigd.',
         elapsed: '{time} verstreken',
         exportPages: 'Pagina’s exporteren',
+        extractUnknown: 'Bijlagen en metagegevens konden niet worden gecontroleerd. Kies wat u wilt weglaten.',
+        extractPageItems: 'Items die alleen bij een pagina horen, blijven behouden.',
+        extractShared: 'Een pagina of ander item gebruikt de weg te laten gegevens. Er is geen PDF gemaakt.',
         extractIncludesBoth: 'Bijlagen van het hele document en documentmetagegevens blijven in de nieuwe pdf staan, tenzij u ze weglaat.',
         extractIncludesAttachments: 'Bijlagen van het hele document blijven in de nieuwe pdf staan, tenzij u ze weglaat.',
         extractIncludesMetadata:

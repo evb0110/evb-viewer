@@ -1,6 +1,5 @@
 //! PDF edits and reads over immutable inputs and a private, readable stage.
 use super::*;
-use crate::internal_destinations::deref_local;
 use std::{cell::Cell, io};
 use FileOperation::*;
 
@@ -790,11 +789,12 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     if let Some(kind) = catalog_xfa_form(source) {
                         catalog["xfaForm"] = kind.into();
                     }
-                    if catalog_has_attachments(source) {
-                        catalog["hasAttachments"] = true.into();
-                    }
-                    if catalog_has_metadata(source) {
-                        catalog["hasMetadata"] = true.into();
+                    match catalog_extras(source) {
+                        Ok((files, metadata)) => {
+                            if files { catalog["hasAttachments"] = true.into(); }
+                            if metadata { catalog["hasMetadata"] = true.into(); }
+                        }
+                        Err(_) => catalog["extrasUnknown"] = true.into(),
                     }
                     catalog
                 } else {
@@ -1525,77 +1525,26 @@ struct CropMarginsPayload {
     right: f64,
 }
 
-fn catalog_has_attachments(document: &Document) -> bool {
-    let Ok(catalog) = document.catalog() else {
-        return false;
-    };
-    if catalog
-        .get(b"Collection")
-        .ok()
-        .and_then(|value| deref_local(document, value))
-        .is_some_and(|value| matches!(value, Object::Dictionary(_)))
-    {
-        return true;
+fn catalog_extras(document: &Document) -> Result<(bool, bool)> {
+    fn value<'a>(doc: &'a Document, dictionary: &'a Dictionary, key: &[u8]) -> Result<Option<&'a Object>> {
+        let Ok(raw) = dictionary.get(key) else { return Ok(None); };
+        let resolved = doc.resolved(raw)?;
+        Ok((!resolved.is_null()).then_some(resolved))
     }
-    if catalog
-        .get(b"AF")
-        .ok()
-        .and_then(|value| deref_local(document, value))
-        .and_then(|value| value.as_array().ok())
-        .is_some_and(|items| !items.is_empty())
-    {
-        return true;
-    }
-    if let Some(names) = catalog
-        .get(b"Names")
-        .ok()
-        .and_then(|value| deref_local(document, value))
-        .and_then(|value| value.as_dict().ok())
-    {
-        if let Some(embedded) = names
-            .get(b"EmbeddedFiles")
-            .ok()
-            .and_then(|value| deref_local(document, value))
-            .and_then(|value| value.as_dict().ok())
-        {
-            let has_names = embedded
-                .get(b"Names")
-                .ok()
-                .and_then(|value| deref_local(document, value))
-                .and_then(|value| value.as_array().ok())
-                .is_some_and(|items| !items.is_empty());
-            let has_kids = embedded
-                .get(b"Kids")
-                .ok()
-                .and_then(|value| deref_local(document, value))
-                .and_then(|value| value.as_array().ok())
-                .is_some_and(|items| !items.is_empty());
-            if has_names || has_kids {
-                return true;
+    let catalog = document.catalog()?;
+    let mut files = value(document, catalog, b"AF")?.map(Object::as_array).transpose()?.is_some_and(|array| !array.is_empty());
+    if let Some(names) = value(document, catalog, b"Names")? {
+        if let Some(tree) = value(document, names.as_dict()?, b"EmbeddedFiles")? {
+            let tree = tree.as_dict()?;
+            files |= value(document, tree, b"Names")?.map(Object::as_array).transpose()?.is_some_and(|a| a.len() >= 2);
+            if !files && value(document, tree, b"Kids")?.map(Object::as_array).transpose()?.is_some_and(|a| !a.is_empty()) {
+                return Err("Nested attachment directory was not read".into());
             }
         }
     }
-    false
-}
-
-fn catalog_has_metadata(document: &Document) -> bool {
-    if let Ok(info) = document.trailer.get(b"Info") {
-        if let Some(Object::Dictionary(dict)) = deref_local(document, info) {
-            if !dict.is_empty() {
-                return true;
-            }
-        }
-    }
-    if let Ok(catalog) = document.catalog() {
-        if let Ok(metadata) = catalog.get(b"Metadata") {
-            if let Some(resolved) = deref_local(document, metadata) {
-                if !matches!(resolved, Object::Null) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    let metadata = value(document, catalog, b"Metadata")?.is_some() ||
+        value(document, &document.trailer, b"Info")?.map(Object::as_dict).transpose()?.is_some_and(|d| !d.is_empty());
+    Ok((files, metadata))
 }
 
 #[derive(Debug, PartialEq, Eq)]

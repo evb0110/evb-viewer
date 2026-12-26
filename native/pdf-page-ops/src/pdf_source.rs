@@ -121,29 +121,25 @@ fn load_xfa_form_hints<S: ByteSource>(target: &mut TargetedLoader<'_, '_, S>) ->
 }
 
 /// Shallowly loads the catalog and trailer objects checked for document-wide
-/// attachments (`/Names /EmbeddedFiles`, `/AF`, `/Collection`) and metadata
+/// attachments (`/Names /EmbeddedFiles`, `/AF`) and metadata
 /// (trailer `/Info`, catalog `/Metadata`) without loading attachment streams.
 fn load_catalog_extras_shallow<S: ByteSource>(target: &mut TargetedLoader<'_, '_, S>) {
     if let Ok(Object::Reference(info_id)) = target.document.trailer.get(b"Info") {
         let info_id = *info_id;
         let _ = target.ensure_object(info_id);
     }
-    let (meta_ref, af_ref, collection_ref, names_obj) = match target.document.catalog() {
+    let (meta_ref, af_ref, names_obj) = match target.document.catalog() {
         Ok(catalog) => (
             catalog
                 .get(b"Metadata")
                 .ok()
                 .and_then(|v| v.as_reference().ok()),
             catalog.get(b"AF").ok().and_then(|v| v.as_reference().ok()),
-            catalog
-                .get(b"Collection")
-                .ok()
-                .and_then(|v| v.as_reference().ok()),
             catalog.get(b"Names").ok().cloned(),
         ),
         Err(_) => return,
     };
-    for id in [meta_ref, af_ref, collection_ref].into_iter().flatten() {
+    for id in [meta_ref, af_ref].into_iter().flatten() {
         let _ = target.ensure_object(id);
     }
     if let Some(names_obj) = names_obj {

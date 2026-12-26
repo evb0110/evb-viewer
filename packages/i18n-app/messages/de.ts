@@ -2242,6 +2242,9 @@ export default {
         canceled: 'Seitenvorgang abgebrochen. Das Dokument ist unverändert.',
         elapsed: '{time} vergangen',
         exportPages: 'Seiten exportieren',
+        extractUnknown: 'Anhänge und Metadaten konnten nicht geprüft werden. Wählen Sie, was entfallen soll.',
+        extractPageItems: 'Nur einzelnen Seiten zugeordnete Daten bleiben erhalten.',
+        extractShared: 'Die ausgewählten Daten werden noch verwendet. Es wurde keine PDF erstellt.',
         extractIncludesBoth: 'Dokumentweite Anhänge und Dokument-Metadaten bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',
         extractIncludesAttachments: 'Dokumentweite Anhänge bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',
         extractIncludesMetadata:

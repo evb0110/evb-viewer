@@ -183,6 +183,8 @@ pub struct PdfCatalog {
     /// Whether the document carries document metadata (trailer `/Info` or catalog `/Metadata`).
     #[serde(default)]
     pub has_metadata: bool,
+    #[serde(default)]
+    pub extras_unknown: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
