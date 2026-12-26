@@ -6127,6 +6127,8 @@ mod tests {
 
     #[test]
     fn lossless_scan_keeps_the_original_view_unless_the_crop_changed() {
+        use crate::pdf_source::SourcePdfPageOpsExt as _;
+
         let input = include_bytes!("../tests/fixtures/scan-raster-written-real/input.pdf");
         let scan = ScanSource::open(input).unwrap();
         let outline = scan.outline().unwrap();

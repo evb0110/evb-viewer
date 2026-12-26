@@ -3592,15 +3592,15 @@ fn padded_spreads_keep_a_note_thread_once_on_its_leaf() -> Result<(), Box<dyn st
     use serde_json::json;
     let dir = std::env::temp_dir().join(format!("scan-padded-notes-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
-    fs::create_dir(&dir)?;
     let host = Files {
         src: dir.join("sheet.pdf"),
         dir,
     };
+    // The offsets start at each leaf's origin, but use the full sheet's scale.
     let content = |start: i32, end: i32| {
         json!({
-            "rotationDegrees": 0, "xNormalized": f64::from(start) / 360.,
-            "widthNormalized": f64::from(end - start) / 360.,
+            "rotationDegrees": 0, "xNormalized": f64::from(start) / 720.,
+            "widthNormalized": f64::from(end - start) / 720.,
             "yNormalized": 0.125, "heightNormalized": 0.75,
         })
     };
@@ -3627,7 +3627,6 @@ fn padded_spreads_keep_a_note_thread_once_on_its_leaf() -> Result<(), Box<dyn st
                 b"<< /Type /Annot /Subtype /Popup /P 3 0 R /Rect [500 250 600 350] /Parent 6 0 R >>".to_vec(),
                 b"<< /Type /Annot /Subtype /Highlight /P 3 0 R /Rect [250 200 470 214] /QuadPoints [250 214 470 214 250 200 470 200] /Contents (crossing) >>".to_vec(),
             ]);
-            fs::write(&host.src, pdf)?;
             let margin = if centre == 375 { 12.7 } else { 13.0 };
             let runs = [
                 ("force-two-page", "ltr"),
@@ -3636,6 +3635,9 @@ fn padded_spreads_keep_a_note_thread_once_on_its_leaf() -> Result<(), Box<dyn st
                 ("keep-right", "rtl"),
             ];
             for (layout, order) in runs.into_iter().take(if centre == 375 { 4 } else { 2 }) {
+                // A shared scratch directory would resume the first layout's analysis.
+                fs::create_dir(&host.dir)?;
+                fs::write(&host.src, &pdf)?;
                 let report = convert(
                     &host,
                     &ConvertOptions {
@@ -3682,7 +3684,7 @@ fn padded_spreads_keep_a_note_thread_once_on_its_leaf() -> Result<(), Box<dyn st
                             _ => panic!("unexpected annotation"),
                         }
                     }
-                    assert_eq!(marks, 1);
+                    assert_eq!(marks, 1, "{layout} {order} {half}, x={x}");
                     assert_eq!(
                         annots.len(),
                         if half == owner { 4 } else { 1 },
@@ -3696,10 +3698,10 @@ fn padded_spreads_keep_a_note_thread_once_on_its_leaf() -> Result<(), Box<dyn st
                         assert_eq!(window.get(b"Parent")?.as_reference()?, id);
                     }
                 }
+                fs::remove_dir_all(&host.dir)?;
             }
         }
     }
-    fs::remove_dir_all(host.dir)?;
     Ok(())
 }
 
@@ -3765,8 +3767,9 @@ fn an_uncropped_original_scan_recovers_the_page_size_while_direct_split_uses_its
     let saved = geometry(&fs::read(host.dir.join("output"))?)?;
     let original = geometry(&input)?;
     assert_eq!(original["mediaBox"]["height"], 418.08);
-    assert_eq!(saved["mediaBox"], original["mediaBox"]);
-    assert_eq!(saved["cropBox"], original["mediaBox"]);
+    // GetPageGeometry reports no separate crop when it matches the media box.
+    assert_eq!(original["cropBox"], serde_json::Value::Null);
+    assert_eq!(saved, original);
 
     let height = f64::from(418.08_f32);
     let request = json!({"pages":[{
@@ -3782,8 +3785,9 @@ fn an_uncropped_original_scan_recovers_the_page_size_while_direct_split_uses_its
         payload: &serde_json::to_vec(&request)?,
     })?;
     let split = geometry(&direct.into_inner())?;
-    assert_eq!(split["mediaBox"]["height"], height);
-    assert_eq!(split["cropBox"], split["mediaBox"]);
+    let mut expected = original;
+    expected["mediaBox"]["height"] = json!(height);
+    assert_eq!(split, expected);
     fs::remove_dir_all(host.dir)?;
     Ok(())
 }
