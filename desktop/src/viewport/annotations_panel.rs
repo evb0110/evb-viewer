@@ -182,6 +182,12 @@ fn fill_well_state_canvas(
 /// inspector yields this much first and scrolls, whatever tool is chosen.
 const LIST_FLOOR: f32 = 126.0;
 
+/// Steady height of the Tool defaults / Style inspector across tools at 100%
+/// scale so the divider never jumps when switching tools, tall enough to show
+/// Draw's two-row 24 px colour swatches, sliders, and Pen/Pencil/Marker presets
+/// without clipping at the default sidebar width.
+const INSPECTOR_HEIGHT: f32 = 280.0;
+
 impl Viewer {
     pub(super) fn annotations_panel(
         &mut self,
@@ -556,7 +562,7 @@ impl Viewer {
             .debug_selector(|| "annotation-inspector".into())
             .role(Role::Region)
             .aria_label(heading.clone())
-            .flex_basis(px(244. * scale))
+            .flex_basis(px(INSPECTOR_HEIGHT * scale))
             .flex_shrink_1()
             .min_h(px(68. * scale))
             .flex()
@@ -1609,11 +1615,28 @@ mod tests {
         cx.run_until_parked();
 
         let idle = cx.debug_bounds("annotation-inspector").unwrap();
-        assert_eq!(idle.size.height, px(244.));
+        assert_eq!(idle.size.height, px(super::INSPECTOR_HEIGHT));
         for tool in [Tool::Draw, Tool::Note] {
             cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(tool, cx)));
             cx.run_until_parked();
             assert_eq!(cx.debug_bounds("annotation-inspector"), Some(idle));
+            if tool == Tool::Draw {
+                let body = cx.debug_bounds("annotation-inspector-body").unwrap();
+                for (id, _, _, _) in super::DRAW_PRESETS {
+                    let bounds = cx.read(|cx| {
+                        view.read(cx)
+                            .style_buttons
+                            .iter()
+                            .find(|(name, _)| *name == id)
+                            .map(|(_, rect)| *rect)
+                            .unwrap_or_else(|| panic!("missing {id}"))
+                    });
+                    assert!(
+                        bounds.bottom() <= body.bottom() + px(1.0),
+                        "{id} clipped below annotation-inspector-body: {bounds:?} vs {body:?}"
+                    );
+                }
+            }
         }
         let _ = fs::remove_dir_all(dir);
     }
