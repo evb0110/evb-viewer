@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, existsSync, symlinkSync, writeFileSync } from 
 import path from 'node:path';
 import { notarizeMacDmgArtifacts } from '../../scripts/release/notarize-macos-dmgs.mjs';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
+import { LOCALE_CODES } from '../../packages/i18n-core/localeCodes.ts';
 
 const launcherId = 'com.evb.viewer.legacy-launch';
 const framework = 'Contents/Frameworks/Squirrel.framework';
@@ -50,6 +51,11 @@ export function macBundleInfo(plan, shipping) {
         CFBundlePackageType: 'APPL',
         CFBundleShortVersionString: plan.version,
         CFBundleVersion: plan.version,
+        // macOS shows its own windows, such as Open, Save and Print, in a language
+        // the bundle names. Without a list they are English for everyone. Its name
+        // for European Portuguese is pt-PT.
+        CFBundleDevelopmentRegion: 'en',
+        CFBundleLocalizations: LOCALE_CODES.map((locale) => (locale === 'pt' ? 'pt-PT' : locale)),
         LSMinimumSystemVersion: shipping.mac.minimumSystemVersion,
         NSHighResolutionCapable: true,
         // EVB Viewer keeps the rank its Electron versions had. Finder offers Next
@@ -59,7 +65,7 @@ export function macBundleInfo(plan, shipping) {
             CFBundleTypeExtensions: [ext],
             CFBundleTypeRole: role,
             CFBundleTypeIconFile: 'icon.icns',
-            LSHandlerRank: plan.identity === 'stable' ? 'Default' : 'Alternate',
+            LSHandlerRank: plan.expected.distribution === 'stable' ? 'Default' : 'Alternate',
         })),
         // Without Stable's DjVu type no app can become the DjVu default.
         UTImportedTypeDeclarations: shipping.mac.extendInfo.UTImportedTypeDeclarations,

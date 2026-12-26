@@ -5,6 +5,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { CHANCE_TEST_FILE_PATTERN } from './check-chance-tests.mjs';
 import { getChangedFiles, selectLocalPrelandChecks } from './ci/classify-changed-areas.mjs';
 import { resolveHostResourceBudget } from './lib/host-resource-budget.mjs';
 import { resolveNuxtTypecheckRun } from './run-nuxt-typecheck.mjs';
@@ -332,6 +333,11 @@ export function buildVerifyPlan({
         )
     ) {
         checks.push({ name: 'check:locales', command: 'pnpm', args: ['run', 'check:locales'] });
+    }
+
+    // Reads only the lines added since the merge base, so it needs one.
+    if (mergeBase && (!isIncremental || changedFiles.some((file) => CHANCE_TEST_FILE_PATTERN.test(file)))) {
+        checks.push({ name: 'chance-tests', command: 'node', args: ['scripts/check-chance-tests.mjs', mergeBase] });
     }
 
     // 1. oxlint (scoped to changed JS/TS/Vue files in incremental mode unless lint/build config changed)

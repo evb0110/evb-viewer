@@ -456,13 +456,13 @@ impl Files {
         &self,
         id: &str,
         values: &[(&str, &str)],
-        change: impl FnOnce(&mut Instance),
+        change: impl Fn(&mut Instance),
     ) -> Result<(Instance, Instance), store::Refused> {
         let values = values
             .iter()
             .map(|(f, v)| (f.to_string(), v.to_string()))
             .collect();
-        store::edit(self.dir.path(), &self.secrets, id, &values, change)
+        store::whole::edit(self.dir.path(), &self.secrets, id, &values, change)
     }
 
     fn stored(&self) -> Vec<String> {
@@ -537,8 +537,8 @@ fn a_file_the_writer_does_not_understand_stays_as_it_is() {
         let nothing = Vec::new();
         assert!(files.edit("codex", &[], |i| i.enabled = false).is_err());
         let added = Instance::slot(Driver::Pi, "pi");
-        assert!(store::add(files.dir.path(), &files.secrets, added, &nothing).is_err());
-        assert!(store::remove(files.dir.path(), &files.secrets, "codex").is_err());
+        assert!(store::whole::add(files.dir.path(), &files.secrets, added, &nothing).is_err());
+        assert!(store::whole::remove(files.dir.path(), &files.secrets, "codex").is_err());
         assert_eq!(files.text(), text);
     }
     // One record of a default slot from a newer version is not replaced.
@@ -584,7 +584,7 @@ fn secret_values_stay_out_of_the_file_and_go_with_their_provider() {
     *files.memory.mode.lock().unwrap() = crate::assistant::secrets::double::Mode::Normal;
 
     // Reset: the default slot is untouched again, and only its secrets go.
-    store::remove(files.dir.path(), &files.secrets, "codex").unwrap();
+    store::whole::remove(files.dir.path(), &files.secrets, "codex").unwrap();
     assert_eq!(files.stored(), ["value-3"]);
     assert_eq!(
         files.secrets.get("codex", &key, false),
@@ -595,7 +595,7 @@ fn secret_values_stay_out_of_the_file_and_go_with_their_provider() {
     };
     assert_eq!(instances[0], Instance::slot(Driver::Codex, "codex"));
     // Delete.
-    store::remove(files.dir.path(), &files.secrets, "pi_work").unwrap();
+    store::whole::remove(files.dir.path(), &files.secrets, "pi_work").unwrap();
     assert!(files.stored().is_empty());
     let left = files.json()["instances"].clone();
     assert_eq!(left.as_array().unwrap().len(), 1);
@@ -630,7 +630,7 @@ fn a_removed_secret_the_service_keeps_is_reported_and_removed_later() {
     files.secrets.set("codex", &key, "value-3").unwrap();
     assert_eq!(files.stored().len(), 2);
     *files.memory.mode.lock().unwrap() = Mode::FailWrites;
-    let refused = store::remove(files.dir.path(), &files.secrets, "codex");
+    let refused = store::whole::remove(files.dir.path(), &files.secrets, "codex");
     assert_eq!(refused, Err(store::Refused::SecretNotRemoved));
     *files.memory.mode.lock().unwrap() = Mode::Normal;
     files.secrets.forget("codex").unwrap();
@@ -651,7 +651,9 @@ fn the_writer_checks_what_stables_does() {
     assert!(refused(|i| i.custom_models = vec![("x".repeat(129), None)]));
     for names in [&["1A"][..], &["A-B"], &["A", "A"], &[""]] {
         let environment: Vec<EnvEntry> = names.iter().map(|n| variable(n)).collect();
-        let result = files.edit("pi_work", &[], |i| i.environment = environment);
+        let result = files.edit("pi_work", &[], |i| {
+            i.environment = environment.clone();
+        });
         assert!(result.is_err(), "{names:?}");
     }
     let nothing = Vec::new();
@@ -665,7 +667,7 @@ fn the_writer_checks_what_stables_does() {
         &"x".repeat(65),
     ] {
         let instance = Instance::slot(Driver::Pi, id);
-        let added = store::add(files.dir.path(), &files.secrets, instance, &nothing);
+        let added = store::whole::add(files.dir.path(), &files.secrets, instance, &nothing);
         assert!(added.is_err(), "{id}");
     }
     assert_eq!(files.text(), OWN);
@@ -681,4 +683,43 @@ fn the_writer_checks_what_stables_does() {
     assert_eq!(second.label(), "Codex 2");
     second.display_name = "Work".into();
     assert_eq!(second.label(), "Work");
+}
+
+#[test]
+fn cut_01637_replace_recovers_providers_and_refuses_unsettleable_journal() {
+    // 1. No journal and no file -> default slots.
+    let empty = tempfile::tempdir().unwrap();
+    let Load::Ok(defaults) = load(empty.path()) else {
+        panic!("missing providers.json should load default slots");
+    };
+    assert_eq!(
+        defaults.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+        ["codex", "claude"]
+    );
+
+    // 2. Cut 0.1.637 replace -> custom instance restored and journal gone.
+    let recovered = tempfile::tempdir().unwrap();
+    let file = store_path(recovered.path());
+    let old = br#"{"version":1,"instances":[{"id":"pi_work","driver":"pi","displayName":"Work Pi","enabled":true}]}"#;
+    let staged = br#"{"version":1,"instances":[]}"#;
+    let (backup, journal) = crate::store::replace::write_cut_01637_replace(&file, old, staged);
+    let Load::Ok(instances) = load(recovered.path()) else {
+        panic!("recovered providers.json should load");
+    };
+    assert!(instances.iter().any(|i| i.id == "pi_work"));
+    assert_eq!(std::fs::read(&file).unwrap(), old);
+    assert!(!journal.exists());
+    assert!(!backup.exists());
+
+    // 3. Unsettleable journal -> Load::Unsupported, writes refused, files untouched.
+    let blocked = tempfile::tempdir().unwrap();
+    let blocked_file = store_path(blocked.path());
+    let (backup, journal) =
+        crate::store::replace::write_cut_01637_replace(&blocked_file, old, staged);
+    std::fs::remove_file(&backup).unwrap();
+    let journal_before = std::fs::read(&journal).unwrap();
+    assert!(matches!(load(blocked.path()), Load::Unsupported(_)));
+    assert!(store::put_add(blocked.path(), Instance::slot(Driver::Pi, "pi_new")).is_err());
+    assert!(!blocked_file.exists());
+    assert_eq!(std::fs::read(&journal).unwrap(), journal_before);
 }

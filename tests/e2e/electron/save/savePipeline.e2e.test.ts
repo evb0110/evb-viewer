@@ -438,7 +438,7 @@ describe('Electron E2E - save pipeline diagnostics', () => {
             expect(await readFile(source)).toEqual(originalBytes);
             expect(await isSaveButtonEnabled(page)).toBe(true);
             const failureText = await page.$eval('.app-toast-failure:not([data-state="closed"])', (element) => element.textContent ?? '');
-            expect(failureText).toContain('Failed to save file');
+            expect(failureText).toContain('Could not save the file');
             expect(failureText).toContain(
                 'EVB Viewer cannot write in the folder that holds this PDF, so it was not saved. Choose Save As to save your changes in another folder.',
             );
@@ -551,7 +551,7 @@ describe('Electron E2E - save pipeline diagnostics', () => {
             await page.waitForFunction(
                 () =>
                     Array.from(document.querySelectorAll('[role="status"], [role="alert"]')).some((notification) =>
-                        notification.textContent?.includes('Failed to save file'),
+                        notification.textContent?.includes('Could not save the file'),
                     ),
                 { timeout: SAVE_TIMEOUT_MS },
             );

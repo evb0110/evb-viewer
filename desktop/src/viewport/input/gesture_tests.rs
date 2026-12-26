@@ -904,6 +904,19 @@ fn the_mouse_gives_way_to_a_pen_until_it_chooses_a_tool(cx: &mut gpui::TestAppCo
 }
 
 #[gpui::test]
+fn choosing_the_same_tool_without_moving_the_mouse_after_a_pen_touch(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("tablet-shortcut", cx);
+    tablet_mode(&view, cx, Tool::Note);
+    pen_touch(at(&view, cx, 0.45, 0.2), cx);
+    view.update_in(cx, |viewer, _, cx| viewer.arm(Tool::Note, cx));
+    cx.run_until_parked();
+    assert!(mouse_uses(Tool::Note, &view, cx));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn a_pen_changes_nothing_for_the_mouse_without_tablet_mode(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("tablet-off", cx);
     view.update_in(cx, |viewer, _, cx| viewer.arm(Tool::Draw, cx));

@@ -31,6 +31,9 @@ const EXTENSION_STRIPPED_ENV_KEYS = [
 
 /** @typedef {'vercel' | 'yandex' | 'extension'} TPublishTargetId */
 
+/** @type {readonly TPublishTargetId[]} */
+export const TARGET_IDS = ['vercel', 'yandex', 'extension'];
+
 /**
  * @typedef {object} IPublishTarget
  * @property {string[]} args
@@ -63,6 +66,19 @@ export function parsePublishWebAndExtensionArgs(argv) {
         runVercel: !argv.includes('--skip-vercel'),
         runYandex: !argv.includes('--skip-yandex'),
     };
+}
+
+/**
+ * The command that publishes only `targets` again. With a release tag it goes
+ * through `pnpm release`, which prepares the checkout of that tag. A second
+ * `pnpm release -- minor` would make a new release instead.
+ * @param {readonly TPublishTargetId[]} targets
+ * @param {string} [tag]
+ */
+export function resumeCommand(targets, tag) {
+    const skipped = TARGET_IDS.filter((id) => !targets.includes(id)).map((id) => `--skip-${id}`);
+    const command = tag ? ['pnpm release --', '--resume-web', tag] : ['node scripts/release/publish-web-and-extension.mjs'];
+    return [...command, ...skipped].join(' ');
 }
 
 /**
@@ -348,6 +364,13 @@ export async function runPublishWebAndExtension({
             const seconds = (outcome.durationMs / 1000).toFixed(1);
             const status = outcome.exitCode === 0 ? 'OK' : `FAILED (${outcome.error ? outcome.error.message : `exit ${outcome.exitCode}`})`;
             stdout.write(`- ${outcome.label}: ${status} (${seconds}s)\n`);
+        }
+
+        const published = new Set(outcomes.filter((outcome) => outcome.exitCode === 0).map((outcome) => outcome.id));
+        const selected = { extension: flags.runExtension, vercel: flags.runVercel, yandex: flags.runYandex };
+        const unfinished = TARGET_IDS.filter((id) => selected[id] && !published.has(id));
+        if (unfinished.length > 0) {
+            stderr.write(`\nResume only what is not published yet:\n  ${resumeCommand(unfinished, env.EVB_RELEASE_TAG)}\n`);
         }
 
         if (receivedSignal !== null) {
