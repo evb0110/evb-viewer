@@ -44,11 +44,40 @@ function Value($key, $name) { if (Test-Path -LiteralPath $key) { (Get-Item -Lite
 # /D must come last and takes no quotes.
 function Start-Setup($file, $arguments) { Start-Process -FilePath $file -ArgumentList $arguments -PassThru }
 # The launcher starts setup without the shell, by a path as Windows itself resolves it.
+# It names the program apart from the command line, which .NET does not.
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class Launcher {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Startup { public int Size; public IntPtr A, B, C; public int D, E, F, G, H, I, J, K; public short L, M; public IntPtr N, O, P, Q; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Started { public IntPtr Process, Thread; public int ProcessId, ThreadId; }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool CreateProcessW(string file, StringBuilder line, IntPtr a, IntPtr b, bool inherit, uint flags, IntPtr environment, string folder, ref Startup startup, out Started started);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    public static Process Start(string file, string arguments) {
+        var startup = new Startup { Size = Marshal.SizeOf<Startup>() };
+        if (!CreateProcessW(file, new StringBuilder("\"" + file + "\" " + arguments), IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, null, ref startup, out var started))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Windows did not start " + file);
+        try {
+            var process = Process.GetProcessById(started.ProcessId);
+            // Holds the process, so its exit code can be read later.
+            _ = process.Handle;
+            return process;
+        } finally {
+            CloseHandle(started.Thread);
+            CloseHandle(started.Process);
+        }
+    }
+}
+'@
 function Start-Launched($file, $arguments) {
     if (-not $file.StartsWith('\\?\')) { $file = $file -match '^\\\\' ? "\\?\UNC$($file.Substring(1))" : "\\?\$file" }
-    $start = [Diagnostics.ProcessStartInfo]::new($file, $arguments)
-    $start.UseShellExecute = $false
-    [Diagnostics.Process]::Start($start)
+    [Launcher]::Start($file, $arguments)
 }
 function Invoke-Setup($file, $arguments, $expected = 0) {
     $process = Start-Setup $file $arguments
@@ -265,6 +294,55 @@ public static class Client {
     }
 }
 '@
+
+Add-Type -TypeDefinition @'
+using System.Diagnostics;
+using System.Threading;
+using Microsoft.Win32;
+// Looks at setup as the app does. The app that setup starts must not find the record,
+// and one that is opened earlier must see by the name of the mutex that setup runs.
+public static class Watcher {
+    public static volatile bool Stop, Recorded, Unnamed, Started, Early;
+    static Thread thread;
+    static bool Folder(string root, string record) { return Registry.GetValue(root + "\\" + record, "Folder", null) != null; }
+    public static void Start(string root, string id) {
+        Stop = Recorded = Unnamed = Started = Early = false;
+        var record = "Software\\" + id + "-setup";
+        thread = new Thread(() => {
+            while (!Stop) {
+                var apps = Process.GetProcessesByName("EVB Viewer");
+                var there = Folder(root, record);
+                if (apps.Length > 0) { Started = true; if (there) Early = true; }
+                foreach (var app in apps) app.Dispose();
+                if (!there) continue;
+                Recorded = true;
+                Mutex mutex;
+                if (Mutex.TryOpenExisting(id, out mutex)) mutex.Dispose();
+                // It can have ended meanwhile.
+                else if (Folder(root, record)) Unnamed = true;
+            }
+        });
+        thread.IsBackground = true;
+        thread.Start();
+    }
+    public static void End() { Stop = true; thread.Join(); }
+}
+'@
+
+# A silent setup that starts the app when it has finished.
+function Invoke-StartingSetup($scope, $root, $when) {
+    [Watcher]::Start($root, $id)
+    Invoke-Setup $Setup "--updated --force-run /S $scope"
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while (-not [Watcher]::Started -and $watch.Elapsed.TotalSeconds -lt 60) { Start-Sleep -Milliseconds 100 }
+    [Watcher]::End()
+    Get-Process -Name 'EVB Viewer', 'evb-engine' -ErrorAction SilentlyContinue | ForEach-Object { $_.Kill(); $_.WaitForExit() }
+    Assert ([Watcher]::Recorded) "$when was not seen at work"
+    Assert (-not [Watcher]::Unnamed) "$when worked without its name"
+    Assert ([Watcher]::Started) "$when did not start the app"
+    Assert (-not [Watcher]::Early) "$when started the app before it had finished"
+    Write-Host "ok: $when starts the app last"
+}
 
 $person = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 
@@ -537,16 +615,20 @@ switch ($Part) {
         Invoke-Setup $old "/S /currentuser /D=$app"
         Assert (Test-Path -LiteralPath (Join-Path $app 'ffmpeg.dll')) 'the old version is not in place'
         Add-UserFiles $app
-        Invoke-Setup $Setup '--updated /S /currentuser'
+        Invoke-StartingSetup '/currentuser' 'HKEY_CURRENT_USER' 'the update'
         Assert-Installed $app 'The update'
         Assert-UserFiles $app 'The update'
         Write-Host "ok: update from $oldVersion"
 
         # Killed when the new folder, the repair entry and the moved old folder appear.
         # The first and the last start from the old version. The setup lies on a drive, in
-        # a share, or so deep that Windows can start it at a sign-in only by its short name.
+        # a share, or so deep that Windows can start it at a sign-in only by its short name:
+        # the path has 240 characters, and the entry with its arguments has no room for it.
+        # Any deeper, a setup ends at once on Windows Server, whatever it is asked to do.
         fsutil.exe 8dot3name set $root.Substring(0, 2) 0 | Out-Null
-        $deep = Join-Path $root ((@('deep' * 20) * 3 + 'setup.exe') -join '\')
+        $deep = "$root\$('deep' * 25)\"
+        $deep += "$('d' * (240 - $deep.Length - '\setup.exe'.Length))\setup.exe"
+        Assert ($deep.Length -eq 240) "the deep path has $($deep.Length) characters"
         New-Item -ItemType Directory -Force (Split-Path $deep) | Out-Null
         Copy-Item -LiteralPath $Setup $deep
         $share = "\\localhost\$($Setup.Replace(':', '$'))"
@@ -583,6 +665,7 @@ switch ($Part) {
             if ($entry) {
                 Write-Host "entry: $entry"
                 Assert ($entry.Length -lt 260 -and $entry -match '^"([A-Z]:|\\\\localhost)\\[^?"]+" --evb-repair ') "unexpected repair entry $entry"
+                Assert ($path -ne $deep -or $entry -match '~\d') "the entry for a deep setup has no short name: $entry"
                 Invoke-Entry $entry
             } else {
                 Assert ($moment -eq 'new folder') "no repair entry at '$moment'"
@@ -1587,6 +1670,8 @@ switch ($Part) {
         Invoke-Setup $Setup '/S'
         Assert-Installed $open 'The setup after a kill in an open folder' 'HKLM:'
         Assert-UserFiles $open 'The setup after a kill in an open folder'
+        Invoke-StartingSetup '/allusers' 'HKEY_LOCAL_MACHINE' 'the update for all users'
+        Assert-Installed $open 'The update for all users' 'HKLM:'
         Write-Host 'ok: a folder that everybody can write to'
     }
 
@@ -1634,31 +1719,9 @@ switch ($Part) {
         $mine = "HKCU:\$record"
         Invoke-Setup $old "/S /currentuser /D=$app"
         Add-UserFiles $app
-        # Windows could not start the entry of either path at a sign-in: a volume by its
-        # number, and a folder that ends in a dot. Setup leaves the old version alone.
-        $drive = $root.Substring(0, 3)
-        $volume = "$(mountvol.exe $drive /L)".Trim()
-        Assert ($volume -match '^\\\\\?\\Volume\{.+\}\\$') "the drive has no volume path: $volume"
-        $dot = "\\?\$root\dot."
-        New-Item -ItemType Directory -Force "$root\dot." | Out-Null
-        [IO.Directory]::CreateDirectory($dot) | Out-Null
-        [IO.File]::Copy($Setup, "$dot\setup.exe")
-        # Without the dot there is another setup.
-        [IO.File]::Copy($old, "$root\dot\setup.exe")
-        $whole = Get-Whole $app
-        foreach ($path in "$volume$($Setup.Substring(3))", "$dot\setup.exe") {
-            $process = Start-Launched $path '--updated /S /currentuser'
-            $null = $process.Handle
-            Assert ($process.WaitForExit(180000)) "setup did not end: $path"
-            Assert ($process.ExitCode -eq 2) "setup ended with $($process.ExitCode): $path"
-            Assert-OneWhole $whole $app "a setup started as $path"
-            Assert (Test-Path -LiteralPath "$app\ffmpeg.dll") "the old version is not in place: $path"
-            Assert ((Get-Leftovers $app).Count -eq 0) "a folder is left: $path"
-            Assert-NoEntry "A setup started as $path"
-        }
-        [IO.Directory]::Delete($dot, $true)
-        Write-Host 'ok: no repair that Windows cannot start'
-
+        # No setup can be tried from a path that has no plain form. Windows starts no program
+        # by the number of a volume. From a folder that ends in a dot it does, but it names the
+        # program without the dot, and so the setup of that other folder runs.
         $process = Start-Launched $Setup '--updated /S /currentuser'
         $null = $process.Handle
         $held = $null

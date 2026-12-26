@@ -141,11 +141,12 @@ pub fn setup_unfinished() -> bool {
 /// or its entry for the next sign-in.
 fn repair_remains(scope: Scope) -> io::Result<bool> {
     let (root, record) = (root(scope), setup_record());
-    // A setup that succeeded can leave these two. They name an old version that
-    // the next one removes.
+    // A setup that succeeded can leave these. Two name an old version that the next
+    // one removes. The others are its proof, if the record of the other scope was
+    // not its to delete.
     let mut harmless = 0;
-    for old_version in ["User", "Other"] {
-        harmless += u32::from(registry_value(root, &record, old_version)?.is_some());
+    for left in ["User", "Other", "Whole", "WholeAt"] {
+        harmless += u32::from(registry_value(root, &record, left)?.is_some());
     }
     if registry_values(root, &record)? > harmless {
         return Ok(true);
@@ -392,9 +393,11 @@ pub(crate) fn remove_next() -> io::Result<NextApp> {
 mod tests {
     use super::*;
     use std::fs;
+    use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Registry::{
         REG_DWORD, REG_SZ, RegCreateKeyW, RegDeleteTreeW, RegOverridePredefKey, RegSetKeyValueW,
     };
+    use windows_sys::Win32::System::Threading::CreateMutexW;
 
     fn wide(text: &str) -> Vec<u16> {
         OsStr::new(text).encode_wide().chain([0]).collect()
@@ -574,6 +577,12 @@ mod tests {
         set(HKEY_CURRENT_USER, &record, "Other", "older");
         set(HKEY_LOCAL_MACHINE, &record, "User", "S-1-5-21-1");
         assert!(!setup_unfinished());
+        set(HKEY_CURRENT_USER, &record, "Whole", "proven");
+        set(HKEY_CURRENT_USER, &record, "WholeAt", "2");
+        assert!(!setup_unfinished());
+        set(HKEY_CURRENT_USER, &record, "Folder", "proven");
+        assert!(setup_unfinished());
+        delete(HKEY_CURRENT_USER, &record);
         delete(HKEY_LOCAL_MACHINE, &record);
 
         // A damaged record: what it replaced is not named, or named by nothing.
@@ -603,6 +612,96 @@ mod tests {
         set_number(HKEY_CURRENT_USER, &record, "Folder");
         assert!(setup_unfinished());
         delete(HKEY_CURRENT_USER, &record);
+
+        // The running app asks about its own folder.
+        use crate::windows::{ENGINE_EXECUTABLE, Installation, installation};
+        let judged = || match installation(&ours) {
+            Installation::Whole => "whole",
+            Installation::AtWork => "at work",
+            Installation::Incomplete(_) => "incomplete",
+            Installation::Unknown(_) => "unknown",
+        };
+        let name = Identity::THIS_BUILD.windows_setup_key();
+        let registered = format!(r"Software\{name}");
+        let own = format!(r"{registered}-setup");
+        for root in ROOTS {
+            set(root, &registered, "InstallLocation", "nowhere");
+        }
+        fs::create_dir_all(&ours).unwrap();
+        assert_eq!(judged(), "incomplete");
+        fs::create_dir(ours.join(ENGINE_EXECUTABLE)).unwrap();
+        assert_eq!(judged(), "incomplete");
+        fs::remove_dir(ours.join(ENGINE_EXECUTABLE)).unwrap();
+        fs::write(ours.join(ENGINE_EXECUTABLE), "engine").unwrap();
+        assert_eq!(judged(), "whole");
+        let (folder, other) = (ours.to_str().unwrap(), shared.to_str().unwrap());
+        let whole = |root, folder: &str, at: &str| {
+            set(root, &own, "Whole", folder);
+            set(root, &own, "WholeAt", at);
+        };
+        for (root, second) in [(ROOTS[0], ROOTS[1]), (ROOTS[1], ROOTS[0])] {
+            set(root, &own, "Folder", folder);
+            assert_eq!(judged(), "incomplete");
+            // It is certain, whatever the other record says.
+            set_number(second, &own, "Folder");
+            assert_eq!(judged(), "incomplete");
+            delete(second, &own);
+            // Without the time of its start nothing can come after it.
+            whole(root, folder, "3");
+            assert_eq!(judged(), "incomplete");
+            set(root, &own, "Since", "2");
+            // Setup has proven every file, and only its record is left.
+            assert_eq!(judged(), "whole");
+            // As numbers, not as text.
+            whole(root, folder, "10");
+            assert_eq!(judged(), "whole");
+            for (folder, at) in [(other, "3"), (folder, "2"), (folder, "1"), (folder, "")] {
+                whole(root, folder, at);
+                assert_eq!(judged(), "incomplete", "{folder} {at}");
+            }
+            set_number(root, &own, "Whole");
+            assert_eq!(judged(), "unknown");
+            set(root, &own, "Folder", other);
+            assert_eq!(judged(), "whole");
+            set_number(root, &own, "Folder");
+            assert_eq!(judged(), "unknown");
+
+            // Cut here once, and a setup for the other scope has installed here since.
+            set(root, &own, "Folder", folder);
+            whole(root, folder, "1");
+            whole(second, folder, "3");
+            assert_eq!(judged(), "whole");
+            // What cannot be read beside a proof does not matter.
+            set_number(root, &own, "Whole");
+            assert_eq!(judged(), "whole");
+            whole(root, folder, "1");
+            // Its proof is older, so nobody can say which of the two is there.
+            set(second, &registered, "InstallLocation", folder);
+            whole(second, folder, "2");
+            assert_eq!(judged(), "unknown");
+            // The other one was cut here too, and later.
+            whole(second, folder, "3");
+            set(second, &own, "Folder", folder);
+            set(second, &own, "Since", "4");
+            assert_eq!(judged(), "incomplete");
+            set(second, &registered, "InstallLocation", "nowhere");
+            delete(second, &own);
+            assert_eq!(judged(), "incomplete");
+
+            // Setup holds this name as long as it runs, and its record can go.
+            // SAFETY: a NUL-terminated name, and a handle that is closed once.
+            unsafe {
+                let mutex = CreateMutexW(std::ptr::null(), 1, wide(name).as_ptr());
+                assert!(!mutex.is_null());
+                assert_eq!(judged(), "at work");
+                whole(root, folder, "3");
+                assert_eq!(judged(), "whole");
+                whole(root, folder, "1");
+                CloseHandle(mutex);
+            }
+            assert_eq!(judged(), "incomplete");
+            delete(root, &own);
+        }
 
         set(HKEY_CURRENT_USER, &key, "InstallLocation", "nowhere");
         unclear("no folder");

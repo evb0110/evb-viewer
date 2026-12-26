@@ -453,6 +453,7 @@ fn settle_displaced(
             staging.filter(|staging| fsio::rename_to_missing(&displaced, staging).is_ok());
         drill::point("s5-set-aside")?;
         fsio::remove(removed.unwrap_or(&displaced))?;
+        fsio::sync_parent(destination);
         return Ok(None);
     }
     keep_original_beside(&displaced, destination).map(Some)
@@ -642,6 +643,14 @@ pub fn publish(
     let approved = Original::of_version(expected.version());
     let original = original.or(approved.as_ref());
     // Another document may have left it, or a Save reported as failed: it is not this Save's to remove.
+    let displaced = displaced_path(destination);
+    if matches!(expected, Expected::Missing)
+        && replace::inspect(destination) == PathState::Missing
+        && replace::inspect(&displaced) == PathState::File
+    {
+        // The reader chose a free name: an old version put back there would refuse this Save.
+        kept_originals.push(keep_original_beside(&displaced, destination)?);
+    }
     kept_originals.extend(keep_displaced(destination)?);
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;

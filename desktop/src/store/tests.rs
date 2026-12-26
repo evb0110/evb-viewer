@@ -586,8 +586,13 @@ fn refuse_moves(points: &[&str]) {
 fn a_save_works_whatever_a_volume_answers_to_links_and_exclusive_renames() {
     for exchange in [true, false] {
         for points in [
-            &["move-hard-link"][..],
-            &["move-hard-link", "move-exclusive-rename"],
+            &["move-write-through"][..],
+            &["move-write-through", "move-hard-link"],
+            &[
+                "move-write-through",
+                "move-hard-link",
+                "move-exclusive-rename",
+            ],
         ] {
             let fixture = Fixture::new("unlisted-refusal");
             let book = fixture.file("Book.pdf", ORIGINAL);
@@ -629,7 +634,11 @@ fn a_failed_save_puts_the_original_back_whatever_the_volume_answers() {
         let mut doc = fixture.open_from(&book);
         append(&mut doc, EDIT_A);
         hooks::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
-        refuse_moves(&["move-hard-link", "move-exclusive-rename"]);
+        refuse_moves(&[
+            "move-write-through",
+            "move-hard-link",
+            "move-exclusive-rename",
+        ]);
         if at_once {
             hooks::on("s4-displaced", || Err(io::Error::other(drill::Forced)));
         } else {
@@ -651,6 +660,108 @@ fn a_failed_save_puts_the_original_back_whatever_the_volume_answers() {
         assert_eq!(fs::read(&book).unwrap(), ORIGINAL, "at once: {at_once}");
         assert_eq!(fixture.beside(), ["Book.pdf"], "at once: {at_once}");
     }
+}
+
+/// Windows has no flush of a folder, so the rename itself has to bring the name to the disk, before the old
+/// version goes and before the Save is written down as done.
+#[cfg(windows)]
+#[test]
+fn a_name_is_on_the_disk_before_the_old_version_goes() {
+    use std::{cell::RefCell, rc::Rc};
+    for (save_as, fails) in [(false, false), (true, false), (false, true)] {
+        let case = format!("save as: {save_as}, fails: {fails}");
+        let fixture = Fixture::new("name-on-disk");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let target = fixture
+            .files
+            .join(if save_as { "Copy.pdf" } else { "Book.pdf" });
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        let steps = Rc::new(RefCell::new(Vec::new()));
+        for step in [
+            "s4-displaced",
+            "move-write-through",
+            "move-hard-link",
+            "move-plain-rename",
+            "s4-replaced",
+            "s5-before-acknowledge",
+        ] {
+            let (steps, hidden) = (steps.clone(), publication::displaced_path(&target));
+            hooks::on(step, move || {
+                steps.borrow_mut().push((step, hidden.exists()));
+                if fails && step == "s4-displaced" {
+                    return Err(io::Error::other(drill::Forced));
+                }
+                Ok(())
+            });
+        }
+        let state = doc.state();
+        let saved = doc.save(SaveOptions {
+            expected: state.current.map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            save_as: save_as.then_some(target.as_path()),
+            save_as_expected: Expected::Missing,
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        assert_eq!(saved.is_err(), fails, "{case}: {saved:?}");
+        // With each step: whether the old version still has its hidden name.
+        let expected: &[(&str, bool)] = match (save_as, fails) {
+            (false, false) => &[
+                ("s4-displaced", true),
+                ("move-write-through", true),
+                ("s4-replaced", true),
+                ("s5-before-acknowledge", false),
+            ],
+            (true, _) => &[
+                ("move-write-through", false),
+                ("s4-replaced", false),
+                ("s5-before-acknowledge", false),
+            ],
+            (false, true) => &[("s4-displaced", true), ("move-write-through", true)],
+        };
+        assert_eq!(*steps.borrow(), expected, "{case}");
+        let bytes = if fails {
+            ORIGINAL.to_vec()
+        } else {
+            concat(&[ORIGINAL, EDIT_A])
+        };
+        assert_eq!(fs::read(&target).unwrap(), bytes, "{case}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_rename_written_through_never_replaces_and_is_never_repeated_blindly() {
+    use super::fsio::move_to_missing;
+    let fixture = Fixture::new("write-through");
+    let source = fixture.file("Source.pdf", ORIGINAL);
+    let target = fixture.files.join("Target.pdf");
+    hooks::on("move-hard-link", || panic!("a second move"));
+
+    // Another program takes the name just before the call.
+    let taken = target.clone();
+    hooks::on("move-write-through", move || fs::write(&taken, EXTERNAL));
+    let refused = move_to_missing(&source, &target, false).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&target).unwrap(), EXTERNAL);
+    assert_eq!(fs::read(&source).unwrap(), ORIGINAL);
+    fs::remove_file(&target).unwrap();
+
+    // A share moves the file and then answers that the connection is gone, or that access is denied.
+    for code in [64, 5] {
+        let (from, to) = (source.clone(), target.clone());
+        hooks::on("move-write-through", move || {
+            fs::rename(&from, &to)?;
+            Err(io::Error::from_raw_os_error(code))
+        });
+        let unclear = move_to_missing(&source, &target, false).unwrap_err();
+        assert_eq!(unclear.raw_os_error(), Some(code));
+        assert!(!source.exists());
+        assert_eq!(fs::read(&target).unwrap(), ORIGINAL);
+        fs::rename(&target, &source).unwrap();
+    }
+    hooks::clear();
 }
 
 #[test]
@@ -684,9 +795,9 @@ fn moving_to_a_missing_name_without_hard_links_never_replaces() {
     ] {
         fs::write(&source, ORIGINAL).unwrap();
         fs::write(&target, EXTERNAL).unwrap();
-        hooks::on("move-hard-link", move || {
-            Err(io::Error::from_raw_os_error(link))
-        });
+        for step in ["move-write-through", "move-hard-link"] {
+            hooks::on(step, move || Err(io::Error::from_raw_os_error(link)));
+        }
         if let Some(code) = exclusive {
             hooks::on("move-exclusive-rename", move || {
                 Err(io::Error::from_raw_os_error(code))
@@ -717,9 +828,9 @@ fn save_as_works_when_the_volume_lacks_hard_links_and_exclusive_rename() {
         let book = fixture.file("Book.pdf", ORIGINAL);
         let target = fixture.files.join("Copy.pdf");
         let mut doc = fixture.open_from(&book);
-        hooks::on("move-hard-link", move || {
-            Err(io::Error::from_raw_os_error(link_error))
-        });
+        for step in ["move-write-through", "move-hard-link"] {
+            hooks::on(step, move || Err(io::Error::from_raw_os_error(link_error)));
+        }
         hooks::on("move-exclusive-rename", || {
             let unsupported = if cfg!(windows) { 50 } else { 22 };
             Err(io::Error::from_raw_os_error(unsupported))
@@ -1693,6 +1804,7 @@ fn fail_and_leave_hidden() {
     hooks::on("s4-replaced", || {
         hooks::on("commit", || Err(io::Error::other(drill::Forced)));
         for step in [
+            "move-write-through",
             "move-hard-link",
             "move-exclusive-rename",
             "move-plain-rename",
@@ -1727,6 +1839,35 @@ fn a_save_never_removes_what_another_documents_failed_save_left() {
     let told = second.take_kept_originals();
     assert_eq!(fs::read(&told[0].kept).unwrap(), ORIGINAL);
     assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+/// A loss of power can bring back the hidden old version after its record is gone. The reader has moved the
+/// document since and saves to its old, free name.
+#[test]
+fn a_hidden_version_without_a_record_does_not_take_a_free_name() {
+    let fixture = Fixture::new("hidden-without-record");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let target = fixture.files.join("Copy.pdf");
+    fs::write(publication::displaced_path(&target), EXTERNAL).unwrap();
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    let state = doc.state();
+    let saved = doc.save(SaveOptions {
+        expected: state.current.map(|current| current.id),
+        byte_revision: Some(state.byte_revision),
+        save_as: Some(&target),
+        save_as_expected: Expected::Missing,
+        ..SaveOptions::default()
+    });
+    assert_saved(&saved.unwrap());
+    assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    let told = doc.take_kept_originals();
+    assert_eq!(told.len(), 1);
+    assert_eq!(fs::read(&told[0].kept).unwrap(), EXTERNAL);
+    assert_eq!(
+        fixture.beside(),
+        ["Book.pdf", "Copy (original).pdf", "Copy.pdf"]
+    );
 }
 
 fn save_fails(doc: &mut DocumentDirectory) -> bool {
@@ -2448,6 +2589,7 @@ fn a_volume_that_is_away_keeps_the_record_through_a_discard() {
     append(&mut doc, EDIT_A);
     hooks::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
     refuse_moves(&[
+        "move-write-through",
         "move-hard-link",
         "move-exclusive-rename",
         "move-plain-rename",

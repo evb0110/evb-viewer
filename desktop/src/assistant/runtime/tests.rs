@@ -119,6 +119,7 @@ struct Rig {
     codex_home: tempfile::TempDir,
     home: tempfile::TempDir,
     port: u16,
+    window: AnyWindowHandle,
 }
 
 #[cfg(unix)]
@@ -129,6 +130,7 @@ impl Rig {
             codex_home: tempfile::tempdir().unwrap(),
             home: tempfile::tempdir().unwrap(),
             port: free_port(),
+            window: cx.add_window(|_, _| gpui::Empty).into(),
         };
         std::fs::write(
             rig.codex_home.path().join("config.toml"),
@@ -160,13 +162,21 @@ impl Rig {
         std::fs::read_to_string(self.codex_home.path().join("config.toml")).unwrap()
     }
 
+    fn enable(&self, cx: &mut gpui::TestAppContext) {
+        let pressed = self
+            .window
+            .update(cx, |_, window, cx| ask_external(window, cx));
+        pressed.unwrap();
+    }
+
     /// Presses Enable. Until the answer everything stays as it was.
     fn ask(&self, cx: &mut gpui::TestAppContext) {
-        cx.update(ask_external);
+        self.enable(cx);
         cx.run_until_parked();
         cx.read(|cx| {
             let state = cx.global::<Assistant>();
-            assert_eq!(state.pending, Some(Pending::Enable));
+            let window = self.window.window_id().as_u64();
+            assert_eq!(state.pending, Some((window, Pending::Enable)));
             assert!(state.external.is_none());
             assert!(!cx.global::<Settings>().active.agent_mcp);
         });
@@ -188,7 +198,7 @@ fn external_mcp_starts_after_the_yes_and_registers_with_codex(cx: &mut gpui::Tes
     let rig = Rig::new("", cx);
     let invocations = rig.home.path().join("invocations");
     assert!(!invocations.exists());
-    cx.update(ask_external);
+    rig.enable(cx);
     assert!(!invocations.exists(), "no shell on the UI thread");
     cx.run_until_parked();
     rig.ask(cx);
@@ -263,6 +273,64 @@ fn external_mcp_is_off_even_if_its_codex_entry_stays(cx: &mut gpui::TestAppConte
         error.starts_with("External MCP is off") && error.contains("config.toml is locked"),
         "{error}"
     );
+    cx.update(shutdown);
+}
+
+/// The user changed the entry in Codex's settings, so it is not removed. Off is off all the same, and
+/// the guide names what is still there.
+#[cfg(unix)]
+#[gpui::test]
+fn an_entry_changed_by_hand_is_named_when_external_mcp_goes_off(cx: &mut gpui::TestAppContext) {
+    let rig = Rig::new("", cx);
+    rig.ask(cx);
+    cx.update(|cx| answer(true, cx));
+    cx.run_until_parked();
+    let changed = rig.codex_config().replace("--mcp-proxy", "--my-proxy");
+    std::fs::write(rig.codex_home.path().join("config.toml"), &changed).unwrap();
+    cx.update(end_external);
+    cx.run_until_parked();
+    rig.assert_off();
+    assert_eq!(rig.codex_config(), changed);
+    let error = cx.read(|cx| cx.global::<Assistant>().guide.error.clone());
+    let error = error.expect("the guide says that it is still there");
+    assert!(
+        error.starts_with("External MCP is off") && error.contains("evb_viewer_dev"),
+        "{error}"
+    );
+    cx.update(shutdown);
+}
+
+/// The search for Codex can take seconds. Its question comes in the window that asked, or not at all.
+#[cfg(unix)]
+#[gpui::test]
+fn the_question_stays_with_the_window_that_asked(cx: &mut gpui::TestAppContext) {
+    let rig = Rig::new("", cx);
+    let guides = |cx: &gpui::TestAppContext| -> Vec<u64> {
+        cx.read(|cx| cx.global::<Assistant>().guides.keys().copied().collect())
+    };
+    rig.enable(cx);
+    let other: AnyWindowHandle = cx.add_window(|_, _| gpui::Empty).into();
+    cx.run_until_parked();
+    assert_eq!(guides(cx), [rig.window.window_id().as_u64()]);
+
+    // Asked again in the other window, it moves there.
+    other
+        .update(cx, |_, window, cx| ask_external(window, cx))
+        .unwrap();
+    assert_eq!(guides(cx), [other.window_id().as_u64()]);
+    cx.update(|cx| answer(false, cx));
+    cx.update(|cx| cx.global_mut::<Assistant>().guides.clear());
+
+    rig.enable(cx);
+    rig.window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(guides(cx).is_empty());
+    cx.read(|cx| {
+        let state = cx.global::<Assistant>();
+        assert!(state.pending.is_none() && !state.guide.busy);
+    });
     cx.update(shutdown);
 }
 
@@ -612,4 +680,25 @@ fn quit_ends_a_held_version_or_catalog_check(cx: &mut gpui::TestAppContext) {
             );
         }
     }
+}
+
+/// A request thread can hold the bridge a moment longer than the app does. Letting go of it there
+/// wakes nothing: the test scheduler refuses a wake from another thread.
+#[gpui::test]
+fn a_request_that_outlives_the_owner_wakes_nothing(cx: &mut gpui::TestAppContext) {
+    let install = |cx: &mut App| install_with(None, false, Vec::new(), cx);
+    cx.update(|cx| {
+        cx.set_global(Settings::load(None));
+        install(cx);
+    });
+    cx.run_until_parked();
+    let bridge = cx.update(|cx| {
+        let held = cx.global::<Assistant>().bridge.clone();
+        install(cx);
+        held
+    });
+    cx.run_until_parked();
+    std::thread::spawn(move || drop(bridge)).join().unwrap();
+    cx.run_until_parked();
+    cx.update(shutdown);
 }
