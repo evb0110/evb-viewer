@@ -66,7 +66,7 @@ pub(crate) fn take_panic(profile: &Path) -> bool {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
-enum Activation {
+pub(crate) enum Activation {
     Urls(Vec<String>),
     /// Files for the Combine list.
     Combine {
@@ -135,6 +135,9 @@ struct Request<G, T> {
     new_tab: bool,
     /// Explicit destination window and pane when initiated from a pane action.
     target: Option<OpenTarget>,
+    /// Arrived from outside the app (OS file open or second process): raise the notice window
+    /// on failure and pause the failure toast while that window stays inactive.
+    external: bool,
     /// The `content-v2` fact of a file this app just wrote. Another file under its name is not opened.
     written: Option<String>,
     grant: Option<G>,
@@ -171,7 +174,7 @@ impl<G, T> Queue<G, T> {
 
     #[cfg(test)]
     fn enqueue(&mut self, paths: Vec<PathBuf>) -> Result<u64, usize> {
-        self.enqueue_with(paths, None, false, None)
+        self.enqueue_with(paths, None, false, None, false)
     }
 
     fn enqueue_with(
@@ -180,19 +183,31 @@ impl<G, T> Queue<G, T> {
         target: Option<OpenTarget>,
         new_tab: bool,
         written: Option<String>,
+        external: bool,
     ) -> Result<u64, usize> {
         let mut paths = distinct(paths);
+        let mut duplicates = Vec::new();
         paths.retain(|path| {
-            !self.items.iter().any(|p| {
+            if let Some(index) = self.items.iter().position(|p| {
                 p.path == *path
                     && p.target == target
                     && p.new_tab == new_tab
                     && p.written == written
-            })
+            }) {
+                if external {
+                    duplicates.push(index);
+                }
+                return false;
+            }
+            true
         });
         let attempted = self.items.len() + paths.len();
         if attempted > MAX_FILES {
             return Err(attempted);
+        }
+        // A rejected batch must not change the focus policy of an earlier request.
+        for index in duplicates {
+            self.items[index].external = true;
         }
         for path in paths {
             self.next += 1;
@@ -203,6 +218,7 @@ impl<G, T> Queue<G, T> {
                 skippable: false,
                 new_tab,
                 target: target.clone(),
+                external,
                 written: written.clone(),
                 grant: None,
                 result: None,
@@ -248,15 +264,22 @@ impl<G, T> Queue<G, T> {
         jobs
     }
 
-    /// The next result to present: its path, the result, whether it takes a new tab, and its target pane.
-    fn ready(&mut self) -> Option<(PathBuf, T, bool, Option<OpenTarget>)> {
+    /// The next result to present: its path, the result, whether it takes a new tab, its target
+    /// pane, and whether it came from an external activation.
+    fn ready(&mut self) -> Option<(PathBuf, T, bool, Option<OpenTarget>, bool)> {
         let index = self
             .items
             .iter()
             .position(|r| !r.skippable || r.result.is_some())?;
         let result = self.items[index].result.take()?;
         let request = self.items.remove(index)?;
-        Some((request.path, result, request.new_tab, request.target))
+        Some((
+            request.path,
+            result,
+            request.new_tab,
+            request.target,
+            request.external,
+        ))
     }
 
     fn expire(&mut self, through: u64) {
@@ -416,14 +439,20 @@ fn should_quit_when_last_window_closes(diagnostic: bool, quitting: bool) -> bool
     !cfg!(target_os = "macos") || diagnostic || quitting
 }
 
-fn report_limit(attempted: usize, cx: &mut App) {
+fn report_limit(attempted: usize, external: bool, cx: &mut App) {
     let text = cx
         .global::<Settings>()
         .active
         .strings
         .count("errors.file.openLimit", attempted)
         .replace("{limit}", &MAX_FILES.to_string());
-    session::with_front_window(cx, move |cx| session::add_notice(text, cx));
+    session::with_front_window(cx, move |cx| {
+        if external {
+            session::add_external_notice(text, cx);
+        } else {
+            session::add_notice(text, cx);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -443,17 +472,21 @@ pub(crate) fn queued_requests_for_test(cx: &App) -> Vec<(PathBuf, bool, Option<O
 /// Opens `path` in a tab of its own, which appears only once there is a document for it: a file that
 /// cannot open leaves the tabs as they are.
 pub fn submit_in_new_tab(path: PathBuf, cx: &mut App) {
-    submit_with(vec![path], None, true, None, cx);
+    submit_with(vec![path], None, true, None, false, cx);
 }
 
 /// Opens a PDF this app just wrote in a new tab of `target`, unless another file has its name by then.
 pub(crate) fn submit_written(target: OpenTarget, written: Written, cx: &mut App) {
     let Written { path, content } = written;
-    submit_with(vec![path], Some(target), true, Some(content), cx);
+    submit_with(vec![path], Some(target), true, Some(content), false, cx);
 }
 
 pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
-    submit_with(paths, None, false, None, cx);
+    submit_with(paths, None, false, None, false, cx);
+}
+
+fn submit_external(paths: Vec<PathBuf>, cx: &mut App) {
+    submit_with(paths, None, false, None, true, cx);
 }
 
 /// Adds files to the Combine list, where the user puts them in order and starts it. Each process that
@@ -463,7 +496,7 @@ fn submit_to_combine(paths: Vec<PathBuf>, cx: &mut App) {
     update::interrupt_install(cx);
     let paths = distinct(paths);
     if paths.len() > MAX_FILES {
-        report_limit(paths.len(), cx);
+        report_limit(paths.len(), true, cx);
         return;
     }
     session::combine(paths, cx);
@@ -475,7 +508,7 @@ pub(crate) fn submit_in_pane(paths: Vec<PathBuf>, target: OpenTarget, cx: &mut A
     if paths.is_empty() {
         return;
     }
-    submit_with(paths, Some(target), false, None, cx);
+    submit_with(paths, Some(target), false, None, false, cx);
 }
 
 fn submit_with(
@@ -483,6 +516,7 @@ fn submit_with(
     target: Option<OpenTarget>,
     new_tab: bool,
     written: Option<String>,
+    external: bool,
     cx: &mut App,
 ) -> bool {
     if paths.is_empty() {
@@ -497,11 +531,11 @@ fn submit_with(
     workspace.ahead.opening(&paths);
     let last = match workspace
         .queue
-        .enqueue_with(paths, target, new_tab, written)
+        .enqueue_with(paths, target, new_tab, written, external)
     {
         Ok(last) => last,
         Err(attempted) => {
-            cx.defer(move |cx| report_limit(attempted, cx));
+            cx.defer(move |cx| report_limit(attempted, external, cx));
             return false;
         }
     };
@@ -733,7 +767,7 @@ fn pump(cx: &mut App) {
         }
         return;
     }
-    if let Some((path, result, new_tab, target)) = workspace.queue.ready() {
+    if let Some((path, result, new_tab, target, external)) = workspace.queue.ready() {
         workspace.presenting = true;
         workspace.ahead.settled(&path);
         cx.spawn(async move |cx| {
@@ -743,7 +777,9 @@ fn pump(cx: &mut App) {
                 Err(error) if crate::pilot_edit::opens_prepared(&error.code) => {
                     session::open_prepared_in(path, new_tab, target, cx)
                 }
-                Err(error) if error.code == "image" => session::open_image_in(path, target, cx),
+                Err(error) if error.code == "image" => {
+                    session::open_image_in(path, target, external, cx)
+                }
                 Err(error) => {
                     crate::app_log::error(&format!(
                         "cannot open {}: [{}] {}",
@@ -756,6 +792,7 @@ fn pump(cx: &mut App) {
                         Some(path),
                         Some(format!("[{}] {}", error.code, error.message)),
                         target,
+                        external,
                         cx,
                     )
                 }
@@ -843,6 +880,34 @@ pub(crate) fn stay_awake_for_jobs(
         }
     })
     .detach();
+}
+
+/// Handles an external activation (double-click, Combine, Dock reopen). Limit notices raise the
+/// front window at once; file requests wait until they settle so an already-open file raises only
+/// its own window, and a failed open raises the window showing its error.
+pub(crate) fn handle_activation(event: Activation, cx: &mut App) -> bool {
+    let files = |urls: Vec<String>| -> Vec<PathBuf> {
+        urls.iter()
+            .map(|item| file_url(item).unwrap_or_default())
+            .collect()
+    };
+    let paths = match event {
+        Activation::Urls(urls) => files(urls),
+        Activation::Combine { combine } => {
+            submit_to_combine(files(combine), cx);
+            return true;
+        }
+        Activation::OverLimit { attempted } => {
+            update::set_empty_start(false, cx);
+            report_limit(attempted as usize, true, cx);
+            return true;
+        }
+        Activation::Reopen => Vec::new(),
+        Activation::Handoff(request) => return request.admit(cx).is_ok(),
+    };
+    let requested = !paths.is_empty();
+    submit_external(paths, cx);
+    requested
 }
 
 pub fn run(
@@ -1073,7 +1138,7 @@ pub fn run(
             let initial = if wait {
                 let _ = first.await;
                 cx.update(|cx| cx.global_mut::<Workspace>().queue.ready())
-                    .map(|(path, result, _, _)| {
+                    .map(|(path, result, _, _, _)| {
                         options.file = Some(path);
                         result
                     })
@@ -1108,30 +1173,6 @@ pub fn run(
             if !to_combine.is_empty() {
                 cx.update(|cx| submit_to_combine(to_combine, cx));
             }
-            let handle_activation = |event, cx: &mut App| {
-                let files = |urls: Vec<String>| -> Vec<PathBuf> {
-                    urls.iter()
-                        .map(|item| file_url(item).unwrap_or_default())
-                        .collect()
-                };
-                let paths = match event {
-                    Activation::Urls(urls) => files(urls),
-                    Activation::Combine { combine } => {
-                        submit_to_combine(files(combine), cx);
-                        return true;
-                    }
-                    Activation::OverLimit { attempted } => {
-                        update::set_empty_start(false, cx);
-                        report_limit(attempted as usize, cx);
-                        return true;
-                    }
-                    Activation::Reopen => Vec::new(),
-                    Activation::Handoff(request) => return request.admit(cx).is_ok(),
-                };
-                let requested = !paths.is_empty();
-                submit(paths, cx);
-                requested
-            };
             // File associations can arrive before the startup window exists.
             let mut empty_start = no_file_argument && empty_start;
             cx.update(|cx| {
@@ -1314,8 +1355,46 @@ mod tests {
         queue.complete(last, "fifth");
         assert!(queue.ready().is_none());
         queue.expire(last);
-        assert_eq!(queue.ready(), Some(("5.pdf".into(), "fifth", false, None)));
+        assert_eq!(
+            queue.ready(),
+            Some(("5.pdf".into(), "fifth", false, None, false))
+        );
         assert!(queue.ready().is_none());
+    }
+
+    #[test]
+    fn only_accepted_external_requests_promote_a_matching_open() {
+        let mut queue = Queue::<(), ()>::default();
+        let path = PathBuf::from("shared.pdf");
+        queue.enqueue(vec![path.clone()]).unwrap();
+        queue
+            .enqueue_with(
+                vec![path.clone()],
+                None,
+                false,
+                Some("written".into()),
+                false,
+            )
+            .unwrap();
+        let mut too_many = vec![path.clone()];
+        too_many.extend((0..MAX_FILES).map(|i| PathBuf::from(format!("{i}.pdf"))));
+        assert_eq!(
+            queue.enqueue_with(too_many, None, false, None, true),
+            Err(MAX_FILES + 2)
+        );
+        assert!(queue.items.iter().all(|item| !item.external));
+        assert_eq!(
+            queue.enqueue_with(vec![path], None, false, None, true),
+            Ok(2)
+        );
+        for (id, _) in queue.start_probes() {
+            queue.probed(id, ());
+        }
+        for (id, ()) in queue.start() {
+            queue.complete(id, ());
+        }
+        assert!(queue.ready().unwrap().4);
+        assert!(!queue.ready().unwrap().4);
     }
 
     #[test]
@@ -1410,7 +1489,7 @@ mod tests {
         queue.complete(next[0].0, 2);
         assert_eq!(
             queue.ready().unwrap(),
-            (PathBuf::from("new.pdf"), 2, false, None)
+            (PathBuf::from("new.pdf"), 2, false, None, false)
         );
     }
 
