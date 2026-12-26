@@ -38,7 +38,7 @@ pub(crate) fn record(settings: &mut Value, yes: bool) {
 }
 
 #[cfg(not(test))]
-fn is_next() -> bool {
+pub(crate) fn is_next() -> bool {
     crate::version::product_name() == crate::version::NEXT_NAME
 }
 
@@ -47,6 +47,6 @@ thread_local!(pub(crate) static IS_NEXT: std::cell::Cell<bool> = const { std::ce
 
 /// Tests run as neither product.
 #[cfg(test)]
-fn is_next() -> bool {
+pub(crate) fn is_next() -> bool {
     IS_NEXT.get()
 }

@@ -2882,9 +2882,9 @@ fn render_mcp_band(
                 return;
             }
             if !needs_repair {
-                runtime::ask_external(cx);
+                runtime::ask_external(window, cx);
             } else if cx.has_global::<Assistant>() {
-                runtime::repair(cx);
+                runtime::repair(window, cx);
                 assistant::panel::open_guide(window, cx);
             }
         },
