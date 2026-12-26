@@ -13,6 +13,7 @@ use crate::shell::{
     status::{Message as _, Voice},
     theme::{KeyboardControl, Theme},
 };
+use crate::ui::ControlStates as _;
 use crate::ui::{tokens, tooltip::TooltipExt as _};
 use gpui::{
     AnyElement, App, AppContext as _, BoxShadow, ClickEvent, ClipboardItem, Context, Entity,
@@ -104,7 +105,7 @@ pub struct ToastLabels {
 
 /// Window-scoped callback invoked by toast actions or explicit dismissal.
 type WindowCallback = Rc<dyn Fn(&mut Window, &mut App)>;
-/// App-scoped callback invoked when a timed toast expires.
+/// App-scoped callback for a toast lifecycle event.
 type AppCallback = Rc<dyn Fn(&mut App)>;
 
 #[derive(Clone, Copy, Hash)]
@@ -183,6 +184,7 @@ pub struct ToastItem {
     pub actions: Vec<ToastAction>,
     /// Called once when explicitly dismissed (individually or via Dismiss all).
     pub on_dismiss: Option<WindowCallback>,
+    on_shown: Option<AppCallback>,
     /// Called once when an auto-expiring toast times out.
     pub on_expire: Option<AppCallback>,
 }
@@ -212,6 +214,7 @@ impl ToastItem {
             show_status_icon: true,
             actions: Vec::new(),
             on_dismiss: None,
+            on_shown: None,
             on_expire: None,
         }
     }
@@ -279,7 +282,6 @@ impl ToastItem {
         }
     }
 
-    #[cfg(test)]
     pub fn copy_text(mut self, text: impl Into<SharedString>) -> Self {
         let text = text.into();
         if !text.is_empty() {
@@ -315,6 +317,17 @@ impl ToastItem {
 
     pub fn on_dismiss(mut self, on_dismiss: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_dismiss = Some(Rc::new(on_dismiss));
+        self
+    }
+
+    /// Once the card actually paints inside the window, or is explicitly dismissed.
+    pub fn on_shown(mut self, shown: impl FnOnce(&mut App) + 'static) -> Self {
+        let once = std::cell::Cell::new(Some(shown));
+        self.on_shown = Some(Rc::new(move |cx| {
+            if let Some(shown) = once.take() {
+                shown(cx);
+            }
+        }));
         self
     }
 
@@ -642,6 +655,7 @@ impl ToastHost {
                     }
                     existing.item.actions = item.actions;
                     existing.item.on_dismiss = item.on_dismiss;
+                    existing.item.on_shown = item.on_shown;
                     existing.item.on_expire = item.on_expire;
                 } else {
                     existing.remaining = item.lifetime.duration();
@@ -726,6 +740,9 @@ impl ToastHost {
             self.retired
                 .insert((group, entry.item.id.clone()), entry.signature);
         }
+        if let Some(shown) = entry.item.on_shown {
+            shown(cx);
+        }
         if let Some(on_dismiss) = entry.item.on_dismiss {
             on_dismiss(window, cx);
         }
@@ -744,6 +761,9 @@ impl ToastHost {
                 if let Some(group) = entry.group {
                     self.retired
                         .insert((group, entry.item.id.clone()), entry.signature);
+                }
+                if let Some(shown) = entry.item.on_shown {
+                    shown(cx);
                 }
                 if let Some(on_dismiss) = entry.item.on_dismiss {
                     callbacks.push(on_dismiss);
@@ -1106,7 +1126,7 @@ impl Render for ToastHost {
                 (
                     theme.info,
                     theme.success,
-                    rgba(palette.warning).into(),
+                    rgba(palette.warning_ink).into(),
                     theme.error,
                 ),
             ),
@@ -1212,14 +1232,14 @@ impl Render for ToastHost {
                                     .hover(move |s| s.opacity(0.9)),
                                 ToastActionStyle::Soft => btn
                                     .border_color(gpui::transparent_black())
-                                    .bg(primary_bg.opacity(0.10))
+                                    .bg(theme.raised.on)
                                     .text_color(primary_bg)
-                                    .hover(move |s| s.bg(primary_bg.opacity(0.15))),
+                                    .control_states(theme.raised, true),
                                 ToastActionStyle::Outline => btn
                                     .border_color(border_default)
                                     .bg(popover_bg)
                                     .text_color(popover_fg)
-                                    .hover(move |s| s.bg(theme.hover)),
+                                    .control_states(theme.raised, false),
                             })
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
@@ -1264,7 +1284,7 @@ impl Render for ToastHost {
                             .bg(popover_bg)
                             .text_xs()
                             .text_color(popover_fg)
-                            .hover(move |s| s.bg(theme.hover))
+                            .control_states(theme.raised, false)
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
@@ -1308,7 +1328,7 @@ impl Render for ToastHost {
                             .bg(popover_bg)
                             .text_xs()
                             .text_color(popover_fg)
-                            .hover(move |s| s.bg(theme.hover))
+                            .control_states(theme.raised, false)
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
@@ -1393,7 +1413,7 @@ impl Render for ToastHost {
                         .size(px(tokens::CONTROL_HEIGHT_XS))
                         .rounded(px(tokens::RADIUS_XS))
                         .text_color(muted_fg)
-                        .hover(move |s| s.bg(theme.hover).text_color(popover_fg))
+                        .control_states(theme.raised.lifting(popover_fg), false)
                         .on_mouse_down(MouseButton::Left, |_, window, _| {
                             window.prevent_default();
                         })
@@ -1491,6 +1511,19 @@ impl Render for ToastHost {
                                 )
                             }),
                     )
+                    .children(item.on_shown.clone().map(|shown| {
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |bounds, (), window, cx| {
+                                let visible = bounds.intersect(&window.content_mask().bounds);
+                                if visible.size.width > px(0.) && visible.size.height > px(0.) {
+                                    shown(cx);
+                                }
+                            },
+                        )
+                        .absolute()
+                        .size_full()
+                    }))
                     .children(dismiss_button)
                     .children(progress.map(|fraction| {
                         div()
@@ -1543,7 +1576,7 @@ impl Render for ToastHost {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(muted_fg)
                     .shadow(shadows.clone())
-                    .hover(move |s| s.bg(theme.hover).text_color(popover_fg))
+                    .control_states(theme.raised.lifting(popover_fg), false)
                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                         window.prevent_default();
                     })

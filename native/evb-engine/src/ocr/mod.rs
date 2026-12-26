@@ -65,7 +65,7 @@ fn unmeasured_ocr_page_dpi_does_not_depend_on_other_pages() {
     assert_eq!(page_render_request(600., Some(96.4), false), (600., 96.4));
 }
 
-/// Thread budget of one page recognized on the calling thread. `evb-ml`
+/// Thread budget for one page or a set of concurrent pages. `evb-ml`
 /// data-parallel loops would otherwise fan out on the process-wide Rayon pool,
 /// so one worker would still run a recognition thread per core.
 struct PageThreads {
@@ -91,6 +91,44 @@ impl PageThreads {
         return self.pool.install(|| recognize(self.count));
         #[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
         recognize(self.count)
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn stream_pages(lanes: usize, worker: impl Fn() + Sync, drive: impl FnOnce()) -> Result<()> {
+    // One queue consumer per thread. A broadcast cannot be stolen by a
+    // nested ML join, so that join cannot get stuck waiting for another page.
+    // The driver stays on the caller and can keep feeding the queue.
+    let threads = PageThreads::new(lanes)?;
+    threads.pool.in_place_scope(|scope| {
+        scope.spawn_broadcast(|_, _| worker());
+        drive();
+    });
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn streaming_pages_share_only_the_job_workers_with_nested_recognition() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    stream_pages(
+        2,
+        || {
+            let sample = || (rayon::current_num_threads(), std::thread::current().id());
+            tx.send((sample(), rayon::join(sample, sample))).unwrap();
+        },
+        || {},
+    )
+    .unwrap();
+    drop(tx);
+    let pages: Vec<_> = rx.into_iter().collect();
+    let workers: HashSet<_> = pages.iter().map(|((_, id), _)| *id).collect();
+    assert_eq!(workers.len(), 2);
+    for (page, (left, right)) in pages {
+        for (count, id) in [page, left, right] {
+            assert_eq!(count, 2);
+            assert!(workers.contains(&id));
+        }
     }
 }
 
@@ -461,9 +499,10 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         let mut source_dpi_by_page = HashMap::new();
         let mut finest_source_dpi: Option<f64> = None;
         if options.render_dpi.is_none() {
+            let default_dpi = policy_raster::extraction_dpi(None);
             for page in &pages_to_recognize {
                 host.progress(completed, requested_pages)?;
-                if let Ok(Some(dpi)) = pdf.page_source_dpi(page.page_number) {
+                if let Ok(Some(dpi)) = pdf.page_source_dpi(page.page_number, default_dpi) {
                     source_dpi_by_page.insert(page.page_number, dpi);
                     finest_source_dpi = Some(finest_source_dpi.map_or(dpi, |cur| cur.max(dpi)));
                 }
@@ -690,8 +729,6 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                     closed: bool,
                 }
 
-                // Dedicated OS workers (not a rayon pool) prevent inner `evb-ml`
-                // `into_par_iter()` joins from work-stealing outer page OCR jobs.
                 let queue = (
                     Mutex::new(WorkQueue::<QueuedPage<'_>> {
                         items: VecDeque::with_capacity(lane_count),
@@ -699,82 +736,78 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                     }),
                     Condvar::new(),
                 );
-                let queue_ref = &queue;
-                let one_thread_ref = &one_thread;
-
-                std::thread::scope(|scope| {
-                    for _ in 0..lane_count {
-                        let tx = done_tx.clone();
-                        scope.spawn(move || loop {
-                            let item = {
-                                let (lock, cv) = queue_ref;
-                                let mut guard = lock.lock().expect("ocr queue lock poisoned");
-                                loop {
-                                    if let Some(job) = guard.items.pop_front() {
-                                        break Some(job);
-                                    }
-                                    if guard.closed {
-                                        break None;
-                                    }
-                                    guard = cv.wait(guard).expect("ocr queue wait poisoned");
+                stream_pages(
+                    lane_count,
+                    || loop {
+                        let item = {
+                            let (lock, cv) = &queue;
+                            let mut guard = lock.lock().expect("ocr queue lock poisoned");
+                            loop {
+                                if let Some(job) = guard.items.pop_front() {
+                                    break Some(job);
                                 }
-                            };
-                            let Some((ord_idx, page, page_dpi, init_diags, prepared, one_worker)) =
-                                item
-                            else {
-                                break;
-                            };
-                            let result = match prepared {
-                                Ok(raster) => {
-                                    let recognize = |threads| {
-                                        recognize_page_cpu(
-                                            page,
-                                            raster,
-                                            page_dpi,
-                                            0,
-                                            None,
-                                            init_diags.clone(),
-                                            cfg_ref,
-                                            store_ref,
-                                            threads,
-                                        )
-                                    };
-                                    // Lanes otherwise share the process-wide Rayon pool for
-                                    // `evb-ml` loops, which a one-worker allowance must not use.
-                                    if one_worker {
-                                        one_thread_ref.run(recognize)
-                                    } else {
-                                        recognize(1)
-                                    }
+                                if guard.closed {
+                                    break None;
                                 }
-                                Err(err) => Err(err),
-                            };
-                            let _ = tx.send((ord_idx, page, init_diags, result));
+                                guard = cv.wait(guard).expect("ocr queue wait poisoned");
+                            }
+                        };
+                        let Some((ord_idx, page, page_dpi, init_diags, prepared, one_worker)) =
+                            item
+                        else {
+                            break;
+                        };
+                        let result = match prepared {
+                            Ok(raster) => {
+                                let recognize = |threads| {
+                                    recognize_page_cpu(
+                                        page,
+                                        raster,
+                                        page_dpi,
+                                        0,
+                                        None,
+                                        init_diags.clone(),
+                                        cfg_ref,
+                                        store_ref,
+                                        threads,
+                                    )
+                                };
+                                // A host can lower the allowance to one while
+                                // the original pool is still alive.
+                                if one_worker {
+                                    one_thread.run(recognize)
+                                } else {
+                                    recognize(1)
+                                }
+                            }
+                            Err(err) => Err(err),
+                        };
+                        let _ = done_tx.send((ord_idx, page, init_diags, result));
+                    },
+                    || {
+                        drive_stream!(|ord_idx,
+                                       page,
+                                       page_dpi,
+                                       init_diags: Vec<OcrDiagnostic>,
+                                       prepared,
+                                       one_worker| {
+                            let (lock, cv) = &queue;
+                            let mut guard = lock.lock().expect("ocr queue lock poisoned");
+                            guard.items.push_back((
+                                ord_idx, page, page_dpi, init_diags, prepared, one_worker,
+                            ));
+                            cv.notify_one();
                         });
-                    }
 
-                    drive_stream!(|ord_idx,
-                                   page,
-                                   page_dpi,
-                                   init_diags: Vec<OcrDiagnostic>,
-                                   prepared,
-                                   one_worker| {
-                        let (lock, cv) = queue_ref;
+                        let (lock, cv) = &queue;
                         let mut guard = lock.lock().expect("ocr queue lock poisoned");
-                        guard
-                            .items
-                            .push_back((ord_idx, page, page_dpi, init_diags, prepared, one_worker));
-                        cv.notify_one();
-                    });
-
-                    let (lock, cv) = queue_ref;
-                    let mut guard = lock.lock().expect("ocr queue lock poisoned");
-                    if stream_res.is_err() {
-                        guard.items.clear();
-                    }
-                    guard.closed = true;
-                    cv.notify_all();
-                });
+                        if stream_res.is_err() {
+                            guard.items.clear();
+                        }
+                        guard.closed = true;
+                        cv.notify_all();
+                    },
+                )?;
             }
             #[cfg(target_os = "wasi")]
             {
@@ -972,6 +1005,7 @@ fn expand_selection(
                     page_number,
                     languages: languages.clone(),
                     painted_text_boxes: Vec::new(),
+                    partly_readable: false,
                 })
                 .collect())
         }
@@ -995,6 +1029,7 @@ fn expand_selection(
                     page_number,
                     languages: languages.clone(),
                     painted_text_boxes: Vec::new(),
+                    partly_readable: false,
                 })
                 .collect())
         }
@@ -1034,6 +1069,7 @@ fn expand_selection(
                         page_number,
                         languages: languages.clone(),
                         painted_text_boxes: Vec::new(),
+                        partly_readable: false,
                     });
                 }
             }
@@ -1070,6 +1106,7 @@ fn expand_selection(
                     page_number: page.page_number,
                     languages: page.languages,
                     painted_text_boxes: Vec::new(),
+                    partly_readable: false,
                 });
             }
             Ok(out)
@@ -1167,7 +1204,7 @@ fn run_existing_text_selection(
         }
     }
 
-    let selection_result = selection::select(selection::SelectionInput {
+    let mut selection_result = selection::select(selection::SelectionInput {
         pages: requested,
         supersession_policy,
         visibility: visibility_map,
@@ -1175,6 +1212,20 @@ fn run_existing_text_selection(
         unreadable,
         text_boxes,
     });
+
+    let selected: Vec<u32> = selection_result
+        .pages
+        .iter()
+        .map(|p| p.page_number)
+        .collect();
+    let mut annotation_boxes = pdf.probe_annotation_text_boxes(&selected);
+    for page in &mut selection_result.pages {
+        page.painted_text_boxes.extend(
+            annotation_boxes
+                .remove(&page.page_number)
+                .unwrap_or_default(),
+        );
+    }
 
     warnings.extend(selection_result.warnings);
     diagnostics.extend(

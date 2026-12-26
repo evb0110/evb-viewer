@@ -3,6 +3,7 @@
 use super::super::{Placed, StretchedImages, Viewer, stretched::StretchedPictures, thumbnails};
 use super::{EditScope, SettingsTab, controls::short_mode_key};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     ocr::session::fill,
     scan::{
@@ -54,7 +55,7 @@ pub(super) fn needs_review_button_colors(
     filtered: bool,
 ) -> (gpui::Hsla, gpui::Hsla) {
     if filtered {
-        (theme.accent_soft, theme.primary)
+        (theme.bar.on, theme.primary)
     } else {
         (gpui::transparent_black(), theme.muted)
     }
@@ -74,10 +75,11 @@ pub(super) fn needs_review_parts(label: &str, count: usize) -> (String, String, 
     }
 }
 
-/// Card outline colour in the scan thumbnail rail: only selected cards carry a border
-/// (`ScanCleanupThumbnailRail.vue` ~910); flagged pages are marked solely by the warning icon.
-pub(super) fn scan_rail_outline_color(theme: &Theme, is_selected: bool) -> Option<gpui::Hsla> {
-    is_selected.then_some(theme.primary)
+/// Card outline colour in the scan thumbnail rail: only the active leader page carries the
+/// primary border; secondary multi-selected cards use the selected card fill alone, and flagged
+/// pages are marked solely by the warning icon.
+pub(super) fn scan_rail_outline_color(theme: &Theme, is_leader: bool) -> Option<gpui::Hsla> {
+    is_leader.then_some(theme.primary)
 }
 
 /// Caption colour under a scan thumbnail card: always muted, matching Stable's
@@ -92,6 +94,7 @@ pub(in crate::viewport) struct ScanRail {
     pub(super) scroll: f32,
     pub(super) followed_page: u32,
     pub(super) needs_review_only: bool,
+    pub(super) hovered: Option<u32>,
     pub(super) origin: Point<Pixels>,
     /// Room under a thumbnail for its number and status, at the interface size of the last layout.
     pub(super) label_height: f32,
@@ -466,6 +469,14 @@ impl Viewer {
         self.scan.rail.tops = tops;
         self.scan.rail.inner_quarter_px = inner_quarter_px;
         self.scan.rail.displayed_pages = displayed;
+        if self
+            .scan
+            .rail
+            .hovered
+            .is_some_and(|page| !self.scan.rail.displayed_pages.contains(&page))
+        {
+            self.scan.rail.hovered = None;
+        }
 
         if let Some((anchor_page, rel_top, old_row_h)) = scroll_anchor
             && let Some(&(_, new_top, new_thumb_h)) = self
@@ -732,7 +743,7 @@ impl Viewer {
         let selected_count = self.scan.selected.len();
         let busy = running;
         let theme_copy = *theme;
-        let warning_color: gpui::Hsla = rgba(palette.warning).into();
+        let warning_color: gpui::Hsla = rgba(palette.warning_ink).into();
 
         let redetect_entity = entity.clone();
         let redetect_btn = ui::IconButton::new(
@@ -759,8 +770,6 @@ impl Viewer {
             .gap(s(tokens::SPACE_SM));
         if show_needs_review {
             let (nr_bg, nr_fg) = needs_review_button_colors(theme, filtered);
-            let hover_bg = theme.hover;
-            let hover_fg = if filtered { theme.primary } else { theme.text };
             let (nr_lead, nr_count, nr_trail) =
                 needs_review_parts(&needs_review_label, flagged_count);
             let mut nr_btn = div()
@@ -788,9 +797,7 @@ impl Viewer {
                 .cursor_default()
                 .when(!busy, |el| {
                     el.keyboard_control(*theme)
-                        .when(!filtered, |el| {
-                            el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
-                        })
+                        .control_states(theme.bar.lifting(theme.text), filtered)
                         .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                             window.prevent_default()
                         })
@@ -1065,7 +1072,7 @@ impl Viewer {
                                                 .size(s(20.0))
                                                 .icon_size(s(tokens::ICON_SIZE_XS))
                                                 .icon_color(warning_color)
-                                                .hover_bg(theme.row_action_hover)
+                                                .states(theme.row)
                                                 .disabled(busy)
                                                 .on_click(move |_, _, cx| {
                                                     inspect_entity.update(cx, |viewer, cx| {
@@ -1131,7 +1138,7 @@ impl Viewer {
                                     st.opacity(1.0).border_color(theme_copy.primary)
                                 })
                                 .cursor_default()
-                                .hover(move |st| st.bg(theme_copy.row_action_hover))
+                                .control_states(theme_copy.row, false)
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     |_: &MouseDownEvent, window, cx| {
@@ -1173,6 +1180,15 @@ impl Viewer {
                         .flex()
                         .flex_col()
                         .map(crate::ui::navigation_cursor)
+                        .on_hover(cx.listener(move |viewer, entered: &bool, _, cx| {
+                            let hovered = &mut viewer.scan.rail.hovered;
+                            if *entered {
+                                *hovered = Some(page);
+                            } else if *hovered == Some(page) {
+                                *hovered = None;
+                            }
+                            cx.notify();
+                        }))
                         .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                             window.prevent_default()
                         })
@@ -1373,7 +1389,8 @@ impl Viewer {
                                     let is_leader = item.page == viewer.scan.page;
                                     let is_selected =
                                         is_leader || viewer.scan.selected.contains(&item.page);
-                                    if is_selected {
+                                    let hovered = viewer.scan.rail.hovered == Some(item.page);
+                                    {
                                         let card = Bounds::new(
                                             item.bounds.origin - point(px(6.0), px(6.0)),
                                             size(
@@ -1382,14 +1399,13 @@ impl Viewer {
                                                     + px(viewer.scan.rail.label_height + 8.0),
                                             ),
                                         );
-                                        window.paint_quad(gpui::PaintQuad {
-                                            bounds: card,
-                                            corner_radii: gpui::Corners::all(px(tokens::RADIUS_MD)),
-                                            background: theme_copy.selected.into(),
-                                            border_widths: Default::default(),
-                                            border_color: gpui::transparent_black(),
-                                            border_style: Default::default(),
-                                        });
+                                        theme_copy.bar.paint(
+                                            card,
+                                            gpui::Corners::all(px(tokens::RADIUS_MD)),
+                                            is_selected.into(),
+                                            hovered,
+                                            window,
+                                        );
                                     }
                                     window.paint_quad(gpui::PaintQuad {
                                         bounds: item.bounds,
@@ -1413,7 +1429,7 @@ impl Viewer {
                                         painted.push(painted_key.clone());
                                     }
                                     if let Some(outline) =
-                                        scan_rail_outline_color(&theme_copy, is_selected)
+                                        scan_rail_outline_color(&theme_copy, is_leader)
                                     {
                                         window.paint_quad(gpui::PaintQuad {
                                             bounds: item.bounds.dilate(px(2.0)),

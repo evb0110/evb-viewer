@@ -33,6 +33,21 @@ pub struct Strings {
     entries: Arc<HashMap<String, Value>>,
 }
 
+/// Only a known write location identifies the full volume. A child process
+/// can also run out of space while reading an evicted input.
+pub(crate) fn disk_full_key(error: &crate::engine::Error) -> Option<&'static str> {
+    use crate::engine::UserReason;
+    match (&error.user_reason, error.code.as_str()) {
+        (Some(UserReason::AppDiskFull(_)), _) | (_, "app-disk-full") => Some("errors.disk.appFull"),
+        (Some(UserReason::TemporaryDiskFull(_)), _) | (_, "temporary-disk-full") => {
+            Some("errors.disk.temporaryFull")
+        }
+        (_, "disk-full") => Some("errors.disk.full"),
+        _ if crate::pilot_edit::is_full_disk(&error.message) => Some("errors.disk.full"),
+        _ => None,
+    }
+}
+
 /// Only catalogue text with typed values is a user-facing notice. Error details are not one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NoticeText {
@@ -127,7 +142,8 @@ impl NoticeText {
         };
         if unsaved {
             return match key {
-                "errors.save.publicationUncertain"
+                "errors.file.onlineOnly"
+                | "errors.save.publicationUncertain"
                 | "errors.save.publicationNotWritten"
                 | "errors.save.signedOriginal"
                 | "errors.save.incompleteOriginal"
@@ -194,6 +210,7 @@ impl NoticeText {
                 Self::Limit("errors.annotation.bookmarkDepth", *limit)
             }
             UserReason::RecoveryNoteTooLong => Self::Key("errors.workspace.recoveryNoteTooLong"),
+            UserReason::OutputNameTaken => Self::Key("errors.export.nameTaken"),
             UserReason::PublicationUncertain => Self::Key("errors.save.publicationUncertain"),
             UserReason::AppDiskFull(folder) => {
                 Self::Path("errors.save.appDiskFull", folder.clone())
@@ -392,13 +409,22 @@ impl Strings {
     /// (`app/utils/formatters.ts`): localized units (`common.unit*`), localized
     /// decimal separator, and `Intl.NumberFormat`-matching thousands grouping.
     pub fn format_bytes(&self, bytes: u64) -> String {
+        self.format_bytes_with_base(bytes, 1024)
+    }
+
+    /// The log export limit is expressed in decimal MB.
+    pub fn format_log_bytes(&self, bytes: u64) -> String {
+        self.format_bytes_with_base(bytes, 1000)
+    }
+
+    fn format_bytes_with_base(&self, bytes: u64, base: u64) -> String {
         const UNITS: [&str; 4] = [
             "common.unitKilobyte",
             "common.unitMegabyte",
             "common.unitGigabyte",
             "common.unitTerabyte",
         ];
-        if bytes < 1024 {
+        if bytes < base {
             return format!(
                 "{} {}",
                 self.format_uint(bytes),
@@ -408,8 +434,8 @@ impl Strings {
         let mut value = bytes as f64;
         let mut unit_index = 0usize;
         loop {
-            value /= 1024.0;
-            if value < 1024.0 || unit_index + 1 >= UNITS.len() {
+            value /= base as f64;
+            if value < base as f64 || unit_index + 1 >= UNITS.len() {
                 break;
             }
             unit_index += 1;
@@ -594,6 +620,7 @@ mod tests {
                 // These are about both apps, whichever of them shows them.
                 for key in [
                     "nextImport.movedTitle",
+                    "nextImport.completeTitle",
                     "nextImport.sharedDescription",
                     "nextImport.linkedDescription",
                     "nextImport.unfinishedDescription",
@@ -604,7 +631,13 @@ mod tests {
                     assert!(text.contains(NEXT), "{code} {key}: {text}");
                     assert_eq!(others.matches(STABLE).count(), 1, "{code} {key}: {text}");
                 }
-                for key in ["nextImport.laterTitle", "nextImport.appKeptTitle"] {
+                for key in [
+                    "nextImport.laterTitle",
+                    "nextImport.completeDescription",
+                    "nextImport.checkFolder",
+                    "nextImport.unreadable",
+                    "nextImport.hiddenCopy",
+                ] {
                     let text = strings.text(key);
                     assert!(text.contains(NEXT), "{code} {key}: {text}");
                 }
@@ -724,6 +757,7 @@ mod tests {
             UserReason::SaveApplyingOcr,
             UserReason::BookmarkDepth(128),
             UserReason::RecoveryNoteTooLong,
+            UserReason::OutputNameTaken,
             UserReason::PublicationUncertain,
             UserReason::AppDiskFull("/app/data".into()),
             UserReason::TemporaryDiskFull("/tmp".into()),
@@ -742,6 +776,11 @@ mod tests {
                 NoticeText::Key("errors.annotation.pageLabels"),
                 NoticeText::Key("errors.annotation.notePageUnavailable"),
                 NoticeText::Key("errors.annotation.previewFailed"),
+                NoticeText::Key("errors.file.onlineOnly"),
+                NoticeText::Key("errors.file.partDownloadFailed"),
+                NoticeText::Key("errors.disk.appFull"),
+                NoticeText::Key("errors.disk.full"),
+                NoticeText::Key("errors.disk.temporaryFull"),
                 NoticeText::Key("errors.save.signedOriginal"),
                 NoticeText::Key("errors.save.incompleteOriginal"),
                 NoticeText::Key("errors.save.nameTaken"),

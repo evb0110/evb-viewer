@@ -371,18 +371,6 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     }
     view_items.extend([
         MenuItem::separator(),
-        MenuItem::action(label("menu.splitEditorRight"), commands::SplitRight)
-            .disabled(!enabled(Action::SplitRight)),
-        MenuItem::action(label("menu.splitEditorDown"), commands::SplitDown)
-            .disabled(!enabled(Action::SplitDown)),
-        MenuItem::action(label("menu.newPaneRight"), commands::NewPaneRight)
-            .disabled(!ctx.has_window || !enabled(Action::NewPaneRight)),
-        MenuItem::action(label("menu.newPaneDown"), commands::NewPaneDown)
-            .disabled(!ctx.has_window || !enabled(Action::NewPaneDown)),
-        MenuItem::action(label("menu.maximizePane"), commands::MaximizePane)
-            .checked(focus.pane_maximized)
-            .disabled(!ctx.has_window || !enabled(Action::MaximizePane)),
-        MenuItem::separator(),
         MenuItem::action(label("annotations.penTabletMode"), commands::PenTabletMode)
             .checked(focus.pen_tablet_mode)
             .disabled(ctx.has_window && !enabled(Action::PenTabletMode)),
@@ -438,6 +426,18 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         MenuItem::action(label("menu.previousTab"), commands::PreviousTab)
             .disabled(!ctx.has_window || !enabled(Action::PreviousTab)),
         MenuItem::separator(),
+        MenuItem::action(label("menu.splitEditorRight"), commands::SplitRight)
+            .disabled(!enabled(Action::SplitRight)),
+        MenuItem::action(label("menu.splitEditorDown"), commands::SplitDown)
+            .disabled(!enabled(Action::SplitDown)),
+        MenuItem::action(label("menu.newPaneRight"), commands::NewPaneRight)
+            .disabled(!ctx.has_window || !enabled(Action::NewPaneRight)),
+        MenuItem::action(label("menu.newPaneDown"), commands::NewPaneDown)
+            .disabled(!ctx.has_window || !enabled(Action::NewPaneDown)),
+        MenuItem::action(label("menu.maximizePane"), commands::MaximizePane)
+            .checked(focus.pane_maximized)
+            .disabled(!ctx.has_window || !enabled(Action::MaximizePane)),
+        MenuItem::separator(),
         MenuItem::action(
             label("menu.moveActiveTabToNewWindow"),
             commands::MoveTabToNewWindow,
@@ -478,7 +478,7 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         MenuItem::submenu(Menu::new(label("menu.troubleshooting")).items([
             MenuItem::action(label("menu.taskManager"), commands::TaskManager),
             MenuItem::action(label("menu.showLog"), commands::ShowLog),
-            MenuItem::action(label("menu.saveLog"), commands::SaveLog),
+            MenuItem::action(label("menu.saveLog"), commands::SaveLog).disabled(focus.modal),
         ])),
         MenuItem::separator(),
     ];
@@ -900,6 +900,43 @@ mod tests {
     }
 
     #[test]
+    fn pane_commands_are_only_in_window_and_follow_the_active_pane() {
+        use Action::{MaximizePane, NewPaneDown, NewPaneRight, SplitDown, SplitRight};
+        let strings = Strings::default();
+        let panes = [
+            SplitRight,
+            SplitDown,
+            NewPaneRight,
+            NewPaneDown,
+            MaximizePane,
+        ];
+        for is_mac in [true, false] {
+            for maximized in [false, true] {
+                let mut ctx = pdf_context(is_mac);
+                ctx.focus.can_split = !maximized;
+                ctx.focus.pane_maximized = maximized;
+                ctx.focus.can_maximize_pane = !maximized;
+                let menus = build(ctx, &strings);
+                let mut found = Vec::new();
+                for menu in &menus {
+                    let mut items = Vec::new();
+                    collect_items(&menu.items, &mut items);
+                    for (_, item, disabled) in items {
+                        if let Some(action) = Action::from_gpui_action(item)
+                            && panes.contains(&action)
+                        {
+                            assert_eq!(menu.name.as_ref(), strings.text("menu.window"));
+                            assert_eq!(disabled, maximized && action != MaximizePane);
+                            found.push(action);
+                        }
+                    }
+                }
+                assert_eq!(found, panes);
+            }
+        }
+    }
+
+    #[test]
     fn window_menu_items_are_localized_across_all_nine_locales() {
         for (index, (code, _)) in crate::shell::catalog::LANGUAGES.iter().enumerate() {
             let strings = Strings::new(index);
@@ -1126,11 +1163,12 @@ mod tests {
                 "{code}"
             );
             for is_mac in [false, true] {
-                for start in [false, true] {
+                for (start, modal) in [(false, false), (true, false), (false, true), (true, true)] {
                     let mut context = pdf_context(is_mac);
                     if start {
                         context.focus = Focus::default();
                     }
+                    context.focus.modal = modal;
                     let menus = build(context, &strings);
                     let help = menus
                         .iter()
@@ -1145,7 +1183,7 @@ mod tests {
                     let (name, action, disabled) = actions[show + 1];
                     assert_eq!(name, strings.text("menu.saveLog"));
                     assert!(action.as_any().is::<commands::SaveLog>());
-                    assert!(!disabled);
+                    assert_eq!(disabled, modal);
                     assert_eq!(
                         crate::shell::menu_icons::gpui_action(action),
                         "ph:floppy-disk"

@@ -825,12 +825,36 @@ mod tests {
 
     #[test]
     fn an_app_that_lets_go_is_noticed_before_its_bytes_are_read() {
-        let (input, mut app) = io::pipe().unwrap();
+        let (mut input, mut app) = io::pipe().unwrap();
         assert!(!let_go(&input));
         app.write_all(b"half a package").unwrap();
         assert!(!let_go(&input));
         drop(app);
+
+        // A concurrent spawn can hold a copy of the writer between fork and exec.
+        // Wait for the last writer, ignoring the readable bytes already in the pipe.
+        let mut pipe = libc::pollfd {
+            fd: input.as_raw_fd(),
+            events: 0,
+            revents: 0,
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "pipe writer still open");
+            // SAFETY: one valid descriptor, borrowed from input for this call.
+            let ready = unsafe { libc::poll(&mut pipe, 1, left.as_millis() as libc::c_int) };
+            if ready < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            assert_eq!(ready, 1, "expected the pipe to hang up");
+            assert_ne!(pipe.revents & libc::POLLHUP, 0);
+            break;
+        }
         assert!(let_go(&input));
+        let mut bytes = Vec::new();
+        input.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"half a package");
     }
 
     #[test]

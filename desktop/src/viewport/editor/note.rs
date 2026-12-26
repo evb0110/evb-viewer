@@ -419,7 +419,13 @@ impl Viewer {
             .strings
             .text("annotations.emptyNote");
         let label = SharedString::from(format_note_tooltip_text(contents, empty_label));
-        ui::note_tooltip_overlay(label, marker_bounds, window.viewport_size().width, cx)
+        ui::note_tooltip_overlay(
+            "note-marker-tooltip",
+            label,
+            marker_bounds,
+            window.viewport_size().width,
+            cx,
+        )
     }
 
     pub(in crate::viewport) fn delete_open_note(
@@ -506,6 +512,7 @@ impl Viewer {
         let can_delete_header = !locked && (existing_note || draft.note.markup_comment());
 
         let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
         let accent_rgb = kinds::rgb(draft.note.annotation().fields.get("color"));
         let note_theme = Theme::note(active.dark, accent_rgb);
         let title = active
@@ -562,7 +569,7 @@ impl Viewer {
                             .icon_color(note_theme.delete_fg)
                             .bg(note_theme.delete_bg)
                             .border_color(note_theme.delete_border)
-                            .hover_bg(note_theme.delete_bg)
+                            .states(theme.row)
                             .hover_fg(note_theme.delete_fg)
                             .on_click(move |_, window, cx| {
                                 delete_view.update(cx, |viewer, cx| {
@@ -581,7 +588,7 @@ impl Viewer {
                         .icon_color(note_theme.button_fg)
                         .bg(note_theme.button_bg)
                         .border_color(note_theme.button_border)
-                        .hover_bg(note_theme.button_bg)
+                        .states(theme.row)
                         .hover_fg(note_theme.button_fg)
                         .on_click(move |_, window, cx| {
                             minimize_view.update(cx, |viewer, cx| {
@@ -685,7 +692,7 @@ impl Viewer {
             corner,
             Point::default(),
             ui::handle::resize_cursor(1.0, 1.0),
-            Theme::new(cx.global::<Settings>().active.dark).primary,
+            theme.primary,
         )
         .debug_selector(|| "note-resize-grip".into())
         .on_mouse_down(
@@ -1472,7 +1479,7 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
             assert_eq!(
-                cx.read(|cx| view.read(cx).page_cursor_at(pin)),
+                cx.read(|cx| view.read(cx).page_cursor_at(pin, cx)),
                 CursorStyle::PointingHand,
                 "hand={hand} cursor over note marker must be PointingHand"
             );
@@ -1778,7 +1785,7 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
             assert_eq!(
-                cx.read(|cx| view.read(cx).page_cursor_at(pt)),
+                cx.read(|cx| view.read(cx).page_cursor_at(pt, cx)),
                 CursorStyle::OpenHand,
                 "Hand mode cursor over {name} must stay OpenHand"
             );

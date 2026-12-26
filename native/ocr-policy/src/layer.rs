@@ -117,6 +117,29 @@ impl Layer {
     }
 
     pub fn filter_painted(&mut self, boxes: &[Rect]) {
+        // Only the covered share of the word counts. A mark that lies inside a
+        // word says nothing about the word itself.
+        self.drop_words(boxes, |word| {
+            let painted = covered(word, boxes);
+            painted > 0. && painted / area(word) >= 0.35
+        });
+    }
+
+    /// On a page that can be read only in part, `boxes` can hold single letters
+    /// of a word whose others are unreadable. The word stays as it is on the
+    /// page, so OCR must not add it again. A raised mark is no letter of it.
+    pub fn filter_partly_read(&mut self, boxes: &[Rect]) {
+        self.drop_words(boxes, |word| {
+            let slack = (word[3] - word[1]) * 0.15;
+            boxes.iter().any(|b| {
+                b[1] <= word[1] + slack
+                    && b[3] >= word[3] - slack
+                    && (word[0]..=word[2]).contains(&((b[0] + b[2]) * 0.5))
+            })
+        });
+    }
+
+    fn drop_words(&mut self, boxes: &[Rect], known: impl Fn(Rect) -> bool) {
         if boxes.is_empty() {
             return;
         }
@@ -144,14 +167,7 @@ impl Layer {
                         })
                         .reduce(union)
                         .unwrap();
-                    let size = area(rect);
-                    let mut total = 0.;
-                    !boxes.iter().any(|&other| {
-                        let overlap = intersection(rect, other);
-                        total += overlap;
-                        overlap > 0.
-                            && (overlap / size.min(area(other)) >= 0.5 || total / size >= 0.35)
-                    })
+                    !known(rect)
                 });
                 !line.words.is_empty()
             });
@@ -159,6 +175,45 @@ impl Layer {
         });
         self.reindex();
     }
+}
+
+/// Area of `rect` that `boxes` cover together, without counting text painted
+/// twice in the same place (shadows, simulated bold) twice.
+fn covered(rect: Rect, boxes: &[Rect]) -> f64 {
+    let clips: Vec<Rect> = boxes
+        .iter()
+        .filter(|&&b| intersection(rect, b) > 0.)
+        .map(|b| {
+            [
+                b[0].max(rect[0]),
+                b[1].max(rect[1]),
+                b[2].min(rect[2]),
+                b[3].min(rect[3]),
+            ]
+        })
+        .collect();
+    let mut xs: Vec<f64> = clips.iter().flat_map(|b| [b[0], b[2]]).collect();
+    xs.sort_by(f64::total_cmp);
+    xs.windows(2)
+        .map(|x| {
+            let mut column: Vec<_> = clips
+                .iter()
+                .filter(|b| b[0] <= x[0] && b[2] >= x[1])
+                .map(|b| (b[1], b[3]))
+                .collect();
+            column.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut end = f64::NEG_INFINITY;
+            let height: f64 = column
+                .into_iter()
+                .map(|(top, bottom)| {
+                    let new = (bottom - top.max(end)).max(0.);
+                    end = end.max(bottom);
+                    new
+                })
+                .sum();
+            (x[1] - x[0]) * height
+        })
+        .sum()
 }
 
 pub fn normalize_micro(text: &str, lang: Option<&str>) -> String {

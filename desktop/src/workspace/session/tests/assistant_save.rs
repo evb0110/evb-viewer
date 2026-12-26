@@ -125,7 +125,8 @@ impl Case<'_> {
 
     /// Runs the first UI step of `call` alone: what it began goes on later.
     fn step(&mut self, call: &mut Call) {
-        for _ in 0..1000 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             if let Ok(job) = call.jobs.try_recv() {
                 return TestAppContext::update(self.cx, |cx| job(cx));
             }
@@ -148,7 +149,8 @@ impl Case<'_> {
 
     /// Runs the UI steps of `call` until it answers, or until the question shows.
     fn drive(&mut self, call: &mut Call, stop_at_question: bool) -> Option<Answer> {
-        for _ in 0..1000 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             while let Ok(job) = call.jobs.try_recv() {
                 // Not inside an update of the window: the step updates it itself.
                 TestAppContext::update(self.cx, |cx| job(cx));
@@ -465,4 +467,37 @@ fn a_save_that_drops_the_protection_asks_until_the_user_agrees(cx: &mut TestAppC
             .cx
             .read(|cx| case.shared.read(cx).asks_before_save(false, cx))
     );
+}
+
+#[gpui::test]
+fn save_log_leaves_the_protected_save_question_and_quit_can_be_cancelled(cx: &mut TestAppContext) {
+    let mut case = open("quit-protected-save-log", cx);
+    case.cx.update(|_, cx| {
+        case.shared
+            .update(cx, |document, _| document.protected = true)
+    });
+    case.delete_pages(false);
+    case.cx.update(|_, cx| quit(cx));
+    case.cx.run_until_parked();
+    assert_eq!(case.dialog(), Some("confirm-close"));
+    case.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let save = case.cx.debug_bounds("dialog-button-1").unwrap();
+    case.cx
+        .simulate_click(save.center(), gpui::Modifiers::none());
+    case.cx.run_until_parked();
+    assert_eq!(case.dialog(), Some("unprotected"));
+    case.cx
+        .update(|_, cx| cx.dispatch_action(&crate::shell::commands::SaveLog));
+    case.cx.run_until_parked();
+    assert_eq!(case.dialog(), Some("unprotected"));
+    case.cx.simulate_keystrokes("escape");
+    case.cx.run_until_parked();
+    assert!(!case.cx.read(is_quitting));
+    assert!(case.dirty());
+    case.cx.update(|_, cx| quit(cx));
+    case.cx.run_until_parked();
+    assert_eq!(case.dialog(), Some("confirm-close"));
+    case.cx.simulate_keystrokes("escape");
+    case.cx.run_until_parked();
+    assert!(!case.cx.read(is_quitting));
 }
