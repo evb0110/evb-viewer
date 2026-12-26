@@ -2093,6 +2093,14 @@ export default {
         outlineMenu: 'Actions de signet',
         annotationMenu: 'Actions d’annotation',
         deleteAnnotation: 'Supprimer l’annotation',
+        deleteAnnotations: plural({
+            one: 'Supprimer {count} annotation',
+            other: 'Supprimer {count} annotations',
+        }),
+        annotationsSelected: plural({
+            one: '{count} annotation',
+            other: '{count} annotations',
+        }),
         deleteImage: 'Supprimer l’image',
         deleteStickyNote: 'Supprimer la note autocollante',
         deleteHighlight: 'Supprimer le surlignage',
@@ -3096,6 +3104,7 @@ export default {
         scopeRange: 'Plage de pages',
         rangePlaceholder: 'ex. 3-12',
         scopeSelected: 'Pages sélectionnées ({count})',
+        scopeSelectedPage: 'Page sélectionnée ({page})',
         apply: 'Appliquer le recadrage',
         removeCrop: 'Supprimer le recadrage',
     },

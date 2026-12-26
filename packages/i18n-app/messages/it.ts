@@ -2085,6 +2085,14 @@ export default {
         outlineMenu: 'Azioni segnalibro',
         annotationMenu: 'Azioni annotazione',
         deleteAnnotation: 'Elimina annotazione',
+        deleteAnnotations: plural({
+            one: 'Elimina {count} annotazione',
+            other: 'Elimina {count} annotazioni',
+        }),
+        annotationsSelected: plural({
+            one: '{count} annotazione',
+            other: '{count} annotazioni',
+        }),
         deleteImage: 'Elimina immagine',
         deleteStickyNote: 'Elimina nota adesiva',
         deleteHighlight: 'Elimina evidenziazione',
@@ -3076,6 +3084,7 @@ export default {
         scopeRange: 'Intervallo di pagine',
         rangePlaceholder: 'es. 3-12',
         scopeSelected: 'Pagine selezionate ({count})',
+        scopeSelectedPage: 'Pagina selezionata ({page})',
         apply: 'Applica ritaglio',
         removeCrop: 'Rimuovi ritaglio',
     },

@@ -2058,6 +2058,14 @@ export default {
         outlineMenu: 'Bookmark actions',
         annotationMenu: 'Annotation actions',
         deleteAnnotation: 'Delete annotation',
+        deleteAnnotations: plural({
+            one: 'Delete {count} annotation',
+            other: 'Delete {count} annotations',
+        }),
+        annotationsSelected: plural({
+            one: '{count} annotation',
+            other: '{count} annotations',
+        }),
         deleteImage: 'Delete image',
         deleteStickyNote: 'Delete sticky note',
         deleteHighlight: 'Delete highlight',
@@ -3020,6 +3028,7 @@ export default {
         scopeRange: 'Page range',
         rangePlaceholder: 'e.g. 3-12',
         scopeSelected: 'Selected pages ({count})',
+        scopeSelectedPage: 'Selected page ({page})',
         apply: 'Apply Crop',
         removeCrop: 'Remove Crop',
     },

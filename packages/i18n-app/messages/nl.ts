@@ -2087,6 +2087,14 @@ export default {
         outlineMenu: 'Bladwijzeracties',
         annotationMenu: 'Annotatieacties',
         deleteAnnotation: 'Annotatie verwijderen',
+        deleteAnnotations: plural({
+            one: '{count} annotatie verwijderen',
+            other: '{count} annotaties verwijderen',
+        }),
+        annotationsSelected: plural({
+            one: '{count} annotatie',
+            other: '{count} annotaties',
+        }),
         deleteImage: 'Afbeelding verwijderen',
         deleteStickyNote: 'Plaknotitie verwijderen',
         deleteHighlight: 'Markering verwijderen',
@@ -3080,6 +3088,7 @@ export default {
         scopeRange: 'Paginabereik',
         rangePlaceholder: 'bijv. 3-12',
         scopeSelected: 'Geselecteerde pagina’s ({count})',
+        scopeSelectedPage: 'Geselecteerde pagina ({page})',
         apply: 'Bijsnijden toepassen',
         removeCrop: 'Bijsnijden verwijderen',
     },

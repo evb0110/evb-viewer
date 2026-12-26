@@ -23,6 +23,7 @@ use crate::{
 };
 use gpui::{ClipboardItem, Context, KeyDownEvent, Pixels, Point, Window, point, px};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 /// Stable's bookmark color presets (`app/constants/pdfColors.ts::BOOKMARK_COLOR_PRESETS`).
 pub(super) const BOOKMARK_COLOR_PRESETS: [&str; 6] = [
@@ -63,12 +64,12 @@ pub(super) enum CanvasChoice {
         partial: bool,
     },
     SetAnnotationColor {
-        id: String,
+        ids: Arc<[String]>,
         color: &'static str,
         generation: u64,
     },
     DeleteAnnotation {
-        id: String,
+        ids: Arc<[String]>,
         generation: u64,
     },
     CopySelection,
@@ -212,6 +213,15 @@ fn annotation_supports_color(entity: &Entity) -> bool {
     matches!(entity.kind, Kind::TextMarkup | Kind::Note | Kind::Shape)
 }
 
+/// The colour every one of `entities` has.
+fn shared_color<'a>(entities: impl IntoIterator<Item = &'a Entity>) -> Option<String> {
+    let mut colors = entities.into_iter().map(annotation_color);
+    let first = colors.next()??;
+    colors
+        .all(|color| color.as_ref() == Some(&first))
+        .then_some(first)
+}
+
 fn push_separator(entries: &mut Vec<ui::MenuEntry<Choice>>) {
     if !entries.is_empty() && !matches!(entries.last(), Some(ui::MenuEntry::Separator)) {
         entries.push(ui::MenuEntry::Separator);
@@ -321,17 +331,28 @@ impl Viewer {
                     has_selection = false;
                 }
             }
+            // On one of several selected annotations the menu is about all of them.
+            let ids: Arc<[String]> = self.editor.selected.clone().into();
+            let group: Vec<_> = ids.iter().filter_map(|id| self.annotation(id)).collect();
+            let count = group.len();
+            let several = count > 1;
+            let current = shared_color(group.iter().copied());
+            let colored = group.iter().all(|entity| annotation_supports_color(entity));
+            let read_only = group
+                .iter()
+                .any(|entity| entity.fields.get("readOnly") == Some(&Value::Bool(true)));
             push_separator(&mut entries);
+            let label = if several {
+                strings.count("contextMenu.annotationsSelected", count)
+            } else {
+                strings.text(annotation_kind_key(&entity)).to_owned()
+            };
             entries.push(ui::MenuEntry::LabelWithDot {
-                label: strings
-                    .text(annotation_kind_key(&entity))
-                    .to_uppercase()
-                    .into(),
-                color: annotation_color(&entity).map(Into::into),
+                label: label.to_uppercase().into(),
+                color: current.clone().map(Into::into),
             });
             let is_image = entity.kind == Kind::PlacedImage;
-            let read_only = entity.fields.get("readOnly") == Some(&Value::Bool(true));
-            if !is_image && NoteDraft::editing(&entity).is_some() {
+            if !several && !is_image && NoteDraft::editing(&entity).is_some() {
                 entries.push(
                     ui::MenuItem::new(
                         Choice::Canvas(CanvasChoice::OpenAnnotationNote {
@@ -344,7 +365,7 @@ impl Viewer {
                     .into(),
                 );
             }
-            if !is_image {
+            if !several && !is_image {
                 let (text, partial) = self.annotation_copy_text(&entity);
                 let disabled = text.is_empty();
                 entries.push(
@@ -356,14 +377,13 @@ impl Viewer {
                     .into(),
                 );
             }
-            if editable && !read_only && annotation_supports_color(&entity) {
-                let current = annotation_color(&entity);
+            if editable && !read_only && colored {
                 let swatches = ANNOTATION_COLOR_SWATCHES
                     .iter()
                     .map(|&hex| {
                         ui::MenuColorSwatch::new(
                             Choice::Canvas(CanvasChoice::SetAnnotationColor {
-                                id: annot_id.clone(),
+                                ids: ids.clone(),
                                 color: hex,
                                 generation,
                             }),
@@ -388,11 +408,12 @@ impl Viewer {
             } else if editable {
                 entries.push(
                     ui::MenuItem::new(
-                        Choice::Canvas(CanvasChoice::DeleteAnnotation {
-                            id: annot_id,
-                            generation,
-                        }),
-                        strings.text(annotation_delete_key(&entity)),
+                        Choice::Canvas(CanvasChoice::DeleteAnnotation { ids, generation }),
+                        if several {
+                            strings.count("contextMenu.deleteAnnotations", count)
+                        } else {
+                            strings.text(annotation_delete_key(&entity)).to_owned()
+                        },
                     )
                     .danger()
                     .into(),
@@ -546,30 +567,32 @@ impl Viewer {
     }
 
     /// A colour from the open annotation menu. The menu stays and marks the colour the
-    /// annotation has now; it closes when the annotation is gone.
+    /// annotations have now; it closes when the annotation is gone.
     fn recolor_from_menu(
         &mut self,
-        id: &str,
+        ids: &[String],
         color: &str,
         generation: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.targets_current(generation, cx) || self.annotation(id).is_none() {
+        if !self.targets_current(generation, cx)
+            || ids.iter().any(|id| self.annotation(id).is_none())
+        {
             self.close_menu(window, cx);
             return;
         }
-        if self
-            .editor
-            .sticky_draft()
-            .is_none_or(|draft| draft.id() != id)
-        {
-            self.editor.select(Some(id.to_owned()));
+        // Keep the menu's original targets, even if the selection has changed.
+        if self.editor.composing() {
+            self.pick_color(color, cx);
+        } else {
+            self.recolor_annotations(ids, color, cx);
         }
-        self.pick_color(color, cx);
         let now = match self.editor.sticky_draft() {
-            Some(draft) if draft.id() == id => annotation_color(draft.annotation()),
-            _ => self.annotation(id).and_then(annotation_color),
+            Some(draft) if ids.len() == 1 && draft.id() == ids[0] => {
+                annotation_color(draft.annotation())
+            }
+            _ => shared_color(ids.iter().filter_map(|id| self.annotation(id))),
         };
         self.update_menu(
             |entries| {
@@ -625,16 +648,16 @@ impl Viewer {
                     return;
                 }
                 CanvasChoice::SetAnnotationColor {
-                    id,
+                    ids,
                     color,
                     generation,
-                } if open_id.as_deref() == Some(id.as_str()) => {
-                    self.recolor_from_menu(id, color, *generation, window, cx);
+                } if ids.len() == 1 && open_id.as_ref() == ids.first() => {
+                    self.recolor_from_menu(ids, color, *generation, window, cx);
                     cx.notify();
                     return;
                 }
-                CanvasChoice::DeleteAnnotation { id, generation }
-                    if open_id.as_deref() == Some(id.as_str()) =>
+                CanvasChoice::DeleteAnnotation { ids, generation }
+                    if ids.len() == 1 && open_id.as_ref() == ids.first() =>
                 {
                     if self.targets_current(*generation, cx) {
                         self.delete_open_note(window, cx);
@@ -672,18 +695,17 @@ impl Viewer {
                 }
             }
             CanvasChoice::SetAnnotationColor {
-                id,
+                ids,
                 color,
                 generation,
             } => {
-                self.recolor_from_menu(&id, color, generation, window, cx);
+                self.recolor_from_menu(&ids, color, generation, window, cx);
             }
-            CanvasChoice::DeleteAnnotation { id, generation } => {
+            CanvasChoice::DeleteAnnotation { ids, generation } => {
                 if !self.targets_current(generation, cx) {
                     return;
                 }
-                self.editor.select(Some(id));
-                self.delete_annotation(cx);
+                self.delete_annotations(&ids, cx);
             }
             CanvasChoice::CopySelection => {
                 let target = self.document.as_ref().map(|doc| doc.id);
@@ -1045,6 +1067,14 @@ mod tests {
             let value = strings.text(key);
             assert_ne!(value, key, "i18n key {key:?} missing from desktop catalog");
         }
+        assert_eq!(
+            strings.count("contextMenu.annotationsSelected", 5),
+            "5 annotations"
+        );
+        assert_eq!(
+            strings.count("contextMenu.deleteAnnotations", 5),
+            "Delete 5 annotations"
+        );
     }
 
     #[test]

@@ -2078,6 +2078,14 @@ export default {
         outlineMenu: 'Ações do marcador',
         annotationMenu: 'Ações da anotação',
         deleteAnnotation: 'Excluir anotação',
+        deleteAnnotations: plural({
+            one: 'Excluir {count} anotação',
+            other: 'Excluir {count} anotações',
+        }),
+        annotationsSelected: plural({
+            one: '{count} anotação',
+            other: '{count} anotações',
+        }),
         deleteImage: 'Excluir imagem',
         deleteStickyNote: 'Excluir nota adesiva',
         deleteHighlight: 'Excluir destaque',
@@ -3066,6 +3074,7 @@ export default {
         scopeRange: 'Intervalo de páginas',
         rangePlaceholder: 'ex.: 3-12',
         scopeSelected: 'Páginas selecionadas ({count})',
+        scopeSelectedPage: 'Página selecionada ({page})',
         apply: 'Aplicar recorte',
         removeCrop: 'Remover recorte',
     },
