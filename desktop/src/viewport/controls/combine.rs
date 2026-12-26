@@ -2379,8 +2379,7 @@ impl Viewer {
                 } else {
                     discard_btn = discard_btn
                         .keyboard_control(theme)
-                        .control_states(theme.raised, false)
-                        .hover(move |s| s.text_color(theme.text))
+                        .control_states(theme.raised.lifting(theme.text), false)
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                             viewer.combine_discard_kept(cx);

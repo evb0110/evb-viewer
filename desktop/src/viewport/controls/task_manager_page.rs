@@ -1323,8 +1323,7 @@ impl Viewer {
                             .keyboard_control(theme)
                             .rounded(s(3.0))
                             .max_w_full()
-                            .control_states(theme.row, false)
-                            .hover(move |st| st.text_color(theme.primary))
+                            .control_states(theme.row.lifting(theme.primary), false)
                             .child(base)
                             .app_tooltip(SharedString::from(open_tip), "")
                             .on_click(cx.listener(move |viewer, _, _, cx| {
@@ -1352,8 +1351,7 @@ impl Viewer {
                         .text_size(s(tokens::FONT_SIZE_SM - 0.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.strong)
-                        .control_states(theme.row, false)
-                        .hover(move |st| st.text_color(theme.primary))
+                        .control_states(theme.row.lifting(theme.primary), false)
                         .child(job.label.clone())
                         .app_tooltip(SharedString::from(open_tip), "")
                         .on_click(cx.listener(move |viewer, _, _, cx| {
