@@ -2,11 +2,13 @@
 //! and LaunchServices cleanup of stale copies of the app.
 
 use super::{
-    MakeDefaultOutcome,
-    transfer::{self, ChoiceOwner, TransferOutcome},
+    MakeDefaultOutcome, Status,
+    transfer::{
+        ClickOutcome, DueTypes, FileKind, LiveHandler, StepOutcome, apply_per_entry,
+        probe_due_entries,
+    },
 };
 use crate::bounded_command;
-use crate::shell::settings::DefaultFileTypes;
 use crate::version::{Identity, product_name};
 use block2::RcBlock;
 use objc2::rc::{Retained, autoreleasepool};
@@ -24,13 +26,11 @@ use std::{
 
 /// This app's own bundle identifier. Next never touches EVB Viewer's.
 const BUNDLE_ID: &str = Identity::THIS_BUILD.bundle_id();
-pub(super) const ALL_TYPES: DefaultFileTypes = DefaultFileTypes {
-    pdf: true,
-    djvu: true,
-    djvu_multipage: false,
-    djv: false,
-};
 const CONTENT_TYPES: &[&str] = &["com.adobe.pdf", "com.lizardtech.djvu"];
+const TAKEOVER_ENTRIES: &[(&str, FileKind)] = &[
+    ("com.adobe.pdf", FileKind::Pdf),
+    ("com.lizardtech.djvu", FileKind::Djvu),
+];
 const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 const LSREGISTER_TIMEOUT: Duration = Duration::from_secs(10);
 const SET_DEFAULT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -130,56 +130,29 @@ fn is_own_handler(handler_url: &NSURL, running_bundle_path: Option<&Path>) -> bo
     false
 }
 
-pub(super) fn status() -> Option<DefaultFileTypes> {
+pub(super) fn status() -> Status {
     autoreleasepool(|_| {
-        let bundle_url = running_bundle()?;
-        let running_path = url_to_path(&bundle_url);
-        let owns = |uti: &str| {
-            handler_url_for_content_type(uti)
-                .as_deref()
-                .is_some_and(|url| is_own_handler(url, running_path.as_deref()))
+        let Some(bundle_url) = running_bundle() else {
+            return Status::Unknown;
         };
-        Some(DefaultFileTypes {
-            pdf: owns("com.adobe.pdf"),
-            djvu: owns("com.lizardtech.djvu"),
-            djvu_multipage: false,
-            djv: false,
-        })
+        let running_path = url_to_path(&bundle_url);
+        for &uti in CONTENT_TYPES {
+            let Some(handler_url) = handler_url_for_content_type(uti) else {
+                return Status::NotDefault;
+            };
+            if !is_own_handler(&handler_url, running_path.as_deref()) {
+                return Status::NotDefault;
+            }
+        }
+        Status::Default
     })
 }
 
-fn next_app_installed() -> bool {
-    NSWorkspace::sharedWorkspace()
-        .URLsForApplicationsWithBundleIdentifier(&NSString::from_str(transfer::NEXT_BUNDLE_ID))
-        .iter()
-        .filter_map(|url| url_to_path(&url))
-        .any(|path| path.exists())
-}
-
-fn read_uti_owner(uti: &str, running_path: Option<&Path>) -> ChoiceOwner {
-    let Some(url) = handler_url_for_content_type(uti) else {
-        return ChoiceOwner::Unknown;
-    };
-    if is_own_handler(&url, running_path) {
-        return ChoiceOwner::Stable;
-    }
-    if NSBundle::bundleWithURL(&url)
-        .and_then(|b| b.bundleIdentifier())
-        .is_some_and(|id| {
-            id.to_string()
-                .eq_ignore_ascii_case(transfer::NEXT_BUNDLE_ID)
-        })
-    {
-        return ChoiceOwner::Next;
-    }
-    ChoiceOwner::Other
-}
-
-fn set_single_uti(
+fn set_content_type(
     workspace: &NSWorkspace,
     bundle_url: &NSURL,
     uti: &str,
-) -> Result<Option<MakeDefaultOutcome>, String> {
+) -> Result<MakeDefaultOutcome, String> {
     let Some(ut) = UTType::typeWithIdentifier(&NSString::from_str(uti)) else {
         return Err(format!("macOS does not recognize content type {uti}"));
     };
@@ -197,7 +170,7 @@ fn set_single_uti(
             let _ = sender.send(outcome);
         }
     });
-    // macOS may show a system confirmation sheet per content type; an accepted request
+    // macOS 27 may show a system confirmation sheet per content type; an accepted request
     // completes without error, declining ends cleanly without asking for the next type,
     // and status is re-read when the app becomes active.
     workspace.setDefaultApplicationAtURL_toOpenContentType_completionHandler(
@@ -206,14 +179,14 @@ fn set_single_uti(
         Some(&handler),
     );
     match rx.recv_timeout(SET_DEFAULT_TIMEOUT) {
-        Ok(Ok(())) => Ok(None),
+        Ok(Ok(())) => Ok(MakeDefaultOutcome::Done),
         Ok(Err(err_info)) => match classify_mac_set_error(uti, &err_info) {
-            MacSetErrorAction::UserCancelled(msg) => Ok(Some(MakeDefaultOutcome::Cancelled(msg))),
+            MacSetErrorAction::UserCancelled(msg) => Ok(MakeDefaultOutcome::Cancelled(msg)),
             MacSetErrorAction::Failed(msg) => Err(msg),
         },
-        Err(mpsc::RecvTimeoutError::Timeout) => Ok(Some(MakeDefaultOutcome::Cancelled(format!(
+        Err(mpsc::RecvTimeoutError::Timeout) => Ok(MakeDefaultOutcome::Cancelled(format!(
             "{uti}: timed out after 10 minutes waiting for macOS confirmation"
-        )))),
+        ))),
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             Err(format!("{uti}: macOS completion handler disconnected"))
         }
@@ -238,65 +211,63 @@ pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {
             {
                 continue;
             }
-            if let Some(outcome) = set_single_uti(&workspace, &bundle_url, uti)? {
-                return Ok(outcome);
+            match set_content_type(&workspace, &bundle_url, uti)? {
+                MakeDefaultOutcome::Done => {}
+                cancelled @ MakeDefaultOutcome::Cancelled(_) => return Ok(cancelled),
             }
         }
         Ok(MakeDefaultOutcome::Done)
     })
 }
 
-/// Plans the one-time calm transfer offer on macOS without calling `NSWorkspace`.
-pub(super) fn transfer_from_next(
-    has_receipt: bool,
-    _next_exists: bool,
-    settled: DefaultFileTypes,
-    next_observed: DefaultFileTypes,
-) -> TransferOutcome {
-    if !has_receipt {
-        return TransferOutcome::default();
+fn probe_uti(uti: &str) -> LiveHandler {
+    let Some(handler_url) = handler_url_for_content_type(uti) else {
+        return LiveHandler::Unknown;
+    };
+    let Some(bundle) = NSBundle::bundleWithURL(&handler_url) else {
+        return LiveHandler::Unknown;
+    };
+    let Some(id) = bundle.bundleIdentifier() else {
+        return LiveHandler::Unknown;
+    };
+    if id
+        .to_string()
+        .eq_ignore_ascii_case(Identity::Next.bundle_id())
+        && url_to_path(&handler_url).is_some_and(|path| path.exists())
+    {
+        LiveHandler::Next
+    } else {
+        LiveHandler::Other
     }
+}
+
+pub(super) fn probe_takeover() -> Option<DueTypes> {
     autoreleasepool(|_| {
-        let Some(bundle_url) = running_bundle() else {
-            return TransferOutcome::default();
-        };
-        let running_path = url_to_path(&bundle_url);
-        let next_installed = next_app_installed();
-        transfer::plan_macos_offer(settled, next_installed, next_observed, |uti| {
-            read_uti_owner(uti, running_path.as_deref())
-        })
+        running_bundle()?;
+        Some(probe_due_entries(TAKEOVER_ENTRIES, probe_uti))
     })
 }
 
-/// Called only from the user's click on the calm transfer offer.
-/// Re-reads the live handler directly before each UTI call.
-pub(super) fn set_default_for_transfer(
-    due: DefaultFileTypes,
-) -> Result<MakeDefaultOutcome, String> {
+pub(super) fn apply_takeover(due: DueTypes) -> ClickOutcome {
     autoreleasepool(|_| {
         let Some(bundle_url) = running_bundle() else {
-            return Err(format!(
-                "{} is not running from an installed app bundle",
-                product_name()
-            ));
+            return ClickOutcome::NotCompleted;
         };
-        let running_path = url_to_path(&bundle_url);
         let workspace = NSWorkspace::sharedWorkspace();
-        let next_installed = next_app_installed();
-        let mut outcome = MakeDefaultOutcome::Done;
-        transfer::apply_macos_utis_guarded(
+        apply_per_entry(
+            TAKEOVER_ENTRIES,
             due,
-            next_installed,
-            |uti| read_uti_owner(uti, running_path.as_deref()),
-            |uti| match set_single_uti(&workspace, &bundle_url, uti)? {
-                Some(cancelled) => {
-                    outcome = cancelled;
-                    Ok(false)
+            probe_uti,
+            |uti| match set_content_type(&workspace, &bundle_url, uti)? {
+                MakeDefaultOutcome::Done => Ok(StepOutcome::Applied),
+                MakeDefaultOutcome::Cancelled(reason) => {
+                    crate::app_log::info(&format!(
+                        "default-app takeover did not complete: {reason}"
+                    ));
+                    Ok(StepOutcome::NotCompleted)
                 }
-                None => Ok(true),
             },
-        )?;
-        Ok(outcome)
+        )
     })
 }
 
@@ -409,7 +380,7 @@ mod tests {
     #[test]
     fn unbundled_test_binary_reports_unknown_and_can_read_pdf_handler() {
         // Read-only: never changes user defaults or shows any UI.
-        assert_eq!(status(), None);
+        assert_eq!(status(), Status::Unknown);
         // Verify NSWorkspace + UTType query works on macOS for PDF.
         autoreleasepool(|_| {
             let handler = handler_url_for_content_type("com.adobe.pdf");

@@ -2413,21 +2413,17 @@ impl WorkspaceWindow {
     }
 
     /// Shows the non-intrusive default-app offer toast. When `transfer_due` is `Some`,
-    /// shows the one-time calm transfer offer from EVB Viewer Next (Set as Default + Not Now).
+    /// asks to take back PDF/DjVu types still opened by EVB Viewer Next (Set as Default + Not Now).
     pub(crate) fn show_default_app_offer(
         &mut self,
-        transfer_due: Option<crate::shell::settings::DefaultFileTypes>,
+        transfer_due: Option<crate::default_app::DueTypes>,
         cx: &mut Context<Self>,
     ) {
         let strings = &cx.global::<Settings>().active.strings;
         let title = strings.text("dialogs.defaultViewer.title").to_owned();
         let set_label = strings.text("dialogs.defaultViewer.setDefault").to_owned();
         let (desc_key, sec_id, sec_key) = match transfer_due {
-            Some(due) => (
-                crate::default_app::transfer_offer_message_key(due),
-                "not-now",
-                "dialogs.defaultViewer.notNow",
-            ),
+            Some(due) => (due.message_key(), "not-now", "dialogs.defaultViewer.notNow"),
             None => (
                 "dialogs.defaultViewer.messageNext",
                 "dont-ask-again",
@@ -2439,36 +2435,40 @@ impl WorkspaceWindow {
         let toast_id = crate::default_app::OFFER_TOAST_ID;
         let toasts_primary = self.toasts.downgrade();
         let toasts_secondary = self.toasts.downgrade();
+        let is_takeover = transfer_due.is_some();
         let item = ui::ToastItem::new(toast_id, ui::ToastTone::Info, title)
             .description(description)
             .lifetime(ui::ToastLifetime::Persistent)
             .action(
                 ui::ToastAction::new("set-default", set_label, move |_, cx| {
                     let _ = toasts_primary.update(cx, |host, cx| host.remove(toast_id, cx));
-                    match transfer_due {
-                        Some(due) => crate::default_app::answer_transfer_offer(true, due, cx),
-                        None => crate::default_app::answer_offer(
+                    if is_takeover {
+                        crate::default_app::answer_takeover_offer(true, cx);
+                    } else {
+                        crate::default_app::answer_offer(
                             crate::default_app::OfferAnswer::SetAsDefault,
                             cx,
-                        ),
+                        );
                     }
                 })
                 .primary(),
             )
             .action(ui::ToastAction::new(sec_id, sec_label, move |_, cx| {
                 let _ = toasts_secondary.update(cx, |host, cx| host.remove(toast_id, cx));
-                match transfer_due {
-                    Some(due) => crate::default_app::answer_transfer_offer(false, due, cx),
-                    None => crate::default_app::answer_offer(
+                if is_takeover {
+                    crate::default_app::answer_takeover_offer(false, cx);
+                } else {
+                    crate::default_app::answer_offer(
                         crate::default_app::OfferAnswer::DontAskAgain,
                         cx,
-                    ),
+                    );
                 }
             }))
-            .on_dismiss(move |_, cx| match transfer_due {
-                Some(due) => crate::default_app::answer_transfer_offer(false, due, cx),
-                None => {
-                    crate::default_app::answer_offer(crate::default_app::OfferAnswer::NotNow, cx)
+            .on_dismiss(move |_, cx| {
+                if is_takeover {
+                    crate::default_app::answer_takeover_offer(false, cx);
+                } else {
+                    crate::default_app::answer_offer(crate::default_app::OfferAnswer::NotNow, cx);
                 }
             });
         self.toasts.update(cx, |host, cx| host.push(item, cx));

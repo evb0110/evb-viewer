@@ -1,12 +1,14 @@
 //! Linux default-app queries and registration via `xdg-mime` with GLib (`gio mime`) fallback.
 
 use super::{
-    MakeDefaultOutcome,
-    transfer::{self, TransferOutcome},
+    MakeDefaultOutcome, Status,
+    transfer::{
+        ClickOutcome, DueTypes, FileKind, LiveHandler, ToolQuery, apply_linux_entry,
+        apply_per_entry, classify_linux_handler, probe_due_entries,
+    },
 };
 use crate::assistant::providers::executable;
 use crate::bounded_command;
-use crate::shell::settings::DefaultFileTypes;
 use crate::version::Identity;
 use std::{
     env,
@@ -22,16 +24,15 @@ fn desktop_id() -> String {
     format!("{}.desktop", Identity::THIS_BUILD.package_name())
 }
 
-pub(super) const ALL_TYPES: DefaultFileTypes = DefaultFileTypes {
-    pdf: true,
-    djvu: true,
-    djvu_multipage: true,
-    djv: false,
-};
 const MIME_TYPES: &[&str] = &[
     "application/pdf",
     "image/vnd.djvu",
     "image/vnd.djvu+multipage",
+];
+const TAKEOVER_ENTRIES: &[(&str, FileKind)] = &[
+    ("application/pdf", FileKind::Pdf),
+    ("image/vnd.djvu", FileKind::Djvu),
+    ("image/vnd.djvu+multipage", FileKind::Djvu),
 ];
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -158,167 +159,203 @@ fn parse_gio_mime_default<'a>(stdout: &'a str, mime: &str) -> Option<&'a str> {
     None
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum MimeQuery {
-    Handler(String),
-    Empty,
-    Failed,
-}
-
-fn run_mime_cmd(program: &str, args: &[&str], c_locale: bool) -> Result<String, String> {
-    let mut cmd = Command::new(program);
-    cmd.args(args);
-    if c_locale {
-        cmd.env("LC_ALL", "C").env("LANGUAGE", "C");
-    }
-    let out = bounded_command::output(&mut cmd, COMMAND_TIMEOUT)?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
+fn query_mime_is_default(mime: &str) -> Result<bool, String> {
+    let mut cmd = Command::new("xdg-mime");
+    cmd.args(["query", "default", mime]);
+    let output = bounded_command::output(&mut cmd, COMMAND_TIMEOUT)?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!(
-            "{program} failed ({}): {}",
-            out.status,
+            "xdg-mime query default {mime} failed ({}): {}",
+            output.status,
             stderr.trim()
         ));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-fn query_gio_handler(mime: &str) -> Option<Option<String>> {
-    let text = run_mime_cmd("gio", &["mime", mime], true).ok()?;
-    Some(parse_gio_mime_default(&text, mime).map(str::to_owned))
-}
-
-fn query_mime_handler(mime: &str) -> MimeQuery {
-    let own = desktop_id();
-    let (xdg_ok, xdg_handler) = match run_mime_cmd("xdg-mime", &["query", "default", mime], false) {
-        Ok(stdout) => {
-            let trimmed = stdout.trim().to_owned();
-            (true, (!trimmed.is_empty()).then_some(trimmed))
-        }
-        Err(_) => (false, None),
-    };
-    if let Some(handler) = xdg_handler {
-        if handler != own
-            && let Some(Some(gio)) = query_gio_handler(mime)
-            && gio == own
-        {
-            return MimeQuery::Handler(gio);
-        }
-        return MimeQuery::Handler(handler);
+    let handler = String::from_utf8_lossy(&output.stdout);
+    if handler.trim() == desktop_id() {
+        return Ok(true);
     }
-    match query_gio_handler(mime) {
-        Some(Some(gio)) => MimeQuery::Handler(gio),
-        _ if xdg_ok => MimeQuery::Empty,
-        _ => MimeQuery::Failed,
-    }
-}
-
-fn query_mime_known(mime: &str) -> Option<String> {
-    let xdg = run_mime_cmd("xdg-mime", &["query", "default", mime], false)
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
-    transfer::resolve_linux_mime_choice(xdg, || query_gio_handler(mime).flatten())
-}
-
-fn next_desktop_installed() -> bool {
-    let path_env = env::var_os("PATH");
-    xdg_application_dirs().into_iter().any(|dir| {
-        let Ok(contents) = fs::read_to_string(dir.join(transfer::NEXT_DESKTOP_ID)) else {
-            return false;
-        };
-        let Some(exec) = parse_desktop_exec(&contents) else {
-            return false;
-        };
-        let p = Path::new(&exec);
-        if p.is_absolute() {
-            executable(p)
-        } else {
-            p.components().count() == 1
-                && path_env.as_deref().is_some_and(|raw| {
-                    env::split_paths(raw)
-                        .map(|d| d.join(p))
-                        .any(|c| c.is_absolute() && executable(&c))
-                })
+    // Some xdg-utils versions misread quoted Exec paths containing spaces.
+    // Ask GLib before treating a non-matching xdg-mime answer as not-default.
+    let mut gio = Command::new("gio");
+    gio.args(["mime", mime])
+        .env("LC_ALL", "C")
+        .env("LANGUAGE", "C");
+    if let Ok(gio_out) = bounded_command::output(&mut gio, COMMAND_TIMEOUT)
+        && gio_out.status.success()
+    {
+        let gio_text = String::from_utf8_lossy(&gio_out.stdout);
+        if parse_gio_mime_default(&gio_text, mime) == Some(desktop_id().as_str()) {
+            return Ok(true);
         }
-    })
+    }
+    Ok(false)
 }
 
-pub(super) fn status() -> Option<DefaultFileTypes> {
-    find_installed_desktop_entry(env::current_exe().ok().as_deref())?;
-    let own = desktop_id();
-    let mut results = [false; 3];
-    for (idx, &mime) in MIME_TYPES.iter().enumerate() {
-        match query_mime_handler(mime) {
-            MimeQuery::Handler(h) => results[idx] = h == own,
-            MimeQuery::Empty => results[idx] = false,
-            MimeQuery::Failed => {
-                crate::app_log::warn(&format!("cannot query default app for {mime}"));
-                return None;
+pub(super) fn status() -> Status {
+    let current_exe = env::current_exe().ok();
+    if find_installed_desktop_entry(current_exe.as_deref()).is_none() {
+        return Status::Unknown;
+    }
+    for &mime in MIME_TYPES {
+        match query_mime_is_default(mime) {
+            Ok(true) => {}
+            Ok(false) => return Status::NotDefault,
+            Err(error) => {
+                crate::app_log::warn(&format!("cannot query default app for {mime}: {error}"));
+                return Status::Unknown;
             }
         }
     }
-    Some(DefaultFileTypes {
-        pdf: results[0],
-        djvu: results[1],
-        djvu_multipage: results[2],
-        djv: false,
-    })
+    Status::Default
 }
 
-fn make_default_for_mimes(mimes: &[&str]) -> Result<MakeDefaultOutcome, String> {
-    let own = desktop_id();
-    if find_installed_desktop_entry(env::current_exe().ok().as_deref()).is_none() {
-        return Err(format!("{own} is not installed"));
+pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {
+    let current_exe = env::current_exe().ok();
+    if find_installed_desktop_entry(current_exe.as_deref()).is_none() {
+        return Err(format!("{} is not installed", desktop_id()));
     }
-    if mimes.is_empty() {
-        return Ok(MakeDefaultOutcome::Done);
+    let mut cmd = Command::new("xdg-mime");
+    cmd.arg("default").arg(desktop_id()).args(MIME_TYPES);
+    let output = bounded_command::output(&mut cmd, COMMAND_TIMEOUT)?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "xdg-mime default failed ({}): {}",
+            output.status,
+            stderr.trim()
+        ));
     }
-    let mut args = vec!["default", own.as_str()];
-    args.extend_from_slice(mimes);
-    run_mime_cmd("xdg-mime", &args, false)?;
-    for &mime in mimes {
-        let is_own = || matches!(query_mime_handler(mime), MimeQuery::Handler(h) if h == own);
-        if !is_own() && (run_mime_cmd("gio", &["mime", mime, &own], true).is_err() || !is_own()) {
+    for &mime in MIME_TYPES {
+        if !query_mime_is_default(mime)? {
             return Err(format!("Default handler for {mime} was not updated"));
         }
     }
     Ok(MakeDefaultOutcome::Done)
 }
 
-pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {
-    make_default_for_mimes(MIME_TYPES)
+fn next_desktop_id() -> String {
+    format!("{}.desktop", Identity::Next.package_name())
 }
 
-pub(super) fn set_default_for_transfer(
-    due: DefaultFileTypes,
-) -> Result<MakeDefaultOutcome, String> {
-    let mimes: Vec<&str> = transfer::LINUX_MIME_SLOTS
-        .iter()
-        .filter(|(_, slot)| slot.in_set(due))
-        .map(|&(mime, _)| mime)
-        .collect();
-    make_default_for_mimes(&mimes)
+fn command_in_path(name: &str) -> bool {
+    env::var_os("PATH").is_some_and(|paths| {
+        env::split_paths(&paths)
+            .map(|dir| dir.join(name))
+            .any(|candidate| candidate.is_absolute() && executable(&candidate))
+    })
 }
 
-pub(super) fn transfer_from_next(
-    has_receipt: bool,
-    _next_exists: bool,
-    settled: DefaultFileTypes,
-    next_observed: DefaultFileTypes,
-) -> TransferOutcome {
-    if !has_receipt || find_installed_desktop_entry(env::current_exe().ok().as_deref()).is_none() {
-        return TransferOutcome::default();
+fn next_desktop_entry_installed() -> bool {
+    let id = next_desktop_id();
+    let path_env = env::var_os("PATH");
+    for dir in xdg_application_dirs() {
+        let candidate = dir.join(&id);
+        if !candidate.is_file() {
+            continue;
+        }
+        let Ok(contents) = fs::read_to_string(&candidate) else {
+            return false;
+        };
+        let Some(exec) = parse_desktop_exec(&contents) else {
+            return false;
+        };
+        let exec_path = Path::new(&exec);
+        if exec_path.is_absolute() {
+            return executable(exec_path);
+        }
+        if exec_path.components().count() == 1 {
+            return path_env.as_deref().is_some_and(|paths| {
+                env::split_paths(paths)
+                    .map(|d| d.join(exec_path))
+                    .any(|p| p.is_absolute() && executable(&p))
+            });
+        }
+        return false;
     }
-    transfer::run_linux_transfer(
-        &desktop_id(),
-        settled,
-        next_desktop_installed(),
-        next_observed,
-        query_mime_known,
-        |d, m| run_mime_cmd("xdg-mime", &["default", d, m], false).map(|_| ()),
-        |d, m| run_mime_cmd("gio", &["mime", m, d], true).map(|_| ()),
-    )
+    false
+}
+
+fn probe_mime(mime: &str) -> LiveHandler {
+    let mut xdg_cmd = Command::new("xdg-mime");
+    xdg_cmd.args(["query", "default", mime]);
+    let xdg = match bounded_command::output(&mut xdg_cmd, COMMAND_TIMEOUT) {
+        Ok(out) if out.status.success() => {
+            ToolQuery::Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        }
+        _ => ToolQuery::Failed,
+    };
+    let gio = if !command_in_path("gio") {
+        ToolQuery::NotFound
+    } else {
+        let mut gio_cmd = Command::new("gio");
+        gio_cmd
+            .args(["mime", mime])
+            .env("LC_ALL", "C")
+            .env("LANGUAGE", "C");
+        match bounded_command::output(&mut gio_cmd, COMMAND_TIMEOUT) {
+            Ok(out) if out.status.success() => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                match parse_gio_mime_default(&text, mime) {
+                    Some(handler) => ToolQuery::Ok(handler.to_owned()),
+                    None => ToolQuery::Failed,
+                }
+            }
+            _ => ToolQuery::Failed,
+        }
+    };
+    classify_linux_handler(xdg, gio, &next_desktop_id(), next_desktop_entry_installed())
+}
+
+fn run_xdg_default(mime: &str) -> Result<(), String> {
+    let mut cmd = Command::new("xdg-mime");
+    cmd.arg("default").arg(desktop_id()).arg(mime);
+    let output = bounded_command::output(&mut cmd, COMMAND_TIMEOUT)?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "xdg-mime default failed ({}): {}",
+            output.status,
+            stderr.trim()
+        ));
+    }
+    Ok(())
+}
+
+fn run_gio_default(mime: &str) -> Result<(), String> {
+    let mut cmd = Command::new("gio");
+    cmd.args(["mime", mime])
+        .arg(desktop_id())
+        .env("LC_ALL", "C")
+        .env("LANGUAGE", "C");
+    let output = bounded_command::output(&mut cmd, COMMAND_TIMEOUT)?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "gio mime failed ({}): {}",
+            output.status,
+            stderr.trim()
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn probe_takeover() -> Option<DueTypes> {
+    let current_exe = env::current_exe().ok();
+    find_installed_desktop_entry(current_exe.as_deref())?;
+    Some(probe_due_entries(TAKEOVER_ENTRIES, probe_mime))
+}
+
+pub(super) fn apply_takeover(due: DueTypes) -> ClickOutcome {
+    let current_exe = env::current_exe().ok();
+    if find_installed_desktop_entry(current_exe.as_deref()).is_none() {
+        return ClickOutcome::NotCompleted;
+    }
+    apply_per_entry(TAKEOVER_ENTRIES, due, probe_mime, |mime| {
+        apply_linux_entry(mime, probe_mime, run_xdg_default, run_gio_default, |m| {
+            query_mime_is_default(m).unwrap_or(false)
+        })
+    })
 }
 
 #[cfg(test)]

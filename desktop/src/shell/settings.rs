@@ -551,117 +551,6 @@ pub struct DefaultViewerPromptState {
     pub last_dismissed_at_ms: Option<i64>,
 }
 
-/// Per-file-type default-app flags persisted inside `defaultViewerPrompt`.
-/// Keeps Linux's two DjVu MIME types (`djvu`, `djvuMultipage`) and Windows' `.djv`
-/// (`djv`) as separate entries.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DefaultFileTypes {
-    pub pdf: bool,
-    pub djvu: bool,
-    pub djvu_multipage: bool,
-    pub djv: bool,
-}
-
-impl DefaultFileTypes {
-    pub const fn any(self) -> bool {
-        self.pdf || self.djvu || self.djvu_multipage || self.djv
-    }
-
-    pub const fn any_djvu(self) -> bool {
-        self.djvu || self.djvu_multipage || self.djv
-    }
-
-    pub const fn union(self, other: Self) -> Self {
-        Self {
-            pdf: self.pdf || other.pdf,
-            djvu: self.djvu || other.djvu,
-            djvu_multipage: self.djvu_multipage || other.djvu_multipage,
-            djv: self.djv || other.djv,
-        }
-    }
-
-    pub const fn subtract(self, other: Self) -> Self {
-        Self {
-            pdf: self.pdf && !other.pdf,
-            djvu: self.djvu && !other.djvu,
-            djvu_multipage: self.djvu_multipage && !other.djvu_multipage,
-            djv: self.djv && !other.djv,
-        }
-    }
-
-    pub fn from_json(value: &Value) -> Self {
-        let mut out = Self::default();
-        for item in value
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            out.pdf |= item == "pdf";
-            out.djvu |= item == "djvu";
-            out.djvu_multipage |= item == "djvuMultipage";
-            out.djv |= item == "djv";
-        }
-        out
-    }
-
-    pub fn to_json(self) -> Value {
-        Value::Array(
-            [
-                ("pdf", self.pdf),
-                ("djvu", self.djvu),
-                ("djvuMultipage", self.djvu_multipage),
-                ("djv", self.djv),
-            ]
-            .into_iter()
-            .filter(|&(_, on)| on)
-            .map(|(k, _)| Value::String(k.to_owned()))
-            .collect(),
-        )
-    }
-}
-
-/// Transfer state stored alongside `DefaultViewerPromptState` in `defaultViewerPrompt`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DefaultAppTransferState {
-    pub observed_default_types: DefaultFileTypes,
-    pub next_observed_default_types: DefaultFileTypes,
-    pub next_transfer_settled: DefaultFileTypes,
-    pub next_transfer_offer: DefaultFileTypes,
-}
-
-impl DefaultAppTransferState {
-    fn from_json(value: &Value) -> Self {
-        let Some(obj) = value.as_object() else {
-            return Self::default();
-        };
-        let types = |key| {
-            obj.get(key)
-                .map(DefaultFileTypes::from_json)
-                .unwrap_or_default()
-        };
-        Self {
-            observed_default_types: types("observedDefaultTypes"),
-            next_observed_default_types: types("nextObservedDefaultTypes"),
-            next_transfer_settled: types("nextTransferSettled"),
-            next_transfer_offer: types("nextTransferOfferTypes"),
-        }
-    }
-
-    fn write_into(self, obj: &mut serde_json::Map<String, Value>) {
-        for (key, value) in [
-            ("observedDefaultTypes", self.observed_default_types),
-            ("nextObservedDefaultTypes", self.next_observed_default_types),
-            ("nextTransferSettled", self.next_transfer_settled),
-            ("nextTransferOfferTypes", self.next_transfer_offer),
-        ] {
-            if value.any() {
-                obj.insert(key.to_owned(), value.to_json());
-            }
-        }
-    }
-}
-
 impl DefaultViewerPromptState {
     fn from_json(value: &Value) -> Self {
         let Some(obj) = value.as_object() else {
@@ -685,15 +574,53 @@ impl DefaultViewerPromptState {
         }
     }
 
-    fn to_json(self, transfer: DefaultAppTransferState) -> Value {
+    fn to_json(self) -> Value {
         let mut obj = serde_json::Map::new();
         obj.insert("starts".to_owned(), self.starts.into());
         obj.insert("dismissals".to_owned(), self.dismissals.into());
         if let Some(ts) = self.last_dismissed_at_ms {
             obj.insert("lastDismissedAtMs".to_owned(), ts.into());
         }
-        transfer.write_into(&mut obj);
         Value::Object(obj)
+    }
+}
+
+/// `nextTakeoverOffer` in Stable's `settings.json`: tracks takeover receipt IDs already settled
+/// or awaiting their one allowed retry after an uncompleted default-app confirmation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NextTakeoverOfferState {
+    pub done: Vec<String>,
+    pub retried: Vec<String>,
+}
+
+impl NextTakeoverOfferState {
+    fn read_ids(value: Option<&Value>) -> Vec<String> {
+        let mut out = Vec::new();
+        for item in value.and_then(Value::as_array).into_iter().flatten() {
+            if let Some(id) = item.as_str().filter(|id| !id.is_empty())
+                && !out.iter().any(|seen| seen == id)
+            {
+                out.push(id.to_owned());
+            }
+        }
+        out
+    }
+
+    fn from_json(value: &Value) -> Self {
+        let Some(obj) = value.as_object() else {
+            return Self::default();
+        };
+        Self {
+            done: Self::read_ids(obj.get("done")),
+            retried: Self::read_ids(obj.get("retried")),
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "done": self.done,
+            "retried": self.retried,
+        })
     }
 }
 
@@ -743,8 +670,8 @@ pub struct Preferences {
     pub suppress_default_viewer_prompt: bool,
     /// `defaultViewerPrompt`: start count plus dismissal count and timestamp for the default-app offer.
     pub default_viewer_prompt: DefaultViewerPromptState,
-    /// Transfer fields stored inside `defaultViewerPrompt`.
-    pub default_app_transfer: DefaultAppTransferState,
+    /// `nextTakeoverOffer`: settled and retried takeover receipt IDs for the Next default-app offer.
+    pub next_takeover_offer: NextTakeoverOfferState,
     /// `penTabletMode`: pen draws while mouse selects (A7).
     pub pen_tablet_mode: bool,
     /// `annotationKeepActive`: keep the armed annotation tool active after creating an annotation.
@@ -864,7 +791,7 @@ impl Preferences {
             default_viewer_prompt: DefaultViewerPromptState::from_json(
                 &data["defaultViewerPrompt"],
             ),
-            default_app_transfer: DefaultAppTransferState::from_json(&data["defaultViewerPrompt"]),
+            next_takeover_offer: NextTakeoverOfferState::from_json(&data["nextTakeoverOffer"]),
             pen_tablet_mode: data["penTabletMode"] == true,
             annotation_keep_active: data["annotationKeepActive"] == true,
             pen_pressure: data["penPressure"]
@@ -1044,7 +971,7 @@ pub enum PreferenceEdit {
     ErrorReports(Consent),
     SuppressDefaultViewerPrompt(bool),
     DefaultViewerPrompt(DefaultViewerPromptState),
-    DefaultAppTransfer(DefaultAppTransferState),
+    NextTakeoverOffer(NextTakeoverOfferState),
     PenTabletMode(bool),
     AnnotationKeepActive(bool),
     SidebarWidth(f64),
@@ -1692,13 +1619,11 @@ impl Settings {
             }
             PreferenceEdit::DefaultViewerPrompt(state) => {
                 store.active.default_viewer_prompt = state;
-                store.data["defaultViewerPrompt"] =
-                    state.to_json(store.active.default_app_transfer);
+                store.data["defaultViewerPrompt"] = state.to_json();
             }
-            PreferenceEdit::DefaultAppTransfer(state) => {
-                store.active.default_app_transfer = state;
-                store.data["defaultViewerPrompt"] =
-                    store.active.default_viewer_prompt.to_json(state);
+            PreferenceEdit::NextTakeoverOffer(state) => {
+                store.data["nextTakeoverOffer"] = state.to_json();
+                store.active.next_takeover_offer = state;
             }
             PreferenceEdit::PenTabletMode(enabled) => {
                 store.active.pen_tablet_mode = enabled;

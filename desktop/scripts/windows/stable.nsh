@@ -46,42 +46,10 @@
   !insertmacro evbCapability jp2
 !macroend
 
-; Reverts a redirected EVBViewerNext ProgID on uninstall when it points at this
-; Stable folder: restores Next's saved command if that Next executable still
-; exists, otherwise removes our HKCU redirect so no broken command remains.
-!macro evbRemoveTransferredProgId EXT
-  ReadRegStr $R0 HKCU "Software\Classes\EVBViewerNext.${EXT}\shell\open\command" ""
-  StrCpy $R1 '"$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
-  StrLen $R2 $R1
-  StrCpy $R0 $R0 $R2
-  ${if} $R0 == $R1
-    ReadRegStr $R3 HKCU "Software\Classes\EVBViewerNext.${EXT}" "EVBPreviousNextExe"
-    ReadRegStr $R4 HKCU "Software\Classes\EVBViewerNext.${EXT}" "EVBPreviousNextCommand"
-    ${if} $R3 != ""
-    ${andIf} $R4 != ""
-    ${andIf} ${FileExists} "$R3"
-      WriteRegStr HKCU "Software\Classes\EVBViewerNext.${EXT}\shell\open\command" "" "$R4"
-      WriteRegStr HKCU "Software\Classes\EVBViewerNext.${EXT}\DefaultIcon" "" "$R3,0"
-      DeleteRegValue HKCU "Software\Classes\EVBViewerNext.${EXT}" "FriendlyAppName"
-      DeleteRegValue HKCU "Software\Classes\EVBViewerNext.${EXT}" "EVBPreviousNextExe"
-      DeleteRegValue HKCU "Software\Classes\EVBViewerNext.${EXT}" "EVBPreviousNextCommand"
-      DeleteRegKey HKCU "Software\Classes\EVBViewerNext.${EXT}\Application"
-    ${else}
-      DeleteRegKey HKCU "Software\Classes\EVBViewerNext.${EXT}"
-    ${endIf}
-  ${endIf}
-!macroend
-
 !macro customUnInstall
   !insertmacro evbCancelRepair
   !insertmacro evbRemoveCombine SHELL_CONTEXT "$INSTDIR"
   !insertmacro evbRemoveCombine HKCU "$INSTDIR"
-  ${ifNot} ${isUpdated}
-    !insertmacro evbRemoveTransferredProgId pdf
-    !insertmacro evbRemoveTransferredProgId djvu
-    !insertmacro evbRemoveTransferredProgId djv
-    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
-  ${endIf}
   DeleteRegValue SHELL_CONTEXT "Software\RegisteredApplications" "${PRODUCT_NAME}"
   DeleteRegKey SHELL_CONTEXT "Software\${APP_ID}\Capabilities"
 !macroend

@@ -1066,8 +1066,9 @@ pub fn run(
         // Without a store the start ends below, and says why.
         _ => Default::default(),
     };
-    let next_ready = next_import.ready;
-    let startup = owner.as_ref().and_then(|owner| owner.startup(next_ready));
+    let startup = owner
+        .as_ref()
+        .and_then(|owner| owner.startup(next_import.ready));
     let next_import = next_import.notice;
     let stable_import = profile
         .as_deref()
@@ -1132,7 +1133,6 @@ pub fn run(
         crate::ui::install(cx);
         crate::ui::motion::follow_system(cx);
         crate::ui::contrast::follow_system(cx);
-        let updates_installed = updates.is_some();
         if let Some(updates) = updates {
             update::install(updates, cx);
         }
@@ -1149,14 +1149,7 @@ pub fn run(
         shutdown::install(cx);
         crate::default_app::install(!diagnostic, cx);
         if takes_over_next && let Some((profile, root)) = session::profile(cx).zip(store_root) {
-            if !updates_installed {
-                let profile = profile.clone();
-                cx.defer(move |cx| {
-                    crate::default_app::transfer_from_next_if_joined(profile, next_ready, cx);
-                });
-            }
             update::after_next_import(cx, move |cx| {
-                crate::default_app::transfer_from_next_if_joined(profile.clone(), next_ready, cx);
                 let (send, mut notices) = mpsc::unbounded();
                 cx.background_executor()
                     .spawn(async move {

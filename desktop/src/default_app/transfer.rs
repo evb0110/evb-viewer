@@ -1,953 +1,633 @@
-//! Pure rules for transferring default-app associations from EVB Viewer Next
-//! to EVB Viewer after the two apps join.
+//! Pure policy for offering to take back PDF and DjVu defaults still held by EVB Viewer Next.
 //!
-//! Each file type is evaluated independently and settled only when its present
-//! OS choice was genuinely read. A failed or empty query stays unsettled so the
-//! next start tries again without modifying anything.
+//! No silent writes, no remembered history, and no ProgID redirects:
+//! 1. Does nothing unless a placed takeover receipt (`profile/native-migration/next-<id>.json`) exists.
+//! 2. Offers only when the live OS handler right now is exact EVB Viewer Next.
+//! 3. Rechecks live handlers directly before acting (including before Linux's `gio` fallback).
+//! 4. `Not Now` is final for that receipt; an uncompleted or refused click leaves one later retry.
 
-use crate::shell::settings::DefaultFileTypes;
-#[cfg(target_os = "macos")]
-use crate::version::Identity;
-use std::path::Path;
-
-#[cfg(target_os = "macos")]
-pub(super) const NEXT_BUNDLE_ID: &str = Identity::Next.bundle_id();
-#[cfg(any(test, target_os = "linux"))]
-pub(super) const NEXT_DESKTOP_ID: &str = "evb-viewer-next.desktop";
+use crate::shell::settings::NextTakeoverOfferState;
+use serde_json::Value;
+use std::{fs, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum FileSlot {
+pub(super) enum FileKind {
     Pdf,
-    DjVu,
-    #[cfg(any(test, target_os = "linux"))]
-    DjVuMultipage,
-    #[cfg(any(test, windows))]
-    Djv,
-}
-
-impl FileSlot {
-    pub(super) const fn in_set(self, set: DefaultFileTypes) -> bool {
-        match self {
-            Self::Pdf => set.pdf,
-            Self::DjVu => set.djvu,
-            #[cfg(any(test, target_os = "linux"))]
-            Self::DjVuMultipage => set.djvu_multipage,
-            #[cfg(any(test, windows))]
-            Self::Djv => set.djv,
-        }
-    }
-
-    pub(super) fn set(self, target: &mut DefaultFileTypes) {
-        match self {
-            Self::Pdf => target.pdf = true,
-            Self::DjVu => target.djvu = true,
-            #[cfg(any(test, target_os = "linux"))]
-            Self::DjVuMultipage => target.djvu_multipage = true,
-            #[cfg(any(test, windows))]
-            Self::Djv => target.djv = true,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ChoiceOwner {
-    Unknown,
-    Stable,
-    Next,
-    #[cfg(any(test, target_os = "macos", target_os = "linux"))]
-    Other,
-    #[cfg(any(test, windows))]
-    ExplicitOther,
-}
-
-#[cfg(any(test, target_os = "linux", windows))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SingleTransfer {
-    Transferred,
-    SettledNoChange,
-    RetryLater,
+    Djvu,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct TransferOutcome {
-    pub settled: DefaultFileTypes,
-    pub offer: DefaultFileTypes,
-    pub changed: bool,
+pub(crate) struct DueTypes {
+    pub pdf: bool,
+    pub djvu: bool,
 }
 
-pub(super) fn transfer_offer_message_key(due: DefaultFileTypes) -> &'static str {
-    match (due.pdf, due.any_djvu()) {
-        (true, true) => "dialogs.defaultViewer.transferBoth",
-        (true, false) => "dialogs.defaultViewer.transferPdf",
-        (false, true) => "dialogs.defaultViewer.transferDjvu",
-        (false, false) => "dialogs.defaultViewer.messageNext",
+impl DueTypes {
+    pub(super) fn any(self) -> bool {
+        self.pdf || self.djvu
     }
-}
 
-/// Returns `true` only once Next's profile has moved aside and every
-/// `native-migration/next-*.json` receipt is placed.
-pub(super) fn has_placed_next_receipt(
-    profile: &Path,
-    next_profile: &Path,
-    next_ready: bool,
-) -> bool {
-    if !next_ready || next_profile.symlink_metadata().is_ok() {
-        return false;
-    }
-    let Ok(entries) = std::fs::read_dir(profile.join("native-migration")) else {
-        return false;
-    };
-    let mut found = false;
-    for entry in entries {
-        let Ok(entry) = entry else { return false };
-        let name = entry.file_name();
-        if !name
-            .to_str()
-            .is_some_and(|n| n.starts_with("next-") && n.ends_with(".json"))
-        {
-            continue;
-        }
-        let ok = std::fs::read(entry.path())
-            .ok()
-            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-            .is_some_and(|v| v.get("placed") == Some(&serde_json::Value::Bool(true)));
-        if !ok {
-            return false;
-        }
-        found = true;
-    }
-    found
-}
-
-#[cfg(any(test, target_os = "macos"))]
-pub(super) const MACOS_UTI_SLOTS: [(&str, FileSlot); 2] = [
-    ("com.adobe.pdf", FileSlot::Pdf),
-    ("com.lizardtech.djvu", FileSlot::DjVu),
-];
-
-/// macOS never calls `NSWorkspace` automatically; it only arms the calm in-app offer.
-#[cfg(any(test, target_os = "macos"))]
-pub(super) fn plan_macos_offer(
-    settled: DefaultFileTypes,
-    next_installed: bool,
-    next_observed: DefaultFileTypes,
-    mut read_owner: impl FnMut(&str) -> ChoiceOwner,
-) -> TransferOutcome {
-    let mut out = TransferOutcome::default();
-    for (uti, slot) in MACOS_UTI_SLOTS {
-        if slot.in_set(settled) {
-            continue;
-        }
-        match read_owner(uti) {
-            ChoiceOwner::Unknown => {}
-            ChoiceOwner::Next => {
-                slot.set(&mut out.settled);
-                slot.set(&mut out.offer);
-            }
-            ChoiceOwner::Other if !next_installed && slot.in_set(next_observed) => {
-                slot.set(&mut out.settled);
-                slot.set(&mut out.offer);
-            }
-            ChoiceOwner::Stable | ChoiceOwner::Other => slot.set(&mut out.settled),
-            #[cfg(test)]
-            ChoiceOwner::ExplicitOther => slot.set(&mut out.settled),
+    pub(super) fn includes(self, kind: FileKind) -> bool {
+        match kind {
+            FileKind::Pdf => self.pdf,
+            FileKind::Djvu => self.djvu,
         }
     }
-    out
-}
 
-/// Called only from the user's click on the macOS transfer offer; rechecks each UTI first.
-#[cfg(any(test, target_os = "macos"))]
-pub(super) fn apply_macos_utis_guarded(
-    due: DefaultFileTypes,
-    next_installed: bool,
-    read_owner: impl Fn(&str) -> ChoiceOwner,
-    mut apply_uti: impl FnMut(&str) -> Result<bool, String>,
-) -> Result<(), String> {
-    for (uti, slot) in MACOS_UTI_SLOTS {
-        if !slot.in_set(due) {
-            continue;
-        }
-        let ok = match read_owner(uti) {
-            ChoiceOwner::Next => true,
-            ChoiceOwner::Other => !next_installed,
-            ChoiceOwner::Stable | ChoiceOwner::Unknown => false,
-            #[cfg(test)]
-            ChoiceOwner::ExplicitOther => false,
-        };
-        if ok && !apply_uti(uti)? {
-            break;
+    fn mark(&mut self, kind: FileKind) {
+        match kind {
+            FileKind::Pdf => self.pdf = true,
+            FileKind::Djvu => self.djvu = true,
         }
     }
-    Ok(())
-}
 
-#[cfg(any(test, target_os = "linux"))]
-pub(super) const LINUX_MIME_SLOTS: [(&str, FileSlot); 3] = [
-    ("application/pdf", FileSlot::Pdf),
-    ("image/vnd.djvu", FileSlot::DjVu),
-    ("image/vnd.djvu+multipage", FileSlot::DjVuMultipage),
-];
-
-/// Resolves Linux's live MIME handler for transfer without letting stale GLib
-/// `gio` override a third-party `xdg-mime` choice, and without overwriting a
-/// newer GNOME/GLib choice when `xdg-mime` still reports Next.
-#[cfg(any(test, target_os = "linux"))]
-pub(super) fn resolve_linux_mime_choice(
-    xdg: Option<String>,
-    query_gio: impl FnOnce() -> Option<String>,
-) -> Option<String> {
-    match xdg {
-        Some(h) if h == NEXT_DESKTOP_ID => match query_gio() {
-            Some(g) if g != NEXT_DESKTOP_ID => Some(g),
-            _ => Some(h),
-        },
-        Some(h) => Some(h),
-        None => query_gio(),
+    pub(crate) fn message_key(self) -> &'static str {
+        match (self.pdf, self.djvu) {
+            (true, false) => "dialogs.defaultViewer.transferPdf",
+            (false, true) => "dialogs.defaultViewer.transferDjvu",
+            (true, true) | (false, false) => "dialogs.defaultViewer.transferBoth",
+        }
     }
 }
 
-/// Switches one Linux MIME type from Next to `stable_desktop`, rechecking directly
-/// before `xdg-mime` AND directly before the `gio` fallback.
-#[cfg(any(test, target_os = "linux"))]
-pub(super) fn apply_linux_mime_while_next(
-    stable_desktop: &str,
-    mime: &str,
-    mut query: impl FnMut(&str) -> Option<String>,
-    mut run_xdg: impl FnMut(&str, &str) -> Result<(), String>,
-    mut run_gio: impl FnMut(&str, &str) -> Result<(), String>,
-) -> SingleTransfer {
-    let recheck = |q: &mut dyn FnMut(&str) -> Option<String>| match q(mime).as_deref() {
-        Some(NEXT_DESKTOP_ID) => Ok(()),
-        Some(_) => Err(SingleTransfer::SettledNoChange),
-        None => Err(SingleTransfer::RetryLater),
-    };
-    if let Err(stop) = recheck(&mut query) {
-        return stop;
-    }
-    match run_xdg(stable_desktop, mime) {
-        Ok(()) => match query(mime).as_deref() {
-            Some(cur) if cur == stable_desktop => return SingleTransfer::Transferred,
-            Some(NEXT_DESKTOP_ID) => {}
-            Some(_) => return SingleTransfer::SettledNoChange,
-            None => return SingleTransfer::RetryLater,
-        },
-        Err(_) => {
-            if let Err(stop) = recheck(&mut query) {
-                return stop;
-            }
-        }
-    }
-    if run_gio(stable_desktop, mime).is_ok() && query(mime).as_deref() == Some(stable_desktop) {
-        SingleTransfer::Transferred
-    } else {
-        SingleTransfer::RetryLater
-    }
-}
-
-#[cfg(any(test, target_os = "linux"))]
-pub(super) fn run_linux_transfer(
-    stable_desktop: &str,
-    settled: DefaultFileTypes,
-    next_installed: bool,
-    next_observed: DefaultFileTypes,
-    mut query: impl FnMut(&str) -> Option<String>,
-    mut run_xdg: impl FnMut(&str, &str) -> Result<(), String>,
-    mut run_gio: impl FnMut(&str, &str) -> Result<(), String>,
-) -> TransferOutcome {
-    let mut out = TransferOutcome::default();
-    for (mime, slot) in LINUX_MIME_SLOTS {
-        if slot.in_set(settled) {
-            continue;
-        }
-        let owner = match query(mime).as_deref() {
-            None => ChoiceOwner::Unknown,
-            Some(h) if h == stable_desktop => ChoiceOwner::Stable,
-            Some(NEXT_DESKTOP_ID) => ChoiceOwner::Next,
-            Some(_) => ChoiceOwner::Other,
-        };
-        match owner {
-            ChoiceOwner::Unknown => {}
-            ChoiceOwner::Other if !next_installed && slot.in_set(next_observed) => {
-                slot.set(&mut out.settled);
-                slot.set(&mut out.offer);
-            }
-            ChoiceOwner::Stable | ChoiceOwner::Other => slot.set(&mut out.settled),
-            #[cfg(test)]
-            ChoiceOwner::ExplicitOther => slot.set(&mut out.settled),
-            ChoiceOwner::Next => {
-                match apply_linux_mime_while_next(
-                    stable_desktop,
-                    mime,
-                    &mut query,
-                    &mut run_xdg,
-                    &mut run_gio,
-                ) {
-                    SingleTransfer::Transferred => {
-                        slot.set(&mut out.settled);
-                        out.changed = true;
-                    }
-                    SingleTransfer::SettledNoChange => slot.set(&mut out.settled),
-                    SingleTransfer::RetryLater => {}
-                }
-            }
-        }
-    }
-    out
-}
-
-#[cfg(any(test, windows))]
+/// Live OS default-handler observation for a single file type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum WindowsExt {
-    Pdf,
-    DjVu,
-    Djv,
+pub(super) enum LiveHandler {
+    /// Confirmed live handler is exact EVB Viewer Next right now.
+    Next,
+    /// Confirmed live handler is another application (including EVB Viewer itself) or uninstalled Next.
+    Other,
+    /// Query failed, timed out, returned empty, or tools disagreed. Never offers or writes.
+    Unknown,
 }
 
-#[cfg(windows)]
-impl WindowsExt {
-    pub(super) const fn info(self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::Pdf => (".pdf", "EVBViewerNext.pdf", "PDF Document"),
-            Self::DjVu => (".djvu", "EVBViewerNext.djvu", "DjVu Document"),
-            Self::Djv => (".djv", "EVBViewerNext.djv", "DjVu Document"),
-        }
-    }
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StepOutcome {
+    Applied,
+    NotCompleted,
 }
 
-#[cfg(any(test, windows))]
-const WINDOWS_EXT_SLOTS: [(WindowsExt, FileSlot); 3] = [
-    (WindowsExt::Pdf, FileSlot::Pdf),
-    (WindowsExt::DjVu, FileSlot::DjVu),
-    (WindowsExt::Djv, FileSlot::Djv),
-];
-
-#[cfg(any(test, windows))]
-pub(super) fn is_next_executable_path(path: &Path) -> bool {
-    path.to_string_lossy()
-        .rsplit(['\\', '/'])
-        .next()
-        .is_some_and(|n| n.eq_ignore_ascii_case("evb-viewer-next.exe"))
-}
-
-#[cfg(any(test, windows))]
+/// Outcome of acting on the user's "Set as Default" click for a takeover offer.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum WindowsProgIdTarget {
-    KeepExisting,
-    Redirect {
-        previous_hkcu_next: Option<(String, String)>,
-    },
+pub(super) enum ClickOutcome {
+    /// Every due entry either became default or had already changed to another program.
+    Settled,
+    /// At least one due entry did not go through (declined confirmation, unknown handler, or Settings page).
+    NotCompleted,
+    /// The OS registration call returned an error. The offer is still not used up.
+    Failed(String),
 }
 
-/// Never touches a ProgID whose command points to another existing installation
-/// (second Stable, all-users copy, or Nightly). Captures HKCU Next's command for
-/// restoration if Stable is uninstalled while Next still exists.
-#[cfg(any(test, windows))]
-pub(super) fn decide_windows_progid_redirect<'a>(
-    hkcu_cmd: Option<&'a str>,
-    hklm_cmd: Option<&'a str>,
-    stable_exe: &Path,
-    split_cmd: impl Fn(&'a str) -> Option<(&'a str, &'a str)>,
-    paths_equal: impl Fn(&Path, &Path) -> bool,
-    path_exists: impl Fn(&Path) -> bool,
-) -> WindowsProgIdTarget {
-    let Some(effective) = hkcu_cmd.or(hklm_cmd) else {
-        return WindowsProgIdTarget::Redirect {
-            previous_hkcu_next: None,
+/// Returns placed takeover receipt IDs in `<profile>/native-migration/next-<id>.json`
+/// that have not yet been settled in `done`.
+pub(super) fn unhandled_placed_receipts(profile: &Path, done: &[String]) -> Vec<String> {
+    let dir = profile.join("native-migration");
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
         };
-    };
-    let Some((exe, _)) = split_cmd(effective) else {
-        return WindowsProgIdTarget::KeepExisting;
-    };
-    let exe_path = Path::new(exe);
-    if paths_equal(exe_path, stable_exe) {
-        return WindowsProgIdTarget::KeepExisting;
-    }
-    if is_next_executable_path(exe_path) {
-        let previous_hkcu_next = hkcu_cmd.and_then(|raw| {
-            let (hkcu_exe, _) = split_cmd(raw)?;
-            is_next_executable_path(Path::new(hkcu_exe))
-                .then(|| (hkcu_exe.to_owned(), raw.to_owned()))
-        });
-        return WindowsProgIdTarget::Redirect { previous_hkcu_next };
-    }
-    if path_exists(exe_path) {
-        WindowsProgIdTarget::KeepExisting
-    } else {
-        WindowsProgIdTarget::Redirect {
-            previous_hkcu_next: None,
-        }
-    }
-}
-
-/// Runs per-extension Windows transfer, rechecking `read_choice(ext)` directly
-/// before EACH ProgID redirect.
-#[cfg(any(test, windows))]
-pub(super) fn run_windows_transfer(
-    can_redirect: bool,
-    settled: DefaultFileTypes,
-    mut read_choice: impl FnMut(WindowsExt) -> ChoiceOwner,
-    mut redirect_ext: impl FnMut(WindowsExt) -> SingleTransfer,
-) -> TransferOutcome {
-    let mut out = TransferOutcome::default();
-    for (ext, slot) in WINDOWS_EXT_SLOTS {
-        if slot.in_set(settled) {
+        let Some(stem) = name
+            .strip_prefix("next-")
+            .and_then(|rest| rest.strip_suffix(".json"))
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        if done.iter().any(|seen| seen == stem) {
             continue;
         }
-        match read_choice(ext) {
-            ChoiceOwner::Unknown => {}
-            ChoiceOwner::Stable | ChoiceOwner::ExplicitOther => slot.set(&mut out.settled),
-            #[cfg(test)]
-            ChoiceOwner::Other => slot.set(&mut out.settled),
-            ChoiceOwner::Next if !can_redirect => {
-                slot.set(&mut out.settled);
-                slot.set(&mut out.offer);
-            }
-            ChoiceOwner::Next => match read_choice(ext) {
-                ChoiceOwner::Next => match redirect_ext(ext) {
-                    SingleTransfer::Transferred => {
-                        slot.set(&mut out.settled);
-                        out.changed = true;
-                    }
-                    SingleTransfer::SettledNoChange => slot.set(&mut out.settled),
-                    SingleTransfer::RetryLater => {}
-                },
-                ChoiceOwner::Unknown => {}
-                ChoiceOwner::Stable | ChoiceOwner::ExplicitOther => slot.set(&mut out.settled),
-                #[cfg(test)]
-                ChoiceOwner::Other => slot.set(&mut out.settled),
+        let Ok(raw) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let Ok(json) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        if json.get("schema").and_then(Value::as_u64) == Some(1)
+            && json.get("placed").and_then(Value::as_bool) == Some(true)
+            && json.get("id").and_then(Value::as_str) == Some(stem)
+        {
+            ids.push(stem.to_owned());
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// Runs the takeover probe only when at least one placed receipt is still unhandled.
+/// Returns `None` without calling `probe_live` when no unhandled receipt exists.
+pub(super) fn run_takeover_check(
+    profile: &Path,
+    done: &[String],
+    probe_live: impl FnOnce() -> Option<DueTypes>,
+) -> Option<(Vec<String>, Option<DueTypes>)> {
+    let receipts = unhandled_placed_receipts(profile, done);
+    if receipts.is_empty() {
+        return None;
+    }
+    Some((receipts, probe_live()))
+}
+
+pub(super) fn probe_due_entries(
+    entries: &[(&'static str, FileKind)],
+    probe: impl Fn(&str) -> LiveHandler,
+) -> DueTypes {
+    let mut due = DueTypes::default();
+    for &(target, kind) in entries {
+        if probe(target) == LiveHandler::Next {
+            due.mark(kind);
+        }
+    }
+    due
+}
+
+/// Marks `receipts` final so they will not prompt again (a newer receipt ID may still ask).
+pub(super) fn mark_done(state: &mut NextTakeoverOfferState, receipts: &[String]) -> bool {
+    let mut changed = false;
+    for id in receipts {
+        if !state.done.iter().any(|seen| seen == id) {
+            state.done.push(id.clone());
+            changed = true;
+        }
+        let before = state.retried.len();
+        state.retried.retain(|seen| seen != id);
+        if state.retried.len() != before {
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Records an uncompleted click: first failure/refusal keeps the receipt open for one later
+/// start; a second failure/refusal settles it so the app does not nag indefinitely.
+pub(super) fn record_uncompleted(state: &mut NextTakeoverOfferState, receipts: &[String]) -> bool {
+    let mut changed = false;
+    for id in receipts {
+        if state.done.iter().any(|seen| seen == id) {
+            continue;
+        }
+        if let Some(pos) = state.retried.iter().position(|seen| seen == id) {
+            state.retried.remove(pos);
+            state.done.push(id.clone());
+            changed = true;
+        } else {
+            state.retried.push(id.clone());
+            changed = true;
+        }
+    }
+    changed
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+pub(super) fn apply_per_entry(
+    entries: &[(&'static str, FileKind)],
+    due: DueTypes,
+    probe: impl Fn(&str) -> LiveHandler,
+    mut apply: impl FnMut(&str) -> Result<StepOutcome, String>,
+) -> ClickOutcome {
+    let mut not_completed = false;
+    for &(target, kind) in entries {
+        if !due.includes(kind) {
+            continue;
+        }
+        match probe(target) {
+            LiveHandler::Other => {}
+            LiveHandler::Unknown => not_completed = true,
+            LiveHandler::Next => match apply(target) {
+                Ok(StepOutcome::Applied) => {}
+                Ok(StepOutcome::NotCompleted) => return ClickOutcome::NotCompleted,
+                Err(error) => return ClickOutcome::Failed(error),
             },
         }
     }
-    out
+    if not_completed {
+        ClickOutcome::NotCompleted
+    } else {
+        ClickOutcome::Settled
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ToolQuery {
+    Ok(String),
+    NotFound,
+    Failed,
+}
+
+/// Linux live-handler rule: both tools must agree (unless `gio` is absent), neither may fail
+/// or time out, and Next's desktop entry must still be installed.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn classify_linux_handler(
+    xdg: ToolQuery,
+    gio: ToolQuery,
+    next_desktop_id: &str,
+    next_installed: bool,
+) -> LiveHandler {
+    let ToolQuery::Ok(xdg_raw) = xdg else {
+        return LiveHandler::Unknown;
+    };
+    let xdg_id = xdg_raw.trim();
+    if xdg_id.is_empty() {
+        return LiveHandler::Unknown;
+    }
+    match gio {
+        ToolQuery::Failed => return LiveHandler::Unknown,
+        ToolQuery::Ok(gio_raw) => {
+            let gio_id = gio_raw.trim();
+            if gio_id.is_empty() || gio_id != xdg_id {
+                return LiveHandler::Unknown;
+            }
+        }
+        ToolQuery::NotFound => {}
+    }
+    if xdg_id == next_desktop_id && next_installed {
+        LiveHandler::Next
+    } else {
+        LiveHandler::Other
+    }
+}
+
+/// Applies Linux default registration for one MIME type, rechecking the live handler directly
+/// before the `gio` fallback command as well.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn apply_linux_entry(
+    mime: &str,
+    probe: impl Fn(&str) -> LiveHandler,
+    mut run_xdg: impl FnMut(&str) -> Result<(), String>,
+    mut run_gio: impl FnMut(&str) -> Result<(), String>,
+    is_now_default: impl Fn(&str) -> bool,
+) -> Result<StepOutcome, String> {
+    let xdg_err = run_xdg(mime).err();
+    if xdg_err.is_none() && is_now_default(mime) {
+        return Ok(StepOutcome::Applied);
+    }
+    match probe(mime) {
+        LiveHandler::Other => Ok(StepOutcome::Applied),
+        LiveHandler::Unknown => Ok(StepOutcome::NotCompleted),
+        LiveHandler::Next => match run_gio(mime) {
+            Ok(()) if is_now_default(mime) => Ok(StepOutcome::Applied),
+            Ok(()) => Ok(StepOutcome::NotCompleted),
+            Err(gio_err) => Err(xdg_err.unwrap_or(gio_err)),
+        },
+    }
+}
+
+/// Windows live-handler rule: ProgID and executable must both resolve, UserChoice (if present)
+/// must agree with ProgID, and the live executable must still be an existing `evb-viewer-next.exe`.
+#[cfg(any(windows, test))]
+pub(super) fn classify_windows_handler(
+    prog_id: Option<&str>,
+    user_choice: Option<&str>,
+    exe: Option<&str>,
+    exe_exists: bool,
+    expected_next_prog_id: &str,
+) -> LiveHandler {
+    let (Some(prog_id), Some(exe)) = (prog_id, exe) else {
+        return LiveHandler::Unknown;
+    };
+    if let Some(choice) = user_choice
+        && !choice.eq_ignore_ascii_case(prog_id)
+    {
+        return LiveHandler::Unknown;
+    }
+    let is_next_exe = exe
+        .rsplit(['\\', '/'])
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("evb-viewer-next.exe"));
+    if prog_id.eq_ignore_ascii_case(expected_next_prog_id) && is_next_exe && exe_exists {
+        LiveHandler::Next
+    } else {
+        LiveHandler::Other
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn apply_settings_page(
+    entries: &[(&'static str, FileKind)],
+    due: DueTypes,
+    probe: impl Fn(&str) -> LiveHandler,
+    open_settings: impl FnOnce() -> Result<(), String>,
+) -> ClickOutcome {
+    let mut any_next = false;
+    let mut any_unknown = false;
+    for &(target, kind) in entries {
+        if !due.includes(kind) {
+            continue;
+        }
+        match probe(target) {
+            LiveHandler::Next => any_next = true,
+            LiveHandler::Unknown => any_unknown = true,
+            LiveHandler::Other => {}
+        }
+    }
+    if any_next {
+        match open_settings() {
+            Ok(()) => ClickOutcome::NotCompleted,
+            Err(error) => ClickOutcome::Failed(error),
+        }
+    } else if any_unknown {
+        ClickOutcome::NotCompleted
+    } else {
+        ClickOutcome::Settled
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::default_app::{OfferContext, PromptPolicyState, Status};
-    use std::cell::RefCell;
+    use std::cell::Cell;
 
-    const STABLE_DESKTOP: &str = "evb-viewer.desktop";
-    const NONE: DefaultFileTypes = DefaultFileTypes {
-        pdf: false,
-        djvu: false,
-        djvu_multipage: false,
-        djv: false,
-    };
-
-    fn offer_ctx() -> OfferContext {
-        OfferContext {
-            status: Status::NotDefault,
-            has_rested_document: true,
-            has_other_notice_or_dialog: false,
-            diagnostic: false,
-            offered_this_session: false,
-            writable_settings: true,
-            now_ms: 1_760_000_000_000,
-        }
-    }
-
-    fn split_win(cmd: &str) -> Option<(&str, &str)> {
-        let s = cmd.trim_start();
-        let (exe, args) = s.strip_prefix('"').map_or_else(
-            || Some(s.split_once(char::is_whitespace).unwrap_or((s, ""))),
-            |r| r.split_once('"'),
-        )?;
-        (!exe.is_empty()).then_some((exe, args.trim()))
-    }
-
-    fn eq_ci(a: &Path, b: &Path) -> bool {
-        a.to_string_lossy()
-            .eq_ignore_ascii_case(&b.to_string_lossy())
-    }
-
-    #[test]
-    fn decision1_unknown_or_empty_stays_unsettled_and_retries_only_unsettled_types() {
-        let xdg = RefCell::new(Vec::<String>::new());
-        let first = run_linux_transfer(
-            STABLE_DESKTOP,
-            NONE,
-            true,
-            NONE,
-            |m| match m {
-                "image/vnd.djvu" => None,
-                _ if xdg.borrow().iter().any(|x| x == m) => Some(STABLE_DESKTOP.to_owned()),
-                _ => Some(NEXT_DESKTOP_ID.to_owned()),
-            },
-            |_, m| {
-                xdg.borrow_mut().push(m.to_owned());
-                Ok(())
-            },
-            |_, _| panic!("no gio"),
-        );
-        assert!(
-            first.changed
-                && first.settled.pdf
-                && !first.settled.djvu
-                && first.settled.djvu_multipage
-        );
-        assert_eq!(
-            *xdg.borrow(),
-            vec!["application/pdf", "image/vnd.djvu+multipage"]
-        );
-
-        let mut probed = Vec::new();
-        let second = run_linux_transfer(
-            STABLE_DESKTOP,
-            first.settled,
-            true,
-            NONE,
-            |m| {
-                probed.push(m.to_owned());
-                Some(
-                    if xdg.borrow().iter().any(|x| x == m) {
-                        STABLE_DESKTOP
-                    } else {
-                        NEXT_DESKTOP_ID
-                    }
-                    .to_owned(),
-                )
-            },
-            |_, m| {
-                xdg.borrow_mut().push(m.to_owned());
-                Ok(())
-            },
-            |_, _| panic!("no gio"),
-        );
-        assert!(second.changed && second.settled.djvu);
-        assert!(probed.iter().all(|m| m == "image/vnd.djvu"));
-
-        let mac = plan_macos_offer(NONE, true, NONE, |u| {
-            if u == "com.adobe.pdf" {
-                ChoiceOwner::Next
-            } else {
-                ChoiceOwner::Unknown
-            }
-        });
-        assert!(mac.settled.pdf && mac.offer.pdf && !mac.settled.djvu && !mac.offer.djvu);
-
-        let win = run_windows_transfer(
-            true,
-            NONE,
-            |e| match e {
-                WindowsExt::Pdf => ChoiceOwner::Stable,
-                WindowsExt::DjVu => ChoiceOwner::ExplicitOther,
-                WindowsExt::Djv => ChoiceOwner::Unknown,
-            },
-            |_| panic!("must not redirect"),
-        );
-        assert!(!win.changed && win.settled.pdf && win.settled.djvu && !win.settled.djv);
-    }
-
-    #[test]
-    fn decision2_rechecks_directly_before_each_change_and_before_linux_gio_fallback() {
-        let (reads, mut gio) = (RefCell::new(0usize), false);
-        let res = apply_linux_mime_while_next(
-            STABLE_DESKTOP,
-            "application/pdf",
-            |_| {
-                let mut n = reads.borrow_mut();
-                *n += 1;
-                Some(
-                    if *n == 1 {
-                        NEXT_DESKTOP_ID
-                    } else {
-                        "org.gnome.Evince.desktop"
-                    }
-                    .to_owned(),
-                )
-            },
-            |_, _| Err("xdg failed".into()),
-            |_, _| {
-                gio = true;
-                Ok(())
-            },
-        );
-        assert_eq!(res, SingleTransfer::SettledNoChange);
-        assert!(!gio, "gio fallback must not overwrite Evince");
-
-        let (reads, mut gio) = (RefCell::new(0usize), false);
-        let res = apply_linux_mime_while_next(
-            STABLE_DESKTOP,
-            "image/vnd.djvu+multipage",
-            |_| {
-                let mut n = reads.borrow_mut();
-                *n += 1;
-                Some(
-                    if *n <= 2 {
-                        NEXT_DESKTOP_ID
-                    } else {
-                        STABLE_DESKTOP
-                    }
-                    .to_owned(),
-                )
-            },
-            |_, _| Err("xdg failed".into()),
-            |_, _| {
-                gio = true;
-                Ok(())
-            },
-        );
-        assert_eq!(res, SingleTransfer::Transferred);
-        assert!(gio);
-
-        let (mut djvu_reads, mut redirected) = (0usize, Vec::new());
-        let win = run_windows_transfer(
-            true,
-            NONE,
-            |e| match e {
-                WindowsExt::DjVu => {
-                    djvu_reads += 1;
-                    if djvu_reads == 1 {
-                        ChoiceOwner::Next
-                    } else {
-                        ChoiceOwner::ExplicitOther
-                    }
-                }
-                _ => ChoiceOwner::Next,
-            },
-            |e| {
-                redirected.push(e);
-                SingleTransfer::Transferred
-            },
-        );
-        assert!(win.changed && redirected == vec![WindowsExt::Pdf, WindowsExt::Djv]);
-
-        // Linux xdg-mime / gio disagreement must never overwrite a third app.
-        assert_eq!(
-            resolve_linux_mime_choice(Some("org.kde.okular.desktop".into()), || Some(
-                NEXT_DESKTOP_ID.into()
-            ))
-            .as_deref(),
-            Some("org.kde.okular.desktop")
-        );
-        assert_eq!(
-            resolve_linux_mime_choice(Some(NEXT_DESKTOP_ID.into()), || Some(
-                "org.gnome.Evince.desktop".into()
-            ))
-            .as_deref(),
-            Some("org.gnome.Evince.desktop")
-        );
-        assert_eq!(
-            resolve_linux_mime_choice(None, || Some(NEXT_DESKTOP_ID.into())).as_deref(),
-            Some(NEXT_DESKTOP_ID)
-        );
-        assert_eq!(resolve_linux_mime_choice(None, || None), None);
-    }
-
-    #[test]
-    fn decision3_windows_never_overwrites_another_existing_install_and_preserves_next_cmd() {
-        let user_stable =
-            Path::new(r"C:\Users\alice\AppData\Local\Programs\EVB Viewer\EVB Viewer.exe");
-        let next_exe = r"C:\Users\alice\AppData\Local\Programs\EVB Viewer Next\evb-viewer-next.exe";
-        let next_cmd = format!(r#""{next_exe}" "%1""#);
-        let other_stable = r#""C:\Program Files\EVB Viewer\EVB Viewer.exe" "%1""#;
-        let nightly =
-            r#""C:\Users\alice\AppData\Local\Programs\EVB Viewer Nightly\EVB Viewer.exe" "%1""#;
-        let own = format!(r#""{}" "%1""#, user_stable.display());
-
-        for (hkcu, hklm) in [
-            (Some(other_stable), None),
-            (None, Some(nightly)),
-            (Some(own.as_str()), None),
-        ] {
-            assert_eq!(
-                decide_windows_progid_redirect(hkcu, hklm, user_stable, split_win, eq_ci, |_| true),
-                WindowsProgIdTarget::KeepExisting
-            );
-        }
-        assert_eq!(
-            decide_windows_progid_redirect(
-                Some(&next_cmd),
-                None,
-                user_stable,
-                split_win,
-                eq_ci,
-                |_| true
-            ),
-            WindowsProgIdTarget::Redirect {
-                previous_hkcu_next: Some((next_exe.into(), next_cmd.clone()))
-            }
-        );
-        assert_eq!(
-            decide_windows_progid_redirect(
-                None,
-                Some(&next_cmd),
-                user_stable,
-                split_win,
-                eq_ci,
-                |_| true
-            ),
-            WindowsProgIdTarget::Redirect {
-                previous_hkcu_next: None
-            }
-        );
-    }
-
-    #[test]
-    fn decision4_macos_never_auto_sets_and_click_rechecks_each_uti() {
-        let planned = plan_macos_offer(NONE, true, NONE, |_| ChoiceOwner::Next);
-        assert!(!planned.changed && planned.offer.pdf && planned.offer.djvu);
-        assert_eq!(
-            transfer_offer_message_key(planned.offer),
-            "dialogs.defaultViewer.transferBoth"
-        );
-
-        let mut applied = Vec::new();
-        apply_macos_utis_guarded(
-            planned.offer,
-            true,
-            |u| {
-                if u == "com.adobe.pdf" {
-                    ChoiceOwner::Next
-                } else {
-                    ChoiceOwner::Other
-                }
-            },
-            |u| {
-                applied.push(u.to_owned());
-                Ok(true)
-            },
+    fn write_receipt(profile: &Path, id: &str, placed: bool) {
+        let dir = profile.join("native-migration");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(format!("next-{id}.json")),
+            format!(r#"{{"schema":1,"id":"{id}","movedAt":1,"placed":{placed}}}"#),
         )
         .unwrap();
-        assert_eq!(applied, vec!["com.adobe.pdf"]);
     }
 
     #[test]
-    fn owners_example_macos_both_installed_partial_and_third_app() {
-        let obs_both = DefaultFileTypes {
-            pdf: true,
-            djvu: true,
-            ..NONE
-        };
-        let both = plan_macos_offer(NONE, true, obs_both, |_| ChoiceOwner::Next);
-        assert!(!both.changed && both.offer.pdf && both.offer.djvu);
-        assert!(
-            PromptPolicyState {
-                suppressed: true,
-                transfer_offer: both.offer,
-                ..Default::default()
-            }
-            .should_offer(offer_ctx())
-        );
-
-        let partial = plan_macos_offer(NONE, true, obs_both, |u| {
-            if u == "com.adobe.pdf" {
-                ChoiceOwner::Next
-            } else {
-                ChoiceOwner::Stable
-            }
-        });
-        assert!(partial.offer.pdf && !partial.offer.djvu);
-        assert_eq!(
-            transfer_offer_message_key(partial.offer),
-            "dialogs.defaultViewer.transferPdf"
-        );
-
-        let third = plan_macos_offer(NONE, true, obs_both, |_| ChoiceOwner::Other);
-        assert!(!third.changed && !third.offer.any() && third.settled.pdf && third.settled.djvu);
-
-        let removed = plan_macos_offer(NONE, false, DefaultFileTypes { pdf: true, ..NONE }, |_| {
-            ChoiceOwner::Other
-        });
-        assert!(removed.offer.pdf && !removed.offer.djvu);
-        assert!(
-            !plan_macos_offer(NONE, false, NONE, |_| ChoiceOwner::Other)
-                .offer
-                .any()
-        );
-    }
-
-    #[test]
-    fn owners_example_linux_both_installed_partial_multipage_and_third_app() {
-        let done = RefCell::new(Vec::<String>::new());
-        let both = run_linux_transfer(
-            STABLE_DESKTOP,
-            NONE,
-            true,
-            NONE,
-            |m| {
-                Some(
-                    if done.borrow().iter().any(|x| x == m) {
-                        STABLE_DESKTOP
-                    } else {
-                        NEXT_DESKTOP_ID
-                    }
-                    .to_owned(),
-                )
-            },
-            |_, m| {
-                done.borrow_mut().push(m.to_owned());
-                Ok(())
-            },
-            |_, _| panic!("no gio"),
-        );
-        assert!(
-            both.changed && both.settled.pdf && both.settled.djvu && both.settled.djvu_multipage
-        );
-
-        let done = RefCell::new(Vec::<String>::new());
-        let partial = run_linux_transfer(
-            STABLE_DESKTOP,
-            NONE,
-            true,
-            NONE,
-            |m| {
-                Some(
-                    match m {
-                        "image/vnd.djvu" => STABLE_DESKTOP,
-                        _ if done.borrow().iter().any(|x| x == m) => STABLE_DESKTOP,
-                        _ => NEXT_DESKTOP_ID,
-                    }
-                    .to_owned(),
-                )
-            },
-            |_, m| {
-                done.borrow_mut().push(m.to_owned());
-                Ok(())
-            },
-            |_, _| panic!("no gio"),
-        );
-        assert!(
-            partial.changed
-                && *done.borrow() == vec!["application/pdf", "image/vnd.djvu+multipage"]
-        );
-
-        let third = run_linux_transfer(
-            STABLE_DESKTOP,
-            NONE,
-            true,
-            DefaultFileTypes {
-                pdf: true,
-                djvu: true,
-                djvu_multipage: true,
-                djv: false,
-            },
-            |_| Some("org.gnome.Evince.desktop".into()),
-            |_, _| panic!("must not overwrite third app"),
-            |_, _| panic!("must not overwrite third app"),
-        );
-        assert!(!third.changed && !third.offer.any());
-    }
-
-    #[test]
-    fn owners_example_windows_nsis_and_store_including_djv_partial_and_third_app() {
-        let mut redirected = Vec::new();
-        let all = run_windows_transfer(
-            true,
-            NONE,
-            |_| ChoiceOwner::Next,
-            |e| {
-                redirected.push(e);
-                SingleTransfer::Transferred
-            },
-        );
-        assert!(
-            all.changed
-                && !all.offer.any()
-                && redirected == vec![WindowsExt::Pdf, WindowsExt::DjVu, WindowsExt::Djv]
-        );
-
-        let mut redirected = Vec::new();
-        let partial = run_windows_transfer(
-            true,
-            NONE,
-            |e| {
-                if e == WindowsExt::DjVu {
-                    ChoiceOwner::Stable
-                } else {
-                    ChoiceOwner::Next
-                }
-            },
-            |e| {
-                redirected.push(e);
-                SingleTransfer::Transferred
-            },
-        );
-        assert!(partial.changed && redirected == vec![WindowsExt::Pdf, WindowsExt::Djv]);
-
-        let third = run_windows_transfer(
-            true,
-            NONE,
-            |_| ChoiceOwner::ExplicitOther,
-            |_| panic!("must not redirect"),
-        );
-        assert!(!third.changed && !third.offer.any());
-
-        let store = run_windows_transfer(
-            false,
-            NONE,
-            |e| {
-                if e == WindowsExt::Pdf {
-                    ChoiceOwner::Next
-                } else {
-                    ChoiceOwner::Stable
-                }
-            },
-            |_| panic!("Store never redirects"),
-        );
-        assert!(!store.changed && store.offer.pdf && !store.offer.djvu && !store.offer.djv);
-        assert!(
-            PromptPolicyState {
-                suppressed: true,
-                transfer_offer: store.offer,
-                ..Default::default()
-            }
-            .should_offer(offer_ctx())
-        );
-    }
-
-    #[test]
-    fn join_merges_next_observed_types_including_multipage_and_djv() {
+    fn no_receipt_starts_no_process() {
         let dir = tempfile::tempdir().unwrap();
-        let (next, stable) = (
-            dir.path().join("EVB Viewer Next"),
-            dir.path().join("EVB Viewer"),
+        let probes = Cell::new(0usize);
+        assert!(
+            run_takeover_check(dir.path(), &[], || {
+                probes.set(probes.get() + 1);
+                Some(DueTypes {
+                    pdf: true,
+                    djvu: true,
+                })
+            })
+            .is_none()
         );
-        std::fs::create_dir_all(&next).unwrap();
-        std::fs::create_dir_all(&stable).unwrap();
-        std::fs::write(next.join("settings.json"), serde_json::to_vec(&serde_json::json!({
-            "version": 2,
-            "defaultViewerPrompt": { "starts": 2, "dismissals": 0, "observedDefaultTypes": ["pdf", "djvuMultipage", "djv"] }
-        })).unwrap()).unwrap();
-        std::fs::write(stable.join("settings.json"), serde_json::to_vec(&serde_json::json!({
-            "version": 2, "suppressDefaultViewerPrompt": true, "defaultViewerPrompt": { "starts": 5, "dismissals": 3 }
-        })).unwrap()).unwrap();
+        assert_eq!(probes.get(), 0);
 
+        // An unplaced receipt also starts no process.
+        write_receipt(dir.path(), "draft", false);
         assert!(
-            crate::stable_import::merge_profile(&next, &stable)
-                .unwrap()
-                .any
+            run_takeover_check(dir.path(), &[], || {
+                probes.set(probes.get() + 1);
+                Some(DueTypes {
+                    pdf: true,
+                    djvu: false,
+                })
+            })
+            .is_none()
         );
-        let loaded = crate::shell::settings::Settings::load(Some(&stable));
-        assert!(
-            loaded.active.suppress_default_viewer_prompt
-                && loaded.active.default_viewer_prompt.starts == 5
-        );
+        assert_eq!(probes.get(), 0);
+    }
+
+    #[test]
+    fn handler_is_next_other_or_unknown() {
+        const LINUX: &[(&str, FileKind)] = &[
+            ("application/pdf", FileKind::Pdf),
+            ("image/vnd.djvu", FileKind::Djvu),
+            ("image/vnd.djvu+multipage", FileKind::Djvu),
+        ];
+        // Live Next -> offers for matching types only.
+        let due = probe_due_entries(LINUX, |mime| match mime {
+            "application/pdf" => LiveHandler::Next,
+            _ => LiveHandler::Other,
+        });
         assert_eq!(
-            loaded
-                .active
-                .default_app_transfer
-                .next_observed_default_types,
-            DefaultFileTypes {
+            due,
+            DueTypes {
                 pdf: true,
                 djvu: false,
-                djvu_multipage: true,
-                djv: true
             }
         );
+        assert_eq!(due.message_key(), "dialogs.defaultViewer.transferPdf");
 
-        let mig = stable.join("native-migration");
-        assert!(!has_placed_next_receipt(&stable, &next, true));
-        std::fs::create_dir_all(&mig).unwrap();
-        let receipt = mig.join("next-abc12345.json");
-        std::fs::write(&receipt, br#"{"placed":false}"#).unwrap();
-        assert!(!has_placed_next_receipt(&stable, &next, true));
-        std::fs::write(&receipt, br#"{"placed":true}"#).unwrap();
-        assert!(!has_placed_next_receipt(&stable, &next, true));
-        std::fs::remove_dir_all(&next).unwrap();
-        assert!(!has_placed_next_receipt(&stable, &next, false));
-        assert!(has_placed_next_receipt(&stable, &next, true));
+        // Another program or removed Next -> no offer.
+        assert_eq!(
+            classify_linux_handler(
+                ToolQuery::Ok("evince.desktop".into()),
+                ToolQuery::Ok("evince.desktop".into()),
+                "evb-viewer-next.desktop",
+                true,
+            ),
+            LiveHandler::Other
+        );
+        assert_eq!(
+            classify_linux_handler(
+                ToolQuery::Ok("evb-viewer-next.desktop".into()),
+                ToolQuery::Ok("evb-viewer-next.desktop".into()),
+                "evb-viewer-next.desktop",
+                false,
+            ),
+            LiveHandler::Other
+        );
+        assert_eq!(
+            classify_linux_handler(
+                ToolQuery::Ok("evb-viewer-next.desktop".into()),
+                ToolQuery::NotFound,
+                "evb-viewer-next.desktop",
+                true,
+            ),
+            LiveHandler::Next
+        );
+        assert_eq!(
+            classify_windows_handler(
+                Some("EVBViewerNext.pdf"),
+                Some("EVBViewerNext.pdf"),
+                Some(r"C:\Apps\evb-viewer-next.exe"),
+                true,
+                "EVBViewerNext.pdf",
+            ),
+            LiveHandler::Next
+        );
+        assert_eq!(
+            classify_windows_handler(
+                Some("EVBViewerNext.pdf"),
+                Some("EVBViewerNext.pdf"),
+                Some(r"C:\Apps\evb-viewer-next.exe"),
+                false,
+                "EVBViewerNext.pdf",
+            ),
+            LiveHandler::Other
+        );
+
+        // Error, timeout, or disagreeing tools -> Unknown -> no offer.
+        assert_eq!(
+            classify_linux_handler(
+                ToolQuery::Ok("evb-viewer-next.desktop".into()),
+                ToolQuery::Ok("evince.desktop".into()),
+                "evb-viewer-next.desktop",
+                true,
+            ),
+            LiveHandler::Unknown
+        );
+        assert_eq!(
+            classify_linux_handler(
+                ToolQuery::Ok("evb-viewer-next.desktop".into()),
+                ToolQuery::Failed,
+                "evb-viewer-next.desktop",
+                true,
+            ),
+            LiveHandler::Unknown
+        );
+        assert_eq!(
+            classify_linux_handler(
+                ToolQuery::Failed,
+                ToolQuery::Ok("evb-viewer-next.desktop".into()),
+                "evb-viewer-next.desktop",
+                true,
+            ),
+            LiveHandler::Unknown
+        );
+        assert_eq!(
+            classify_windows_handler(
+                Some("EVBViewerNext.pdf"),
+                Some("AcroExch.Document"),
+                Some(r"C:\Apps\evb-viewer-next.exe"),
+                true,
+                "EVBViewerNext.pdf",
+            ),
+            LiveHandler::Unknown
+        );
+        assert!(!probe_due_entries(LINUX, |_| LiveHandler::Unknown).any());
+        assert!(!probe_due_entries(LINUX, |_| LiveHandler::Other).any());
+    }
+
+    #[test]
+    fn handler_changes_between_offer_and_click_does_nothing_and_says_nothing() {
+        const MAC: &[(&str, FileKind)] = &[
+            ("com.adobe.pdf", FileKind::Pdf),
+            ("com.lizardtech.djvu", FileKind::Djvu),
+        ];
+        let mut applied = Vec::new();
+        let outcome = apply_per_entry(
+            MAC,
+            DueTypes {
+                pdf: true,
+                djvu: true,
+            },
+            |uti| match uti {
+                "com.adobe.pdf" => LiveHandler::Other,
+                _ => LiveHandler::Next,
+            },
+            |uti| {
+                applied.push(uti.to_owned());
+                Ok(StepOutcome::Applied)
+            },
+        );
+        assert_eq!(outcome, ClickOutcome::Settled);
+        assert_eq!(applied, vec!["com.lizardtech.djvu"]);
+
+        // Windows: if all due types changed to another program before click, do not open Settings.
+        const WIN: &[(&str, FileKind)] = &[
+            (".pdf", FileKind::Pdf),
+            (".djvu", FileKind::Djvu),
+            (".djv", FileKind::Djvu),
+        ];
+        let opened = Cell::new(false);
+        let win_outcome = apply_settings_page(
+            WIN,
+            DueTypes {
+                pdf: true,
+                djvu: false,
+            },
+            |_| LiveHandler::Other,
+            || {
+                opened.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(win_outcome, ClickOutcome::Settled);
+        assert!(!opened.get());
+
+        // Linux: if handler changes between xdg-mime and gio fallback, gio fallback must not run.
+        let gio_called = Cell::new(false);
+        let linux_step = apply_linux_entry(
+            "application/pdf",
+            |_| LiveHandler::Other,
+            |_| Ok(()),
+            |_| {
+                gio_called.set(true);
+                Ok(())
+            },
+            |_| false,
+        )
+        .unwrap();
+        assert_eq!(linux_step, StepOutcome::Applied);
+        assert!(!gio_called.get());
+    }
+
+    #[test]
+    fn refused_confirmation_keeps_offer_for_one_later_start() {
+        let dir = tempfile::tempdir().unwrap();
+        write_receipt(dir.path(), "r1", true);
+        let mut state = NextTakeoverOfferState::default();
+
+        // Start 1: handler is Next, user clicks Set as Default, then cancels macOS confirmation.
+        let (receipts, _) = run_takeover_check(dir.path(), &state.done, || {
+            Some(DueTypes {
+                pdf: true,
+                djvu: true,
+            })
+        })
+        .unwrap();
+        const MAC: &[(&str, FileKind)] = &[
+            ("com.adobe.pdf", FileKind::Pdf),
+            ("com.lizardtech.djvu", FileKind::Djvu),
+        ];
+        let calls = Cell::new(0usize);
+        let outcome = apply_per_entry(
+            MAC,
+            DueTypes {
+                pdf: true,
+                djvu: true,
+            },
+            |_| LiveHandler::Next,
+            |_| {
+                calls.set(calls.get() + 1);
+                Ok(StepOutcome::NotCompleted)
+            },
+        );
+        assert_eq!(outcome, ClickOutcome::NotCompleted);
+        assert_eq!(
+            calls.get(),
+            1,
+            "cancel stops before asking for the second type"
+        );
+        assert!(record_uncompleted(&mut state, &receipts));
+
+        // Start 2: receipt is still unhandled, so the offer may come once more.
+        assert_eq!(
+            unhandled_placed_receipts(dir.path(), &state.done),
+            vec!["r1"]
+        );
+
+        // Second refusal settles the receipt so it does not repeat forever.
+        assert!(record_uncompleted(&mut state, &receipts));
+        assert!(unhandled_placed_receipts(dir.path(), &state.done).is_empty());
+    }
+
+    #[test]
+    fn second_receipt_asks_again_after_not_now() {
+        let dir = tempfile::tempdir().unwrap();
+        write_receipt(dir.path(), "first", true);
+        let mut state = NextTakeoverOfferState::default();
+
+        let first = unhandled_placed_receipts(dir.path(), &state.done);
+        assert_eq!(first, vec!["first"]);
+        // Not Now is final for the first takeover receipt.
+        assert!(mark_done(&mut state, &first));
+        assert!(unhandled_placed_receipts(dir.path(), &state.done).is_empty());
+
+        // A later takeover creates a second receipt, which may ask again.
+        write_receipt(dir.path(), "second", true);
+        assert_eq!(
+            unhandled_placed_receipts(dir.path(), &state.done),
+            vec!["second"]
+        );
     }
 }

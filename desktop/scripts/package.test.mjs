@@ -1398,40 +1398,6 @@ test('EVB Viewer opens the file types of the Electron app under the same names',
     assert.match(setup, /\{EVB_COMBINE_KEY\}\\command" "" '"\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}" --combine "%1"'/u);
 });
 
-test('Next uninstaller keeps EVBViewerNext ProgIDs redirected to another app', () => {
-    const installer = readFileSync(new URL('../../build/installer.nsh', import.meta.url), 'utf8');
-    const nextType = installer.match(/!macro evbNextType ACTION EXT NAME([\s\S]*?)!macroend/u)?.[1] ?? '';
-    const nextRemove = nextType.split('\n  !else\n')[1] ?? '';
-    inOrder(nextRemove, [
-        'StrCpy $R1 \'"$INSTDIR\\${APP_EXECUTABLE_FILENAME}"\'',
-        'StrLen $R2 $R1',
-        'ReadRegStr $R0 SHELL_CONTEXT "Software\\Classes\\EVBViewerNext.${EXT}\\shell\\open\\command" ""',
-        'StrCpy $R0 $R0 $R2',
-        '${if} $R0 == ""',
-        '${orIf} $R0 == $R1',
-        'DeleteRegKey SHELL_CONTEXT "Software\\Classes\\EVBViewerNext.${EXT}"',
-    ]);
-});
-
-test('Stable uninstaller restores Next ProgID if Next still exists, else removes our redirect', () => {
-    const stable = readFileSync(new URL('./windows/stable.nsh', import.meta.url), 'utf8');
-    inOrder(stable, [
-        '!macro evbRemoveTransferredProgId EXT',
-        'ReadRegStr $R0 HKCU "Software\\Classes\\EVBViewerNext.${EXT}\\shell\\open\\command" ""',
-        '${if} $R0 == $R1',
-        'ReadRegStr $R3 HKCU "Software\\Classes\\EVBViewerNext.${EXT}" "EVBPreviousNextExe"',
-        'ReadRegStr $R4 HKCU "Software\\Classes\\EVBViewerNext.${EXT}" "EVBPreviousNextCommand"',
-        '${andIf} ${FileExists} "$R3"',
-        'WriteRegStr HKCU "Software\\Classes\\EVBViewerNext.${EXT}\\shell\\open\\command" "" "$R4"',
-        'DeleteRegValue HKCU "Software\\Classes\\EVBViewerNext.${EXT}" "EVBPreviousNextExe"',
-        'DeleteRegKey HKCU "Software\\Classes\\EVBViewerNext.${EXT}"',
-        '${ifNot} ${isUpdated}',
-        '!insertmacro evbRemoveTransferredProgId pdf',
-        '!insertmacro evbRemoveTransferredProgId djvu',
-        '!insertmacro evbRemoveTransferredProgId djv',
-    ]);
-});
-
 test('a signed EVB Viewer comes only from the protected stable workflow', () => {
     const release = '0.1.638';
     const stable = (patch) => packagePlan({ identity: 'stable', platform: 'win32', arch: 'x64', version: release, env: hosted, ...patch });
