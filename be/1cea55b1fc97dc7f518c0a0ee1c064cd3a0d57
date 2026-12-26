@@ -1,0 +1,13 @@
+desktop/src/application/update.rs
+  ai_agent 491,884
+desktop/src/updates.rs
+  ai_agent 781-787
+desktop/src/updates/tests.rs
+  ai_agent 2522-2524,2529
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "be1cea55b1fc97dc7f518c0a0ee1c064cd3a0d57",
+  "prompts": {}
+}
