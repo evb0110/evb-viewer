@@ -3672,7 +3672,7 @@ fn closing_after_an_unsettled_save_leaves_the_drive_to_the_next_start() {
         let mut edits = with_file_entry(root.path());
         // In the first case the new bytes took the name, in the other one they did not.
         let points: &[&str] = match discarded {
-            true => &["s4-exchange", "move-linked"],
+            true => &["s4-exchange", "move-write-through", "move-linked"],
             false => &["s4-exchange", "s4-displaced"],
         };
         for point in points {
