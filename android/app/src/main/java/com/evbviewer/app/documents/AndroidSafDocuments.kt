@@ -1,28 +1,44 @@
 package com.evbviewer.app.documents
 
+import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
 import android.content.ContentResolver
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.text.format.DateUtils
+import android.util.Size
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import android.widget.ImageView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.os.bundleOf
+import com.evbviewer.app.R
 import com.getcapacitor.JSObject
 import com.getcapacitor.PluginCall
 import org.json.JSONArray
 import java.io.File
+import java.nio.file.Files
+import java.util.UUID
 import java.util.concurrent.Executors
 
 private const val READ = Intent.FLAG_GRANT_READ_URI_PERMISSION
 private const val PENDING_STATE = "evb.documents.pending"
-private fun Intent.uris(): List<Uri> = buildList {
+private const val CAMERA_CAPTURE_DIR = "camera-captures"
+
+internal fun Intent.uris(): List<Uri> = buildList {
     data?.let(::add)
     clipData?.let { clip ->
         for (index in 0 until minOf(clip.itemCount, MAX_HANDOFF_FILES + 1)) clip.getItemAt(index).uri?.let(::add)
@@ -51,6 +67,20 @@ class AndroidSafDocuments(private val activity: ComponentActivity, private val w
         }
     }
 
+    private fun cameraCaptureDir(): File = File(activity.filesDir, CAMERA_CAPTURE_DIR)
+
+    private fun cameraCaptureFile(name: String): File? =
+        if (isSafeCaptureName(name)) File(cameraCaptureDir(), name) else null
+
+    private fun cameraCaptureUri(file: File): Uri =
+        FileProvider.getUriForFile(activity, activity.packageName + ".documents", file)
+
+    private fun deleteEmptyCapture(name: String) {
+        val file = cameraCaptureFile(name) ?: return
+        // File.length() also returns zero on an I/O failure.
+        if (runCatching { Files.size(file.toPath()) }.getOrNull() == 0L) file.delete()
+    }
+
     private val picker = activity.activityResultRegistry.register(
         "evb.documents",
         ActivityResultContracts.StartActivityForResult(),
@@ -68,14 +98,18 @@ class AndroidSafDocuments(private val activity: ComponentActivity, private val w
                 hasData = data != null,
                 resultUris = resultUris,
                 singleDataUri = singleDataUri,
+                captureReady = { name -> cameraCaptureFile(name)?.let { it.isFile && it.length() > 0L } == true },
+                captureUriFor = { name -> cameraCaptureFile(name)?.let(::cameraCaptureUri)?.toString() },
                 displayNameFor = { raw -> displayName(Uri.parse(raw)) },
             )
         ) {
             HandoffResolution.Ignore -> Unit
             is HandoffResolution.LiveResult -> {
+                resolution.deleteCaptureName?.let(::deleteEmptyCapture)
                 callback?.invoke(data, resolution.uris.map(Uri::parse))
             }
             is HandoffResolution.Recovered -> {
+                resolution.deleteCaptureName?.let(::deleteEmptyCapture)
                 if (resolution.wake) wakeIfPending()
             }
         }
@@ -87,11 +121,12 @@ class AndroidSafDocuments(private val activity: ComponentActivity, private val w
         intent: Intent,
         kind: String,
         name: String,
+        captureName: String? = null,
         receive: (Intent?, List<Uri>) -> Unit,
     ) {
         check(awaiting == null)
         awaiting = receive
-        handoff.start(kind, name)
+        handoff.start(kind, name, captureName)
         try {
             picker.launch(intent)
         } catch (error: Exception) {
@@ -141,6 +176,81 @@ class AndroidSafDocuments(private val activity: ComponentActivity, private val w
         }
         val accept = params.acceptTypes.joinToString()
         val openIntent = open(params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE, accept)
+        val wantsCamera = params.isCaptureEnabled && (accept.isEmpty() || accept.contains("image/", ignoreCase = true))
+        // A chooser callback only lends a URI to WebView. The page may die before import
+        // or keep it in the scan tray. Keep originals private and available until discarded.
+        val photos = if (wantsCamera) cameraCaptureDir().listFiles().orEmpty()
+            .filter { isSafeCaptureName(it.name) && it.isFile && it.length() > 0L }
+            .sortedByDescending { it.lastModified() } else emptyList()
+        if (photos.isEmpty()) return launchPhotoPicker(callback, openIntent, wantsCamera)
+        val labels = photos.map {
+            DateUtils.formatDateTime(activity, it.lastModified(), DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME) + " · " + it.name.takeLast(10)
+        }
+        fun cancel() = callback.onReceiveValue(null)
+        try {
+            AlertDialog.Builder(activity)
+                .setTitle(R.string.saved_photos)
+                .setItems((listOf(activity.getString(R.string.choose_photo)) + labels).toTypedArray()) { _, index ->
+                    if (index == 0) {
+                        launchPhotoPicker(callback, openIntent, wantsCamera)
+                    } else {
+                        val photo = photos[index - 1]
+                        val preview = ImageView(activity).apply { adjustViewBounds = true }
+                        worker.execute {
+                            val image = runCatching { ThumbnailUtils.createImageThumbnail(photo, Size(512, 512), null) }.getOrNull()
+                            activity.runOnUiThread { preview.setImageBitmap(image) }
+                        }
+                        AlertDialog.Builder(activity)
+                            .setTitle(labels[index - 1])
+                            .setView(preview)
+                            .setMessage(R.string.keep_photo)
+                            .setPositiveButton(R.string.use_photo) { _, _ -> callback.onReceiveValue(arrayOf(cameraCaptureUri(photo))) }
+                            .setNegativeButton(R.string.delete_photo) { _, _ ->
+                                photo.delete()
+                                cancel()
+                            }
+                            .setNeutralButton(R.string.cancel) { _, _ -> cancel() }
+                            .setOnCancelListener { cancel() }
+                            .show()
+                    }
+                }
+                .setOnCancelListener { cancel() }
+                .show()
+        } catch (_: Exception) {
+            cancel()
+        }
+        return true
+    }
+
+    private fun launchPhotoPicker(callback: ValueCallback<Array<Uri>>, openIntent: Intent, wantsCamera: Boolean): Boolean {
+        val hasCameraPermission = ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (wantsCamera && hasCameraPermission &&
+            Intent(MediaStore.ACTION_IMAGE_CAPTURE).resolveActivity(activity.packageManager) != null
+        ) {
+            var captureFile: File? = null
+            try {
+                val dir = cameraCaptureDir().apply { mkdirs() }
+                val file = File(dir, "photo-${UUID.randomUUID()}.jpg")
+                captureFile = file
+                val uri = cameraCaptureUri(file)
+                val capture = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                    putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                    clipData = ClipData.newRawUri("", uri)
+                    addFlags(READ or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(openIntent, null).apply {
+                    putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(capture))
+                }
+                launch(chooser, "camera", "", file.name) { _, uris ->
+                    callback.onReceiveValue(uris.takeIf { it.size in 1..MAX_HANDOFF_FILES }?.toTypedArray())
+                }
+            } catch (_: Exception) {
+                captureFile?.let { deleteEmptyCapture(it.name) }
+                callback.onReceiveValue(null)
+            }
+            return true
+        }
         try {
             launch(openIntent, "pick", "") { _, uris ->
                 callback.onReceiveValue(uris.takeIf { it.size in 1..MAX_HANDOFF_FILES }?.toTypedArray())
