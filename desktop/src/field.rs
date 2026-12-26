@@ -897,7 +897,6 @@ impl Field {
         );
     }
 
-    #[cfg(test)]
     pub(crate) fn is_read_only(&self) -> bool {
         self.read_only
     }

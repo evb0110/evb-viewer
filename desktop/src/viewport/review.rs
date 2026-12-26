@@ -1022,8 +1022,18 @@ impl Viewer {
 
     /// Text typed where no draft can take it would vanish, so paragraphs kept on screen
     /// while another page or other bytes are read cannot be edited.
-    fn sync_review_read_only(&self, cx: &mut Context<Self>) {
+    fn sync_review_read_only(&mut self, cx: &mut Context<Self>) {
         let read_only = self.review_read_only(cx);
+        // Returning to the retained page cancels the read without building new fields.
+        // Replay the shared paragraph before accepting input on that earlier copy.
+        if !read_only
+            && let Some(Content::Ready { page, fields }) = self.review.content.current()
+            && fields
+                .first()
+                .is_some_and(|field| field.read(cx).is_read_only())
+        {
+            self.follow_review_edit(page.number, cx);
+        }
         if let Some(Content::Ready { fields, .. }) = self.review.content.shown() {
             for field in fields {
                 field.update(cx, |field, cx| field.set_read_only(read_only, cx));
@@ -3498,6 +3508,81 @@ pub(super) mod tests {
                 paragraph_fields(viewer)[0].read(cx).direction,
                 BaseDirection::Rtl
             );
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn returning_before_a_linked_page_read_finishes_keeps_both_edits(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler;
+
+        let (pair, cx) = tab::tests::linked(cx, "review-held-peer-edit");
+        let page = seeded_paragraphs_page(&["Helo Wold"]);
+        let (left, right, dir) = pair.read_with(cx, |pair, _| {
+            (pair.a.clone(), pair.b.clone(), pair.dir.clone())
+        });
+        for view in [&left, &right] {
+            view.update(cx, |viewer, cx| {
+                open_seeded_review(viewer, page.clone(), cx)
+            });
+        }
+        // Start the real kept-page transition but withhold page two until we have turned back.
+        let (release, held) = futures::channel::oneshot::channel::<()>();
+        let retained = right.update(cx, |viewer, cx| {
+            let field = paragraph_fields(viewer)[0].clone();
+            let mut key = viewer.review.content.shown_key().unwrap().clone();
+            key.0 = 2;
+            viewer.jump(2);
+            assert!(viewer.review.content.load_async(
+                key,
+                cx,
+                |viewer| Some(&mut viewer.review.content),
+                move || async move {
+                    let _ = held.await;
+                },
+                |viewer, _, (), cx| viewer.build_review_content(Ok(Read::Empty), cx),
+            ));
+            viewer.refresh_review(cx);
+            assert!(field.read(cx).is_read_only());
+            field
+        });
+        cx.update(|window, cx| {
+            let first = paragraph_fields(left.read(cx))[0].clone();
+            first.update(cx, |field, cx| {
+                field.replace_text_in_range(Some(0..4), "Help", window, cx)
+            });
+        });
+        cx.run_until_parked();
+        left.update(cx, |viewer, cx| {
+            viewer.apply_review_direction(Choice::Rtl, cx)
+        });
+        cx.run_until_parked();
+        right.update_in(cx, |viewer, window, cx| {
+            assert!(viewer.review.content.is_waiting());
+            viewer.review_activate(Tool::Previous, window, cx);
+            assert_eq!(paragraph_fields(viewer)[0], retained);
+            let field = retained.read(cx);
+            assert!(!field.is_read_only());
+            assert_eq!(field.text(), "Help Wold");
+            assert_eq!(field.direction, BaseDirection::Rtl);
+        });
+        let _ = release.send(());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            retained.update(cx, |field, cx| {
+                field.replace_text_in_range(Some(5..9), "Word", window, cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            for view in [&left, &right] {
+                let viewer = view.read(cx);
+                assert_eq!(paragraph_fields(viewer)[0].read(cx).text(), "Help Word");
+                let draft = viewer.review_draft(&page, cx);
+                assert_eq!(draft.paragraphs[0].text, "Help Word");
+                assert_eq!(draft.paragraphs[0].direction, Choice::Rtl);
+                assert_eq!(draft.undo.len(), 3);
+            }
         });
         fs::remove_dir_all(dir).unwrap();
     }
