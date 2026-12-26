@@ -37,6 +37,7 @@ pub struct Instance {
     stopping: Arc<AtomicBool>,
     endpoint: PathBuf,
     ready: PathBuf,
+    id: String,
 }
 
 fn activation_path(id: &str) -> PathBuf {
@@ -97,6 +98,12 @@ fn receive(mut stream: UnixStream, sender: &UnboundedSender<Activation>) -> io::
     if &len == b"STAR" {
         return predecessor::receive(stream, sender);
     }
+    // Only the last Next requests an acknowledgement from the application.
+    // Ordinary second starts keep their existing quick reply.
+    let handoff = &len == b"MOVE";
+    if handoff {
+        stream.read_exact(&mut len)?;
+    }
     let len = u32::from_le_bytes(len) as usize;
     if len > LIMIT {
         return Err(io::Error::other("oversized activation"));
@@ -113,6 +120,15 @@ fn receive(mut stream: UnixStream, sender: &UnboundedSender<Activation>) -> io::
     sender
         .unbounded_send(activation)
         .map_err(io::Error::other)?;
+    if handoff {
+        // The same FIFO is drained by the owner after opening the store and
+        // restoring the session. A failed startup drops the reply unsent.
+        let (tx, rx) = mpsc::channel();
+        sender
+            .unbounded_send(Activation::Accepted(tx))
+            .map_err(io::Error::other)?;
+        rx.recv_timeout(TIMEOUT).map_err(io::Error::other)?;
+    }
     stream.write_all(b"ok")
 }
 
@@ -173,7 +189,30 @@ fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// A successful start remains observable after a normal quit. A later
+/// claimant has a different random id, even if it runs the same version.
+pub(super) struct Startup {
+    path: PathBuf,
+    id: String,
+}
+
+impl Startup {
+    pub(super) fn confirm(self) {
+        let receipt = format!("{} {}", self.id, crate::version::APP_VERSION);
+        if let Err(error) = fsio::write_private(&self.path, receipt.as_bytes()) {
+            stderr_line!("Cannot confirm EVB Viewer startup: {error}");
+        }
+    }
+}
+
 impl Instance {
+    pub(super) fn startup(&self) -> Startup {
+        Startup {
+            path: self.ready.with_file_name("native-usable"),
+            id: self.id.clone(),
+        }
+    }
+
     /// Only an installed owner also holds the predecessor's claim. Use its
     /// own profile path as the sole input to installed store selection.
     pub(crate) fn installed_profile(&self) -> Option<&Path> {
@@ -240,6 +279,7 @@ impl Instance {
             lock,
             endpoint,
             ready,
+            id: id.clone(),
             stopping: stopping.clone(),
         };
         let listener = listen(&owner.endpoint);
@@ -308,6 +348,40 @@ impl Drop for Instance {
 mod tests {
     use super::*;
     use futures::{StreamExt, channel::mpsc, executor::block_on};
+
+    #[test]
+    fn a_handoff_needs_the_owner_even_after_a_successful_connection() {
+        let profile = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = mpsc::unbounded();
+        let owner = Instance::claim(profile.path(), &[], false, tx)
+            .unwrap()
+            .unwrap();
+        for accept in [false, true] {
+            let mut stream = connect(&owner.endpoint, TIMEOUT).unwrap();
+            deadline(&stream, TIMEOUT).unwrap();
+            let bytes = br#"{"combine":["file:///first.png","file:///second.png"]}"#;
+            stream.write_all(b"MOVE").unwrap();
+            stream
+                .write_all(&(bytes.len() as u32).to_le_bytes())
+                .unwrap();
+            stream.write_all(bytes).unwrap();
+            assert!(
+                matches!(block_on(rx.next()), Some(Activation::Combine { combine }) if combine.len() == 2)
+            );
+            let Some(Activation::Accepted(reply)) = block_on(rx.next()) else {
+                panic!("missing receipt request")
+            };
+            if accept {
+                reply.send(()).unwrap();
+            }
+            drop(reply);
+            let mut answer = [0; 2];
+            assert_eq!(
+                stream.read_exact(&mut answer).is_ok() && &answer == b"ok",
+                accept
+            );
+        }
+    }
 
     #[test]
     fn q85_activation_socket_uses_the_old_name_until_it_exceeds_the_byte_limit() {
@@ -467,6 +541,7 @@ mod tests {
             lock: File::create(profile.join("native-instance.lock")).unwrap(),
             stopping: Arc::default(),
             ready: profile.join("native-instance"),
+            id: String::new(),
             endpoint: endpoint.clone(),
         };
         soon(move || drop(owner));

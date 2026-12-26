@@ -74,6 +74,8 @@ enum Activation {
     },
     #[serde(skip)]
     Reopen,
+    #[serde(skip)]
+    Accepted(std::sync::mpsc::Sender<()>),
 }
 
 fn file_url(value: &str) -> Option<PathBuf> {
@@ -858,6 +860,10 @@ pub fn run(
     }
     // Before anything reads this profile, so that the first window shows what moved here.
     let takes_over_next = crate::version::Identity::THIS_BUILD == crate::version::Identity::Stable;
+    let startup = owner
+        .as_ref()
+        .filter(|_| takes_over_next)
+        .map(Instance::startup);
     let installed_profile = owner.as_ref().and_then(|owner| owner.installed_profile());
     let mut chosen = installed_profile.map(crate::store::installed::Chosen::find);
     let (next_import, next_exports) = match (installed_profile, &mut chosen) {
@@ -1080,6 +1086,10 @@ pub fn run(
                         return true;
                     }
                     Activation::Reopen => Vec::new(),
+                    Activation::Accepted(reply) => {
+                        let _ = reply.send(());
+                        return false;
+                    }
                 };
                 let requested = !paths.is_empty();
                 submit(paths, cx);
@@ -1090,6 +1100,9 @@ pub fn run(
             cx.update(|cx| {
                 while let Ok(event) = rx.try_recv() {
                     empty_start &= !handle_activation(event, cx);
+                }
+                if let Some(startup) = startup {
+                    update::accepting(startup, cx);
                 }
                 if empty_start {
                     update::set_empty_start(true, cx);
