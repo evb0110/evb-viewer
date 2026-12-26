@@ -114,23 +114,10 @@ fn ratio_input(input: &Map<String, Value>, index: Option<u64>, id: &str) -> Resu
 
 /// `normalizeBookmarkColor`: a lowercase six-digit hex colour, black being the default (null).
 pub fn color(value: Option<&str>) -> Value {
-    let Some(value) = value.map(|v| v.trim().to_lowercase()) else {
-        return Value::Null;
-    };
-    let hex = |s: &str| s.bytes().all(|b| b.is_ascii_hexdigit());
-    let full = match value.strip_prefix('#') {
-        Some(short) if short.len() == 3 && hex(short) => {
-            let c: Vec<char> = short.chars().collect();
-            format!("#{0}{0}{1}{1}{2}{2}", c[0], c[1], c[2])
-        }
-        Some(long) if long.len() == 6 && hex(long) => value.clone(),
-        _ => return Value::Null,
-    };
-    if full == "#000000" {
-        Value::Null
-    } else {
-        full.into()
-    }
+    value
+        .and_then(crate::shell::settings::normalize_hex_rgb_opt)
+        .filter(|color| color != "#000000")
+        .map_or(Value::Null, Value::String)
 }
 
 fn nullable_color(input: &Map<String, Value>, key: &str) -> Value {
@@ -830,15 +817,16 @@ fn style_update(input: &Map<String, Value>, id: &str) -> Result<Style, String> {
             }
             Some(None) => Some(Value::Null),
             Some(Some(value)) => {
-                let hex = value.strip_prefix('#').is_some_and(|h| {
-                    (h.len() == 3 || h.len() == 6) && h.bytes().all(|b| b.is_ascii_hexdigit())
-                });
-                if !hex {
+                let Some(normalized) = crate::shell::settings::normalize_hex_rgb_opt(&value) else {
                     return Err(format!(
                         "{id} color must be a hex color such as #336699 or null."
                     ));
-                }
-                Some(color(Some(&value)))
+                };
+                Some(if normalized == "#000000" {
+                    Value::Null
+                } else {
+                    Value::String(normalized)
+                })
             }
         }
     } else {
@@ -1403,6 +1391,28 @@ mod tests {
             bad.unwrap(),
             "bookmarks.set_style color must be a hex color such as #336699 or null."
         );
+        assert!(
+            write(
+                &o,
+                "bookmarks.set_style",
+                &object(json!({"path": [0], "color": "#+12345"})),
+            )
+            .is_err()
+        );
+        let short = write(
+            &o,
+            "bookmarks.set_style",
+            &object(json!({"path": [0], "color": " #aBc "})),
+        )
+        .unwrap();
+        assert_eq!(short.next.unwrap()[0]["color"], "#aabbcc");
+        let black = write(
+            &o,
+            "bookmarks.set_style",
+            &object(json!({"path": [0], "color": "#000"})),
+        )
+        .unwrap();
+        assert!(black.next.is_none());
         assert!(parse("bookmarks.set_style", &object(json!({"bold": true}))).is_err());
     }
 

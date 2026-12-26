@@ -383,11 +383,8 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
 
 /// `#rrggbb` as the text box writer's RGB triple.
 pub(crate) fn rgb(value: Option<&Value>) -> Option<[u8; 3]> {
-    let s = value?.as_str()?.strip_prefix('#')?;
-    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let [_, r, g, b] = u32::from_str_radix(s, 16).ok()?.to_be_bytes();
+    let [_, r, g, b] =
+        crate::shell::settings::parse_hex_rrggbb_exact(value?.as_str()?)?.to_be_bytes();
     Some([r, g, b])
 }
 
