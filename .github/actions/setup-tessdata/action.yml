@@ -26,10 +26,16 @@ runs:
         path: .cache/runtime-binaries
         key: runtime-binaries-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/runtimeBinaryManifest.ts') }}
 
+    - name: Setup Node.js on cache miss
+      if: steps.tessdata-cache.outputs.cache-hit != 'true'
+      uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      with:
+        node-version-file: '.nvmrc'
+
     - name: Stage OCR language data
       if: steps.tessdata-cache.outputs.cache-hit != 'true'
       shell: bash
-      run: node scripts/ci/stage-tessdata.mjs
+      run: node scripts/fetchRuntimeBinaries.ts --tessdata-only --cache .cache/runtime-binaries
 
     - name: Save extracted OCR language data on main
       if: inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.tessdata-cache.outputs.cache-hit != 'true'

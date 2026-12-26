@@ -9,7 +9,7 @@ import {
     isNativeResourcePlatform,
     type INativeResourceTarget,
     type TNativeToolResourceFamilyId,
-} from '@scripts/nativeResourceManifest';
+} from './nativeResourceManifest.ts';
 
 type TRuntimeBinaryArchiveKind = 'tar.gz' | 'zip';
 
