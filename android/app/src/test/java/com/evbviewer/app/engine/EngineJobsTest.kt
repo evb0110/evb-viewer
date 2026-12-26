@@ -113,7 +113,7 @@ class EngineJobsTest {
                 val scratch = dir.resolve("scratch").apply { mkdir() }
                 dir.resolve("input-0").copyTo(scratch.resolve("checkpoint"))
             }
-            val relative = source.relativeTo(dir)
+            val relative = source.canonicalFile.relativeTo(dir.canonicalFile)
             val pending = root.resolve(".discarded").resolve(id)
             val kept = pending.resolve(relative)
             val bytes = source.readBytes()
