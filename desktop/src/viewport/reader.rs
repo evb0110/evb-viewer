@@ -986,7 +986,14 @@ impl Client {
     }
 
     pub fn try_render_djvu_base(&self, key: TileKey, generation: u64) -> Result<bool, Error> {
-        self.submit_work(Work::Djvu, Some(key), generation, true, false, Rank::Thumbnail)
+        self.submit_work(
+            Work::Djvu,
+            Some(key),
+            generation,
+            true,
+            false,
+            Rank::Thumbnail,
+        )
     }
 
     /// `urgent`: the reader's hand asked for it, so tiles never pass it.
@@ -996,13 +1003,27 @@ impl Client {
         query: Value,
         urgent: bool,
     ) -> Result<(), Error> {
-        self.submit_work(Work::Text(query), None, generation, false, urgent, Rank::Visible)
-            .map(|_| ())
+        self.submit_work(
+            Work::Text(query),
+            None,
+            generation,
+            false,
+            urgent,
+            Rank::Visible,
+        )
+        .map(|_| ())
     }
 
     pub fn read_djvu(&self, generation: u64, task: Value, urgent: bool) -> Result<(), Error> {
-        self.submit_work(Work::DjvuText(task), None, generation, false, urgent, Rank::Visible)
-            .map(|_| ())
+        self.submit_work(
+            Work::DjvuText(task),
+            None,
+            generation,
+            false,
+            urgent,
+            Rank::Visible,
+        )
+        .map(|_| ())
     }
 
     pub fn release(&self) -> Result<(), Error> {
@@ -2272,7 +2293,12 @@ mod tests {
         let mut key = key(1);
         key.page = 1;
         client
-            .render(key, TileRequest { page: 1, ..tile }, Vec::new(), Rank::Visible)
+            .render(
+                key,
+                TileRequest { page: 1, ..tile },
+                Vec::new(),
+                Rank::Visible,
+            )
             .unwrap();
         let reply = replies.recv_timeout(Duration::from_secs(30)).unwrap().reply;
         assert!(matches!(reply, Ok(Reply::Tile(Tile { reused: true, .. }))));

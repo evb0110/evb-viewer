@@ -4062,60 +4062,66 @@ impl Viewer {
         let mut failed = None;
         let mut retry_base = false;
         let max_in_flight = self.ledger.policy().in_flight.max(1);
-        let send_tile =
-            |document: &mut Document, key: TileKey, next_id: u64, rank: reader::Rank| -> Result<bool, String> {
-                let optional = document.tiles.is_base(&key);
-                let rank = if document.tiles.is_thumbnail(&key) {
-                    reader::Rank::Thumbnail
-                } else {
-                    rank
-                };
-                let Source::Pdf(slice) = &document.source else {
-                    return if optional {
-                        document.session.try_render_djvu_base(key, next_id)
-                    } else {
-                        document.session.render_djvu(key, next_id, rank).map(|_| true)
-                    }
-                    .map_err(|error| error.to_string());
-                };
-                let Some(page) = document.pages.get(key.page as usize - 1) else {
-                    return Err("A tile requests an absent page".to_string());
-                };
-                let (mut matrix, _, _) = page_transform(
-                    page.view_box,
-                    page.user_unit,
-                    f64::from_bits(key.scale),
-                    key.rotation,
-                );
-                matrix[4] -= f64::from(key.rect[0]);
-                matrix[5] -= f64::from(key.rect[1]);
-                let request = TileRequest {
-                    generation: next_id,
-                    page: key.page,
-                    matrix,
-                    width: key.rect[2],
-                    height: key.rect[3],
-                    preview: document.tiles.is_thumbnail(&key),
-                    view: document.tiles.unfinished_area(&key),
-                    opaque: true,
-                    slice: document
-                        .changed_pages
-                        .get(&key.page)
-                        .map_or(slice, |(edited, _)| edited)
-                        .clone(),
-                };
-                if optional {
-                    document
-                        .session
-                        .try_render_base(key, request, document.previews.clone())
+        let send_tile = |document: &mut Document,
+                         key: TileKey,
+                         next_id: u64,
+                         rank: reader::Rank|
+         -> Result<bool, String> {
+            let optional = document.tiles.is_base(&key);
+            let rank = if document.tiles.is_thumbnail(&key) {
+                reader::Rank::Thumbnail
+            } else {
+                rank
+            };
+            let Source::Pdf(slice) = &document.source else {
+                return if optional {
+                    document.session.try_render_djvu_base(key, next_id)
                 } else {
                     document
                         .session
-                        .render(key, request, document.previews.clone(), rank)
+                        .render_djvu(key, next_id, rank)
                         .map(|_| true)
                 }
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string());
             };
+            let Some(page) = document.pages.get(key.page as usize - 1) else {
+                return Err("A tile requests an absent page".to_string());
+            };
+            let (mut matrix, _, _) = page_transform(
+                page.view_box,
+                page.user_unit,
+                f64::from_bits(key.scale),
+                key.rotation,
+            );
+            matrix[4] -= f64::from(key.rect[0]);
+            matrix[5] -= f64::from(key.rect[1]);
+            let request = TileRequest {
+                generation: next_id,
+                page: key.page,
+                matrix,
+                width: key.rect[2],
+                height: key.rect[3],
+                preview: document.tiles.is_thumbnail(&key),
+                view: document.tiles.unfinished_area(&key),
+                opaque: true,
+                slice: document
+                    .changed_pages
+                    .get(&key.page)
+                    .map_or(slice, |(edited, _)| edited)
+                    .clone(),
+            };
+            if optional {
+                document
+                    .session
+                    .try_render_base(key, request, document.previews.clone())
+            } else {
+                document
+                    .session
+                    .render(key, request, document.previews.clone(), rank)
+                    .map(|_| true)
+            }
+            .map_err(|error| error.to_string())
+        };
         let page = self.page;
         let send_text = |document: &mut Document, urgent: bool| -> Result<bool, String> {
             let number = Layer::read_number();
@@ -4162,7 +4168,8 @@ impl Viewer {
                             break;
                         };
                         self.tile_request_id = next_id;
-                        if let Err(error) = send_tile(document, key, next_id, reader::Rank::Visible) {
+                        if let Err(error) = send_tile(document, key, next_id, reader::Rank::Visible)
+                        {
                             failed = Some(error);
                             break;
                         }
@@ -4242,7 +4249,9 @@ impl Viewer {
                             break;
                         };
                         self.tile_request_id = next_id;
-                        if let Err(error) = send_tile(document, key, next_id, reader::Rank::Thumbnail) {
+                        if let Err(error) =
+                            send_tile(document, key, next_id, reader::Rank::Thumbnail)
+                        {
                             failed = Some(error);
                             break;
                         }
@@ -7478,7 +7487,10 @@ mod tests {
             assert!(queued.iter().any(|(page, _)| *page == 3), "{queued:?}");
             let only = |page: u32| {
                 let queued = opened.reader.queued_tiles();
-                assert!(queued.iter().all(|(queued, _)| *queued == page), "{queued:?}");
+                assert!(
+                    queued.iter().all(|(queued, _)| *queued == page),
+                    "{queued:?}"
+                );
             };
             // No layout or paint runs between the clicks, the answers and these checks.
             viewer.turn(true);

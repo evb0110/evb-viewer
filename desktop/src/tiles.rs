@@ -3342,8 +3342,11 @@ mod tests {
         assert_eq!(tiles.len(), 2);
     }
 
+    /// The reader answers every request by itself, so a newer answer never
+    /// retires an older request the engine may still decode: its memory stays
+    /// until its own answer.
     #[test]
-    fn replies_the_session_dropped_are_retired_when_a_newer_one_arrives() {
+    fn an_older_request_keeps_its_memory_until_its_own_answer() {
         let mut ledger = Ledger::new(Policy {
             in_flight: 2,
             ..Policy::CONSTRAINED
@@ -3355,12 +3358,13 @@ mod tests {
         let new = key(1, 2, 1.0, 0);
         tiles.plan(vec![new.clone()], &mut ledger);
         tiles.next_request(2, &ledger);
-        // The generation-1 reply was dropped by the session.
         assert_eq!(
             tiles.delivered(2, true, &mut ledger),
             Delivery::Ready(new.clone())
         );
-        assert_eq!(tiles.counts.stale, 1);
+        assert_eq!(tiles.counts.stale, 0);
+        assert_eq!(ledger.cpu(), old.bytes() + new.bytes());
+        assert_eq!(tiles.cancelled(1, &mut ledger), Delivery::Stale);
         assert_eq!(ledger.cpu(), new.bytes());
     }
 
