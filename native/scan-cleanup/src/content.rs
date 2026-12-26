@@ -221,6 +221,12 @@ fn detect_content_at_analysis_scale(
         });
     let filtered_picture_mask = picture_mask
         .zip(effective_acquisition.as_ref())
+        .filter(|(mask, acq)| {
+            mask.words()
+                .iter()
+                .zip(acq.words())
+                .any(|(&mw, &aw)| (mw & aw) != 0)
+        })
         .map(|(mask, acq)| mask.subtract(acq));
     let effective_picture_mask = filtered_picture_mask.as_ref().or(picture_mask);
     // Paint bright white-canvas acquisition borders (e.g. 255 surround around 233 paper)
@@ -449,8 +455,6 @@ fn detect_content_at_analysis_scale(
                 mask,
                 filtered_picture_mask.as_ref().and(picture_mask),
                 manual_picture_authority,
-                0,
-                calibration,
             );
             // A vetted owner can contain a detached text-shaped island inside
             // a rejected frame rail. Keep that island out of picture bounds,
@@ -749,15 +753,17 @@ fn detect_content_at_analysis_scale(
     {
         bounds = None;
     }
-    if let Some(picture_bounds) = effective_picture_mask.and_then(|mask| {
-        crop_qualified_picture_bounds_with_authority(
-            mask,
-            filtered_picture_mask.as_ref().and(picture_mask),
-            manual_picture_authority,
-            clustered.crop_artifact_sides,
-            calibration,
-        )
-    }) {
+    if let Some(picture_bounds) = early_picture_qualification
+        .as_ref()
+        .and_then(|qualification| {
+            qualification.bounds_for_artifact_sides(
+                clustered.crop_artifact_sides,
+                working.width(),
+                working.height(),
+                calibration,
+            )
+        })
+    {
         bounds = union_crop_bounds(bounds, picture_bounds, trim_authority);
     }
     // The kept-ink census owns this extent. Accepted edge trims still
@@ -1776,23 +1782,9 @@ fn fragmented_edge_continuation_sides(
     sides
 }
 
-fn crop_qualified_picture_bounds_with_authority(
-    picture_mask: &BinaryImage,
-    raw_picture_mask: Option<&BinaryImage>,
-    crop_authoritative_picture_mask: Option<&BinaryImage>,
-    crop_artifact_sides: u8,
-    calibration: PageCalibration,
-) -> Option<PixelBounds> {
-    binary_bounds(
-        &qualify_picture_mask_for_crop_with_authority(
-            picture_mask,
-            raw_picture_mask,
-            crop_authoritative_picture_mask,
-            crop_artifact_sides,
-            calibration,
-        )
-        .included,
-    )
+struct RetainedCropPicture {
+    bounds: PixelBounds,
+    manually_authoritative: bool,
 }
 
 struct CropPictureQualification {
@@ -1800,33 +1792,53 @@ struct CropPictureQualification {
     excluded: BinaryImage,
     structured_text: BinaryImage,
     structured_text_edge_sides: u8,
+    retained: Vec<RetainedCropPicture>,
+}
+
+impl CropPictureQualification {
+    fn bounds_for_artifact_sides(
+        &self,
+        crop_artifact_sides: u8,
+        width: usize,
+        height: usize,
+        calibration: PageCalibration,
+    ) -> Option<PixelBounds> {
+        let nominal_height = calibration.nominal_text_height();
+        // Picture masks deliberately grow around tonal regions. Once
+        // independent fragmented-frame evidence has identified a contaminated
+        // side, qualify crop bounds against a corridor widened by three
+        // x-heights so the grown gutter component cannot escape the stricter
+        // 1/8 block gate by a few pixels. Components reaching farther into the
+        // page (including full-bleed photos and maps) remain authoritative.
+        let picture_growth = (3.0 * nominal_height).round() as usize;
+        let horizontal_corridor = width.div_ceil(8).saturating_add(picture_growth).max(1);
+        let vertical_corridor = height.div_ceil(8).saturating_add(picture_growth).max(1);
+        self.retained
+            .iter()
+            .filter(|piece| {
+                if piece.manually_authoritative {
+                    return true;
+                }
+                let contaminated_side = (crop_artifact_sides & CROP_ARTIFACT_LEFT != 0
+                    && piece.bounds.right < horizontal_corridor)
+                    || (crop_artifact_sides & CROP_ARTIFACT_TOP != 0
+                        && piece.bounds.bottom < vertical_corridor)
+                    || (crop_artifact_sides & CROP_ARTIFACT_RIGHT != 0
+                        && piece.bounds.left.saturating_add(horizontal_corridor) >= width)
+                    || (crop_artifact_sides & CROP_ARTIFACT_BOTTOM != 0
+                        && piece.bounds.top.saturating_add(vertical_corridor) >= height);
+                !contaminated_side
+            })
+            .map(|piece| piece.bounds)
+            .reduce(PixelBounds::union)
+    }
 }
 
 fn qualify_picture_mask_for_crop_with_authority(
     picture_mask: &BinaryImage,
     raw_picture_mask: Option<&BinaryImage>,
     crop_authoritative_picture_mask: Option<&BinaryImage>,
-    crop_artifact_sides: u8,
-    calibration: PageCalibration,
 ) -> CropPictureQualification {
-    let nominal_height = calibration.nominal_text_height();
-    // Picture masks deliberately grow around tonal regions. Once independent
-    // fragmented-frame evidence has identified a contaminated side, qualify
-    // crop bounds against a corridor widened by three x-heights so the grown
-    // gutter component cannot escape the stricter 1/8 block gate by a few
-    // pixels. Components reaching farther into the page (including full-bleed
-    // photos and maps) remain authoritative.
-    let picture_growth = (3.0 * nominal_height).round() as usize;
-    let horizontal_corridor = picture_mask
-        .width()
-        .div_ceil(8)
-        .saturating_add(picture_growth)
-        .max(1);
-    let vertical_corridor = picture_mask
-        .height()
-        .div_ceil(8)
-        .saturating_add(picture_growth)
-        .max(1);
     let frame_horizontal_corridor = picture_mask.width().div_ceil(8).max(1);
     let frame_vertical_corridor = picture_mask.height().div_ceil(8).max(1);
     let map = ComponentMap::from_binary(picture_mask);
@@ -1846,59 +1858,94 @@ fn qualify_picture_mask_for_crop_with_authority(
         }
         sides
     };
-    let frame_attached_sides = |mask: &BinaryImage, components: &[Component]| {
-        components.iter().fold(0, |sides, component| {
-            let attached = component.left == 0
-                || component.top == 0
-                || component.right + 1 == mask.width()
-                || component.bottom + 1 == mask.height();
-            if attached {
-                sides | corridor_sides(component)
-            } else {
-                sides
-            }
-        })
+    let is_frame_attached = |mask: &BinaryImage, component: &Component| {
+        component.left == 0
+            || component.top == 0
+            || component.right + 1 == mask.width()
+            || component.bottom + 1 == mask.height()
     };
-    // One attached owner fragment establishes that the narrow side corridor
-    // is a scanner rail. Qualify its detached tiles the same way: the soft-gutter
-    // gutter is interrupted vertically, but all tiles belong to one visual
-    // frame and otherwise the detached pieces still pin the crop. Also check
-    // the pre-acquisition-subtraction mask so carving owned gutter ribbons out
-    // of a frame-attached shadow never detaches its leftover halo into a
-    // false interior picture.
-    let mut picture_frame_sides = frame_attached_sides(picture_mask, map.components());
-    if let Some(raw_mask) = raw_picture_mask.filter(|_| !map.components().is_empty()) {
-        let raw_map = ComponentMap::from_binary(raw_mask);
-        picture_frame_sides |= frame_attached_sides(raw_mask, raw_map.components());
+    // One attached owner fragment in the post-acquisition mask establishes that
+    // the narrow side corridor is a scanner rail. Qualify its detached tiles
+    // the same way: the soft-gutter shadow is interrupted vertically, yet all
+    // tiles belong to one visual frame.
+    let picture_frame_sides = map.components().iter().fold(0u8, |sides, component| {
+        if is_frame_attached(picture_mask, component) {
+            sides | corridor_sides(component)
+        } else {
+            sides
+        }
+    });
+    // Carving owned gutter ribbons out of a frame-attached shadow can detach
+    // its leftover halo from the page edge without leaving any remaining
+    // component touching the frame. Attribute each remaining fragment strictly
+    // to its own pre-acquisition connected component so a removed rail never
+    // disqualifies a separate marginal illustration on the same side.
+    let mut raw_rail_sides = vec![0u8; map.components().len() + 1];
+    let needs_raw_rail_check = map
+        .components()
+        .iter()
+        .any(|component| (corridor_sides(component) & !picture_frame_sides) != 0);
+    if needs_raw_rail_check {
+        if let Some(raw_mask) = raw_picture_mask {
+            let raw_map = ComponentMap::from_binary(raw_mask);
+            let mut raw_component_sides = vec![0u8; raw_map.components().len() + 1];
+            for raw_component in raw_map.components() {
+                if is_frame_attached(raw_mask, raw_component) {
+                    raw_component_sides[raw_component.label as usize] =
+                        corridor_sides(raw_component);
+                }
+            }
+            let mut resolved = vec![false; map.components().len() + 1];
+            map.for_each_run(|y, start, _end, label| {
+                let slot = label as usize;
+                if !resolved[slot] {
+                    let raw_label = raw_map.label_at(start, y);
+                    if raw_label != 0 {
+                        raw_rail_sides[slot] = raw_component_sides[raw_label as usize];
+                        resolved[slot] = true;
+                    }
+                }
+            });
+        }
     }
-    let included = map.retain(|component| {
+    let mut keep_by_label = vec![false; map.components().len() + 1];
+    let mut retained = Vec::new();
+    for component in map.components() {
         // Picture ownership is semantic/render state and remains untouched.
         // Crop geometry applies one additional trust check: a component wholly
-        // inside an outer 1/8 corridor whose picture fragments reach the page
-        // frame is scanner gutter/frame tone, even when the grayscale content
-        // pass found no fragmented-ink corroboration. A genuine marginal photo
-        // floats clear of that frame or leaves the corridor; a full-bleed photo
-        // necessarily leaves every corridor.
-        let frame_attached_rail = picture_frame_sides & corridor_sides(component) != 0;
+        // inside an outer 1/8 corridor whose remaining picture fragments reach
+        // the page frame (or whose own pre-acquisition connected component
+        // reached the frame within that corridor) is scanner gutter/frame tone,
+        // even when the grayscale content pass found no fragmented-ink
+        // corroboration. A genuine marginal photo floats clear of that frame or
+        // leaves the corridor; a full-bleed photo necessarily leaves every
+        // corridor.
+        let attached_sides = picture_frame_sides | raw_rail_sides[component.label as usize];
+        let frame_attached_rail = attached_sides & corridor_sides(component) != 0;
         let manually_authoritative = crop_authoritative_picture_mask
             .is_some_and(|mask| component_mask_overlap(&map, component, Some(mask)) > 0);
-        let contaminated_side = (crop_artifact_sides & CROP_ARTIFACT_LEFT != 0
-            && component.right < horizontal_corridor)
-            || (crop_artifact_sides & CROP_ARTIFACT_TOP != 0
-                && component.bottom < vertical_corridor)
-            || (crop_artifact_sides & CROP_ARTIFACT_RIGHT != 0
-                && component.left.saturating_add(horizontal_corridor) >= picture_mask.width())
-            || (crop_artifact_sides & CROP_ARTIFACT_BOTTOM != 0
-                && component.top.saturating_add(vertical_corridor) >= picture_mask.height());
-        let excluded = !manually_authoritative && (frame_attached_rail || contaminated_side);
-        !excluded
-    });
+        let keep = manually_authoritative || !frame_attached_rail;
+        keep_by_label[component.label as usize] = keep;
+        if keep {
+            retained.push(RetainedCropPicture {
+                bounds: PixelBounds {
+                    left: component.left,
+                    top: component.top,
+                    right: component.right,
+                    bottom: component.bottom,
+                },
+                manually_authoritative,
+            });
+        }
+    }
+    let included = map.retain(|component| keep_by_label[component.label as usize]);
     let excluded = picture_mask.subtract(&included);
     CropPictureQualification {
         included,
         excluded,
         structured_text: BinaryImage::new(picture_mask.width(), picture_mask.height()),
         structured_text_edge_sides: 0,
+        retained,
     }
 }
 
@@ -4425,8 +4472,7 @@ mod tests {
             valid: true,
             config: CalibrationConfig::default(),
         };
-        let qualification =
-            qualify_picture_mask_for_crop_with_authority(&picture, None, None, 0, calibration);
+        let qualification = qualify_picture_mask_for_crop_with_authority(&picture, None, None);
         assert_eq!(binary_bounds(&qualification.included), None);
         assert!(
             qualification.excluded.get(5, 300),
@@ -4547,6 +4593,185 @@ mod tests {
             with_interior.bottom() >= 640.0 && with_interior.right() < 480.0,
             "interior picture must stay while gutter halo stays excluded: {with_interior:?}"
         );
+    }
+
+    #[test]
+    fn removed_scanner_rail_preserves_separate_marginal_illustration_on_both_sides_and_rotations() {
+        let rotate_gray_cw = |src: &GrayImage| {
+            let mut dst = GrayImage::new(src.height(), src.width(), 246);
+            for y in 0..src.height() {
+                for x in 0..src.width() {
+                    dst.set(src.height() - 1 - y, x, src.get(x, y));
+                }
+            }
+            dst
+        };
+        let rotate_binary_cw = |src: &BinaryImage| {
+            let mut dst = BinaryImage::new(src.height(), src.width());
+            for y in 0..src.height() {
+                for x in 0..src.width() {
+                    if src.get(x, y) {
+                        dst.set(src.height() - 1 - y, x, true);
+                    }
+                }
+            }
+            dst
+        };
+        let rotate_rect_cw = |rect: (usize, usize, usize, usize), width: usize, height: usize| {
+            let (x0, y0, x1, y1) = rect;
+            let _ = width;
+            // Exclusive [x0, x1) x [y0, y1) -> CW: x' = height - y1..height - y0, y' = x0..x1
+            (height - y1, x0, height - y0, x1)
+        };
+        let calibration = PageCalibration {
+            effective_dpi: 150.0,
+            stroke_width_px: 3.0,
+            x_height_px: 14.0,
+            valid: true,
+            config: CalibrationConfig::default(),
+        };
+
+        for on_left in [false, true] {
+            let (width, height) = (600usize, 800usize);
+            let mut image = GrayImage::new(width, height, 246);
+            for row in 0..10 {
+                draw_glyph_line(&mut image, 160, 140 + row * 40, 12, 7, 18, 14);
+            }
+            // Narrow pale marginal illustration (no independently qualifying dark
+            // text; relies on its picture mask) wholly inside the outer 1/8
+            // corridor (75 px wide), floating clear of the page frame.
+            let illus = if on_left {
+                (32usize, 220usize, 66usize, 360usize)
+            } else {
+                (534usize, 220usize, 568usize, 360usize)
+            };
+            for y in illus.1..illus.3 {
+                for x in illus.0..illus.2 {
+                    image.set(x, y, 226);
+                }
+            }
+            // Separate frame-attached scanner rail on the SAME side (wider than
+            // the 1/40 thin side-edge rail zone so picture qualification owns it),
+            // completely removed by acquisition cleanup, plus a partial-carve
+            // case that leaves a detached halo from the rail.
+            let rail = if on_left {
+                (0usize, 560usize, 28usize, 780usize)
+            } else {
+                (572usize, 560usize, 600usize, 780usize)
+            };
+            let mut picture = BinaryImage::new(width, height);
+            for y in illus.1..illus.3 {
+                for x in illus.0..illus.2 {
+                    picture.set(x, y, true);
+                }
+            }
+            for y in rail.1..rail.3 {
+                for x in rail.0..rail.2 {
+                    picture.set(x, y, true);
+                }
+            }
+            // Complete removal of the rail by acquisition cleanup.
+            let mut acquisition = BinaryImage::new(width, height);
+            for y in rail.1..rail.3 {
+                for x in rail.0..rail.2 {
+                    acquisition.set(x, y, true);
+                }
+            }
+
+            let mut cur_image = image.clone();
+            let mut cur_picture = picture.clone();
+            let mut cur_acquisition = acquisition.clone();
+            let mut cur_illus = illus;
+            for turns in 0..4 {
+                let bounds = detect_content_and_margins_calibrated_with_crop_authority(
+                    &cur_image,
+                    Some(&cur_picture),
+                    None,
+                    [None, None],
+                    Some(&cur_acquisition),
+                    150.0,
+                    None,
+                    Some([0.0; 4]),
+                    calibration,
+                )
+                .content
+                .expect("body text and marginal illustration are content");
+                assert!(
+                    bounds.x <= cur_illus.0 as f64 + 1.0
+                        && bounds.y <= cur_illus.1 as f64 + 1.0
+                        && bounds.right() >= cur_illus.2 as f64 - 1.0
+                        && bounds.bottom() >= cur_illus.3 as f64 - 1.0,
+                    "on_left={on_left}, turns={turns}: marginal illustration {cur_illus:?} was cropped out of {bounds:?}"
+                );
+                let (w, h) = (cur_image.width(), cur_image.height());
+                cur_image = rotate_gray_cw(&cur_image);
+                cur_picture = rotate_binary_cw(&cur_picture);
+                cur_acquisition = rotate_binary_cw(&cur_acquisition);
+                cur_illus = rotate_rect_cw(cur_illus, w, h);
+            }
+
+            // Partial removal leaving a detached 10 px halo from the rail
+            // alongside the separate marginal illustration: halo is excluded by
+            // its own raw component, while the separate illustration stays.
+            let mut partial_acq = BinaryImage::new(width, height);
+            let carved = if on_left {
+                (0usize, 560usize, 18usize, 780usize)
+            } else {
+                (582usize, 560usize, 600usize, 780usize)
+            };
+            for y in carved.1..carved.3 {
+                for x in carved.0..carved.2 {
+                    partial_acq.set(x, y, true);
+                }
+            }
+            let partial_bounds = detect_content_and_margins_calibrated_with_crop_authority(
+                &image,
+                Some(&picture),
+                None,
+                [None, None],
+                Some(&partial_acq),
+                150.0,
+                None,
+                Some([0.0; 4]),
+                calibration,
+            )
+            .content
+            .expect("body text and marginal illustration are content");
+            assert!(
+                partial_bounds.x <= illus.0 as f64 + 1.0
+                    && partial_bounds.right() >= illus.2 as f64 - 1.0,
+                "on_left={on_left}: marginal illustration must stay when rail halo is carved: {partial_bounds:?}"
+            );
+            assert!(
+                partial_bounds.bottom() < 550.0,
+                "on_left={on_left}: carved rail halo must stay excluded: {partial_bounds:?}"
+            );
+
+            // Manual picture authority still overrides a frame-attached rail.
+            let mut manual = BinaryImage::new(width, height);
+            for y in rail.1..rail.3 {
+                for x in rail.0..rail.2 {
+                    manual.set(x, y, true);
+                }
+            }
+            let manual_qual = qualify_picture_mask_for_crop_with_authority(
+                &picture.subtract(&partial_acq),
+                Some(&picture),
+                Some(&manual),
+            );
+            let manual_bounds = manual_qual
+                .bounds_for_artifact_sides(
+                    CROP_ARTIFACT_LEFT | CROP_ARTIFACT_RIGHT,
+                    width,
+                    height,
+                    calibration,
+                )
+                .expect("manual authority keeps carved rail component");
+            assert!(
+                manual_bounds.bottom >= rail.3 - 1,
+                "on_left={on_left}: manual picture authority must override rail/contaminated exclusion: {manual_bounds:?}"
+            );
+        }
     }
 
     #[test]

@@ -1191,3 +1191,43 @@ fn extended_binding_flare_requires_a_full_trunk_and_edge_contact() {
         "extended binding flare that does not reach the sheet edge must be discarded"
     );
 }
+
+#[test]
+fn detached_cap_row_index_excludes_textual_rows_and_keeps_clean_edge_caps() {
+    let mut sheet = Sheet::new().text_blocks();
+    // Seam-supported broken vertical scanner line at x = 598..599 with trunk
+    // spanning y = 180..620.
+    for y in (180..620).step_by(3) {
+        sheet.fill(598, y, 2, 2, 0);
+    }
+    // Clean bottom detached cap reaching the physical edge at y = 784..799.
+    sheet.fill(598, 784, 2, 16, 0);
+    // Collinear dash at y = 710..722 flanked by a dense row of glyphs within
+    // textual reach: the row-indexed neighbour check must leave it unowned.
+    sheet.fill(598, 710, 2, 12, 0);
+    for glyph in 0..8 {
+        sheet.fill(510 + glyph * 10, 710, 6, 12, 0);
+        sheet.fill(612 + glyph * 10, 710, 6, 12, 0);
+    }
+    // Add many unrelated glyphs across the page to exercise row-index filtering.
+    for row in 0..20 {
+        let y = 90 + row * 30;
+        for col in 0..25 {
+            sheet.fill(110 + col * 14, y, 6, 11, 0);
+        }
+    }
+
+    let (_, mask) = sheet.ownership(&[600.0]);
+    assert!(
+        mask.get(598, 790),
+        "clean detached edge cap must stay owned"
+    );
+    assert!(
+        !covers_any(&mask, 598, 710, 2, 12),
+        "collinear mark on a textual row must stay unowned"
+    );
+    assert!(
+        !covers_any(&mask, 612, 710, 76, 12),
+        "adjacent glyphs on the textual row must stay unowned"
+    );
+}

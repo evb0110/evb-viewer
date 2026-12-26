@@ -3450,6 +3450,10 @@ type Checked<T> = Result<T, Box<dyn std::error::Error>>;
 /// Letter pages at 150 dpi with a block of words from x 150 to 480 pt and
 /// y 180 to 612 pt, and the given annotations on each page.
 fn annotated_scan_pdf(pages: &[&str]) -> Vec<u8> {
+    annotated_scan_pdf_with_page_extras(pages, "")
+}
+
+fn annotated_scan_pdf_with_page_extras(pages: &[&str], page_extras: &str) -> Vec<u8> {
     let (width, height) = (1275usize, 1650usize);
     let mut pixels = vec![250u8; width * height];
     for line in 0..30 {
@@ -3483,7 +3487,7 @@ fn annotated_scan_pdf(pages: &[&str]) -> Vec<u8> {
     for (index, annotations) in pages.iter().enumerate() {
         let id = 5 + index as u32;
         kids.push_str(&format!("{id} 0 R "));
-        objects.push((id, format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 3 0 R >> >> /Contents 4 0 R /Annots [{annotations}] >>").into_bytes()));
+        objects.push((id, format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] {page_extras} /Resources << /XObject << /Im0 3 0 R >> >> /Contents 4 0 R /Annots [{annotations}] >>").into_bytes()));
     }
     objects.push((
         2,
@@ -3643,6 +3647,218 @@ fn one_far_annotation_does_not_size_the_matched_pages() -> Checked<()> {
 
     let (all, _) = cleaned_sizes("matched-all", &[MARGIN_NOTE; 6], matched)?;
     assert!(all[0].0 > plain[0].0 + 120., "{all:?} {plain:?}");
+    Ok(())
+}
+
+#[test]
+fn alternate_view_mediabox_annotation_outside_crop_is_reported() -> Checked<()> {
+    // Source page has MediaBox [0 0 612 792] and tighter CropBox [100 0 612 792],
+    // while MARGIN_NOTE sits at [20 400 60 430] (outside CropBox, inside MediaBox).
+    let pdf = annotated_scan_pdf_with_page_extras(&[MARGIN_NOTE], "/CropBox [100 0 612 792]");
+    let run = |label: &str,
+               lossless: bool,
+               mediabox: bool,
+               manual_crop: bool|
+     -> Checked<Option<serde_json::Value>> {
+        let dir = std::env::temp_dir().join(format!(
+            "scan-altview-annot-{label}-{lossless}-{mediabox}-{manual_crop}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir)?;
+        let src = dir.join("input.pdf");
+        fs::write(&src, &pdf)?;
+        let host = Files { dir, src };
+        let mut settings = serde_json::json!({
+            "layoutMode": "force-single",
+            "outputMode": "grayscale",
+            "crop": true,
+            "matchPageSize": false,
+            "preserveOriginalQuality": lossless,
+            "marginsMm": {"leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0},
+            "pageOverrides": {},
+        });
+        if manual_crop {
+            settings["pageOverrides"]["1"] = serde_json::json!({
+                "manualContentBoxes": {"full": {
+                    "xNormalized": 0.25, "yNormalized": 0.25,
+                    "widthNormalized": 0.5, "heightNormalized": 0.5,
+                    "rotationDegrees": 0,
+                }}
+            });
+        }
+        let review = mediabox.then(|| {
+            serde_json::json!({
+                "sourcePageMetadataByPage": {"1": {"renderBox": "mediabox"}}
+            })
+        });
+        let report = convert(
+            &host,
+            &ConvertOptions {
+                settings,
+                review,
+                ..Default::default()
+            },
+        )?;
+        fs::remove_dir_all(host.dir)?;
+        Ok(report.summary.unwrap().annotations_outside_crop)
+    };
+    for lossless in [false, true] {
+        // Under the default CropBox, the annotation was never visible.
+        assert_eq!(
+            run("cropbox-cut", lossless, false, true)?,
+            None,
+            "lossless {lossless}"
+        );
+        // Under the MediaBox alternate view, cutting it off must be reported.
+        assert_eq!(
+            run("mediabox-cut", lossless, true, true)?,
+            Some(serde_json::json!({"count": 1, "pages": [1]})),
+            "lossless {lossless}"
+        );
+        // Automatic crop keeps the visible MediaBox annotation without warning.
+        assert_eq!(
+            run("mediabox-auto", lossless, true, false)?,
+            None,
+            "lossless {lossless}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn rotated_lossless_annotations_outside_crop_tracks_assembled_transform() -> Checked<()> {
+    // 1. Rotated lossless manual crop (90 and 270 deg): reports when the crop
+    //    excludes the annotation and stays silent when the crop keeps it.
+    for rotation in [90, 270] {
+        let cut_settings = serde_json::json!({
+            "preserveOriginalQuality": true,
+            "pageOverrides": {"1": {
+                "rotationDegrees": rotation,
+                "manualContentBoxes": {"full": {
+                    "xNormalized": 0.25, "yNormalized": 0.25,
+                    "widthNormalized": 0.5, "heightNormalized": 0.5,
+                    "rotationDegrees": rotation,
+                }},
+            }},
+        });
+        let (_, summary) = cleaned_sizes(
+            &format!("rot-lossless-cut-{rotation}"),
+            &[MARGIN_NOTE],
+            cut_settings,
+        )?;
+        assert_eq!(
+            summary.annotations_outside_crop,
+            Some(serde_json::json!({"count": 1, "pages": [1]})),
+            "rotation {rotation} cut"
+        );
+
+        let keep_settings = serde_json::json!({
+            "preserveOriginalQuality": true,
+            "pageOverrides": {"1": {
+                "rotationDegrees": rotation,
+                "manualContentBoxes": {"full": {
+                    "xNormalized": 0.0, "yNormalized": 0.0,
+                    "widthNormalized": 1.0, "heightNormalized": 1.0,
+                    "rotationDegrees": rotation,
+                }},
+            }},
+        });
+        let (_, summary) = cleaned_sizes(
+            &format!("rot-lossless-keep-{rotation}"),
+            &[MARGIN_NOTE],
+            keep_settings,
+        )?;
+        assert_eq!(
+            summary.annotations_outside_crop, None,
+            "rotation {rotation} keep"
+        );
+    }
+
+    // 2. Rotated lossless matched-size output (`half == "full"`): the output
+    //    page box is the larger matched canvas, so only `sourceClipRect` clips
+    //    out page 2's annotation.
+    let matched_settings = serde_json::json!({
+        "preserveOriginalQuality": true,
+        "matchPageSize": true,
+        "pageOverrides": {
+            "1": {
+                "rotationDegrees": 90,
+                "manualContentBoxes": {"full": {
+                    "xNormalized": 0.0, "yNormalized": 0.0,
+                    "widthNormalized": 1.0, "heightNormalized": 1.0,
+                    "rotationDegrees": 90,
+                }},
+            },
+            "2": {
+                "rotationDegrees": 90,
+                "manualContentBoxes": {"full": {
+                    "xNormalized": 0.25, "yNormalized": 0.25,
+                    "widthNormalized": 0.5, "heightNormalized": 0.5,
+                    "rotationDegrees": 90,
+                }},
+            },
+        },
+    });
+    let (_, summary) = cleaned_sizes(
+        "rot-lossless-matched-clip",
+        &["", MARGIN_NOTE],
+        matched_settings,
+    )?;
+    assert_eq!(
+        summary.annotations_outside_crop,
+        Some(serde_json::json!({"count": 1, "pages": [2]}))
+    );
+
+    // 3. Rotated lossless `keep-right` with padded margins: the annotation in
+    //    the discarded left half (near bottom of unrotated user space under
+    //    90 deg CW rotation) falls inside the padded output box yet outside
+    //    `keptRegion`, so `split_output` drops it and the notice must report it.
+    let bottom_note = "<< /Type /Annot /Subtype /Square /Rect [250 110 290 140] /C [1 0 0] /F 4 >>";
+    let dir = std::env::temp_dir().join(format!("scan-rot-keep-right-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("input.pdf");
+    fs::write(&src, annotated_scan_pdf(&[bottom_note]))?;
+    let host = Files { dir, src };
+    let report = convert(
+        &host,
+        &ConvertOptions {
+            settings: serde_json::json!({
+                "layoutMode": "force-single",
+                "outputMode": "grayscale",
+                "crop": true,
+                "matchPageSize": false,
+                "preserveOriginalQuality": true,
+                "marginsMm": {"leftMm": 40, "topMm": 0, "rightMm": 0, "bottomMm": 0},
+                "pageOverrides": {"1": {
+                    "rotationDegrees": 90,
+                    "layoutOverride": "keep-right",
+                    "manualSplit": {"xNormalized": 0.22, "rotationDegrees": 90},
+                }},
+            }),
+            ..Default::default()
+        },
+    )?;
+    let output = host.scratch("output")?.unwrap();
+    let doc = lopdf::Document::load_mem(&output)?;
+    let page_id = *doc.get_pages().values().next().unwrap();
+    let page_dict = doc.get_dictionary(page_id)?;
+    assert_eq!(page_dict.get(b"Rotate")?.as_i64()?, 90);
+    let kept_annots = page_dict
+        .get(b"Annots")
+        .ok()
+        .and_then(|obj| obj.as_array().ok())
+        .map_or(0, Vec::len);
+    assert_eq!(
+        kept_annots, 0,
+        "discarded left-half annotation must be omitted from the rotated lossless page"
+    );
+    assert_eq!(
+        report.summary.unwrap().annotations_outside_crop,
+        Some(serde_json::json!({"count": 1, "pages": [1]}))
+    );
+    fs::remove_dir_all(host.dir)?;
     Ok(())
 }
 

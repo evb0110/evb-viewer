@@ -732,6 +732,7 @@ impl<H: Host> Conversion<'_, '_, H> {
 /// made from it do not show in full.
 fn annotations_outside_crop(
     sheets: &[Sheet],
+    alternate_views: &[bool],
     kept: impl Iterator<Item = usize>,
     leaves: &[V],
     host: &impl Host,
@@ -761,7 +762,8 @@ fn annotations_outside_crop(
     }
     let mut pages = Vec::new();
     for index in annotated {
-        let view = page_box(&sheets[index].view);
+        let view =
+            page_box(sheets[index].view(alternate_views.get(index).copied().unwrap_or(false)));
         let outputs = by_source.get(&index).map(Vec::as_slice).unwrap_or_default();
         let outside = sheets[index].annotations.iter().any(|rect| {
             // Off the source page it was never visible.
@@ -784,8 +786,7 @@ fn annotations_outside_crop(
 /// How much of a source annotation `rect` one output shows on its `page`.
 fn shown_share(leaf: &V, rect: [f64; 4], page: [f64; 4]) -> f64 {
     let overlay = &leaf["overlay"];
-    let mapped = |matrix: &V| {
-        let m: [f64; 6] = std::array::from_fn(|i| num(&matrix[i]));
+    let mapped = |m: [f64; 6]| {
         let corners = [(0, 1), (2, 1), (2, 3), (0, 3)].map(|(x, y)| {
             let (x, y) = (rect[x], rect[y]);
             (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
@@ -800,6 +801,7 @@ fn shown_share(leaf: &V, rect: [f64; 4], page: [f64; 4]) -> f64 {
             |b, &(x, y)| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)],
         )
     };
+    let array_matrix = |matrix: &V| -> [f64; 6] { std::array::from_fn(|i| num(&matrix[i])) };
     let sized = |r: &V| {
         let [x, y, w, h] = ["x", "y", "width", "height"].map(|key| num(&r[key]));
         [x, y, x + w, y + h]
@@ -808,18 +810,48 @@ fn shown_share(leaf: &V, rect: [f64; 4], page: [f64; 4]) -> f64 {
         let area = |r: [f64; 4]| (r[2] - r[0]) * (r[3] - r[1]);
         overlap(rect, within).map_or(0., |shared| area(shared) / area(rect))
     };
-    let mut shown = share(mapped(&overlay["matrix"]), page);
-    if leaf["half"] == "full" {
-        return shown;
-    }
-    // A half shows only its own side of the cut.
-    let region = &overlay["sourceRegion"];
-    if !region.is_null() {
-        shown = shown.min(share(mapped(&region["matrix"]), sized(&region["rect"])));
-    }
+    // Lossless split leaves keep unrotated PDF user space for MediaBox, CropBox,
+    // sourceClipRect and annotation rects (applying page rotation via /Rotate),
+    // and transform paint and annotations by split `contentTransform` (or
+    // identity). Raster leaves map source user space directly into the rendered
+    // (already rotated) page box via `overlay["matrix"]`.
+    let matrix = if let Some(split) = leaf.get("split") {
+        let t = &split["outputs"][0]["contentTransform"];
+        let scale = t["scale"].as_f64().unwrap_or(1.);
+        [
+            scale,
+            0.,
+            0.,
+            scale,
+            num(&t["translateX"]),
+            num(&t["translateY"]),
+        ]
+    } else {
+        array_matrix(&overlay["matrix"])
+    };
+    let mut shown = share(mapped(matrix), page);
+    // Matched-size or padded lossless leaves clip paint and annotations to
+    // `sourceClipRect` even when `half == "full"`.
     let clip = &leaf["split"]["outputs"][0]["sourceClipRect"];
     if !clip.is_null() {
         shown = shown.min(share(rect, sized(clip)));
+    }
+    if leaf["half"] == "full" {
+        return shown;
+    }
+    // A half shows only its own side of the cut: raster leaves store it in
+    // `overlay["sourceRegion"]`, while lossless kept-half leaves store it in
+    // `split["keptRegion"]` (which already applies source and cleanup rotation).
+    let region = if !overlay["sourceRegion"].is_null() {
+        &overlay["sourceRegion"]
+    } else {
+        &leaf["split"]["keptRegion"]
+    };
+    if !region.is_null() {
+        shown = shown.min(share(
+            mapped(array_matrix(&region["matrix"])),
+            sized(&region["rect"]),
+        ));
     }
     shown
 }
@@ -1486,6 +1518,11 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     summary.output_pages = leaves.len() as u32;
     let (stamp, digest) =
         crate::stamp::build(host, options, &pages, &conversion.records, &mappings)?;
+    let alternate_views: Vec<bool> = conversion
+        .records
+        .iter()
+        .map(|record| record["alternateView"] == true)
+        .collect();
     drop(pages);
     conversion.records.clear();
     conversion.records.shrink_to_fit();
@@ -1502,14 +1539,20 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         .iter()
         .filter(|&&n| override_for(&options.settings, n as usize)["excluded"] != true)
         .map(|&n| n as usize - 1);
-    summary.annotations_outside_crop =
-        match annotations_outside_crop(&conversion.sheets, kept, &leaves, host, staged_output) {
-            Ok(omission) => omission,
-            Err(err) => {
-                let _ = host.remove(staged_output);
-                return Err(err);
-            }
-        };
+    summary.annotations_outside_crop = match annotations_outside_crop(
+        &conversion.sheets,
+        &alternate_views,
+        kept,
+        &leaves,
+        host,
+        staged_output,
+    ) {
+        Ok(omission) => omission,
+        Err(err) => {
+            let _ = host.remove(staged_output);
+            return Err(err);
+        }
+    };
     // A job stopped while the file was assembled writes nothing.
     if let Err(err) = host.progress_detail(done, included_total, Some("converting"), None) {
         let _ = host.remove(staged_output);

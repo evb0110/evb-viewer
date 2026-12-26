@@ -821,11 +821,36 @@ fn is_valid_barcode_run(run: &[BarcodeBar], narrow_width: f64) -> bool {
             return false;
         }
     }
-    // Equal spaces between stems or rules are not evidence of a code.
-    // Require at least two narrow and two wide spaces to tolerate a stray gap.
+    // Equal spaces between stems or rules are not evidence of a code, except
+    // for bimodal uniform-gap symbologies such as Pharmacode (1:3 narrow/wide
+    // bars separated by constant ~2-module spaces).
     gaps.sort_by(f64::total_cmp);
-    if gaps[gaps.len() - 2] - gaps[1] < 0.5 * narrow_width {
-        return false;
+    let varied_gaps = gaps[gaps.len() - 2] - gaps[1] >= 0.5 * narrow_width;
+    if !varied_gaps {
+        let mut strict_narrow = 0usize;
+        let mut strict_wide = 0usize;
+        let bimodal = run.iter().all(|bar| {
+            if bar.median_row_width <= 1.35 * narrow_width + 0.5 {
+                strict_narrow += 1;
+                true
+            } else if bar.median_row_width >= 2.4 * narrow_width - 0.5 {
+                strict_wide += 1;
+                true
+            } else {
+                false
+            }
+        });
+        let median_gap = gaps[gaps.len() / 2];
+        let uniform_code_gaps =
+            median_gap >= 1.25 * narrow_width - 0.5 && median_gap <= 2.6 * narrow_width + 1.0;
+        if !(bimodal
+            && strict_narrow >= 3
+            && strict_wide >= 3
+            && strict_wide * 4 >= run.len()
+            && uniform_code_gaps)
+        {
+            return false;
+        }
     }
     let Some(median_gap) = median_f64(&mut gaps) else {
         return false;
@@ -9213,6 +9238,87 @@ mod tests {
             narrowed |= row.len() == 14 && row[6] < 8 && row[11] < 8;
         }
         assert!(narrowed);
+    }
+
+    #[test]
+    fn uniform_gap_pharmacode_is_preserved_without_eroding_wide_bars() {
+        // Standard Laetus Pharmacode: 1-module narrow bars, 3-module wide bars,
+        // and uniform 2-module gaps throughout (12 bars encoding 100101100101).
+        let pharmacode_modules: &[usize] = &[
+            3, 2, 1, 2, 1, 2, 3, 2, 1, 2, 3, 2, 3, 2, 1, 2, 1, 2, 3, 2, 1, 2, 3,
+        ];
+        for (name, module_px, bar_height, skew, noisy) in [
+            ("pharmacode-clean", 2usize, 52usize, 0.0, false),
+            ("pharmacode-noisy-skewed", 2, 52, 0.03, true),
+        ] {
+            let mut source = BinaryImage::new(360, 140);
+            draw_1d_barcode(
+                &mut source,
+                40,
+                32,
+                bar_height,
+                module_px,
+                pharmacode_modules,
+                &[],
+                skew,
+                noisy,
+            );
+            let (normalized, _, interventions) =
+                establish_line_stroke_budget_with_map(&source, None, 300.0);
+            assert_eq!(
+                interventions.source_components_normalized, 0,
+                "{name}: uniform-gap Pharmacode wide bars were normalized ({interventions:?})"
+            );
+            assert_binary_eq(&normalized, &source);
+        }
+
+        // End-to-end 300-DPI clean_page on a compact uniform-gap Pharmacode.
+        let mut page = BinaryImage::new(480, 280);
+        draw_1d_barcode(
+            &mut page,
+            100,
+            100,
+            28,
+            2,
+            pharmacode_modules,
+            &[],
+            0.0,
+            false,
+        );
+        let gray = binary_to_gray(&page);
+        let cleaned = crate::engine::render::clean_page(
+            &gray,
+            &CleanupOptions {
+                dpi: 300.0,
+                layout: crate::LayoutMode::Single,
+                output_mode: crate::OutputMode::Bw,
+                crop_content: false,
+                match_page_size: false,
+                manual_skew_degrees: Some(0.0),
+                normalize_illumination: false,
+                ..CleanupOptions::default()
+            },
+            0,
+        )
+        .expect("clean_page B&W succeeded");
+        let output_gray = cleaned.outputs[0].image.to_gray();
+        let scale = output_gray.width() / gray.width();
+        let mid_y = 114 * scale;
+        let runs: Vec<usize> = output_gray
+            .row(mid_y)
+            .split(|&p| p >= 128)
+            .filter(|r| !r.is_empty())
+            .map(<[u8]>::len)
+            .collect();
+        let expected: Vec<usize> = pharmacode_modules
+            .iter()
+            .step_by(2)
+            .map(|&m| m * 2 * scale)
+            .collect();
+        assert_eq!(
+            runs, expected,
+            "uniform-gap Pharmacode bar widths must stay intact in clean_page"
+        );
     }
 
     #[test]

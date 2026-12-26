@@ -70,17 +70,28 @@ pub(crate) fn outside_tonal_evidence_with_mask_excluding_and_wolf(
     acquisition_mask: Option<&BinaryImage>,
     precomputed_wolf: Option<&BinaryImage>,
 ) -> (OutsideTonalEvidence, BinaryImage) {
-    let (evidence, seed_mask) =
-        outside_tonal_evidence_excluding(normalized, text_vicinity_mask, None, precomputed_wolf);
-    let Some(acq) = acquisition_mask.filter(|mask| mask.count_black() > 0) else {
-        return (evidence, seed_mask);
-    };
+    let seed_mask = outside_tonal_seed_mask(normalized, text_vicinity_mask, None, precomputed_wolf);
     // Discount acquisition-owned pixels after tile acceptance so stripping a
     // dark spine or edge bar from a tile histogram cannot raise its median into
     // the midtone band, and keep `seed_mask` intact so border-touching shadows
     // remain attached to the sheet edge for `qualify_picture_owner_for_leaf`.
-    let discounted = summarize_outside_tonal_mask(&seed_mask.subtract(acq));
-    (discounted, seed_mask)
+    // Label the discounted mask only once (and skip subtraction completely when
+    // no owned pixel overlaps `seed_mask`).
+    let evidence = match acquisition_mask.filter(|acq| {
+        debug_assert_eq!(
+            (seed_mask.width(), seed_mask.height()),
+            (acq.width(), acq.height()),
+        );
+        seed_mask
+            .words()
+            .iter()
+            .zip(acq.words())
+            .any(|(&seed, &owned)| (seed & owned) != 0)
+    }) {
+        Some(acq) => summarize_outside_tonal_mask(&seed_mask.subtract(acq)),
+        None => summarize_outside_tonal_mask(&seed_mask),
+    };
+    (evidence, seed_mask)
 }
 
 fn summarize_outside_tonal_mask(outside_midtone_mask: &BinaryImage) -> OutsideTonalEvidence {
@@ -115,6 +126,22 @@ fn outside_tonal_evidence_excluding(
     protected_tone_mask: Option<&BinaryImage>,
     precomputed_wolf: Option<&BinaryImage>,
 ) -> (OutsideTonalEvidence, BinaryImage) {
+    let seed_mask = outside_tonal_seed_mask(
+        normalized,
+        text_vicinity_mask,
+        protected_tone_mask,
+        precomputed_wolf,
+    );
+    let evidence = summarize_outside_tonal_mask(&seed_mask);
+    (evidence, seed_mask)
+}
+
+fn outside_tonal_seed_mask(
+    normalized: &GrayImage,
+    text_vicinity_mask: &BinaryImage,
+    protected_tone_mask: Option<&BinaryImage>,
+    precomputed_wolf: Option<&BinaryImage>,
+) -> BinaryImage {
     debug_assert_eq!(
         (normalized.width(), normalized.height()),
         (text_vicinity_mask.width(), text_vicinity_mask.height()),
@@ -267,8 +294,7 @@ fn outside_tonal_evidence_excluding(
             }
         }
     }
-    let evidence = summarize_outside_tonal_mask(&outside_midtone_mask);
-    (evidence, outside_midtone_mask)
+    outside_midtone_mask
 }
 
 fn curve_for_ink_anchor(ink_anchor: u8) -> (f64, f64) {

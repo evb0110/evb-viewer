@@ -1941,17 +1941,17 @@ fn detached_cap(
         (h >= glyph_floor || w >= glyph_floor) && h < dash && w < dash
     };
     let end = if upward { track.top() } else { track.bottom() };
-    let mut matches: Vec<&scan_primitives::Component> = components
+    let candidates: Vec<(&scan_primitives::Component, f64)> = components
         .components()
         .iter()
-        .filter(|component| {
+        .filter_map(|component| {
             let in_zone = if upward {
                 component.bottom < end && component.bottom <= sheet_top + zone
             } else {
                 component.top > end && component.top + zone >= sheet_bottom + 1
             };
             if !in_zone {
-                return false;
+                return None;
             }
             let middle = (component.top + component.bottom) / 2;
             let predicted = fitted_center(track, middle, scale);
@@ -1959,20 +1959,70 @@ fn detached_cap(
                 && (component.right as f64) <= predicted + lateral
                 && (component.left as f64) <= predicted + tolerance
                 && (component.right as f64) >= predicted - tolerance;
-            if !collinear {
-                return false;
+            collinear.then_some((component, predicted))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    let min_top = candidates.iter().map(|(c, _)| c.top).min().unwrap();
+    let max_bottom = candidates.iter().map(|(c, _)| c.bottom).max().unwrap();
+    let min_left = candidates
+        .iter()
+        .map(|(c, _)| c.left)
+        .min()
+        .unwrap()
+        .saturating_sub(textual_reach);
+    let max_right = candidates
+        .iter()
+        .map(|(c, _)| c.right)
+        .max()
+        .unwrap()
+        .saturating_add(textual_reach);
+    let row_span = max_bottom - min_top + 1;
+    let mut glyphs: Vec<&scan_primitives::Component> = Vec::new();
+    let mut row_glyphs: Vec<Vec<usize>> = vec![Vec::new(); row_span];
+    for other in components.components() {
+        if other.bottom < min_top
+            || other.top > max_bottom
+            || other.right < min_left
+            || other.left > max_right
+            || !glyph_scale(other)
+        {
+            continue;
+        }
+        let idx = glyphs.len();
+        glyphs.push(other);
+        let y0 = other.top.max(min_top) - min_top;
+        let y1 = other.bottom.min(max_bottom) - min_top;
+        for bucket in &mut row_glyphs[y0..=y1] {
+            bucket.push(idx);
+        }
+    }
+    let mut seen = vec![0u32; glyphs.len()];
+    let mut stamp = 0u32;
+    let mut matches: Vec<&scan_primitives::Component> = candidates
+        .into_iter()
+        .filter_map(|(component, predicted)| {
+            if glyphs.is_empty() {
+                return Some(component);
             }
-            let on_textual_row = components.components().iter().any(|other| {
+            stamp += 1;
+            let y0 = component.top - min_top;
+            let y1 = component.bottom - min_top;
+            let on_textual_row = row_glyphs[y0..=y1].iter().flatten().any(|&idx| {
+                if seen[idx] == stamp {
+                    return false;
+                }
+                seen[idx] = stamp;
+                let other = glyphs[idx];
                 other.label != component.label
-                    && glyph_scale(other)
-                    && other.bottom >= component.top
-                    && other.top <= component.bottom
                     && other.right + textual_reach >= component.left
                     && other.left <= component.right + textual_reach
                     && ((other.left as f64) > predicted + tolerance + 1.0
                         || (other.right as f64) < predicted - tolerance - 1.0)
             });
-            !on_textual_row
+            (!on_textual_row).then_some(component)
         })
         .collect();
     let has_edge_contact = matches.iter().any(|component| {
