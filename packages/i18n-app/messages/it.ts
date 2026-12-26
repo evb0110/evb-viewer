@@ -126,7 +126,7 @@ export default {
             mixedNote: 'Le zone immagine hanno effetto con la modalità di output «Testo + immagini».',
             useMixedOutput: 'Usa output misto',
             delete: 'Elimina la zona selezionata',
-            resizeHandle: 'Ridimensiona la zona dall’{direction}',
+            resizeHandle: 'Ridimensiona la zona ({direction})',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'angolo superiore sinistro',
