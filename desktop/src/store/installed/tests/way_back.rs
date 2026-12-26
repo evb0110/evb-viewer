@@ -230,6 +230,76 @@ fn work_is_safe_from_the_old_app_after_a_start_that_failed() {
     }
 }
 
+/// A store with work in it that an earlier start set aside: only its `documents`, or as a whole. With the
+/// place, and the files of a healthy document there.
+fn work_set_aside(whole: bool) -> (Copy, PathBuf, Vec<(Vec<u8>, String)>) {
+    let copy = Copy::new();
+    let book = files_in(&copy.document("book"));
+    unfinished(&copy, "work", &["r2.pdf"]);
+    let place = if whole {
+        copy.root.clone()
+    } else {
+        copy.root.join("documents")
+    };
+    let name = place.file_name().unwrap().to_string_lossy();
+    let aside = place.with_file_name(format!("{name}.unread-0a1b2c3d"));
+    fs::rename(&place, &aside).unwrap();
+    (copy, aside, book)
+}
+
+/// The return is cut after its last rename, so nothing of this app runs after it, and the reader starts the
+/// older version.
+#[test]
+fn work_that_returns_is_safe_from_the_old_app_at_once() {
+    for whole in [false, true] {
+        let (copy, aside, book) = work_set_aside(whole);
+        left_out::take_back(&copy.root);
+        assert!(!aside.exists());
+        assert_eq!(files_in(&folder(&copy, "book")), book);
+
+        let Some(report) = go_back(&copy) else {
+            return;
+        };
+        assert_eq!(report["collected"], 0);
+        let work = fs::read(folder(&copy, "work").join("r2.pdf")).unwrap();
+        assert_eq!(work, b"work r2.pdf");
+        assert_eq!(files_in(&folder(&copy, "book")), book);
+    }
+}
+
+/// It stays where the old app does not look, and is named at every start until it can return.
+#[test]
+fn work_that_cannot_be_marked_does_not_return() {
+    for whole in [false, true] {
+        for point in ["left-out-mark", "left-out-mark-flush"] {
+            let (copy, aside, book) = work_set_aside(whole);
+            let documents = if whole {
+                aside.join("documents")
+            } else {
+                aside.clone()
+            };
+            for _ in 0..2 {
+                hooks::on(point, denied(usize::MAX));
+                copy.start().unwrap();
+                hooks::clear();
+                let work = fs::read(documents.join("work/r2.pdf")).unwrap();
+                assert_eq!(work, b"work r2.pdf", "{point}");
+                assert!(!folder(&copy, "work").exists(), "{point}");
+                // One document holds back a whole store, but not its neighbours in a folder.
+                assert_eq!(folder(&copy, "book").exists(), !whole, "{point}");
+                let notices = told_folders(&copy);
+                assert_eq!(notices.len(), 1, "{point}: {notices:?}");
+                assert!(notices[0].contains(aside.to_str().unwrap()), "{point}");
+                left_out::untold(&copy.root).told(&copy.root).unwrap();
+            }
+            copy.start().unwrap();
+            assert!(!aside.exists(), "{point}");
+            assert_eq!(files_in(&folder(&copy, "book")), book, "{point}");
+            assert_eq!(start_notices(&copy), [folder(&copy, "work")], "{point}");
+        }
+    }
+}
+
 /// What a link leads to belongs to somebody else, also when it looks like work.
 #[cfg(unix)]
 #[test]

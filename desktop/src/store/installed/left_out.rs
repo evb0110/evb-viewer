@@ -319,6 +319,13 @@ pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
     let Some(windows) = windows_without_work(root)? else {
         return Ok(());
     };
+    // The old app could start as soon as the store is back.
+    let documents = store.join(DOCUMENTS_DIR);
+    for id in fsio::list(&documents).unwrap_or_default() {
+        if manifest::is_store_id(&id) {
+            mark_folder(&documents.join(id))?;
+        }
+    }
     let new = aside_name(root, REPLACED);
     let only_copies = holds_only_copies(root);
     let mut passed_on = outside(root)?;
@@ -365,12 +372,14 @@ pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
 }
 
 /// Puts back what an earlier start could not read. Returns whether anything came back into a folder
-/// of the store: no window record may name it any more.
-pub(super) fn take_back(root: &Path) -> bool {
+/// of the store: no window record may name it any more. And the folders where a document stays because the
+/// old app would delete it from the store.
+pub(super) fn take_back(root: &Path) -> (bool, Vec<PathBuf>) {
     if let Err(error) = take_back_store(root) {
         stderr_line!("evb-viewer-next: a store that was set aside stays there: {error}");
     }
     let mut returned = false;
+    let mut unmarked = Vec::new();
     for name in fsio::list(root).unwrap_or_default() {
         let Some((folder, _)) = name.split_once(UNREAD) else {
             continue;
@@ -390,9 +399,18 @@ pub(super) fn take_back(root: &Path) -> bool {
             if target.symlink_metadata().is_ok() {
                 continue;
             }
-            match fsio::ensure_dir(&place)
-                .and_then(|()| std::fs::rename(aside.join(&entry), &target))
+            let source = aside.join(&entry);
+            if folder == DOCUMENTS_DIR
+                && manifest::is_store_id(&entry)
+                && let Err(error) = mark_folder(&source)
             {
+                stderr_line!("evb-viewer-next: document {entry} stays in {name}: {error}");
+                if !unmarked.contains(&aside) {
+                    unmarked.push(aside.clone());
+                }
+                continue;
+            }
+            match fsio::ensure_dir(&place).and_then(|()| std::fs::rename(&source, &target)) {
                 Ok(()) => returned = true,
                 Err(error) => {
                     stderr_line!("evb-viewer-next: {entry:?} stays in {name}: {error}");
@@ -402,7 +420,7 @@ pub(super) fn take_back(root: &Path) -> bool {
         // Only an empty folder goes.
         let _ = std::fs::remove_dir(&aside);
     }
-    returned
+    (returned, unmarked)
 }
 
 /// Keeps the damaged record of `id` as `kept` and protects `original` by a new one. The document is
@@ -450,41 +468,38 @@ fn is_exposed(folder: &Path) -> bool {
         && inspection::is_unproved(folder)
 }
 
-/// Puts an empty manifest into each directory the old app would delete, and returns the folders where that
-/// is not yet safe on the disk. It takes no space for data, and no file in the directory has to be free.
-/// A mark that is there already can be from a start that could not flush it, so it is flushed again.
+/// Puts an empty manifest into `place` if it is a document directory the old app would delete. It takes no
+/// space for data, and no file in the directory has to be free. A mark that is there already can be from a
+/// start that could not flush it, so it is flushed again. Any other directory stays as it is.
+fn mark_folder(place: &Path) -> io::Result<()> {
+    if !is_own(place) || !inspection::is_unproved(place) {
+        return Ok(());
+    }
+    drill::point("left-out-mark")?;
+    let mut options = std::fs::File::options();
+    // A manifest that comes back meanwhile stays as it is.
+    options.write(true).create(true).truncate(false);
+    fsio::sync_file(&options.open(place.join(MANIFEST_NAME))?)?;
+    match drill::point("left-out-mark-flush").and_then(|()| fsio::sync_dir(place)) {
+        // Some file systems never flush a folder. The mark is as safe there as any file.
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        flushed => flushed,
+    }
+}
+
+/// Marks each of the documents, and returns the folders that are not yet safe from the old app.
 pub(super) fn mark<'a>(root: &Path, ids: impl IntoIterator<Item = &'a String>) -> Vec<PathBuf> {
     let mut exposed = Vec::new();
-    for id in ids {
+    for id in ids.into_iter().filter(|id| manifest::is_store_id(id)) {
         let place = document_place(root, id);
-        if !manifest::is_store_id(id) || !is_own(&place) || !inspection::is_unproved(&place) {
-            continue;
-        }
-        let marked = drill::point("left-out-mark")
-            .and_then(|()| {
-                let mut options = std::fs::File::options();
-                // A manifest that comes back meanwhile stays as it is.
-                options.write(true).create(true).truncate(false);
-                options.open(place.join(MANIFEST_NAME))
-            })
-            .and_then(|file| fsio::sync_file(&file))
-            .and_then(|()| {
-                let flushed =
-                    drill::point("left-out-mark-flush").and_then(|()| fsio::sync_dir(&place));
-                match flushed {
-                    // Some file systems never flush a folder. The mark is as safe there as any file.
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
-                        ) =>
-                    {
-                        Ok(())
-                    }
-                    flushed => flushed,
-                }
-            });
-        if let Err(error) = marked {
+        if let Err(error) = mark_folder(&place) {
             stderr_line!("evb-viewer-next: document {id} is open to an older version: {error}");
             exposed.push(place);
         }
@@ -589,6 +604,10 @@ pub(super) fn keep(
         } else {
             left.folders.entry(name).or_insert(Notice::Due);
         }
+    }
+    // Told again, also after the reader wanted to hear no more of the folder.
+    for place in checked.unmarked {
+        left.folders.insert(listed_name(root, &place), Notice::Due);
     }
     let mut folders = Vec::new();
     for folder in checked.unread_folders {
