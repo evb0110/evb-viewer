@@ -888,19 +888,8 @@ fn a_blocked_backup_retries_the_same_link_after_unlock() {
     let first = fixture.file("Book (original).pdf", ORIGINAL);
     let kept = fixture.files.join("Book (original 2).pdf");
     let hidden = publication::displaced_path(&book);
-    let mut doc = fixture.open_from(&book);
-    append(&mut doc, EDIT_A);
-    fs::write(&hidden, EXTERNAL).unwrap();
-    hooks::on("move-write-through", || {
-        Err(io::ErrorKind::Unsupported.into())
-    });
-    hooks::on("before-link-unlink", || {
-        Err(io::ErrorKind::PermissionDenied.into())
-    });
-    assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
-    assert_eq!(doc.take_kept_originals()[0].kept, hidden);
+    let mut doc = blocked_backup(&fixture, &book);
     assert_eq!(fs::read(&kept).unwrap(), EXTERNAL);
-    hooks::clear();
 
     // Searching again from the first name would make another copy.
     fs::remove_file(&first).unwrap();
@@ -919,15 +908,8 @@ fn a_blocked_backup_is_kept_again_after_its_visible_copy_is_removed() {
     let kept = fixture.files.join("Book (original).pdf");
     let hidden = publication::displaced_path(&book);
     weak_link_volume();
-    let mut doc = fixture.open_from(&book);
-    append(&mut doc, EDIT_A);
-    fs::write(&hidden, EXTERNAL).unwrap();
-    hooks::on("before-link-unlink", || {
-        Err(io::ErrorKind::PermissionDenied.into())
-    });
-    assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
-    assert_eq!(doc.take_kept_originals()[0].kept, hidden);
-    hooks::clear();
+    let mut doc = blocked_backup(&fixture, &book);
+    assert_eq!(fs::read(&kept).unwrap(), EXTERNAL);
 
     fs::remove_file(&kept).unwrap();
     weak_link_volume();
@@ -937,6 +919,140 @@ fn a_blocked_backup_is_kept_again_after_its_visible_copy_is_removed() {
     assert_eq!(doc.take_kept_originals()[0].kept, kept);
     assert_eq!(fs::read(kept).unwrap(), EXTERNAL);
     assert_eq!(fs::read(book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+fn blocked_backup(fixture: &Fixture, book: &Path) -> DocumentDirectory {
+    let mut doc = fixture.open_from(book);
+    append(&mut doc, EDIT_A);
+    let hidden = publication::displaced_path(book);
+    fs::write(&hidden, EXTERNAL).unwrap();
+    hooks::on("move-write-through", || {
+        Err(io::ErrorKind::Unsupported.into())
+    });
+    hooks::on("before-link-unlink", || {
+        Err(io::ErrorKind::PermissionDenied.into())
+    });
+    assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
+    assert_eq!(doc.take_kept_originals()[0].kept, hidden);
+    hooks::clear();
+    doc
+}
+
+#[test]
+fn a_blocked_backup_skips_a_replacement_without_file_ids() {
+    let fixture = Fixture::new("backup-stranger");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let kept = fixture.files.join("Book (original).pdf");
+    let moved = fixture.files.join("Moved.pdf");
+    weak_link_volume();
+    let mut doc = blocked_backup(&fixture, &book);
+    fs::rename(&kept, &moved).unwrap();
+    let stranger = vec![b'x'; EXTERNAL.len()];
+    fs::write(&kept, &stranger).unwrap();
+    weak_link_volume();
+    assert_saved(&save(&mut doc));
+    hooks::clear();
+    assert_eq!(fs::read(kept).unwrap(), stranger);
+    assert_eq!(fs::read(moved).unwrap(), EXTERNAL);
+    let next = fixture.files.join("Book (original 2).pdf");
+    assert_eq!(doc.take_kept_originals()[0].kept, next);
+    assert_eq!(fs::read(next).unwrap(), EXTERNAL);
+    assert!(!publication::displaced_path(&book).exists());
+    assert_eq!(fs::read(book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+#[test]
+fn a_blocked_backup_handles_each_pair_of_names() {
+    use Hidden::{Changed, Gone, Unchanged};
+    use Visible::{Missing, Other, Same, Unreadable};
+    #[derive(Clone, Copy, PartialEq)]
+    enum Visible {
+        Same,
+        Missing,
+        Other,
+        Unreadable,
+    }
+    #[derive(Clone, Copy, PartialEq)]
+    enum Hidden {
+        Unchanged,
+        Gone,
+        Changed,
+    }
+
+    #[derive(PartialEq)]
+    enum Decision {
+        Finish,
+        First,
+        Second,
+        Refuse,
+    }
+    use Decision::{Finish, First, Refuse, Second};
+
+    for (visible, backup, decision) in [
+        (Same, Unchanged, Finish),
+        (Same, Gone, Finish),
+        (Same, Changed, Second),
+        (Missing, Unchanged, First),
+        (Missing, Gone, Finish),
+        (Missing, Changed, First),
+        (Other, Unchanged, Second),
+        (Other, Gone, Finish),
+        (Other, Changed, Second),
+        (Unreadable, Unchanged, Refuse),
+        (Unreadable, Gone, Finish),
+        (Unreadable, Changed, Refuse),
+    ] {
+        let fixture = Fixture::new("backup-pair");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let hidden = publication::displaced_path(&book);
+        let kept = fixture.files.join("Book (original).pdf");
+        let next = fixture.files.join("Book (original 2).pdf");
+        let mut doc = blocked_backup(&fixture, &book);
+        match visible {
+            Same => {}
+            Missing => fs::remove_file(&kept).unwrap(),
+            Other => {
+                fs::rename(&kept, fixture.files.join("Moved.pdf")).unwrap();
+                // Even identical bytes can belong to a new file with its own id.
+                fs::write(&kept, EXTERNAL).unwrap();
+            }
+            Unreadable => hooks::hide_entry(&kept, io::ErrorKind::PermissionDenied),
+        }
+        if backup != Unchanged {
+            fs::remove_file(&hidden).unwrap();
+            if backup == Changed {
+                fs::write(&hidden, EDIT_B).unwrap();
+            }
+        }
+        let result = save(&mut doc);
+        hooks::clear();
+        let bytes = if backup == Changed { EDIT_B } else { EXTERNAL };
+        let notices = doc.take_kept_originals();
+        if decision == Refuse {
+            assert_eq!(result, SaveResult::NeedsSaveAs);
+            assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+            assert_eq!(fs::read(&hidden).unwrap(), bytes);
+        } else {
+            assert_saved(&result);
+            assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+            assert!(!hidden.exists());
+        }
+        let expected = match decision {
+            First => Some(&kept),
+            Second => Some(&next),
+            Finish | Refuse => None,
+        };
+        assert!(notices.iter().map(|notice| &notice.kept).eq(expected));
+        if let Some(path) = expected {
+            assert_eq!(fs::read(path).unwrap(), bytes);
+        }
+        if visible != Missing {
+            assert_eq!(fs::read(&kept).unwrap(), EXTERNAL);
+        } else if backup == Gone {
+            assert!(!kept.exists());
+        }
+        assert_eq!(next.exists(), decision == Second);
+    }
 }
 
 #[test]

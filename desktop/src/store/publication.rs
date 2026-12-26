@@ -787,10 +787,57 @@ fn check_staged(source: &Source<'_>, temp: &Path, fact: &str) -> io::Result<Stri
     Ok(sha256)
 }
 
-/// The visible link a keep created and the bytes left under the old name.
+struct VisibleVersion {
+    id: Option<(u64, u64)>,
+    content: String,
+}
+
+impl VisibleVersion {
+    fn read(path: &Path) -> io::Result<Option<Self>> {
+        if !fsio::regular_file(path)? {
+            return Ok(None);
+        }
+        let (content, approval) =
+            witness::read_approved(path, witness::content_of_file)?.ok_or_else(replace::changed)?;
+        Ok(Some(Self {
+            id: witness::file_id(&approval),
+            content,
+        }))
+    }
+
+    fn differs(&self, other: &Self) -> bool {
+        self.content != other.content || self.id.zip(other.id).is_some_and(|(a, b)| a != b)
+    }
+}
+
+/// The two names can already hold different bytes when the unlink fails.
 pub struct BlockedBackup {
     visible: PathBuf,
+    version: Option<VisibleVersion>,
     content: String,
+}
+
+impl BlockedBackup {
+    fn retry(&self, displaced: &Path) -> io::Result<()> {
+        if !fsio::regular_file(displaced)? {
+            return Ok(());
+        }
+        let Some(current) = VisibleVersion::read(&self.visible)? else {
+            return Ok(());
+        };
+        // A missing or replaced copy frees Save to make a new exclusive keep.
+        // A mismatch between the two names alone does not prove a replacement.
+        if self
+            .version
+            .as_ref()
+            .is_some_and(|old| old.differs(&current))
+            || !witness::holds(displaced, &self.content)?
+        {
+            return Ok(());
+        }
+        // Only the ordinary same-file proof permits removal, even on a retry.
+        fsio::finish_keep(displaced, &self.visible)
+    }
 }
 
 /// Publishes `source` after checking the destination state approved by the caller. `original` is what the
@@ -810,16 +857,10 @@ pub fn publish(
     let original = original.or(approved.as_ref());
     // Another document may have left it, or a Save reported as failed: it is not this Save's to remove.
     let displaced = displaced_path(destination);
-    // A lock may have cleared. Retry only the recorded link, even if an
-    // earlier number is free now. A missing link needs a fresh exclusive keep.
     if let Some(previous) = blocked.get(&displaced) {
-        if fsio::regular_file(&displaced)?
-            && witness::holds(&displaced, &previous.content)?
-            && !fsio::entry(&previous.visible).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-            && fsio::finish_keep(&displaced, &previous.visible).is_err()
-        {
-            return Err(StoreError::NameTaken);
-        }
+        previous
+            .retry(&displaced)
+            .map_err(|_| StoreError::NameTaken)?;
         blocked.remove(&displaced);
     }
     let mut linked = None;
@@ -838,7 +879,15 @@ pub fn publish(
             && let Ok(Some((content, _))) =
                 witness::read_approved(&displaced, witness::content_of_file)
         {
-            blocked.insert(displaced, BlockedBackup { visible, content });
+            let version = VisibleVersion::read(&visible).ok().flatten();
+            blocked.insert(
+                displaced,
+                BlockedBackup {
+                    visible,
+                    version,
+                    content,
+                },
+            );
         }
         return Err(StoreError::NameTaken);
     }
