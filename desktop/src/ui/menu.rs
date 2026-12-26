@@ -65,32 +65,6 @@ const MAX_WIDTH: f32 = 500.;
 /// gutter its scrollbar lies in.
 const GUTTER: f32 = 2. * SPACE_SM + 15.;
 
-/// One icon button inside [`MenuEntry::IconBar`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MenuIconButton<T> {
-    pub value: T,
-    pub label: SharedString,
-    /// A `ph:` icon name.
-    pub icon: &'static str,
-    pub disabled: bool,
-}
-
-impl<T> MenuIconButton<T> {
-    pub fn new(value: T, label: impl Into<SharedString>, icon: &'static str) -> Self {
-        Self {
-            value,
-            label: label.into(),
-            icon,
-            disabled: false,
-        }
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-}
-
 /// One colour swatch button inside [`MenuEntry::ColorSwatches`] or
 /// [`MenuEntry::BookmarkStyle`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,12 +167,6 @@ pub enum MenuEntry<T> {
         scope: Option<SharedString>,
         toggles: Vec<MenuStyleToggle<T>>,
         swatches: Vec<MenuColorSwatch<T>>,
-    },
-    /// A heading row with a horizontal group of icon buttons on the trailing
-    /// edge (`Split view` + `[← → ↑ ↓]`). Each is chosen like a row.
-    IconBar {
-        label: SharedString,
-        buttons: Vec<MenuIconButton<T>>,
     },
     /// A list of rows that scrolls once it exceeds `max_rows`, keeping surrounding
     /// sections visible without scrolling the whole menu.
@@ -457,20 +425,10 @@ pub fn any_open(cx: &App) -> bool {
         .is_some_and(|open| open.0.borrow().iter().any(|menu| menu.hides_tooltips))
 }
 
-enum OpenContent<T: 'static> {
-    Panel {
-        panel: Entity<IconBarPanel<T>>,
-        focus: FocusHandle,
-    },
-    Rich {
-        panel: Entity<RichMenuPanel<T>>,
-        focus: FocusHandle,
-    },
-}
-
 struct Open<T: 'static> {
     _shown: Shown,
-    content: OpenContent<T>,
+    panel: Entity<RichMenuPanel<T>>,
+    focus: FocusHandle,
     anchor: MenuAnchor,
     previous: Option<FocusHandle>,
 }
@@ -479,331 +437,6 @@ pub struct Menu<T: 'static> {
     open: Option<Open<T>>,
     /// What the open menu offers, in order with submenus flattened, for the diagnostic log.
     values: Vec<T>,
-}
-
-/// What the keyboard or the pointer marks in an [`IconBarPanel`].
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BarSpot {
-    Icon(usize),
-    Row(usize),
-}
-
-struct IconBarPanel<T: 'static> {
-    label: SharedString,
-    header_label: SharedString,
-    buttons: Vec<MenuIconButton<T>>,
-    entries: Vec<MenuEntry<T>>,
-    min_width: f32,
-    highlighted: Option<BarSpot>,
-    focus: FocusHandle,
-    owner: gpui::WeakEntity<Menu<T>>,
-}
-
-impl<T: Clone + 'static> IconBarPanel<T> {
-    fn icons(&self) -> Vec<BarSpot> {
-        self.buttons
-            .iter()
-            .enumerate()
-            .filter_map(|(ix, button)| (!button.disabled).then_some(BarSpot::Icon(ix)))
-            .collect()
-    }
-
-    fn rows(&self) -> Vec<BarSpot> {
-        self.entries
-            .iter()
-            .enumerate()
-            .filter_map(|(ix, entry)| {
-                matches!(entry, MenuEntry::Item(item) if !item.disabled).then_some(BarSpot::Row(ix))
-            })
-            .collect()
-    }
-
-    /// Marks the next of `spots`, or the first or last when none is marked.
-    fn step(&mut self, spots: Vec<BarSpot>, delta: isize, cx: &mut Context<Self>) {
-        if spots.is_empty() {
-            return;
-        }
-        let len = spots.len() as isize;
-        let next = match spots
-            .iter()
-            .position(|&spot| Some(spot) == self.highlighted)
-        {
-            Some(current) => (current as isize + delta).rem_euclid(len),
-            None if delta > 0 => 0,
-            None => len - 1,
-        };
-        self.highlighted = Some(spots[next as usize]);
-        cx.notify();
-    }
-
-    fn mark(&mut self, spot: BarSpot, cx: &mut Context<Self>) {
-        if self.highlighted != Some(spot) {
-            self.highlighted = Some(spot);
-            cx.notify();
-        }
-    }
-
-    fn activate(&mut self, spot: BarSpot, window: &mut Window, cx: &mut Context<Self>) {
-        let value = match spot {
-            BarSpot::Icon(ix) => &self.buttons[ix].value,
-            BarSpot::Row(ix) => match &self.entries[ix] {
-                MenuEntry::Item(item) => &item.value,
-                _ => return,
-            },
-        }
-        .clone();
-        let _ = self.owner.update(cx, |menu, cx| {
-            cx.emit(MenuChosen(value));
-            menu.close(window, cx);
-        });
-    }
-}
-
-impl<T: Clone + 'static> Render for IconBarPanel<T> {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
-        let colors = Colors::new(dark);
-        let owner_dismiss = self.owner.clone();
-
-        let mut bar_buttons = div()
-            .id("menu-icon-bar-group")
-            .role(Role::Group)
-            .aria_label(self.header_label.clone())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(2.));
-
-        for (ix, btn) in self.buttons.iter().enumerate() {
-            let disabled = btn.disabled;
-            let spot = BarSpot::Icon(ix);
-            let highlighted = self.highlighted == Some(spot) && !disabled;
-            bar_buttons = bar_buttons.child(
-                div()
-                    .id(("menu-icon-bar-btn", ix))
-                    .role(Role::Button)
-                    .aria_label(btn.label.clone())
-                    .when(highlighted, |el| el.aria_active_descendant())
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(CONTROL_HEIGHT_MD * scale))
-                    .rounded(px(CONTROL_RADIUS - 1.))
-                    .when(highlighted, |el| el.bg(colors.raised.hover))
-                    .when(disabled, |el| {
-                        el.opacity(OPACITY_DISABLED)
-                            .a11y_synthetic_children(|t| t.parent_node().set_disabled())
-                    })
-                    .when(!disabled, |el| el.control_states(colors.raised, false))
-                    .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
-                        if *entered && !disabled {
-                            this.mark(spot, cx);
-                        }
-                    }))
-                    .app_tooltip(btn.label.clone(), "")
-                    .child(
-                        svg()
-                            .path(btn.icon)
-                            .size(px(18. * scale))
-                            .text_color(colors.text.opacity(0.86)),
-                    )
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .when(!disabled, |el| {
-                        el.on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.activate(spot, window, cx);
-                        }))
-                    }),
-            );
-        }
-
-        let header = div()
-            .id("menu-icon-bar-header")
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(SPACE_3XL))
-            .pl(px(SPACE_LG * scale))
-            .pr(px(SPACE_SM))
-            .py(px(SPACE_SM))
-            .border_b_1()
-            .border_color(colors.border)
-            .child(
-                div()
-                    .text_size(px(FONT_SIZE_SM * scale))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(colors.text)
-                    .min_w_0()
-                    .truncate()
-                    .child(self.header_label.clone()),
-            )
-            .child(bar_buttons);
-
-        let mut body = div().flex().flex_col().p(px(SPACE_SM)).gap(px(2.));
-        for (ix, entry) in self.entries.iter().enumerate() {
-            match entry {
-                MenuEntry::Separator => {
-                    body = body.child(div().h(px(1.)).my(px(SPACE_SM)).bg(colors.border));
-                }
-                MenuEntry::Label(text) => {
-                    body = body.child(
-                        div()
-                            .px(px(SPACE_3XL))
-                            .py(px(SPACE_SM))
-                            .text_size(px(FONT_SIZE_XS * scale))
-                            .text_color(colors.muted)
-                            .child(text.clone()),
-                    );
-                }
-                MenuEntry::Item(item) => {
-                    let spot = BarSpot::Row(ix);
-                    let highlighted = self.highlighted == Some(spot);
-                    let disabled = item.disabled;
-                    let text_color = if item.danger && !disabled {
-                        colors.error
-                    } else {
-                        colors.text
-                    };
-                    let icon_color = menu_icon_color(dark, item.danger, disabled);
-                    let mut row = div()
-                        .id(("menu-panel-item", ix))
-                        .role(Role::MenuItem)
-                        .aria_label(item.label.clone())
-                        .when(highlighted && !disabled, |el| el.aria_active_descendant())
-                        .flex()
-                        .items_center()
-                        .gap(px(SPACE_3XL))
-                        .h(px((ROW_HEIGHT * scale).round()))
-                        .px(px(SPACE_3XL))
-                        .rounded(px(CONTROL_RADIUS - 1.))
-                        .text_size(px(FONT_SIZE_SM * scale))
-                        .text_color(text_color)
-                        .when(highlighted && !disabled, |el| el.bg(colors.raised.hover))
-                        .when(disabled, |el| {
-                            el.opacity(OPACITY_DISABLED)
-                                .a11y_synthetic_children(|t| t.parent_node().set_disabled())
-                        })
-                        .when(!disabled, |el| el.control_states(colors.raised, false))
-                        .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
-                            if *entered && !disabled {
-                                this.mark(spot, cx);
-                            }
-                        }))
-                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                        })
-                        .when(!disabled, |el| {
-                            el.on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.activate(spot, window, cx);
-                            }))
-                        });
-                    if let Some(icon) = item.icon {
-                        row = row.child(
-                            svg()
-                                .path(icon)
-                                .size(px(18. * scale))
-                                .flex_none()
-                                .text_color(icon_color),
-                        );
-                    }
-                    row = row
-                        .when_some(item.checked, |r, c| {
-                            r.role(Role::MenuItemCheckBox).aria_toggled(if c {
-                                accesskit::Toggled::True
-                            } else {
-                                accesskit::Toggled::False
-                            })
-                        })
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(item.label.clone()),
-                        )
-                        .when(item.checked == Some(true), |r| {
-                            r.child(
-                                svg()
-                                    .path("ph:check")
-                                    .size(px(ICON_SIZE * scale))
-                                    .flex_none()
-                                    .text_color(icon_color),
-                            )
-                        });
-                    body = body.child(row);
-                }
-                MenuEntry::IconBar { .. }
-                | MenuEntry::ScrollList { .. }
-                | MenuEntry::Submenu { .. }
-                | MenuEntry::LabelWithDot { .. }
-                | MenuEntry::ColorSwatches { .. }
-                | MenuEntry::BookmarkStyle { .. } => {}
-            }
-        }
-
-        div()
-            .id("menu-icon-bar-panel")
-            .role(Role::Menu)
-            .aria_label(self.label.clone())
-            .track_focus(&self.focus)
-            .occlude()
-            .flex()
-            .flex_col()
-            .w(px(self.min_width * scale))
-            .rounded(px(CONTROL_RADIUS + 2.))
-            .bg(colors.overlay)
-            .border_1()
-            .border_color(colors.border)
-            .shadow_md()
-            .on_mouse_down_out(move |_, window, cx| {
-                let _ = owner_dismiss.update(cx, |menu, cx| menu.close(window, cx));
-            })
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    "left" => {
-                        cx.stop_propagation();
-                        this.step(this.icons(), -1, cx);
-                    }
-                    "right" => {
-                        cx.stop_propagation();
-                        this.step(this.icons(), 1, cx);
-                    }
-                    "down" => {
-                        cx.stop_propagation();
-                        this.step(this.rows(), 1, cx);
-                    }
-                    "up" => {
-                        cx.stop_propagation();
-                        this.step(this.rows(), -1, cx);
-                    }
-                    "enter" | "space" => {
-                        cx.stop_propagation();
-                        if let Some(spot) =
-                            this.highlighted.or_else(|| this.rows().first().copied())
-                        {
-                            this.activate(spot, window, cx);
-                        }
-                    }
-                    "escape" => {
-                        cx.stop_propagation();
-                        let _ = this.owner.update(cx, |menu, cx| menu.close(window, cx));
-                    }
-                    _ => {}
-                }
-            }))
-            .child(header)
-            .child(body)
-    }
 }
 
 struct OpenSubmenu<T: 'static> {
@@ -2074,7 +1707,6 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         body = body.child(div().flex().flex_col().gap(px(1.)).children(rows));
                     }
                 }
-                MenuEntry::IconBar { .. } => {}
             }
         }
 
@@ -2331,13 +1963,9 @@ impl<T: Clone + 'static> Menu<T> {
     }
 
     pub fn search_focused(&self, window: &Window, cx: &App) -> bool {
-        matches!(
-            &self.open,
-            Some(Open {
-                content: OpenContent::Rich { panel, .. },
-                ..
-            }) if panel.read(cx).search_focused(window, cx)
-        )
+        self.open
+            .as_ref()
+            .is_some_and(|open| open.panel.read(cx).search_focused(window, cx))
     }
 
     /// Changes what an open menu with inline controls shows. The menu keeps its place, scroll
@@ -2347,19 +1975,15 @@ impl<T: Clone + 'static> Menu<T> {
         change: impl FnOnce(&mut Vec<MenuEntry<T>>),
         cx: &mut Context<Self>,
     ) {
-        let Some(Open {
-            content: OpenContent::Rich { panel, .. },
-            ..
-        }) = &self.open
-        else {
+        let Some(open) = &self.open else {
             return;
         };
-        panel.update(cx, |panel, cx| {
+        open.panel.update(cx, |panel, cx| {
             change(&mut panel.entries);
             cx.notify();
         });
         self.values.clear();
-        collect(&panel.read(cx).entries, &mut self.values);
+        collect(&open.panel.read(cx).entries, &mut self.values);
     }
 
     /// The values of the open menu's enabled rows, submenus included, in reading order.
@@ -2438,7 +2062,8 @@ impl<T: Clone + 'static> Menu<T> {
         window.focus(&search_focus, cx);
         self.open = Some(Open {
             _shown: Shown::menu(window, cx),
-            content: OpenContent::Rich { panel, focus },
+            panel,
+            focus,
             anchor,
             previous,
         });
@@ -2448,10 +2073,7 @@ impl<T: Clone + 'static> Menu<T> {
     #[cfg(test)]
     pub fn scroll_max_offset(&self, cx: &App) -> Option<Pixels> {
         let open = self.open.as_ref()?;
-        match &open.content {
-            OpenContent::Rich { panel, .. } => Some(panel.read(cx).scroll.max_offset().y),
-            _ => None,
-        }
+        Some(open.panel.read(cx).scroll.max_offset().y)
     }
 
     #[cfg(test)]
@@ -2459,14 +2081,9 @@ impl<T: Clone + 'static> Menu<T> {
         let Some(open) = self.open.as_ref() else {
             return Vec::new();
         };
-        match &open.content {
-            OpenContent::Rich { panel, .. } => {
-                let mut out = Vec::new();
-                collect(panel.read(cx).active_entries(), &mut out);
-                out
-            }
-            _ => self.values.clone(),
-        }
+        let mut out = Vec::new();
+        collect(open.panel.read(cx).active_entries(), &mut out);
+        out
     }
 
     #[cfg(test)]
@@ -2474,23 +2091,18 @@ impl<T: Clone + 'static> Menu<T> {
         let Some(open) = self.open.as_ref() else {
             return Vec::new();
         };
-        match &open.content {
-            OpenContent::Rich { panel, .. } => {
-                let mut labels = Vec::new();
-                for entry in panel.read(cx).active_entries() {
-                    match entry {
-                        MenuEntry::Item(item) => labels.push(item.label.to_string()),
-                        MenuEntry::ScrollList { items, .. } => {
-                            labels.extend(items.iter().map(|item| item.label.to_string()));
-                        }
-                        MenuEntry::Submenu { label, .. } => labels.push(format!("{label} >")),
-                        _ => {}
-                    }
+        let mut labels = Vec::new();
+        for entry in open.panel.read(cx).active_entries() {
+            match entry {
+                MenuEntry::Item(item) => labels.push(item.label.to_string()),
+                MenuEntry::ScrollList { items, .. } => {
+                    labels.extend(items.iter().map(|item| item.label.to_string()));
                 }
-                labels
+                MenuEntry::Submenu { label, .. } => labels.push(format!("{label} >")),
+                _ => {}
             }
-            _ => Vec::new(),
         }
+        labels
     }
 
     /// Open `entries` at `anchor`, at least `min_width` wide (a `ui::tokens`
@@ -2500,7 +2112,7 @@ impl<T: Clone + 'static> Menu<T> {
     pub(crate) fn open(
         &mut self,
         label: impl Into<SharedString>,
-        mut entries: Vec<MenuEntry<T>>,
+        entries: Vec<MenuEntry<T>>,
         anchor: MenuAnchor,
         layout: impl Into<MenuLayout>,
         window: &mut Window,
@@ -2515,44 +2127,14 @@ impl<T: Clone + 'static> Menu<T> {
         let this = cx.entity().downgrade();
         let label = label.into();
         let layout = layout.into();
-        if let Some(MenuEntry::IconBar { .. }) = entries.first() {
-            let MenuEntry::IconBar {
-                label: header_label,
-                buttons,
-            } = entries.remove(0)
-            else {
-                unreachable!();
-            };
-            let focus = cx.focus_handle();
-            focus.focus(window, cx);
-            let panel_focus = focus.clone();
-            let panel = cx.new(|_| IconBarPanel {
-                label,
-                header_label,
-                buttons,
-                entries,
-                min_width: layout.min_width().max(240.),
-                highlighted: None,
-                focus: panel_focus,
-                owner: this,
-            });
-            self.open = Some(Open {
-                _shown: Shown::menu(window, cx),
-                content: OpenContent::Panel { panel, focus },
-                anchor,
-                previous,
-            });
-            cx.notify();
-            return;
-        }
-
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let panel_focus = focus.clone();
         let panel = cx.new(|_| RichMenuPanel::new(label, entries, layout, panel_focus, this));
         self.open = Some(Open {
             _shown: Shown::menu(window, cx),
-            content: OpenContent::Rich { panel, focus },
+            panel,
+            focus,
             anchor,
             previous,
         });
@@ -2566,20 +2148,10 @@ impl<T: Clone + 'static> Menu<T> {
         let Some(open) = &self.open else {
             return;
         };
-        match &open.content {
-            OpenContent::Panel { panel, .. } => {
-                panel.update(cx, |panel, cx| {
-                    panel.highlighted = panel.rows().first().copied();
-                    cx.notify();
-                });
-            }
-            OpenContent::Rich { panel, .. } => {
-                panel.update(cx, |panel, cx| {
-                    panel.highlighted = panel.first_focus();
-                    cx.notify();
-                });
-            }
-        }
+        open.panel.update(cx, |panel, cx| {
+            panel.highlighted = panel.first_focus();
+            cx.notify();
+        });
     }
 
     /// Close the menu, as when what it acts on is gone. Focus returns where
@@ -2589,12 +2161,9 @@ impl<T: Clone + 'static> Menu<T> {
             return;
         };
         self.values.clear();
-        let was_focused = match &open.content {
-            OpenContent::Panel { focus, .. } => focus.contains_focused(window, cx),
-            // The search box and the submenus are inside the panel. Do not read
-            // the panel: a press beside it closes the menu from its own update.
-            OpenContent::Rich { focus, .. } => focus.contains_focused(window, cx),
-        };
+        // The search box and the submenus are inside the panel. Do not read
+        // the panel: a press beside it closes the menu from its own update.
+        let was_focused = open.focus.contains_focused(window, cx);
         if was_focused && let Some(previous) = &open.previous {
             window.focus(previous, cx);
         }
@@ -2612,13 +2181,6 @@ pub fn collect<T: Clone>(entries: &[MenuEntry<T>], values: &mut Vec<T>) {
                 for item in items {
                     if !item.disabled {
                         values.push(item.value.clone());
-                    }
-                }
-            }
-            MenuEntry::IconBar { buttons, .. } => {
-                for btn in buttons {
-                    if !btn.disabled {
-                        values.push(btn.value.clone());
                     }
                 }
             }
@@ -2688,8 +2250,7 @@ pub fn validate_section_icons<T>(entries: &[MenuEntry<T>]) -> Result<(), String>
             MenuEntry::Label(_)
             | MenuEntry::LabelWithDot { .. }
             | MenuEntry::ColorSwatches { .. }
-            | MenuEntry::BookmarkStyle { .. }
-            | MenuEntry::IconBar { .. } => {}
+            | MenuEntry::BookmarkStyle { .. } => {}
             MenuEntry::Item(item) => {
                 if item.icon.is_some() {
                     section_has_icon = true;
@@ -2769,10 +2330,7 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
         .map_or(1.0, |settings| settings.active.scale());
     let (position, corner) = open.anchor.placement(scale);
     let owner = menu.downgrade();
-    let (child, opening) = match &open.content {
-        OpenContent::Panel { panel, .. } => (div().child(panel.clone()), panel.entity_id()),
-        OpenContent::Rich { panel, .. } => (div().child(panel.clone()), panel.entity_id()),
-    };
+    let (child, opening) = (div().child(open.panel.clone()), open.panel.entity_id());
     // Tab leaves the menu: it closes, and the key moves on from where the focus was. A menu that walks
     // its own fields with Tab keeps the key.
     let child = child.on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -3329,23 +2887,30 @@ mod tests {
     }
 
     #[gpui::test]
-    fn icon_bar_icons_are_chosen_like_rows(cx: &mut TestAppContext) {
+    fn scroll_list_navigates_with_keyboard_and_exposes_item_descriptions(cx: &mut TestAppContext) {
         let (host, cx, seen) = setup(cx);
+        let tab_items: Vec<_> = (1..=8)
+            .map(|i| {
+                MenuItem::new(
+                    Box::leak(format!("tab-{i}").into_boxed_str()) as &'static str,
+                    format!("Document {i}"),
+                )
+                .icon("ph:file-text")
+            })
+            .collect();
         let entries = vec![
-            MenuEntry::IconBar {
-                label: "Split view".into(),
-                buttons: vec![
-                    MenuIconButton::new("left", "Split Left", "ph:arrow-left"),
-                    MenuIconButton::new("right", "Split Right", "ph:arrow-right"),
-                    MenuIconButton::new("up", "Split Up", "ph:arrow-up"),
-                    MenuIconButton::new("down", "Split Down", "ph:arrow-down"),
-                ],
-            },
-            MenuItem::new("another", "Another view of this PDF")
-                .icon("ph:copy")
+            MenuItem::new("side", "Side by side")
+                .icon("ph:square-split-horizontal")
                 .into(),
-            MenuItem::new("open", "Open File...")
-                .icon("ph:folder-open")
+            MenuEntry::Separator,
+            MenuEntry::ScrollList {
+                max_rows: 6,
+                items: tab_items,
+            },
+            MenuEntry::Separator,
+            MenuItem::new("close", "Close this side")
+                .description("Its tabs stay open")
+                .icon("ph:x")
                 .into(),
         ];
         cx.update(|window, cx| {
@@ -3361,26 +2926,28 @@ mod tests {
                 ));
                 menu.open("Split view", entries, anchor, 240., window, cx);
             });
+            window.draw(cx).clear(cx);
+            if let Some(tree) = window.debug_a11y_tree_json() {
+                assert!(
+                    tree.contains("Its tabs stay open"),
+                    "expected menu item description in a11y tree: {tree}"
+                );
+            }
         });
         cx.run_until_parked();
-        assert_eq!(
-            cx.read(|cx| host.read(cx).menu.read(cx).values().to_vec()),
-            vec!["left", "right", "up", "down", "another", "open"]
+        let scroll_bounds = cx
+            .debug_bounds("menu-scroll-list")
+            .expect("scroll list bounds");
+        assert!(
+            scroll_bounds.size.height <= px(ROW_HEIGHT * 6. + 2.),
+            "scroll list should cap height to 6 rows, got {:?}",
+            scroll_bounds.size.height
         );
+        assert_eq!(cx.read(|cx| host.read(cx).menu.read(cx).values().len()), 10);
 
-        // Left and right walk the icons, up and down the rows. Nothing is chosen
-        // on the way.
-        cx.simulate_accessibility_activation();
-        press(cx, "right right");
-        assert_eq!(spoken(cx).as_deref(), Some("Split Right"));
-        press(cx, "down down up");
-        assert_eq!(spoken(cx).as_deref(), Some("Another view of this PDF"));
-        assert!(seen.borrow().is_empty());
-        assert!(cx.read(|cx| host.read(cx).menu.read(cx).is_open()));
-
-        // Enter chooses the marked icon like a row: once, and the menu closes.
-        press(cx, "right right enter");
-        assert_eq!(*seen.borrow(), ["chosen right", "closed"]);
+        // Down twice lands on the first scroll-list item ("Document 1"); Enter chooses it once.
+        press(cx, "down down enter");
+        assert_eq!(*seen.borrow(), ["chosen tab-1", "closed"]);
         assert!(!cx.read(|cx| host.read(cx).menu.read(cx).is_open()));
         let focus = cx.read(|cx| host.read(cx).focus.clone());
         cx.update(|window, _| assert!(focus.is_focused(window)));
@@ -3501,29 +3068,6 @@ mod tests {
 
             cx.update(|window, cx| {
                 let menu = host.read(cx).menu.clone();
-                let mut entries = entries();
-                entries.insert(
-                    0,
-                    MenuEntry::IconBar {
-                        label: "Split view".into(),
-                        buttons: vec![MenuIconButton::new("left", "Split left", "ph:arrow-left")],
-                    },
-                );
-                let at = MenuAnchor::Below(Bounds::new(
-                    point(px(10.), px(10.)),
-                    gpui::size(px(30.), px(30.)),
-                ));
-                menu.update(cx, |menu, cx| {
-                    menu.open("Split view", entries, at, 240., window, cx)
-                });
-            });
-            cx.run_until_parked();
-            press(cx, keys);
-            assert_eq!(seen.take(), ["closed"], "an icon bar, {keys}");
-            assert!(cx.update(|window, _| focus.is_focused(window)));
-
-            cx.update(|window, cx| {
-                let menu = host.read(cx).menu.clone();
                 let search = MenuSearch {
                     placeholder: "Search tools".into(),
                     clear_label: "Clear".into(),
@@ -3540,89 +3084,6 @@ mod tests {
             assert_eq!(seen.take(), ["closed"], "a search menu, {keys}");
             assert!(cx.update(|window, _| focus.is_focused(window)));
         }
-    }
-
-    #[gpui::test]
-    fn icon_bar_panel_rows_expose_click_action_and_activate_once(cx: &mut TestAppContext) {
-        let (host, cx, seen) = setup(cx);
-        let entries = vec![
-            MenuEntry::IconBar {
-                label: "Split view".into(),
-                buttons: vec![
-                    MenuIconButton::new("dir-left", "Split left", "ph:arrow-left"),
-                    MenuIconButton::new("dir-right", "Split right", "ph:arrow-right"),
-                ],
-            },
-            MenuItem::new("another-view", "Another view of this PDF")
-                .icon("ph:copy-simple")
-                .into(),
-            MenuItem::new("open-file", "Open File...")
-                .icon("ph:folder-open")
-                .into(),
-            MenuItem::new("disabled-row", "Disabled Row")
-                .icon("ph:file-text")
-                .disabled(true)
-                .into(),
-        ];
-
-        cx.update(|window, cx| {
-            let menu = host.read(cx).menu.clone();
-            menu.update(cx, |menu, cx| {
-                menu.open(
-                    "Split view",
-                    entries,
-                    MenuAnchor::Point(point(px(20.), px(20.))),
-                    240.,
-                    window,
-                    cx,
-                );
-            });
-            window.draw(cx).clear(cx);
-            if let Some(tree) = window.debug_a11y_tree_json() {
-                let parsed: serde_json::Value = serde_json::from_str(&tree).unwrap();
-                fn find_by_name<'a>(
-                    node: &'a serde_json::Value,
-                    target: &str,
-                ) -> Option<&'a serde_json::Value> {
-                    if node.get("name").and_then(|v| v.as_str()) == Some(target) {
-                        return Some(node);
-                    }
-                    node.get("children")
-                        .and_then(|v| v.as_array())?
-                        .iter()
-                        .find_map(|child| find_by_name(child, target))
-                }
-                let another = find_by_name(&parsed, "Another view of this PDF")
-                    .expect("Another view of this PDF menu item in a11y tree");
-                let actions = another
-                    .get("actions")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>())
-                    .unwrap_or_default();
-                assert!(
-                    actions.iter().any(|a| a.eq_ignore_ascii_case("click")),
-                    "enabled IconBarPanel row must expose Click action to assistive tools, got {actions:?}"
-                );
-                let disabled = find_by_name(&parsed, "Disabled Row")
-                    .expect("Disabled Row menu item in a11y tree");
-                let disabled_actions = disabled
-                    .get("actions")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>())
-                    .unwrap_or_default();
-                assert!(
-                    !disabled_actions
-                        .iter()
-                        .any(|a| a.eq_ignore_ascii_case("click")),
-                    "disabled IconBarPanel row must not expose Click action, got {disabled_actions:?}"
-                );
-            }
-        });
-
-        // A real pointer click on an enabled row activates exactly once and closes the menu.
-        cx.simulate_click(point(px(100.), px(80.)), gpui::Modifiers::none());
-        cx.run_until_parked();
-        assert_eq!(seen.borrow().as_slice(), &["chosen another-view", "closed"]);
     }
 
     #[gpui::test]
@@ -4135,11 +3596,7 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let (panel, row, scrolled) = cx.update(|_, cx| {
                 let menu = host.read(cx).menu.read(cx);
-                let Some(OpenContent::Rich { panel: root, .. }) =
-                    menu.open.as_ref().map(|open| &open.content)
-                else {
-                    panic!("the menu is open");
-                };
+                let root = &menu.open.as_ref().expect("the menu is open").panel;
                 let sub = root.read(cx).submenu.as_ref().unwrap();
                 let scroll = &sub.panel.read(cx).scroll;
                 (
