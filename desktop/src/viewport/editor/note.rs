@@ -429,7 +429,13 @@ impl Viewer {
             .strings
             .text("annotations.emptyNote");
         let label = SharedString::from(format_note_tooltip_text(contents, empty_label));
-        ui::note_tooltip_overlay(label, marker_bounds, window.viewport_size().width, cx)
+        ui::note_tooltip_overlay(
+            "note-marker-tooltip",
+            label,
+            marker_bounds,
+            window.viewport_size().width,
+            cx,
+        )
     }
 
     pub(in crate::viewport) fn delete_open_note(
@@ -1496,7 +1502,7 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
             assert_eq!(
-                cx.read(|cx| view.read(cx).page_cursor_at(pin)),
+                cx.read(|cx| view.read(cx).page_cursor_at(pin, cx)),
                 CursorStyle::PointingHand,
                 "hand={hand} cursor over note marker must be PointingHand"
             );
@@ -1802,7 +1808,7 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
             assert_eq!(
-                cx.read(|cx| view.read(cx).page_cursor_at(pt)),
+                cx.read(|cx| view.read(cx).page_cursor_at(pt, cx)),
                 CursorStyle::OpenHand,
                 "Hand mode cursor over {name} must stay OpenHand"
             );

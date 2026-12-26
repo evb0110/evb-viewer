@@ -2772,7 +2772,8 @@ impl Viewer {
                 message,
             } if generation == found.generation => {
                 found.searching = false;
-                crate::app_log::error(&format!("search failed: {message}"));
+                // Parser diagnostics can echo the reader’s search expression.
+                crate::app_log::error(&format!("search failed: {}", message.code));
                 found.error = failure;
             }
             Event::Results {
@@ -3574,5 +3575,38 @@ fn engine_search_failure_has_localized_reopen_advice(cx: &mut gpui::TestAppConte
             viewer.found().unwrap().error.as_deref(),
             Some(strings.text("errors.search.reopen"))
         );
+    });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn failed_regex_search_exports_only_the_error_code(cx: &mut gpui::TestAppContext) {
+    crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+        let query = Query {
+            text: "(?x)SEARCH_PRIVATE_MARKER#end".into(),
+            whole_word: true,
+            use_regex: true,
+            match_case: true,
+        };
+        query.admissible().unwrap();
+        // A trailing extended-mode comment can swallow the engine's whole-word suffix.
+        let diagnostic = regex::Regex::new(&format!(r"\b({})\b", query.text)).unwrap_err();
+        assert!(diagnostic.to_string().contains("SEARCH_PRIVATE_MARKER"));
+        viewer.toggle_sidebar(window, cx);
+        viewer.run_search("", cx);
+        let found = viewer.found().unwrap();
+        let (document, generation) = (found.document, found.generation);
+        let exported = crate::app_log::capture_export(|| {
+            viewer.search_event(
+                document,
+                Event::Failed {
+                    generation,
+                    message: crate::engine::Error::new("invalid-request", diagnostic),
+                },
+                cx,
+            );
+        });
+        assert!(exported.contains("search failed: invalid-request"));
+        assert!(!exported.contains("SEARCH_PRIVATE_MARKER"));
     });
 }

@@ -223,7 +223,8 @@ impl Viewer {
                 }),
             });
         }
-        if self.editor.tool.is_none() && !self.editor.selected.is_empty() {
+        let tool = self.tool_in_hand(cx);
+        if tool.is_none() && !self.editor.selected.is_empty() {
             let doc = self.document.as_ref()?;
             let edits = doc.edits.as_ref()?;
             let entities: Vec<_> = self
@@ -329,7 +330,7 @@ impl Viewer {
         }
         let styles = &cx.global::<Settings>().active.annotation_styles;
         let with = |stepper, value, set: Setting| (stepper, Current::new(value), Some(set));
-        let (steppers, fill) = match self.editor.tool? {
+        let (steppers, fill) = match tool? {
             Tool::Draw => (
                 vec![
                     with(INK_WIDTH, styles.ink_thickness, |s, v| s.ink_thickness = v),
