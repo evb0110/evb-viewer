@@ -1408,7 +1408,8 @@ fn a_slow_start_shows_one_window_before_admitting_the_recovered_work(cx: &mut Te
 
     // The first start dies before the answer. The next takes the same work.
     for killed in [true, false] {
-        let mut app = cx.new_app();
+        // Each start needs its own clock. No task from a dead process can wake up.
+        let mut app = TestAppContext::single();
         let disk = Disk::open(&root, &mut app);
         let size = app.read(|cx| cx.global::<Session>().size);
         let (ready, check) = oneshot::channel::<()>();
