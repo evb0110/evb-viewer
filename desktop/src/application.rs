@@ -276,7 +276,6 @@ impl<G, T> Queue<G, T> {
 }
 
 struct Workspace {
-    admitted: VecDeque<String>,
     queue: Queue<Result<Grant, Error>, Result<Opened, Error>>,
     initial_frame: Option<oneshot::Sender<()>>,
     presenting: bool,
@@ -366,7 +365,6 @@ pub(crate) fn present_for_test(cx: &mut App) {
 #[cfg(test)]
 pub(crate) fn install_test_workspace(cx: &mut App) {
     cx.set_global(Workspace {
-        admitted: VecDeque::new(),
         // These tests inspect submitted paths. Occupy the probe slots so a
         // filesystem thread cannot wake GPUI's single-threaded test scheduler.
         queue: Queue {
@@ -1041,7 +1039,6 @@ pub fn run(
         };
         let wait = !diagnostic && !paths.is_empty() && paths.len() <= MAX_FILES;
         cx.set_global(Workspace {
-            admitted: VecDeque::new(),
             queue: Queue::default(),
             initial_frame: wait.then_some(ready),
             presenting: true,
