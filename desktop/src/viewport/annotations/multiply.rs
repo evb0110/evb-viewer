@@ -258,7 +258,7 @@ impl Viewer {
         let hold = self
             .page_turn_hold
             .as_ref()
-            .filter(|hold| held && !self.quiet.on && hold.frame.document_id == doc.id);
+            .filter(|hold| held && hold.frame.document_id == doc.id);
         if held && hold.is_none() {
             return Vec::new();
         }

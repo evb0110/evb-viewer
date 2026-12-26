@@ -1,13 +1,14 @@
-//! One calm picture while pages pass faster than they can be drawn: an unbroken
-//! paper strip in place of the page column, and one page number that stands still.
-use super::{Frame, SHARPEN_FADE, Viewer, stretched::StretchedPictures};
+//! Calm navigation while pages pass faster than they can be drawn: missing
+//! pages show neutral sheets page by page, complete sharp pages always paint,
+//! and one page-number overlay stands still independently.
+use super::{Frame, SHARPEN_FADE, Viewer};
 use crate::{
     shell::{settings::Settings, theme::Theme},
     ui::tokens,
 };
 use gpui::{
     AnyElement, App, Bounds, FontFeatures, IntoElement, ParentElement, Pixels, SharedString,
-    Styled, Window, div, px, rgb,
+    Styled, Window, div, px,
 };
 use std::{
     collections::VecDeque,
@@ -42,16 +43,14 @@ pub(super) struct Quiet {
     still_frames: usize,
     pub(super) fast: bool,
     pub(super) passing: bool,
-    /// The strip covers the pages, or fades in to do so.
+    /// Missing pages show bare sheets and the page-number overlay stays up.
     pub(super) on: bool,
-    /// Opacity of the strip. It runs both ways and evenly, as a curve would jump at its start.
+    /// Opacity of the page-number overlay. It runs both ways and evenly, as a curve would jump at its start.
     level: f32,
     stepped: Option<Instant>,
-    /// Left and right edge of the widest row since the strip came.
+    /// Left and right edge of the widest row since the overlay came.
     edges: Option<(Pixels, Pixels)>,
     number: Option<(Instant, SharedString)>,
-    /// What the last frame showed: the strip fades in over it. One entry.
-    pub(super) shown: StretchedPictures<Frame>,
 }
 
 /// What a frame paints of the state.
@@ -92,13 +91,7 @@ impl Quiet {
 
 impl Viewer {
     pub(super) fn clear_quiet(&mut self) {
-        self.quiet.shown.clear();
-        let shown = std::mem::take(&mut self.quiet.shown);
-        self.quiet = Quiet {
-            shown,
-            ..Quiet::default()
-        };
-        self.retire_stretched();
+        self.quiet = Quiet::default();
     }
 
     fn next_pages_ready(&self) -> bool {
@@ -109,24 +102,30 @@ impl Viewer {
         })
     }
 
-    /// Decides whether the strip covers the pages, and turns `frame` into what is seen of them.
-    pub(super) fn quieten(&mut self, frame: &mut Frame, now: Instant, cx: &App) {
+    /// Updates whether missing pages show neutral sheets and the page-number
+    /// overlay stays up. Complete sharp pages are always painted regardless.
+    pub(super) fn update_quiet(&mut self, waiting: bool, holding: bool, now: Instant) -> bool {
         let late = |at: Option<Instant>| at.is_none_or(|at| now.duration_since(at) >= LATE);
-        let settled = if frame.waiting {
+        let settled = if waiting {
             late(self.quiet.moved)
         } else {
-            // While the view runs out, the next page is there too, so that no empty
-            // sheet follows the text.
+            // While the view runs out, keep the overlay steady until the next
+            // pages are ready or motion settles.
             self.quiet.hurried >= self.quiet.moved
                 || self.quiet.moves.is_empty()
                 || self.next_pages_ready()
                 || late(self.quiet.hurried)
         };
         if self.quiet.fast {
-            self.quiet.on |= frame.waiting && self.page_turn_hold.is_none();
+            self.quiet.on |= waiting && !holding;
         } else if settled {
             self.quiet.on = false;
         }
+        self.quiet.on
+    }
+
+    /// Updates the independent page-number overlay without touching painted pages.
+    pub(super) fn quieten(&mut self, frame: &mut Frame, now: Instant, cx: &App) {
         // A slow frame lengthens a fade. It does not make it jump.
         let elapsed = (self.quiet.stepped.replace(now))
             .map_or(Duration::ZERO, |at| now.duration_since(at))
@@ -151,26 +150,6 @@ impl Viewer {
             self.quiet.edges = None;
             self.quiet.number = None;
         }
-        if self.quiet.on {
-            // The new pages are not seen, so nothing may come back to them.
-            self.last_complete_frame = None;
-            let area = frame.area.take();
-            *frame = Frame::default();
-            if self.quiet.level < 1.0
-                && let Some(shown) = self.quiet.shown.get_mut(0)
-            {
-                *frame = shown.place.sheets();
-                let images = shown.images.iter().cloned();
-                frame.images = images.map(|(at, image)| (at, image, None)).collect();
-            }
-            frame.area = area;
-            frame.held = true;
-        }
-        if !self.quiet.on || self.quiet.level >= 1.0 {
-            let images = frame.images.iter();
-            let images = images.map(|(at, image, _)| (*at, Arc::clone(image)));
-            self.quiet.shown.keep(0, frame.sheets(), images.collect());
-        }
         if let Some(edges) = self.quiet.edges {
             let total = self.pages().len();
             let due = |(at, _): &(Instant, _)| now.duration_since(*at) >= NUMBER_EVERY;
@@ -188,18 +167,6 @@ impl Viewer {
                 number,
                 widest: format!("{digits} / {total}").into(),
             });
-        }
-    }
-}
-
-impl Frame {
-    /// The page sheets of this frame, without their pictures.
-    fn sheets(&self) -> Self {
-        Self {
-            zoom: self.zoom,
-            pages: self.pages.clone(),
-            shell_labels: self.shell_labels.clone(),
-            ..Self::default()
         }
     }
 }
@@ -229,7 +196,6 @@ impl Strip {
                     .bottom_0()
                     .left(left - area.left())
                     .w(right - left)
-                    .bg(rgb(0xffffff))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -401,7 +367,11 @@ mod tests {
             viewer.prepare(area, 2., false, cx);
             let mut id = 1000;
             deliver_tiles(viewer, &mut id);
-            assert!(viewer.prepare(area, 2., false, cx).held);
+            let sharp_now = viewer.prepare(area, 2., false, cx);
+            assert!(
+                !sharp_now.held && !sharp_now.images.is_empty() && viewer.quiet.on,
+                "complete sharp scan paints at once while the overlay waits for near-ahead"
+            );
             // Answer only rows intersecting the next 1500 device pixels.
             let page = &viewer.place(viewer.geometry.as_ref().unwrap(), 2.)[0];
             let end = 3000 - page.origin.1;
@@ -417,7 +387,7 @@ mod tests {
                 id += 1;
             }
             let revealed = viewer.prepare(area, 2., false, cx);
-            assert!(!revealed.held && !revealed.images.is_empty());
+            assert!(!viewer.quiet.on && !revealed.held && !revealed.images.is_empty());
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -469,30 +439,26 @@ mod tests {
         let (dir, view, cx) = editable_tab("quiet-fling", cx);
         let mut generation = 1000;
         view.update(cx, |viewer, cx| book(viewer, 600, &mut generation, cx));
-        let mut before = tick(&view, 0.0, cx);
+        let _ = tick(&view, 0.0, cx);
         let (mut levels, mut numbers) = (Vec::new(), Vec::new());
         for (n, dy) in fling().into_iter().enumerate() {
             let frame = tick(&view, dy, cx);
             let level = frame.strip.as_ref().map_or(0.0, |strip| strip.opacity);
             view.update(cx, |viewer, _| {
                 if viewer.quiet.on {
-                    let centre = viewer.page_hitbox.as_ref().unwrap().bounds.center();
-                    let text = &viewer.document.as_ref().unwrap().text;
-                    assert!(text.pdf_point(centre).is_none());
-                    assert!(frame.held);
-                    if level < 1.0 {
-                        assert_eq!(frame.pages, before.pages, "what was shown stands still");
-                        assert!(Arc::ptr_eq(&frame.images[0].1, &before.images[0].1));
-                    } else {
-                        assert!(frame.pages.is_empty() && frame.images.is_empty());
-                        assert!(frame.shell_labels.is_empty());
+                    assert!(!frame.held);
+                    assert!(!frame.pages.is_empty());
+                    assert!(frame.shell_labels.is_empty());
+                    if frame.images.is_empty() {
+                        let centre = viewer.page_hitbox.as_ref().unwrap().bounds.center();
+                        let text = &viewer.document.as_ref().unwrap().text;
+                        assert!(text.pdf_point(centre).is_none());
                     }
                     let number = frame.strip.as_ref().unwrap().number.clone();
                     assert!(number.ends_with(" / 600"), "{number}");
                     numbers.push(number);
                 } else {
                     assert!(level == 0.0 || !frame.waiting && !frame.images.is_empty());
-                    before = frame;
                 }
                 // The engine draws every third view in time.
                 if n % 3 == 0 {
@@ -725,13 +691,6 @@ mod tests {
         }
         // The page cache may still keep it. Nothing else does.
         assert_eq!(dropped, usize::from(first.1.upgrade().is_none()));
-        view.update(cx, |viewer, _| {
-            let shown = viewer.quiet.shown.get_mut(0).unwrap();
-            assert!(!shown.images.is_empty());
-            assert!((shown.images.iter()).all(|(_, image)| Arc::strong_count(image) > 1));
-            viewer.clear_quiet();
-            assert!(viewer.quiet.shown.is_empty());
-        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -807,6 +766,409 @@ mod tests {
                 "quiet strip must exit once sharp engine pixels arrive"
             );
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Pre-renders exact sharp tiles for `pages` and returns to `return_page`
+    /// with a fresh wheel so a subsequent fast scroll crosses ready pages.
+    fn warm_pages(
+        view: &Entity<Viewer>,
+        pages: &[usize],
+        return_page: usize,
+        generation: &mut u64,
+        cx: &mut VisualTestContext,
+    ) {
+        for &page in pages {
+            view.update(cx, |viewer, cx| {
+                viewer.jump(page);
+                next(viewer, cx);
+                deliver_tiles(viewer, generation);
+            });
+            let frame = tick(view, 0.0, cx);
+            assert!(!frame.waiting && !frame.images.is_empty(), "page {page}");
+            let keys = frame.images.into_iter().filter_map(|(_, _, k)| k).collect();
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let _ = viewer.painted(keys, false, window, cx);
+                });
+            });
+        }
+        view.update(cx, |viewer, cx| {
+            viewer.jump(return_page);
+            viewer.clear_page_turn_hold();
+            viewer.wheel = Default::default();
+            viewer.clear_quiet();
+            next(viewer, cx);
+        });
+    }
+
+    #[gpui::test]
+    fn fast_scroll_over_ready_pages_paints_sharp_even_after_quiet_starts(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("quiet-ready-pages", cx);
+        let mut generation = 1000;
+        view.update(cx, |viewer, cx| {
+            book(viewer, 30, &mut generation, cx);
+        });
+        // Warm pages 8..=12 at 1.0x, leaving pages 2..=7 cold so fast scroll turns quiet on first.
+        warm_pages(&view, &[8, 9, 10, 11, 12], 1, &mut generation, cx);
+        // Trigger fast scroll over cold pages 2..=7 so quiet.on latches true.
+        for dy in [600.0, 1200.0, 1500.0, 1500.0] {
+            tick(&view, dy, cx);
+        }
+        assert!(
+            cx.read(|cx| view.read(cx).quiet.on),
+            "quiet overlay must be active after fast scroll over missing pages"
+        );
+        // Continue scrolling fast right across the pre-rendered sharp pages 8..=12.
+        let mut saw_ready_while_quiet = 0usize;
+        for _ in 0..8 {
+            let frame = tick(&view, 700.0, cx);
+            let (quiet_on, fast) = cx.read(|cx| {
+                let viewer = view.read(cx);
+                (viewer.quiet.on, viewer.quiet.fast)
+            });
+            assert!(fast, "still scrolling fast");
+            let painted_pages: Vec<u32> = frame
+                .images
+                .iter()
+                .filter_map(|(_, _, key)| key.as_ref().map(|k| k.page))
+                .collect();
+            if painted_pages.iter().any(|p| (8..=12).contains(p)) {
+                saw_ready_while_quiet += 1;
+                assert!(quiet_on, "overlay stays independent of ready pages");
+                assert!(!frame.held);
+                assert!(
+                    frame.images.iter().all(|(_, _, key)| key.is_some()),
+                    "every painted tile is an exact sharp key"
+                );
+            }
+        }
+        assert!(
+            saw_ready_while_quiet >= 2,
+            "must paint ready sharp pages while scrolling fast: {saw_ready_while_quiet}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn fast_scroll_over_missing_pages_shows_neutral_sheets_without_blur(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("quiet-missing-no-blur", cx);
+        let mut generation = 1000;
+        view.update(cx, |viewer, cx| {
+            book(viewer, 40, &mut generation, cx);
+            // Warm lower-resolution whole-page rasters on pages 8..=14 so they would
+            // produce blurred StandIns at 1.0x if quiet suppression did not hide them.
+            viewer.zoom = super::super::Zoom::Manual(0.4);
+        });
+        warm_pages(&view, &[8, 9, 10, 11, 12, 13, 14], 1, &mut generation, cx);
+        view.update(cx, |viewer, cx| {
+            viewer.zoom = super::super::Zoom::Manual(1.0);
+            viewer.jump(1);
+            next(viewer, cx);
+            deliver_tiles(viewer, &mut generation);
+            next(viewer, cx);
+            viewer.wheel = Default::default();
+            viewer.clear_quiet();
+        });
+        let mut saw_suppressed = 0usize;
+        for dy in [600.0, 1200.0, 1500.0, 1500.0, 1500.0, 1500.0] {
+            let frame = tick(&view, dy, cx);
+            let quiet_on = cx.read(|cx| view.read(cx).quiet.on);
+            if quiet_on {
+                saw_suppressed += 1;
+                assert!(
+                    !frame.pages.is_empty(),
+                    "neutral sheets still have page bounds"
+                );
+                assert!(
+                    frame.images.is_empty(),
+                    "missing pages must not show blurred stand-ins during fast scroll"
+                );
+                assert!(frame.shell_labels.is_empty());
+                assert!(frame.strip.is_some());
+                assert!(
+                    frame.missing > 0,
+                    "missing tile count stays real, not zeroed"
+                );
+                let centre =
+                    cx.read(|cx| view.read(cx).page_hitbox.as_ref().unwrap().bounds.center());
+                assert!(
+                    cx.read(|cx| view
+                        .read(cx)
+                        .document
+                        .as_ref()
+                        .unwrap()
+                        .text
+                        .pdf_point(centre))
+                        .is_none()
+                );
+            }
+        }
+        assert!(saw_suppressed >= 3, "{saw_suppressed}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn fast_scroll_over_mix_paints_ready_page_beside_missing_sheet_without_flicker(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("quiet-mix", cx);
+        let mut generation = 1000;
+        let short = PageBox {
+            view_box: [0.0, 0.0, 612.0, 400.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![short; 30];
+            doc.pages_generation += 1;
+            viewer.continuous = true;
+            viewer.scale_factor = 1.0;
+            viewer.zoom = super::super::Zoom::Manual(1.0);
+            next(viewer, cx);
+            deliver_tiles(viewer, &mut generation);
+            next(viewer, cx);
+        });
+        // Warm page 10 at exact 1.0x sharp in paged mode so adjacent short page 11 stays cold.
+        view.update(cx, |viewer, _| {
+            viewer.continuous = false;
+            viewer.zoom = super::super::Zoom::Manual(1.0);
+        });
+        warm_pages(&view, &[10], 1, &mut generation, cx);
+        // Give page 11 a blurred 0.4x base without calling painted/retire_other_scales
+        // so its lower-res stand-in is genuinely cached and must stay hidden as a sheet.
+        view.update(cx, |viewer, cx| {
+            viewer.zoom = super::super::Zoom::Manual(0.4);
+            viewer.jump(11);
+            next(viewer, cx);
+            deliver_tiles(viewer, &mut generation);
+            viewer.zoom = super::super::Zoom::Manual(1.0);
+            viewer.continuous = true;
+            viewer.clear_page_turn_hold();
+            viewer.wheel = Default::default();
+            viewer.clear_quiet();
+        });
+        // Compute scroll position where both page 10 (ready) and page 11 (missing) are visible.
+        let boundary_top = view.update(cx, |viewer, cx| {
+            viewer.jump(10);
+            next(viewer, cx);
+            viewer.scroll.top
+        });
+        view.update(cx, |viewer, cx| {
+            viewer.jump(1);
+            next(viewer, cx);
+            viewer.wheel = Default::default();
+            viewer.clear_quiet();
+        });
+        // Fling fast into the boundary of page 10 (ready) and page 11 (missing).
+        let target_step = (boundary_top - cx.read(|cx| view.read(cx).scroll.top)) as f32;
+        tick(&view, target_step * 0.4, cx);
+        tick(&view, target_step * 0.35, cx);
+        let mix = tick(&view, target_step * 0.25, cx);
+        assert!(cx.read(|cx| view.read(cx).quiet.on));
+        assert!(mix.pages.len() >= 2, "both ready and missing pages in view");
+        assert!(mix.strip.is_some(), "overlay stays up independently");
+        assert!(
+            mix.shell_labels.is_empty(),
+            "missing page uses neutral sheet"
+        );
+        assert!(!mix.images.is_empty(), "ready page 10 must paint sharp");
+        assert!(mix.missing > 0, "missing page 11 stays counted");
+        assert!(
+            mix.images
+                .iter()
+                .all(|(_, _, key)| key.as_ref().is_some_and(|k| k.page == 10)),
+            "only ready page 10 paints tiles; missing page 11 stays a neutral sheet"
+        );
+        // Paint the mix frame, nudge slightly while still fast: page 10 never flickers back to a sheet.
+        let keys = mix.images.into_iter().filter_map(|(_, _, k)| k).collect();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let _ = viewer.painted(keys, false, window, cx);
+            });
+        });
+        let after_nudge = tick(&view, 20.0, cx);
+        assert!(
+            after_nudge
+                .images
+                .iter()
+                .any(|(_, _, key)| key.as_ref().is_some_and(|k| k.page == 10)),
+            "ready page 10 must not flicker back to a neutral sheet"
+        );
+        assert!(
+            after_nudge
+                .images
+                .iter()
+                .all(|(_, _, key)| key.as_ref().is_some_and(|k| k.page == 10)),
+            "missing page 11 still paints no blurred stand-in"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn paged_mode_held_key_paints_ready_pages_and_never_blurs_missing_pages(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("quiet-paged-held-key", cx);
+        let mut generation = 1000;
+        let page_box = PageBox {
+            view_box: [0.0, 0.0, 300.0, 400.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page_box; 10];
+            doc.pages_generation += 1;
+            viewer.continuous = false;
+            viewer.view_mode = super::super::layout::ViewMode::Single;
+            viewer.zoom = super::super::Zoom::Manual(1.0);
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            viewer.ledger = crate::ledger::Pool::for_memory(Some(8 << 30)).join();
+            viewer.planned.clear();
+            viewer.ahead.clear();
+            next(viewer, cx);
+        });
+        // Warm pages 1, 3, and 5 sharp; give page 6 a blurred 0.4x stand-in; leave 2 and 4 cold.
+        warm_pages(&view, &[1, 3, 5], 1, &mut generation, cx);
+        view.update(cx, |viewer, cx| {
+            viewer.zoom = super::super::Zoom::Manual(0.4);
+            viewer.jump(6);
+            next(viewer, cx);
+            deliver_tiles(viewer, &mut generation);
+            viewer.zoom = super::super::Zoom::Manual(1.0);
+            viewer.jump(1);
+            viewer.clear_page_turn_hold();
+            viewer.wheel = Default::default();
+            viewer.clear_quiet();
+            next(viewer, cx);
+        });
+        let p1 = tick(&view, 0.0, cx);
+        assert!(!p1.waiting && !p1.images.is_empty());
+
+        // Hold PageDown: 1 -> 2 (missing: page_turn_hold keeps sharp page 1).
+        cx.executor().advance_clock(Duration::from_millis(50));
+        let p2 = view.update(cx, |viewer, cx| {
+            viewer.turn(true);
+            next(viewer, cx)
+        });
+        assert!(p2.held, "turn to missing page 2 keeps previous sharp frame");
+        assert!(p2.strip.is_none());
+
+        // Key repeats: 2 -> 3 (already sharp: immediately ends hold and paints page 3 sharp).
+        cx.executor().advance_clock(Duration::from_millis(50));
+        let p3 = view.update(cx, |viewer, cx| {
+            viewer.turn(true);
+            next(viewer, cx)
+        });
+        assert!(!p3.held && !p3.waiting && !p3.images.is_empty());
+        assert!(
+            p3.images
+                .iter()
+                .all(|(_, _, key)| key.as_ref().is_some_and(|k| k.page == 3)),
+            "ready page 3 paints sharp immediately during held key repeat"
+        );
+
+        // Key repeats: 3 -> 4 (missing), then hold limit (1s) expires -> clean shell, no blur.
+        cx.executor().advance_clock(Duration::from_millis(50));
+        let p4_held = view.update(cx, |viewer, cx| {
+            viewer.turn(true);
+            next(viewer, cx)
+        });
+        assert!(p4_held.held);
+        cx.executor().advance_clock(Duration::from_millis(1100));
+        cx.run_until_parked();
+        let p4_expired = tick(&view, 0.0, cx);
+        assert!(!p4_expired.held && p4_expired.images.is_empty());
+        assert!(!p4_expired.shell_labels.is_empty());
+
+        // Fast held-key repeats: 4 -> 5 (ready sharp) -> 6 (cold at 1.0x, has 0.4x base).
+        cx.executor().advance_clock(Duration::from_millis(20));
+        let p5 = view.update(cx, |viewer, cx| {
+            viewer.turn(true);
+            next(viewer, cx)
+        });
+        assert!(
+            !p5.held && !p5.waiting && !p5.images.is_empty(),
+            "p5 failed: page={} held={} waiting={} images={} missing={}",
+            cx.read(|cx| view.read(cx).page),
+            p5.held,
+            p5.waiting,
+            p5.images.len(),
+            p5.missing
+        );
+        assert!(
+            p5.images
+                .iter()
+                .all(|(_, _, key)| key.as_ref().is_some_and(|k| k.page == 5)),
+            "ready page 5 paints sharp on fast held-key repeat"
+        );
+        cx.executor().advance_clock(Duration::from_millis(20));
+        let p6 = view.update(cx, |viewer, cx| {
+            viewer.turn(true);
+            next(viewer, cx)
+        });
+        assert!(
+            p6.images.iter().all(|(_, _, key)| key.is_none()),
+            "missing page 6 must not show its blurred 0.4x stand-in during held key repeat"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn dark_theme_fast_scroll_paints_ready_pages_with_themed_overlay_and_per_page_sheets(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("quiet-dark-theme", cx);
+        let mut generation = 1000;
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>().active.dark = true;
+        });
+        view.update(cx, |viewer, cx| {
+            book(viewer, 30, &mut generation, cx);
+        });
+        warm_pages(&view, &[10, 11], 1, &mut generation, cx);
+        // Fling fast into missing pages first so quiet overlay activates, then draw in dark theme.
+        for dy in [600.0, 1200.0, 1500.0, 1500.0] {
+            tick(&view, dy, cx);
+        }
+        cx.update(|window, cx| {
+            view.update(cx, |_, cx| cx.notify());
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.read(|cx| view.read(cx).quiet.on));
+        let dark_theme = Theme::new(true);
+        assert_ne!(
+            dark_theme.overlay,
+            gpui::rgb(0xffffff).into(),
+            "dark theme overlay pill uses dark surface, not white"
+        );
+        // Continue fast scroll onto ready page 10 and draw full window in dark theme.
+        let mut saw_sharp_in_dark = false;
+        for _ in 0..8 {
+            let frame = tick(&view, 700.0, cx);
+            if frame
+                .images
+                .iter()
+                .any(|(_, _, key)| key.as_ref().is_some_and(|k| k.page == 10 || k.page == 11))
+            {
+                saw_sharp_in_dark = true;
+                assert!(frame.strip.is_some());
+                assert!(!frame.pages.is_empty());
+                cx.update(|window, cx| {
+                    view.update(cx, |_, cx| cx.notify());
+                    window.draw(cx).clear(cx);
+                });
+                break;
+            }
+        }
+        assert!(
+            saw_sharp_in_dark,
+            "ready sharp page must paint in dark theme"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

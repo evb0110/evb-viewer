@@ -655,7 +655,9 @@ struct Frame {
     waiting: bool,
     /// Tiles in sight without their sharp picture.
     missing: usize,
-    /// The strip over the page column while pages pass too fast to draw.
+    /// Missing pages whose picture was suppressed to a neutral sheet this frame.
+    suppressed_pages: Vec<usize>,
+    /// The floating page-number overlay while pages pass too fast to draw.
     strip: Option<quiet::Strip>,
 }
 
@@ -2377,7 +2379,6 @@ impl Viewer {
         let mut left = std::mem::take(&mut self.stretched.left);
         left.append(&mut self.rail.stretched.left);
         left.append(&mut self.scan.rail.stretched.left);
-        left.append(&mut self.quiet.shown.left);
         self.retire_unowned(left);
     }
 
@@ -2386,7 +2387,6 @@ impl Viewer {
         self.stretched.holds(image)
             || self.rail.stretched.holds(image)
             || self.scan.rail.stretched.holds(image)
-            || self.quiet.shown.holds(image)
     }
 
     fn end_page_turn_hold(&mut self) {
@@ -3402,7 +3402,7 @@ impl Viewer {
             self.plan(&placed, viewport, scale_factor, driven);
             self.send_requests(cx);
         }
-        let mut frame = self.frame(&placed, bounds, scale_factor);
+        let mut frame = self.frame(&placed, bounds, scale_factor, now);
         // A page still opening has one loading mark, and a fast one has none.
         if self.opening_indicator_shown(cx)
             || (matches!(self.status, Status::Presenting) && self.opening_active(cx))
@@ -3418,9 +3418,22 @@ impl Viewer {
             }
         }
         self.quieten(&mut frame, now, cx);
-        if quiet != self.quiet.on {
-            let seen = if quiet { places.as_slice() } else { &[] };
-            self.place_text(seen, bounds, read_notes);
+        if !holding || self.page_turn_hold.is_none() {
+            let all_suppressed = !places.is_empty() && frame.suppressed_pages.len() == places.len();
+            if all_suppressed {
+                if !quiet {
+                    self.place_text(&[], bounds, read_notes);
+                }
+            } else if !frame.suppressed_pages.is_empty() {
+                let visible: Vec<_> = places
+                    .iter()
+                    .copied()
+                    .filter(|place| !frame.suppressed_pages.contains(&place.number))
+                    .collect();
+                self.place_text(&visible, bounds, read_notes);
+            } else if quiet {
+                self.place_text(&places, bounds, read_notes);
+            }
         }
         if self.page_turn_hold.is_none()
             && let Some(shown) = &mut self.last_complete_frame
@@ -4426,7 +4439,13 @@ impl Viewer {
         self.dragging_pages() || self.quiet.fast
     }
 
-    fn frame(&mut self, placed: &[Placed], bounds: Bounds<Pixels>, scale_factor: f32) -> Frame {
+    fn frame(
+        &mut self,
+        placed: &[Placed],
+        bounds: Bounds<Pixels>,
+        scale_factor: f32,
+        now: Instant,
+    ) -> Frame {
         let sf = scale_factor;
         let to_logical = |x: f64, y: f64, w: f64, h: f64| {
             Bounds::new(
@@ -4487,6 +4506,22 @@ impl Viewer {
         }
         let mut all_complete = !page_plans.is_empty();
         let mut cannot_draw = false;
+        // D33 complete reveal: paint a visible page's sharp raster only as
+        // a complete set; otherwise keep its stretched/rotated stand-ins
+        // or paper shell.
+        enum Resolved {
+            Complete(Vec<(TileKey, Arc<RenderImage>)>),
+            StandIns(Vec<(TileKey, Arc<RenderImage>)>),
+            Shell,
+        }
+        struct ResolvedPage<'a> {
+            page: &'a Placed,
+            page_bounds: Bounds<Pixels>,
+            probe: TileKey,
+            damaged: bool,
+            resolved: Resolved,
+        }
+        let mut resolved_pages = Vec::with_capacity(page_plans.len());
         for (page, probe, page_keys) in page_plans {
             let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
             let page_bounds = to_logical(x, y, f64::from(page.raster.0), f64::from(page.raster.1));
@@ -4502,17 +4537,7 @@ impl Viewer {
                 frame.refused.push((probe.page, page_bounds));
                 continue;
             }
-            if document.tiles.damaged(&probe) || damaged_pictures.contains(&probe.page) {
-                frame.damaged.push((probe.page, page_bounds));
-            }
-            // D33 complete reveal: paint a visible page's sharp raster only as
-            // a complete set; otherwise keep its stretched/rotated stand-ins
-            // or paper shell.
-            enum Resolved {
-                Complete(Vec<(TileKey, Arc<RenderImage>)>),
-                StandIns(Vec<(TileKey, Arc<RenderImage>)>),
-                Shell,
-            }
+            let damaged = document.tiles.damaged(&probe) || damaged_pictures.contains(&probe.page);
             let already_sharp = document.tiles.has_painted_same_raster(&probe);
             let resolved = match document.tiles.reveal_page(&probe, &page_keys) {
                 PageReveal::Complete(sharp) => {
@@ -4548,15 +4573,42 @@ impl Viewer {
                     Resolved::Shell
                 }
             };
-            if let Resolved::Complete(images) | Resolved::StandIns(images) = &resolved
-                && images.iter().any(|(key, _)| key.revision == probe.revision)
-            {
-                document.page_settled(probe.page, generation);
-            }
+            resolved_pages.push(ResolvedPage {
+                page,
+                page_bounds,
+                probe,
+                damaged,
+                resolved,
+            });
+        }
+        let pressed = self
+            .page_turn_hold
+            .as_ref()
+            .is_some_and(|hold| hold.pressed);
+        let holding = self.page_turn_hold.is_some() && !cannot_draw && !(all_complete && !pressed);
+        let suppress_missing = self.update_quiet(frame.waiting, holding, now);
+        let Some(document) = self.document.as_mut() else {
+            return frame;
+        };
+        for ResolvedPage {
+            page,
+            page_bounds,
+            probe,
+            damaged,
+            resolved,
+        } in resolved_pages
+        {
+            let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
             let first_image = frame.images.len();
             let mut enlarged = false;
             match resolved {
                 Resolved::Complete(sharp) => {
+                    if damaged {
+                        frame.damaged.push((probe.page, page_bounds));
+                    }
+                    if sharp.iter().any(|(key, _)| key.revision == probe.revision) {
+                        document.page_settled(probe.page, generation);
+                    }
                     if let Some(stretched) = self.stretched.get_mut(page.page) {
                         stretched.sharp = true;
                     }
@@ -4568,6 +4620,19 @@ impl Viewer {
                     }
                 }
                 Resolved::StandIns(stand_ins) => {
+                    if suppress_missing {
+                        frame.suppressed_pages.push(page.page);
+                        continue;
+                    }
+                    if damaged {
+                        frame.damaged.push((probe.page, page_bounds));
+                    }
+                    if stand_ins
+                        .iter()
+                        .any(|(key, _)| key.revision == probe.revision)
+                    {
+                        document.page_settled(probe.page, generation);
+                    }
                     enlarged = stand_ins.iter().all(|(key, _)| key.scale != probe.scale);
                     for (key, image) in stand_ins {
                         let delta_rot = (360 + page.rotation - key.rotation) % 360;
@@ -4595,6 +4660,13 @@ impl Viewer {
                     }
                 }
                 Resolved::Shell => {
+                    if suppress_missing {
+                        frame.suppressed_pages.push(page.page);
+                        continue;
+                    }
+                    if damaged {
+                        frame.damaged.push((probe.page, page_bounds));
+                    }
                     let label: gpui::SharedString = document
                         .labels
                         .label(page.page)
@@ -4610,10 +4682,6 @@ impl Viewer {
                     .keep(page.page, page_bounds, images.collect());
             }
         }
-        let pressed = self
-            .page_turn_hold
-            .as_ref()
-            .is_some_and(|hold| hold.pressed);
         if all_complete && !pressed {
             self.last_complete_frame = (!frame.images.is_empty()).then(|| HeldFrame {
                 document_id: doc_id,
@@ -4646,6 +4714,7 @@ impl Viewer {
                 .map(|(b, img)| (*b, Arc::clone(img), None))
                 .collect();
             frame.shell_labels.clear();
+            frame.suppressed_pages.clear();
         } else {
             // What is on screen is not whole: nothing to come back to.
             self.last_complete_frame = None;
@@ -5553,7 +5622,7 @@ impl Render for Viewer {
                         #[cfg(test)]
                         entity.update(cx, |viewer, cx| {
                             viewer.painted_marks = match &viewer.page_turn_hold {
-                                Some(hold) if frame.held && !viewer.quiet.on => {
+                                Some(hold) if frame.held => {
                                     if viewer.has_active_search_marks(cx) {
                                         hold.marks.len()
                                     } else {
@@ -5574,11 +5643,10 @@ impl Render for Viewer {
                             let viewer = entity.read(cx);
                             if let Some(document) = &viewer.document {
                                 if frame.held {
-                                    if !viewer.quiet.on
-                                        && let Some(hold) = viewer
-                                            .page_turn_hold
-                                            .as_ref()
-                                            .filter(|hold| hold.frame.document_id == document.id)
+                                    if let Some(hold) = viewer
+                                        .page_turn_hold
+                                        .as_ref()
+                                        .filter(|hold| hold.frame.document_id == document.id)
                                     {
                                         let painted = viewer.paint_held_annotations(
                                             window,
@@ -7244,7 +7312,7 @@ mod tests {
 
             // Cold shell: page 7 has a faint page label so it is never mistaken
             // for a blank book page (D44).
-            let cold_frame = viewer.frame(&placed, bounds, 1.0);
+            let cold_frame = viewer.frame(&placed, bounds, 1.0, cx.background_executor().now());
             assert!(
                 cold_frame
                     .shell_labels
@@ -7278,7 +7346,7 @@ mod tests {
                 doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                 req_id += 1;
             }
-            let sharp_frame = viewer.frame(&placed, bounds, 1.0);
+            let sharp_frame = viewer.frame(&placed, bounds, 1.0, cx.background_executor().now());
             assert!(
                 sharp_frame
                     .shell_labels
