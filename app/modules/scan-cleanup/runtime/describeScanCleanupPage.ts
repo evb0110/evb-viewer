@@ -151,6 +151,24 @@ function isAutomaticSpread(facts: Partial<Pick<TScanCleanupPageFindingFacts, 'cl
     return scanCleanupFindingClassification(facts) === 'two-page-spread';
 }
 
+function isLayoutSizeCandidate(entry: IScanCleanupMatchedSizeReviewEntry) {
+    if (entry.axes === 'height') {
+        return false;
+    }
+    if (entry.role !== 'fitted-to-canvas') {
+        return true;
+    }
+    const severeEnough = entry.scalePercent === undefined || entry.scalePercent <= 75;
+    if (entry.axes === 'width') {
+        return severeEnough;
+    }
+    return severeEnough && entry.widthPoints >= entry.heightPoints * 0.9;
+}
+
+function formatScalePercent(scalePercent: number, locale: string) {
+    return new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(Math.min(99.9, Math.max(0.1, scalePercent)));
+}
+
 /**
  * The one test of whether a page needs review, and why. Detection's open
  * layout questions (an unsure verdict, a whole-sheet fallback, a sheet that
@@ -184,7 +202,11 @@ export function scanCleanupPageFindings(facts: TScanCleanupPageFindingFacts): TS
     if (layoutReason !== undefined) {
         findings.push(layoutReason);
     } else if (sizeReview !== undefined) {
-        findings.push(facts.override.layoutOverride === 'auto' && !isAutomaticSpread(facts) ? 'layout-size' : 'matched-size');
+        findings.push(
+            facts.override.layoutOverride === 'auto' && !isAutomaticSpread(facts) && isLayoutSizeCandidate(sizeReview)
+                ? 'layout-size'
+                : 'matched-size',
+        );
     }
     if (reasons.includes('sideways-text')) {
         findings.push('sideways-text');
@@ -253,8 +275,26 @@ const SIZE_SENTENCE_KEYS = {
     Record<IScanCleanupMatchedSizeReviewEntry['axes'], TTranslationKey>
 >;
 
+const FITTED_PERCENT_SENTENCE_KEYS = {
+    width: 'scanCleanup.pages.size.fittedWidthPercent',
+    height: 'scanCleanup.pages.size.fittedHeightPercent',
+    both: 'scanCleanup.pages.size.fittedBothPercent',
+} as const satisfies Record<IScanCleanupMatchedSizeReviewEntry['axes'], TTranslationKey>;
+
 /** Why the page matters to the matched page size, in one sentence. */
-export function scanCleanupPageSizeSentence(t: TTranslateFn, entry: Pick<IScanCleanupMatchedSizeReviewEntry, 'role' | 'axes'>) {
+export function scanCleanupPageSizeSentence(
+    t: TTranslateFn,
+    entry: Pick<IScanCleanupMatchedSizeReviewEntry, 'role' | 'axes'> & Partial<Pick<IScanCleanupMatchedSizeReviewEntry, 'scalePercent'>>,
+    locale = 'en',
+) {
+    if (
+        entry.role === 'fitted-to-canvas' &&
+        entry.scalePercent !== undefined &&
+        Number.isFinite(entry.scalePercent) &&
+        entry.scalePercent > 0
+    ) {
+        return t(FITTED_PERCENT_SENTENCE_KEYS[entry.axes], { percent: formatScalePercent(entry.scalePercent, locale) });
+    }
     return t(SIZE_SENTENCE_KEYS[entry.role][entry.axes]);
 }
 
@@ -296,6 +336,7 @@ export function scanCleanupPageAttentionHints(
     t: TTranslateFn,
     facts: Pick<IScanCleanupPageFacts, 'classification' | 'layoutConfidence' | 'override' | 'textAxis'> &
         Partial<Pick<IScanCleanupPageFacts, 'decisionBasis' | 'cohortConflict' | 'sizeReview'>>,
+    locale = 'en',
 ) {
     const sizeReview = facts.override.excluded ? undefined : facts.sizeReview;
     return scanCleanupPageFindings(facts).map((finding) => {
@@ -303,12 +344,12 @@ export function scanCleanupPageAttentionHints(
             return { finding, text: t('scanCleanup.pages.textAxisHint') };
         }
         if (finding === 'matched-size') {
-            return { finding, text: sizeReview === undefined ? '' : scanCleanupPageSizeSentence(t, sizeReview) };
+            return { finding, text: sizeReview === undefined ? '' : scanCleanupPageSizeSentence(t, sizeReview, locale) };
         }
         const lead = layoutFindingLead(t, finding, facts, sizeReview !== undefined);
         return {
             finding,
-            text: sizeReview === undefined ? lead : `${lead} ${scanCleanupPageSizeSentence(t, sizeReview)}`,
+            text: sizeReview === undefined ? lead : `${lead} ${scanCleanupPageSizeSentence(t, sizeReview, locale)}`,
         };
     });
 }
@@ -349,13 +390,36 @@ const SIZE_ROLE_RANK = {
 } as const satisfies Record<IScanCleanupMatchedSizeReviewEntry['role'], number>;
 
 /** The entry that says most about a page: what sets the size before what only exceeds or was fitted to it. */
-export function selectScanCleanupPrincipalSizeEntry<TEntry extends Pick<IScanCleanupMatchedSizeReviewEntry, 'role'>>(
-    entries: readonly TEntry[],
-): TEntry | undefined {
-    return entries.reduce<TEntry | undefined>(
-        (best, entry) => (best === undefined || SIZE_ROLE_RANK[entry.role] < SIZE_ROLE_RANK[best.role] ? entry : best),
-        undefined,
-    );
+export function selectScanCleanupPrincipalSizeEntry<
+    TEntry extends Pick<IScanCleanupMatchedSizeReviewEntry, 'role'> &
+        Partial<Pick<IScanCleanupMatchedSizeReviewEntry, 'widthPoints' | 'heightPoints'>>,
+>(entries: readonly TEntry[], target?: { readonly targetWidthPoints?: number; readonly targetHeightPoints?: number }): TEntry | undefined {
+    const severity = (entry: TEntry) => {
+        if (
+            target?.targetWidthPoints !== undefined &&
+            target.targetWidthPoints > 0 &&
+            target?.targetHeightPoints !== undefined &&
+            target.targetHeightPoints > 0 &&
+            entry.widthPoints !== undefined &&
+            entry.heightPoints !== undefined
+        ) {
+            return Math.max(entry.widthPoints / target.targetWidthPoints, entry.heightPoints / target.targetHeightPoints);
+        }
+        return (entry.widthPoints ?? 0) * (entry.heightPoints ?? 0);
+    };
+    return entries.reduce<TEntry | undefined>((best, entry) => {
+        if (best === undefined) {
+            return entry;
+        }
+        const rankDelta = SIZE_ROLE_RANK[entry.role] - SIZE_ROLE_RANK[best.role];
+        if (rankDelta < 0) {
+            return entry;
+        }
+        if (rankDelta > 0) {
+            return best;
+        }
+        return severity(entry) > severity(best) ? entry : best;
+    }, undefined);
 }
 
 /**
@@ -395,15 +459,29 @@ const JUMP_SENTENCE_KEYS = {
     Record<IScanCleanupMatchedSizeReviewEntry['role'], Record<IScanCleanupMatchedSizeReviewEntry['axes'], TTranslationKey>>
 >;
 
+const JUMP_FITTED_PERCENT_SENTENCE_KEYS = {
+    width: 'scanCleanup.preview.sizeReview.fittedWidthPercent',
+    height: 'scanCleanup.preview.sizeReview.fittedHeightPercent',
+    both: 'scanCleanup.preview.sizeReview.fittedBothPercent',
+} as const satisfies Record<IScanCleanupMatchedSizeReviewEntry['axes'], TTranslationKey>;
+
 /** The preview's one-line explanation of the matched size and its review action. */
-export function scanCleanupSizeReviewJumpText(t: TTranslateFn, jump: IScanCleanupSizeReviewJump) {
+export function scanCleanupSizeReviewJumpText(t: TTranslateFn, jump: IScanCleanupSizeReviewJump, locale = 'en') {
     const named = jump.count === 1 || (jump.uniqueDriver && jump.entry.role === 'sets-size');
     const role = jump.entry.role === 'oversized-peer' ? undefined : JUMP_SENTENCE_KEYS[jump.entry.role];
     const message = !named
         ? t('scanCleanup.preview.sizeReview.multiple', { count: jump.count })
-        : role === undefined
-          ? t('scanCleanup.preview.sizeReview.affects', { page: jump.page })
-          : t(role[jump.entry.axes], { page: jump.page });
+        : jump.entry.role === 'fitted-to-canvas' &&
+            jump.entry.scalePercent !== undefined &&
+            Number.isFinite(jump.entry.scalePercent) &&
+            jump.entry.scalePercent > 0
+          ? t(JUMP_FITTED_PERCENT_SENTENCE_KEYS[jump.entry.axes], {
+                page: jump.page,
+                percent: formatScalePercent(jump.entry.scalePercent, locale),
+            })
+          : role === undefined
+            ? t('scanCleanup.preview.sizeReview.affects', { page: jump.page })
+            : t(role[jump.entry.axes], { page: jump.page });
     return {
         message,
         action:

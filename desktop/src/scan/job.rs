@@ -108,6 +108,7 @@ pub struct MatchedSizeEntry {
     pub role: SizeReviewRole,
     pub width_points: f64,
     pub height_points: f64,
+    pub scale_percent: Option<f64>,
 }
 
 /// Document-level matched-size review reported by `scan-detect` (`IScanCleanupMatchedSizeReview`).
@@ -176,6 +177,10 @@ impl MatchedSizeReview {
                             role,
                             width_points: item["widthPoints"].as_f64().unwrap_or(0.0),
                             height_points: item["heightPoints"].as_f64().unwrap_or(0.0),
+                            scale_percent: item
+                                .get("scalePercent")
+                                .and_then(Value::as_f64)
+                                .filter(|v| v.is_finite() && *v > 0.0 && *v <= 100.0),
                         })
                     })
                     .collect::<Vec<_>>()

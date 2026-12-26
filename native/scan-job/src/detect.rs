@@ -202,32 +202,31 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
         )?;
     }
     file.flush()?;
-    // Calibration already visits the records twice. Tally each sheet once,
-    // then use the second pass to size and name cropped outputs.
+    // Tally the classified crops on the first calibration pass only.
     let mut collect_sizes = options.settings["matchPageSize"] == true;
     let mut canvas_acc = CanvasAccumulator::new(false);
     let summary = crate::anchors::calibrate(&options.settings, |visit| {
-        let review = !collect_sizes && canvas_acc.begin_review();
         for i in 0..count {
             let bytes = host
                 .scratch(&format!("record-{i}"))?
                 .ok_or("Missing record")?;
             let record: V = serde_json::from_slice(&bytes)?;
-            if collect_sizes || review {
+            if collect_sizes {
                 let page =
                     sheets[i as usize].page(i as usize, &options.settings, &record, false)?;
-                if collect_sizes {
-                    canvas_acc.add(&page, &record);
-                } else {
-                    canvas_acc.add_review(&page, &record);
-                }
+                canvas_acc.add(&page, &record, &options.settings);
             }
             visit(i + 1, &record, None)?;
         }
         collect_sizes = false;
         Ok(())
     })?;
-    let (_, matched_size_review) = canvas_acc.finish_with_review(true);
+    canvas_acc.begin_review();
+    let (_, matched_size_review) = canvas_acc.finish_with_review(
+        true,
+        options.settings["preserveOriginalQuality"] == true,
+        true,
+    );
     Ok(Report {
         page_count: count,
         placement_anchor_summary: Some(serde_json::to_value(&summary)?),

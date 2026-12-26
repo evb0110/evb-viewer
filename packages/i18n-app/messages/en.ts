@@ -1007,6 +1007,12 @@ export default {
                 fittedWidth: 'This page was scaled down to fit the matched width.',
                 fittedHeight: 'This page was scaled down to fit the matched height.',
                 fittedBoth: 'This page was scaled down to fit the matched page size.',
+                fittedWidthPercent:
+                    'This page was scaled to {percent}% to fit the matched width. Confirm the crop by hand to include it when choosing the page size.',
+                fittedHeightPercent:
+                    'This page was scaled to {percent}% to fit the matched height. Confirm the crop by hand to include it when choosing the page size.',
+                fittedBothPercent:
+                    'This page was scaled to {percent}% to fit the matched page size. Confirm the crop by hand to include it when choosing the page size.',
             },
             findingSummary: {
                 checkLayout: 'Check layout',
@@ -1154,6 +1160,9 @@ export default {
                 fittedWidth: 'Page {page} was scaled down to fit the matched width.',
                 fittedHeight: 'Page {page} was scaled down to fit the matched height.',
                 fittedBoth: 'Page {page} was scaled down to fit the matched page size.',
+                fittedWidthPercent: 'Page {page} was scaled to {percent}% to fit the matched width.',
+                fittedHeightPercent: 'Page {page} was scaled to {percent}% to fit the matched height.',
+                fittedBothPercent: 'Page {page} was scaled to {percent}% to fit the matched page size.',
                 affects: 'Page {page} affects the matched page size.',
                 multiple: plural({
                     one: '{count} page affects the matched page size.',

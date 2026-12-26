@@ -239,6 +239,12 @@ export default {
                 fittedWidth: 'Questa pagina è stata ridotta per rientrare nella larghezza comune.',
                 fittedHeight: 'Questa pagina è stata ridotta per rientrare nell’altezza comune.',
                 fittedBoth: 'Questa pagina è stata ridotta per rientrare nel formato di pagina comune.',
+                fittedWidthPercent:
+                    'Questa pagina è stata ridotta al {percent}% per rientrare nella larghezza comune. Conferma il ritaglio a mano per tenerne conto nella scelta del formato.',
+                fittedHeightPercent:
+                    "Questa pagina è stata ridotta al {percent}% per rientrare nell'altezza comune. Conferma il ritaglio a mano per tenerne conto nella scelta del formato.",
+                fittedBothPercent:
+                    'Questa pagina è stata ridotta al {percent}% per rientrare nel formato di pagina comune. Conferma il ritaglio a mano per tenerne conto nella scelta del formato.',
             },
             findingSummary: {
                 checkLayout: 'Controlla layout',
@@ -386,6 +392,9 @@ export default {
                 fittedWidth: 'La pagina {page} è stata ridotta per rientrare nella larghezza comune.',
                 fittedHeight: 'La pagina {page} è stata ridotta per rientrare nell’altezza comune.',
                 fittedBoth: 'La pagina {page} è stata ridotta per rientrare nel formato di pagina comune.',
+                fittedWidthPercent: 'La pagina {page} è stata ridotta al {percent}% per rientrare nella larghezza comune.',
+                fittedHeightPercent: "La pagina {page} è stata ridotta al {percent}% per rientrare nell'altezza comune.",
+                fittedBothPercent: 'La pagina {page} è stata ridotta al {percent}% per rientrare nel formato di pagina comune.',
                 affects: 'La pagina {page} influisce sul formato di pagina comune.',
                 multiple: plural({
                     one: '{count} pagina influisce sul formato di pagina comune.',

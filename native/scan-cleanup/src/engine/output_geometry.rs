@@ -26,6 +26,7 @@ pub(crate) enum CanvasWarning {
         inner_height: f64,
         document_canvas_width: Option<f64>,
         document_canvas_height: Option<f64>,
+        scale_percent_tenths: Option<i64>,
     },
     MatchedCanvasMarginsReduced,
     MatchedCanvasMarginsUnavailable,
@@ -871,6 +872,8 @@ pub(crate) struct CanvasPlacement {
     /// which happens when margins push content past the paper it was measured
     /// on. Nothing is clipped; the page is simply smaller than its neighbours.
     pub(crate) overflow: bool,
+    /// Uniform content fit scale applied when `overflow` is true (1.0 when unfitted).
+    pub(crate) overflow_fit: f64,
     /// What the paper this output was cut from is worth on the canvas. Above 1
     /// a smaller sheet is resampled up to the document's scale, which is the
     /// point of matching; below 1 the sheet is larger than the rectangle the
@@ -993,6 +996,27 @@ pub(crate) fn matched_output_paper_dimensions_for(
     let shares = if half == PageHalf::Full { 1.0 } else { 2.0 };
     (oriented_width as f64 / shares, oriented_height as f64)
 }
+/// Fit a detected upright crop on the same pixel grid as raster placement.
+pub fn cropped_fit(
+    canvas: DocumentCanvas,
+    options: &CleanupOptions,
+    width: f64,
+    height: f64,
+) -> f64 {
+    let dpi = options.placement_dpi();
+    let pixels = |points: f64| (points * dpi / 72.).round().max(1.) as usize;
+    canvas_fit_for(
+        pixels(width),
+        pixels(height),
+        width,
+        height,
+        true,
+        options,
+        &canvas.at_dpi(dpi),
+    )
+    .overflow_fit
+}
+
 pub(crate) fn canvas_fit_for(
     width: usize,
     height: usize,
@@ -1683,6 +1707,7 @@ pub(crate) fn plan_canvas_placement(
         margins_reduced,
         margins_unavailable,
         overflow,
+        overflow_fit: fit,
         ink_aligned: ink_anchor.is_some(),
         paper_scale,
         undersized_paper,
@@ -1713,6 +1738,8 @@ pub(crate) fn canvas_placement_warning_events(
             inner_height: inner_height as f64,
             document_canvas_width: Some(canvas.width_px as f64),
             document_canvas_height: Some(canvas.height_px as f64),
+            scale_percent_tenths: (placement.overflow_fit < 1.0)
+                .then(|| crate::engine::render::fitted_percent_tenths(placement.overflow_fit)),
         });
     }
     if placement.intrinsic_overflow_left > 0 || placement.intrinsic_overflow_right > 0 {
@@ -2517,7 +2544,7 @@ pub(crate) fn canvas_warning_to_protocol(
             inner_height,
             document_canvas_width,
             document_canvas_height,
-            ..
+            scale_percent_tenths,
         } => CleanupWarningEvent::MatchedCanvasContentFitted {
             unit: WarningExtentUnit::Px,
             content_width,
@@ -2526,6 +2553,7 @@ pub(crate) fn canvas_warning_to_protocol(
             inner_height,
             document_canvas_width,
             document_canvas_height,
+            scale_percent_tenths,
         },
         CanvasWarning::MatchedCanvasMarginsReduced => {
             CleanupWarningEvent::MatchedCanvasMarginsReduced

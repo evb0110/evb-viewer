@@ -2,19 +2,8 @@ import * as v from 'valibot';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { SCAN_CLEANUP_INPUT_MAX_ID_BYTES } from '@contracts/scan-cleanup/inputLimits';
 
-/**
- * At most this many outputs are named, those that set the size first;
- * `totalCount` still counts every source page they come from.
- */
-export const SCAN_CLEANUP_MATCHED_SIZE_REVIEW_MAX_ENTRIES = 64;
-
-/**
- * An output whose crop exceeds the matched-size reference by this factor on
- * an axis has a material effect on the matched page size.
- */
-export const SCAN_CLEANUP_MATCHED_SIZE_MATERIAL_RATIO = 1.2;
-
 const positivePoints = v.pipe(v.number(), v.finite(), v.minValue(Number.MIN_VALUE), v.maxValue(Number.MAX_SAFE_INTEGER));
+const scalePercent = v.pipe(v.number(), v.finite(), v.minValue(Number.MIN_VALUE), v.maxValue(100));
 const count = v.pipe(v.number(), v.finite(), v.integer(), v.minValue(0), v.maxValue(Number.MAX_SAFE_INTEGER));
 const boundedText = v.pipe(
     v.string(),
@@ -58,6 +47,7 @@ const SCAN_CLEANUP_MATCHED_SIZE_REVIEW_ENTRY_SCHEMA = v.strictObject({
     role: v.picklist(['sets-size', 'oversized-peer', 'fitted-to-canvas'] as const),
     widthPoints: positivePoints,
     heightPoints: positivePoints,
+    scalePercent: v.optional(scalePercent),
 });
 
 /**
@@ -85,7 +75,7 @@ export const SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA = v.pipe(
         referenceHeightPoints: v.optional(positivePoints),
         widthDriver: v.optional(SCAN_CLEANUP_MATCHED_SIZE_DRIVER_SCHEMA),
         heightDriver: v.optional(SCAN_CLEANUP_MATCHED_SIZE_DRIVER_SCHEMA),
-        entries: v.pipe(v.array(SCAN_CLEANUP_MATCHED_SIZE_REVIEW_ENTRY_SCHEMA), v.maxLength(SCAN_CLEANUP_MATCHED_SIZE_REVIEW_MAX_ENTRIES)),
+        entries: v.array(SCAN_CLEANUP_MATCHED_SIZE_REVIEW_ENTRY_SCHEMA),
         totalCount: count,
     }),
     v.check(

@@ -4645,6 +4645,7 @@ mod tests {
                                 axes: SizeReviewAxes::Both,
                                 width_points: 500.0,
                                 height_points: 750.0,
+                                scale_percent: None,
                             }],
                         },
                     );

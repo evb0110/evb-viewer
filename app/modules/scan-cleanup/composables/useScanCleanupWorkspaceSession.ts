@@ -273,6 +273,7 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
             entry.half,
             entry.role,
             entry.axes,
+            entry.scalePercent?.toFixed(1) ?? '',
             entry.widthPoints.toFixed(1),
             entry.heightPoints.toFixed(1),
             review.targetWidthPoints.toFixed(1),
@@ -311,7 +312,7 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
         }
         const principal = new Map<number, IScanCleanupMatchedSizeReviewEntry>();
         for (const [page, entries] of byPage) {
-            const entry = selectScanCleanupPrincipalSizeEntry(entries);
+            const entry = selectScanCleanupPrincipalSizeEntry(entries, review ?? undefined);
             if (entry !== undefined) {
                 principal.set(page, entry);
             }

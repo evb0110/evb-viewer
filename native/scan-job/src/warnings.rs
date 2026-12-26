@@ -2,11 +2,13 @@
 use crate::{Result, Summary};
 use evb_scan_cleanup::engine::render::{CleanupWarningEvent as Event, WarningExtentUnit};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+const SEVERE_SCALE_THRESHOLD_TENTHS: i64 = 750;
 
 #[derive(Default)]
 pub struct Warnings {
-    fitted: BTreeSet<usize>,
+    fitted: BTreeMap<usize, Option<i64>>,
     scaled: BTreeSet<usize>,
 }
 
@@ -18,20 +20,58 @@ impl Warnings {
         for event in leaf["warningEvents"].as_array().into_iter().flatten() {
             let warning: Event = serde_json::from_value(event.clone())?;
             let text = match warning {
-                Event::MatchedCanvasContentFitted { .. } if leaf["lossless"] != true => {
-                    self.fitted.insert(n);
+                Event::MatchedCanvasContentFitted {
+                    scale_percent_tenths,
+                    ..
+                } if leaf["lossless"] != true
+                    && scale_percent_tenths.is_none_or(|t| t >= SEVERE_SCALE_THRESHOLD_TENTHS) =>
+                {
+                    self.fitted
+                        .entry(n)
+                        .and_modify(|existing| {
+                            *existing = match (*existing, scale_percent_tenths) {
+                                (Some(a), Some(b)) => Some(a.min(b)),
+                                (Some(a), None) | (None, Some(a)) => Some(a),
+                                (None, None) => None,
+                            };
+                        })
+                        .or_insert(scale_percent_tenths);
                     continue;
                 }
                 Event::MatchedCanvasContentFitted {
-                    unit, content_width, content_height, inner_width, inner_height,
-                    document_canvas_width, document_canvas_height,
+                    unit,
+                    content_width,
+                    content_height,
+                    inner_width,
+                    inner_height,
+                    document_canvas_width,
+                    document_canvas_height,
+                    scale_percent_tenths,
                 } => {
                     let size = extent(&unit, content_width, content_height);
                     let inner = extent(&unit, inner_width, inner_height);
-                    let canvas = document_canvas_width.zip(document_canvas_height)
-                        .map(|(w, h)| format!("requested margin box on the {} document canvas", extent(&unit,w,h)))
+                    let canvas = document_canvas_width
+                        .zip(document_canvas_height)
+                        .map(|(w, h)| {
+                            format!(
+                                "requested margin box on the {} document canvas",
+                                extent(&unit, w, h)
+                            )
+                        })
                         .unwrap_or_else(|| "margin box".into());
-                    format!("Matched page size fitted this page to {size} inside the {inner} {canvas}, below the document's scale")
+                    match scale_percent_tenths {
+                        Some(tenths) if tenths < SEVERE_SCALE_THRESHOLD_TENTHS => format!(
+                            "Matched page size reduced this page to {:.1}% of the document's scale ({size} inside the {inner} {canvas}); check its layout or crop",
+                            tenths as f64 / 10.
+                        ),
+                        Some(tenths) => format!(
+                            "Matched page size fitted this page to {size} ({:.1}% of the document's scale) inside the {inner} {canvas}",
+                            tenths as f64 / 10.
+                        ),
+                        None => format!(
+                            "Matched page size fitted this page to {size} inside the {inner} {canvas}, below the document's scale"
+                        ),
+                    }
                 }
                 Event::MatchedCanvasMarginsReduced => {
                     "Matched page size reduced requested margins because they leave no drawable canvas".into()
@@ -107,11 +147,22 @@ impl Warnings {
         if count == 0 {
             return;
         }
-        let pages = describe(&self.fitted);
+        let fitted_pages: BTreeSet<usize> = self.fitted.keys().copied().collect();
+        let min_scale = self.fitted.values().flatten().copied().min();
+        let pages = describe(&fitted_pages);
         summary.warning_events.push(
-            json!({"event":{"code":"matched-canvas-content-fitted-pages","pages":self.fitted}}),
+            json!({"event":{"code":"matched-canvas-content-fitted-pages","pages":fitted_pages}}),
         );
-        summary.warnings.push(format!("Matched page size fitted {count} page(s) inside their requested margin boxes, below the document's scale: {pages}"));
+        let text = match min_scale {
+            Some(tenths) => format!(
+                "Matched page size fitted {count} page(s) inside their requested margin boxes, down to {:.1}% of the document's scale: {pages}",
+                tenths as f64 / 10.
+            ),
+            None => format!(
+                "Matched page size fitted {count} page(s) inside their requested margin boxes, below the document's scale: {pages}"
+            ),
+        };
+        summary.warnings.push(text);
     }
 }
 
@@ -150,5 +201,38 @@ fn typescript_warning_summaries() {
         warnings.finish(&mut summary);
         assert_eq!(json!(summary.warnings), cases[key]);
         assert_eq!(summary.warning_events.len(), summary.warnings.len());
+    }
+}
+
+#[test]
+fn severe_content_fit_emits_per_page_scale_warning_on_raster_and_lossless() {
+    for lossless in [false, true] {
+        let mut summary = Summary::default();
+        let mut warnings = Warnings::default();
+        let leaf = json!({
+            "half": "full",
+            "lossless": lossless,
+            "warningEvents": [{
+                "code": "matched-canvas-content-fitted",
+                "unit": if lossless { "pt" } else { "px" },
+                "contentWidth": 300.0,
+                "contentHeight": 200.0,
+                "innerWidth": 300.0,
+                "innerHeight": 400.0,
+                "documentCanvasWidth": 320.0,
+                "documentCanvasHeight": 420.0,
+                "scalePercentTenths": 500
+            }]
+        });
+        warnings.record(&mut summary, 12, &leaf).unwrap();
+        warnings.finish(&mut summary);
+        assert_eq!(summary.warnings.len(), 1);
+        assert!(
+            summary.warnings[0].contains("Page 12:")
+                && summary.warnings[0].contains("50.0%")
+                && summary.warnings[0].contains("layout or crop"),
+            "lossless={lossless}: {:?}",
+            summary.warnings
+        );
     }
 }

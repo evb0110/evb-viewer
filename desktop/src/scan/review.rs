@@ -1712,6 +1712,7 @@ mod tests {
                 role: SizeReviewRole::FittedToCanvas,
                 width_points: target + 20.0,
                 height_points: target,
+                scale_percent: None,
             }],
             ..Default::default()
         };
@@ -1801,6 +1802,7 @@ mod tests {
             role,
             width_points: w,
             height_points: h,
+            scale_percent: None,
         };
 
         let mut review = Review::default();
@@ -1814,7 +1816,10 @@ mod tests {
             target_height_points: Some(133.92),
             entries: vec![
                 make_entry(1, SizeReviewRole::SetsSize, 111.7506, 133.92),
-                make_entry(20, SizeReviewRole::FittedToCanvas, 224.0221, 94.08),
+                MatchedSizeEntry {
+                    scale_percent: Some(49.9),
+                    ..make_entry(20, SizeReviewRole::FittedToCanvas, 224.0221, 94.08)
+                },
             ],
             ..Default::default()
         };
@@ -1851,6 +1856,26 @@ mod tests {
             ),
             vec![1]
         );
+
+        // A different fit at unchanged dimensions must reopen the warning.
+        let mut changed = w1.review.clone().unwrap();
+        changed.entries[1].scale_percent = Some(49.901);
+        assert!(
+            SizeWarnings::build(
+                Some(&changed),
+                &review.options,
+                &review.acknowledged_size_keys
+            )
+            .entry_for(20)
+            .is_none()
+        );
+        changed.entries[1].scale_percent = Some(42.5);
+        let reopened = SizeWarnings::build(
+            Some(&changed),
+            &review.options,
+            &review.acknowledged_size_keys,
+        );
+        assert!(reopened.entry_for(20).is_some());
 
         // Exclude page 1: old detection review no longer matches signature (empty warnings).
         assert!(review.edit(|o| o.edit_page(1, |p| p.excluded = true)));

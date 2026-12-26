@@ -311,7 +311,7 @@ const emit = defineEmits<{
     'select-page': [page: number, intent: TScanCleanupSelectionIntent, orderedPages: TScanCleanupOrderedPages];
     'update:excluded': [pages: readonly number[], excluded: boolean];
 }>();
-const { t } = useTypedI18n();
+const { t, locale } = useTypedI18n();
 // The rows come from the source document, so its page count is the one every
 // row, its order and its override lookup are validated against; while a
 // restored tab reloads, `totalPages` can still describe another state.
@@ -596,7 +596,7 @@ function statusSummary(page: number, override: IScanCleanupPageOverride) {
 }
 
 function attentionText(page: number, override: IScanCleanupPageOverride) {
-    return scanCleanupPageAttentionHints(t, findingFacts(page, override))
+    return scanCleanupPageAttentionHints(t, findingFacts(page, override), locale.value)
         .map((hint) => hint.text)
         .join(' ');
 }

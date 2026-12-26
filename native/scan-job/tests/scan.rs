@@ -1349,8 +1349,8 @@ fn matched_page_size_is_independent_of_narrow_minority_crop_position(
     assert_eq!(rev_b["totalCount"], 129);
     let entries_a = rev_a["entries"].as_array().unwrap();
     let entries_b = rev_b["entries"].as_array().unwrap();
-    assert_eq!(entries_a.len(), 64);
-    assert_eq!(entries_b.len(), 64);
+    assert_eq!(entries_a.len(), 129);
+    assert_eq!(entries_b.len(), 129);
     for (i, (ea, eb)) in entries_a.iter().zip(entries_b.iter()).enumerate() {
         assert_eq!(ea["pageNumber"], 402 + i);
         assert_eq!(eb["pageNumber"], 401 + i);
@@ -1530,7 +1530,7 @@ fn b4_matched_size_review_emitted_for_detection_and_base_preview(
     let fitted_preview = convert(
         &host,
         &ConvertOptions {
-            settings: oversized_minority,
+            settings: oversized_minority.clone(),
             detection: Some(true),
             preview: Some(20),
             ..Default::default()
@@ -1543,6 +1543,46 @@ fn b4_matched_size_review_emitted_for_detection_and_base_preview(
     assert_eq!(fitted_entries[1]["pageNumber"], 20);
     assert_eq!(fitted_entries[1]["axes"], "width");
     assert_eq!(fitted_entries[1]["role"], "fitted-to-canvas");
+
+    // Compare against the preview raster and the image matrix written into
+    // the lossless PDF. The crop is 200 pt wide on a 260 pt source page.
+    let raster = &fitted_preview.preview.as_ref().unwrap()["outputs"][0]["metadata"];
+    let placed = raster["matchedCanvasContentWidthPx"].as_f64().unwrap();
+    let grid = raster["canvasWidthPx"].as_f64().unwrap();
+    let measured = placed / grid * 115. / 200. * 100.;
+    let displayed = fitted_entries[1]["scalePercent"].as_f64().unwrap();
+    assert!((displayed - measured).abs() < 100. / grid);
+
+    oversized_minority["preserveOriginalQuality"] = serde_json::json!(true);
+    let lossless = ConvertOptions {
+        settings: oversized_minority,
+        pages: Some(vec![20]),
+        detection: Some(true),
+        ..Default::default()
+    };
+    let preview = convert(
+        &host,
+        &ConvertOptions {
+            preview: Some(20),
+            ..lossless.clone()
+        },
+    )?;
+    let displayed = preview.matched_size_review.unwrap()["entries"][1]["scalePercent"]
+        .as_f64()
+        .unwrap();
+    convert(&host, &lossless)?;
+    let bytes = fs::read(dir.join("output"))?;
+    let mut pdf = evb_pdf_page_ops::ScanSource::open(&bytes)?;
+    let info: serde_json::Value = serde_json::from_slice(&pdf.inspect(1, 1)?)?;
+    let matrix = &info["pages"][0]["rasterUses"][0]["placement"];
+    let placed = matrix[0]
+        .as_f64()
+        .unwrap()
+        .hypot(matrix[1].as_f64().unwrap());
+    assert!(
+        (displayed - placed / 260. * 100.).abs() < 0.1,
+        "{displayed} vs {matrix}"
+    );
 
     fs::remove_dir_all(dir)?;
     Ok(())

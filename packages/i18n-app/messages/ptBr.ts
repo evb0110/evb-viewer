@@ -237,6 +237,12 @@ export default {
                 fittedWidth: 'Esta página foi reduzida para caber na largura comum.',
                 fittedHeight: 'Esta página foi reduzida para caber na altura comum.',
                 fittedBoth: 'Esta página foi reduzida para caber no tamanho de página comum.',
+                fittedWidthPercent:
+                    'Esta página foi reduzida para {percent}% para caber na largura comum. Confirme o recorte manualmente para incluí-lo na escolha do tamanho.',
+                fittedHeightPercent:
+                    'Esta página foi reduzida para {percent}% para caber na altura comum. Confirme o recorte manualmente para incluí-lo na escolha do tamanho.',
+                fittedBothPercent:
+                    'Esta página foi reduzida para {percent}% para caber no tamanho de página comum. Confirme o recorte manualmente para incluí-lo na escolha do tamanho.',
             },
             findingSummary: {
                 checkLayout: 'Conferir layout',
@@ -384,6 +390,9 @@ export default {
                 fittedWidth: 'A página {page} foi reduzida para caber na largura comum.',
                 fittedHeight: 'A página {page} foi reduzida para caber na altura comum.',
                 fittedBoth: 'A página {page} foi reduzida para caber no tamanho de página comum.',
+                fittedWidthPercent: 'A página {page} foi reduzida para {percent}% para caber na largura comum.',
+                fittedHeightPercent: 'A página {page} foi reduzida para {percent}% para caber na altura comum.',
+                fittedBothPercent: 'A página {page} foi reduzida para {percent}% para caber no tamanho de página comum.',
                 affects: 'A página {page} influencia o tamanho de página comum.',
                 multiple: plural({
                     one: '{count} página influencia o tamanho de página comum.',

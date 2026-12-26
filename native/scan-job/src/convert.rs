@@ -787,7 +787,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         {
             return Err(format!("Page {n} has incomplete source raster inventory").into());
         }
-        canvas_acc.add(&page, &record);
+        canvas_acc.add(&page, &record, &options.settings);
         if keep {
             records[index] = record;
             pages.push(page);
@@ -797,26 +797,17 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     let review_settled = review["layoutDetectionComplete"]
         .as_bool()
         .unwrap_or(options.detection == Some(true));
-    if canvas_acc.begin_review() {
-        let mut keep_idx = 0usize;
-        for n in 1..=count {
-            let index = n as usize - 1;
-            if keep_idx < pages.len() && pages[keep_idx].index == index {
-                canvas_acc.add_review(&pages[keep_idx], &records[index]);
-                keep_idx += 1;
-            } else {
-                let record = load_record(host, options, review, count, n)?;
-                let page = sheets[index].page(index, &options.settings, &record, false)?;
-                canvas_acc.add_review(&page, &record);
-            }
-        }
-    }
+    canvas_acc.begin_review();
     if let Some(scale) = canvas_acc.cropped_margin_scale() {
         for page in &mut pages {
             page.options.cropped_margin_scale = Some(scale);
         }
     }
-    let (mut canvas, matched_size_review) = canvas_acc.finish_with_review(review_settled);
+    let (mut canvas, preview_matched_size_review) = canvas_acc.finish_with_review(
+        review_settled,
+        options.settings["preserveOriginalQuality"] == true,
+        options.preview.is_some() && !is_detail_preview,
+    );
     if canvas.is_none() && detection_open {
         // Open detection has classified no sheet yet. Pages keep their own
         // size until one can say what the matched page size is.
@@ -824,11 +815,6 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
             page.options.match_page_size = false;
         }
     }
-    let preview_matched_size_review = if options.preview.is_some() && !is_detail_preview {
-        matched_size_review
-    } else {
-        None
-    };
     if options.preview.is_some() {
         let mut page = pages.remove(0);
         let s = &sheets[page.index];
