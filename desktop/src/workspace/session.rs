@@ -257,12 +257,12 @@ type RestartReady = Box<dyn FnOnce(bool, &mut App)>;
 pub(crate) const UPDATE_RESTART_REOPEN_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(10);
 
-/// Snapshot of every open document's edit state and every tab's note draft taken
+/// Snapshot of each document's edits and review drafts and each tab's note draft taken
 /// when update-restart starts waiting for a post-save reopen. Any difference when
 /// reopen finishes means new work appeared during the wait, so the app stays open.
 #[derive(Clone, Debug, PartialEq)]
 struct WorkSnapshot {
-    documents: BTreeMap<u64, (bool, u64, u64)>,
+    documents: BTreeMap<u64, (bool, u64, u64, Option<u64>)>,
     tabs: BTreeMap<String, Option<crate::pilot_edit::NoteDraft>>,
 }
 
@@ -272,7 +272,10 @@ impl WorkSnapshot {
         for doc in documents(cx) {
             let doc = doc.read(cx);
             let edit_gen = doc.edits.as_ref().map_or(0, PilotEdit::generation);
-            documents_map.insert(doc.key, (doc.dirty(), edit_gen, doc.generation));
+            documents_map.insert(
+                doc.key,
+                (doc.dirty(), edit_gen, doc.generation, doc.review.pending()),
+            );
         }
         let mut tabs = BTreeMap::new();
         for handle in workspaces(cx) {
@@ -1036,10 +1039,10 @@ pub(crate) fn save_log(cx: &mut App) {
                 else {
                     return Ok(None);
                 };
-                // The reader approved the file as it is now, not as the worker finds it.
+                let closed = std::time::SystemTime::now();
                 let (place, chosen) = (path.clone(), words.clone());
                 let file = files::run(place.clone(), cx.background_executor(), move || {
-                    LogFile::choose(path, records, &chosen)
+                    LogFile::choose_since(closed, path, records, &chosen)
                 })
                 .await?;
                 #[cfg(test)]
@@ -1374,22 +1377,13 @@ pub(crate) fn present_in(
 /// else a view opens it through its working copy.
 ///
 /// `grant` finds the open tab.
-pub fn open_prepared(path: PathBuf, grant: Option<Grant>, new_tab: bool, cx: &mut App) {
+pub fn open_prepared(path: PathBuf, grant: Option<&Grant>, new_tab: bool, cx: &mut App) {
     open_prepared_in(path, grant, new_tab, None, cx);
-}
-
-/// The grant `open_prepared` looks for an open tab with.
-pub(crate) async fn grant_of(path: &Path, cx: &mut AsyncApp) -> Option<Grant> {
-    let file = path.to_owned();
-    files::run(path.to_owned(), cx.background_executor(), move || {
-        Grant::acquire(file).ok()
-    })
-    .await
 }
 
 pub(crate) fn open_prepared_in(
     path: PathBuf,
-    grant: Option<Grant>,
+    grant: Option<&Grant>,
     new_tab: bool,
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
@@ -1401,7 +1395,7 @@ pub(crate) fn open_prepared_in(
         for handle in workspaces(cx) {
             let shown = handle
                 .update(cx, |workspace, window, cx| {
-                    workspace.reveal_prepared(&path, &grant, window, cx)
+                    workspace.reveal_prepared(&path, grant, window, cx)
                 })
                 .unwrap_or(false);
             if shown {
@@ -2423,11 +2417,7 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
     // Drafts that were not written may be missing only where the reader chose Don't Save.
     let settled = preserved.unwritten.iter().all(|document| {
         let document = document.read(cx);
-        document.edits.as_ref().is_some_and(|edits| {
-            restarting
-                .answers
-                .covers_document(document.key, edits.generation())
-        })
+        document.discard_confirmed(&restarting.answers)
     });
     if !settled {
         fail_restarting(restarting, cx);
@@ -2650,7 +2640,7 @@ fn claim_reading(
 /// front. Without a profile (diagnostic runs) only `initial` opens.
 pub async fn start(
     options: Options,
-    initial: Option<Result<Opened, Error>>,
+    initial: Option<Result<Opened, crate::application::Refused>>,
     cx: &mut AsyncApp,
 ) -> bool {
     let mut empty_start = options.file.is_none() && initial.is_none();
@@ -2758,6 +2748,11 @@ pub async fn start(
             .strings;
         Some(strings.count("errors.workspace.panicRecovery", tabs))
     });
+    let (initial, grant) = match initial {
+        Some(Err(refused)) => (Some(Err(refused.error)), refused.grant),
+        Some(Ok(opened)) => (Some(Ok(opened)), None),
+        None => (None, None),
+    };
     match initial {
         // M18: an image given at start opens as a new PDF of its pages.
         Some(Err(error)) if error.code == "image" && options.file.is_some() => {
@@ -2771,8 +2766,8 @@ pub async fn start(
                 && options.file.is_some() =>
         {
             let path = options.file.clone().unwrap_or_default();
-            let grant = grant_of(&path, cx).await;
-            cx.update(|cx| open_prepared(path, grant, false, cx));
+            // Nothing is awaited here: every other file waits for the start.
+            cx.update(|cx| open_prepared(path, grant.as_deref(), false, cx));
         }
         Some(Err(error)) if restored > 0 => {
             cx.update(|cx| {

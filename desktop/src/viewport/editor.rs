@@ -285,7 +285,6 @@ pub(super) struct Editor {
     pub(super) selected: Vec<String>,
     /// A pointer carrying the selected annotation.
     pub(super) carry: Option<super::annotations::Carry>,
-    pub(super) carry_scroll: Option<super::annotations::CarryScroll>,
     /// Stable's `PdfNoteTooltip` hover/focus state for sticky-note markers.
     pub(super) note_tooltip: note::NoteTooltip,
     #[cfg(test)]
@@ -345,7 +344,6 @@ impl Editor {
     pub(super) fn select(&mut self, id: Option<String>) {
         if id.is_none() {
             self.carry = None;
-            self.carry_scroll = None;
         }
         self.selected.clear();
         self.selected.extend(id);
@@ -731,15 +729,15 @@ impl Viewer {
     }
 
     pub(super) fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        self.step_history(redo, true, None, cx);
+        self.step_history(redo, false, None, cx);
     }
 
-    /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`. `shown`: the reader asked
-    /// for it here, so this view goes to what it changed.
+    /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`.
+    /// Only a reader step takes the view to what changed.
     pub(super) fn step_history(
         &mut self,
         redo: bool,
-        shown: bool,
+        by_agent: bool,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
@@ -766,7 +764,7 @@ impl Viewer {
                 self.drop_missing(&edits);
                 self.commit_edits(edits, cx);
                 self.stepped(redo, cx);
-                if shown {
+                if !by_agent {
                     self.tab.changed_places = Some((self.shown_generation(), places));
                     self.show_changed_places(cx);
                 }
@@ -777,13 +775,13 @@ impl Viewer {
                 self.ask_after_ocr(
                     AfterOcr::Step {
                         redo,
-                        shown,
+                        by_agent,
                         ticket,
                     },
                     cx,
                 );
             }
-            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, shown, stops, cx),
+            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, by_agent, stops, cx),
             Err(error) if picture_open && !note_open && error.code == "note" => {
                 self.editor.feedback_key("errors.annotation.finishPicture");
             }
@@ -798,14 +796,20 @@ impl Viewer {
         &mut self,
         ticket: StepTicket,
         redo: bool,
-        shown: bool,
+        by_agent: bool,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
         let Some(shared) = self.shared().cloned() else {
             return self.step_failed(&StepTicket::busy());
         };
-        let task = match shared.update(cx, |shared, cx| shared.run_step(ticket, cx)) {
+        let task = match shared.update(cx, |shared, cx| {
+            shared.run_step(
+                ticket,
+                by_agent.then(crate::pilot_edit::Commit::default),
+                cx,
+            )
+        }) {
             Ok(task) => task,
             Err(error) => return self.step_failed(&error),
         };
@@ -827,7 +831,7 @@ impl Viewer {
                     Ok(()) => {
                         let generation = shared.read(cx).generation;
                         if let Some(edits) = shared.read(cx).edits.clone() {
-                            if shown {
+                            if !by_agent {
                                 // This view reads the new bytes first.
                                 viewer.tab.changed_places =
                                     Some((generation, edits.stepped_places()));
@@ -938,7 +942,6 @@ impl Viewer {
         self.suppress_note_tooltip(&note_id, cx);
         self.hide_edited_label();
         self.editor.carry = None;
-        self.editor.carry_scroll = None;
         self.editor.feedback_key("");
         self.record(json!({"event":"note-edit","page":page}));
         cx.notify();
@@ -1226,7 +1229,6 @@ impl Viewer {
                 self.editor.select(None);
             }
             self.editor.carry = None;
-            self.editor.carry_scroll = None;
             if !draft.note.sticky_note()
                 && let Some(doc) = &mut self.document
             {
@@ -1392,7 +1394,7 @@ impl Viewer {
     ) {
         use super::controls::Saving;
         self.controls.closing = Some((scope, changes));
-        if matches!(saving, Saving::SaveAs | Saving::NewCopy) {
+        if matches!(saving, Saving::SaveAs | Saving::NewCopy(_)) {
             self.disarm_save_retry(cx);
         }
         self.after_note(window, cx, move |viewer, window, cx| {
@@ -1459,7 +1461,6 @@ impl Viewer {
                 self.editor.select(None);
             }
             self.editor.carry = None;
-            self.editor.carry_scroll = None;
             if !draft.note.sticky_note()
                 && let Some(doc) = &mut self.document
             {
@@ -1539,7 +1540,6 @@ impl Viewer {
             return;
         }
         self.editor.carry = None;
-        self.editor.carry_scroll = None;
         let Some((doc, edits)) = self
             .document
             .as_ref()
@@ -1912,8 +1912,14 @@ impl Viewer {
         self.editor.feedback_notice(notice, Some(detail), false);
     }
 
-    /// What this view's notice tells of, once more. A new name or folder is asked for again. Only a Save writes
-    /// the document's own file, and only while no view has saved, been refused or asked for a name since.
+    /// The document on view and the failed attempt that its notice tells of.
+    pub(super) fn told_failure(&self) -> (Option<u64>, Option<SaveFailure>) {
+        (self.document.as_ref().map(|doc| doc.id), self.editor.failed)
+    }
+
+    /// What this view's notice tells of, once more. A new name is asked for again. A folder too, but only while no
+    /// view has saved or been refused since. Only a Save writes the document's own file, and only while no view
+    /// has asked for a name since either.
     pub(super) fn save_again(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let target = self.document.as_ref().map(|doc| doc.id);
         let failed = self.editor.failed;
@@ -1933,12 +1939,17 @@ impl Viewer {
         self.dispatch(Action::Reader(command), origin, target, window, cx);
     }
 
-    /// The `Save a copy` of a notice. Like a Save As it ends the authority of earlier retries, takes an open note
-    /// along and asks what a Save As asks.
+    /// The `Save a copy` of a notice, in place of the attempt it tells of. Like a Save As it takes an open note
+    /// along and asks what a Save As asks, and its chooser ends the authority of earlier retries. When a view has
+    /// saved or been refused since, also while it waits for the note or an answer, it asks for no folder.
     pub(super) fn ask_new_copy(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        self.disarm_save_retry(cx);
+        let saving = super::controls::Saving::NewCopy(self.editor.failed);
+        if !saving.current(self, cx) {
+            self.editor.feedback_key("");
+            return cx.notify();
+        }
         self.keep_note_open_then(window, cx, |viewer, window, cx| {
-            viewer.save_guarded(super::controls::Saving::NewCopy, window, cx);
+            viewer.save_guarded(saving, window, cx);
         });
     }
 
@@ -2233,19 +2244,8 @@ impl Viewer {
         self.editor.busy = Some(BusyKind::Saving);
         self.editor.feedback_key("");
         self.sync_loading_delays(cx);
-        let chosen = match &intent {
-            FailedSave::SaveAs { path, fact } => Some((path.clone(), fact.clone())),
-            _ => None,
-        };
         // Never behind other work on a drive that does not answer: Save As to another one is the way out.
-        let work = files::run_apart(cx.background_executor(), move || {
-            let done = ticket.run();
-            // Whether another file took the chosen name since.
-            let is_changed = chosen.is_some_and(|(path, fact)| {
-                is_approved(&path, fact.as_deref()).is_ok_and(|same| !same)
-            });
-            (done, is_changed)
-        });
+        let work = files::run_apart(cx.background_executor(), move || ticket.run());
         let slow = shared.downgrade();
         cx.spawn(async move |_, cx| {
             cx.background_executor()
@@ -2256,16 +2256,18 @@ impl Viewer {
         })
         .detach();
         cx.spawn(async move |this, cx| {
-            let (done, is_changed) = work.await;
+            let done = work.await;
             // Settle once on the document. Only a live view of this document may
             // continue a request by asking the reader for another destination.
-            let (result, partial, later, own, attached, repick) =
+            let (result, partial, later, own, attached, repick, changed) =
                 shared.update(cx, |document, cx| {
                     let result = document.finish_save(done, cx);
                     let attached = this
                         .upgrade()
                         .filter(|view| view.read(cx).shared() == Some(&shared));
-                    let mut repick = None;
+                    let mut repick = false;
+                    // Asked only of a real conflict, once this Save is settled for everybody else.
+                    let mut changed = None;
                     if let Err(error) = &result {
                         if let Some(view) = &attached {
                             if let Some(failure) = &mut document.failed_save {
@@ -2276,18 +2278,18 @@ impl Viewer {
                                     .map(|doc| (view.entity_id(), doc.id));
                             }
                             if error.code == "conflict"
-                                && is_changed
-                                && let FailedSave::SaveAs { path, .. } = &intent
+                                && let FailedSave::SaveAs { path, fact } = &intent
                             {
-                                repick = Some(Some(path.clone()));
+                                changed = Some((path.clone(), fact.clone()));
                             } else if error.code == "save-as" && !save_as {
                                 document.failed_save = None;
-                                repick = Some(None);
+                                repick = true;
                             }
                         } else {
                             Self::detached_save_error(error, document, cx);
                         }
-                        if repick.is_none()
+                        if !repick
+                            && changed.is_none()
                             && let Some(receipt) = receipt.take()
                         {
                             receipt.finish(Err(error.to_string()));
@@ -2300,6 +2302,7 @@ impl Viewer {
                         document.destination(),
                         attached,
                         repick,
+                        changed,
                     )
                 });
             if result.is_ok()
@@ -2380,13 +2383,13 @@ impl Viewer {
                     }
                     Err(error) => {
                         let failed = shared.read(cx).failed_save;
-                        if let Some(changed) = repick {
-                            if changed.is_some() {
-                                viewer.show_save_failure(&error, failed, cx);
-                            }
-                            viewer.pick_save_as(changed, receipt.take(), cx);
+                        if repick {
+                            viewer.pick_save_as(None, receipt.take(), cx);
                         } else {
                             viewer.show_save_failure(&error, failed, cx);
+                        }
+                        if let Some((path, fact)) = changed {
+                            viewer.ask_name_if_taken(path, fact, error, receipt.take(), cx);
                         }
                     }
                 }
@@ -2396,6 +2399,57 @@ impl Viewer {
         .detach();
         cx.notify();
     }
+}
+
+impl Viewer {
+    /// After a Save As that met a conflict: when another file took the name since the reader chose it, asks for the
+    /// name again, unless the reader has gone on meanwhile. The refusal stays on view either way.
+    fn ask_name_if_taken(
+        &mut self,
+        path: std::path::PathBuf,
+        fact: Option<String>,
+        error: Error,
+        receipt: Option<SaveReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(shared) = self.shared().cloned() else {
+            return;
+        };
+        let told = self.told_failure();
+        let asked = path.clone();
+        let work = files::run_apart(cx.background_executor(), move || {
+            is_name_taken_since(asked, fact)
+        });
+        cx.spawn(async move |this, cx| {
+            let is_taken = work.await;
+            let mut receipt = receipt;
+            let _ = this.update(cx, |viewer, cx| {
+                let is_last = viewer.shared() == Some(&shared)
+                    && viewer.told_failure() == told
+                    && shared.read(cx).failed_save == told.1;
+                if is_taken && is_last && !viewer.editor.busy() {
+                    viewer.pick_save_as(Some(path), receipt.take(), cx);
+                }
+            });
+            if let Some(receipt) = receipt {
+                receipt.finish(Err(error.to_string()));
+            }
+        })
+        .detach();
+    }
+}
+
+/// Whether another file took the name since the reader chose it. `false` where the drive does not tell in time:
+/// the conflict stays and offers Save As.
+fn is_name_taken_since(path: std::path::PathBuf, fact: Option<String>) -> bool {
+    use crate::store::reach;
+    #[cfg(test)]
+    crate::store::drill::point("save-as-compared").unwrap();
+    let asked = path.clone();
+    let is_taken = reach::within(&asked, reach::BRIEF, move || {
+        is_approved(&path, fact.as_deref()).is_ok_and(|same| !same)
+    });
+    is_taken.unwrap_or(false)
 }
 
 fn classify_save_as_choice_error(path: &std::path::Path, error: std::io::Error) -> Error {

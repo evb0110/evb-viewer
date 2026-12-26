@@ -516,14 +516,6 @@ mod tests {
         assert_eq!(base.system, Duration::from_millis(4_500));
     }
 
-    /// A step that runs `busy` and succeeds.
-    fn busy(busy: Duration) -> Step {
-        Step::new("busy", move || {
-            thread::sleep(busy);
-            Ok(())
-        })
-    }
-
     struct Run {
         coordinator: Coordinator,
         exits: mpsc::Receiver<(Exit, Instant)>,
@@ -535,20 +527,12 @@ mod tests {
         preservation: impl Fn(Context) -> Vec<Step> + Send + Sync + 'static,
         cleanup: impl Fn(Context) -> Vec<Step> + Send + Sync + 'static,
     ) -> Run {
-        run_with(SCALED, preservation, cleanup)
-    }
-
-    fn run_with(
-        clocks: Clocks,
-        preservation: impl Fn(Context) -> Vec<Step> + Send + Sync + 'static,
-        cleanup: impl Fn(Context) -> Vec<Step> + Send + Sync + 'static,
-    ) -> Run {
         let (sender, exits) = mpsc::channel();
         let sender = Mutex::new(sender);
         let log = Arc::new(Mutex::new(Vec::new()));
         let lines = log.clone();
         let coordinator = Coordinator::new(
-            clocks,
+            SCALED,
             Phases {
                 preservation: Box::new(preservation),
                 cleanup: Box::new(cleanup),
@@ -566,7 +550,86 @@ mod tests {
         }
     }
 
+    struct Gate {
+        steps: mpsc::Receiver<mpsc::Sender<()>>,
+        trace: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl Gate {
+        fn phase(
+            labels: &'static [&'static str],
+        ) -> (impl Fn(Context) -> Vec<Step> + Send + Sync + 'static, Self) {
+            let timeout = Duration::from_secs(10);
+            let (entered, steps) = mpsc::channel();
+            let trace = Arc::new(Mutex::new(Vec::new()));
+            let recorded = trace.clone();
+            let phase = move |_: Context| {
+                labels
+                    .iter()
+                    .map(|&label| {
+                        let (entered, recorded) = (entered.clone(), recorded.clone());
+                        let mut step = Step::new(label, move || {
+                            recorded.lock().unwrap().push(label);
+                            let (release, resume) = mpsc::channel();
+                            if entered.send(release).is_ok() {
+                                let _ = resume.recv_timeout(timeout);
+                            }
+                            Ok(())
+                        });
+                        step.timeout = Some(timeout);
+                        step
+                    })
+                    .collect()
+            };
+            (phase, Self { steps, trace })
+        }
+
+        fn next(&self) -> mpsc::Sender<()> {
+            self.steps
+                .recv_timeout(Duration::from_secs(10))
+                .expect("preservation step")
+        }
+
+        fn trace(&self) -> Vec<&'static str> {
+            self.trace.lock().unwrap().clone()
+        }
+    }
+
     impl Run {
+        fn freeze_clock(&self) {
+            self.coordinator.inner.lock().clock_override = Some(self.started);
+        }
+
+        fn advance_to(&self, at: Instant) {
+            let mut state = self.coordinator.inner.lock();
+            assert!(!state.exited);
+            state.clock_override = Some(at);
+            self.coordinator.inner.wake.notify_all();
+        }
+
+        fn fire_clock_during_preservation(
+            &self,
+            gated: Gate,
+            clock: Clock,
+            after: Duration,
+            first: mpsc::Sender<()>,
+        ) -> Exit {
+            let deadline = self.started + after;
+            assert_eq!(
+                self.coordinator.inner.lock().deadlines[slot(clock)],
+                Some(deadline)
+            );
+            self.advance_to(self.started + after / 2);
+            first.send(()).unwrap();
+            let stalled = gated.next();
+            self.advance_to(deadline);
+            let (exit, _) = self.exit();
+            assert_eq!(gated.trace(), ["p0", "p1"]);
+            drop(gated);
+            let _ = stalled.send(());
+            exit
+        }
+
         fn exit(&self) -> (Exit, Duration) {
             let (exit, at) = self
                 .exits
@@ -580,16 +643,30 @@ mod tests {
 
     #[test]
     fn graceful_preservation_has_no_global_cutoff() {
-        // Five steps of 70 ms: preservation takes longer than the 230 ms
-        // graceful clock, which is armed only once it settles.
-        let run = run(
-            |_| (0..5).map(|_| busy(Duration::from_millis(70))).collect(),
-            |_| vec![busy(Duration::from_millis(10))],
-        );
+        // Five preservation steps advance past the 230 ms graceful clock; that
+        // clock is armed only once all preservation steps settle.
+        let (preservation, gated) = Gate::phase(&["p0", "p1", "p2", "p3", "p4"]);
+        let cleanup_trace = gated.trace.clone();
+        let run = run(preservation, move |_| {
+            let cleanup_trace = cleanup_trace.clone();
+            vec![Step::new("cleanup", move || {
+                cleanup_trace.lock().unwrap().push("cleanup");
+                Ok(())
+            })]
+        });
+        run.freeze_clock();
         run.coordinator.request_quit(Reason::Graceful, None, None);
-        let (exit, elapsed) = run.exit();
-        assert_eq!(exit, Exit::Finished { code: 0 });
-        assert!(elapsed >= Duration::from_millis(350), "{elapsed:?}");
+        for step_index in 1..=5 {
+            let release = gated.next();
+            assert_eq!(
+                run.coordinator.inner.lock().deadlines[slot(Clock::Graceful)],
+                None
+            );
+            run.advance_to(run.started + Duration::from_millis(70 * step_index));
+            release.send(()).unwrap();
+        }
+        assert_eq!(run.exit().0, Exit::Finished { code: 0 });
+        assert_eq!(gated.trace(), ["p0", "p1", "p2", "p3", "p4", "cleanup"]);
     }
 
     #[test]
@@ -640,24 +717,18 @@ mod tests {
 
     #[test]
     fn the_fatal_clock_bounds_a_stalled_preservation() {
-        // Twenty steps that each hang for their 80 ms bound: 1.6 s.
-        let run = run(
-            |_| (0..20).map(|_| busy(Duration::from_secs(5))).collect(),
-            |_| Vec::new(),
-        );
+        let (preservation, gated) = Gate::phase(&["p0", "p1", "p2"]);
+        let run = run(preservation, |_| Vec::new());
+        run.freeze_clock();
         run.coordinator.request_fatal(7);
-        let (exit, elapsed) = run.exit();
+        let first = gated.next();
+        let exit = run.fire_clock_during_preservation(gated, Clock::Fatal, SCALED.fatal(), first);
         assert_eq!(
             exit,
             Exit::Forced {
                 clock: Clock::Fatal,
                 code: 7
             }
-        );
-        assert!(elapsed >= SCALED.fatal(), "{elapsed:?}");
-        assert!(
-            elapsed < SCALED.fatal() + Duration::from_millis(400),
-            "{elapsed:?}"
         );
         assert!(
             run.log
@@ -679,7 +750,7 @@ mod tests {
                         preserve_recovery_state: true
                     }
                 );
-                vec![busy(Duration::from_millis(5))]
+                vec![Step::new("preserve", || Ok(()))]
             },
             |_| Vec::new(),
         );
@@ -691,27 +762,23 @@ mod tests {
     fn the_system_clock_fires_and_drops_the_relaunch() {
         let relaunched = Arc::new(Mutex::new(false));
         let flag = relaunched.clone();
-        let run = run(
-            |_| (0..3).map(|_| busy(Duration::from_secs(5))).collect(),
-            |_| Vec::new(),
-        );
+        let (preservation, gated) = Gate::phase(&["p0", "p1", "p2"]);
+        let run = run(preservation, |_| Vec::new());
+        run.freeze_clock();
         run.coordinator.request_quit(
             Reason::RecoveryRelaunch,
             Some(Box::new(move || *flag.lock().unwrap() = true)),
             None,
         );
+        let first = gated.next();
         run.coordinator.request_system_shutdown();
-        let (exit, elapsed) = run.exit();
+        let exit = run.fire_clock_during_preservation(gated, Clock::System, SCALED.system, first);
         assert_eq!(
             exit,
             Exit::Forced {
                 clock: Clock::System,
                 code: 0
             }
-        );
-        assert!(
-            elapsed >= SCALED.system && elapsed < Duration::from_millis(240),
-            "{elapsed:?}"
         );
         assert!(!*relaunched.lock().unwrap());
     }
@@ -754,27 +821,22 @@ mod tests {
         let flag = installed.clone();
         let seen = Arc::new(Mutex::new(None));
         let context_seen = seen.clone();
-        // This checks what a settled system shutdown preserves and skips,
-        // so its clock is long enough for a slow runner to settle first.
-        let clocks = Clocks {
-            system: Duration::from_secs(5),
-            ..SCALED
-        };
-        let run = run_with(
-            clocks,
-            |_| vec![busy(Duration::from_millis(20))],
-            move |context| {
-                *context_seen.lock().unwrap() = Some(context);
-                Vec::new()
-            },
-        );
+        let (preservation, gated) = Gate::phase(&["p0"]);
+        let run = run(preservation, move |context| {
+            *context_seen.lock().unwrap() = Some(context);
+            Vec::new()
+        });
+        run.freeze_clock();
         run.coordinator.request_quit(
             Reason::Graceful,
             Some(Box::new(move || *flag.lock().unwrap() = true)),
             None,
         );
+        let step = gated.next();
         run.coordinator.request_system_shutdown();
+        step.send(()).unwrap();
         assert_eq!(run.exit().0, Exit::Finished { code: 0 });
+        assert_eq!(gated.trace(), ["p0"]);
         assert!(!*installed.lock().unwrap());
         assert_eq!(
             *seen.lock().unwrap(),
@@ -836,25 +898,27 @@ mod tests {
     fn a_repeated_system_shutdown_preserves_once_and_exits_once() {
         let preserved = Arc::new(Mutex::new(0));
         let count = preserved.clone();
-        let run = run_with(
-            Clocks {
-                system: Duration::from_secs(5),
-                ..SCALED
-            },
-            move |_| {
+        let (preservation, gated) = Gate::phase(&["p0"]);
+        let run = run(
+            move |context| {
                 *count.lock().unwrap() += 1;
-                vec![busy(Duration::from_millis(30))]
+                preservation(context)
             },
             |_| Vec::new(),
         );
-        for _ in 0..3 {
+        run.freeze_clock();
+        run.coordinator.request_system_shutdown();
+        let step = gated.next();
+        for _ in 0..2 {
             run.coordinator.request_system_shutdown();
         }
+        step.send(()).unwrap();
         assert_eq!(run.exit().0, Exit::Finished { code: 0 });
         run.coordinator.request_system_shutdown();
         run.coordinator.request_quit(Reason::Graceful, None, None);
         assert!(run.exits.recv_timeout(Duration::from_millis(200)).is_err());
         assert_eq!(*preserved.lock().unwrap(), 1);
+        assert_eq!(gated.trace(), ["p0"]);
     }
 
     /// The last window can close after the system asked to end: that quit
@@ -865,24 +929,22 @@ mod tests {
         let flag = relaunched.clone();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let contexts = seen.clone();
-        let run = run_with(
-            Clocks {
-                system: Duration::from_secs(5),
-                ..SCALED
-            },
-            |_| vec![busy(Duration::from_millis(30))],
-            move |context| {
-                contexts.lock().unwrap().push(context);
-                Vec::new()
-            },
-        );
+        let (preservation, gated) = Gate::phase(&["p0"]);
+        let run = run(preservation, move |context| {
+            contexts.lock().unwrap().push(context);
+            Vec::new()
+        });
+        run.freeze_clock();
         run.coordinator.request_system_shutdown();
+        let step = gated.next();
         run.coordinator.request_quit(
             Reason::RecoveryRelaunch,
             Some(Box::new(move || *flag.lock().unwrap() = true)),
             None,
         );
+        step.send(()).unwrap();
         assert_eq!(run.exit().0, Exit::Finished { code: 0 });
+        assert_eq!(gated.trace(), ["p0"]);
         assert!(!*relaunched.lock().unwrap());
         assert_eq!(
             *seen.lock().unwrap(),
@@ -906,7 +968,7 @@ mod tests {
                     Step::new("workspace", || {
                         Err(StepError::Failed("a draft was not written".into()))
                     }),
-                    busy(Duration::from_millis(5)),
+                    Step::new("after", || Ok(())),
                 ]
             },
             move |context| {

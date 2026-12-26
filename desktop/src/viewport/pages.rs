@@ -6,10 +6,11 @@ use super::{
     agent::PageReceipt,
     controls::{AfterOcr, Choice},
 };
+use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
     history::pages::PageMap,
-    jobs::Stop,
+    jobs::{Stop, files},
     layout::{self, PageBox},
     output::pdf_copy::Written,
     pilot_edit::{
@@ -31,7 +32,7 @@ use gpui::{
     prelude::*, px, size, svg,
 };
 use serde_json::json;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, sync::Arc, time::SystemTime};
 
 /// The page list's selection: one-based pages, the page a Shift range starts from and the page at its
 /// moving end. Its one writer
@@ -349,11 +350,13 @@ impl Viewer {
         let started = match &op {
             PageOp::Insert { sources, .. } => {
                 let files = sources.len();
-                self.start_insert(&shared, op, files, pages, generation, cx)
+                self.start_insert(&shared, (op, files), pages, generation, agent.is_some(), cx)
                     .map(|(task, stop)| (task, Some(stop)))
             }
             _ => shared
-                .update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx))
+                .update(cx, |shared, cx| {
+                    shared.run_pages(op, pages, generation, agent.is_some(), cx)
+                })
                 .map(|task| (task, None)),
         };
         let (task, inserting) = match started {
@@ -369,14 +372,12 @@ impl Viewer {
             None => "pageOps.operationInProgress",
         });
         cx.notify();
-        let document = shared.clone();
         cx.spawn(async move |this, cx| {
             let result = task.await;
             // The document took it or not, whatever became of this view.
             if let Some(receipt) = agent
                 && let Ok(Paged::Done { change, .. }) = &result
             {
-                document.update(cx, |document, cx| document.changed_by_agent(generation, cx));
                 receipt.committed(*change);
             }
             let _ = this.update(cx, |viewer, cx| {
@@ -429,10 +430,10 @@ impl Viewer {
     fn start_insert(
         &mut self,
         shared: &gpui::Entity<crate::workspace::document::SharedDocument>,
-        op: PageOp,
-        files: usize,
+        (op, files): (PageOp, usize),
         pages: Arc<[PageBox]>,
         generation: u64,
+        by_agent: bool,
         cx: &mut Context<Self>,
     ) -> Result<(gpui::Task<Result<Paged, Error>>, Stop), Error> {
         let stop = Stop::default();
@@ -444,7 +445,7 @@ impl Viewer {
             }
         };
         let task = shared.update(cx, |shared, cx| {
-            shared.run_pages_cancellable(op, pages, generation, stop.clone(), told, cx)
+            shared.run_pages_cancellable(op, pages, generation, by_agent, (stop.clone(), told), cx)
         })?;
         self.inserting = Some(Inserting {
             stop: stop.clone(),
@@ -777,7 +778,7 @@ impl Viewer {
             .text_color(theme.muted)
             .bg(theme.canvas)
             .when(enabled, |el| {
-                el.keyboard_control(theme).hover(|s| s.bg(theme.hover))
+                el.keyboard_control(theme).control_states(theme.bar, false)
             })
             .when(!enabled, |el| {
                 el.opacity(0.45)
@@ -848,7 +849,9 @@ impl Viewer {
             "after": after,
             "whiteboard": true,
         }));
-        let started = shared.update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx));
+        let started = shared.update(cx, |shared, cx| {
+            shared.run_pages(op, pages, generation, false, cx)
+        });
         let task = match started {
             Ok(task) => task,
             Err(error) => {
@@ -963,25 +966,34 @@ impl Viewer {
         let destination = cx.prompt_for_new_path(&directory, Some(&name));
         self.controls.set_picker(true);
         let id = self.document.as_ref().map(|doc| doc.id);
+        let strings = cx.global::<Settings>().active.strings.clone();
         cx.spawn(async move |this, cx| {
             let choice = destination.await;
+            let closed = SystemTime::now();
+            let (choice, source) = match choice {
+                Ok(Ok(Some(path))) => {
+                    // The drive can take its time to tell what is there.
+                    let chosen = files::run(path.clone(), cx.background_executor(), move || {
+                        (source.choose_copy(closed, path, &strings), source)
+                    });
+                    let (copy, source) = chosen.await;
+                    (Ok(Some(copy)), source)
+                }
+                Ok(Ok(None)) => (Ok(None), source),
+                _ => (Err(()), source),
+            };
             let _ = this.update(cx, |viewer, cx| {
-                // The reader approved the file as it is now, not as the worker finds it.
-                let strings = &cx.global::<Settings>().active.strings;
-                let choice = choice.map(|choice| {
-                    choice.map(|path| path.map(|path| source.choose_copy(path, strings)))
-                });
                 viewer.controls.set_picker(false);
                 if viewer.document.as_ref().map(|doc| doc.id) != id {
                     return;
                 }
                 let copy = match choice {
-                    Ok(Ok(Some(copy))) => copy,
-                    Ok(Ok(None)) => {
+                    Ok(Some(copy)) => copy,
+                    Ok(None) => {
                         viewer.record(json!({"event": "extract-cancelled"}));
                         return;
                     }
-                    _ => {
+                    Err(()) => {
                         viewer.page_op_failed("extract", &Error::new("dialog", ""), cx);
                         return;
                     }
@@ -1179,7 +1191,11 @@ mod tests {
             cx.global_mut::<crate::workspace::session::Session>().store = Some(store);
             let source = viewer.output_source(cx).expect("a source");
             let copy = source
-                .choose_copy(dir.join("pages.pdf"), &Default::default())
+                .choose_copy(
+                    std::time::SystemTime::now(),
+                    dir.join("pages.pdf"),
+                    &Default::default(),
+                )
                 .unwrap();
             let shared = viewer.shared().unwrap().clone();
             shared.update(cx, |shared, cx| {

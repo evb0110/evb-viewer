@@ -344,7 +344,7 @@ fn undo_returns_to_the_destination_and_redo_to_the_edit() {
     let second = append(&mut doc, EDIT_B);
     doc.retain(&[1, first.id]).unwrap();
     assert_eq!(
-        doc.restore(Some(second.id), first.id, DraftsAfter::Clear)
+        doc.restore(Some(second.id), first.id, DraftsAfter::Clear, None)
             .unwrap(),
         RestoreResult::Committed(Some(first.clone()))
     );
@@ -361,7 +361,8 @@ fn undo_returns_to_the_destination_and_redo_to_the_edit() {
         })
         .expect("revision 1 has a file of its own");
     assert_eq!(
-        doc.restore(Some(first.id), 1, DraftsAfter::Clear).unwrap(),
+        doc.restore(Some(first.id), 1, DraftsAfter::Clear, None)
+            .unwrap(),
         RestoreResult::Committed(Some(original))
     );
     assert_eq!(current_bytes(&doc), ORIGINAL);
@@ -2505,7 +2506,8 @@ fn the_store_refuses_a_live_profile() {
 #[test]
 fn a_diagnostic_session_has_a_store_of_its_own_unless_one_is_named() {
     let root = |named| Store::diagnostic(named).unwrap().root().to_path_buf();
-    let named = std::env::temp_dir().join("named-store");
+    let named_dir = tempfile::tempdir().unwrap();
+    let named = named_dir.path().join("named-store");
     assert_eq!(root(Some(named.clone())), named);
     let own = root(None);
     assert!(own.starts_with(crate::jobs::root()), "{}", own.display());
@@ -3770,7 +3772,7 @@ fn an_undo_does_not_approve_a_changed_file() {
     assert!(matches!(committed, MutationResult::Committed(_)));
     put_back(&first, &vec![b' '; ORIGINAL.len()]);
     assert!(doc.holds_unsaved_work(), "only the current file counts");
-    let restored = doc.restore(Some(2), 1, DraftsAfter::Keep).unwrap();
+    let restored = doc.restore(Some(2), 1, DraftsAfter::Keep, None).unwrap();
     assert!(matches!(restored, RestoreResult::Committed(_)));
     assert!(!doc.holds_unsaved_work());
 }
@@ -3871,7 +3873,7 @@ fn a_save_that_outlives_the_release_changes_nothing_of_the_next_owner() {
             let first = doc.state().current.unwrap().id;
             let second = append(&mut doc, EDIT_B).id;
             doc.retain(&[first, second]).unwrap();
-            doc.restore(Some(second), first, DraftsAfter::Clear)
+            doc.restore(Some(second), first, DraftsAfter::Clear, None)
                 .unwrap();
             assert!(doc.state().history.iter().any(|kept| kept.id() == second));
         }
@@ -3966,6 +3968,70 @@ fn a_save_that_outlives_the_release_changes_nothing_of_the_next_owner() {
         drop(doc);
         fs::remove_dir_all(base).unwrap();
     }
+}
+
+/// A copy of unsaved changes gets its name while the app ends. The disk is slow, so the exit cannot wait for it:
+/// it gives nothing away, and the copy that is not in place yet never comes. One that begins after the exit
+/// makes not even its folder.
+#[cfg(unix)]
+#[test]
+fn a_copy_of_unsaved_changes_never_outlives_the_release() {
+    use super::installed::left_out;
+    const CHILD: &str = "EVB_TEST_COPY_AFTER_RELEASE";
+    const DRAFTS: &str = "drafts-1.json";
+    if let Some(base) = std::env::var_os(CHILD).map(PathBuf::from) {
+        let profile = base.join("profile-copy");
+        let owned = super::Ownership {
+            store: Some(super::installed::lock::StoreLock::new(&profile).unwrap()),
+            instance: crate::application::Instance::claim_for_test(&profile)
+                .unwrap()
+                .unwrap(),
+            activation: None,
+            unrecorded: Default::default(),
+        };
+        let _owned = owned.until_exit();
+        let drafts = base.join(DRAFTS);
+        let (waits, waiting) = std::sync::mpsc::channel();
+        let (store, late_drafts, opened) =
+            (base.join("store"), drafts.clone(), base.join("opened"));
+        let late = std::thread::spawn(move || {
+            hooks::on("move-hard-link", move || {
+                waits.send(()).unwrap();
+                wait_for(&opened);
+                Ok(())
+            });
+            assert!(left_out::keep_changes(&store, "book", DRAFTS, &late_drafts).is_err());
+            assert_eq!(fsio::list(&store.join("left-out")).unwrap(), [""; 0]);
+        });
+        waiting.recv().unwrap();
+        super::release_owned();
+        fs::write(base.join("released"), b"").unwrap();
+        late.join().unwrap();
+        let other = base.join("other-store");
+        assert!(left_out::keep_changes(&other, "book", DRAFTS, &drafts).is_err());
+        assert_eq!(fsio::list(&other).unwrap(), [""; 0]);
+        return;
+    }
+    let base = testing::scratch("copy-after-release");
+    for folder in ["profile-copy", "store", "other-store"] {
+        fs::create_dir(base.join(folder)).unwrap();
+    }
+    fs::write(base.join(DRAFTS), b"unsaved text").unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "store::tests::a_copy_of_unsaved_changes_never_outlives_the_release",
+        ])
+        .env(CHILD, &base)
+        .spawn()
+        .unwrap();
+    wait_for(&base.join("released"));
+    let next = super::installed::lock::StoreLock::new(&base.join("profile-copy"));
+    fs::write(base.join("opened"), b"").unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(next.is_err(), "the store is given away under a change");
+    super::installed::lock::StoreLock::new(&base.join("profile-copy")).unwrap();
+    fs::remove_dir_all(base).unwrap();
 }
 
 /// Waits for a file that the other process of a test writes.
@@ -4133,6 +4199,62 @@ fn a_second_step_on_a_file_is_refused_when_the_first_does_not_end() {
     assert_eq!(refused, Some(io::ErrorKind::TimedOut));
     drop(first);
     lease::lock_destination(&book).unwrap();
+}
+
+/// A large file can take longer than others wait for a drive that does not answer.
+#[test]
+fn a_second_step_waits_for_a_copy_that_gets_on() {
+    use super::{lease, reach::drills};
+    let fixture = Fixture::new("slow-copy");
+    let book = fixture.file("Book.pdf", &vec![b'x'; 128 << 10]);
+    let first = lease::lock_destination(&book).unwrap();
+    let (done, second) = std::sync::mpsc::channel();
+    let asked = book.clone();
+    std::thread::spawn(move || {
+        // Only for its short limit.
+        let _drive = drills::Dead::new(&asked.with_file_name("Elsewhere.pdf"));
+        let refused = lease::lock_destination(&asked).err();
+        let _ = done.send(refused.map(|error| error.kind()));
+    });
+    hooks::on("piece-copied", || {
+        // chance-ok: this is the slow drive, eight pieces of it take twice the limit
+        std::thread::sleep(Duration::from_millis(400));
+        Ok(())
+    });
+    fsio::copy_new(&book, &fixture.files.join("Copy.pdf")).unwrap();
+    hooks::clear();
+    drop(first);
+    assert_eq!(second.recv_timeout(Duration::from_secs(20)).unwrap(), None);
+    let copy = fs::read(fixture.files.join("Copy.pdf")).unwrap();
+    assert_eq!(copy, fs::read(&book).unwrap());
+}
+
+/// The record of a replacement is a file. A folder that takes its name belongs to somebody else.
+#[test]
+fn the_end_of_a_replacement_removes_no_folder() {
+    let fixture = Fixture::new("journal-folder");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let target = fixture.file("Other.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    hooks::on("s4-in-place", || Err(io::Error::other(drill::Forced)));
+    let files = fixture.files.clone();
+    let kept = std::rc::Rc::new(std::cell::RefCell::new(PathBuf::new()));
+    let made = kept.clone();
+    hooks::on("s4-journal-displaced", move || {
+        let names = fsio::list(&files)?;
+        let journal = names
+            .iter()
+            .find(|name| name.ends_with(".evb-atomic-replace.json"));
+        let folder = files.join(journal.unwrap());
+        fs::remove_file(&folder)?;
+        fs::create_dir(&folder)?;
+        *made.borrow_mut() = folder.join("mine.txt");
+        fs::write(folder.join("mine.txt"), b"mine")
+    });
+    let _ = save_as(&mut doc, &target);
+    hooks::clear();
+    assert_eq!(fs::read(&*kept.borrow()).unwrap(), b"mine");
 }
 
 /// A document of another profile, with an edit of its own.
