@@ -54,6 +54,7 @@ pub const MAX_ANNOTATION_RECORDS: usize = 10_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InventoryOmission {
     RecordCap,
+    UnreadablePages,
     DocumentParseFailure,
     Cancelled,
 }
@@ -62,6 +63,7 @@ impl InventoryOmission {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::RecordCap => "record-cap",
+            Self::UnreadablePages => "unreadable-pages",
             Self::DocumentParseFailure => "document-parse-failure",
             Self::Cancelled => "cancelled",
         }
@@ -76,6 +78,8 @@ pub struct AnnotationInventory {
     pub scanned_page_count: usize,
     pub total_page_count: usize,
     pub total_records: usize,
+    /// Zero-based page indices whose annotations could not be read.
+    pub unreadable_pages: Vec<u32>,
 }
 
 impl AnnotationInventory {
@@ -86,35 +90,48 @@ impl AnnotationInventory {
             scanned_page_count: 0,
             total_records: 0,
             total_page_count,
+            unreadable_pages: Vec::new(),
         }
     }
 
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut value = json!({
             "complete": self.complete,
             "omissions": self.omissions.iter().map(|o| o.as_str()).collect::<Vec<_>>(),
             "scannedPageCount": self.scanned_page_count,
             "totalPageCount": self.total_page_count,
             "totalRecords": self.total_records,
-        })
+        });
+        if !self.unreadable_pages.is_empty() {
+            value["unreadablePages"] = json!(self.unreadable_pages);
+        }
+        value
     }
 }
 
 /// Every annotation the bytes at `path` hold that an editor can take, in page order. Foreign records
 /// (widgets, links, unsupported subtypes) are not read; the writers leave them as they are.
-pub(super) fn read(path: &Path) -> Result<Vec<Entity>, Error> {
+pub(super) fn read(path: &Path, stop: &Stop) -> Result<Vec<Entity>, Error> {
+    read_with_inventory(path, 0, stop).map(|(entities, _)| entities)
+}
+
+pub(super) fn read_with_inventory(
+    path: &Path,
+    total_pages: usize,
+    stop: &Stop,
+) -> Result<(Vec<Entity>, AnnotationInventory), Error> {
     let scratch = Scratch::create()?;
-    let result = engine::run(&[path], &scratch, annotation_job())?;
+    let stopped = || stop.stopped();
+    let result = engine::run_cancellable(&[path], &scratch, annotation_job(), &stopped, |_, _| {})?;
     let output = result
         .output
         .ok_or_else(|| Error::new("protocol", "Missing annotation parse"))?;
     parse_bounded_stream(
         BufReader::new(File::open(output)?),
-        0,
+        total_pages,
         usize::MAX,
-        &Stop::default(),
+        stop,
     )
-    .map(|(entities, _)| entities)
 }
 
 fn annotation_job() -> Value {
@@ -125,6 +142,27 @@ fn cancelled() -> Error {
     Error::new("cancelled", "Annotation read cancelled")
 }
 
+/// What the read of a whole document gives its history: the annotations, how complete the read is
+/// and the labels, bookmarks and opening page.
+pub(crate) type Inventoried = (Vec<Entity>, AnnotationInventory, Metadata);
+
+/// What `read_inventory` finds in a blank document of `pages` pages.
+pub(crate) fn blank_inventory(pages: usize) -> Inventoried {
+    let catalog = json!({"pageLabels": [], "bookmarks": []});
+    (
+        Vec::new(),
+        AnnotationInventory {
+            complete: true,
+            omissions: Vec::new(),
+            scanned_page_count: pages,
+            total_page_count: pages,
+            total_records: 0,
+            unreadable_pages: Vec::new(),
+        },
+        Metadata::from_catalog(&catalog, pages as u32),
+    )
+}
+
 /// Read the catalog and one complete annotation stream in the same cancellable task. The parser resolves duplicate names and
 /// replies across all pages.
 pub(crate) fn read_inventory(
@@ -133,7 +171,19 @@ pub(crate) fn read_inventory(
     owner: jobs::OwnerId,
     stop: &Stop,
     max_records: usize,
-) -> Result<(Vec<Entity>, AnnotationInventory, Metadata), Error> {
+) -> Result<Inventoried, Error> {
+    read_inventory_in(&jobs::app()?, path, total_pages, owner, stop, max_records)
+}
+
+/// A Save waits for this read, so it does not wait for long jobs.
+pub(crate) fn read_inventory_in(
+    supervisor: &jobs::Supervisor,
+    path: &Path,
+    total_pages: usize,
+    owner: jobs::OwnerId,
+    stop: &Stop,
+    max_records: usize,
+) -> Result<Inventoried, Error> {
     let run = |job| {
         if stop.stopped() {
             return Err(cancelled());
@@ -144,8 +194,8 @@ pub(crate) fn read_inventory(
             inputs: vec![path.to_owned()],
             resumable: false,
         };
-        jobs::app()?
-            .run(spec, stop, &mut |_, _| {})
+        supervisor
+            .run_short(spec, stop)
             .map_err(|error| error.unwrap_or_else(cancelled))
     };
     let catalog = || {
@@ -154,7 +204,13 @@ pub(crate) fn read_inventory(
     };
     // A failure can pass. A catalog that stays unreadable must remain unavailable for editing.
     let metadata = catalog().or_else(|_| catalog()).unwrap_or_default();
-    let (output, _) = run(annotation_job())?;
+    let (output, _) = run(annotation_job()).or_else(|error| {
+        if stop.stopped() {
+            Err(error)
+        } else {
+            run(annotation_job())
+        }
+    })?;
     let output = output.ok_or_else(|| Error::new("protocol", "Missing annotation parse"))?;
     let (entities, inventory) = parse_bounded_stream(
         BufReader::new(File::open(&output.path)?),
@@ -165,7 +221,7 @@ pub(crate) fn read_inventory(
     Ok((entities, inventory, metadata))
 }
 
-fn parse_bounded_stream(
+pub(crate) fn parse_bounded_stream(
     reader: impl BufRead,
     total_page_count: usize,
     max_records: usize,
@@ -180,6 +236,22 @@ fn parse_bounded_stream(
     if header["format"] != "evb-pdf-annotation-parse" || header["schemaVersion"] != 1 {
         return Err(Error::new("protocol", "Unknown annotation parse format"));
     }
+    let mut unreadable_pages: Vec<u32> = header
+        .get("unreadablePages")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(|e| Error::new("protocol", e))?
+        .unwrap_or_default();
+    let count = header["pageCount"]
+        .as_u64()
+        .unwrap_or(total_page_count as u64);
+    if unreadable_pages.iter().any(|&page| {
+        u64::from(page) >= count || (total_page_count != 0 && page as usize >= total_page_count)
+    }) {
+        return Err(Error::new("protocol", "Invalid unreadable page index"));
+    }
+    unreadable_pages.sort_unstable();
+    unreadable_pages.dedup();
     let mut entities = Vec::new();
     let mut total_records = 0;
     for line in lines {
@@ -197,17 +269,31 @@ fn parse_bounded_stream(
             }
         }
     }
-    let complete = total_records <= max_records;
+    // History keys are unique after normalization. Refuse here, before a
+    // page operation can commit the new bytes to the document directory.
+    let mut names = std::collections::HashSet::new();
+    if entities
+        .iter()
+        .any(|entity| !names.insert(&entity.identity.id))
+    {
+        return Err(Error::new("protocol", "Duplicate PDF annotation name"));
+    }
+    let mut omissions = Vec::new();
+    if !unreadable_pages.is_empty() {
+        omissions.push(InventoryOmission::UnreadablePages);
+    }
+    if total_records > max_records {
+        omissions.push(InventoryOmission::RecordCap);
+    }
+    let complete = omissions.is_empty();
+    let scanned_page_count = total_page_count.saturating_sub(unreadable_pages.len());
     let inventory = AnnotationInventory {
         complete,
-        omissions: if complete {
-            Vec::new()
-        } else {
-            vec![InventoryOmission::RecordCap]
-        },
-        scanned_page_count: total_page_count,
+        omissions,
+        scanned_page_count,
         total_page_count,
         total_records,
+        unreadable_pages,
     };
     Ok((entities, inventory))
 }
@@ -226,18 +312,37 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
         _ => return None,
     };
     let name = entry.get("name")?.as_str()?.trim();
-    let object_number = entry.get("objectNumber")?.as_u64()?;
-    let generation = entry.get("generationNumber")?.as_u64()?;
-    if name.is_empty() || object_number == 0 {
+    if name.is_empty() {
         return None;
     }
+    let pdf_ref = if let Some(inline_key) = entry.get("inlineKey").and_then(Value::as_str) {
+        if kind != Kind::Note
+            || !inline_key.starts_with("inline:")
+            || entry.get("readOnly") != Some(&Value::Bool(true))
+            || entry.get("objectNumber").is_some()
+            || entry.get("generationNumber").is_some()
+        {
+            return None;
+        }
+        None
+    } else {
+        let object_number = entry.get("objectNumber")?.as_u64()?;
+        let generation = entry.get("generationNumber")?.as_u64()?;
+        if object_number == 0 {
+            return None;
+        }
+        Some(format!("{object_number} {generation} R"))
+    };
     let take = |key: &str| entry.get(key).cloned().unwrap_or(Value::Null);
     let mut fields = Map::new();
     let mut put = |key: &str, value: Value| {
         fields.insert(key.to_owned(), value);
     };
-    put("createdAt", take("createdAt"));
-    put("modifiedAt", take("modifiedAt"));
+    // The writers know no date before 1970. Without one they leave the date in the file as it is.
+    for key in ["createdAt", "modifiedAt"] {
+        let date = entry.get(key).filter(|date| date.as_u64().is_some());
+        put(key, date.cloned().unwrap_or(Value::Null));
+    }
     if let Some(replies) = entry.get("replies").filter(|r| r.is_array()) {
         put("replies", replies.clone());
     }
@@ -258,6 +363,9 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
         Kind::Note => {
             for key in ["contents", "position", "color", "open"] {
                 put(key, take(key));
+            }
+            if entry.get("readOnly") == Some(&Value::Bool(true)) {
+                put("readOnly", Value::Bool(true));
             }
             if let Some(value) = entry.get("recoveryData") {
                 put("recoveryData", value.clone());
@@ -321,7 +429,7 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
         kind,
         identity: Identity {
             id: name.to_owned(),
-            pdf_ref: Some(format!("{object_number} {generation} R")),
+            pdf_ref,
         },
         page_index: u32::try_from(entry.get("pageIndex")?.as_u64()?).ok()?,
         revision: 0,
@@ -339,11 +447,8 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
 
 /// `#rrggbb` as the text box writer's RGB triple.
 pub(crate) fn rgb(value: Option<&Value>) -> Option<[u8; 3]> {
-    let s = value?.as_str()?.strip_prefix('#')?;
-    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let [_, r, g, b] = u32::from_str_radix(s, 16).ok()?.to_be_bytes();
+    let [_, r, g, b] =
+        crate::shell::settings::parse_hex_rrggbb_exact(value?.as_str()?)?.to_be_bytes();
     Some([r, g, b])
 }
 
@@ -496,6 +601,12 @@ fn placed_image(entity: &Entity, payload: &mut Value) -> Result<(), Error> {
         if image.get("objectNumber").is_some() {
             record["sourceImage"] = image;
         }
+        push(payload, "placedImageGeometryUpdates", record);
+        return Ok(());
+    }
+    if entity.saved_object().is_some() {
+        // Its deletion was saved: the writer shows the image object still in the file again.
+        record["sourceImage"] = image;
         push(payload, "placedImageGeometryUpdates", record);
         return Ok(());
     }
@@ -885,7 +996,7 @@ impl Budget {
             }
             Kind::PlacedImage => {
                 next.collection_items = next.collection_items.saturating_add(1);
-                if has_saved_ref {
+                if has_saved_ref || entity.saved_object().is_some() {
                     next.placed_image_geometry_updates =
                         next.placed_image_geometry_updates.saturating_add(1);
                 } else {
@@ -1146,12 +1257,21 @@ pub(crate) fn clamp_delta(bounds: Rect, (dx, dy): (f64, f64)) -> (f64, f64) {
 }
 
 /// The fields that move a movable annotation by `dx`, `dy` of its page, kept on the page.
+/// The box of a label turned by 90 or 270 degrees may leave the page while its text is on it
+/// (`Rect::valid_label`), so there the caller's limit by `Frame::visible` is the only one.
 pub(crate) fn moved(entity: &Entity, dx: f64, dy: f64) -> Option<Map<String, Value>> {
     if !movable(entity) {
         return None;
     }
     let bounds = bounds(entity)?;
-    let (dx, dy) = clamp_delta(bounds, (dx, dy));
+    let rotation = entity.fields.get("rotation").and_then(Value::as_f64);
+    let on_its_side =
+        entity.kind == Kind::TextBox && rotation.is_some_and(|turn| turn == 90. || turn == 270.);
+    let (dx, dy) = if on_its_side {
+        (dx, dy)
+    } else {
+        clamp_delta(bounds, (dx, dy))
+    };
     if dx == 0. && dy == 0. {
         return None;
     }
@@ -1227,6 +1347,19 @@ mod tests {
     /// Entries the engine's parse wrote for one page of each kind (`exp1` of the M17 notes).
     fn parsed() -> Vec<Value> {
         serde_json::from_str(include_str!("kinds.parse.json")).unwrap()
+    }
+
+    #[test]
+    fn a_date_before_1970_is_no_date_and_stops_no_save() {
+        for entry in parsed() {
+            for key in ["createdAt", "modifiedAt"] {
+                let mut old = entry.clone();
+                old[key] = json!(-86_400_000_i64);
+                assert_eq!(field(&from_parse(&old).unwrap(), key), Value::Null);
+                old[key] = json!(86_400_000);
+                assert_eq!(field(&from_parse(&old).unwrap(), key), 86_400_000);
+            }
+        }
     }
 
     #[test]
@@ -1568,6 +1701,14 @@ mod tests {
         assert_eq!(line.identity.pdf_ref.as_deref(), Some("17 0 R"));
         assert_eq!(line.fields["tool"], "draw");
         assert!(line.fields["strokes"].is_array());
+        // Locked in the file: kept as such, so nothing changes it.
+        let mut locked = parsed()
+            .into_iter()
+            .find(|entry| entry["kind"] == "note")
+            .unwrap();
+        locked["readOnly"] = json!(true);
+        let locked = from_parse(&locked).unwrap();
+        assert!(crate::pilot_edit::locked(&locked) && !movable(&locked));
         // A foreign record is not taken.
         assert!(
             from_parse(&json!({"kind": "foreign", "name": "x", "objectNumber": 3,
@@ -1614,6 +1755,29 @@ mod tests {
         assert!(
             moved(&entities[4], 0.1, 0.1).is_none(),
             "markup stays with its text"
+        );
+    }
+
+    #[test]
+    fn a_label_on_its_side_does_not_jump_when_it_moves_at_the_page_edge() {
+        let left_after = |rotation: u16| {
+            let label = new_entity(
+                Kind::TextBox,
+                "label",
+                json!({
+                    "text": "x", "rotation": rotation,
+                    "rect": {"left": 0.813, "top": 0.4, "width": 0.333, "height": 0.025},
+                }),
+            );
+            moved(&label, 0., 0.01).unwrap()["rect"]["left"]
+                .as_f64()
+                .unwrap()
+        };
+        assert_eq!(left_after(90), 0.813);
+        assert_eq!(left_after(270), 0.813);
+        assert!(
+            (left_after(0) - 0.667).abs() < 1e-9,
+            "an upright label stays on the page"
         );
     }
 

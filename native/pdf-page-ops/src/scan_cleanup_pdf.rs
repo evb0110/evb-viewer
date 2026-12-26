@@ -1357,14 +1357,7 @@ where
         const HIDDEN: i64 = 2;
         const NO_VIEW: i64 = 32;
         let document = self.document;
-        let Some(annotations) = page
-            .get(b"Annots")
-            .ok()
-            .and_then(|object| document.resolved(object).ok())
-            .and_then(|object| object.as_array().ok())
-        else {
-            return Ok(());
-        };
+        let annotations = crate::page_annotation_array(document, page)?;
         if annotations.len() > MAX_ANNOTATIONS_PER_PAGE {
             self.inventory.mark_incomplete("annotation limit exceeded");
         }
@@ -1613,14 +1606,8 @@ fn page_raster_inventory(
     )
 }
 
-fn page_has_annotations(document: &Document, page_id: ObjectId) -> bool {
-    document
-        .get_dictionary(page_id)
-        .ok()
-        .and_then(|page| page.get(b"Annots").ok())
-        .and_then(|annotations| document.resolved(annotations).ok())
-        .and_then(|annotations| annotations.as_array().ok())
-        .is_some_and(|annotations| !annotations.is_empty())
+fn page_has_annotations(document: &Document, page_id: ObjectId) -> Result<bool> {
+    Ok(!crate::page_annotation_array(document, document.get_dictionary(page_id)?)?.is_empty())
 }
 
 #[derive(Serialize)]
@@ -1689,7 +1676,7 @@ pub(crate) fn inspect_scan_cleanup_pdf_bytes(data: &[u8], page_numbers: &[u32]) 
             raster_uses: inventory.uses,
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
-            has_annotations: page_has_annotations(&document, page_id),
+            has_annotations: page_has_annotations(&document, page_id)?,
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,
         })
     };
@@ -1762,7 +1749,7 @@ pub(crate) fn inspect_scan_cleanup_pdf_session<S: ByteSource>(
             raster_uses: inventory.uses,
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
-            has_annotations: page_has_annotations(document, page_id),
+            has_annotations: page_has_annotations(document, page_id)?,
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,
         });
     }
@@ -2429,7 +2416,7 @@ pub(crate) fn render_scan_cleanup_raster(
     if (request.include_annotations
         || request.native_samples_only
         || request.render_box == ScanRasterBox::Viewport)
-        && page_has_annotations(document, page_id)
+        && page_has_annotations(document, page_id)?
     {
         return Ok(ScanRaster::Unsupported("page has annotations to draw"));
     }
@@ -2506,7 +2493,7 @@ pub(crate) fn render_scan_cleanup_raster_session<S: ByteSource>(
     if (request.include_annotations
         || request.native_samples_only
         || request.render_box == ScanRasterBox::Viewport)
-        && page_has_annotations(document, page_id)
+        && page_has_annotations(document, page_id)?
     {
         return Ok(RenderScanCleanupRasterFileReport::Unsupported {
             unsupported: "page has annotations to draw",
@@ -3379,6 +3366,15 @@ pub(crate) fn image_samples_read<'d>(
             None => Ok(Cow::Borrowed(stream)),
         }
     };
+    let refuse_cut = |encoded: evb_pdf_tile::CodecData<'_>| {
+        if encoded.is_cut() {
+            return Err(domain_error(
+                NativeErrorCode::DamagedImage,
+                "image stream is shorter than its size",
+            ));
+        }
+        Ok(())
+    };
     let samples = match codec_filters {
         [] => {
             let loaded = load_encoded_stream()?;
@@ -3397,7 +3393,10 @@ pub(crate) fn image_samples_read<'d>(
                 .checked_mul(height as usize)
                 .ok_or("image byte length overflow")?;
             if data.len() < expected_bytes {
-                return Err("image stream is shorter than its size".into());
+                return Err(domain_error(
+                    NativeErrorCode::DamagedImage,
+                    "image stream is shorter than its size",
+                ));
             }
             let mut data = data.into_owned();
             data.truncate(expected_bytes);
@@ -3470,6 +3469,11 @@ pub(crate) fn image_samples_read<'d>(
                 transport_filters,
                 transport_params,
             )?;
+            refuse_cut(evb_pdf_tile::CodecData::Group4 {
+                data: &payload,
+                columns: width,
+                rows: height,
+            })?;
             Some(decode_ccitt_g4(
                 &payload, width, height, black_is_1, max_pixels,
             )?)
@@ -3508,6 +3512,11 @@ pub(crate) fn image_samples_read<'d>(
                 transport_filters,
                 transport_params,
             )?;
+            refuse_cut(evb_pdf_tile::CodecData::Jpeg {
+                data: &payload,
+                width,
+                height,
+            })?;
             // Per ISO 32000-1 Table 13, an Adobe APP14 marker overrides PDF
             // /ColorTransform, and /ColorTransform is ignored for 1-component images.
             if components == 3
@@ -3539,6 +3548,7 @@ pub(crate) fn image_samples_read<'d>(
             {
                 return Ok(None);
             }
+            refuse_cut(evb_pdf_tile::CodecData::Jpx(&payload))?;
             decode_jpx(&payload, width, height, components as u8, max_pixels)?
         }
         _ => None,
@@ -5560,7 +5570,7 @@ mod tests {
         let inventory = page_raster_inventory(&document, page_id, 1 << 20).unwrap();
 
         assert!(inventory.complete);
-        assert!(!page_has_annotations(&document, page_id));
+        assert!(!page_has_annotations(&document, page_id).unwrap());
         let summary = |u: &RasterUse| {
             (
                 u.kind,
@@ -6054,7 +6064,7 @@ mod tests {
 
         assert!(!inventory.complete);
         assert!(inventory.uses.is_empty());
-        assert!(page_has_annotations(&document, page_id));
+        assert!(page_has_annotations(&document, page_id).unwrap());
     }
 
     /// Every measured pdftoppm vector, from its PDF through the page's paint
@@ -6801,9 +6811,11 @@ mod tests {
         }
 
         // Flate + ASCIIHex + CCITT chain with paired DecodeParms.
-        let mut flate_g4_stream = Stream::new(Dictionary::new(), g4_white.clone());
-        flate_g4_stream.compress().unwrap();
-        let hex_flate_g4 = ascii_hex_encode(&flate_g4_stream.content);
+        // `Stream::compress` leaves data this short as it is.
+        let mut flate_g4 =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut flate_g4, &g4_white).unwrap();
+        let hex_flate_g4 = ascii_hex_encode(&flate_g4.finish().unwrap());
         let (chained_ccitt, _) = single_image_document(
             dictionary! {
                 "Type" => "XObject",

@@ -60,6 +60,7 @@ pub enum Command {
 #[derive(Clone)]
 struct Side {
     revision: u64,
+    inventory: Option<crate::pilot_edit::AnnotationInventory>,
     annotations: PageState,
     metadata: MetadataSide,
     /// The estimate of `annotations` in memory.
@@ -67,9 +68,15 @@ struct Side {
 }
 
 impl Side {
-    fn new(revision: u64, annotations: PageState, metadata: MetadataSide) -> Self {
+    fn new(
+        revision: u64,
+        annotations: PageState,
+        metadata: MetadataSide,
+        inventory: Option<crate::pilot_edit::AnnotationInventory>,
+    ) -> Self {
         Self {
             revision,
+            inventory,
             memory: annotations.memory(),
             annotations,
             metadata,
@@ -79,6 +86,7 @@ impl Side {
 
 #[derive(Clone)]
 pub struct DocumentHistory {
+    pub(crate) inventory: Option<crate::pilot_edit::AnnotationInventory>,
     /// The store revision of the bytes the live state is over; 1 is the document as opened.
     revision: u64,
     ledger: Ledger<Command>,
@@ -92,6 +100,7 @@ pub struct DocumentHistory {
 impl Default for DocumentHistory {
     fn default() -> Self {
         Self {
+            inventory: None,
             revision: 1,
             ledger: Ledger::default(),
             annotations: AnnotationStore::default(),
@@ -103,6 +112,7 @@ impl Default for DocumentHistory {
 }
 
 /// A Save in progress: what it writes, frozen when it started.
+#[derive(Clone)]
 pub struct PendingSave {
     frontier: Frontier,
     pub plan: Plan,
@@ -236,6 +246,24 @@ impl DocumentHistory {
         };
         let discarded = self.ledger.register(registration);
         self.release(discarded);
+        self.free_deleted_pictures();
+    }
+
+    /// Leaves the bytes of a picture whose deletion is saved to the one list that limits them. The steps
+    /// of a picture that list dropped, and no file names, go with it.
+    fn free_deleted_pictures(&mut self) {
+        let (gone, images) = self.annotations.deleted_pictures();
+        if !images.is_empty() {
+            for command in self.ledger.commands_mut() {
+                if let Command::Annotation(command) = command {
+                    command.refer_to(&images);
+                }
+            }
+        }
+        if !gone.is_empty() {
+            let discarded = self.ledger.forget(Source::Annotation, &gone);
+            self.release(discarded);
+        }
     }
 
     pub fn create(&mut self, entity: Entity) -> Result<(), Error> {
@@ -279,6 +307,25 @@ impl DocumentHistory {
         Ok(self.ledger.last_applied_key())
     }
 
+    pub fn step_key(&self) -> Option<u64> {
+        self.ledger.last_applied_key()
+    }
+
+    /// Makes one Undo step of the annotation edits recorded after the step `key`.
+    pub fn join_steps(&mut self, key: Option<u64>) {
+        let mut shared = Vec::new();
+        self.ledger.join_applied(key, |first, next| {
+            let (Command::Annotation(first), Command::Annotation(next)) = (first, next) else {
+                unreachable!("only annotation edits are made as one step");
+            };
+            shared.push(first.join(next));
+            first.bytes
+        });
+        for ids in shared {
+            self.annotations.release(&ids);
+        }
+    }
+
     pub fn batch(
         &mut self,
         edits: Vec<(String, Map<String, Value>, bool)>,
@@ -297,7 +344,12 @@ impl DocumentHistory {
 
     /// Records new bytes, revision `after`, under the same live state: what is unsaved stays unsaved.
     pub fn record_file(&mut self, after: u64) {
-        let side = Side::new(self.revision, self.annotations.side(), self.metadata.side());
+        let side = Side::new(
+            self.revision,
+            self.annotations.side(),
+            self.metadata.side(),
+            self.inventory.clone(),
+        );
         self.record_checkpoint(after, None, side);
     }
 
@@ -316,6 +368,7 @@ impl DocumentHistory {
             self.revision,
             self.annotations.take_pages(parsed, read_revision, pages)?,
             self.metadata.take_pages(metadata),
+            self.inventory.take(),
         );
         Ok(self.record_checkpoint(after, Some(Arc::new(map)), side))
     }
@@ -397,6 +450,31 @@ impl DocumentHistory {
         }
     }
 
+    /// The annotations the next step in `direction` changes, as it leaves them.
+    pub fn next_annotations(&self, direction: Direction) -> impl Iterator<Item = &Entity> {
+        let command = match self.ledger.next_command(direction) {
+            Some(Command::Annotation(command)) => Some(command),
+            _ => None,
+        };
+        command
+            .into_iter()
+            .flat_map(move |command| command.outcome(direction == Direction::Undo))
+    }
+
+    /// Makes the newest file entry the one of a page operation, so its steps move pages.
+    #[cfg(test)]
+    pub fn page_map_for_test(&mut self, map: PageMap) {
+        let newest = self
+            .ledger
+            .commands_mut()
+            .rev()
+            .find_map(|command| match command {
+                Command::File(checkpoint) => Some(checkpoint),
+                _ => None,
+            });
+        newest.expect("a file entry").pages = Some(Arc::new(map));
+    }
+
     /// Check the metadata target before beginning a ledger inverse. File
     /// entries restore their actual bytes and matching metadata side, not
     /// a newly generated bookmark tree.
@@ -437,6 +515,7 @@ impl DocumentHistory {
                     .expect("a file entry has its other side");
                 let side = Arc::make_mut(side);
                 std::mem::swap(&mut self.revision, &mut side.revision);
+                std::mem::swap(&mut self.inventory, &mut side.inventory);
                 self.annotations.exchange(&mut side.annotations);
                 side.memory = side.annotations.memory();
                 self.metadata.exchange(&mut side.metadata);
@@ -445,7 +524,9 @@ impl DocumentHistory {
                 self.metadata.replay(command, direction == Direction::Undo);
             }
         }
-        self.ledger.finish(ticket, Outcome::Done).0
+        let changed = self.ledger.finish(ticket, Outcome::Done).0;
+        self.free_deleted_pictures();
+        changed
     }
 
     pub fn undo(&mut self) -> bool {
@@ -490,13 +571,13 @@ impl DocumentHistory {
         entities: Vec<Entity>,
         changed_fields: HashMap<String, BTreeSet<String>>,
     ) {
-        for entity in entities
-            .iter()
-            .filter(|entity| entity.deleted && entity.persisted_revision >= 0)
-        {
+        for entity in entities.iter().filter(|entity| {
+            entity.deleted && (entity.persisted_revision >= 0 || entity.identity.pdf_ref.is_some())
+        }) {
             let saved = Entity {
                 deleted: false,
-                revision: entity.persisted_revision,
+                revision: entity.persisted_revision.max(0),
+                persisted_revision: entity.persisted_revision.max(0),
                 ..entity.clone()
             };
             self.annotations.import(saved, false);
@@ -534,6 +615,12 @@ impl DocumentHistory {
         self.annotations.keep_saves_of(&current.annotations);
     }
 
+    /// The pixels of the pictures whose deletion a settled Save wrote, for Undo.
+    pub fn keep_pictures(&mut self, pictures: Vec<(String, Arc<str>)>) {
+        self.annotations.keep_pictures(pictures);
+        self.free_deleted_pictures();
+    }
+
     /// S5: records what the store did with this Save. A frontier settles once.
     pub fn settle(&mut self, save: PendingSave, settled: Settled<'_>) -> Result<(), Error> {
         let token = save.frontier.token.clone();
@@ -544,17 +631,66 @@ impl DocumentHistory {
         }
         match settled {
             Settled::Published(bindings) => {
-                self.annotations
-                    .mark_persisted(&save.frontier, bindings, token.as_deref(), false)
+                self.annotations.mark_persisted(
+                    &save.frontier,
+                    bindings,
+                    token.as_deref(),
+                    false,
+                )?;
             }
             Settled::Working(bindings) => {
-                self.annotations
-                    .mark_persisted(&save.frontier, bindings, token.as_deref(), true)
+                self.annotations.mark_persisted(
+                    &save.frontier,
+                    bindings,
+                    token.as_deref(),
+                    true,
+                )?;
             }
-            Settled::Unwritten => {
-                self.annotations.abandon(save.frontier);
-                Ok(())
-            }
+            Settled::Unwritten => self.annotations.abandon(save.frontier),
         }
+        self.free_deleted_pictures();
+        Ok(())
     }
+}
+
+#[test]
+fn unreadable_page_warnings_follow_move_removal_undo_and_redo() {
+    use crate::pilot_edit::kinds::blank_inventory;
+    let mut history = DocumentHistory::default();
+    let mut initial = blank_inventory(3).1;
+    initial.unreadable_pages.push(1);
+    initial.complete = false;
+    history.inventory = Some(initial.clone());
+    let mut moved = initial.clone();
+    moved.unreadable_pages = vec![2];
+    history
+        .record_pages(
+            2,
+            PageMap::reorder(&[0, 2, 1]).unwrap(),
+            vec![],
+            Metadata::default(),
+            None,
+            &[],
+        )
+        .unwrap();
+    history.inventory = Some(moved.clone());
+    history
+        .record_pages(
+            3,
+            PageMap::delete(3, &[2]).unwrap(),
+            vec![],
+            Metadata::default(),
+            None,
+            &[],
+        )
+        .unwrap();
+    history.inventory = Some(blank_inventory(2).1);
+    assert!(history.undo());
+    assert_eq!(history.inventory.as_ref(), Some(&moved));
+    assert!(history.undo());
+    assert_eq!(history.inventory.as_ref(), Some(&initial));
+    assert!(history.redo());
+    assert_eq!(history.inventory.as_ref(), Some(&moved));
+    assert!(history.redo());
+    assert!(history.inventory.unwrap().complete);
 }

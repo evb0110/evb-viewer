@@ -306,6 +306,9 @@ pub struct OcrCheckpointWord {
 #[serde(rename_all = "camelCase")]
 pub struct OcrCheckpoint {
     pub version: u32,
+    /// Revision of the reader. Pages of another reader are read again.
+    #[serde(default)]
+    pub recognizer: u32,
     pub page_number: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<Layer>,
@@ -1109,7 +1112,14 @@ fn run_existing_text_selection(
         }
     };
 
-    let texts = pdf.probe_page_texts(&page_numbers).unwrap_or_default();
+    let mut texts = HashMap::new();
+    let mut unreadable = HashMap::new();
+    for (page, existing) in pdf.probe_page_texts(&page_numbers).unwrap_or_default() {
+        texts.insert(page, existing.text);
+        if let Some(count) = existing.unreadable {
+            unreadable.insert(page, count);
+        }
+    }
 
     // Probe painted-text suppression boxes only for candidate hybrid pages.
     let mut fresh_hybrid = Vec::new();
@@ -1118,21 +1128,19 @@ fn run_existing_text_selection(
         let Some(vis) = visibility_map.get(&page.page_number) else {
             continue;
         };
-        if !vis.painted_text || vis.unsupported.is_some() {
+        let missing = unreadable.get(&page.page_number).copied();
+        if !selection::needs_boxes(vis, missing) || vis.unsupported.is_some() {
             continue;
         }
         let Some(text) = texts.get(&page.page_number) else {
             continue;
         };
-        if !selection::classify(text, vis, &page.languages).should_ocr(
-            supersession_policy,
-            vis,
-            text,
-            &page.languages,
-        ) {
+        if !selection::recognizes(supersession_policy, vis, text, missing, &page.languages) {
             continue;
         }
-        if vis.evb_ocr_layer {
+        // Hidden text that OCR replaces must not keep its new words away. On a
+        // page that was not read whole, this also finds what the writer refuses.
+        if vis.evb_ocr_layer || vis.hidden_text || vis.uncertain.is_some() {
             repeat_hybrid.push(page.page_number);
         } else {
             fresh_hybrid.push(page.page_number);
@@ -1146,17 +1154,16 @@ fn run_existing_text_selection(
             .unwrap_or_default()
     };
 
-    if !repeat_hybrid.is_empty() {
-        if let Ok(increment) =
-            pdf.strip_evb_ocr_increment(&repeat_hybrid, strip_hidden_mode(supersession_policy))
-        {
-            if !increment.is_empty() {
-                if let Ok(repeat_boxes) =
-                    pdf.probe_painted_text_boxes(Some(&increment), &repeat_hybrid)
-                {
-                    text_boxes.extend(repeat_boxes);
-                }
-            }
+    let mut boxes_after_strip = |pages: &[u32]| -> Result<()> {
+        let increment =
+            pdf.strip_evb_ocr_increment(pages, strip_hidden_mode(supersession_policy))?;
+        text_boxes.extend(pdf.probe_painted_text_boxes(Some(&increment), pages)?);
+        Ok(())
+    };
+    if !repeat_hybrid.is_empty() && boxes_after_strip(&repeat_hybrid).is_err() {
+        // A page that cannot be stripped is skipped, without the others.
+        for &page in &repeat_hybrid {
+            let _ = boxes_after_strip(&[page]);
         }
     }
 
@@ -1165,6 +1172,7 @@ fn run_existing_text_selection(
         supersession_policy,
         visibility: visibility_map,
         texts,
+        unreadable,
         text_boxes,
     });
 
@@ -1263,7 +1271,7 @@ fn load_needed_models(
     for (idx, code) in model_names.iter().enumerate() {
         available_inputs.entry(code.clone()).or_insert(idx + 1);
     }
-    let store = ModelStore::new(available_inputs);
+    let store = ModelStore::new(available_inputs, host.cancel_flag());
     for (idx, code) in model_names.iter().enumerate() {
         if needed_set.contains(code.as_str()) && !store.has_model_entry(code) {
             let bytes = host.input(idx + 1)?;
@@ -1334,7 +1342,10 @@ fn restore_checkpoint(host: &impl Host, page_number: u32) -> Result<Option<OcrCh
     let Ok(checkpoint) = serde_json::from_slice::<OcrCheckpoint>(&bytes) else {
         return Ok(None);
     };
-    if checkpoint.version != CHECKPOINT_VERSION || checkpoint.page_number != page_number {
+    if checkpoint.version != CHECKPOINT_VERSION
+        || checkpoint.recognizer != evb_ocr::REVISION
+        || checkpoint.page_number != page_number
+    {
         return Ok(None);
     }
     Ok(Some(checkpoint))
@@ -1394,10 +1405,9 @@ fn build_empty_report(
     errors: MessageCollector<String>,
     diagnostics: MessageCollector<OcrDiagnostic>,
 ) -> OcrReport {
-    let has_warning_diag = diagnostics
-        .items
-        .iter()
-        .any(|d| d.severity == OcrDiagnosticSeverity::Warning);
+    // The selection warns of every page it skipped without proof of text. The diagnostics may name none
+    // of them, because pages with text fill their list first.
+    let all_have_text = !had_target_pages && warnings.items.is_empty();
     let has_no_text_diag = diagnostics
         .items
         .iter()
@@ -1406,7 +1416,7 @@ fn build_empty_report(
     let (completion_messages, omitted_count) =
         collect_completion_messages(warnings, errors, &diagnostics);
 
-    if !had_target_pages && !has_warning_diag {
+    if all_have_text {
         return OcrReport {
             outcome: OcrOutcome::NoPagesToProcess,
             page_count,
@@ -1452,4 +1462,38 @@ fn build_empty_report(
         omitted_count,
         result_sha256: None,
     }
+}
+
+#[test]
+fn an_unreadable_page_after_a_full_list_of_pages_with_text_is_reported() {
+    let report = |last_is_unreadable: bool| {
+        let mut warnings = MessageCollector::default();
+        let mut diagnostics = MessageCollector::default();
+        let pages = MAX_JOB_MESSAGES as u32 + 1;
+        for page in 1..=pages {
+            let is_unreadable = last_is_unreadable && page == pages;
+            let message = format!("Skipped page {page}");
+            if is_unreadable {
+                warnings.push(message.clone());
+            }
+            diagnostics.push(OcrDiagnostic {
+                code: OcrDiagnosticCode::ExistingTextSkipped,
+                severity: if is_unreadable {
+                    OcrDiagnosticSeverity::Warning
+                } else {
+                    OcrDiagnosticSeverity::Info
+                },
+                message,
+                page_number: Some(page),
+            });
+        }
+        let errors = MessageCollector::default();
+        let report = build_empty_report(pages, pages, false, warnings, errors, diagnostics);
+        assert_eq!(report.omitted_count, 1);
+        report
+    };
+    assert_eq!(report(false).outcome, OcrOutcome::NoPagesToProcess);
+    let unreadable = report(true);
+    assert_eq!(unreadable.outcome, OcrOutcome::Failed);
+    assert_eq!(unreadable.errors, ["Skipped page 10001"]);
 }

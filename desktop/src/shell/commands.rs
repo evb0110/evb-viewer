@@ -27,6 +27,9 @@ actions!(
         CheckForUpdates,
         About,
         Acknowledgements,
+        Guide,
+        KeyboardShortcuts,
+        ReportProblem,
         TaskManager,
         ShowLog,
         SaveLog,
@@ -34,6 +37,7 @@ actions!(
         HideOthers,
         ShowAll,
         Minimize,
+        ZoomWindow,
         CloseWindow,
         BringAllToFront,
         Save,
@@ -107,6 +111,7 @@ actions!(
         CloseTabsToRight,
         RevealInFolder,
         CopyPath,
+        CopyAsParagraphs,
         NewPaneRight,
         NewPaneDown,
         SplitRight,
@@ -162,6 +167,8 @@ pub enum Action {
     Menu,
     ClearRecent,
     Copy,
+    /// Copies the selected text with its broken lines joined into paragraphs.
+    CopyAsParagraphs,
     CopyPath,
     /// Selects the text of the pages in view (M16).
     SelectAll,
@@ -239,6 +246,8 @@ pub struct Focus {
     /// A new annotation may be made while the original PDF is being read.
     pub can_annotate: bool,
     pub has_selection: bool,
+    /// Next and Previous Match can step now (`Viewer::can_step_match`).
+    pub can_step_match: bool,
     pub has_path: bool,
     /// An annotation is selected in the document (M17).
     pub annotation: bool,
@@ -372,6 +381,7 @@ impl Action {
             Self::Menu => ("menu", "toolbar.appMenu", "ph:list"),
             Self::ClearRecent => ("clear-recent", "emptyState.clearHistory", "ph:trash"),
             Self::Copy => ("copy", "menu.copy", "ph:copy"),
+            Self::CopyAsParagraphs => ("copy-as-paragraphs", "textReview.paragraphs", "ph:copy"),
             Self::CopyPath => ("copy-path", "tabs.copyPath", "ph:copy"),
             Self::SelectAll => ("select-all", "menu.selectAll", "ph:selection-all"),
             Self::Find => ("search", "menu.find", "ph:magnifying-glass"),
@@ -560,6 +570,7 @@ impl Action {
             Reader(FitHeight) => mod_key(false, "2"),
             Action::Close => mod_key(false, "W"),
             Action::Copy => mod_key(false, "C"),
+            Action::CopyAsParagraphs => mod_key(true, "C"),
             Action::SelectAll => mod_key(false, "A"),
             Action::Find => mod_key(false, "F"),
             Action::Highlight => mod_key(true, "H"),
@@ -769,9 +780,9 @@ impl Action {
                 (focus.pdf, annotating)
             }
             DeleteAnnotation => (focus.pdf, annotating && focus.annotation),
-            Copy => (open, !composing && focus.has_selection),
+            Copy | CopyAsParagraphs => (open, !composing && focus.has_selection),
             CopyPath => (open && focus.has_path, !focus.moving),
-            SelectAll => (focus.pdf, !composing),
+            SelectAll => (open, !composing),
             Find => (open, !composing),
             Reader(Undo) => (focus.pdf, annotating && focus.undo),
             Reader(Redo) => (focus.pdf, annotating && focus.redo),
@@ -792,7 +803,7 @@ impl Action {
             | InsertPagesBefore
             | InsertPagesAfter => (focus.pdf, editing && !focus.saving),
             AddWhiteboardPage => (focus.pdf && focus.whiteboard, editing),
-            ExtractPages => (focus.pdf, editing),
+            ExtractPages => (focus.pdf, editing && !focus.exporting),
             // The page list's Alt+Up and Alt+Down; the menu leaves them out.
             MovePagesUp | MovePagesDown => (focus.pdf, editing && !focus.saving),
             NumberPages => (focus.pdf, editing && focus.labels),
@@ -832,7 +843,7 @@ impl Action {
             ReopenClosedTab => (true, focus.can_reopen_closed_tab),
             NextTab | PreviousTab => (true, focus.tabs > 1),
             NewPaneRight | NewPaneDown => (true, focus.can_split),
-            SplitRight | SplitDown => (focus.pdf, focus.can_split),
+            SplitRight | SplitDown => (open, focus.can_split),
             ToggleAssistant => (
                 focus.assistant_enabled,
                 focus.assistant_enabled && open && !composing,
@@ -915,6 +926,7 @@ impl Action {
             Self::Menu => Box::new(AppMenu),
             Self::ClearRecent => Box::new(ClearRecent),
             Self::Copy => Box::new(field::Copy),
+            Self::CopyAsParagraphs => Box::new(CopyAsParagraphs),
             Self::CopyPath => Box::new(CopyPath),
             Self::SelectAll => Box::new(field::SelectAll),
             Self::Find => Box::new(Find),
@@ -1076,6 +1088,8 @@ impl Action {
             Some(Self::ClearRecent)
         } else if any.is::<field::Copy>() {
             Some(Self::Copy)
+        } else if any.is::<CopyAsParagraphs>() {
+            Some(Self::CopyAsParagraphs)
         } else if any.is::<CopyPath>() {
             Some(Self::CopyPath)
         } else if any.is::<field::SelectAll>() {
@@ -1172,6 +1186,7 @@ const SHORTCUT_ORDER: &[&str] = &[
     "zoom.actualSize",
     "menu.cut",
     "menu.copy",
+    "textReview.paragraphs",
     "menu.paste",
     "menu.selectAll",
     "menu.maximizePane",
@@ -1223,6 +1238,8 @@ pub(crate) fn shortcut_reference(cx: &App) -> Vec<(&'static str, Vec<String>)> {
             "search.previousMatch"
         } else if action.is::<Minimize>() {
             "menu.minimizeWindow"
+        } else if action.is::<Guide>() {
+            "menu.guide"
         } else if let Some(command) = Action::from_gpui_action(binding.action()) {
             command.descriptor().1
         } else {
@@ -1357,6 +1374,7 @@ fn install_key_bindings(cx: &mut App) {
         // when no `TextField` is focused; `field::install` binds them in
         // `TextField` and handles them first when a field has focus.
         load_binding(secondary!("c"), field::Copy, context, cx),
+        load_binding(secondary!("shift-c"), CopyAsParagraphs, context, cx),
         load_binding(secondary!("x"), field::Cut, context, cx),
         load_binding(secondary!("v"), field::Paste, context, cx),
         load_binding(secondary!("a"), field::SelectAll, context, cx),
@@ -1395,7 +1413,8 @@ fn install_key_bindings(cx: &mut App) {
         load_binding("ctrl-y", field::Redo, context, cx),
         load_binding("ctrl-shift-z", field::Redo, context, cx),
         load_binding("ctrl-shift-w", CloseWindow, context, cx),
-        // Preserve Alt+Left/Right for bookmark promote/demote in Edit mode.
+        load_binding("f1", Guide, context, cx),
+        // Preserve Alt+Left/Right for moving bookmarks out/in inside an editable bookmark tree.
         load_binding("alt-left", gpui::NoAction, Some("BookmarkTree"), cx),
         load_binding("alt-right", gpui::NoAction, Some("BookmarkTree"), cx),
     ]);
@@ -1683,6 +1702,7 @@ mod tests {
             Reader(DragMode),
             Reader(TextSelect),
             Copy,
+            CopyAsParagraphs,
             SelectAll,
             Reader(ToggleSidebar),
             Find,
@@ -1779,6 +1799,7 @@ mod tests {
                 (secondary!("shift-i"), Action::Image),
                 (secondary!("shift-v"), Action::PasteImage),
                 (secondary!("c"), Action::Copy),
+                (secondary!("shift-c"), Action::CopyAsParagraphs),
                 (secondary!("a"), Action::SelectAll),
                 (secondary!("shift-h"), Action::Highlight),
                 (secondary!("shift-n"), Action::Reader(Command::QuickNote)),
@@ -1860,7 +1881,7 @@ mod tests {
                 // AltGr (Ctrl+Alt) must not match Alt+Left/Right.
                 assert_eq!(resolve("ctrl-alt-left", &workspace), None);
                 assert_eq!(resolve("ctrl-alt-right", &workspace), None);
-                // BookmarkTree (Edit mode only) reserves Alt+Left/Right for promote/demote.
+                // BookmarkTree reserves Alt+Left/Right for moving bookmarks out/in.
                 let bookmark_tree = [
                     KeyContext::parse("Workspace").unwrap(),
                     KeyContext::parse("BookmarkTree").unwrap(),
@@ -2029,6 +2050,7 @@ mod tests {
             Menu,
             ClearRecent,
             Copy,
+            CopyAsParagraphs,
             CopyPath,
             SelectAll,
             Find,
@@ -2100,6 +2122,7 @@ mod tests {
                 | Menu
                 | ClearRecent
                 | Copy
+                | CopyAsParagraphs
                 | CopyPath
                 | SelectAll
                 | Find
@@ -2279,6 +2302,7 @@ mod tests {
                     find_keys("menu.closeWindow"),
                     Some(format!("{primary}+{shift}+W"))
                 );
+                assert_eq!(find_keys("menu.guide"), Some("F1".to_owned()));
             }
         });
     }

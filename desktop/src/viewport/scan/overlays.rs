@@ -3,7 +3,7 @@
 use super::super::Viewer;
 use super::{
     Area, CutterDrag, Drag, Grip, PlacementDrag, Rendered, Shown, Side, ZoneCorner, ZoneDrag,
-    ZoneDragMode, ZoneKind, ZoneToolMode,
+    ZoneDragMode, ZoneKind, ZoneToolMode, preview::PREVIEW_ZOOM_FIT,
 };
 use crate::scan::{
     findings,
@@ -15,9 +15,9 @@ use crate::scan::{
 };
 use crate::ui;
 use gpui::{
-    App, BorderStyle, Bounds, Context, Corners, Edges, Hitbox, Hsla, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, fill as fill_quad, point, px, quad, rgb,
-    rgba, size,
+    App, BorderStyle, Bounds, Context, Corners, CursorStyle, Edges, Hitbox, Hsla, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, fill as fill_quad, point, px, quad, rgba,
+    size,
 };
 use serde_json::{Value, json};
 
@@ -103,6 +103,16 @@ impl CutterLine {
         };
         (f32::from(pos.x) - f32::from(self.x)).abs() <= SEAM_GRIP && pos.y >= top && pos.y <= bottom
     }
+}
+
+/// How the divider of a spread is drawn.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct CutterState {
+    pub(super) dragging: bool,
+    /// The keyboard is on it.
+    pub(super) focused: bool,
+    /// Only a hairline while nothing is on it, for a view that shows the result.
+    pub(super) quiet: bool,
 }
 
 pub(super) const FIXED_ALIGNMENTS: [Alignment; 9] = [
@@ -225,12 +235,7 @@ pub(super) fn zone_bounds_from_drag(start: (f64, f64), now: (f64, f64)) -> Area 
 
 /// Computes the live rectangle of an active zone drag (drawing, moving, or corner-resizing).
 pub(super) fn zone_drag_area(drag: &ZoneDrag) -> Area {
-    let unit = Area {
-        x: 0.0,
-        y: 0.0,
-        w: 1.0,
-        h: 1.0,
-    };
+    let unit = Area::PAGE;
     match drag.mode {
         ZoneDragMode::Draw => zone_bounds_from_drag(drag.start, drag.now),
         ZoneDragMode::Move { original, .. } => {
@@ -238,19 +243,12 @@ pub(super) fn zone_drag_area(drag: &ZoneDrag) -> Area {
         }
         ZoneDragMode::Resize {
             corner, original, ..
-        } => {
-            let dx = drag.now.0 - drag.start.0;
-            let dy = drag.now.1 - drag.start.1;
-            let (h_side, v_side) = match corner {
-                ZoneCorner::TopLeft => (Side::Left, Side::Top),
-                ZoneCorner::TopRight => (Side::Right, Side::Top),
-                ZoneCorner::BottomRight => (Side::Right, Side::Bottom),
-                ZoneCorner::BottomLeft => (Side::Left, Side::Bottom),
-            };
-            original
-                .with_side(h_side, original.side(h_side) + dx, unit)
-                .with_side(v_side, original.side(v_side) + dy, unit)
-        }
+        } => original.dragged(
+            corner.grip(),
+            drag.now.0 - drag.start.0,
+            drag.now.1 - drag.start.1,
+            unit,
+        ),
     }
 }
 
@@ -323,45 +321,6 @@ fn paint_dashed_rect_outline(
     }
 }
 
-/// Paints a soft drop shadow and crisp white paper surface behind `fitted` (`uniform-canvas`).
-pub(super) fn paint_paper_backdrop(window: &mut Window, fitted: Bounds<Pixels>, dark: bool) {
-    let (ox, oy) = (f32::from(fitted.origin.x), f32::from(fitted.origin.y));
-    let (w, h) = (f32::from(fitted.size.width), f32::from(fitted.size.height));
-    if w <= 0.0 || h <= 0.0 {
-        return;
-    }
-    let outer_shadow = if dark {
-        rgba(0x00000044)
-    } else {
-        rgba(0x17181614)
-    };
-    let inner_shadow = if dark {
-        rgba(0x00000066)
-    } else {
-        rgba(0x17181622)
-    };
-    window.paint_quad(fill_quad(
-        Bounds::new(
-            point(px(ox - 2.0), px(oy + 1.0)),
-            size(px(w + 4.0), px(h + 4.0)),
-        ),
-        outer_shadow,
-    ));
-    window.paint_quad(fill_quad(
-        Bounds::new(
-            point(px(ox - 1.0), px(oy + 1.0)),
-            size(px(w + 2.0), px(h + 2.0)),
-        ),
-        inner_shadow,
-    ));
-    window.paint_quad(fill_quad(fitted, rgb(0xffffff)));
-}
-
-/// Paints a crisp 1px outer hairline border around the paper surface `fitted`.
-pub(super) fn paint_paper_border(window: &mut Window, fitted: Bounds<Pixels>, border_color: Hsla) {
-    paint_rect_outline(window, fitted, 1.0, border_color);
-}
-
 /// Paints Stable-styled overlays onto the Original preview canvas: optional dimmed scrim and
 /// content box handles (lossless mode or active box drag), Stable's solid vertical spread cutter
 /// with centered 6-dot grab pill, and manual picture/fill zone rectangles.
@@ -369,10 +328,10 @@ pub(super) fn paint_paper_border(window: &mut Window, fitted: Bounds<Pixels>, bo
 pub(super) fn paint_original_overlays(
     window: &mut Window,
     cx: &App,
-    over: &Hitbox,
+    over: &Stage,
     fitted: Bounds<Pixels>,
     boxes: Option<&[BoxOverlay]>,
-    cutter: Option<(f64, bool)>,
+    cutter: Option<(f64, CutterState)>,
     zones: &[ZoneOverlay],
     colors: OverlayColors,
 ) {
@@ -388,6 +347,8 @@ pub(super) fn paint_original_overlays(
         )
     };
 
+    // Paper is white in both themes, so what is drawn on it does not follow the theme.
+    let on_paper: Hsla = rgba(ui::tokens::LIGHT.primary).into();
     if let Some(boxes) = boxes {
         // 1. Dimmed scrim outside each content box within its half region.
         let scrim: Hsla = rgba(0x17181638).into();
@@ -439,14 +400,15 @@ pub(super) fn paint_original_overlays(
 
         for item in boxes {
             let stroke = if item.manual || item.dragging {
-                colors.primary
+                on_paper
             } else {
-                colors.primary.opacity(0.72)
+                on_paper.opacity(0.72)
             };
             paint_crop_outline(
                 window,
                 over,
                 to_bounds(item.area),
+                to_bounds(item.region),
                 stroke,
                 item.dragging || item.focused,
             );
@@ -454,10 +416,10 @@ pub(super) fn paint_original_overlays(
     }
 
     // 3. Vertical spread cutter line and centered grab pill (`CutterOverlay.vue`).
-    if let Some((cut_x, dragging)) = cutter
+    if let Some((cut_x, state)) = cutter
         && let Some(line) = CutterLine::for_original(fitted, cut_x)
     {
-        paint_spread_cutter(window, cx, over, line, dragging, colors);
+        paint_spread_cutter(window, cx, over, line, state, colors);
     }
 
     // 4. Manual picture & fill zone rectangles (`ZoneEditorOverlay.vue`).
@@ -485,7 +447,7 @@ pub(super) fn paint_original_overlays(
         } else {
             paint_rect_outline(window, b, stroke_w, accent);
         }
-        if zone.selected && !zone.draft {
+        if !over.held && zone.selected && !zone.draft {
             let (bl, bt) = (b.left(), b.top());
             let (br, bb) = (b.right(), b.bottom());
             let corners = [
@@ -499,9 +461,9 @@ pub(super) fn paint_original_overlays(
                 .position(|(pt, _)| mouse.is_some_and(|mouse| ui::handle::hits(*pt, mouse)));
             for (index, (pt, (dx, dy))) in corners.iter().enumerate() {
                 let hovered = hovered_corner == Some(index);
-                ui::handle::paint(window, *pt, colors.primary, hovered);
+                ui::handle::paint(window, *pt, on_paper, hovered);
                 if hovered {
-                    window.set_cursor_style(ui::handle::resize_cursor(*dx, *dy), over);
+                    window.set_cursor_style(ui::handle::resize_cursor(*dx, *dy), &over.hitbox);
                 }
             }
             let watch: Vec<Point<Pixels>> = corners.iter().map(|(pt, _)| *pt).collect();
@@ -542,133 +504,152 @@ pub(super) fn cleaned_content_bounds(
     )
 }
 
-/// Projects an in-progress source-space crop `drag` into Cleaned canvas coordinates so the outline
-/// tracks the pointer 1:1 during a Cleaned crop handle drag.
-pub(super) fn projected_cleaned_content(output: &Shown, drag: Option<&Drag>) -> Area {
-    let Some(drag) = drag.filter(|d| d.half == output.half) else {
-        return output.canvas_content;
-    };
-    if drag.from.w <= 1e-6 || drag.from.h <= 1e-6 {
-        return output.canvas_content;
-    }
-    Area {
-        x: output.canvas_content.x
-            + ((drag.now.x - drag.from.x) / drag.from.w) * output.canvas_content.w,
-        y: output.canvas_content.y
-            + ((drag.now.y - drag.from.y) / drag.from.h) * output.canvas_content.h,
-        w: (drag.now.w / drag.from.w) * output.canvas_content.w,
-        h: (drag.now.h / drag.from.h) * output.canvas_content.h,
-    }
-}
-
-pub(super) fn paint_content_box(
-    window: &mut Window,
-    over: &Hitbox,
-    fitted: Bounds<Pixels>,
-    canvas_content: Area,
-    focused: bool,
-    colors: OverlayColors,
-) {
-    let bounds = cleaned_content_bounds(fitted, canvas_content);
-    paint_crop_outline(window, over, bounds, colors.primary, focused);
+/// The preview area under the overlays. A held stage offers no grips: its tools wait.
+#[derive(Clone)]
+pub(super) struct Stage {
+    pub hitbox: Hitbox,
+    pub held: bool,
 }
 
 /// `position` while nothing covers the preview there, so a menu above it keeps its own pointer.
-fn pointer_over(over: &Hitbox, position: Point<Pixels>, window: &Window) -> Option<Point<Pixels>> {
-    over.is_hovered(window).then_some(position)
+fn pointer_over(over: &Stage, position: Point<Pixels>, window: &Window) -> Option<Point<Pixels>> {
+    (!over.held && over.hitbox.is_hovered(window)).then_some(position)
 }
 
-fn crop_grips_visible(
-    hit_bounds: Bounds<Pixels>,
-    mouse: Option<Point<Pixels>>,
-    active: bool,
-) -> bool {
-    active || mouse.is_some_and(|mouse| hit_bounds.contains(&mouse))
+/// How near the pointer comes to an edge of a content box before its grips show.
+const GRIPS_REACH: f32 = ui::handle::CATCH;
+
+fn crop_grips_visible(bounds: Bounds<Pixels>, mouse: Option<Point<Pixels>>, active: bool) -> bool {
+    let reach = px(GRIPS_REACH);
+    active
+        || mouse.is_some_and(|mouse| {
+            bounds.dilate(reach).contains(&mouse) && !bounds.dilate(-reach).contains(&mouse)
+        })
 }
 
-/// The outline always shows what is kept. Only the grips wait for the pointer.
+/// Where the grips of the box painted at `bounds` stand.
+fn grip_points(bounds: Bounds<Pixels>) -> [(Grip, Point<Pixels>); 8] {
+    let (left, top, right, bottom) = (bounds.left(), bounds.top(), bounds.right(), bounds.bottom());
+    let middle = bounds.center();
+    use Side::{Bottom, Left, Right, Top};
+    [
+        (Grip::Corner(Left, Top), point(left, top)),
+        (Grip::Side(Top), point(middle.x, top)),
+        (Grip::Corner(Right, Top), point(right, top)),
+        (Grip::Side(Right), point(right, middle.y)),
+        (Grip::Corner(Right, Bottom), point(right, bottom)),
+        (Grip::Side(Bottom), point(middle.x, bottom)),
+        (Grip::Corner(Left, Bottom), point(left, bottom)),
+        (Grip::Side(Left), point(left, middle.y)),
+    ]
+}
+
+/// The edge or corner of the box painted at `bounds` that a press at `at` grips.
+fn grip_at(bounds: Bounds<Pixels>, at: Point<Pixels>) -> Option<Grip> {
+    if !bounds.dilate(px(GRIP)).contains(&at) {
+        return None;
+    }
+    let near = |a: Pixels, b: Pixels| (f32::from(a) - f32::from(b)).abs() <= GRIP;
+    let one_of = |at, low: (Pixels, Side), high: (Pixels, Side)| {
+        [low, high]
+            .into_iter()
+            .find(|(edge, _)| near(at, *edge))
+            .map(|(_, side)| side)
+    };
+    let across = one_of(
+        at.x,
+        (bounds.left(), Side::Left),
+        (bounds.right(), Side::Right),
+    );
+    let down = one_of(
+        at.y,
+        (bounds.top(), Side::Top),
+        (bounds.bottom(), Side::Bottom),
+    );
+    match (across, down) {
+        (Some(h), Some(v)) => Some(Grip::Corner(h, v)),
+        (Some(side), None) | (None, Some(side)) => Some(Grip::Side(side)),
+        (None, None) => None,
+    }
+}
+
+fn grip_cursor(grip: Grip) -> CursorStyle {
+    let along = |side| match side {
+        Side::Left | Side::Top => -1.0,
+        Side::Right | Side::Bottom => 1.0,
+    };
+    match grip {
+        Grip::Move => CursorStyle::Arrow,
+        Grip::Side(Side::Left | Side::Right) => ui::handle::resize_cursor(1.0, 0.0),
+        Grip::Side(_) => ui::handle::resize_cursor(0.0, 1.0),
+        Grip::Corner(h, v) => ui::handle::resize_cursor(along(h), along(v)),
+    }
+}
+
+/// Whether the whole square of a grip at `center` lies on `sheet`. One that does not would look
+/// like a notch in the edge of the paper or in the cut, so it is not drawn; its edge still grips.
+fn grip_fits(sheet: Bounds<Pixels>, center: Point<Pixels>) -> bool {
+    let grip = ui::handle::bounds(center);
+    grip.left() >= sheet.left()
+        && grip.top() >= sheet.top()
+        && grip.right() <= sheet.right()
+        && grip.bottom() <= sheet.bottom()
+}
+
+/// The outline always shows what is kept. Only the grips wait for the pointer. `sheet` is the
+/// half of the page the box belongs to. `active` keeps the grips shown.
 fn paint_crop_outline(
     window: &mut Window,
-    over: &Hitbox,
+    over: &Stage,
     bounds: Bounds<Pixels>,
+    sheet: Bounds<Pixels>,
     stroke: Hsla,
     active: bool,
 ) {
-    let (bw, bh) = (bounds.size.width, bounds.size.height);
-    if bw < px(4.0) || bh < px(4.0) {
+    if bounds.size.width < px(4.0) || bounds.size.height < px(4.0) {
         return;
     }
-    let hit_bounds = bounds
-        .dilate(px(GRIP))
-        .intersect(&window.content_mask().bounds);
-    let mouse = pointer_over(over, window.mouse_position(), window);
-    let show_grips = crop_grips_visible(hit_bounds, mouse, active);
+    let active = active && !over.held;
+    let feedback = move |mouse: Option<Point<Pixels>>| {
+        (
+            crop_grips_visible(bounds, mouse, active),
+            mouse.and_then(|mouse| grip_at(bounds, mouse)),
+        )
+    };
+    let now = feedback(pointer_over(over, window.mouse_position(), window));
+    let (show_grips, hovered) = now;
     paint_rect_outline(window, bounds, 1.0, stroke);
-    if !show_grips {
-        let over = over.clone();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
-            if phase.capture()
-                && crop_grips_visible(
-                    hit_bounds,
-                    pointer_over(&over, event.position, window),
-                    false,
-                )
-            {
-                window.refresh();
+    if show_grips {
+        let sheet = sheet.intersect(&window.content_mask().bounds);
+        for (grip, center) in grip_points(bounds) {
+            if grip_fits(sheet, center) {
+                ui::handle::paint(window, center, stroke, hovered == Some(grip));
             }
-        });
-        return;
-    }
-
-    let (left, top, right, bottom) = (bounds.left(), bounds.top(), bounds.right(), bounds.bottom());
-    let (mid_x, mid_y) = (left + bw * 0.5, top + bh * 0.5);
-    let handle_points = [
-        (point(left, top), (-1.0_f32, -1.0_f32)),
-        (point(mid_x, top), (0.0, -1.0)),
-        (point(right, top), (1.0, -1.0)),
-        (point(right, mid_y), (1.0, 0.0)),
-        (point(right, bottom), (1.0, 1.0)),
-        (point(mid_x, bottom), (0.0, 1.0)),
-        (point(left, bottom), (-1.0, 1.0)),
-        (point(left, mid_y), (-1.0, 0.0)),
-    ];
-    let hovered_handle = handle_points
-        .iter()
-        .position(|(pt, _)| mouse.is_some_and(|mouse| ui::handle::hits(*pt, mouse)));
-    for (index, (pt, (dx, dy))) in handle_points.iter().enumerate() {
-        let hovered = hovered_handle == Some(index);
-        ui::handle::paint(window, *pt, stroke, hovered);
-        if hovered {
-            window.set_cursor_style(ui::handle::resize_cursor(*dx, *dy), over);
         }
     }
-    if !active {
-        let watch: Vec<Point<Pixels>> = handle_points.iter().map(|(pt, _)| *pt).collect();
-        let over = over.clone();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
-            if phase.capture() {
-                let mouse = pointer_over(&over, event.position, window);
-                let next_handle =
-                    mouse.and_then(|at| watch.iter().position(|pt| ui::handle::hits(*pt, at)));
-                if !crop_grips_visible(hit_bounds, mouse, false) || next_handle != hovered_handle {
-                    window.refresh();
-                }
-            }
-        });
+    if let Some(grip) = hovered {
+        window.set_cursor_style(grip_cursor(grip), &over.hitbox);
     }
+    let over = over.clone();
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+        if phase.capture() && feedback(pointer_over(&over, event.position, window)) != now {
+            window.refresh();
+        }
+    });
 }
 
 /// Paints the vertical spread cutter line and centered 6-dot grab pill for `line`, using the same
 /// rest/active colours as `ui::Sash`, clamped strictly within `stage` (`CutterOverlay.vue`).
+/// A quiet divider is a hairline until the pointer, a drag or the keyboard is on it.
 pub(super) fn paint_spread_cutter(
     window: &mut Window,
     cx: &App,
-    over: &Hitbox,
+    over: &Stage,
     line: CutterLine,
-    dragging: bool,
+    state: CutterState,
     colors: OverlayColors,
 ) {
-    let stage = over.bounds;
+    let stage = over.hitbox.bounds;
     let Some((y_top, y_bottom)) = line.clipped_to(stage) else {
         return;
     };
@@ -676,16 +657,22 @@ pub(super) fn paint_spread_cutter(
     if line_h <= 0.0 {
         return;
     }
+    let CutterState {
+        dragging,
+        focused,
+        quiet,
+    } = state;
     let hit =
         move |mouse: Option<Point<Pixels>>| mouse.is_some_and(|mouse| line.hit_test(stage, mouse));
     let hovered = hit(pointer_over(over, window.mouse_position(), window));
-    let lit = dragging || hovered;
+    let lit = dragging || focused || hovered;
+    let plain = (quiet || over.held) && !lit;
     let cursor = ui::handle::resize_cursor(1.0, 0.0);
     if dragging {
         window.set_window_cursor_style(cursor);
     } else {
         if hovered {
-            window.set_cursor_style(cursor, over);
+            window.set_cursor_style(cursor, &over.hitbox);
         }
         let over = over.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
@@ -707,17 +694,22 @@ pub(super) fn paint_spread_cutter(
     let line_x = if lit { seam_x - hairline } else { seam_x };
 
     // Contrast halo behind the line (`box-shadow: 0 0 0 1px var(--app-bg)`).
-    window.paint_quad(fill_quad(
-        Bounds::new(
-            point(line_x - hairline, y_top),
-            size(line_w + hairline + hairline, px(line_h)),
-        ),
-        colors.chrome.opacity(0.85),
-    ));
+    if !plain {
+        window.paint_quad(fill_quad(
+            Bounds::new(
+                point(line_x - hairline, y_top),
+                size(line_w + hairline + hairline, px(line_h)),
+            ),
+            colors.chrome.opacity(0.85),
+        ));
+    }
     window.paint_quad(fill_quad(
         Bounds::new(point(line_x, y_top), size(line_w, px(line_h))),
         line_color,
     ));
+    if plain {
+        return;
+    }
 
     // Centered rounded grab pill (`24px x 17px`, 6-dot grip, matching CutterOverlay.vue).
     let pill_w = 24.0_f32;
@@ -894,10 +886,6 @@ impl MarginGeometry {
     }
 }
 
-pub(super) fn cleaned_overlay_flags(eligible: bool, margin_active: bool) -> (bool, bool) {
-    (eligible && !margin_active, eligible && margin_active)
-}
-
 pub(super) fn paint_cleaned_overlays(
     window: &mut Window,
     fitted: Bounds<Pixels>,
@@ -975,7 +963,45 @@ pub(super) fn paint_cleaned_overlays(
     }
 }
 
+impl ZoneCorner {
+    pub(super) fn grip(self) -> Grip {
+        match self {
+            Self::TopLeft => Grip::Corner(Side::Left, Side::Top),
+            Self::TopRight => Grip::Corner(Side::Right, Side::Top),
+            Self::BottomRight => Grip::Corner(Side::Right, Side::Bottom),
+            Self::BottomLeft => Grip::Corner(Side::Left, Side::Bottom),
+        }
+    }
+}
+
 impl Area {
+    /// The whole page.
+    pub(super) const PAGE: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 1.0,
+    };
+
+    /// The box after its `grip` moved by `(dx, dy)`, by pointer or by key.
+    pub(super) fn dragged(self, grip: Grip, dx: f64, dy: f64, within: Area) -> Area {
+        match grip {
+            Grip::Move => self.moved(dx, dy, within),
+            Grip::Side(side) => {
+                let d = if matches!(side, Side::Left | Side::Right) {
+                    dx
+                } else {
+                    dy
+                };
+                self.with_side(side, self.side(side) + d, within)
+            }
+            Grip::Corner(h, v) => {
+                self.with_side(h, self.side(h) + dx, within)
+                    .with_side(v, self.side(v) + dy, within)
+            }
+        }
+    }
+
     pub(super) fn side(&self, side: Side) -> f64 {
         match side {
             Side::Left => self.x,
@@ -1046,6 +1072,145 @@ impl Area {
 }
 
 impl Viewer {
+    /// The detection record of the shown page.
+    pub(super) fn scan_page_record(&self, cx: &App) -> Option<job::PageRecord> {
+        let doc = self.shared()?.read(cx);
+        doc.scan
+            .current(doc.generation)
+            .and_then(|records| records.page(self.scan.page))
+            .cloned()
+    }
+
+    fn scan_zone_at(&self, kind: ZoneKind, index: usize, cx: &App) -> Option<super::SelectedZone> {
+        let document = self.shared()?.read(cx);
+        let page = self.scan.page;
+        let options = &document.scan.options;
+        let zones = &options
+            .page_overrides
+            .get(&page)
+            .unwrap_or(&options.page_override_defaults)
+            .manual_zones;
+        let (polygon, layer) = match kind {
+            ZoneKind::Picture => {
+                let zone = zones.picture.get(index)?;
+                (zone.polygon.clone(), Some(zone.layer))
+            }
+            ZoneKind::Fill => (zones.fill.get(index)?.clone(), None),
+        };
+        Some(super::SelectedZone {
+            page,
+            generation: document.generation,
+            revision: document.scan.prefs_dirty,
+            kind,
+            index,
+            polygon,
+            layer,
+        })
+    }
+
+    pub(super) fn scan_selected_zone(&self, cx: &App) -> Option<(ZoneKind, usize)> {
+        let selected = self.scan.selected_zone.as_ref()?;
+        let current = self.scan_zone_at(selected.kind, selected.index, cx)?;
+        (&current == selected).then_some((selected.kind, selected.index))
+    }
+
+    pub(super) fn scan_select_zone(
+        &mut self,
+        kind: ZoneKind,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.scan.selected_zone = self.scan_zone_at(kind, index, cx);
+        if let Some(layer) = self.scan.selected_zone.as_ref().and_then(|zone| zone.layer) {
+            self.scan.zone_layer = layer;
+        }
+        cx.notify();
+    }
+
+    /// Writes `area` as the rectangle of a zone the shown page already has.
+    pub(super) fn scan_commit_zone(
+        &mut self,
+        kind: ZoneKind,
+        index: usize,
+        area: Area,
+        rotation: u16,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scan_selected_zone(cx) != Some((kind, index)) {
+            return;
+        }
+        let polygon = ZonePolygon::rectangle(area.x, area.y, area.w, area.h, rotation);
+        let page = self.scan.page;
+        self.scan_edit(
+            |o| {
+                o.edit_page(page, |p| {
+                    let slot = match kind {
+                        ZoneKind::Picture => p
+                            .manual_zones
+                            .picture
+                            .get_mut(index)
+                            .map(|zone| &mut zone.polygon),
+                        ZoneKind::Fill => p.manual_zones.fill.get_mut(index),
+                    };
+                    if let Some(slot) = slot {
+                        *slot = polygon.clone();
+                    }
+                })
+            },
+            cx,
+        );
+        self.scan_select_zone(kind, index, cx);
+        self.record(json!({"event": "scan-zone-updated", "page": page, "kind": format!("{kind:?}"), "index": index}));
+    }
+
+    pub(super) fn scan_delete_zone(&mut self, cx: &mut Context<Self>) {
+        let Some((kind, index)) = self.scan_selected_zone(cx) else {
+            return;
+        };
+        self.scan.selected_zone = None;
+        let page = self.scan.page;
+        self.scan_edit(
+            |o| {
+                o.edit_page(page, |p| match kind {
+                    ZoneKind::Picture if index < p.manual_zones.picture.len() => {
+                        p.manual_zones.picture.remove(index);
+                    }
+                    ZoneKind::Fill if index < p.manual_zones.fill.len() => {
+                        p.manual_zones.fill.remove(index);
+                    }
+                    _ => {}
+                })
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn scan_commit_cutter(&mut self, x: f64, rotation: u16, cx: &mut Context<Self>) {
+        let page = self.scan.page;
+        self.scan_edit(
+            |o| {
+                o.edit_page(page, |p| {
+                    p.manual_split = Some(Split {
+                        x_normalized: x,
+                        rotation_degrees: rotation,
+                    });
+                })
+            },
+            cx,
+        );
+        self.record(json!({"event": "scan-cutter", "page": page, "x": x}));
+    }
+
+    /// Which way the cut moves on the source page when the Cleaned divider moves to the right:
+    /// a right-to-left spread shows its halves in the opposite order.
+    pub(super) fn scan_cleaned_cutter_sign(&self, cx: &App) -> f64 {
+        let mirrored = self.scan_options(cx).reading_order == ReadingOrder::Rtl
+            && self
+                .scan_current_preview(cx)
+                .is_some_and(|shown| shown.outputs.len() > 1);
+        if mirrored { -1.0 } else { 1.0 }
+    }
+
     /// Normalized X position of the spread cutter on the turned page, if this page has a cut (PR-S07).
     pub(super) fn scan_cutter_x(
         &self,
@@ -1093,7 +1258,7 @@ impl Viewer {
         output: &Shown,
         page: &crate::scan::settings::PageOverride,
     ) -> Option<Area> {
-        if page.rotation_degrees != shown.rotation {
+        if page.rotation_degrees != shown.rotation || page.manual_split != shown.layout.2 {
             return None;
         }
         if let Some(drag) = &self.scan.drag
@@ -1125,11 +1290,17 @@ impl Viewer {
         }
     }
 
-    /// True when no preview is shown yet or the shown preview matches `page`'s current rotation.
-    /// Guards source-relative editing against stale retained previews (R2.5).
-    pub(super) fn scan_rotation_matches(&self, page: &PageOverride, cx: &gpui::App) -> bool {
-        self.scan_current_preview(cx)
-            .is_none_or(|sh| sh.rotation == page.rotation_degrees)
+    /// Retained pictures remain visible while the requested layout is rendered.
+    /// Only the geometry that fits the current page and choices accepts input.
+    pub(super) fn scan_geometry_matches(&self, page: &PageOverride, cx: &gpui::App) -> bool {
+        self.scan.shown_rendered().is_none()
+            || self.scan_current_preview(cx).is_some_and(|sh| {
+                sh.rotation == page.rotation_degrees
+                    && sh.layout.1 == page.layout_override
+                    && self.shared().is_some_and(|shared| {
+                        shared.read(cx).scan.options.layout_mode == sh.layout.0
+                    })
+            })
     }
 
     /// Writes `area` as the manual box of `half` on the shown page.
@@ -1138,7 +1309,8 @@ impl Viewer {
             return;
         };
         let page_num = self.scan.page;
-        if self.scan_options(cx).page(page_num).rotation_degrees != shown.rotation {
+        let page = self.scan_options(cx).page(page_num);
+        if !self.scan_geometry_matches(&page, cx) || page.manual_split != shown.layout.2 {
             return;
         }
         let Some(output) = shown.outputs.iter().find(|o| o.half == half) else {
@@ -1211,9 +1383,10 @@ impl Viewer {
         }
     }
 
-    /// Whether the Original picture shows its content boxes. A hidden box takes no press.
+    /// Whether the Original picture shows its content boxes: whenever they decide what is kept,
+    /// except while zones are drawn there. A hidden box takes no press.
     pub(super) fn scan_original_boxes_shown(&self, options: &Options) -> bool {
-        options.preserve_original_quality || self.scan.crop_focus.is_some()
+        options.preserve_original_quality || (options.crop && !self.scan.zone_editing)
     }
 
     /// Handles a left mouse press on the Original canvas. Returns `true` if the press engaged a
@@ -1221,7 +1394,10 @@ impl Viewer {
     pub(super) fn scan_press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);
-        if !self.scan_rotation_matches(&page, cx) {
+        if self.scan_stage_held(cx)
+            || !self.scan_geometry_matches(&page, cx)
+            || self.scan_awaits_detection(cx)
+        {
             return false;
         }
         let p = event.position;
@@ -1245,7 +1421,7 @@ impl Viewer {
                 let nx = f64::from(((f32::from(p.x) - ix) / iw).clamp(0.0, 1.0));
                 let ny = f64::from(((f32::from(p.y) - iy) / ih).clamp(0.0, 1.0));
                 if self.scan.zone_editing {
-                    if let Some((sel_kind, sel_idx)) = self.scan.selected_zone {
+                    if let Some((sel_kind, sel_idx)) = self.scan_selected_zone(cx) {
                         let sel_poly = match sel_kind {
                             ZoneKind::Picture => {
                                 page.manual_zones.picture.get(sel_idx).map(|z| &z.polygon)
@@ -1354,12 +1530,7 @@ impl Viewer {
                                 )
                             });
                         if let Some((kind, idx, original, rotation)) = hit_zone {
-                            self.scan.selected_zone = Some((kind, idx));
-                            if kind == ZoneKind::Picture
-                                && let Some(zone) = page.manual_zones.picture.get(idx)
-                            {
-                                self.scan.zone_layer = zone.layer;
-                            }
+                            self.scan_select_zone(kind, idx, cx);
                             self.scan.zone_drag = Some(ZoneDrag {
                                 kind,
                                 mode: ZoneDragMode::Move {
@@ -1395,13 +1566,7 @@ impl Viewer {
                 }
             }
             // PR-S07: grip the spread cutter line before content boxes.
-            let record = self.shared().and_then(|shared| {
-                let doc = shared.read(cx);
-                doc.scan
-                    .current(doc.generation)
-                    .and_then(|r| r.page(self.scan.page))
-                    .cloned()
-            });
+            let record = self.scan_page_record(cx);
             if let Some(cut_x) =
                 self.scan_cutter_x(self.scan_current_preview(cx), &page, record.as_ref())
                 && let Some(line) = CutterLine::for_original(image, cut_x)
@@ -1420,6 +1585,10 @@ impl Viewer {
                     .scan_current_preview(cx)
                     .map_or(page.rotation_degrees, |sh| sh.rotation);
                 self.scan.cutter_drag = Some(CutterDrag {
+                    source: self.scan.shown_rendered().cloned(),
+                    split: page.manual_split,
+                    original: true,
+                    span: f32::from(line.span_width).max(1.0),
                     start_x: cut_x,
                     now_x: cut_x,
                     start_px: f32::from(p.x),
@@ -1433,55 +1602,20 @@ impl Viewer {
         if !self.scan_original_boxes_shown(&options) {
             return false;
         }
-        let mut hit = None;
-        for output in self
-            .scan_current_preview(cx)
-            .map_or(&[][..], |s| &s.outputs[..])
-        {
-            let shown = self
-                .scan_current_preview(cx)
-                .expect("iterating its outputs");
-            let Some(area) = self.scan_box(shown, output, &page) else {
-                continue;
-            };
-            let Some(b) = self.scan_screen(area) else {
-                continue;
-            };
-            let near = |a: Pixels, b: Pixels| (f32::from(a) - f32::from(b)).abs() <= GRIP;
-            let (l, t, r, bt) = (
-                b.origin.x,
-                b.origin.y,
-                b.origin.x + b.size.width,
-                b.origin.y + b.size.height,
-            );
-            let inside_x = p.x >= l - px(GRIP) && p.x <= r + px(GRIP);
-            let inside_y = p.y >= t - px(GRIP) && p.y <= bt + px(GRIP);
-            if !inside_x || !inside_y {
-                continue;
-            }
-            let horizontal = if near(p.x, l) {
-                Some(Side::Left)
-            } else if near(p.x, r) {
-                Some(Side::Right)
-            } else {
-                None
-            };
-            let vertical = if near(p.y, t) {
-                Some(Side::Top)
-            } else if near(p.y, bt) {
-                Some(Side::Bottom)
-            } else {
-                None
-            };
-            let grip = match (horizontal, vertical) {
-                (Some(h), Some(v)) => Grip::Corner(h, v),
-                (Some(side), None) | (None, Some(side)) => Grip::Side(side),
-                (None, None) => Grip::Move,
-            };
-            hit = Some((output.half, grip, area));
-            break;
-        }
-        let Some((half, grip, area)) = hit else {
+        // Inside a box a second press zooms, and a drag on a zoomed page pans.
+        let moves = event.click_count == 1 && self.scan.zoom <= PREVIEW_ZOOM_FIT;
+        let hit = self.scan_current_preview(cx).and_then(|shown| {
+            shown.outputs.iter().find_map(|output| {
+                let area = self.scan_box(shown, output, &page)?;
+                let bounds = self.scan_screen(area)?;
+                let grip = grip_at(bounds, p)
+                    .or_else(|| (moves && bounds.contains(&p)).then_some(Grip::Move))?;
+                Some((output.half, grip, area))
+            })
+        });
+        let (Some((half, grip, area)), Some(source), Some(image)) =
+            (hit, self.scan.shown_rendered(), self.scan.image)
+        else {
             return false;
         };
         if event.click_count == 2 && page.manual_content_boxes.get(half).is_some() {
@@ -1496,6 +1630,8 @@ impl Viewer {
             return true;
         }
         self.scan.drag = Some(Drag {
+            source: source.clone(),
+            image,
             half,
             grip,
             start: p,
@@ -1509,7 +1645,13 @@ impl Viewer {
     }
 
     pub(super) fn scan_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(image) = self.scan.image else {
+        let Some(image) = self
+            .scan
+            .drag
+            .as_ref()
+            .map(|drag| drag.image)
+            .or(self.scan.image)
+        else {
             return;
         };
         let (ix, iy) = (f32::from(image.origin.x), f32::from(image.origin.y));
@@ -1530,8 +1672,7 @@ impl Viewer {
             if !cutter.moved && delta_px.abs() < CUTTER_DRAG_THRESHOLD {
                 return;
             }
-            let span_w = CutterLine::for_original(image, cutter.start_x)
-                .map_or(iw, |line| f32::from(line.span_width).max(1.0));
+            let span_w = cutter.span;
             let started = !cutter.moved;
             let start_x = cutter.start_x;
             cutter.moved = true;
@@ -1545,6 +1686,14 @@ impl Viewer {
         let Some(drag) = &self.scan.drag else {
             return;
         };
+        // A press inside the box is mostly just a click.
+        let travel = event.position - drag.start;
+        if drag.grip == Grip::Move
+            && drag.now == drag.from
+            && f32::from(travel.x).hypot(f32::from(travel.y)) < PLACEMENT_DRAG_THRESHOLD
+        {
+            return;
+        }
         let Some(region) = self.scan_current_preview(cx).and_then(|shown| {
             shown
                 .outputs
@@ -1559,21 +1708,7 @@ impl Viewer {
         let dy =
             f64::from(f32::from(event.position.y - drag.start.y) / f32::from(image.size.height));
         let from = drag.from;
-        let now = match drag.grip {
-            Grip::Move => from.moved(dx, dy, region),
-            Grip::Side(side) => {
-                let d = if matches!(side, Side::Left | Side::Right) {
-                    dx
-                } else {
-                    dy
-                };
-                from.with_side(side, from.side(side) + d, region)
-            }
-            Grip::Corner(h, v) => {
-                from.with_side(h, from.side(h) + dx, region)
-                    .with_side(v, from.side(v) + dy, region)
-            }
-        };
+        let now = from.dragged(drag.grip, dx, dy, region);
         if let Some(drag) = &mut self.scan.drag {
             drag.now = now;
         }
@@ -1587,7 +1722,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         let current_page_opt = self.scan_options(cx).page(self.scan.page);
-        let rotation_ok = self.scan_rotation_matches(&current_page_opt, cx);
+        let rotation_ok = self.scan_geometry_matches(&current_page_opt, cx);
         if let Some(zone_drag) = self.scan.zone_drag.take() {
             if !rotation_ok || zone_drag.rotation != current_page_opt.rotation_degrees {
                 cx.notify();
@@ -1629,7 +1764,9 @@ impl Viewer {
                             },
                             cx,
                         );
-                        self.scan.selected_zone = new_sel;
+                        if let Some((kind, index)) = new_sel {
+                            self.scan_select_zone(kind, index, cx);
+                        }
                         self.record(json!({"event": "scan-zone-added", "page": page, "kind": format!("{:?}", zone_drag.kind)}));
                     }
                 }
@@ -1642,32 +1779,7 @@ impl Viewer {
                         || (area.w - original.w).abs() > 1e-6
                         || (area.h - original.h).abs() > 1e-6;
                     if changed && area.w >= MIN_BOX && area.h >= MIN_BOX {
-                        let poly = ZonePolygon::rectangle(
-                            area.x,
-                            area.y,
-                            area.w,
-                            area.h,
-                            zone_drag.rotation,
-                        );
-                        let page = self.scan.page;
-                        self.scan_edit(
-                            |o| {
-                                o.edit_page(page, |p| match zone_drag.kind {
-                                    ZoneKind::Picture => {
-                                        if let Some(zone) = p.manual_zones.picture.get_mut(index) {
-                                            zone.polygon = poly.clone();
-                                        }
-                                    }
-                                    ZoneKind::Fill => {
-                                        if let Some(slot) = p.manual_zones.fill.get_mut(index) {
-                                            *slot = poly.clone();
-                                        }
-                                    }
-                                })
-                            },
-                            cx,
-                        );
-                        self.record(json!({"event": "scan-zone-updated", "page": page, "kind": format!("{:?}", zone_drag.kind), "index": index}));
+                        self.scan_commit_zone(zone_drag.kind, index, area, zone_drag.rotation, cx);
                     }
                 }
             }
@@ -1677,12 +1789,13 @@ impl Viewer {
         if self.scan_cleaned_cutter_release(cx) {
             return;
         }
-        let Some(drag) = self.scan.drag.take() else {
+        let Some(drag) = &self.scan.drag else {
             return;
         };
-        if drag.now != drag.from {
+        if drag.now != drag.from && !self.scan_stage_held(cx) {
             self.scan_commit_box(drag.half, drag.now, cx);
         }
+        self.scan.drag = None;
         cx.notify();
     }
 
@@ -1713,10 +1826,9 @@ impl Viewer {
     pub(super) fn scan_cleaned_cutter_press(
         &mut self,
         event: &MouseDownEvent,
-        running: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if running {
+        if self.scan_stage_held(cx) {
             return false;
         }
         let Some(line) = self.scan.preview_ui.cleaned_cutter else {
@@ -1732,6 +1844,11 @@ impl Viewer {
         if !line.hit_test(stage, p) {
             return false;
         }
+        let options = self.scan_options(cx);
+        let page = options.page(self.scan.page);
+        if !self.scan_geometry_matches(&page, cx) {
+            return false;
+        }
         if event.click_count == 2 {
             let current_page = self.scan.page;
             self.scan_edit(
@@ -1741,18 +1858,7 @@ impl Viewer {
             self.record(json!({"event": "scan-cutter-reset", "page": current_page}));
             return true;
         }
-        let options = self.scan_options(cx);
-        let page = options.page(self.scan.page);
-        if !self.scan_rotation_matches(&page, cx) {
-            return false;
-        }
-        let record = self.shared().and_then(|shared| {
-            let doc = shared.read(cx);
-            doc.scan
-                .current(doc.generation)
-                .and_then(|r| r.page(self.scan.page))
-                .cloned()
-        });
+        let record = self.scan_page_record(cx);
         let cut_x = self
             .scan_cutter_x(self.scan_current_preview(cx), &page, record.as_ref())
             .unwrap_or(0.5);
@@ -1760,6 +1866,10 @@ impl Viewer {
             .scan_current_preview(cx)
             .map_or(page.rotation_degrees, |sh| sh.rotation);
         self.scan.cutter_drag = Some(CutterDrag {
+            source: self.scan.shown_rendered().cloned(),
+            split: page.manual_split,
+            original: false,
+            span: f32::from(line.span_width).max(1.0) * self.scan_cleaned_cutter_sign(cx) as f32,
             start_x: cut_x,
             now_x: cut_x,
             start_px: f32::from(p.x),
@@ -1775,14 +1885,6 @@ impl Viewer {
         event: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(line) = self.scan.preview_ui.cleaned_cutter else {
-            return false;
-        };
-        let rtl_spread = self.scan_options(cx).reading_order == ReadingOrder::Rtl
-            && self
-                .scan_current_preview(cx)
-                .is_some_and(|sh| sh.outputs.len() > 1);
-        let sign = if rtl_spread { -1.0 } else { 1.0 };
         let Some(cutter) = &mut self.scan.cutter_drag else {
             return false;
         };
@@ -1793,9 +1895,8 @@ impl Viewer {
         let started = !cutter.moved;
         let start_x = cutter.start_x;
         cutter.moved = true;
-        let cw = f32::from(line.span_width).max(1.0);
-        let dx = f64::from(delta_px / cw);
-        let next_x = clamp_split_x(start_x + sign * dx);
+        let dx = f64::from(delta_px / cutter.span);
+        let next_x = clamp_split_x(start_x + dx);
         let changed = (next_x - cutter.now_x).abs() > 1e-6;
         if changed {
             cutter.now_x = next_x;
@@ -1810,186 +1911,19 @@ impl Viewer {
     }
 
     pub(super) fn scan_cleaned_cutter_release(&mut self, cx: &mut Context<Self>) -> bool {
+        let current_page_opt = self.scan_options(cx).page(self.scan.page);
+        let editable =
+            self.scan_geometry_matches(&current_page_opt, cx) && !self.scan_stage_held(cx);
         let Some(cutter) = self.scan.cutter_drag.take() else {
             return false;
         };
-        let current_page_opt = self.scan_options(cx).page(self.scan.page);
-        if self.scan_rotation_matches(&current_page_opt, cx)
+        if editable
+            && cutter.split == current_page_opt.manual_split
             && cutter.rotation == current_page_opt.rotation_degrees
             && cutter.moved
             && (cutter.now_x - cutter.start_x).abs() > 1e-6
         {
-            let page = self.scan.page;
-            self.scan_edit(
-                |o| {
-                    o.edit_page(page, |p| {
-                        p.manual_split = Some(Split {
-                            x_normalized: cutter.now_x,
-                            rotation_degrees: cutter.rotation,
-                        });
-                    })
-                },
-                cx,
-            );
-            self.record(json!({"event": "scan-cutter", "page": page, "x": cutter.now_x}));
-        }
-        cx.notify();
-        true
-    }
-
-    /// Handles a left mouse press on a Cleaned sheet's crop edges or 8 handles (R2.1).
-    /// Interior presses return `false` so double-click zoom, pan, and placement keep working.
-    pub(super) fn scan_cleaned_crop_press(
-        &mut self,
-        event: &MouseDownEvent,
-        running: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if running {
-            return false;
-        }
-        let options = self.scan_options(cx);
-        if !options.crop || options.preserve_original_quality || self.scan.zone_editing {
-            return false;
-        }
-        let page = options.page(self.scan.page);
-        let p = event.position;
-        let mut hit = None;
-        for output in self
-            .scan_current_preview(cx)
-            .map_or(&[][..], |s| &s.outputs[..])
-        {
-            let shown = self
-                .scan_current_preview(cx)
-                .expect("iterating its outputs");
-            let Some(area) = self.scan_box(shown, output, &page) else {
-                continue;
-            };
-            let Some(&(_, fitted_half)) = self
-                .scan
-                .output_bounds
-                .iter()
-                .find(|(h, _)| *h == output.half)
-            else {
-                continue;
-            };
-            let b = cleaned_content_bounds(fitted_half, output.canvas_content);
-            if b.size.width < px(4.0) || b.size.height < px(4.0) {
-                continue;
-            }
-            let near = |a: Pixels, b: Pixels| (f32::from(a) - f32::from(b)).abs() <= GRIP;
-            let (l, t, r, bt) = (b.left(), b.top(), b.right(), b.bottom());
-            if p.x < l - px(GRIP) || p.x > r + px(GRIP) || p.y < t - px(GRIP) || p.y > bt + px(GRIP)
-            {
-                continue;
-            }
-            let horizontal = if near(p.x, l) {
-                Some(Side::Left)
-            } else if near(p.x, r) {
-                Some(Side::Right)
-            } else {
-                None
-            };
-            let vertical = if near(p.y, t) {
-                Some(Side::Top)
-            } else if near(p.y, bt) {
-                Some(Side::Bottom)
-            } else {
-                None
-            };
-            let grip = match (horizontal, vertical) {
-                (Some(h), Some(v)) => Grip::Corner(h, v),
-                (Some(side), None) | (None, Some(side)) => Grip::Side(side),
-                (None, None) => continue,
-            };
-            hit = Some((output.half, grip, area));
-            break;
-        }
-        let Some((half, grip, area)) = hit else {
-            return false;
-        };
-        if event.click_count == 2 && page.manual_content_boxes.get(half).is_some() {
-            let current_page = self.scan.page;
-            self.scan_edit(
-                |o| o.edit_page(current_page, |pg| pg.manual_content_boxes.set(half, None)),
-                cx,
-            );
-            self.record(
-                json!({"event": "scan-crop-reset", "page": current_page, "half": half.id()}),
-            );
-            return true;
-        }
-        self.scan.drag = Some(Drag {
-            half,
-            grip,
-            start: p,
-            from: area,
-            now: area,
-        });
-        self.record(json!({"event": "scan-crop-start", "half": half.id(),
-            "grip": format!("{grip:?}"), "view": "cleaned"}));
-        cx.notify();
-        true
-    }
-
-    pub(super) fn scan_cleaned_crop_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(drag) = &self.scan.drag else {
-            return false;
-        };
-        let half = drag.half;
-        let grip = drag.grip;
-        let start = drag.start;
-        let from = drag.from;
-        let Some((region, canvas_content)) = self.scan_current_preview(cx).and_then(|shown| {
-            shown
-                .outputs
-                .iter()
-                .find(|o| o.half == half)
-                .map(|o| (o.region, o.canvas_content))
-        }) else {
-            return false;
-        };
-        let Some(&(_, fitted_half)) = self.scan.output_bounds.iter().find(|(h, _)| *h == half)
-        else {
-            return false;
-        };
-        let b = cleaned_content_bounds(fitted_half, canvas_content);
-        let cw = f32::from(b.size.width).max(1.0);
-        let ch = f32::from(b.size.height).max(1.0);
-        let dx = f64::from(f32::from(event.position.x - start.x) / cw) * from.w;
-        let dy = f64::from(f32::from(event.position.y - start.y) / ch) * from.h;
-        let now = match grip {
-            Grip::Move => from.moved(dx, dy, region),
-            Grip::Side(side) => {
-                let d = if matches!(side, Side::Left | Side::Right) {
-                    dx
-                } else {
-                    dy
-                };
-                from.with_side(side, from.side(side) + d, region)
-            }
-            Grip::Corner(h, v) => {
-                from.with_side(h, from.side(h) + dx, region)
-                    .with_side(v, from.side(v) + dy, region)
-            }
-        };
-        if let Some(drag) = &mut self.scan.drag {
-            drag.now = now;
-        }
-        cx.notify();
-        true
-    }
-
-    pub(super) fn scan_cleaned_crop_release(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(drag) = self.scan.drag.take() else {
-            return false;
-        };
-        if drag.now != drag.from {
-            self.scan_commit_box(drag.half, drag.now, cx);
+            self.scan_commit_cutter(cutter.now_x, cutter.rotation, cx);
         }
         cx.notify();
         true
@@ -2001,6 +1935,13 @@ impl Viewer {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
+        let options = self.scan_options(cx);
+        if !options.match_page_size
+            || self.scan_stage_held(cx)
+            || !self.scan_geometry_matches(&options.page(self.scan.page), cx)
+        {
+            return;
+        }
         self.scan.active_placement = Some(half);
         let Some((_, bounds)) = self
             .scan
@@ -2012,7 +1953,6 @@ impl Viewer {
             cx.notify();
             return;
         };
-        let options = self.scan_options(cx);
         let from = options
             .page(self.scan.page)
             .placement_overrides
@@ -2179,29 +2119,51 @@ mod margin_tests {
         let (inner, _) = g.guide(raster, (0.0, 0.0), Margins::all(1.0), true);
         near(inner, area(0.1, 0.05, 0.8, 0.9));
     }
-    #[test]
-    fn margin_and_cleaned_crop_outline_do_not_overlap() {
-        assert_eq!(cleaned_overlay_flags(true, false), (true, false));
-        assert_eq!(cleaned_overlay_flags(true, true), (false, true));
-        assert_eq!(cleaned_overlay_flags(false, true), (false, false));
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn box_at(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+    }
+
     #[test]
-    fn crop_grips_stay_hidden_until_hover_or_active_editing() {
-        let bounds =
-            Bounds::new(point(px(20.0), px(30.0)), size(px(100.0), px(120.0))).dilate(px(GRIP));
-        let away = point(px(0.0), px(0.0));
-        assert!(!crop_grips_visible(bounds, Some(away), false));
-        assert!(crop_grips_visible(
-            bounds,
-            Some(point(px(18.0), px(40.0))),
-            false
-        ));
+    fn crop_grips_show_only_near_the_edge_of_the_box_or_while_it_is_edited() {
+        let bounds = box_at(20.0, 30.0, 200.0, 220.0);
+        let visible = |x, y| crop_grips_visible(bounds, Some(point(px(x), px(y))), false);
+        assert!(visible(18.0, 90.0) && visible(30.0, 90.0) && visible(210.0, 245.0));
+        assert!(
+            !visible(120.0, 140.0),
+            "the middle of the box is just the page"
+        );
+        assert!(!visible(0.0, 0.0));
+        assert!(!crop_grips_visible(bounds, None, false));
         assert!(crop_grips_visible(bounds, None, true));
+    }
+
+    #[test]
+    fn a_box_as_large_as_its_sheet_draws_no_grips_but_its_edges_still_grip() {
+        let sheet = box_at(20.0, 30.0, 200.0, 220.0);
+        let drawn = |area| {
+            grip_points(area)
+                .into_iter()
+                .filter(|(_, center)| grip_fits(sheet, *center))
+                .count()
+        };
+        assert_eq!(drawn(sheet), 0);
+        assert_eq!(drawn(box_at(40.0, 50.0, 100.0, 100.0)), 8);
+        // It touches the left edge of the paper: that side stays free of notches.
+        assert_eq!(drawn(box_at(20.0, 50.0, 100.0, 100.0)), 5);
+        assert_eq!(
+            grip_at(sheet, point(px(20.0), px(140.0))),
+            Some(Grip::Side(Side::Left))
+        );
+        assert_eq!(
+            grip_at(sheet, point(px(221.0), px(249.0))),
+            Some(Grip::Corner(Side::Right, Side::Bottom))
+        );
+        assert_eq!(grip_at(sheet, point(px(120.0), px(140.0))), None);
     }
 }

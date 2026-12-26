@@ -55,14 +55,18 @@ impl LabelRange {
     }
 }
 
-/// `admitPdfPageLabelStartNumber`: a new numbering start within the style's range.
-pub fn admit_start_number(style: Option<&str>, start: u64) -> u64 {
-    let max = match style {
+/// The highest number a new numbering in `style` starts from.
+pub fn max_start_number(style: Option<&str>) -> u64 {
+    match style {
         Some("A" | "a") => 26 * 4,
         Some("R" | "r") => 3999,
         _ => 4_294_967_295,
-    };
-    start.clamp(1, max)
+    }
+}
+
+/// `admitPdfPageLabelStartNumber`: a new numbering start within the style's range.
+pub fn admit_start_number(style: Option<&str>, start: u64) -> u64 {
+    start.clamp(1, max_start_number(style))
 }
 
 fn style_of(style: Option<&str>) -> Option<String> {
@@ -363,26 +367,25 @@ impl MetadataStore {
         self.recovered.as_ref()
     }
 
-    /// The parts the crash drafts must keep: those that differ from the working bytes or the saved
-    /// file (`captureRecovery`), and the recovered ones no read held yet.
+    /// The parts the crash drafts must keep: those the working bytes, which the drafts go over, do not
+    /// hold (`captureRecovery`), and the recovered ones no read held yet. A part only the saved file
+    /// lacks is in those bytes, and a draft that repeats it could later replace a newer one.
     pub fn unsaved(&self) -> Recovered {
-        let differs =
-            |current: &dyn Fn(&Metadata) -> bool| current(&self.working) || current(&self.saved);
-        let current = &self.current;
+        let (current, working) = (&self.current, &self.working);
         let waiting = self.recovered.clone().unwrap_or_default();
         Recovered {
             labels: waiting.labels.or_else(|| {
-                differs(&|other| other.labels != current.labels)
+                (current.labels != working.labels)
                     .then(|| current.labels.clone())
                     .flatten()
             }),
             bookmarks: waiting.bookmarks.or_else(|| {
-                differs(&|other| other.bookmarks != current.bookmarks)
+                (current.bookmarks != working.bookmarks)
                     .then(|| current.bookmarks.clone())
                     .flatten()
             }),
             opening: waiting.opening.or_else(|| {
-                differs(&|other| other.opening != current.opening)
+                (current.opening != working.opening)
                     .then_some(current.opening)
                     .flatten()
             }),

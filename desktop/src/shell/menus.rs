@@ -60,6 +60,16 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     let focus = ctx.focus;
     let enabled = |action: Action| action.state(focus).enabled;
     let open = focus.document.is_some();
+    // Unlike Stable, a menu for PDFs stays in the bar for every document and for none, its items grey,
+    // so that a reader can learn what the app does. A DjVu's begins with what makes them work.
+    let pdf_menu = |key: &'static str, mut items: Vec<MenuItem>| {
+        if open && !focus.pdf {
+            let convert = MenuItem::action(label("menu.convertToPdf"), commands::ConvertDjvu)
+                .disabled(!enabled(Action::ConvertDjvu));
+            items.splice(0..0, [convert, MenuItem::separator()]);
+        }
+        Menu::new(label(key)).items(items)
+    };
     let mut menus = Vec::with_capacity(9);
 
     if ctx.is_mac {
@@ -76,14 +86,11 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         }
         app_items.extend([
             MenuItem::separator(),
-            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::os_submenu(label("menu.services"), SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action(
-                format!("Hide {}", crate::version::product_name()),
-                commands::Hide,
-            ),
-            MenuItem::action("Hide Others", commands::HideOthers),
-            MenuItem::action("Show All", commands::ShowAll),
+            MenuItem::action(label("menu.hideApp"), commands::Hide),
+            MenuItem::action(label("menu.hideOthers"), commands::HideOthers),
+            MenuItem::action(label("menu.showAll"), commands::ShowAll),
             MenuItem::separator(),
             MenuItem::action(label("menu.quit"), commands::Quit),
         ]);
@@ -206,6 +213,8 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             MenuItem::os_action(label("menu.cut"), field::Cut, OsAction::Cut).disabled(!can_cut),
             MenuItem::os_action(label("menu.copy"), field::Copy, OsAction::Copy)
                 .disabled(!can_copy),
+            MenuItem::action(label("textReview.paragraphs"), commands::CopyAsParagraphs)
+                .disabled(!enabled(Action::CopyAsParagraphs)),
             MenuItem::os_action(label("menu.paste"), field::Paste, OsAction::Paste)
                 .disabled(!can_paste),
             MenuItem::os_action(
@@ -215,51 +224,53 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             ),
             MenuItem::separator(),
             MenuItem::action(label("menu.find"), commands::Find).disabled(!enabled(Action::Find)),
+            MenuItem::action(label("menu.findNext"), field::NextMatch)
+                .disabled(!focus.can_step_match),
+            MenuItem::action(label("menu.findPrevious"), field::PreviousMatch)
+                .disabled(!focus.can_step_match),
         ]),
     );
 
-    // Pages menu (`electron/menu.ts::getPagesMenu`, PDF documents only).
-    if focus.pdf {
-        let can_operate_on_selection = focus.total_pages > 0 && focus.selected_page_count > 0;
-        let can_delete = can_operate_on_selection && focus.selected_page_count < focus.total_pages;
-        let mut items = vec![
-            MenuItem::action(label("menu.insertPages"), commands::InsertPagesAfter)
-                .disabled(!enabled(Action::InsertPagesAfter)),
+    // Pages menu (`electron/menu.ts::getPagesMenu`).
+    let can_operate_on_selection = focus.total_pages > 0 && focus.selected_page_count > 0;
+    let can_delete = can_operate_on_selection && focus.selected_page_count < focus.total_pages;
+    let mut items = vec![
+        MenuItem::action(label("menu.insertPages"), commands::InsertPagesAfter)
+            .disabled(!enabled(Action::InsertPagesAfter)),
+        MenuItem::action(
+            label("menu.rotateClockwise"),
+            commands::RotatePagesClockwise,
+        )
+        .disabled(!can_operate_on_selection || !enabled(Action::RotatePagesClockwise)),
+        MenuItem::action(
+            label("menu.rotateCounterclockwise"),
+            commands::RotatePagesCounterclockwise,
+        )
+        .disabled(!can_operate_on_selection || !enabled(Action::RotatePagesCounterclockwise)),
+        MenuItem::action(label("toolbar.crop"), commands::Crop)
+            .disabled(!enabled(Action::Reader(Command::Crop))),
+        MenuItem::action(label("menu.equalizePageSizes"), commands::EqualizePageSizes)
+            .disabled(!enabled(Action::EqualizePageSizes)),
+        MenuItem::action(label("pageNumbering.numberPages"), commands::NumberPages)
+            .disabled(!enabled(Action::NumberPages)),
+        MenuItem::separator(),
+        MenuItem::action(label("menu.extractSelectedPages"), commands::ExtractPages)
+            .disabled(!can_operate_on_selection || !enabled(Action::ExtractPages)),
+        MenuItem::separator(),
+        MenuItem::action(label("menu.deleteSelectedPages"), commands::DeletePages)
+            .disabled(!can_delete || !enabled(Action::DeletePages)),
+    ];
+    if focus.whiteboard {
+        items.insert(
+            1,
             MenuItem::action(
-                label("menu.rotateClockwise"),
-                commands::RotatePagesClockwise,
+                label("annotations.addWhiteboardPage"),
+                commands::AddWhiteboardPage,
             )
-            .disabled(!can_operate_on_selection || !enabled(Action::RotatePagesClockwise)),
-            MenuItem::action(
-                label("menu.rotateCounterclockwise"),
-                commands::RotatePagesCounterclockwise,
-            )
-            .disabled(!can_operate_on_selection || !enabled(Action::RotatePagesCounterclockwise)),
-            MenuItem::action(label("toolbar.crop"), commands::Crop)
-                .disabled(!enabled(Action::Reader(Command::Crop))),
-            MenuItem::action(label("menu.equalizePageSizes"), commands::EqualizePageSizes)
-                .disabled(!enabled(Action::EqualizePageSizes)),
-            MenuItem::action(label("pageNumbering.numberPages"), commands::NumberPages)
-                .disabled(!enabled(Action::NumberPages)),
-            MenuItem::separator(),
-            MenuItem::action(label("menu.extractSelectedPages"), commands::ExtractPages)
-                .disabled(!can_operate_on_selection || !enabled(Action::ExtractPages)),
-            MenuItem::separator(),
-            MenuItem::action(label("menu.deleteSelectedPages"), commands::DeletePages)
-                .disabled(!can_delete || !enabled(Action::DeletePages)),
-        ];
-        if focus.whiteboard {
-            items.insert(
-                1,
-                MenuItem::action(
-                    label("annotations.addWhiteboardPage"),
-                    commands::AddWhiteboardPage,
-                )
-                .disabled(!enabled(Action::AddWhiteboardPage)),
-            );
-        }
-        menus.push(Menu::new(label("menu.pages")).items(items));
+            .disabled(!enabled(Action::AddWhiteboardPage)),
+        );
     }
+    menus.push(pdf_menu("menu.pages", items));
 
     // View menu (`electron/menu.ts::getViewMenu` plus Appendix A commands).
     let mut view_items = vec![
@@ -284,38 +295,36 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         .checked(focus.equalize_widths)
         .disabled(!enabled(Action::EqualizePageWidths)),
     ];
-    if open {
-        view_items.extend([
-            MenuItem::separator(),
-            MenuItem::action(label("zoom.continuousScroll"), commands::ContinuousScroll)
-                .checked(focus.continuous)
-                .disabled(!enabled(Action::Reader(Command::ContinuousScroll))),
-            MenuItem::separator(),
-            MenuItem::action(label("menu.singlePage"), commands::ViewModeSingle)
-                .checked(focus.view_mode == ViewMode::Single)
-                .disabled(!enabled(Action::ViewModeSingle)),
-            MenuItem::action(label("menu.facingPages"), commands::ViewModeFacing)
-                .checked(focus.view_mode == ViewMode::Facing)
-                .disabled(!enabled(Action::ViewModeFacing)),
-            MenuItem::action(
-                label("menu.facingWithFirstSingle"),
-                commands::ViewModeFacingFirstSingle,
-            )
-            .checked(focus.view_mode == ViewMode::FacingFirstSingle)
-            .disabled(!enabled(Action::ViewModeFacingFirstSingle)),
-            MenuItem::separator(),
-            MenuItem::action(
-                label("menu.rotateViewClockwise"),
-                commands::RotateViewClockwise,
-            )
-            .disabled(!enabled(Action::RotateRight)),
-            MenuItem::action(
-                label("menu.rotateViewCounterclockwise"),
-                commands::RotateViewCounterclockwise,
-            )
-            .disabled(!enabled(Action::RotateLeft)),
-        ]);
-    }
+    view_items.extend([
+        MenuItem::separator(),
+        MenuItem::action(label("zoom.continuousScroll"), commands::ContinuousScroll)
+            .checked(open && focus.continuous)
+            .disabled(!enabled(Action::Reader(Command::ContinuousScroll))),
+        MenuItem::separator(),
+        MenuItem::action(label("menu.singlePage"), commands::ViewModeSingle)
+            .checked(open && focus.view_mode == ViewMode::Single)
+            .disabled(!enabled(Action::ViewModeSingle)),
+        MenuItem::action(label("menu.facingPages"), commands::ViewModeFacing)
+            .checked(open && focus.view_mode == ViewMode::Facing)
+            .disabled(!enabled(Action::ViewModeFacing)),
+        MenuItem::action(
+            label("menu.facingWithFirstSingle"),
+            commands::ViewModeFacingFirstSingle,
+        )
+        .checked(open && focus.view_mode == ViewMode::FacingFirstSingle)
+        .disabled(!enabled(Action::ViewModeFacingFirstSingle)),
+        MenuItem::separator(),
+        MenuItem::action(
+            label("menu.rotateViewClockwise"),
+            commands::RotateViewClockwise,
+        )
+        .disabled(!enabled(Action::RotateRight)),
+        MenuItem::action(
+            label("menu.rotateViewCounterclockwise"),
+            commands::RotateViewCounterclockwise,
+        )
+        .disabled(!enabled(Action::RotateLeft)),
+    ]);
     view_items.extend([
         MenuItem::separator(),
         MenuItem::action(label("menu.navigateBack"), commands::NavigateBack)
@@ -382,41 +391,39 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     ]);
     menus.push(Menu::new(label("menu.view")).items(view_items));
 
-    // Annotate menu (`electron/menu.ts::getAnnotateMenu`, PDF documents only).
-    if focus.pdf {
-        menus.push(
-            Menu::new(label("mobile.annotate")).items([
-                MenuItem::action(label("toolbar.annotations"), commands::ToggleAnnotations)
-                    .checked(focus.annotations_open)
-                    .disabled(!enabled(Action::Edit)),
-                MenuItem::action(
-                    label(Command::QuickNote.descriptor().1),
-                    commands::QuickNote,
-                )
-                .disabled(!enabled(Action::Reader(Command::QuickNote))),
-                MenuItem::separator(),
-                MenuItem::action(label("menu.insertImageFromFile"), commands::InsertImage)
-                    .disabled(!enabled(Action::Image)),
-                MenuItem::action(label("menu.pasteImageFromClipboard"), commands::PasteImage)
-                    .disabled(!enabled(Action::PasteImage)),
-            ]),
-        );
-    }
+    // Annotate menu (`electron/menu.ts::getAnnotateMenu`).
+    menus.push(pdf_menu(
+        "mobile.annotate",
+        vec![
+            MenuItem::action(label("toolbar.annotations"), commands::ToggleAnnotations)
+                .checked(focus.annotations_open)
+                .disabled(!enabled(Action::Edit)),
+            MenuItem::action(
+                label(Command::QuickNote.descriptor().1),
+                commands::QuickNote,
+            )
+            .disabled(!enabled(Action::Reader(Command::QuickNote))),
+            MenuItem::separator(),
+            MenuItem::action(label("menu.insertImageFromFile"), commands::InsertImage)
+                .disabled(!enabled(Action::Image)),
+            MenuItem::action(label("menu.pasteImageFromClipboard"), commands::PasteImage)
+                .disabled(!enabled(Action::PasteImage)),
+        ],
+    ));
 
-    // Scan & OCR menu (`electron/menu.ts::getScanMenu`, PDF documents only).
-    if focus.pdf {
-        menus.push(
-            Menu::new(label("toolbar.scanAndOcr")).items([
-                MenuItem::action(label("toolbar.cleanUpScan"), commands::ScanCleanup)
-                    .disabled(!enabled(Action::Reader(Command::ScanCleanup))),
-                MenuItem::action(label("toolbar.recognizeText"), commands::Ocr)
-                    .disabled(!enabled(Action::Reader(Command::Ocr))),
-                MenuItem::action(label("toolbar.reviewText"), commands::ToggleTextReview)
-                    .checked(focus.review)
-                    .disabled(!enabled(Action::Reader(Command::ToggleTextReview))),
-            ]),
-        );
-    }
+    // Scan & OCR menu (`electron/menu.ts::getScanMenu`).
+    menus.push(pdf_menu(
+        "toolbar.scanAndOcr",
+        vec![
+            MenuItem::action(label("toolbar.cleanUpScan"), commands::ScanCleanup)
+                .disabled(!enabled(Action::Reader(Command::ScanCleanup))),
+            MenuItem::action(label("toolbar.recognizeText"), commands::Ocr)
+                .disabled(!enabled(Action::Reader(Command::Ocr))),
+            MenuItem::action(label("toolbar.reviewText"), commands::ToggleTextReview)
+                .checked(focus.review)
+                .disabled(!enabled(Action::Reader(Command::ToggleTextReview))),
+        ],
+    ));
 
     // Window menu (`electron/menu.ts::getWindowMenu`).
     let can_target_other = ctx.has_window && ctx.has_other_windows && !focus.moving;
@@ -425,6 +432,11 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             .disabled(!ctx.has_window),
         MenuItem::action(label("menu.closeWindow"), commands::CloseWindow)
             .disabled(!ctx.has_window),
+        MenuItem::separator(),
+        MenuItem::action(label("menu.nextTab"), commands::NextTab)
+            .disabled(!ctx.has_window || !enabled(Action::NextTab)),
+        MenuItem::action(label("menu.previousTab"), commands::PreviousTab)
+            .disabled(!ctx.has_window || !enabled(Action::PreviousTab)),
         MenuItem::separator(),
         MenuItem::action(
             label("menu.moveActiveTabToNewWindow"),
@@ -443,6 +455,11 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         ),
     ];
     if ctx.is_mac {
+        window_items.insert(
+            1,
+            MenuItem::action(label("menu.zoomWindow"), commands::ZoomWindow)
+                .disabled(!ctx.has_window),
+        );
         window_items.extend([
             MenuItem::separator(),
             MenuItem::action(label("menu.bringAllToFront"), commands::BringAllToFront)
@@ -451,24 +468,33 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     }
     menus.push(Menu::new(label("menu.window")).items(window_items));
 
-    // Help menu (`electron/menu.ts::getHelpMenu`).
-    let mut help_items = Vec::new();
-    if ctx.updates_supported {
+    // Help menu: help first, diagnostics together. macOS keeps About and
+    // Check for Updates in the application menu only.
+    let mut help_items = vec![
+        MenuItem::action(label("menu.guide"), commands::Guide),
+        MenuItem::action(label("settings.shortcuts"), commands::KeyboardShortcuts),
+        MenuItem::action(label("menu.reportProblem"), commands::ReportProblem),
+        MenuItem::separator(),
+        MenuItem::submenu(Menu::new(label("menu.troubleshooting")).items([
+            MenuItem::action(label("menu.taskManager"), commands::TaskManager),
+            MenuItem::action(label("menu.showLog"), commands::ShowLog),
+            MenuItem::action(label("menu.saveLog"), commands::SaveLog),
+        ])),
+        MenuItem::separator(),
+    ];
+    if ctx.updates_supported && !ctx.is_mac {
         help_items.push(MenuItem::action(
             label("menu.checkForUpdates"),
             commands::CheckForUpdates,
         ));
-        help_items.push(MenuItem::separator());
     }
-    help_items.extend([
-        MenuItem::action(label("menu.about"), commands::About),
-        MenuItem::separator(),
-        MenuItem::action(label("menu.acknowledgements"), commands::Acknowledgements),
-        MenuItem::separator(),
-        MenuItem::action(label("menu.taskManager"), commands::TaskManager),
-        MenuItem::action(label("menu.showLog"), commands::ShowLog),
-        MenuItem::action(label("menu.saveLog"), commands::SaveLog),
-    ]);
+    help_items.push(MenuItem::action(
+        label("menu.acknowledgements"),
+        commands::Acknowledgements,
+    ));
+    if !ctx.is_mac {
+        help_items.push(MenuItem::action(label("menu.about"), commands::About));
+    }
     menus.push(Menu::new(label("menu.help")).items(help_items));
 
     menus
@@ -692,39 +718,6 @@ mod tests {
             }
         }
 
-        // Empty window: PDF-only menus (Pages, Annotate, Scan & OCR) are omitted.
-        let empty = MenuContext {
-            focus: Focus::default(),
-            ..pdf_context(true)
-        };
-        let empty_names: Vec<String> = build(empty, &strings)
-            .into_iter()
-            .map(|m| m.name.to_string())
-            .collect();
-        assert!(!empty_names.contains(&strings.text("menu.pages").to_owned()));
-        assert!(!empty_names.contains(&strings.text("mobile.annotate").to_owned()));
-        assert!(!empty_names.contains(&strings.text("toolbar.scanAndOcr").to_owned()));
-
-        // DjVu document: PDF-only menus omitted, Convert to PDF present in File.
-        let djvu = MenuContext {
-            focus: Focus {
-                document: Some(2),
-                pdf: false,
-                ..Focus::default()
-            },
-            ..pdf_context(false)
-        };
-        let djvu_menus = build(djvu, &strings);
-        let djvu_names: Vec<&str> = djvu_menus.iter().map(|m| m.name.as_ref()).collect();
-        assert!(!djvu_names.contains(&strings.text("menu.pages")));
-        let mut djvu_items = Vec::new();
-        collect_actions(&djvu_menus, &mut djvu_items);
-        assert!(
-            djvu_items
-                .iter()
-                .any(|(_, a, _)| Action::from_gpui_action(*a) == Some(Action::ConvertDjvu))
-        );
-
         // Focused text field enables Edit > Undo and Redo even when document is clean.
         let field_focused = MenuContext {
             text_edit: Some(field::EditState {
@@ -755,6 +748,97 @@ mod tests {
             !redo_disabled,
             "Edit > Redo must be enabled when a text field is focused"
         );
+    }
+
+    /// The titles of the menu bar never change with the document, and a menu whose items cannot run
+    /// shows them grey. A DjVu's PDF menus begin with the conversion that makes them work.
+    #[test]
+    fn the_menu_bar_keeps_its_menus_without_a_pdf() {
+        let strings = Strings::default();
+        for is_mac in [true, false] {
+            let bar = |focus: Focus| {
+                build(
+                    MenuContext {
+                        focus,
+                        ..pdf_context(is_mac)
+                    },
+                    &strings,
+                )
+            };
+            let names = |menus: &[Menu]| -> Vec<String> {
+                menus.iter().map(|menu| menu.name.to_string()).collect()
+            };
+            let pdf = bar(pdf_context(is_mac).focus);
+            let start = bar(Focus::default());
+            let djvu = bar(Focus {
+                document: Some(2),
+                ..Focus::default()
+            });
+            assert_eq!(names(&start), names(&pdf));
+            assert_eq!(names(&djvu), names(&pdf));
+
+            for key in ["menu.pages", "mobile.annotate", "toolbar.scanAndOcr"] {
+                let actions = |menus: &[Menu]| -> Vec<(String, bool)> {
+                    let menu = menus
+                        .iter()
+                        .find(|menu| menu.name.as_ref() == strings.text(key))
+                        .unwrap();
+                    let mut items = Vec::new();
+                    collect_items(&menu.items, &mut items);
+                    items
+                        .into_iter()
+                        .map(|(name, _, disabled)| (name.to_owned(), disabled))
+                        .collect()
+                };
+                assert!(actions(&start).iter().all(|(_, disabled)| *disabled));
+                assert_eq!(actions(&start).len(), actions(&pdf).len());
+                let djvu = actions(&djvu);
+                assert_eq!(
+                    djvu[0],
+                    (strings.text("menu.convertToPdf").to_owned(), false)
+                );
+                assert!(djvu[1..].iter().all(|(_, disabled)| *disabled), "{key}");
+            }
+
+            // The page layouts are named on Start too, and none is ticked for a missing document.
+            let view = start
+                .iter()
+                .find(|menu| menu.name.as_ref() == strings.text("menu.view"))
+                .unwrap();
+            let layout = view.items.iter().find_map(|item| match item {
+                MenuItem::Action {
+                    action,
+                    checked,
+                    disabled,
+                    ..
+                } if Action::from_gpui_action(action.as_ref()) == Some(Action::ViewModeSingle) => {
+                    Some((*checked, *disabled))
+                }
+                _ => None,
+            });
+            assert_eq!(layout, Some((false, true)));
+        }
+    }
+
+    #[test]
+    fn find_next_and_previous_wait_for_a_match() {
+        let strings = Strings::default();
+        for found in [false, true] {
+            let mut context = pdf_context(false);
+            context.focus.can_step_match = found;
+            // A Text Review paragraph with the keyboard stops Find, and F3 still steps.
+            context.focus.composition = Some(commands::Composition::Review);
+            let menus = build(context, &strings);
+            let mut items = Vec::new();
+            collect_actions(&menus, &mut items);
+            let at = items
+                .iter()
+                .position(|(_, action, _)| Action::from_gpui_action(*action) == Some(Action::Find))
+                .unwrap();
+            assert!(items[at + 1].1.as_any().is::<field::NextMatch>());
+            assert!(items[at + 2].1.as_any().is::<field::PreviousMatch>());
+            assert_eq!((items[at + 1].2, items[at + 2].2), (!found, !found));
+        }
     }
 
     /// C4 Done when: every menu action and its keymap binding dispatch the exact
@@ -1071,38 +1155,107 @@ mod tests {
         }
     }
 
+    /// The rows of a menu as a reader sees them; a submenu lists its own rows.
+    fn rows(items: &[MenuItem]) -> Vec<String> {
+        let mut rows = Vec::new();
+        for item in items {
+            match item {
+                MenuItem::Separator => rows.push("-".to_owned()),
+                MenuItem::Action { name, .. } => rows.push(name.to_string()),
+                MenuItem::SystemMenu(menu) => rows.push(menu.name.to_string()),
+                MenuItem::Submenu(menu) => {
+                    rows.push(format!("{} >", menu.name));
+                    rows.extend(self::rows(&menu.items));
+                    rows.push("<".to_owned());
+                }
+            }
+        }
+        rows
+    }
+
     #[test]
-    fn help_menu_places_show_log_next_to_task_manager_on_all_platforms_and_locales() {
+    fn help_starts_with_help_and_keeps_diagnostics_together() {
+        let help = |is_mac| {
+            let menus = build(pdf_context(is_mac), &Strings::default());
+            rows(&menus.last().expect("Help menu present").items)
+        };
+        let first = [
+            "EVB Viewer Guide",
+            "Keyboard Shortcuts",
+            "Report a Problem…",
+            "-",
+            "Troubleshooting >",
+            "Task Manager",
+            "Show Log",
+            "Save Log…",
+            "<",
+            "-",
+        ];
+        assert_eq!(
+            help(false),
+            [
+                &first[..],
+                &[
+                    "Check for Updates...",
+                    "Acknowledgements",
+                    "About EVB Viewer"
+                ]
+            ]
+            .concat()
+        );
+        // macOS has About and Check for Updates in the application menu.
+        assert_eq!(help(true), [&first[..], &["Acknowledgements"]].concat());
+    }
+
+    #[test]
+    fn help_and_macos_items_are_translated_in_every_language() {
+        let english = Strings::default();
         for (index, (code, _)) in super::super::catalog::LANGUAGES.iter().enumerate() {
             let strings = Strings::new(index);
-            assert_ne!(
-                strings.text("menu.showLog"),
-                "menu.showLog",
-                "missing menu.showLog in {code}"
-            );
-            for is_mac in [false, true] {
-                let menus = build(pdf_context(is_mac), &strings);
-                let help = menus
-                    .iter()
-                    .find(|m| m.name.as_ref() == strings.text("menu.help"))
-                    .expect("Help menu present");
-                let action_names: Vec<&str> = help
-                    .items
-                    .iter()
-                    .filter_map(|item| match item {
-                        MenuItem::Action { name, .. } => Some(name.as_ref()),
-                        _ => None,
-                    })
-                    .collect();
-                let tm = action_names
-                    .iter()
-                    .position(|name| *name == strings.text("menu.taskManager"))
-                    .expect("Task Manager in Help menu");
-                assert_eq!(
-                    action_names.get(tm + 1).copied(),
-                    Some(strings.text("menu.showLog")),
-                    "Show Log must follow Task Manager ({code}, is_mac={is_mac})"
+            let menus = build(pdf_context(true), &strings);
+            let app = rows(&menus[0].items);
+            let hide = strings.text("menu.hideApp");
+            assert!(hide.contains(crate::version::product_name()), "{code}");
+            assert!(app.contains(&hide.to_owned()), "{code}");
+            let mut shown = app;
+            shown.extend(menus.iter().flat_map(|menu| rows(&menu.items)));
+            for key in [
+                "menu.guide",
+                "menu.reportProblem",
+                "menu.hideApp",
+                "menu.hideOthers",
+                "menu.showAll",
+                "menu.nextTab",
+                "menu.previousTab",
+            ] {
+                assert!(
+                    shown.contains(&strings.text(key).to_owned()),
+                    "{code}: {key}"
                 );
+                if *code != "en" {
+                    assert_ne!(strings.text(key), english.text(key), "{code}: {key}");
+                }
+            }
+            assert!(shown.contains(&strings.text("menu.services").to_owned()));
+            assert!(shown.contains(&strings.text("menu.zoomWindow").to_owned()));
+        }
+    }
+
+    #[test]
+    fn window_menu_turns_tabs_only_when_there_is_another_one() {
+        let strings = Strings::default();
+        for (tabs, disabled) in [(1, true), (2, false)] {
+            let mut context = pdf_context(false);
+            context.focus.tabs = tabs;
+            let menus = build(context, &strings);
+            let mut actions = Vec::new();
+            collect_actions(&menus, &mut actions);
+            for action in [Action::NextTab, Action::PreviousTab] {
+                let row = actions
+                    .iter()
+                    .find(|(_, a, _)| Action::from_gpui_action(*a) == Some(action))
+                    .unwrap_or_else(|| panic!("{action:?} in the Window menu"));
+                assert_eq!(row.2, disabled, "{action:?} with {tabs} tabs");
             }
         }
     }

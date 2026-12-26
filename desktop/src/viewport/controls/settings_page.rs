@@ -21,13 +21,16 @@ use crate::{
         settings::{PerformanceMode, PreferenceEdit, Settings, TabMemoryPolicy, ViewMode, ZOOMS},
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, SegmentOption, SelectIcon, SelectOption, SwitchSize, TooltipExt as _, tokens},
+    ui::{
+        self, Heading as _, SegmentOption, SelectIcon, SelectOption, SwitchSize, TooltipExt as _,
+        tokens,
+    },
     workspace::session,
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
-    KeyDownEvent, Role, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
-    relative, rgba, svg,
+    KeyDownEvent, Role, ScrollHandle, SharedString, Subscription, WeakEntity, Window, div,
+    prelude::*, px, relative, rgba, svg,
 };
 use gpui_component::scroll::ScrollableElement as _;
 use icu_normalizer::DecomposingNormalizerBorrowed;
@@ -128,6 +131,10 @@ pub(super) struct StartLayout {
 /// below the search box.
 const SETTINGS_LIST_MIN_PANE_HEIGHT: f32 = 320.0;
 
+/// The shortest pane, under the row of the rail, in which the table of recent files keeps about five
+/// rows below its headings.
+const RECENT_TABLE_MIN_PANE_HEIGHT: f32 = 520.0;
+
 /// Responsive layout breakpoints matching `PdfEmptyState.vue`
 /// (`@container (max-width: 880px)` in CSS px, inclusive and independent of UI scale)
 /// and `settings-panel-shared.css` (`34rem` = `544px`).
@@ -150,7 +157,7 @@ pub(super) fn start_layout(viewport_width: f32, scale: f32) -> StartLayout {
 
 /// Stable's `--app-start-bg` surface colour in light and dark modes.
 pub(super) fn start_bg(dark: bool) -> Hsla {
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     rgba(palette.start_bg).into()
 }
 
@@ -184,7 +191,11 @@ fn zoom_options(cx: &App) -> Vec<SelectOption<usize>> {
             let label = match *preset {
                 "fit-width" => text(cx, "zoom.fitWidth"),
                 "fit-height" => text(cx, "zoom.fitHeight"),
-                other => format!("{other}%"),
+                other => cx
+                    .global::<Settings>()
+                    .active
+                    .strings
+                    .format_percent(other.parse().unwrap_or_default()),
             };
             SelectOption::new(idx, label)
         })
@@ -240,6 +251,21 @@ fn performance_mode_options(cx: &App) -> Vec<SelectOption<PerformanceMode>> {
         .collect()
 }
 
+/// The page About and Acknowledgements was opened from, where its Back button leads.
+#[derive(Clone)]
+pub(crate) enum AboutFrom {
+    Settings,
+    /// The Start page of this same tab.
+    Start,
+    /// The tab in front at the time, which may move to another window since.
+    Tab {
+        tab: String,
+        viewer: WeakEntity<Viewer>,
+        /// The settings tab was opened for this page alone and goes with it.
+        opened: bool,
+    },
+}
+
 pub(super) struct SettingsPage {
     pub search: Entity<ui::SearchField>,
     pub author: Entity<Field>,
@@ -254,7 +280,10 @@ pub(super) struct SettingsPage {
     swatches: [FocusHandle; SWATCHES.len()],
     pub scroll: ScrollHandle,
     pub(super) shortcuts_open: bool,
-    pub(super) about_open: bool,
+    /// About and Acknowledgements is open in place of the settings, from here.
+    pub(super) about: Option<AboutFrom>,
+    /// The next frame scrolls to Keyboard Shortcuts, once its place is known.
+    show_shortcuts: Cell<bool>,
     synced_language: usize,
     last_author: String,
     #[cfg(test)]
@@ -378,7 +407,8 @@ impl SettingsPage {
             swatches: std::array::from_fn(|_| cx.focus_handle()),
             scroll,
             shortcuts_open: false,
-            about_open: false,
+            about: None,
+            show_shortcuts: Cell::new(false),
             synced_language: lang_idx,
             last_author: author_text,
             #[cfg(test)]
@@ -609,7 +639,8 @@ impl Viewer {
         if self.controls.settings_page.is_none() {
             self.controls.settings_page = Some(SettingsPage::new(window, cx));
             crate::default_app::settings_page_opened(cx);
-        } else if let Some(page) = &self.controls.settings_page {
+        } else if let Some(page) = &mut self.controls.settings_page {
+            page.about = None;
             window.focus(&page.search.focus_handle(cx), cx);
         }
         self.record(serde_json::json!({"event": "settings-page", "open": true}));
@@ -617,13 +648,83 @@ impl Viewer {
     }
 
     /// Brings the open Settings page to About, its last section.
+    #[cfg(any(test, not(target_os = "macos")))]
     pub(crate) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.controls.settings_page {
-            page.about_open = false;
+            page.about = None;
             page.search.update(cx, |s, cx| s.clear(window, cx));
             page.scroll.scroll_to_bottom();
             cx.notify();
         }
+    }
+
+    /// Opens About and Acknowledgements on the open Settings page.
+    pub(crate) fn show_acknowledgements(&mut self, from: AboutFrom, cx: &mut Context<Self>) {
+        if let Some(page) = &mut self.controls.settings_page {
+            page.about = Some(from);
+            cx.notify();
+        }
+    }
+
+    /// Unfolds Keyboard Shortcuts on the open Settings page and brings it to the top.
+    pub(crate) fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &mut self.controls.settings_page {
+            page.about = None;
+            page.shortcuts_open = true;
+            page.search.update(cx, |s, cx| s.clear(window, cx));
+            page.show_shortcuts.set(true);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn about_shown(&self) -> bool {
+        let page = self.controls.settings_page.as_ref();
+        page.is_some_and(|page| page.about.is_some())
+    }
+
+    /// The name of the page Back leads to.
+    fn about_back_name(&self, from: &AboutFrom, cx: &App) -> String {
+        match from {
+            AboutFrom::Start => text(cx, "emptyState.start"),
+            // A window cannot be looked up while it draws, so its own tab is kept at hand.
+            AboutFrom::Tab { tab, viewer, .. } => match viewer
+                .upgrade()
+                .or_else(|| Some(session::find_tab(tab, cx)?.1))
+            {
+                Some(viewer) => {
+                    let title = viewer.read(cx).shown_title(cx);
+                    if title.is_empty() {
+                        text(cx, "emptyState.start")
+                    } else {
+                        format!("\u{2068}{title}\u{2069}")
+                    }
+                }
+                None => text(cx, "toolbar.settings"),
+            },
+            AboutFrom::Settings => text(cx, "toolbar.settings"),
+        }
+    }
+
+    /// Back, or Escape, on About and Acknowledgements. False when it is not open.
+    pub(super) fn leave_about(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(from) = self
+            .controls
+            .settings_page
+            .as_mut()
+            .and_then(|page| page.about.take())
+        else {
+            return false;
+        };
+        match from {
+            AboutFrom::Settings => {}
+            AboutFrom::Start => self.close_settings_page(window, cx),
+            // The settings below stay when that tab is closed.
+            AboutFrom::Tab { tab, opened, .. } => {
+                cx.emit(crate::viewport::TabEvent::LeaveAbout { to: tab, opened });
+            }
+        }
+        cx.notify();
+        true
     }
 
     pub(super) fn commit_settings_inline_editors(
@@ -692,7 +793,7 @@ impl Viewer {
         let layout = start_layout(viewport_width, scale);
         let page_scrolls = !layout.side_rail
             && match active {
-                StartRailSection::Recent => true,
+                StartRailSection::Recent => self.recent_page_scrolls(window, cx),
                 StartRailSection::Combine => {
                     layout.main_width <= super::combine::COMBINE_NARROW_WIDTH
                 }
@@ -1000,18 +1101,53 @@ impl Viewer {
             .py(px(pane_py * scale))
             .px(px(pane_px))
             .bg(start_bg(dark))
+            // The list is only as wide as its column. Beside it, over the rail, the heading or the
+            // margins, no scroll area lies under the pointer, so the page hands the wheel on.
+            .when_some(
+                self.start_scroll(active).filter(|_| !page_scrolls),
+                |el, scroll| {
+                    el.on_scroll(
+                        cx.listener(move |_, event: &gpui::ScrollEvent, window, cx| {
+                            if scroll.bounds().contains(&event.position) {
+                                return;
+                            }
+                            let before = scroll.offset();
+                            let dy = event.delta.pixel_delta(window.line_height()).y;
+                            let y = (before.y + dy).clamp(-scroll.max_offset().y, px(0.));
+                            if y != before.y {
+                                scroll.set_offset(gpui::point(before.x, y));
+                                cx.notify();
+                            }
+                        }),
+                    )
+                },
+            )
             .child(shell)
             .into_any_element()
+    }
+
+    /// Without the side rail the recent files scroll with the page when they are a plain stacked
+    /// list or the pane is short. A table with columns scrolls on its own, under its headings.
+    pub(super) fn recent_page_scrolls(&self, window: &Window, cx: &App) -> bool {
+        let scale = cx.global::<Settings>().active.scale();
+        let layout = start_layout(self.effective_pane_width(window), scale);
+        !layout.side_rail
+            && (super::view::recent_table_is_compact(layout.main_width, scale)
+                || self.pane_height(window) < RECENT_TABLE_MIN_PANE_HEIGHT * scale)
+    }
+
+    fn pane_height(&self, window: &Window) -> f32 {
+        match f32::from(self.pane.height) {
+            height if height > 0.0 => height,
+            _ => f32::from(window.viewport_size().height),
+        }
     }
 
     /// On a short pane the rail and the search box leave the settings list no height, so the page
     /// scrolls as a whole instead of the list below them.
     fn settings_page_scrolls(&self, window: &Window, scale: f32) -> bool {
         let width = self.effective_pane_width(window);
-        let height = match f32::from(self.pane.height) {
-            height if height > 0.0 => height,
-            _ => f32::from(window.viewport_size().height),
-        };
+        let height = self.pane_height(window);
         let needed = if start_layout(width, scale).side_rail {
             SETTINGS_LIST_MIN_PANE_HEIGHT
         } else if width <= 448.0 * scale {
@@ -1020,6 +1156,20 @@ impl Viewer {
             SETTINGS_LIST_MIN_PANE_HEIGHT + 2.0 * START_RAIL_ITEM_HEIGHT
         };
         height < needed * scale
+    }
+
+    /// What the wheel moves on this page: the list of settings, or the list of recent files.
+    fn start_scroll(&self, active: StartRailSection) -> Option<ScrollHandle> {
+        match active {
+            StartRailSection::Settings => self
+                .controls
+                .settings_page
+                .as_ref()
+                .filter(|page| page.about.is_none())
+                .map(|page| page.scroll.clone()),
+            StartRailSection::Recent => Some(self.controls.recent_scroll.clone()),
+            StartRailSection::Combine => None,
+        }
     }
 
     pub(super) fn settings_page_element(
@@ -1032,11 +1182,7 @@ impl Viewer {
     ) -> AnyElement {
         let settings = cx.global::<Settings>();
         let active = &settings.active;
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let t = |key: &'static str| text(cx, key);
 
         if let Some(error_key) = settings.error {
@@ -1138,7 +1284,7 @@ impl Viewer {
 
         // Dedicated About & Acknowledgements view matching Stable's `/about` page
         // (`app/pages/about.vue`).
-        if page.about_open {
+        if let Some(from) = &page.about {
             let display_font = ui::display_font(cx);
             let nightly_label = t("updates.nightly");
             let version_row = div()
@@ -1167,7 +1313,7 @@ impl Viewer {
                             ),
                     )
                 });
-            let back_label = t("about.backToViewer");
+            let back_label = t("about.backTo").replace("{name}", &self.about_back_name(from, cx));
             let bleed = ui::focus_ring_bleed(scale);
             let main = div()
                 .id("settings-about-page")
@@ -1180,11 +1326,8 @@ impl Viewer {
                 .mx(-bleed)
                 .px(bleed)
                 .py(bleed)
-                .on_action(cx.listener(|viewer, _: &field::CancelSearch, _, cx| {
-                    if let Some(page) = viewer.controls.settings_page.as_mut() {
-                        page.about_open = false;
-                        cx.notify();
-                    }
+                .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
+                    viewer.leave_about(window, cx);
                     cx.stop_propagation();
                 }))
                 .child(
@@ -1213,7 +1356,7 @@ impl Viewer {
                                 .child(
                                     div()
                                         .id("settings-about-title")
-                                        .role(Role::Heading)
+                                        .heading(2)
                                         .aria_label(t("about.title"))
                                         .font_family(display_font)
                                         .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
@@ -1231,7 +1374,7 @@ impl Viewer {
                                 .child(
                                     div()
                                         .id("settings-about-legal-heading")
-                                        .role(Role::Heading)
+                                        .heading(3)
                                         .aria_label(t("about.legalHeading"))
                                         .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                                         .font_weight(FontWeight::SEMIBOLD)
@@ -1252,6 +1395,15 @@ impl Viewer {
                                         )
                                         .on_click(|_, _, cx| open_third_party_notices(cx)),
                                     ),
+                                )
+                                .child(
+                                    div().flex().child(
+                                        link(
+                                            "settings-about-privacy",
+                                            t("about.privacyPolicyLinkLabel"),
+                                        )
+                                        .on_click(|_, _, cx| cx.open_url(PRIVACY_URL)),
+                                    ),
                                 ),
                         )
                         .child(
@@ -1270,11 +1422,9 @@ impl Viewer {
                                         scale,
                                     )
                                     .map(crate::ui::navigation_cursor)
-                                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                        if let Some(page) = viewer.controls.settings_page.as_mut() {
-                                            page.about_open = false;
-                                            cx.notify();
-                                        }
+                                    .max_w_full()
+                                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                        viewer.leave_about(window, cx);
                                     }))
                                     .child(
                                         svg()
@@ -1283,7 +1433,7 @@ impl Viewer {
                                             .flex_none()
                                             .text_color(theme.text),
                                     )
-                                    .child(back_label),
+                                    .child(div().min_w_0().truncate().child(back_label)),
                                 ),
                         ),
                 )
@@ -1407,7 +1557,7 @@ impl Viewer {
                 .child(
                     div()
                         .id(SharedString::from(format!("{id}-heading")))
-                        .role(Role::Heading)
+                        .heading(2)
                         .aria_label(title.clone())
                         .font_family(display_font)
                         .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
@@ -1599,18 +1749,12 @@ impl Viewer {
         let scroll_label = t("settings.defaultScrollMode");
         let remember_label = t("settings.rememberDocumentView");
         let color_label = t("settings.defaultAnnotationColor");
-        let mem_label = t("settings.tabMemoryPolicy");
         let viewer_options = zoom_options(cx)
             .into_iter()
             .map(|option| option.label)
             .chain(view_mode_options(cx).into_iter().map(|option| option.label))
             .chain(
                 scroll_mode_options(cx)
-                    .into_iter()
-                    .map(|option| option.label),
-            )
-            .chain(
-                tab_memory_options(cx)
                     .into_iter()
                     .map(|option| option.label),
             )
@@ -1622,7 +1766,6 @@ impl Viewer {
             &scroll_label,
             &remember_label,
             &color_label,
-            &mem_label,
         ];
         viewer_labels.extend(viewer_options.iter().map(AsRef::as_ref));
         if matches_query(&query, &viewer_labels) {
@@ -1689,7 +1832,7 @@ impl Viewer {
                     .clone()
                     .tab_stop(ix == selected_ix.unwrap_or(0));
                 let handles = page.swatches.clone();
-                let hex_val = u32::from_str_radix(&swatch[1..], 16).unwrap_or(0);
+                let hex_val = crate::shell::settings::parse_hex_rrggbb(swatch).unwrap_or(0);
                 let aria = t("settings.annotationColorLabel").replace("{color}", swatch);
                 let choose = move |ix: usize, cx: &mut App| {
                     if can_edit_settings(cx) {
@@ -1732,16 +1875,6 @@ impl Viewer {
             }
             viewer_rows.push(form_row(color_label, row.into_any_element(), None));
 
-            let control = ui::select(
-                &page.tab_memory,
-                "settings-tab-memory",
-                mem_label.clone(),
-                cx,
-            )
-            .disabled(!editable)
-            .into_any_element();
-            viewer_rows.push(form_row(mem_label, control, None));
-
             sections.push(section_band(
                 "settings-section-viewer",
                 viewer_title,
@@ -1749,12 +1882,12 @@ impl Viewer {
             ));
         }
 
-        // 3. PDF Save As
+        // 3. Saving
         let save_title = t("settings.pdfSaveAs");
         let opt_label = t("settings.optimizePdfOnSaveAs");
         let opt_desc = t("settings.optimizePdfOnSaveAsDescription");
-        let unenc_label = t("settings.suppressUnencryptedSaveNotice");
-        let unenc_desc = t("settings.suppressUnencryptedSaveNoticeDescription");
+        let unenc_label = t("settings.warnBeforeUnprotectedSave");
+        let unenc_desc = t("settings.warnBeforeUnprotectedSaveDescription");
         if matches_query(
             &query,
             &[
@@ -1782,8 +1915,8 @@ impl Viewer {
             );
             let unencrypted = switch_with_help(
                 ui::Switch::new(
-                    "settings-suppress-unencrypted",
-                    active.suppress_unencrypted_save_notice,
+                    "settings-warn-unprotected-save",
+                    !active.unprotected_silenced.original,
                 )
                 .size(SwitchSize::Sm)
                 .label(unenc_label)
@@ -1791,7 +1924,7 @@ impl Viewer {
                 .on_change(move |checked, _, cx| {
                     if can_edit_settings(cx) {
                         Settings::set_preference(
-                            PreferenceEdit::SuppressUnencryptedSaveNotice(checked),
+                            PreferenceEdit::SuppressUnencryptedSaveNotice(!checked),
                             cx,
                         );
                     }
@@ -1834,7 +1967,27 @@ impl Viewer {
         let perf_intro = t("settings.performanceDescription");
         let perf_label = t("settings.performanceMode");
         let perf_desc = t("settings.performanceModeDescription");
-        if matches_query(&query, &[&perf_title, &perf_intro, &perf_label, &perf_desc]) {
+        let mem_label = t("settings.tabMemoryPolicy");
+        let mem_desc = t("settings.tabMemoryPolicyDescription");
+        let mem_options = tab_memory_options(cx);
+        let mut perf_labels = vec![
+            perf_title.as_str(),
+            &perf_intro,
+            &perf_label,
+            &perf_desc,
+            &mem_label,
+            &mem_desc,
+        ];
+        perf_labels.extend(mem_options.iter().map(|option| option.label.as_ref()));
+        if matches_query(&query, &perf_labels) {
+            let memory = ui::select(
+                &page.tab_memory,
+                "settings-tab-memory",
+                mem_label.clone(),
+                cx,
+            )
+            .disabled(!editable)
+            .into_any_element();
             let control = ui::select(
                 &page.performance_mode,
                 "settings-performance-mode",
@@ -1854,6 +2007,7 @@ impl Viewer {
                         .child(perf_intro)
                         .into_any_element(),
                     form_row(perf_label, control, Some(perf_desc)),
+                    form_row(mem_label, memory, Some(mem_desc)),
                 ],
             ));
         }
@@ -1975,6 +2129,10 @@ impl Viewer {
                 palette,
                 scale,
             ));
+            // Each section is one child of the scrolled column.
+            if page.show_shortcuts.take() {
+                page.scroll.scroll_to_top_of_item(sections.len());
+            }
             sections.push(
                 div()
                     .id("settings-section-shortcuts")
@@ -1997,6 +2155,7 @@ impl Viewer {
                 &[&updates_title, &check_updates_label, &t("updates.channel")],
             )
         {
+            let offer = update::offer(cx);
             let checking = update::is_checking(cx);
             let downloading = update::is_downloading(cx);
             let panel_status = update::panel_status(cx);
@@ -2036,13 +2195,9 @@ impl Viewer {
                 );
             }
 
-            let palette = if active.dark {
-                tokens::DARK
-            } else {
-                tokens::LIGHT
-            };
-            let primary_fg: gpui::Hsla = gpui::rgb(palette.primary_fg).into();
-            let primary_hover: gpui::Hsla = gpui::rgb(palette.primary_hover).into();
+            let palette = crate::ui::contrast::palette(active.dark);
+            let primary_fg: gpui::Hsla = gpui::rgba(palette.primary_fg).into();
+            let primary_hover: gpui::Hsla = gpui::rgba(palette.primary_hover).into();
             let action_btn = |id: &'static str,
                               label: String,
                               primary: bool,
@@ -2117,11 +2272,20 @@ impl Viewer {
                 actions = actions
                     .child(action_btn(
                         "settings-updates-install",
-                        t("updates.installAction"),
+                        t(update::Command::Install.label(cx)),
                         true,
                         true,
                         update::Command::Install,
                     ))
+                    .children(update::second_offer(cx).map(|other| {
+                        action_btn(
+                            "settings-updates-other-way",
+                            t(other.label(cx)),
+                            false,
+                            other.enabled(cx),
+                            other,
+                        )
+                    }))
                     .child(action_btn(
                         "settings-updates-skip",
                         t("updates.skipAction"),
@@ -2136,15 +2300,24 @@ impl Viewer {
                         update::Command::Defer.enabled(cx),
                         update::Command::Defer,
                     ));
-            } else if update::Command::Download.enabled(cx) {
+            } else if offer.enabled(cx) {
                 actions = actions
                     .child(action_btn(
                         "settings-updates-download",
-                        t(update::Command::Download.label(cx)),
+                        t(offer.label(cx)),
                         true,
                         true,
-                        update::Command::Download,
+                        offer,
                     ))
+                    .children(update::second_offer(cx).map(|other| {
+                        action_btn(
+                            "settings-updates-other-way",
+                            t(other.label(cx)),
+                            false,
+                            other.enabled(cx),
+                            other,
+                        )
+                    }))
                     .child(action_btn(
                         "settings-updates-skip",
                         t("updates.skipAction"),
@@ -2217,6 +2390,7 @@ impl Viewer {
         let legal_title = t("about.legalHeading");
         let license_label = t("about.licenseLinkLabel");
         let notices_label = t("about.thirdPartyNoticesLinkLabel");
+        let policy_label = t("about.privacyPolicyLinkLabel");
         let mut about_haystacks = vec![
             about_title.as_str(),
             &about_desc,
@@ -2225,6 +2399,7 @@ impl Viewer {
             &legal_title,
             &license_label,
             &notices_label,
+            &policy_label,
         ];
         if is_nightly {
             about_haystacks.push(&nightly_label);
@@ -2267,10 +2442,7 @@ impl Viewer {
                 scale,
             )
             .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                if let Some(page) = viewer.controls.settings_page.as_mut() {
-                    page.about_open = true;
-                    cx.notify();
-                }
+                viewer.show_acknowledgements(AboutFrom::Settings, cx);
             }))
             .child(open_about_label)
             .child(
@@ -2425,7 +2597,7 @@ mod tests {
         assert!(matches_query("", &["Theme"]));
         assert!(matches_query("   ", &["Theme"]));
         assert!(matches_query("dark", &["Theme", "Dark", "Light"]));
-        assert!(matches_query("MEMORY", &["Tab Memory Saving"]));
+        assert!(matches_query("TABS", &["Background Tabs"]));
         assert!(!matches_query("whiteboard", &["Theme", "Language"]));
     }
 
@@ -2853,6 +3025,7 @@ mod tests {
             ("zoom", "settings-section-viewer"),
             ("dark", "settings-section-general"),
             ("password", "settings-section-save"),
+            ("background", "settings-section-performance"),
         ] {
             let full_height = cx.debug_bounds(section).unwrap().size.height;
             cx.simulate_input(query);
@@ -2955,6 +3128,23 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_password_warning_is_on_until_it_is_turned_off(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("password-warning", cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(3000.)));
+        open_on_empty_tab(&view, cx);
+        for suppressed in [false, true, false] {
+            assert_eq!(
+                cx.update(|_, cx| cx.global::<Settings>().suppresses_unencrypted_notice(false)),
+                suppressed
+            );
+            let switch = cx.debug_bounds("settings-warn-unprotected-save").unwrap();
+            cx.simulate_click(switch.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn crash_reports_are_chosen_where_they_are_sent(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("report-switch", cx);
         cx.simulate_resize(gpui::size(px(1024.), px(3000.)));
@@ -3016,6 +3206,7 @@ mod tests {
         assert!(cx.debug_bounds("settings-about-page").is_some());
         assert!(cx.debug_bounds("settings-about-license").is_some());
         assert!(cx.debug_bounds("settings-about-notices").is_some());
+        assert!(cx.debug_bounds("settings-about-privacy").is_some());
         assert!(cx.debug_bounds("settings-about-sentry").is_none());
         let back = cx
             .debug_bounds("settings-about-back")
@@ -3056,6 +3247,54 @@ mod tests {
             grid_bounds.top(),
             filter_bounds.bottom()
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn wheel(at: gpui::Point<gpui::Pixels>, dy: f32, cx: &mut gpui::VisualTestContext) {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// The settings fill one column of a wide window. The wheel works all over the page, and moves
+    /// the page only once where the list itself takes it.
+    #[gpui::test]
+    fn the_wheel_beside_the_settings_scrolls_them(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("settings-wheel", cx);
+        cx.simulate_resize(gpui::size(px(1700.), px(700.)));
+        open_on_empty_tab(&view, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let scroll = cx.read(|cx| {
+            let page = view.read(cx).controls.settings_page.as_ref().unwrap();
+            page.scroll.clone()
+        });
+        let grid = cx.debug_bounds("settings-grid").unwrap();
+        let rail = cx.debug_bounds("start-rail").unwrap();
+        let filter = cx.debug_bounds("settings-filter").unwrap();
+        assert!(grid.right() < px(1690.), "{grid:?}");
+        for (place, at) in [
+            ("list", grid.center()),
+            ("right margin", gpui::point(px(1690.), grid.center().y)),
+            (
+                "rail",
+                gpui::point(rail.center().x, grid.bottom() - px(40.)),
+            ),
+            ("search band", filter.center()),
+        ] {
+            scroll.set_offset(gpui::point(px(0.), px(0.)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            wheel(at, -60., cx);
+            assert_eq!(scroll.offset().y, px(-60.), "{place}");
+        }
+        // It stops at the ends like the list does.
+        wheel(gpui::point(px(1690.), grid.center().y), 500., cx);
+        assert_eq!(scroll.offset().y, px(0.));
+        wheel(gpui::point(px(1690.), grid.center().y), -90000., cx);
+        assert_eq!(scroll.offset().y, -scroll.max_offset().y);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3162,6 +3401,7 @@ mod tests {
             "settings.scrollPageByPage",
             "settings.rememberDocumentView",
             "settings.tabMemoryPolicy",
+            "settings.tabMemoryPolicyDescription",
             "settings.tabMemoryConservative",
             "settings.tabMemoryAggressive",
             "settings.defaultAnnotationColor",
@@ -3169,8 +3409,8 @@ mod tests {
             "settings.pdfSaveAs",
             "settings.optimizePdfOnSaveAs",
             "settings.optimizePdfOnSaveAsDescription",
-            "settings.suppressUnencryptedSaveNotice",
-            "settings.suppressUnencryptedSaveNoticeDescription",
+            "settings.warnBeforeUnprotectedSave",
+            "settings.warnBeforeUnprotectedSaveDescription",
             "settings.privacy",
             "settings.clientDiagnostics",
             "settings.clientDiagnosticsDescription",
@@ -3214,7 +3454,7 @@ mod tests {
             "settings.shortcutsDescription",
             "about.eyebrow",
             "about.title",
-            "about.backToViewer",
+            "about.backTo",
             "about.legalHeading",
             "about.licenseLinkLabel",
             "about.thirdPartyNoticesLinkLabel",

@@ -2,6 +2,7 @@
 //! terminates this process at a real transaction boundary, before cleanup.
 use super::{Sandbox, emit, work};
 use crate::store::{
+    StoreError,
     directory::{
         Change, DocumentDirectory, DraftGuard, DraftResult, DraftsAfter, Init, Mutation,
         MutationResult, Name, RestoreResult, SaveOptions, SaveResult, Source,
@@ -11,7 +12,7 @@ use crate::store::{
     publication, replace,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -28,6 +29,8 @@ struct Inputs {
     partial_tail: String,
     draft: Value,
     saved: Value,
+    records: Map<String, Value>,
+    read: work::Parts,
     work: Option<work::Work>,
 }
 
@@ -84,6 +87,47 @@ fn save(doc: &mut DocumentDirectory, save_as: Option<&Path>) {
         ),
         "save refused or left pending"
     );
+}
+
+/// Records the draft on the current bytes, as revision 1 while the document has none of its own.
+fn draft(doc: &mut DocumentDirectory, payload: Value) -> Result<(), StoreError> {
+    let revision = doc.snapshot().current.as_ref().map(|current| current.id);
+    let drafts = json!({"annotationRecovery":{
+        "artifactId":"draft-1", "documentInstanceId":"instance-1",
+        "workingCopyRef":doc.path("document.pdf"),
+        "workingByteRevision":revision.unwrap_or(1).to_string(),
+        "annotationMutationGeneration":4, "payload":payload
+    }});
+    let result = doc.set_drafts(revision, Some(drafts), DraftGuard::default())?;
+    assert!(matches!(result, DraftResult::Stored(_)));
+    Ok(())
+}
+
+/// A plain Save that must not claim the file holds the changes.
+fn refused_save(doc: &mut DocumentDirectory) {
+    let expected = doc.snapshot().current.as_ref().map(|current| current.id);
+    let result = doc.save(SaveOptions {
+        expected,
+        ..Default::default()
+    });
+    assert!(!matches!(result, Ok(SaveResult::Saved { .. })));
+}
+
+/// Every manifest, draft and record needs room for its new file before it replaces the old one.
+fn full_disk(doc: &mut DocumentDirectory, bytes: &str) {
+    hooks::on("manifest-temp-written", || {
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    let expected = doc.snapshot().current.as_ref().map(|current| current.id);
+    let change = Change::Rewrite {
+        source: Source::Bytes(bytes.as_bytes()),
+        imported: false,
+        open_only: false,
+        destination: None,
+    };
+    assert!(doc.mutate(expected, Mutation::new(change)).is_err());
+    assert!(draft(doc, json!({"entities":[]})).is_err());
+    refused_save(doc);
 }
 
 fn earlier(doc: &mut DocumentDirectory, original: &Path, later: &Path) {
@@ -167,8 +211,9 @@ pub(super) fn write(sandbox: &Sandbox, name: &str) {
         let later = sandbox.external.join("later/report.pdf");
         assert_eq!(fs::read(&original).unwrap(), inputs.original.as_bytes());
         if let Some(work) = &inputs.work {
-            let id = work::record(sandbox, &original, work, &inputs.saved, &inputs.edited);
-            name_document(sandbox, &id);
+            let read = work::Read::new(inputs.saved, &inputs.read);
+            let (id, protected) = work::record(sandbox, &original, work, &read, &inputs.edited);
+            work::show(sandbox, &id, &original, protected);
             crash(name);
         }
         let mut doc = DocumentDirectory::create(
@@ -180,6 +225,26 @@ pub(super) fn write(sandbox: &Sandbox, name: &str) {
         .unwrap();
         let id = doc.id().to_owned();
         let checkpoint = name_document(sandbox, &id);
+        if name == "unreachable-file-crash" {
+            draft(&mut doc, inputs.draft).unwrap();
+            let kept = doc.drafts().unwrap();
+            assert!(kept.is_some() && doc.snapshot().current.is_none());
+            let away = sandbox.root.join("away.pdf");
+            fs::rename(&original, &away).unwrap();
+            // A Save with work first writes it behind the bytes of the file. Without work it has
+            // nothing to refuse.
+            let saved = doc.save(SaveOptions {
+                commit: Some(Mutation::new(Change::Append(inputs.append_a.as_bytes()))),
+                ..Default::default()
+            });
+            assert!(!matches!(saved, Ok(SaveResult::Saved { .. })));
+            assert!(!original.try_exists().unwrap());
+            assert!(doc.snapshot().current.is_none());
+            assert_eq!(doc.drafts().unwrap(), kept);
+            fs::rename(away, &original).unwrap();
+            assert_eq!(fs::read(&original).unwrap(), inputs.original.as_bytes());
+            crash(name);
+        }
         if matches!(name, "partial-append-crash" | "redo-prefix-crash") {
             let first = edit(&mut doc, Change::Append(inputs.append_a.as_bytes()));
             if name == "partial-append-crash" {
@@ -201,7 +266,7 @@ pub(super) fn write(sandbox: &Sandbox, name: &str) {
             }
             panic!("missed append interruption");
         }
-        let mut revision = rewrite(&mut doc, &inputs.edited);
+        let revision = rewrite(&mut doc, &inputs.edited);
         match name {
             "graceful-quit" => {
                 save(&mut doc, None);
@@ -224,17 +289,33 @@ pub(super) fn write(sandbox: &Sandbox, name: &str) {
                     save(&mut doc, Some(&later));
                     recent(sandbox, &[&later, &original]);
                     doc.retain(&[revision]).unwrap();
-                    revision = rewrite(&mut doc, &inputs.edited_again);
+                    rewrite(&mut doc, &inputs.edited_again);
                 }
-                let drafts = json!({"annotationRecovery":{
-                    "artifactId":"draft-1", "documentInstanceId":"instance-1",
-                    "workingCopyRef":doc.path("document.pdf"), "workingByteRevision":revision.to_string(),
-                    "annotationMutationGeneration":4, "payload":inputs.draft
-                }});
-                let result = doc
-                    .set_drafts(Some(revision), Some(drafts), DraftGuard::default())
-                    .unwrap();
-                assert!(matches!(result, DraftResult::Stored(_)));
+                draft(&mut doc, inputs.draft).unwrap();
+                crash(name);
+            }
+            "stale-record-crash" => {
+                draft(&mut doc, inputs.draft).unwrap();
+                for (window, record) in inputs.records {
+                    put(&checkpoint.with_file_name(format!("{window}.json")), record);
+                }
+                crash(name);
+            }
+            "full-disk-crash" => {
+                draft(&mut doc, inputs.draft).unwrap();
+                full_disk(&mut doc, &inputs.edited_again);
+                crash(name);
+            }
+            "unreachable-folder-crash" => {
+                save(&mut doc, Some(&later));
+                let folder = later.parent().unwrap();
+                let away = sandbox.root.join("away");
+                fs::rename(folder, &away).unwrap();
+                rewrite(&mut doc, &inputs.edited_again);
+                draft(&mut doc, inputs.draft).unwrap();
+                refused_save(&mut doc);
+                assert!(!folder.try_exists().unwrap());
+                fs::rename(away, folder).unwrap();
                 crash(name);
             }
             "earlier-unsettled-crash" => {

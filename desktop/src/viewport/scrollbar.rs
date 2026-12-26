@@ -165,6 +165,11 @@ impl Viewer {
         }
     }
 
+    /// Whether a scrollbar lies along the foot of the pane.
+    pub(crate) fn has_bar_at_foot(&self) -> bool {
+        self.scrollbar(Axis::Horizontal).is_some()
+    }
+
     pub(super) fn scrollbar_at(&self, position: Point<Pixels>) -> Option<(Axis, Bar, f64)> {
         let x = f64::from(f32::from(position.x) - self.origin.0);
         let y = f64::from(f32::from(position.y) - self.origin.1);
@@ -274,11 +279,7 @@ impl Viewer {
         let (label, top) = self.scrollbar_bubble(cx)?;
         let active = &cx.global::<Settings>().active;
         let scale = active.scale();
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let shadows: Vec<BoxShadow> = palette
             .shadow_sm
             .iter()

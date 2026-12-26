@@ -1,10 +1,47 @@
 //! Source-side structure tree and ParentTree subsetting/merging across split, extract, merge, and insert.
 use super::*;
-use crate::catalog::{CatalogWalkState, CATALOG_WALK_DEPTH_LIMIT, CATALOG_WALK_NODE_LIMIT};
+use crate::catalog::CATALOG_WALK_DEPTH_LIMIT;
 use std::collections::{BTreeSet, VecDeque};
 
 const MAX_STRUCTURE_STREAM_DECODE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SPARSE_CORROBORATED_MCID: usize = 10_000;
+/// A tagged book has one structure element per paragraph, cell or span, so its tree is far larger
+/// than the other catalog trees. Its objects are already in memory and each is visited once. This
+/// ceiling only stops hostile files.
+const STRUCTURE_WALK_NODE_LIMIT: usize = 2_000_000;
+
+struct StructureWalkState {
+    visited: HashSet<ObjectId>,
+    nodes: usize,
+    limit: usize,
+}
+
+impl StructureWalkState {
+    fn new(limit: usize) -> Self {
+        Self {
+            visited: HashSet::new(),
+            nodes: 0,
+            limit,
+        }
+    }
+
+    fn enter(&mut self, object: &Object) -> bool {
+        if self.exhausted() {
+            return false;
+        }
+        if let Ok(object_id) = object.as_reference() {
+            if !self.visited.insert(object_id) {
+                return false;
+            }
+        }
+        self.nodes += 1;
+        true
+    }
+
+    fn exhausted(&self) -> bool {
+        self.nodes >= self.limit
+    }
+}
 
 pub(crate) struct StructureSource<'a> {
     pub(crate) source_index: usize,
@@ -53,6 +90,7 @@ struct Ownership {
     annot_pages: HashMap<ObjectId, BTreeSet<ObjectId>>,
     retained_with_struct_parents: BTreeSet<ObjectId>,
     retained_with_struct_parent: BTreeSet<ObjectId>,
+    exhausted: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -149,9 +187,13 @@ fn dict_of(object: &Object) -> Option<&Dictionary> {
     }
 }
 
-fn read_parent_tree(document: &Document, root_obj: &Object) -> (BTreeMap<i64, ParentEntry>, bool) {
+fn read_parent_tree(
+    document: &Document,
+    root_obj: &Object,
+    limit: usize,
+) -> (BTreeMap<i64, ParentEntry>, bool) {
     let mut entries = BTreeMap::new();
-    let mut state = CatalogWalkState::new();
+    let mut state = StructureWalkState::new(limit);
     let mut queue = VecDeque::from([(root_obj, 0usize)]);
     let mut total_slots = 0usize;
     while let Some((node_obj, depth)) = queue.pop_front() {
@@ -188,7 +230,7 @@ fn read_parent_tree(document: &Document, root_obj: &Object) -> (BTreeMap<i64, Pa
                 match val_obj {
                     Object::Array(slots) => {
                         total_slots = total_slots.saturating_add(slots.len());
-                        if total_slots > CATALOG_WALK_NODE_LIMIT {
+                        if total_slots > limit {
                             return (entries, true);
                         }
                         let resolved = slots
@@ -214,9 +256,13 @@ fn read_parent_tree(document: &Document, root_obj: &Object) -> (BTreeMap<i64, Pa
     (entries, state.exhausted())
 }
 
-fn read_id_tree(document: &Document, id_tree_obj: &Object) -> (Vec<(Vec<u8>, ObjectId)>, bool) {
+fn read_id_tree(
+    document: &Document,
+    id_tree_obj: &Object,
+    limit: usize,
+) -> (Vec<(Vec<u8>, ObjectId)>, bool) {
     let mut out = Vec::new();
-    let mut state = CatalogWalkState::new();
+    let mut state = StructureWalkState::new(limit);
     let mut queue = VecDeque::from([(id_tree_obj, 0usize)]);
     while let Some((node_obj, depth)) = queue.pop_front() {
         if depth > CATALOG_WALK_DEPTH_LIMIT || !state.enter(node_obj) {
@@ -236,7 +282,7 @@ fn read_id_tree(document: &Document, id_tree_obj: &Object) -> (Vec<(Vec<u8>, Obj
                         continue;
                     };
                     out.push((key_bytes.clone(), elem_id));
-                    if out.len() > CATALOG_WALK_NODE_LIMIT {
+                    if out.len() > limit {
                         return (out, true);
                     }
                 }
@@ -280,10 +326,10 @@ fn walk_resources_for_owners(
     budget: &mut usize,
     depth: usize,
 ) {
-    if depth > CATALOG_WALK_DEPTH_LIMIT || *budget >= CATALOG_WALK_NODE_LIMIT {
+    if depth > CATALOG_WALK_DEPTH_LIMIT || *budget == 0 {
         return;
     }
-    *budget += 1;
+    *budget -= 1;
     let Some((_, Object::Dictionary(resources))) = resolve_chain(document, resources_obj) else {
         return;
     };
@@ -295,7 +341,7 @@ fn walk_resources_for_owners(
             continue;
         };
         for (_, item_ref) in sub_dict.iter() {
-            if *budget >= CATALOG_WALK_NODE_LIMIT {
+            if *budget == 0 {
                 return;
             }
             let Some((Some(item_id), item_obj)) = resolve_chain(document, item_ref) else {
@@ -360,10 +406,10 @@ fn walk_ap_streams_for_owners(
     budget: &mut usize,
     depth: usize,
 ) {
-    if depth > CATALOG_WALK_DEPTH_LIMIT || *budget >= CATALOG_WALK_NODE_LIMIT {
+    if depth > CATALOG_WALK_DEPTH_LIMIT || *budget == 0 {
         return;
     }
-    *budget += 1;
+    *budget -= 1;
     let Some((id, obj)) = resolve_chain(document, ap_entry) else {
         return;
     };
@@ -431,14 +477,18 @@ fn walk_ap_streams_for_owners(
     }
 }
 
-fn build_ownership(src: &StructureSource<'_>, parent: BTreeMap<i64, ParentEntry>) -> Ownership {
+fn build_ownership(
+    src: &StructureSource<'_>,
+    parent: BTreeMap<i64, ParentEntry>,
+    limit: usize,
+) -> Ownership {
     let mut owners = BTreeMap::new();
     let mut form_pages: HashMap<ObjectId, BTreeSet<ObjectId>> = HashMap::new();
     let mut page_content_streams: HashMap<ObjectId, BTreeSet<ObjectId>> = HashMap::new();
     let mut annot_pages: HashMap<ObjectId, BTreeSet<ObjectId>> = HashMap::new();
     let mut retained_with_struct_parents = BTreeSet::new();
     let mut retained_with_struct_parent = BTreeSet::new();
-    let mut budget = 0usize;
+    let mut budget = limit;
 
     for &page_id in src.all_source_pages {
         for content_id in src.document.get_page_contents(page_id) {
@@ -475,7 +525,13 @@ fn build_ownership(src: &StructureSource<'_>, parent: BTreeMap<i64, ParentEntry>
                 0,
             );
         }
-        for entry in crate::split_navigation::source_annotation_entries(src.document, page_id) {
+        let Ok(entries) = crate::split_navigation::source_annotation_entries(src.document, page_id)
+        else {
+            // No reliable tag ownership can be inferred from this page.
+            budget = 0;
+            break;
+        };
+        for entry in entries {
             let Some((Some(annot_id), Object::Dictionary(annot_dict))) =
                 resolve_chain(src.document, &entry)
             else {
@@ -515,11 +571,19 @@ fn build_ownership(src: &StructureSource<'_>, parent: BTreeMap<i64, ParentEntry>
         }
     }
 
+    let mut exhausted = budget == 0;
+    let mut total_marks = 0usize;
     let mut marks: HashMap<(ObjectId, usize), Vec<Owner>> = HashMap::new();
     for (&owner, entry) in &owners {
         if let (Owner::Page(_) | Owner::Stream(_), Some(ParentEntry::Slots(slots))) =
             (owner, parent.get(&entry.source_key))
         {
+            // Owners may share one key, so this work is not bounded by the ParentTree itself.
+            total_marks = total_marks.saturating_add(slots.len());
+            if total_marks > limit {
+                exhausted = true;
+                break;
+            }
             for (mcid, slot) in slots.iter().enumerate() {
                 if let Some(elem_id) = slot {
                     marks.entry((*elem_id, mcid)).or_default().push(owner);
@@ -537,6 +601,7 @@ fn build_ownership(src: &StructureSource<'_>, parent: BTreeMap<i64, ParentEntry>
         annot_pages,
         retained_with_struct_parents,
         retained_with_struct_parent,
+        exhausted,
     }
 }
 
@@ -782,7 +847,7 @@ struct SourceWalker<'a> {
     src: &'a StructureSource<'a>,
     ownership: &'a Ownership,
     evidence: StreamEvidenceCache,
-    walk_state: CatalogWalkState,
+    walk_state: StructureWalkState,
     elems: HashMap<ObjectId, PlannedElem>,
     elem_order: Vec<ObjectId>,
     exact_slots: BTreeMap<(Owner, usize), ObjectId>,
@@ -1352,6 +1417,7 @@ impl<'a> SourceWalker<'a> {
 
 fn plan_source_structure<'a>(
     src: &'a StructureSource<'_>,
+    limit: usize,
     decode_stream: &mut dyn FnMut(usize, ObjectId, usize) -> Result<Vec<u8>>,
 ) -> (
     Option<SourcePlan<'a>>,
@@ -1370,7 +1436,7 @@ fn plan_source_structure<'a>(
         Some((_, Object::Dictionary(root))) => {
             if let Ok(pt_obj) = root.get(b"ParentTree") {
                 if !pt_obj.is_null() {
-                    let (map, exhausted) = read_parent_tree(src.document, pt_obj);
+                    let (map, exhausted) = read_parent_tree(src.document, pt_obj, limit);
                     (map, exhausted, Some(root), true)
                 } else {
                     (BTreeMap::new(), false, Some(root), false)
@@ -1382,14 +1448,14 @@ fn plan_source_structure<'a>(
         _ => (BTreeMap::new(), false, None, false),
     };
 
-    let ownership = build_ownership(src, parent_map);
+    let ownership = build_ownership(src, parent_map, limit);
     let all_retained_sp = ownership.retained_with_struct_parents.clone();
     let all_retained_s = ownership.retained_with_struct_parent.clone();
 
     let Some(root_dict) = root_dict else {
         return (None, all_retained_sp, all_retained_s);
     };
-    if parent_exhausted {
+    if parent_exhausted || ownership.exhausted {
         return (None, all_retained_sp, all_retained_s);
     }
 
@@ -1405,7 +1471,7 @@ fn plan_source_structure<'a>(
         src,
         ownership: &ownership,
         evidence: StreamEvidenceCache::new(),
-        walk_state: CatalogWalkState::new(),
+        walk_state: StructureWalkState::new(limit),
         elems: HashMap::new(),
         elem_order: Vec::new(),
         exact_slots: BTreeMap::new(),
@@ -1474,7 +1540,7 @@ fn plan_source_structure<'a>(
     let mut id_tree_entries = Vec::new();
     if let Ok(id_tree_obj) = root_dict.get(b"IDTree") {
         if !id_tree_obj.is_null() {
-            let (entries, exhausted) = read_id_tree(src.document, id_tree_obj);
+            let (entries, exhausted) = read_id_tree(src.document, id_tree_obj, limit);
             if exhausted {
                 return (None, all_retained_sp, all_retained_s);
             }
@@ -1617,12 +1683,21 @@ pub(crate) fn rebuild_structure_tree(
     target: &mut impl StructureTarget,
     decode_stream: &mut dyn FnMut(usize, ObjectId, usize) -> Result<Vec<u8>>,
 ) -> Result<RebuiltStructure> {
+    rebuild_structure_tree_within(sources, target, STRUCTURE_WALK_NODE_LIMIT, decode_stream)
+}
+
+fn rebuild_structure_tree_within(
+    sources: &[StructureSource<'_>],
+    target: &mut impl StructureTarget,
+    limit: usize,
+    decode_stream: &mut dyn FnMut(usize, ObjectId, usize) -> Result<Vec<u8>>,
+) -> Result<RebuiltStructure> {
     let mut plans: Vec<SourcePlan<'_>> = Vec::new();
     let mut all_retained_sp = BTreeSet::new();
     let mut all_retained_s = BTreeSet::new();
 
     for src in sources {
-        let (plan, sp, s) = plan_source_structure(src, decode_stream);
+        let (plan, sp, s) = plan_source_structure(src, limit, decode_stream);
         all_retained_sp.extend(sp);
         all_retained_s.extend(s);
         if let Some(plan) = plan {
@@ -1882,7 +1957,7 @@ pub(crate) fn rebuild_structure_tree(
                 let plan = &plans[plan_idx];
                 let (_, orig_len, slot_map) = &plan.surviving_slots[&owner];
                 total_emitted_slots = total_emitted_slots.saturating_add(*orig_len);
-                if total_emitted_slots > CATALOG_WALK_NODE_LIMIT {
+                if total_emitted_slots > limit {
                     // Exceeds ceiling: drop whole tree cleanly.
                     for id in all_retained_sp {
                         target.set_owner_struct_parents(id, None);
@@ -2327,6 +2402,14 @@ mod tests {
     }
 
     fn rebuild_identity(document: &Document, page: ObjectId) -> (RebuiltStructure, Document) {
+        rebuild_identity_within(document, page, STRUCTURE_WALK_NODE_LIMIT)
+    }
+
+    fn rebuild_identity_within(
+        document: &Document,
+        page: ObjectId,
+        limit: usize,
+    ) -> (RebuiltStructure, Document) {
         let all_pages = vec![page];
         let mut retained_pages = HashMap::new();
         retained_pages.insert(page, page);
@@ -2353,20 +2436,32 @@ mod tests {
                 stream, limit,
             )?)
         };
-        let rebuilt = rebuild_structure_tree(&[src], &mut target, &mut decode).unwrap();
+        let rebuilt =
+            rebuild_structure_tree_within(&[src], &mut target, limit, &mut decode).unwrap();
         (rebuilt, target.target)
     }
 
     #[test]
     fn a_tree_beyond_the_walk_limit_is_dropped_whole_not_saved_in_part() {
         let (document, page) = tagged_page(500);
-        let (rebuilt, _) = rebuild_identity(&document, page);
+        let (rebuilt, _) = rebuild_identity_within(&document, page, 1_000);
         assert!(rebuilt.struct_tree_root.is_some());
 
-        let (document, page) = tagged_page(crate::catalog::CATALOG_WALK_NODE_LIMIT + 1);
-        let (rebuilt, target) = rebuild_identity(&document, page);
+        let (rebuilt, target) = rebuild_identity_within(&document, page, 400);
         assert!(rebuilt.struct_tree_root.is_none());
         assert!(!target.get_dictionary(page).unwrap().has(b"StructParents"));
+    }
+
+    #[test]
+    fn a_large_tagged_document_keeps_every_tag() {
+        let elements = crate::catalog::CATALOG_WALK_NODE_LIMIT + 1;
+        let (document, page) = tagged_page(elements);
+        let (rebuilt, target) = rebuild_identity(&document, page);
+        let root = target
+            .get_dictionary(rebuilt.struct_tree_root.expect("tags are kept"))
+            .unwrap();
+        assert_eq!(root.get(b"K").unwrap().as_array().unwrap().len(), elements);
+        assert!(target.get_dictionary(page).unwrap().has(b"StructParents"));
     }
 
     #[test]

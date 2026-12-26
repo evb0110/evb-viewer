@@ -123,25 +123,31 @@ fn save_single_page_doc(annots: Vec<Object>) -> (Document, ObjectId, ObjectId) {
 }
 
 #[test]
-fn l54_group_and_reply_cycle_surface_as_foreign_and_refuse_mutations_while_preserving_bytes() {
-    // 1. group-annotation.pdf: primary (5), /RT /Group member (6), and /RT /R reply (7)
+fn l54_group_and_reply_cycle_are_not_editable_and_refuse_mutations_while_preserving_bytes() {
+    // 1. group-annotation.pdf: primary (5), /RT /Group member (6), and /RT /R reply (7). The primary is
+    //    shown read-only with its reply, the member stays foreign.
     let group_pdf = fixture_path("group-annotation.pdf");
     let group_entries = parse_annotations(&group_pdf);
-    assert_eq!(group_entries.len(), 3, "entries: {group_entries:?}");
-    for entry in &group_entries {
-        assert_eq!(entry["kind"], "foreign", "entry should be foreign: {entry}");
-    }
+    assert_eq!(group_entries.len(), 2, "entries: {group_entries:?}");
+    let primary = group_entries
+        .iter()
+        .find(|entry| entry["objectNumber"] == 5)
+        .unwrap();
+    assert_eq!(primary["kind"], "note", "{primary}");
+    assert_eq!(primary["readOnly"], true, "{primary}");
+    assert_eq!(primary["replies"].as_array().unwrap().len(), 1, "{primary}");
     let mut group_ids: Vec<u64> = group_entries
         .iter()
         .map(|entry| entry["objectNumber"].as_u64().unwrap())
         .collect();
     group_ids.sort_unstable();
     group_ids.dedup();
-    assert_eq!(group_ids, vec![5, 6, 7], "no duplicate or dropped IDs");
+    assert_eq!(group_ids, vec![5, 6], "no duplicate or dropped IDs");
     let group_member = group_entries
         .iter()
         .find(|entry| entry["objectNumber"] == 6)
         .unwrap();
+    assert_eq!(group_member["kind"], "foreign", "{group_member}");
     assert!(
         group_member["reason"]
             .as_str()
@@ -1107,16 +1113,16 @@ fn l63_shared_popup_ownership_same_page_cross_page_alias_inline_and_shapes() {
 
 #[test]
 fn l62a_inline_annotations_use_inline_key_without_0r0_and_reject_zero_object_mutations() {
-    // 1. inline.pdf
+    // 1. inline.pdf: inline /Text comment is parsed as a read-only note with inlineKey
     let inline_pdf = fixture_path("inline.pdf");
     let entries = parse_annotations(&inline_pdf);
     assert_eq!(entries.len(), 1, "entries: {entries:?}");
     let entry = &entries[0];
-    assert_eq!(entry["kind"], "foreign");
+    assert_eq!(entry["kind"], "note");
+    assert_eq!(entry["readOnly"], true);
     assert_eq!(entry["pageIndex"], 0);
     assert_eq!(entry["inlineKey"], "inline:0:0");
     assert_eq!(entry["name"], "note");
-    assert_eq!(entry["subtype"], "Text");
     assert!(entry.get("objectNumber").is_none());
     assert!(entry.get("generationNumber").is_none());
     let raw_json = serde_json::to_string(&entries).unwrap();
@@ -1129,7 +1135,8 @@ fn l62a_inline_annotations_use_inline_key_without_0r0_and_reject_zero_object_mut
     assert_eq!(entries[0]["kind"], "note");
     assert_eq!(entries[0]["objectNumber"], 8);
     assert_eq!(entries[0]["generationNumber"], 1);
-    assert_eq!(entries[1]["kind"], "foreign");
+    assert_eq!(entries[1]["kind"], "note");
+    assert_eq!(entries[1]["readOnly"], true);
     assert_eq!(entries[1]["inlineKey"], "inline:0:1");
     assert_eq!(entries[1]["name"], "inline-note");
     assert!(entries[1].get("objectNumber").is_none());
@@ -1138,19 +1145,34 @@ fn l62a_inline_annotations_use_inline_key_without_0r0_and_reject_zero_object_mut
     assert_eq!(entries[2]["objectNumber"], 9);
     assert_eq!(entries[2]["generationNumber"], 0);
 
-    // 3. Inline dictionary without /NM falls back to inlineKey as display name
+    // 3. Inline dictionary without /NM falls back to inlineKey as display name;
+    //    non-note inline dictionaries (/Square) stay on the foreign path.
     let nameless_pdf = temp_path("l62a-nameless", "pdf");
     let _c0 = Cleanup(vec![nameless_pdf.clone()]);
-    let (mut doc, _, _) = save_single_page_doc(vec![Object::Dictionary(dictionary! {
-        "Type" => "Annot", "Subtype" => "Text",
-        "Rect" => rect(10.0, 10.0, 30.0, 30.0),
-        "Contents" => Object::string_literal("Nameless inline"),
-    })]);
+    let (mut doc, _, _) = save_single_page_doc(vec![
+        Object::Dictionary(dictionary! {
+            "Type" => "Annot", "Subtype" => "Text",
+            "Rect" => rect(10.0, 10.0, 30.0, 30.0),
+            "Contents" => Object::string_literal("Nameless inline"),
+        }),
+        Object::Dictionary(dictionary! {
+            "Type" => "Annot", "Subtype" => "Square",
+            "Rect" => rect(40.0, 40.0, 80.0, 80.0),
+            "NM" => Object::string_literal("inline-square"),
+        }),
+    ]);
     doc.save(&nameless_pdf).unwrap();
     let nameless_entries = parse_annotations(&nameless_pdf);
-    assert_eq!(nameless_entries.len(), 1);
+    assert_eq!(nameless_entries.len(), 2);
+    assert_eq!(nameless_entries[0]["kind"], "note");
+    assert_eq!(nameless_entries[0]["readOnly"], true);
     assert_eq!(nameless_entries[0]["inlineKey"], "inline:0:0");
     assert_eq!(nameless_entries[0]["name"], "inline:0:0");
+    assert_eq!(nameless_entries[0]["contents"], "Nameless inline");
+    assert_eq!(nameless_entries[1]["kind"], "foreign");
+    assert_eq!(nameless_entries[1]["inlineKey"], "inline:0:1");
+    assert_eq!(nameless_entries[1]["name"], "inline-square");
+    assert_eq!(nameless_entries[1]["subtype"], "Square");
 
     // 4. Forced mutations with objectNumber 0 or inline key fail cleanly without mentioning 0R0
     let out = temp_path("l62a-refuse", "pdf");
@@ -1198,9 +1220,99 @@ fn l62a_inline_annotations_use_inline_key_without_0r0_and_reject_zero_object_mut
     assert!(res.is_ok(), "{}", String::from_utf8_lossy(&res.error));
     let after = parse_annotations(&appended);
     assert_eq!(after.len(), 2, "after: {after:?}");
-    assert_eq!(after[0]["kind"], "foreign");
+    assert_eq!(after[0]["kind"], "note");
+    assert_eq!(after[0]["readOnly"], true);
     assert_eq!(after[0]["inlineKey"], "inline:0:0");
     assert_eq!(after[0]["name"], "note");
     assert_eq!(after[1]["kind"], "note");
     assert_eq!(after[1]["contents"], "Added beside inline");
+}
+
+/// Comments written directly in a page's `/Annots` list are not shown, so nobody would notice
+/// their loss. Save, page moves and Extract keep every key of them.
+#[test]
+fn comments_written_in_the_page_list_survive_save_page_moves_and_extract() {
+    let inline = |text: &str| {
+        dictionary! {
+            "Type" => "Annot", "Subtype" => "Text",
+            "Rect" => rect(10.0, 10.0, 30.0, 30.0),
+            "Contents" => Object::string_literal(text),
+            "T" => Object::string_literal("Reader"),
+            "C" => vec![1.into(), 0.into(), 0.into()],
+            "PrivateKey" => Object::string_literal("kept"),
+        }
+    };
+    let input = temp_path("inline-kept", "pdf");
+    let saved = temp_path("inline-kept-saved", "pdf");
+    let _inputs = Cleanup(vec![input.clone(), saved.clone()]);
+    let (mut doc, first, pages) =
+        save_single_page_doc(vec![Object::Dictionary(inline("On page one"))]);
+    let second = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages,
+        "MediaBox" => rect(0.0, 0.0, 240.0, 180.0),
+        "Annots" => vec![Object::Dictionary(inline("On page two"))],
+    });
+    doc.get_dictionary_mut(pages).unwrap().set(
+        "Kids",
+        vec![Object::Reference(first), Object::Reference(second)],
+    );
+    doc.get_dictionary_mut(pages).unwrap().set("Count", 2);
+    doc.save(&input).unwrap();
+
+    // Both pages must hold their own comment, unchanged and still in the list itself.
+    let assert_kept = |file: &Path, expected: &[&str]| {
+        let doc = Document::load(file).unwrap();
+        let pages: Vec<_> = doc.get_pages().into_values().collect();
+        assert_eq!(pages.len(), expected.len());
+        for (page, text) in pages.into_iter().zip(expected) {
+            let page = doc.get_dictionary(page).unwrap();
+            let (_, list) = doc.dereference(page.get(b"Annots").unwrap()).unwrap();
+            let kept = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| doc.dereference(entry).unwrap().1.as_dict().unwrap())
+                .filter(|entry| entry.has(b"PrivateKey"))
+                .collect::<Vec<_>>();
+            assert_eq!(kept.len(), 1, "{text}");
+            let wanted = inline(text);
+            for (key, value) in wanted.iter().filter(|(key, _)| *key != b"Rect") {
+                assert_eq!(kept[0].get(key).unwrap(), value, "{text}");
+            }
+            let edges = |entry: &lopdf::Dictionary| -> Vec<f32> {
+                let edges = entry.get(b"Rect").unwrap().as_array().unwrap();
+                edges.iter().map(|edge| edge.as_float().unwrap()).collect()
+            };
+            assert_eq!(edges(kept[0]), edges(&wanted), "{text}");
+        }
+    };
+
+    let reply = run_save_mutations(
+        &input,
+        &saved,
+        &json!({"notes": [{
+            "pageIndex": 0, "stableKey": "new-note", "text": "New", "author": "Tester",
+            "markerRect": {"left": 0.5, "top": 0.5, "width": 0.08, "height": 0.08},
+            "color": "#ffeb3b", "open": false
+        }]}),
+        true,
+    );
+    assert!(reply.is_ok(), "{}", String::from_utf8_lossy(&reply.error));
+    assert_kept(&saved, &["On page one", "On page two"]);
+
+    for (operation, pages, expected) in [
+        (
+            Op::ReorderPages,
+            vec![2, 1],
+            vec!["On page two", "On page one"],
+        ),
+        (Op::ExtractPages, vec![2], vec!["On page two"]),
+        (Op::DeletePages, vec![1], vec!["On page two"]),
+    ] {
+        let output = temp_path("inline-kept-pages", "pdf");
+        let _output = Cleanup(vec![output.clone()]);
+        let reply = requests::run(operation, &[&saved], Some(&output), 0, &pages, b"");
+        assert!(reply.is_ok(), "{}", String::from_utf8_lossy(&reply.error));
+        assert_kept(&output, &expected);
+    }
 }

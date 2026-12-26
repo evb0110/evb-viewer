@@ -1,14 +1,19 @@
 //! Annotations (`createDocumentAgentAnnotations.ts` and its note actions): the live annotations of the
 //! shared history as stable-keyed summaries, and their edits through the same history calls the
 //! annotation tools make, each one undoable command of the shared document.
-use super::{Run, Viewer, later};
+use super::{
+    super::marked_words::{AllWords, Passage},
+    Run, Viewer, later,
+};
 use crate::{
     history::annotations::{Entity, Kind},
-    pilot_edit::{NoteDraft, PilotEdit, geometry, kinds},
+    jobs::Stop,
+    pilot_edit::{Commit, Committed, NoteDraft, PilotEdit, geometry, kinds},
     shell::commands::Action,
 };
 use gpui::{Context, Window};
 use serde_json::{Map, Value, json};
+use std::time::Duration;
 
 fn string<'a>(input: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     input
@@ -123,28 +128,6 @@ fn start(input: &Map<String, Value>) -> Option<[f64; 2]> {
     Some([x, y])
 }
 
-/// A CSS hex colour as the history stores it, `#rrggbb`.
-fn hex(color: &str) -> Option<String> {
-    let value = color.trim().to_lowercase();
-    let digits = value.strip_prefix('#')?;
-    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    match digits.len() {
-        3 => Some(
-            digits
-                .chars()
-                .flat_map(|c| [c, c])
-                .fold("#".to_owned(), |mut s, c| {
-                    s.push(c);
-                    s
-                }),
-        ),
-        6 => Some(value),
-        _ => None,
-    }
-}
-
 /// The PDF subtype a reader of the file would see.
 fn subtype(entity: &Entity) -> &str {
     let field = |key: &str| entity.fields.get(key).and_then(Value::as_str);
@@ -176,8 +159,57 @@ fn text_of(entity: &Entity) -> &str {
         .unwrap_or_default()
 }
 
-/// `normalizeAgentAnnotationComment`.
-fn summary(entity: &Entity) -> Value {
+/// How long a list reads the words of marks on pages that are not on the screen.
+const WORDS_LIMIT: Duration = Duration::from_secs(20);
+
+/// Stops the reading of marked words when the wait for them is dropped.
+struct Waiting(Stop);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+/// Puts the words of one mark into its summary, and says whether they are all there.
+fn add_words(comment: &mut Value, words: Option<&Passage>) {
+    comment["previewText"] = words.map(|words| words.text.as_str()).into();
+    comment["previewTextComplete"] = words.is_some_and(|words| words.complete).into();
+}
+
+const FILE_CHANGED: &str = "The file changed while the marked text was being read, so the words read from it were dropped. Open the file again.";
+
+/// Puts the marked words into the summaries of `reply[key]`, and says whether every mark has all of
+/// its words.
+fn add_marked_words(reply: &mut Value, key: &str, marks: usize, words: &AllWords) {
+    let mut complete = 0;
+    for item in reply[key].as_array_mut().into_iter().flatten() {
+        let id = item["id"].as_str().unwrap_or_default();
+        if let Some(Some(text)) = words.found.get(id) {
+            add_words(item, Some(text));
+            complete += usize::from(text.complete);
+        }
+    }
+    reply["previewTextComplete"] = (complete == marks).into();
+    reply["previewTextError"] = words.file_changed.then_some(FILE_CHANGED).into();
+}
+
+/// `normalizeAgentAnnotationComment`. The marked words are the caller's to add.
+fn stable_key(entity: &Entity, bytes: u64) -> String {
+    let location = entity.identity.pdf_ref.as_deref().unwrap_or_else(|| {
+        if crate::pilot_edit::locked(entity) {
+            "inline"
+        } else {
+            "editor"
+        }
+    });
+    format!(
+        "evb:{bytes}:{location}:{}:{}",
+        entity.page_index, entity.identity.id
+    )
+}
+
+fn summary(entity: &Entity, bytes: u64) -> Value {
     let field = |key: &str| entity.fields.get(key).cloned().unwrap_or(Value::Null);
     let id = &entity.identity.id;
     let marker = kinds::bounds(entity)
@@ -188,14 +220,16 @@ fn summary(entity: &Entity) -> Value {
         field("color")
     };
     json!({
-        "id": id, "stableKey": id, "annotationId": id, "uid": entity.identity.pdf_ref,
+        "id": id, "stableKey": stable_key(entity, bytes), "annotationId": id, "uid": entity.identity.pdf_ref,
         "pageIndex": entity.page_index, "pageNumber": entity.page_index + 1,
-        "text": text_of(entity), "displayText": null, "previewText": null, "kindLabel": null,
+        "text": text_of(entity), "displayText": null, "previewText": null,
+        "previewTextComplete": (entity.kind == Kind::TextMarkup).then_some(false), "kindLabel": null,
         "subtype": subtype(entity), "author": entity.author, "createdAt": null,
         "modifiedAt": entity.fields.get("modified").cloned().unwrap_or(Value::Null),
         "color": color, "fillColor": field("fill"), "opacity": field("opacity"),
         "strokeWidth": field("strokeWidth"),
-        "source": if entity.identity.pdf_ref.is_some() { "pdf" } else { "editor" },
+        "readOnly": crate::pilot_edit::locked(entity),
+        "source": if entity.identity.pdf_ref.is_some() || crate::pilot_edit::locked(entity) { "pdf" } else { "editor" },
         "hasNote": entity.kind == Kind::Note || !text_of(entity).trim().is_empty(),
         "markerRect": marker,
     })
@@ -220,21 +254,47 @@ impl Viewer {
 
     /// `findAgentAnnotationComment`.
     fn agent_find(&self, input: &Map<String, Value>) -> Result<Entity, String> {
-        let keys: Vec<&str> = ["stableKey", "annotationId", "id"]
-            .iter()
-            .filter_map(|k| string(input, k))
-            .collect();
-        self.agent_edits()?
-            .live()
-            .find(|entity| {
-                keys.iter().any(|key| {
-                    entity.identity.id == *key || entity.identity.pdf_ref.as_deref() == Some(key)
-                })
-            })
+        let edits = self.agent_edits()?;
+        let matches_alias = |entity: &Entity, key: &str| {
+            entity.identity.id == key || entity.identity.pdf_ref.as_deref() == Some(key)
+        };
+        let typed = string(input, "stableKey").filter(|key| key.starts_with("evb:"));
+        let mut found: Option<&Entity> = None;
+        for field in ["stableKey", "annotationId", "id"] {
+            let Some(key) = string(input, field) else {
+                continue;
+            };
+            // A current typed key establishes identity. Further selectors only
+            // confirm it, even when a rewrite has made raw aliases unsafe alone.
+            if let (Some(_), Some(entity)) = (typed, found) {
+                if !matches_alias(entity, key) {
+                    return Err("Ambiguous annotation. Use the current stable key.".into());
+                }
+                continue;
+            }
+            let mut candidates = edits.live().filter(|entity| {
+                if typed.is_some() {
+                    return key == stable_key(entity, edits.bytes());
+                }
+                // A page rewrite can reassign both /NM and object numbers.
+                // Only keys from the current read may select a PDF row then.
+                (edits.bytes() == 0
+                    || (entity.identity.pdf_ref.is_none() && !crate::pilot_edit::locked(entity)))
+                    && matches_alias(entity, key)
+            });
+            let candidate = candidates
+                .next()
+                .ok_or("Annotation is no longer here. List annotations again.")?;
+            if candidates.next().is_some()
+                || found.is_some_and(|other| other.identity.id != candidate.identity.id)
+            {
+                return Err("Ambiguous annotation. Use the current stable key.".into());
+            }
+            found = Some(candidate);
+        }
+        found
             .cloned()
-            .ok_or_else(|| {
-                "Annotation comment was not found. Use evb://document/{tabId}/annotations to get stable keys.".into()
-            })
+            .ok_or_else(|| "List annotations and supply a stable key.".into())
     }
 
     fn agent_tool_name(&self) -> &'static str {
@@ -279,7 +339,57 @@ impl Viewer {
         self.agent_edits()
             .ok()
             .and_then(|edits| edits.get(id))
-            .map_or(Value::Null, summary)
+            .map_or(Value::Null, |entity| self.agent_comment(entity))
+    }
+
+    /// The summary of one annotation, with its marked words if they are already read.
+    fn agent_comment(&self, entity: &Entity) -> Value {
+        let id = entity.identity.id.as_str();
+        let words = self.words_of(&[id].into()).found;
+        let mut comment = summary(entity, self.agent_edits().map_or(0, PilotEdit::bytes));
+        if entity.kind == Kind::TextMarkup {
+            add_words(&mut comment, words.get(id).and_then(Option::as_ref));
+        }
+        comment
+    }
+
+    /// Answers with a list of summaries once the words of its marks are read. Marks on pages that
+    /// cannot be read in time keep no words, and the answer says so.
+    fn agent_list(&self, mut reply: Value, key: &'static str, cx: &mut Context<Self>) -> Run {
+        let items = reply[key].as_array().into_iter().flatten();
+        let ids = items.filter_map(|item| item["id"].as_str());
+        let mut words = self.words_of(&ids.collect());
+        let marks = words.marks();
+        let Some(document) = self.document.as_ref().filter(|_| words.pages_to_read() > 0) else {
+            add_marked_words(&mut reply, key, marks, &words);
+            return Run::Done(reply);
+        };
+        let (grant, revision) = (document.grant.clone(), document.revision.to_string());
+        let (answer, mut wait) = later(Duration::from_secs(60));
+        let stop = Stop::default();
+        // The reading also ends when nobody waits for the answer any more.
+        let waiting = Waiting(stop.clone());
+        let mut poll = wait.poll;
+        wait.poll = Box::new(move |cx| {
+            let _held = &waiting;
+            poll(cx)
+        });
+        let (executor, late) = (cx.background_executor().clone(), stop.clone());
+        let limit = executor.timer(WORDS_LIMIT);
+        executor
+            .spawn(async move {
+                limit.await;
+                late.stop();
+            })
+            .detach();
+        executor
+            .spawn(async move {
+                words.read(grant, revision, &stop, &|_| {});
+                add_marked_words(&mut reply, key, marks, &words);
+                answer.send(Ok(reply));
+            })
+            .detach();
+        Run::Wait(wait)
     }
 
     fn agent_inventory(&self, uri: Value, key: &str, items: Vec<Value>, cx: &gpui::App) -> Value {
@@ -323,7 +433,10 @@ impl Viewer {
             "inventoryTotalPageCount".into(),
             inventory.map_or(total, |i| i.total_page_count).into(),
         );
-        out.insert("inventoryFailedPageCount".into(), 0.into());
+        out.insert(
+            "inventoryFailedPageCount".into(),
+            inventory.map_or(0, |i| i.unreadable_pages.len()).into(),
+        );
         out.insert(key.into(), items.into());
         Value::Object(out)
     }
@@ -344,13 +457,15 @@ impl Viewer {
         };
         match id {
             "annotation.list" => {
-                let items = self.agent_edits()?.live().map(summary).collect();
-                done(self.agent_inventory(uri("annotations"), "annotations", items, cx))
+                let edits = self.agent_edits()?;
+                let items = edits.live().map(|e| summary(e, edits.bytes())).collect();
+                let reply = self.agent_inventory(uri("annotations"), "annotations", items, cx);
+                Ok(self.agent_list(reply, "annotations", cx))
             }
             "annotation.list_notes" => {
                 let open = self.editor.note_draft(cx);
-                let notes = self
-                    .agent_edits()?
+                let edits = self.agent_edits()?;
+                let notes = edits
                     .live()
                     .filter(|e| note_eligible(e))
                     .filter(|e| {
@@ -360,7 +475,7 @@ impl Viewer {
                     })
                     .map(|e| {
                         let draft = open.as_ref().filter(|d| d.id() == e.identity.id);
-                        let mut note = summary(e);
+                        let mut note = summary(e, edits.bytes());
                         if let Some(draft) = draft {
                             note["text"] = draft.text.clone().into();
                         }
@@ -368,16 +483,21 @@ impl Viewer {
                         note["isMinimized"] = false.into();
                         note["saving"] = (draft.is_some() && self.editor.busy()).into();
                         note["error"] = Value::Null;
-                        note["saveMode"] = "auto".into();
+                        note["saveMode"] = if crate::pilot_edit::locked(e) {
+                            Value::Null
+                        } else {
+                            "auto".into()
+                        };
                         note
                     })
                     .collect();
-                done(self.agent_inventory(uri("notes"), "notes", notes, cx))
+                let reply = self.agent_inventory(uri("notes"), "notes", notes, cx);
+                Ok(self.agent_list(reply, "notes", cx))
             }
             "annotation.focus" => {
                 let entity = self.agent_find(input)?;
                 self.focus_note(&entity.identity.id, window, cx);
-                done(json!({"comment": summary(&entity)}))
+                done(json!({"comment": self.agent_comment(&entity)}))
             }
             "annotation.open_note" => {
                 let entity = self.agent_find(input)?;
@@ -391,10 +511,13 @@ impl Viewer {
                         self.tab.id
                     ));
                 }
-                done(json!({"comment": summary(&entity)}))
+                done(json!({"comment": self.agent_comment(&entity)}))
             }
             "annotation.update_note" => {
                 let entity = self.agent_find(input)?;
+                if crate::pilot_edit::locked(&entity) {
+                    return Err("This annotation is read-only.".into());
+                }
                 if input.get("markerRect").is_some_and(|m| !m.is_null()) {
                     return Err("annotation.update_note cannot move a note marker in this EVB Viewer build.".into());
                 }
@@ -421,16 +544,25 @@ impl Viewer {
                     .and_then(|doc| doc.pages.get(draft.page() - 1).copied())
                     .ok_or("The annotation's page is not in the document.")?;
                 let shape = self.agent_edits()?.prepare_note(draft, page);
-                let (answer, wait) = later(std::time::Duration::from_secs(60));
+                let (answer, wait) = later(Duration::from_secs(60));
+                let commit = Commit::default();
+                let committed = commit.clone();
                 let task = cx.background_executor().spawn(async move { shape() });
                 cx.spawn(async move |this, cx| {
                     let prepared = task.await;
                     let result = this
                         .update(cx, |viewer, cx| {
                             let prepared = prepared.map_err(|e| e.message)?;
-                            viewer.agent_edit("annotation-note-updated", cx, |edits| {
-                                edits.accept_note(prepared)
-                            })?;
+                            let change =
+                                viewer.agent_edit("annotation-note-updated", cx, |edits| {
+                                    let before = edits.content();
+                                    edits.accept_note(prepared)?;
+                                    Ok(Committed {
+                                        before,
+                                        after: edits.content(),
+                                    })
+                                })?;
+                            let _ = committed.set(change);
                             Ok(json!({"updated": true, "comment": viewer.agent_summary(&id)}))
                         })
                         .unwrap_or_else(|_| {
@@ -439,11 +571,12 @@ impl Viewer {
                     answer.send(result);
                 })
                 .detach();
-                Ok(Run::Wait(wait))
+                Ok(Run::Change(wait, commit))
             }
             "annotation.update_text_markup_color" => {
                 let entity = self.agent_find(input)?;
-                let color = string(input, "color").and_then(hex);
+                let color =
+                    string(input, "color").and_then(crate::shell::settings::normalize_hex_rgb_opt);
                 let (Kind::TextMarkup, Some(color)) = (entity.kind, color) else {
                     return Err("Text markup annotation color could not be updated.".into());
                 };
@@ -458,12 +591,12 @@ impl Viewer {
             "annotation.delete" => {
                 let entity = self.agent_find(input)?;
                 let id = entity.identity.id.clone();
-                self.agent_edit("annotation-deleted", cx, |edits| edits.remove(&id))
-                    .map_err(|_| "Annotation could not be deleted.".to_owned())?;
+                let key = stable_key(&entity, self.agent_edits()?.bytes());
+                self.agent_edit("annotation-deleted", cx, |edits| edits.remove(&id))?;
                 if self.editor.selected() == Some(id.as_str()) {
                     self.editor.select(None);
                 }
-                done(json!({"deletedStableKey": id}))
+                done(json!({"deletedStableKey": key}))
             }
             "annotation.create_note" => {
                 if self.agent_tool_name() != "note"
@@ -619,9 +752,11 @@ impl Viewer {
         )?;
         let clamp = |[x, y]: [f64; 2]| [x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)];
         let page_index = page_no as u32 - 1;
-        let opacity = number(input, "opacity");
-        let width = number(input, "strokeWidth");
-        let color = string(input, "color").and_then(hex);
+        // One value the writer refuses would stop every later Save of the document.
+        let positive = |key| number(input, key).filter(|n| *n > 0.);
+        let opacity = positive("opacity").map(|n| n.min(1.));
+        let width = positive("strokeWidth");
+        let color = string(input, "color").and_then(crate::shell::settings::normalize_hex_rgb_opt);
         if tool == "draw" {
             let mut lines = strokes(input);
             if lines.is_empty() {
@@ -679,6 +814,9 @@ impl Viewer {
             start: clamp(start),
             end: clamp(end),
         };
+        if !sketch.large_enough() {
+            return Err("Shape geometry is too small or invalid.".into());
+        }
         let mut fields = self.sketch_fields(&sketch, cx);
         if let Some(color) = color {
             fields["strokeColor"] = color.into();
@@ -693,7 +831,8 @@ impl Viewer {
             match input.get("fillColor") {
                 Some(Value::Null) => fields["fill"] = Value::Null,
                 Some(Value::String(fill)) => {
-                    fields["fill"] = hex(fill).map_or(Value::Null, Into::into)
+                    fields["fill"] = crate::shell::settings::normalize_hex_rgb_opt(fill)
+                        .map_or(Value::Null, Into::into)
                 }
                 _ => {}
             }

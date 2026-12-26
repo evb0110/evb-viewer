@@ -7,6 +7,7 @@ use crate::{
 use anyhow::Result;
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
+use evb_pointer::frames;
 use gpui::{
     AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, ExternalDragPayload,
     ExternalPaths, FileDropEvent, ForegroundExecutor, FrameRequestSource, KeyDownEvent,
@@ -26,7 +27,7 @@ use core_foundation_sys::number::{CFBooleanGetValue, CFBooleanRef};
 use core_graphics::display::CGDirectDisplayID;
 use ctor::ctor;
 use futures::channel::oneshot;
-use gpui_platform_apple::display_link::DisplayLinkFrames;
+use gpui_platform_apple::display_link::{CADisplayLink, DisplayLinkFrames};
 use gpui_util::ResultExt;
 use objc2::{
     AnyThread, MainThreadMarker, Message, class, msg_send,
@@ -40,14 +41,14 @@ use objc2::{
 )]
 use objc2_app_kit::NSFilenamesPboardType;
 use objc2_app_kit::{
-    NSAlert, NSAlertStyle, NSAppearance, NSAutoresizingMaskOptions, NSBackingStoreType, NSBeep,
-    NSButton, NSColor, NSDragOperation, NSDraggingContext, NSDraggingImageComponent,
-    NSDraggingImageComponentIconKey, NSDraggingItem, NSEvent, NSEventModifierFlags, NSEventType,
-    NSPasteboardWriting, NSRequestUserAttentionType, NSScreen, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSWindow, NSWindowAnimationBehavior,
-    NSWindowButton, NSWindowCollectionBehavior, NSWindowOcclusionState, NSWindowOrderingMode,
-    NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
+    NSAlert, NSAlertStyle, NSAppearance, NSApplication, NSAutoresizingMaskOptions,
+    NSBackingStoreType, NSBeep, NSButton, NSColor, NSDragOperation, NSDraggingContext,
+    NSDraggingImageComponent, NSDraggingImageComponentIconKey, NSDraggingItem, NSEvent,
+    NSEventModifierFlags, NSEventType, NSPasteboardWriting, NSRequestUserAttentionType, NSScreen,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSWindow,
+    NSWindowAnimationBehavior, NSWindowButton, NSWindowCollectionBehavior, NSWindowOcclusionState,
+    NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_core_graphics::CGColor;
 use objc2_foundation::{
@@ -672,7 +673,10 @@ struct MacWindowState {
     cursor_style: CursorStyle,
     cursor_visible: Arc<AtomicBool>,
     frame_source: FrameSource,
+    /// The link inside `FrameSource::View`, which keeps it to itself.
+    view_link: Option<Retained<CADisplayLink>>,
     renderer: renderer::Renderer,
+    min_size: Option<Size<Pixels>>,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
     activate_callback: Option<Box<dyn FnMut(bool)>>,
@@ -921,18 +925,31 @@ impl MacWindowState {
         }
     }
 
-    fn is_maximized(&self) -> bool {
-        fn rect_to_size(rect: NSRect) -> Size<Pixels> {
-            let NSSize { width, height } = rect.size;
-            size(width.into(), height.into())
+    /// The smallest size the app asked for, or the free part of the window's screen when that is
+    /// less. A larger minimum would keep a part of the window out of reach.
+    fn limit_min_size(&self) {
+        let Some(min_size) = self.min_size else {
+            return;
+        };
+        let window = self.native_window();
+        let mut content = NSSize {
+            width: min_size.width.to_f64(),
+            height: min_size.height.to_f64(),
+        };
+        if let Some(screen) = window.screen() {
+            let free = window.contentRectForFrameRect(screen.visibleFrame()).size;
+            content.width = content.width.min(free.width);
+            content.height = content.height.min(free.height);
         }
+        window.setContentMinSize(content);
+    }
 
-        let bounds = self.bounds();
-        let screen_frame = self
-            .native_window()
+    /// Fills the free part of its screen. One of that size that was dragged aside does not.
+    fn is_maximized(&self) -> bool {
+        let window = self.native_window();
+        window
             .screen()
-            .map_or_default(|screen| screen.visibleFrame());
-        bounds.size == rect_to_size(screen_frame)
+            .is_some_and(|screen| window.frame() == screen.visibleFrame())
     }
 
     fn is_fullscreen(&self) -> bool {
@@ -1054,6 +1071,7 @@ impl MacWindow {
     ) -> Result<Self> {
         autoreleasepool(|_| unsafe {
             let renderer = renderer::new_renderer(renderer_context, false, use_display_p3)?;
+            crate::frame_log::watch(renderer.layer_ptr().cast());
             let allows_automatic_window_tabbing = tabbing_identifier.is_some();
             if allows_automatic_window_tabbing {
                 let () = msg_send![class!(NSWindow), setAllowsAutomaticWindowTabbing: Bool::YES];
@@ -1146,6 +1164,7 @@ impl MacWindow {
 
             let native_view_ptr = NonNull::new_unchecked(native_view);
             let mut view_link = None;
+            let mut fresh_link = None;
             let state = Rc::new_cyclic(|weak_state| {
                 let frames = is_macos_version_at_least(NSOperatingSystemVersion {
                     majorVersion: 14,
@@ -1160,9 +1179,11 @@ impl MacWindow {
                         |target, selector| {
                             // `native_view` is a live `GPUIView` (`NSView` subclass), and
                             // `DisplayLink` supplies a target implementing `selector`.
-                            native_view
+                            let link = native_view
                                 .as_ref()
-                                .displayLinkWithTarget_selector(target, selector)
+                                .displayLinkWithTarget_selector(target, selector);
+                            fresh_link = Some(link.clone());
+                            link
                         },
                         move || {
                             if let Some(window_state) = weak_state.upgrade() {
@@ -1187,7 +1208,9 @@ impl MacWindow {
                     cursor_style: CursorStyle::Arrow,
                     cursor_visible,
                     frame_source,
+                    view_link: fresh_link.take(),
                     renderer,
+                    min_size: window_min_size,
                     request_frame_callback: None,
                     event_callback: None,
                     activate_callback: None,
@@ -1258,12 +1281,7 @@ impl MacWindow {
 
             let _: () = msg_send![native_window, setMovable: is_movable.to_objc()];
 
-            if let Some(window_min_size) = window_min_size {
-                let _: () = msg_send![native_window, setContentMinSize: NSSize {
-                    width: window_min_size.width.to_f64(),
-                    height: window_min_size.height.to_f64(),
-                }];
-            }
+            window.0.lock().limit_min_size();
 
             if titlebar.is_none_or(|titlebar| titlebar.appears_transparent) {
                 let _: () = msg_send![native_window, setTitlebarAppearsTransparent: Bool::YES];
@@ -1431,6 +1449,19 @@ impl MacWindow {
             }
 
             window_handles
+        }
+    }
+
+    /// After the resolution, the scale or the Dock changed.
+    pub fn limit_min_sizes(marker: MainThreadMarker) {
+        for window in NSApplication::sharedApplication(marker).windows() {
+            let window: &AnyObject = window.as_ref();
+            // SAFETY: a window of GPUI's classes carries its window state.
+            unsafe {
+                if is_gpui_window(ptr::from_ref(window).cast_mut()) {
+                    get_window_state(window).lock().limit_min_size();
+                }
+            }
         }
     }
 
@@ -2252,6 +2283,7 @@ impl PlatformWindow for MacWindow {
     }
 
     fn draw(&self, scene: &gpui::Scene) {
+        frames::sending();
         if let Some(view_link) = &self.2 {
             view_link.did_present();
         }
@@ -3302,6 +3334,9 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
             _ => {}
         }
 
+        let scrolled_at = matches!(event, PlatformInput::Scroll(_))
+            // SAFETY: AppKit owns the `NSEvent` for the whole callback.
+            .then(|| unsafe { msg_send![native_event, timestamp] });
         let mut send_offscreen_move = None;
         let mut send_mouse_exit = None;
         match &mut event {
@@ -3333,7 +3368,14 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
                 if let Some(move_event) = send_offscreen_move {
                     callback(PlatformInput::MouseMove(move_event));
                 }
-                callback(event);
+                match scrolled_at {
+                    Some(stamped) => {
+                        frames::wheel(stamped, || callback(event));
+                    }
+                    None => {
+                        callback(event);
+                    }
+                }
                 if let Some(exit_event) = send_mouse_exit {
                     callback(PlatformInput::MouseExited(exit_event));
                 }
@@ -3444,8 +3486,9 @@ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mu
             let native_view = lock.native_view.cast::<NSView>();
             // AppKit may call back into the view while creating the link.
             drop(lock);
-            rebuild_view_display_link(&frames, native_view);
+            let link = rebuild_view_display_link(&frames, native_view);
             lock = window_state.lock();
+            lock.view_link = link;
         }
         lock.move_traffic_light();
         lock.start_display_link();
@@ -3474,16 +3517,23 @@ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mu
 /// why moving the window to another display revived it. macOS occludes windows
 /// while their display sleeps or reconnects and marks them visible once it is
 /// ready, so a link created then binds to the live display.
-fn rebuild_view_display_link(frames: &DisplayLinkFrames, native_view: NonNull<NSView>) {
+fn rebuild_view_display_link(
+    frames: &DisplayLinkFrames,
+    native_view: NonNull<NSView>,
+) -> Option<Retained<CADisplayLink>> {
+    let mut fresh = None;
     frames.rebuild(|target, selector| {
         // The window is visible, so its `GPUIView` is alive, and `DisplayLink`
         // supplies a target implementing `selector`.
-        unsafe {
+        let link = unsafe {
             native_view
                 .as_ref()
                 .displayLinkWithTarget_selector(target, selector)
-        }
+        };
+        fresh = Some(link.clone());
+        link
     });
+    fresh
 }
 
 extern "C" fn window_did_resize(this: &AnyObject, _: Sel, _: *mut AnyObject) {
@@ -3596,6 +3646,7 @@ extern "C" fn window_did_change_screen(this: &AnyObject, _: Sel, _: *mut AnyObje
     if matches!(lock.frame_source, FrameSource::DisplayLink(_)) {
         lock.start_display_link();
     }
+    lock.limit_min_size();
     drop(lock);
     update_window_scale_factor(&window_state);
     report_display_change(&window_state);
@@ -3838,11 +3889,13 @@ extern "C" fn step(view: *mut c_void) {
             |(at, source)| (Some(at), source),
         );
         drop(lock);
-        callback(RequestFrameOptions {
+        let options = RequestFrameOptions {
             signal_at,
             signal_source,
             ..Default::default()
-        });
+        };
+        // `CVDisplayLink` ticks on its own thread, so the log goes by the callback.
+        frames::frame(|| None, || callback(options));
         window_state.lock().request_frame_callback = Some(callback);
         native_views::check_pointer_after_frame(&window_state);
     }
@@ -3858,13 +3911,18 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
     };
+    let link = lock.view_link.clone();
     drop(lock);
     frames.begin_frame();
-    callback(RequestFrameOptions {
+    let options = RequestFrameOptions {
         signal_at,
         signal_source: FrameRequestSource::NativeCallback,
         ..Default::default()
-    });
+    };
+    frames::frame(
+        || crate::frame_log::tick(link.as_ref()),
+        || callback(options),
+    );
     window_state.lock().request_frame_callback = Some(callback);
     frames.end_frame();
     native_views::check_pointer_after_frame(window_state);

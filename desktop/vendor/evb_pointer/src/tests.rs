@@ -63,3 +63,90 @@ fn file_types_reach_only_the_dialog_they_were_offered_to() {
         ["*.[pP][nN][gG]", "*.[tT][iI][fF]"]
     );
 }
+
+#[test]
+fn a_clipboard_request_reaches_only_its_own_read() {
+    use clipboard::{Wanted, wanted};
+    assert_eq!(wanted(), Wanted::Any);
+    for request in [Wanted::Text, Wanted::Picture] {
+        assert_eq!(request.read(wanted), request);
+        assert_eq!(wanted(), Wanted::Any);
+    }
+}
+
+/// One test, because the log is one for the whole process.
+#[test]
+fn a_frame_log_holds_the_scroll_alone_and_only_once_started() {
+    use frames::{LIMIT, Record, Tick, View, applied, drawable, frame, now, shown, take, wheel};
+    let tick = Tick { at: 1., target: 2. };
+    let view = View {
+        scroll: [0., 40.],
+        placing: 0.002,
+        missing: 3,
+    };
+    let limits = frames::Limits {
+        low_power: false,
+        hot: false,
+        active: true,
+        scale: 2.,
+    };
+    let one = || {
+        wheel(now(), || applied([0., 7.], true));
+        frame(
+            || Some(tick),
+            || {
+                frames::view(view);
+                frames::painting(|| limits);
+                frames::painting(|| panic!("only the first paint supplies frame limits"));
+                frames::uploads(1);
+                frames::uploads(2);
+                frames::sending();
+                drawable(0.001)
+            },
+        )
+    };
+    assert_eq!(one(), None);
+    assert!(take().kept.is_empty(), "nothing without --log");
+
+    frames::start();
+    // A tick at rest, and a wheel event that moved no page, are no scroll.
+    wheel(now(), || ());
+    assert_eq!(frame(|| Some(tick), || drawable(0.)), None);
+    assert!(take().kept.is_empty());
+
+    let before = now();
+    let id = one().unwrap();
+    std::thread::spawn(move || shown(id, Some(3.)))
+        .join()
+        .unwrap();
+    let [Record::Wheel(event), Record::Frame(drawn), last] = take().kept[..] else {
+        panic!("one event, its frame and its display");
+    };
+    assert_eq!(event.applied, [0., 7.]);
+    assert!(event.stepped);
+    assert_eq!(drawn.limits, Some(limits));
+    assert!(before <= event.stamped && event.stamped <= event.arrived);
+    assert_eq!((drawn.id, drawn.tick), (id, Some(tick)));
+    assert_eq!((drawn.view, drawn.waited), (Some(view), Some(0.001)));
+    assert_eq!(drawn.uploads, 3);
+    let (painting, sending) = (drawn.painting.unwrap(), drawn.sending.unwrap());
+    let parts = [event.arrived, drawn.started, painting, sending, drawn.ended];
+    assert!(parts.is_sorted(), "{parts:?}");
+    assert_eq!(last, Record::Shown { id, at: Some(3.) });
+
+    // A refresh without an event is in it too.
+    frame(|| None, || ());
+    let [Record::Frame(empty)] = take().kept[..] else {
+        panic!("the empty refresh");
+    };
+    assert_eq!((empty.id, empty.view, empty.waited), (id + 1, None, None));
+    assert_eq!((empty.painting, empty.sending), (None, None));
+
+    for id in 0..LIMIT as u64 + 5 {
+        shown(id, None);
+    }
+    let full = take();
+    assert_eq!((full.kept.len(), full.dropped), (LIMIT, 5));
+    assert_eq!(full.kept.capacity(), LIMIT, "a frame never made it grow");
+    assert_eq!(take().dropped, 0);
+}

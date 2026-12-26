@@ -13,7 +13,7 @@ vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({
     runBrowserEngine: async () => ({
         hold: { release: async () => void events.push('release'), keep: () => void events.push('keep') },
         output: new Blob(['%PDF']),
-        report: { pageCount: 1, strategy: 'compact-djvu-aware', sourceTextNotPreserved: false },
+        report: { pageCount: 1, strategy: 'compact-djvu-aware', sourceTextNotPreserved: false, sourceTextLostPages: [] },
     }),
 }));
 

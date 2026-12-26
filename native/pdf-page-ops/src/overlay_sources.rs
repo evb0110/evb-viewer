@@ -142,7 +142,13 @@ fn append_overlay_pages(
     let mut copied = HashMap::new();
     let mut omitted = Vec::new();
     for &(source_id, target_id, instruction, _) in pages.iter().filter(|p| !p.2.link_only) {
-        crate::ocr_layer_contents::form_text_omission(source, source_id)?;
+        // Text inside a form cannot be copied. Such a page goes on without its text: refusing it
+        // would refuse the whole document.
+        let form_text = match crate::ocr_layer_contents::form_text_omission(source, source_id) {
+            Err(error) if is_too_large_error(error.as_ref()) => return Err(error),
+            Err(error) => Some(error.to_string()),
+            Ok(()) => None,
+        };
         // The new-document object map already owns materialization.
         if let Some(base) = base.filter(|_| !target.has_object(target_id)) {
             prepare_overlay_page(base, target, target_id)?;
@@ -155,14 +161,17 @@ fn append_overlay_pages(
             instruction,
             (&pages, &remap),
         )?;
-        let skipped = append_text_layer(
-            target,
-            source,
-            target_id,
-            source_id,
-            instruction,
-            &mut copied,
-        )?;
+        let skipped = match form_text {
+            Some(reason) => Some(reason),
+            None => append_text_layer(
+                target,
+                source,
+                target_id,
+                source_id,
+                instruction,
+                &mut copied,
+            )?,
+        };
         if let Some(reason) = skipped {
             eprintln!(
                 "{}",
@@ -209,7 +218,8 @@ pub(crate) fn prepare_incremental_overlay_page(
 }
 
 fn prepare_overlay_page(base: &Document, target: &mut Document, page_id: ObjectId) -> Result<()> {
-    let parent = base.get_dictionary(page_id)?.get(b"Parent").ok().cloned();
+    let original = base.get_dictionary(page_id)?;
+    let parent = original.get(b"Parent").ok().cloned();
     let mut page = materialized_page_dictionary(base, page_id)?;
     page.set("Rotate", resolve_page_rotation(base, page_id)?);
     if let Some(parent) = parent {
@@ -225,11 +235,9 @@ fn prepare_overlay_page(base: &Document, target: &mut Document, page_id: ObjectI
     }
     page.set("Resources", Object::Dictionary(resources));
 
-    if let Ok(annotations) = page.get(b"Annots") {
-        page.set(
-            "Annots",
-            base.dereference(annotations)?.1.as_array()?.clone(),
-        );
+    if original.has(b"Annots") {
+        let list = page_annotation_array(base, original)?.to_vec();
+        page.set("Annots", list);
     }
 
     // Normalize nested /Contents arrays while the base structure is available.
@@ -282,7 +290,7 @@ pub(crate) fn overlay_page_number(index: usize, label: &str) -> Result<u32> {
     u32::try_from(number).map_err(|_| format!("overlay-text {label} is too large").into())
 }
 
-fn is_too_large_error(error: &(dyn Error + 'static)) -> bool {
+pub(crate) fn is_too_large_error(error: &(dyn Error + 'static)) -> bool {
     error
         .downcast_ref::<NativeError>()
         .is_some_and(|error| error.code == NativeErrorCode::TooLarge)
@@ -1575,6 +1583,28 @@ mod tests {
             .expect("lazy host sink must be materialized");
         let loaded = Document::load_mem(&output).unwrap();
         assert_eq!(loaded.get_pages().len(), 1);
+    }
+
+    #[test]
+    fn overlay_and_scan_refuse_to_discard_a_malformed_annotation_list() {
+        let mut doc = Document::load_mem(&build_multi_page_pdf(1, false)).unwrap();
+        let page = doc.get_pages()[&1];
+        let mut target = Document::with_version("1.7");
+        let note =
+            dictionary! {"Subtype" => "Text", "Contents" => Object::string_literal("sentinel")};
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Annots", note.clone());
+        assert!(prepare_overlay_page(&doc, &mut target, page).is_err());
+        assert!(!target.objects.contains_key(&page));
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        assert!(crate::scan_cleanup_pdf::inspect_scan_cleanup_pdf_bytes(&bytes, &[]).is_err());
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Annots", vec![Object::Dictionary(note)]);
+        prepare_overlay_page(&doc, &mut target, page).unwrap();
+        assert_eq!(get_page_annots(&target, page).unwrap().len(), 1);
     }
 
     fn build_multi_page_pdf(page_count: usize, with_text_and_links: bool) -> Vec<u8> {
