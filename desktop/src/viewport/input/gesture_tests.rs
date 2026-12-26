@@ -1291,6 +1291,138 @@ fn carrying_an_annotation_at_the_edge_scrolls_only_its_page_until_release(
 }
 
 #[gpui::test]
+fn only_the_mouse_and_button_that_started_the_stroke_can_draw_it(cx: &mut gpui::TestAppContext) {
+    use evb_pointer::{PointerSample, Source};
+    use gpui::MouseButton::Right;
+    let (dir, view, cx) = editable_tab("tablet-mouse-stroke", cx);
+    tablet_mode(&view, cx, Tool::Draw);
+    let p = at(&view, cx, 0.2, 0.2);
+    let q = at(&view, cx, 0.4, 0.2);
+    let other = at(&view, cx, 0.6, 0.3);
+    cx.simulate_mouse_down(p, Left, Modifiers::none());
+    for source in [Source::Pen, Source::Touch] {
+        PointerSample::new(source).dispatch(|| {
+            cx.simulate_mouse_move(other, None, Modifiers::none());
+            cx.simulate_mouse_down(other, Left, Modifiers::none());
+            cx.simulate_mouse_move(other, Left, Modifiers::none());
+            cx.simulate_mouse_up(other, Left, Modifiers::none());
+        });
+    }
+    cx.simulate_mouse_down(other, Right, Modifiers::none());
+    cx.simulate_mouse_move(other, Right, Modifiers::none());
+    cx.simulate_mouse_up(other, Right, Modifiers::none());
+    clean(&view, cx);
+    cx.simulate_mouse_move(q, Left, Modifiers::none());
+    cx.simulate_mouse_up(q, Left, Modifiers::none());
+    cx.read(|cx| {
+        let (_, mut edits) = view.read(cx).edit_snapshot().unwrap();
+        let ink = edits.live().next().unwrap();
+        let path = ink.fields["strokes"][0].as_array().unwrap();
+        assert_eq!(path.len(), 2);
+        for (point, x) in path.iter().zip([0.2, 0.4]) {
+            assert!((point["x"].as_f64().unwrap() - x).abs() < 0.001);
+            assert!((point["y"].as_f64().unwrap() - 0.2).abs() < 0.001);
+        }
+        assert!(edits.undo() && !edits.dirty());
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn scrolling_and_pinching_under_a_stationary_press_leave_a_dot(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("tablet-wheel-dot", cx);
+    tablet_mode(&view, cx, Tool::Draw);
+    let p = at(&view, cx, 0.2, 0.2);
+    view.update_in(cx, |viewer, _, cx| {
+        viewer.zoom_to(
+            crate::viewport::Zoom::Manual(4.),
+            (
+                f64::from(f32::from(p.x) - viewer.origin.0),
+                f64::from(f32::from(p.y) - viewer.origin.1),
+            ),
+        );
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let p = at(&view, cx, 0.2, 0.2);
+    let wheel = || ScrollEvent {
+        position: p,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-30.))),
+        touch_phase: gpui::TouchPhase::Started,
+        ..Default::default()
+    };
+    cx.simulate_mouse_down(p, Left, Modifiers::none());
+    cx.simulate_event(wheel());
+    cx.simulate_event(ScrollEvent {
+        source: gpui::ScrollSource::Touch,
+        touch_phase: gpui::TouchPhase::Moved,
+        ..wheel()
+    });
+    cx.simulate_event(gpui::PinchEvent {
+        position: p,
+        delta: 0.25,
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(at(&view, cx, 0.2, 0.2), p);
+    cx.simulate_mouse_up(p, Left, Modifiers::none());
+    cx.read(|cx| {
+        let (_, mut edits) = view.read(cx).edit_snapshot().unwrap();
+        let ink = edits.live().next().unwrap();
+        let path = ink.fields["strokes"][0].as_array().unwrap();
+        assert_eq!(path.len(), 2);
+        for axis in ["x", "y"] {
+            assert!(
+                (path[0][axis].as_f64().unwrap() - path[1][axis].as_f64().unwrap()).abs() < 0.001
+            );
+        }
+        assert!(edits.undo() && !edits.dirty());
+    });
+    cx.simulate_event(wheel());
+    cx.run_until_parked();
+    assert_ne!(at(&view, cx, 0.2, 0.2), p, "scrolling resumes after lift");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn mouse_swatch_recolors_the_shape_and_keeps_the_pens_ink(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::Settings;
+    let (dir, view, cx) = editable_tab("tablet-mouse-swatch", cx);
+    let p = saved_square(&view, cx);
+    tablet_mode(&view, cx, Tool::Draw);
+    pen_touch(at(&view, cx, 0.45, 0.2), cx);
+    let ink = cx.read(|cx| {
+        cx.global::<Settings>()
+            .active
+            .annotation_styles
+            .ink_color
+            .clone()
+    });
+    cx.simulate_click(p, Modifiers::none());
+    cx.simulate_mouse_down(p, gpui::MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(p, gpui::MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    let swatch = cx
+        .debug_bounds("menu-swatch-4")
+        .expect("annotation colours");
+    cx.simulate_click(swatch.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        assert_eq!(edits.get(ID).unwrap().fields["strokeColor"], "#22c55e");
+        assert_eq!(viewer.current_color(cx), Some("#22c55e"));
+        assert_eq!(viewer.editor.tool, Some(Tool::Draw));
+        assert_eq!(
+            cx.global::<Settings>().active.annotation_styles.ink_color,
+            ink
+        );
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn tablet_tip_keeps_coalesced_samples_over_a_shape_despite_palm_contact(
     cx: &mut gpui::TestAppContext,
 ) {

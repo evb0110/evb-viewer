@@ -2801,7 +2801,10 @@ impl Viewer {
             return;
         }
         let sample = evb_pointer::current();
-        if self.editor.pen_down() && sample.source != self.editor.pointer {
+        if self
+            .editor
+            .foreign_annotation_event(sample.source, Some(event.button))
+        {
             return;
         }
         let on_field = event.button == MouseButton::Left
@@ -5268,7 +5271,11 @@ impl Render for Viewer {
                 let palm = !cfg!(target_os = "macos")
                     && event.source == gpui::ScrollSource::Touch
                     && viewer.editor.pen_down();
-                if !viewer.capture.active() && !palm {
+                if !viewer.capture.active()
+                    && !viewer.editor.drawing()
+                    && viewer.editor.eraser.is_none()
+                    && !palm
+                {
                     viewer.on_wheel(event, cx);
                 }
             }))
@@ -5276,6 +5283,7 @@ impl Render for Viewer {
             // pointer moves, and trackpad fingers need not move it.
             .capture_pinch(cx.listener(|viewer, event: &PinchEvent, window, cx| {
                 if !viewer.capture.active()
+                    && !viewer.editor.drawing()
                     && !viewer.editor.pen_down()
                     && viewer
                         .page_hitbox

@@ -303,15 +303,29 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn annotation_button(&self) -> Option<gpui::MouseButton> {
+        if let Some(eraser) = &self.eraser {
+            return Some(eraser.button);
+        }
+        (self.drawing() || self.carry.is_some()).then_some(gpui::MouseButton::Left)
+    }
+
+    /// Only the initiating device can report capture loss with a buttonless move.
+    pub(super) fn foreign_annotation_event(
+        &self,
+        source: evb_pointer::Source,
+        button: Option<gpui::MouseButton>,
+    ) -> bool {
+        self.annotation_button().is_some_and(|held| {
+            source != self.pointer || button.is_some_and(|button| button != held)
+        })
+    }
+
     pub(super) fn pen_down(&self) -> bool {
         matches!(
             self.pointer,
             evb_pointer::Source::Pen | evb_pointer::Source::Eraser
-        ) && (self.eraser.is_some()
-            || self.stroke.is_some()
-            || self.sketch.is_some()
-            || self.placing.is_some()
-            || self.carry.is_some())
+        ) && self.annotation_button().is_some()
     }
 
     pub(super) fn composing(&self) -> bool {
@@ -576,8 +590,9 @@ impl Viewer {
         if let Some(note) = self.editor.sticky_draft() {
             return note.annotation().fields.get("color")?.as_str();
         }
-        if self.editor.tool.is_some() || self.editor.selected.is_empty() {
-            return Some(match self.editor.tool {
+        let tool = self.tool_in_hand(cx);
+        if tool.is_some() || self.editor.selected.is_empty() {
+            return Some(match tool {
                 Some(tool) => self.tool_style(tool.action(), cx).0,
                 None => &cx.global::<Settings>().active.default_annotation_color,
             });
@@ -609,7 +624,8 @@ impl Viewer {
         if self.editor.busy() {
             return;
         }
-        if self.editor.tool.is_none() && self.editor.selected().is_some() {
+        let tool = self.tool_in_hand(cx);
+        if tool.is_none() && self.editor.selected().is_some() {
             let Some((_, mut edits)) = self.edit_snapshot() else {
                 return;
             };
@@ -629,7 +645,7 @@ impl Viewer {
                     .feedback_error("errors.annotation.update", &error),
             }
         } else {
-            match self.editor.tool {
+            match tool {
                 Some(tool) => {
                     let mut styles = cx.global::<Settings>().active.annotation_styles.clone();
                     match tool {
@@ -912,7 +928,7 @@ impl Viewer {
     pub(super) fn take_in_hand(&mut self, source: evb_pointer::Source, cx: &mut Context<Self>) {
         if source != evb_pointer::Source::Touch
             && source != self.editor.in_hand
-            && !(self.editor.pen_down() && source != self.editor.pointer)
+            && !self.editor.foreign_annotation_event(source, None)
         {
             self.editor.in_hand = source;
             cx.notify();
