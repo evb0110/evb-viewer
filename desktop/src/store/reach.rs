@@ -146,15 +146,6 @@ pub(crate) fn ask_again(files: &[PathBuf]) -> bool {
     !is_waiting
 }
 
-/// For a step that needs `file` and can wait for another start.
-pub(crate) fn require(file: &Path) -> io::Result<()> {
-    if is_silent(file) {
-        let error = format!("the drive of {} does not answer", file.display());
-        return Err(io::Error::new(io::ErrorKind::TimedOut, error));
-    }
-    Ok(())
-}
-
 /// What `work` finds, which uses `files`. None when one of their drives does not answer or stops to: the
 /// work is given up then, wherever it is.
 pub(crate) fn work<T: Send + 'static>(

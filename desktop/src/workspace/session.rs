@@ -2657,21 +2657,20 @@ async fn settle_exports(
     if let Some(settled) = cx.update(|cx| cx.global_mut::<Session>().settled_exports.take()) {
         return settled;
     }
-    let left = cx
-        .background_executor()
+    let executor = cx.background_executor().clone();
+    let records = profile.join("export-recovery");
+    let left = executor
         .spawn(async move {
             // A log saved without the store leaves its record in the profile.
             let roots = [store.as_ref().map(Store::root), Some(profile.as_path())];
             crate::output::left(roots.into_iter().flatten())
         })
         .await;
-    cx.background_executor()
-        .spawn(async move {
-            left.settle(|recovered| {
-                let _ = sender.unbounded_send(recovered);
-            })
-        })
-        .detach();
+    crate::jobs::files::run_detached(records, &executor, move || {
+        left.settle(|recovered| {
+            let _ = sender.unbounded_send(recovered);
+        });
+    });
     receiver
 }
 

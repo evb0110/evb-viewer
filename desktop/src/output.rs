@@ -14,7 +14,7 @@ pub use printing::{Orientation, Prepared, Print};
 #[cfg(test)]
 pub(crate) use publication::{
     Kept,
-    tests::{Cut, Interrupted},
+    tests::{Cut, Interrupted, cut_over},
 };
 pub(crate) use publication::{Recovered, awaits_settling, left, recover, unsettled_target};
 

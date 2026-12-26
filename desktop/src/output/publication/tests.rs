@@ -603,6 +603,84 @@ fn a_drive_that_does_not_answer_keeps_its_record_and_its_place_for_the_next_star
     assert_eq!(refusal(&silent, target), None);
 }
 
+/// The drive answers the first questions and stops while the files are put back. The start goes on, and the thread
+/// that stays behind keeps the record and its files to itself for as long as it waits.
+#[test]
+fn a_drive_that_stops_while_its_record_is_settled_keeps_it_from_everyone_until_it_answers() {
+    let (batch, files, record) = abandoned();
+    let target = &files[0].target;
+    let drive = reach::drills::Dead::in_copies(target);
+    let since = Instant::now();
+    let recovered = recover([batch.store.as_path()]);
+    assert!(since.elapsed() < std::time::Duration::from_secs(20));
+    let [problem] = &recovered.problems[..] else {
+        panic!("{:?}", recovered.problems)
+    };
+    assert_eq!(problem.error.kind(), io::ErrorKind::TimedOut);
+    let strings = crate::shell::catalog::Strings::default();
+    assert_eq!(recovered.notices(&strings).len(), 1);
+    assert!(scratch::lock_owner(&record).unwrap().is_none());
+    for file in &files {
+        assert!(lease::is_left_locked(&file.target));
+    }
+    assert!(refusal(&batch, target).is_some());
+
+    drive.answer();
+    let end = Instant::now() + std::time::Duration::from_secs(20);
+    while lease::is_left_locked(target) || scratch::lock_owner(&record).unwrap().is_none() {
+        assert!(Instant::now() < end, "the thread never let go");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // Nobody waits for it any more, so it has changed nothing.
+    assert_eq!(fs::read(target).unwrap(), b"first");
+    assert!(files[0].backup.exists() && record.join(PLAN).exists());
+
+    reach::drills::next_start(target);
+    settled(&batch.store);
+    assert_eq!(fs::read(target).unwrap(), b"old one.png");
+    assert!(!record.exists());
+}
+
+/// An earlier process has ended for its user, but a call of its Save can still hit one of these files.
+#[test]
+fn a_record_waits_while_an_earlier_process_can_still_change_one_of_its_files() {
+    use crate::store::claims;
+    let (batch, files, record) = abandoned();
+    let claims_folder = batch.dir.path().join(claims::FOLDER);
+    fs::create_dir(&claims_folder).unwrap();
+    // It does not say which files it means, so it can mean any.
+    let earlier = File::create_new(claims_folder.join("earlier.lock")).unwrap();
+    earlier.try_lock().unwrap();
+    claims::begin(batch.dir.path());
+
+    let recovered = recover([batch.store.as_path()]);
+    let [problem] = &recovered.problems[..] else {
+        panic!("{:?}", recovered.problems)
+    };
+    assert_eq!(problem.error.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(fs::read(&files[0].target).unwrap(), b"first");
+    assert!(files[0].backup.exists() && files[1].temp.exists());
+    assert!(record.join(PLAN).exists());
+    // Nor does an export of this process go there.
+    assert!(refusal(&batch, &files[0].target).is_some());
+
+    earlier.unlock().unwrap();
+    drop(earlier);
+    // While the files are put back they are claimed, so the next process would leave them alone too.
+    let folder = claims_folder.clone();
+    testing::on("export-settle", move || {
+        let held = fsio::list(&folder)?;
+        assert!(held.iter().any(|name| name.ends_with(".lock")), "{held:?}");
+        Ok(())
+    });
+    settled(&batch.store);
+    testing::clear();
+    assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
+    assert!(!record.exists());
+    assert!(fsio::list(&claims_folder).unwrap().is_empty());
+    assert_eq!(refusal(&batch, &files[0].target), None);
+}
+
 #[test]
 fn nothing_new_goes_where_a_record_still_has_to_put_a_file_back() {
     let (batch, files, _) = abandoned();
@@ -703,6 +781,26 @@ impl Interrupted {
         assert_eq!(old, !self.record.exists());
         old
     }
+}
+
+/// An export of `new` over the PDF at `target` whose process was killed once the file was there. Its record is
+/// under `store`.
+pub(crate) fn cut_over(target: &Path, new: &[u8], store: &Path) {
+    let spool = store.with_extension("spool");
+    fs::write(&spool, new).unwrap();
+    let journal = OwnedScratch::create(&store.join("export-recovery")).unwrap();
+    let mut entry = Entry::reserve(Destination::select(target, &[&spool], store).unwrap()).unwrap();
+    let mut input = File::open(&spool).unwrap();
+    entry
+        .stage(&mut input, new.len() as u64, &mut [0; 64], &|| Ok(()))
+        .unwrap();
+    record(journal.path(), std::slice::from_ref(&entry)).unwrap();
+    entry.install().unwrap();
+    assert_eq!(fs::read(target).unwrap(), new);
+    let folder = journal.path().with_file_name("evb-job-abandoned");
+    fs::create_dir(&folder).unwrap();
+    File::create_new(folder.join(scratch::OWNER_FILE)).unwrap();
+    fs::copy(journal.path().join(PLAN), folder.join(PLAN)).unwrap();
 }
 
 /// A root whose records cannot be read.
