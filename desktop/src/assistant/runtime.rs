@@ -538,19 +538,9 @@ fn install_inner(
     });
     apply(cx);
     cx.observe_global::<Settings>(apply).detach();
-    // A conversation ends with its document: another file in the tab, a
-    // closed tab or window. Late replies are dropped by generation anyway.
-    cx.spawn(async move |cx| {
-        loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(500))
-                .await;
-            cx.update(retire_documents);
-        }
-    })
-    .detach();
     cx.on_window_closed(|cx, window_id| {
         super::panel::retire_guide(window_id.as_u64(), cx);
+        schedule_retire_documents(cx);
     })
     .detach();
     schedule_usage(cx);
@@ -1093,9 +1083,28 @@ impl DocumentTab {
     }
 }
 
+/// Schedules retirement of assistant state whose tab or document closed or changed,
+/// avoiding an unconditional idle polling loop.
+pub(crate) fn schedule_retire_documents(cx: &mut App) {
+    let Some(assistant) = cx.try_global::<Assistant>() else {
+        return;
+    };
+    if assistant.panels.is_empty()
+        && assistant.tab_choices.is_empty()
+        && assistant
+            .chats
+            .as_ref()
+            .is_none_or(|c| c.conversations.is_empty())
+    {
+        return;
+    }
+    cx.defer(retire_documents);
+}
+
 fn retire_documents(cx: &mut App) {
     let assistant = cx.global::<Assistant>();
     if assistant.panels.is_empty()
+        && assistant.tab_choices.is_empty()
         && assistant
             .chats
             .as_ref()
@@ -1868,9 +1877,10 @@ fn schedule_usage(cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut last = None;
         loop {
-            cx.background_executor()
-                .timer(Duration::from_secs(15))
-                .await;
+            let wait = usage::next_wait(started.elapsed(), last);
+            if !wait.is_zero() {
+                cx.background_executor().timer(wait).await;
+            }
             if !usage::due(started.elapsed(), last) {
                 continue;
             }

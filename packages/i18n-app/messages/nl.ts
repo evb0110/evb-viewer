@@ -2924,6 +2924,8 @@ export default {
             originalKept: '{file} is tijdens de export gewijzigd en daarom bewaard. De eerdere versie staat ernaast als {kept}.',
             restoredOnNextStart:
                 'EVB Viewer kon de bestanden van een onvoltooide export niet volledig controleren. Zorg dat hun map bereikbaar is en start EVB Viewer opnieuw. Bewaar tot die tijd de kopieën die naast uw bestanden staan.',
+            unfinishedFile:
+                'Na een onderbroken export is er een verborgen bestand achtergebleven op {path}. Het is mogelijk onvolledig. Controleer het voordat u het verwijdert.',
             nameTaken:
                 'Er bestaat al een bestand met deze naam en dat is niet vervangen. Kies een andere naam of selecteer dat bestand om het te vervangen.',
             stillHidden:

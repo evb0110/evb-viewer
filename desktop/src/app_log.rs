@@ -1373,7 +1373,7 @@ fn open_log_lock(config: &Config) -> io::Result<LogLock> {
 }
 
 fn write_payload(config: &Config, payload: &str, last_prune: &mut Option<Instant>) {
-    if payload.is_empty() {
+    if payload.is_empty() || payload.len() as u64 > config.max_bytes {
         return;
     }
     if fsio::private_dir(&config.dir).is_err() {
@@ -1387,9 +1387,11 @@ fn write_payload(config: &Config, payload: &str, last_prune: &mut Option<Instant
             }
         }
     }
-    let lock_file = open_log_lock(config).ok();
-    if let Some(lock) = &lock_file {
-        let _ = lock.0.lock();
+    let Ok(lock_file) = open_log_lock(config) else {
+        return;
+    };
+    if lock_file.0.lock().is_err() {
+        return;
     }
 
     let log_path = config.log_path();
@@ -1404,6 +1406,8 @@ fn write_payload(config: &Config, payload: &str, last_prune: &mut Option<Instant
         .create(true)
         .append(true)
         .open(&log_path)
+        // Windows can allow appends while another reader blocks renaming the file.
+        && file.metadata().is_ok_and(|meta| meta.len() <= config.max_bytes - payload.len() as u64)
     {
         let _ = file.write_all(payload.as_bytes());
         let _ = file.flush();
@@ -1590,6 +1594,28 @@ mod tests {
         );
         // Redaction is idempotent.
         assert_eq!(redact(&redacted), redacted);
+    }
+
+    #[test]
+    fn a_blocked_log_rotation_stops_at_the_limit_and_resumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default_in(dir.path().to_owned());
+        config.max_bytes = 6;
+        config.max_backups = 1;
+        let active = config.log_path();
+        let backup = backup_path(&active, 1);
+        // The active file is writable, but it cannot be renamed to the backup.
+        fs::create_dir(&backup).unwrap();
+        let mut prune = None;
+        write_payload(&config, "first\n", &mut prune);
+        for _ in 0..3 {
+            write_payload(&config, "extra\n", &mut prune);
+        }
+        assert_eq!(fs::read(&active).unwrap(), b"first\n");
+        fs::remove_dir(&backup).unwrap();
+        write_payload(&config, "next\n", &mut prune);
+        assert_eq!(fs::read(&backup).unwrap(), b"first\n");
+        assert_eq!(fs::read(&active).unwrap(), b"next\n");
     }
 
     #[test]

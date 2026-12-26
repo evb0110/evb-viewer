@@ -395,6 +395,126 @@ fn pdf_batch_schedule_preserves_early_provisional_and_ramps() {
 }
 
 #[test]
+fn plan_pdf_wave_balances_workers_without_straggler_and_covers_all_pages() {
+    for (pages, max_wave) in [(5, 4), (25, 4), (600, 4), (2000, 4), (5000, 4), (2000, 1)] {
+        let mut next = 1u32;
+        let mut batch_index = 0usize;
+        let mut seen = Vec::new();
+        let mut wave_sizes = Vec::new();
+        while next <= pages {
+            let wave = super::plan_pdf_wave(next, pages, &mut batch_index, max_wave, true);
+            assert!(!wave.is_empty());
+            if seen.is_empty() {
+                assert_eq!(wave.len(), 1);
+                assert_eq!(wave[0].len(), (pages as usize).min(super::FIRST_BATCH));
+            } else {
+                let min_len = wave.iter().map(Vec::len).min().unwrap();
+                let max_len = wave.iter().map(Vec::len).max().unwrap();
+                assert!(
+                    max_len - min_len <= 1,
+                    "wave for {pages}p/{max_wave}w is unbalanced: {wave:?}"
+                );
+            }
+            wave_sizes.push(wave.iter().map(Vec::len).collect::<Vec<_>>());
+            for batch in wave {
+                seen.extend(batch);
+            }
+            next = *seen.last().unwrap() + 1;
+        }
+        assert_eq!(seen, (1..=pages).collect::<Vec<_>>());
+        if pages == 2000 && max_wave == 4 {
+            assert_eq!(wave_sizes, vec![vec![8], vec![498, 498, 498, 498]]);
+        }
+        if pages == 600 && max_wave == 4 {
+            assert_eq!(wave_sizes, vec![vec![8], vec![148, 148, 148, 148]]);
+        }
+        if pages == 25 && max_wave == 4 {
+            assert_eq!(wave_sizes, vec![vec![8], vec![17]]);
+        }
+    }
+}
+
+#[test]
+fn djvu_pipeline_preserves_order_bounds_depth_skips_unavailable_and_cancels() {
+    use std::collections::VecDeque;
+
+    let available = |page: u32| !page.is_multiple_of(5);
+    let queue = std::cell::RefCell::new(VecDeque::new());
+    let max_depth = std::cell::Cell::new(0usize);
+    let mut collected = Vec::new();
+    let (res, has_in_flight) = super::pipeline_djvu_pages(
+        40,
+        super::DJVU_PIPELINE,
+        available,
+        || false,
+        |page| {
+            let mut q = queue.borrow_mut();
+            q.push_back(page);
+            max_depth.set(max_depth.get().max(q.len()));
+            Ok(())
+        },
+        |page| {
+            let front = queue.borrow_mut().pop_front();
+            assert_eq!(front, Some(page));
+            Ok(PageText::Text {
+                text: format!("p{page}"),
+                incomplete: false,
+            })
+        },
+        |page, text| {
+            collected.push((page, text));
+            Ok(true)
+        },
+    );
+    assert_eq!(res.unwrap(), 40);
+    assert!(!has_in_flight);
+    assert_eq!(max_depth.get(), super::DJVU_PIPELINE);
+    assert_eq!(collected.len(), 40);
+    for (idx, (page, text)) in collected.into_iter().enumerate() {
+        let expected_page = (idx + 1) as u32;
+        assert_eq!(page, expected_page);
+        if available(expected_page) {
+            assert_eq!(
+                text,
+                PageText::Text {
+                    text: format!("p{expected_page}"),
+                    incomplete: false
+                }
+            );
+        } else {
+            assert_eq!(text, PageText::Unavailable);
+        }
+    }
+
+    // Cancellation stops immediately and reports remaining in-flight work for cancel().
+    let sent = std::cell::RefCell::new(Vec::new());
+    let delivered = std::cell::Cell::new(0u32);
+    let (res, has_in_flight) = super::pipeline_djvu_pages(
+        50,
+        super::DJVU_PIPELINE,
+        |_| true,
+        || delivered.get() >= 3,
+        |page| {
+            sent.borrow_mut().push(page);
+            Ok(())
+        },
+        |page| {
+            Ok(PageText::Text {
+                text: format!("p{page}"),
+                incomplete: false,
+            })
+        },
+        |_, _| {
+            delivered.set(delivered.get() + 1);
+            Ok(true)
+        },
+    );
+    assert_eq!(res.unwrap_err().code, "cancelled");
+    assert!(has_in_flight);
+    assert!(sent.borrow().len() <= super::DJVU_PIPELINE + 3);
+}
+
+#[test]
 fn collect_chunked_pages_continues_past_output_cap_and_clamps_real_page_count() {
     // 1. Multi-chunk split (simulating the engine's 16 MiB output cap mid-batch).
     let mut calls = Vec::new();
