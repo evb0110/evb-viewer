@@ -1,7 +1,8 @@
 //! The gray-only decoders must be a drop-in replacement for the gray plane of
 //! the full decoders, and must not allocate the colour plane they replace.
 use evb_raster_io::{
-    decode_png, decode_png_gray, decode_ppm, decode_ppm_gray, encode_png, DecodeLimits, PixelBuffer,
+    decode_png, decode_png_gray, decode_ppm, decode_ppm_gray, decode_ppm_gray_slice, encode_png,
+    DecodeLimits, PixelBuffer,
 };
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -103,6 +104,10 @@ fn ppm_gray_only_decoding_matches_the_full_decoder_including_scaled_max_values()
             decode_ppm(bytes.as_slice(), DECODE).unwrap().gray,
             "gray plane diverged for {header:?}"
         );
+        assert_eq!(
+            decode_ppm_gray_slice(&bytes, DECODE).unwrap(),
+            decode_ppm_gray(bytes.as_slice(), DECODE).unwrap()
+        );
     }
 }
 
@@ -130,6 +135,12 @@ fn ppm_gray_only_decoding_rejects_exactly_what_the_full_decoder_rejects() {
                 .to_string(),
             full,
             "error diverged for {header:?}"
+        );
+        assert_eq!(
+            decode_ppm_gray_slice(&bytes, DECODE)
+                .unwrap_err()
+                .to_string(),
+            full
         );
     }
 }

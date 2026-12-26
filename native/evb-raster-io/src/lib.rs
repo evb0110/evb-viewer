@@ -1004,14 +1004,75 @@ fn luma_rgb_slice_wasm_simd(dst: &mut [u8], rgb: &[u8]) -> usize {
     simd_blocks * 16
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+/// # Safety
+/// Caller must verify AVX2 support at runtime.
+unsafe fn luma_rgb_slice_avx2(dst: &mut [u8], rgb: &[u8]) -> usize {
+    use core::arch::x86_64::*;
+    let blocks = dst.len().min(rgb.len() / 3) / 16;
+    if blocks == 0 {
+        return 0;
+    }
+    let mut m = [_mm_setzero_si128(); 9];
+    for (i, slot) in m.iter_mut().enumerate() {
+        let (c, lo) = (i / 3, (i % 3) * 16);
+        let row = std::array::from_fn::<i8, 16, _>(|j| {
+            (3 * j + c)
+                .checked_sub(lo)
+                .filter(|&d| d < 16)
+                .map_or(-1, |d| d as i8)
+        });
+        *slot = _mm_loadu_si128(row.as_ptr().cast());
+    }
+    let w = [
+        _mm256_set1_epi16(77),
+        _mm256_set1_epi16(150),
+        _mm256_set1_epi16(29),
+    ];
+    let (w128, mut src, mut out) = (_mm256_set1_epi16(128), rgb.as_ptr(), dst.as_mut_ptr());
+    for _ in 0..blocks {
+        let (a, b, c) = (
+            _mm_loadu_si128(src.cast()),
+            _mm_loadu_si128(src.add(16).cast()),
+            _mm_loadu_si128(src.add(32).cast()),
+        );
+        let mut sum = w128;
+        for (k, &wk) in w.iter().enumerate() {
+            let v = _mm_or_si128(
+                _mm_or_si128(
+                    _mm_shuffle_epi8(a, m[k * 3]),
+                    _mm_shuffle_epi8(b, m[k * 3 + 1]),
+                ),
+                _mm_shuffle_epi8(c, m[k * 3 + 2]),
+            );
+            sum = _mm256_add_epi16(sum, _mm256_mullo_epi16(_mm256_cvtepu8_epi16(v), wk));
+        }
+        let s = _mm256_srli_epi16::<8>(sum);
+        let p = _mm_packus_epi16(_mm256_castsi256_si128(s), _mm256_extracti128_si256::<1>(s));
+        _mm_storeu_si128(out.cast(), p);
+        src = src.add(48);
+        out = out.add(16);
+    }
+    blocks * 16
+}
+
 #[inline]
 fn luma_rgb_slice(dst: &mut [u8], rgb: &[u8]) {
     #[cfg(target_arch = "aarch64")]
     let done = luma_rgb_slice_neon(dst, rgb);
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     let done = luma_rgb_slice_wasm_simd(dst, rgb);
+    #[cfg(target_arch = "x86_64")]
+    let done = if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: `is_x86_feature_detected!("avx2")` verified AVX2 support.
+        unsafe { luma_rgb_slice_avx2(dst, rgb) }
+    } else {
+        0usize
+    };
     #[cfg(not(any(
         target_arch = "aarch64",
+        target_arch = "x86_64",
         all(target_arch = "wasm32", target_feature = "simd128")
     )))]
     let done = 0usize;
@@ -1594,6 +1655,28 @@ pub fn decode_ppm_gray<R: Read>(
         return Err(RasterError::invalid("PPM P6 payload has trailing bytes"));
     }
     Ok(gray)
+}
+/// Decodes an in-memory PPM P6 slice directly to gray without per-row reader copies.
+pub fn decode_ppm_gray_slice(bytes: &[u8], limits: DecodeLimits) -> Result<GrayImage, RasterError> {
+    let mut rest = bytes;
+    let header = parse_ppm_header(&mut rest, limits)?;
+    let expected = header
+        .width
+        .checked_mul(3)
+        .and_then(|r| r.checked_mul(header.height));
+    if header.max_value != 255 || expected != Some(rest.len()) {
+        return decode_ppm_gray(bytes, limits);
+    }
+    let mut gray = Vec::new();
+    let pixels = header.width * header.height;
+    gray.try_reserve_exact(pixels)
+        .map_err(|_| RasterError::invalid("Unable to reserve PPM P6 gray buffer"))?;
+    gray.resize(pixels, 0);
+    luma_rgb_slice(&mut gray, rest);
+    Ok(
+        GrayImage::from_vec(header.width, header.height, header.width, gray)
+            .expect("validated PPM P6 payload matches gray dimensions"),
+    )
 }
 /// The validated PPM P6 payload for full RGB+gray decode.
 struct PpmPixels {
